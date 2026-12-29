@@ -61,7 +61,10 @@ impl WalkNewlinePlainPolicy {
         use neovm_core::emacs_core::intern::WellKnown;
         use neovm_core::emacs_core::value::Value;
 
-        if buffer.layout_text_prop_present_anywhere(Value::symbol(WellKnown::Category)) {
+        if buffer.layout_text_prop_present_anywhere(Value::symbol(WellKnown::Category))
+            || crate::neovm_bridge::active_buffer_display_table(buffer)
+                .is_some_and(|table| table.char_vector(i64::from(b'\n')).is_some())
+        {
             return Self::DeferToProducer;
         }
         for prop in [

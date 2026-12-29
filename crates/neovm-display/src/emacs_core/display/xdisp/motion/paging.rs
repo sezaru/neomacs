@@ -1843,7 +1843,7 @@ fn row_start_is_plain_zero_x_stop(
     ] {
         if vars
             .value_in_buffer_by_name(Some(buffer), var_name)
-            .is_some_and(|v| v.is_truthy())
+            .is_some_and(|v| v.is_truthy() && !neovm_value::chartab::char_table_is_blank(v))
         {
             return false;
         }

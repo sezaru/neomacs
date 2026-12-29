@@ -2161,6 +2161,19 @@ pub(super) fn resolve_layout_vars(
             variables?.value_in_buffer(Some(buffer), sym_id)
         });
     }
+    // Without a table no character has to be looked up in it.
+    let tables = [
+        LayoutVar::BufferDisplayTable,
+        LayoutVar::StandardDisplayTable,
+    ];
+    let [buffer_table, standard_table] = tables.map(|var| vars[var as usize]);
+    if neovm_core::emacs_core::chartable::DisplayTable::select(None, buffer_table, standard_table)
+        .is_none()
+    {
+        for var in tables {
+            vars[var as usize] = None;
+        }
+    }
     vars
 }
 

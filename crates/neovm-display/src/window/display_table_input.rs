@@ -17,7 +17,9 @@ impl LayoutDisplayTableInputExt for LayoutDisplayTableInput {
     /// This borrows only captured numeric state; independent mutators may
 
     fn capture(table: Value) -> Self {
-        if !chartable::is_char_table(&table) {
+        if !chartable::is_char_table(&table)
+            || chartable::DisplayTable::try_from_value(table).is_some_and(|table| table.is_inert())
+        {
             return Self::default();
         }
         let mut pending = vec![table];

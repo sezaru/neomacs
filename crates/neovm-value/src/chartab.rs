@@ -638,6 +638,18 @@ pub fn make_char_table_value(sub_type: Value, default: Value) -> Value {
 pub fn make_char_table_with_extra_slots(sub_type: Value, default: Value, n_extras: i64) -> Value {
     Value::make_char_table(sub_type, default, n_extras.max(0) as usize)
 }
+/// Whether `table` has no entry, default, parent or extra slot set, so that
+/// every lookup in it gives nil. A value that is no char-table is blank too.
+pub fn char_table_is_blank(table: Value) -> bool {
+    table.as_char_table_obj().is_none_or(|obj| {
+        obj.defalt().is_nil()
+            && obj.parent().is_nil()
+            && obj.ascii.get().is_nil()
+            && obj.contents.iter().all(|entry| entry.get().is_nil())
+            && obj.extras.iter().all(|slot| slot.is_nil())
+    })
+}
+
 /// Look up a single character entry in a char-table Value.
 ///
 /// Mirrors GNU `char_table_ref` / `CHAR_TABLE_REF` (the lookup behind
@@ -730,16 +742,18 @@ impl DisplayTable {
     /// Validate `value` against GNU `DISP_TABLE_P` (`src/disptab.h:26-29`).
     #[inline]
     pub fn try_from_value(value: Value) -> Option<Self> {
+        static PURPOSE: std::sync::OnceLock<crate::intern::SymId> = std::sync::OnceLock::new();
         let obj = value.as_char_table_obj()?;
-        (obj.purpose() == Value::symbol("display-table")
-            && obj.extras.len() == DISP_TABLE_EXTRA_SLOTS)
+        let purpose = *PURPOSE.get_or_init(|| crate::intern::intern("display-table"));
+        (obj.purpose() == Value::from_sym_id(purpose) && obj.extras.len() == DISP_TABLE_EXTRA_SLOTS)
             .then_some(Self(value))
     }
 
     /// Select the active display table using GNU `window_display_table`
     /// precedence (`src/window.c:2470-2487`):
     /// `window-display-table` -> `buffer-display-table` -> `standard-display-table`,
-    /// ignoring any candidate that fails `DISP_TABLE_P`.
+    /// ignoring any candidate that fails `DISP_TABLE_P`. `None` also when the
+    /// selected table changes nothing.
     #[inline]
     pub fn select(
         window_table: Option<Value>,
@@ -750,6 +764,13 @@ impl DisplayTable {
             .into_iter()
             .flatten()
             .find_map(Self::try_from_value)
+            .filter(|table| !table.is_inert())
+    }
+
+    /// Whether the table has no entry at all. Loading `disp-table` makes such
+    /// a table the standard one, and most sessions never add to it.
+    pub fn is_inert(self) -> bool {
+        char_table_is_blank(self.0)
     }
 
     #[inline]

@@ -2110,24 +2110,16 @@ impl LayoutEngine {
                 let old_byte_pos = prepared
                     .buffer
                     .lisp_pos_to_emacs_byte_pos(prepared.old_window_start);
-                let display_table_active = prepared
-                    .live_frame
-                    .find_window(window)
-                    .and_then(|win| win.display())
-                    .is_some_and(|display| !display.display_table.is_nil())
-                    || [
-                        crate::neovm_bridge::LayoutVar::BufferDisplayTable,
-                        crate::neovm_bridge::LayoutVar::StandardDisplayTable,
-                    ]
-                    .into_iter()
-                    .any(|var| {
-                        crate::neovm_bridge::resolve_single_layout_var(
-                            prepared.buffer,
-                            evaluator.variables(),
-                            var,
-                        )
-                        .is_some_and(|val| !val.is_nil())
-                    });
+                let display_table_active = crate::neovm_bridge::live_display_table(
+                    prepared.buffer,
+                    evaluator.variables(),
+                    prepared
+                        .live_frame
+                        .find_window(window)
+                        .and_then(|win| win.display())
+                        .map(|display| display.display_table),
+                )
+                .is_some();
                 if old_source_start <= 0
                     || display_table_active
                     || prepared.buffer.char_before_emacs_byte_pos(old_byte_pos) != Some('\n')

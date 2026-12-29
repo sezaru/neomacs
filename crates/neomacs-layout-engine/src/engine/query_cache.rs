@@ -224,6 +224,7 @@ fn text_extent_prefix_span_is_bidi_and_width_invariant(
 ) -> bool {
     if window_display_table_active
         || paragraph_direction == crate::bidi::ParagraphDirection::RightToLeft
+        || crate::neovm_bridge::live_display_table(buffer, evaluator.variables(), None).is_some()
     {
         return false;
     }
@@ -234,8 +235,6 @@ fn text_extent_prefix_span_is_bidi_and_width_invariant(
         return false;
     }
     if [
-        crate::neovm_bridge::LayoutVar::BufferDisplayTable,
-        crate::neovm_bridge::LayoutVar::StandardDisplayTable,
         crate::neovm_bridge::LayoutVar::CharPropertyAliasAlist,
         crate::neovm_bridge::LayoutVar::DefaultTextProperties,
         crate::neovm_bridge::LayoutVar::LinePrefix,

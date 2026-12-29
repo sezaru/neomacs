@@ -1618,6 +1618,19 @@ pub(crate) fn active_buffer_display_table<B: LayoutBufferView + ?Sized>(
     )
 }
 
+/// The display table in effect for a live buffer, read without a snapshot.
+pub(crate) fn live_display_table(
+    buffer: &Buffer,
+    vars: VariableView<'_>,
+    window_table: Option<Value>,
+) -> Option<neovm_core::emacs_core::chartable::DisplayTable> {
+    neovm_core::emacs_core::chartable::DisplayTable::select(
+        window_table,
+        resolve_single_layout_var(buffer, vars, LayoutVar::BufferDisplayTable),
+        resolve_single_layout_var(buffer, vars, LayoutVar::StandardDisplayTable),
+    )
+}
+
 /// Whether an active display table (buffer-local or standard) exists for
 /// `buffer`. The row-acquisition classifier uses this: any active table can
 /// remap arbitrary chars, so such buffers stay on the buffer pipeline.
