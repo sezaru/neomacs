@@ -622,15 +622,15 @@ impl BufferWindowSourceRequest {
         requested: i64,
         text: &(impl LineText + ?Sized),
     ) -> i64 {
-        let mut window_start = requested.max(self.accessible_start);
-        if window_start > self.accessible_start {
-            let remaining_chars = self.accessible_end - window_start;
-            if remaining_chars < self.max_rows as i64 && self.accessible_end > self.max_rows as i64
-            {
-                window_start = self.line_start_above_point((self.max_rows as i64 / 2).max(1), text);
-            }
+        let window_start = requested.max(self.accessible_start);
+        // GNU accepts any start before the end of the buffer, also one that
+        // shows only its last lines, and avoids starting at the end itself
+        // (xdisp.c, redisplay_window).
+        if window_start > self.accessible_start && window_start >= self.accessible_end {
+            self.line_start_above_point((self.max_rows as i64 / 2).max(1), text)
+        } else {
+            window_start
         }
-        window_start
     }
 
     fn forward_scroll_measurement<B: LayoutBufferView>(

@@ -261,19 +261,22 @@ fn source_request_defers_replacing_display_spans_to_the_display_walk() {
 const LINES6: &[u8] = b"a\nb\nc\nd\ne\nf\n";
 
 #[test]
-fn source_request_scrolls_back_when_start_is_past_remaining_content() {
-    let resolved = request(
-        10,
-        10,
-        LINES6.len() as i64,
-        4,
-        WindowKind::Main,
-        ScrollPolicy::Recenter,
-    )
-    .resolve_window_start(byte_at_charpos(LINES6));
+fn source_request_scrolls_back_only_from_the_end_of_the_buffer() {
+    let resolve = |start| {
+        request(
+            start,
+            10,
+            LINES6.len() as i64,
+            4,
+            WindowKind::Main,
+            ScrollPolicy::Recenter,
+        )
+        .resolve_window_start(byte_at_charpos(LINES6))
+    };
 
     // Start of line 4 ("d"), leaving max_rows/2 lines above point.
-    assert_eq!(resolved, 6);
+    assert_eq!(resolve(LINES6.len() as i64), 6);
+    assert_eq!(resolve(10), 10, "the last line is a valid first line");
 }
 
 #[test]
