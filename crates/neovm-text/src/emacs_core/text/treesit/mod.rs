@@ -9,6 +9,7 @@ use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryError, Tree, f
 
 use neovm_edit::buffer::{Buffer, BufferId, EmacsBytePos, EmacsByteRange};
 use neovm_value::intern::SymId;
+use neovm_value::tagged::gc::NativeHandle;
 use neovm_value::tagged::header::VecLikeType;
 use neovm_value::value::Value;
 
@@ -377,6 +378,8 @@ pub struct ParserEntry {
     pub(crate) deleted: bool,
     pub(crate) tracking_linecol: bool,
     pub(crate) last_changed_ranges: Vec<SourceByteRange>,
+    /// The running collection decides whether Lisp still holds `value`.
+    pub(crate) armed: bool,
 }
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -401,8 +404,11 @@ pub struct ParserEntry {
     pub(crate) deleted: bool,
     pub(crate) tracking_linecol: bool,
     pub(crate) last_changed_ranges: Vec<SourceByteRange>,
+    /// The running collection decides whether Lisp still holds `value`.
+    pub(crate) armed: bool,
 }
 
+#[derive(Clone, Copy)]
 #[doc(hidden)]
 pub struct NodeEntry {
     pub(crate) parser_id: u64,
@@ -410,11 +416,81 @@ pub struct NodeEntry {
     pub(crate) reparse_epoch: u64,
 }
 
+/// A node id is its parser's id above this many bits of position.
+const NODE_POSITION_BITS: u32 = 36;
+
+fn node_id_parts(id: u64) -> (u64, u64) {
+    (
+        id >> NODE_POSITION_BITS,
+        id & ((1 << NODE_POSITION_BITS) - 1),
+    )
+}
+
+/// The nodes one parser handed to Lisp since its last parse, by position.
+/// Positions are not reused, so an id from before a parse finds nothing.
+#[derive(Default)]
+struct ParserNodes {
+    first: u64,
+    /// A null `tree` marks a node that lost its place in the tree.
+    entries: Vec<(ffi::TSNode, u64)>,
+}
+
+impl ParserNodes {
+    /// Larger lists are given back to the allocator rather than refilled.
+    const KEPT_CAPACITY: usize = 4096;
+
+    fn push(&mut self, raw: ffi::TSNode, reparse_epoch: u64) -> u64 {
+        let position = self.first + self.entries.len() as u64;
+        self.entries.push((raw, reparse_epoch));
+        position
+    }
+
+    fn slot(&self, position: u64) -> Option<usize> {
+        let index = usize::try_from(position.checked_sub(self.first)?).ok()?;
+        (index < self.entries.len()).then_some(index)
+    }
+
+    fn get(&self, position: u64) -> Option<(ffi::TSNode, u64)> {
+        let entry = self.entries[self.slot(position)?];
+        (!entry.0.tree.is_null()).then_some(entry)
+    }
+
+    fn set(&mut self, position: u64, raw: Option<ffi::TSNode>) {
+        let Some(slot) = self.slot(position) else {
+            return;
+        };
+        match raw {
+            Some(raw) => self.entries[slot].0 = raw,
+            None => self.entries[slot].0.tree = std::ptr::null(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, ffi::TSNode, u64)> + '_ {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (raw, _))| !raw.tree.is_null())
+            .map(|(index, &(raw, epoch))| (self.first + index as u64, raw, epoch))
+    }
+
+    fn clear(&mut self) {
+        self.first += self.entries.len() as u64;
+        if self.entries.capacity() > Self::KEPT_CAPACITY {
+            self.entries = Vec::new();
+        } else {
+            self.entries.clear();
+        }
+    }
+}
+
 #[doc(hidden)]
 pub struct QueryEntry {
     #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
     pub(crate) language: SymId,
     pub(crate) compiled: Option<EmacsQuery>,
+    pub(crate) value: Value,
+    /// The running collection decides whether Lisp still holds `value`.
+    pub(crate) armed: bool,
 }
 
 /// One argument in a tree-sitter query predicate.
@@ -830,11 +906,10 @@ impl WalkClone {
 #[doc(hidden)]
 pub struct TreeSitterManager {
     next_parser_id: u64,
-    next_node_id: u64,
     next_query_id: u64,
     loaded_languages: HashMap<SymId, LoadedLanguage>,
     parsers: BTreeMap<u64, ParserEntry>,
-    nodes: BTreeMap<u64, NodeEntry>,
+    nodes: BTreeMap<u64, ParserNodes>,
     queries: BTreeMap<u64, QueryEntry>,
     linecol_caches: HashMap<BufferId, LineColCache>,
     pending_edits: HashMap<BufferId, PendingBufferEdit>,
@@ -845,7 +920,6 @@ impl TreeSitterManager {
     pub fn new() -> Self {
         Self {
             next_parser_id: 1,
-            next_node_id: 1,
             next_query_id: 1,
             loaded_languages: HashMap::new(),
             parsers: BTreeMap::new(),
@@ -925,7 +999,14 @@ impl TreeSitterManager {
     pub fn roots(&self) -> Vec<Value> {
         self.parsers
             .values()
+            .filter(|entry| !entry.armed)
             .flat_map(|entry| [entry.value, entry.tag])
+            .chain(
+                self.queries
+                    .values()
+                    .filter(|entry| !entry.armed)
+                    .map(|entry| entry.value),
+            )
             .chain(
                 self.loaded_languages
                     .keys()
@@ -933,6 +1014,70 @@ impl TreeSitterManager {
                     .map(Value::from_sym_id),
             )
             .collect()
+    }
+
+    /// Hand the collector every handle that only Lisp can be holding: the
+    /// queries, and the parsers that were deleted or whose buffer is gone.
+    /// Until [`Self::release_handles`] or [`Self::keep_armed_handles`] these
+    /// are left out of [`Self::roots`].
+    #[doc(hidden)]
+    pub fn arm_unowned_handles(
+        &mut self,
+        buffer_live: impl Fn(BufferId) -> bool,
+    ) -> Vec<(NativeHandle, Value)> {
+        let mut handles = Vec::new();
+        for (&id, parser) in &mut self.parsers {
+            if parser.deleted || !buffer_live(parser.orig_buffer_id) {
+                parser.armed = true;
+                handles.push((NativeHandle::TreesitParser(id), parser.value));
+            }
+        }
+        for (&id, query) in &mut self.queries {
+            query.armed = true;
+            handles.push((NativeHandle::TreesitQuery(id), query.value));
+        }
+        handles
+    }
+
+    /// Drop what the handles the collector did not reach stood for, along
+    /// with the per-buffer state of buffers that are gone.
+    #[doc(hidden)]
+    pub fn release_handles(
+        &mut self,
+        unreached: &[NativeHandle],
+        buffer_live: impl Fn(BufferId) -> bool,
+    ) {
+        self.keep_armed_handles();
+        for handle in unreached {
+            match handle {
+                NativeHandle::TreesitParser(id) => {
+                    self.nodes.remove(id);
+                    self.parsers.remove(id);
+                }
+                NativeHandle::TreesitQuery(id) => {
+                    self.queries.remove(id);
+                }
+            }
+        }
+        self.linecol_caches.retain(|&id, _| buffer_live(id));
+        self.pending_edits.retain(|&id, _| buffer_live(id));
+    }
+
+    /// How many parsers and queries are registered.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn native_record_counts_for_test(&self) -> (usize, usize) {
+        (self.parsers.len(), self.queries.len())
+    }
+
+    #[doc(hidden)]
+    pub fn keep_armed_handles(&mut self) {
+        for parser in self.parsers.values_mut() {
+            parser.armed = false;
+        }
+        for query in self.queries.values_mut() {
+            query.armed = false;
+        }
     }
 
     #[doc(hidden)]
@@ -997,6 +1142,7 @@ impl TreeSitterManager {
                 deleted: false,
                 tracking_linecol,
                 last_changed_ranges: Vec::new(),
+                armed: false,
             },
         );
         id
@@ -1089,26 +1235,37 @@ impl TreeSitterManager {
             parser.reparse_epoch(),
             "insert_node requires parser {parser_id}'s current reparse_epoch"
         );
-        let id = self.next_node_id;
-        self.next_node_id += 1;
-        self.nodes.insert(
-            id,
-            NodeEntry {
-                parser_id,
-                raw,
-                reparse_epoch,
-            },
-        );
-        id
+        self.store_node(NodeEntry {
+            parser_id,
+            raw,
+            reparse_epoch,
+        })
+    }
+
+    fn store_node(&mut self, node: NodeEntry) -> u64 {
+        let position = self
+            .nodes
+            .entry(node.parser_id)
+            .or_default()
+            .push(node.raw, node.reparse_epoch);
+        node.parser_id << NODE_POSITION_BITS | position
     }
 
     #[doc(hidden)]
-    pub fn node(&self, id: u64) -> Option<&NodeEntry> {
-        self.nodes.get(&id)
+    pub fn node(&self, id: u64) -> Option<NodeEntry> {
+        let (parser_id, position) = node_id_parts(id);
+        let (raw, reparse_epoch) = self.nodes.get(&parser_id)?.get(position)?;
+        Some(NodeEntry {
+            parser_id,
+            raw,
+            reparse_epoch,
+        })
     }
 
     fn clear_nodes_for_parser(&mut self, parser_id: u64) {
-        self.nodes.retain(|_, entry| entry.parser_id != parser_id);
+        if let Some(nodes) = self.nodes.get_mut(&parser_id) {
+            nodes.clear();
+        }
     }
 
     #[doc(hidden)]
@@ -1120,6 +1277,8 @@ impl TreeSitterManager {
             QueryEntry {
                 language,
                 compiled: None,
+                value: Value::NIL,
+                armed: false,
             },
         );
         id
@@ -1353,16 +1512,9 @@ impl TreeSitterManager {
             self.edit_parser_in_place(parser_id, edits, new_visible);
             Vec::new()
         };
-        for (id, mapped) in updates {
-            match mapped {
-                Some(raw) => {
-                    if let Some(entry) = self.nodes.get_mut(&id) {
-                        entry.raw = raw;
-                    }
-                }
-                None => {
-                    self.nodes.remove(&id);
-                }
+        if let Some(nodes) = self.nodes.get_mut(&parser_id) {
+            for (id, mapped) in updates {
+                nodes.set(node_id_parts(id).1, mapped);
             }
         }
     }
@@ -1396,17 +1548,14 @@ impl TreeSitterManager {
     ) -> (Vec<(u64, ffi::TSNode)>, Vec<(u64, Option<ffi::TSNode>)>) {
         let mut live_nodes = Vec::new();
         let mut stale_removals = Vec::new();
-        for (&id, entry) in &self.nodes {
-            if entry.parser_id != parser_id {
-                continue;
-            }
-            if entry.reparse_epoch != parser_reparse_epoch
-                || (entry.raw.tree as usize) != live_tree_addr
-            {
+        let nodes = self.nodes.get(&parser_id).into_iter();
+        for (position, raw, reparse_epoch) in nodes.flat_map(ParserNodes::iter) {
+            let id = parser_id << NODE_POSITION_BITS | position;
+            if reparse_epoch != parser_reparse_epoch || (raw.tree as usize) != live_tree_addr {
                 stale_removals.push((id, None));
                 continue;
             }
-            live_nodes.push((id, entry.raw));
+            live_nodes.push((id, raw));
         }
         (live_nodes, stale_removals)
     }
@@ -1894,6 +2043,11 @@ impl QueryEntry {
     #[doc(hidden)]
     pub fn set_compiled(&mut self, compiled: Option<EmacsQuery>) {
         self.compiled = compiled;
+    }
+
+    #[doc(hidden)]
+    pub fn set_value(&mut self, value: Value) {
+        self.value = value;
     }
 }
 

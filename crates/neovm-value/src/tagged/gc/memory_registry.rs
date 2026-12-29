@@ -17,6 +17,15 @@ pub struct ReclaimedEphemeronIds {
     pub windows: Vec<u64>,
     pub processes: Vec<crate::heap_types::ProcessId>,
     pub buffers: Vec<crate::value::buffer_vocab::BufferId>,
+    pub native_handles: Vec<NativeHandle>,
+}
+
+/// A record outside the heap that lives as long as the Lisp object naming it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum NativeHandle {
+    TreesitParser(u64),
+    TreesitQuery(u64),
 }
 
 impl TaggedHeap {
@@ -298,7 +307,15 @@ impl TaggedHeap {
         std::mem::take(&mut self.ephemeron_records.reclaimed_window_ids)
     }
 
-    /// Take all four reclaimed-ephemeron id lists atomically so no caller can
+    /// Arm native records whose Lisp objects have no other native root, to
+    /// learn at the end of the next full collection which are unreachable.
+    /// Everything such a record holds is a slot of its object.
+    #[doc(hidden)]
+    pub fn arm_native_handles(&mut self, handles: Vec<(NativeHandle, TaggedValue)>) {
+        self.ephemeron_records.native_handles = handles;
+    }
+
+    /// Take all reclaimed-ephemeron id lists atomically so no caller can
     /// settle a subset and leave stale ids behind.
     #[doc(hidden)]
     pub fn take_reclaimed_ephemeron_ids(&mut self) -> ReclaimedEphemeronIds {
@@ -307,6 +324,7 @@ impl TaggedHeap {
             windows: self.take_reclaimed_window_ids(),
             processes: self.take_reclaimed_process_ids(),
             buffers: self.take_reclaimed_buffer_ids(),
+            native_handles: std::mem::take(&mut self.ephemeron_records.reclaimed_native_handles),
         }
     }
 
@@ -327,6 +345,8 @@ impl TaggedHeap {
         self.ephemeron_records.reclaimed_frame_ids.clear();
         self.ephemeron_records.deleted_window_ephemerons.clear();
         self.ephemeron_records.reclaimed_window_ids.clear();
+        self.ephemeron_records.native_handles.clear();
+        self.ephemeron_records.reclaimed_native_handles.clear();
     }
 
     /// True when no explicit or automatic ephemeron map or reclaimed-id list
@@ -342,6 +362,8 @@ impl TaggedHeap {
             && records.reclaimed_frame_ids.is_empty()
             && records.deleted_window_ephemerons.is_empty()
             && records.reclaimed_window_ids.is_empty()
+            && records.native_handles.is_empty()
+            && records.reclaimed_native_handles.is_empty()
     }
 
     /// Add one Context's slice to this heap's cycle bank.
@@ -856,6 +878,10 @@ pub(crate) struct EphemeronRecords {
     pub(crate) deleted_window_ephemerons: FxHashMap<u64, Vec<TaggedValue>>,
     /// Window ids whose ephemeron keys were unreachable in the last full cycle.
     pub(crate) reclaimed_window_ids: Vec<u64>,
+    /// Native records armed for the next full cycle, with their objects.
+    pub(crate) native_handles: Vec<(NativeHandle, TaggedValue)>,
+    /// Native records whose objects were unreachable in the last full cycle.
+    pub(crate) reclaimed_native_handles: Vec<NativeHandle>,
 }
 
 #[cfg(test)]

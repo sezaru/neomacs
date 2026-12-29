@@ -2498,7 +2498,7 @@ mod gc_statistics;
 mod memory_inventory;
 mod memory_registry;
 #[doc(hidden)]
-pub use memory_registry::ReclaimedEphemeronIds;
+pub use memory_registry::{NativeHandle, ReclaimedEphemeronIds};
 mod pacing_census;
 mod string_pacing;
 pub(crate) use pacing_census::{SerialHashTableStorageCharge, note_serial_backing_growth};

@@ -2048,6 +2048,7 @@ impl TaggedHeap {
         self.reclaim_unreached_killed_buffers();
         self.reclaim_unreached_deleted_frames();
         self.reclaim_unreached_deleted_windows();
+        self.reclaim_unreached_native_handles();
         (finalizer_us, weak_us)
     }
 
@@ -2372,6 +2373,15 @@ impl TaggedHeap {
         for id in unreached.into_keys() {
             self.process_registry.remove(&id);
             self.ephemeron_records.reclaimed_process_ids.push(id);
+        }
+    }
+
+    fn reclaim_unreached_native_handles(&mut self) {
+        let handles = std::mem::take(&mut self.ephemeron_records.native_handles);
+        for (handle, value) in handles {
+            if !self.is_value_marked(value) {
+                self.ephemeron_records.reclaimed_native_handles.push(handle);
+            }
         }
     }
 

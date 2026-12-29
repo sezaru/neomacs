@@ -3978,6 +3978,9 @@ pub fn builtin_treesit_query_compile(
     let language_sym = parse_symbol_arg("treesit-query-compile", &language, eval.symbol_mode())?;
     let id = eval.treesit.insert_query(language_sym);
     let value = runtime::make_query_value(id, language, query);
+    if let Some(entry) = eval.treesit.query_mut(id) {
+        entry.set_value(value);
+    }
     if eager {
         ensure_query_compiled(eval, value)?;
     }

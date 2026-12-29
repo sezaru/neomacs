@@ -360,3 +360,109 @@ fn treesit_resolve_language_symbol_roots_heap_language_across_maybe_quit_gc() {
         );
     });
 }
+
+fn native_counts(eval: &super::super::eval::Context) -> (usize, usize) {
+    eval.treesit.native_record_counts_for_test()
+}
+
+fn json_parser_in(eval: &mut super::super::eval::Context, name: &str) -> Value {
+    eval.eval_str(&format!(
+        "(progn (set-buffer (get-buffer-create {name:?})) (insert \"[1, 2]\"))"
+    ))
+    .expect("fill the buffer");
+    let parser = builtin_treesit_parser_create(eval, &[Value::symbol("json")]).expect("parser");
+    builtin_treesit_parser_root_node(eval, &[parser]).expect("parse");
+    parser
+}
+
+/// Go home and kill the buffer NAME.
+fn kill_named(eval: &mut super::super::eval::Context, name: &str) {
+    let id = eval
+        .eval_str(&format!(
+            "(progn (set-buffer treesit-test-home) (get-buffer {name:?}))"
+        ))
+        .expect("find the buffer")
+        .as_buffer_id()
+        .expect("a buffer");
+    assert!(eval.edit.buffers.kill_buffer(id));
+    eval.forget_buffer_redisplay_revisions(&[id]);
+}
+
+#[test]
+fn a_collection_drops_the_parsers_and_queries_lisp_no_longer_holds() {
+    crate::test_utils::init_test_tracing();
+    let (mut eval, _) = eval_with_json_parser("[]");
+    let home = eval.eval_str("(buffer-name)").expect("name");
+    eval.set_variable("treesit-test-home", home);
+    let held = json_parser_in(&mut eval, "held");
+    eval.set_variable("treesit-test-held", held);
+    let node = builtin_treesit_parser_root_node(&mut eval, &[held]).expect("node");
+    eval.set_variable("treesit-test-node", node);
+    json_parser_in(&mut eval, "lost");
+    let deleted = json_parser_in(&mut eval, "deleted");
+    builtin_treesit_parser_delete(&mut eval, &[deleted]).expect("delete");
+    json_parser_in(&mut eval, "live");
+    let query = [Value::symbol("json"), Value::string("(array) @a"), Value::T];
+    builtin_treesit_query_compile(&mut eval, &query).expect("query");
+    let kept_query = builtin_treesit_query_compile(&mut eval, &query).expect("query");
+    eval.set_variable("treesit-test-query", kept_query);
+    kill_named(&mut eval, "lost");
+    assert_eq!(native_counts(&eval), (5, 2));
+
+    eval.gc_collect_exact();
+    assert_eq!(
+        native_counts(&eval),
+        (3, 1),
+        "the first buffer's, the held one and the live buffer's stay"
+    );
+    let held_id = runtime::parser_id(held).expect("parser id");
+    assert!(eval.treesit.parser(held_id).is_some());
+    assert!(
+        !builtin_treesit_node_type(&mut eval, &[node])
+            .expect("type")
+            .is_nil()
+    );
+
+    kill_named(&mut eval, "held");
+    eval.gc_collect_exact();
+    assert_eq!(native_counts(&eval).0, 3, "Lisp still holds this parser");
+    eval.set_variable("treesit-test-held", Value::NIL);
+    eval.set_variable("treesit-test-node", Value::NIL);
+    eval.set_variable("treesit-test-query", Value::NIL);
+    eval.gc_collect_exact();
+    assert_eq!(native_counts(&eval), (2, 0));
+    let live = eval
+        .eval_str("(progn (set-buffer \"live\") (treesit-parser-list))")
+        .expect("list");
+    assert!(runtime::is_parser(live.cons_car()));
+}
+
+#[test]
+fn automatic_collections_drop_lost_parsers_and_keep_the_held_ones() {
+    crate::test_utils::init_test_tracing();
+    let (mut eval, _) = eval_with_json_parser("[]");
+    eval.eval_str("(setq treesit-test-home (buffer-name))")
+        .expect("name");
+    // SAFETY: this test owns the Context on its own thread.
+    unsafe { eval.tagged_heap_mut() }.set_gc_threshold(64);
+    let held = json_parser_in(&mut eval, "held");
+    eval.set_variable("treesit-test-held", held);
+    kill_named(&mut eval, "held");
+    for round in 0..40 {
+        json_parser_in(&mut eval, "lost");
+        kill_named(&mut eval, "lost");
+        for _ in 0..8 {
+            eval.eval_str("(make-list 64 0)").expect("alloc");
+            eval.gc_safe_point();
+        }
+        let language = eval
+            .eval_str("(treesit-parser-language treesit-test-held)")
+            .expect("the held parser answers");
+        assert_eq!(language, Value::symbol("json"), "round {round}");
+    }
+    assert!(
+        native_counts(&eval).0 < 30,
+        "{} of 42 parsers left",
+        native_counts(&eval).0
+    );
+}

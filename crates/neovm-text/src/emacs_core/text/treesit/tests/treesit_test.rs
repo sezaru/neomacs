@@ -169,49 +169,37 @@ fn walk_edit_node_collection_filters_stale_reparse_epoch_and_tree_ptr() {
         tree,
     };
 
-    manager.nodes.insert(
-        10,
-        NodeEntry {
-            parser_id: 1,
-            raw: raw_for(live_tree_ptr, 0x100),
-            reparse_epoch: 2,
-        },
-    );
-    manager.nodes.insert(
-        11,
-        NodeEntry {
-            parser_id: 1,
-            raw: raw_for(live_tree_ptr, 0x200),
-            reparse_epoch: 1, // stale reparse_epoch
-        },
-    );
-    manager.nodes.insert(
-        12,
-        NodeEntry {
-            parser_id: 1,
-            raw: raw_for(stale_tree_ptr, 0x300),
-            reparse_epoch: 2, // stale tree pointer
-        },
-    );
-    manager.nodes.insert(
-        13,
-        NodeEntry {
-            parser_id: 2, // unrelated parser
-            raw: raw_for(stale_tree_ptr, 0x400),
-            reparse_epoch: 1,
-        },
-    );
+    let id10 = manager.store_node(NodeEntry {
+        parser_id: 1,
+        raw: raw_for(live_tree_ptr, 0x100),
+        reparse_epoch: 2,
+    });
+    let id11 = manager.store_node(NodeEntry {
+        parser_id: 1,
+        raw: raw_for(live_tree_ptr, 0x200),
+        reparse_epoch: 1, // stale reparse_epoch
+    });
+    let id12 = manager.store_node(NodeEntry {
+        parser_id: 1,
+        raw: raw_for(stale_tree_ptr, 0x300),
+        reparse_epoch: 2, // stale tree pointer
+    });
+    let unrelated = manager.store_node(NodeEntry {
+        parser_id: 2, // unrelated parser
+        raw: raw_for(stale_tree_ptr, 0x400),
+        reparse_epoch: 1,
+    });
 
     let (live_nodes, mut stale_removals) =
         manager.collect_nodes_for_walk_edit(1, 2, live_tree_ptr as usize);
     stale_removals.sort_by_key(|(id, _)| *id);
 
     assert_eq!(live_nodes.len(), 1);
-    assert_eq!(live_nodes[0].0, 10);
+    assert_eq!(live_nodes[0].0, id10);
     assert_eq!(live_nodes[0].1.id, 0x100 as *const std::ffi::c_void);
     assert_eq!(stale_removals.len(), 2);
-    assert_eq!(stale_removals[0].0, 11);
+    assert_eq!(stale_removals[0].0, id11);
     assert!(stale_removals[0].1.is_none());
-    assert_eq!(stale_removals[1].0, 12);
+    assert_eq!(stale_removals[1].0, id12);
     assert!(stale_removals[1].1.is_none());
 }

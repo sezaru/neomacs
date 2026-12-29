@@ -80,6 +80,8 @@ impl<'ctx> ExplicitEphemeronGcGuard<'ctx> {
             (*heap).arm_deleted_frame_ephemerons(deleted_frames_arm.frame_ephemerons);
             (*heap).arm_deleted_window_ephemerons(deleted_frames_arm.window_ephemerons);
         }
+        let native_handles = ctx.arm_native_handles_for_gc();
+        unsafe { (*heap).arm_native_handles(native_handles) };
         Self {
             ctx,
             heap,
@@ -115,6 +117,7 @@ impl<'ctx> ExplicitEphemeronGcGuard<'ctx> {
             .edit
             .buffers
             .commit_reclaimed_killed_buffers(&reclaimed.buffers);
+        self.ctx.release_native_handles(&reclaimed.native_handles);
         self.ctx.retained_frame_pins.clear();
     }
 }
@@ -133,6 +136,7 @@ impl Drop for ExplicitEphemeronGcGuard<'_> {
         self.ctx
             .processes
             .abandon_armed_retired_processes(&self.armed_processes);
+        self.ctx.treesit.keep_armed_handles();
         self.ctx.edit.buffers.abandon_armed_killed_buffers();
         self.ctx.retained_frame_pins.clear();
     }
@@ -2429,6 +2433,18 @@ impl Context {
         Ok(collector)
     }
 
+    fn arm_native_handles_for_gc(&mut self) -> Vec<(neovm_value::tagged::gc::NativeHandle, Value)> {
+        let buffers = &self.edit.buffers;
+        self.treesit
+            .arm_unowned_handles(|id| buffers.get(id).is_some())
+    }
+
+    fn release_native_handles(&mut self, unreached: &[neovm_value::tagged::gc::NativeHandle]) {
+        let buffers = &self.edit.buffers;
+        self.treesit
+            .release_handles(unreached, |id| buffers.get(id).is_some());
+    }
+
     /// Arm retired processes, killed buffers, and deleted frames/windows as
     /// ephemerons for an automatic major GC cycle before it seeds its roots.
     ///
@@ -2461,7 +2477,12 @@ impl Context {
             |id| unsafe { (*heap).registered_frame_value(id) },
             |id| unsafe { (*heap).registered_window_value(id) },
         );
-        if processes.is_empty() && buffers.is_empty() && frames_arm.armed.is_empty() {
+        let native_handles = self.arm_native_handles_for_gc();
+        if processes.is_empty()
+            && buffers.is_empty()
+            && frames_arm.armed.is_empty()
+            && native_handles.is_empty()
+        {
             return;
         }
         if !frames_arm.armed.is_empty() {
@@ -2487,6 +2508,7 @@ impl Context {
             if !frames_arm.window_ephemerons.is_empty() {
                 (*heap).arm_deleted_window_ephemerons(frames_arm.window_ephemerons);
             }
+            (*heap).arm_native_handles(native_handles);
         }
         // SAFETY: same exclusive extent as above.
         let armed_generation = unsafe { (*heap).gc_collections() };
@@ -2593,8 +2615,10 @@ impl Context {
                     &reclaimed.windows,
                     window_still_registered,
                 );
+                self.release_native_handles(&reclaimed.native_handles);
             }
             AutomaticEphemeronSettlement::Abandoned => {
+                self.treesit.keep_armed_handles();
                 self.processes
                     .abandon_armed_retired_processes(&batch.processes);
                 self.edit.buffers.abandon_armed_killed_buffers();
