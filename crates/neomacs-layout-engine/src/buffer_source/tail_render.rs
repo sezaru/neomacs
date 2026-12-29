@@ -275,6 +275,7 @@ impl<'a> BufferSourceTailRequestContext<'a> {
             buf_access,
         )
         .with_wrap_mode(self.params.wrap_mode)
+        .with_max_row_chars(self.params.display_line_scan_budget_chars())
         .with_tall_point_row_context(TallPointRowScrollContext {
             default_line_height: self.char_height.round().max(1.0) as i64,
             scroll_step: self.params.scroll_step,

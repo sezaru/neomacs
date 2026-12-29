@@ -389,6 +389,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     scroll_policy: ScrollPolicy,
     scroll_margin: ScrollMargin,
     wrap_mode: LineWrapMode,
+    max_row_chars: Option<usize>,
     tall_point_row_context: Option<TallPointRowScrollContext>,
     forward_viewport_measurement: Option<&'a ForwardViewportMeasurement>,
     buf_access: &'a RustBufferAccess<'buf, B>,
@@ -990,6 +991,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             scroll_policy,
             scroll_margin,
             wrap_mode: LineWrapMode::Wrap,
+            max_row_chars: None,
             tall_point_row_context: None,
             forward_viewport_measurement,
             buf_access,
@@ -1010,6 +1012,13 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     #[inline]
     pub(crate) fn with_wrap_mode(mut self, wrap_mode: LineWrapMode) -> Self {
         self.wrap_mode = wrap_mode;
+        self
+    }
+
+    /// The number of characters that no display row of this window exceeds.
+    #[inline]
+    pub(crate) fn with_max_row_chars(mut self, chars: usize) -> Self {
+        self.max_row_chars = Some(chars);
         self
     }
 
@@ -1390,6 +1399,21 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         (idx > 0).then_some(idx)
     }
 
+    /// Whether the text between the laid-out rows and point holds a line too
+    /// long for one row. Its newlines then undercount its rows, and scrolling by
+    /// that count would lay the window out again for every row or two on the way
+    /// to point. GNU's `move_it_to` (src/xdisp.c:19437-19441) counts the rows.
+    fn hidden_text_must_wrap(&self, first_hidden: i64, newlines: i64) -> bool {
+        self.wrap_mode == LineWrapMode::Wrap
+            && self.scroll_policy.search_limit_lines() > 0
+            && self.max_row_chars.is_some_and(|row_chars| {
+                self.point_charpos.saturating_sub(first_hidden)
+                    > newlines
+                        .saturating_add(1)
+                        .saturating_mul(i64::try_from(row_chars).unwrap_or(i64::MAX))
+            })
+    }
+
     fn scroll_down_from_available_rows(
         &self,
         point_lisp: LispCharPos1,
@@ -1423,6 +1447,16 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                     self.scroll_policy.search_limit_lines(),
                     text,
                 );
+                if bounded && self.hidden_text_must_wrap(first_hidden, extra_lines) {
+                    return ForwardViewportMeasurement::begin(
+                        self.rows,
+                        crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
+                            self.window_start,
+                        ),
+                        self.scroll_policy,
+                        self.scroll_margin,
+                    );
+                }
                 (laid_out_rows + extra_lines, bounded)
             }
             None => return ViewportDecision::Keep,

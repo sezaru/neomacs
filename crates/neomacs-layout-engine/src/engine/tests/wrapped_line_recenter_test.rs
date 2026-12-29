@@ -105,6 +105,45 @@ fn recentering_below_wrapped_lines_takes_one_walk_and_centres_point() {
     );
 }
 
+/// Under `scroll-conservatively` GNU `try_scrolling` measures the rows down to
+/// point (src/xdisp.c:19437-19445), gives up past the limit, and recenters. A
+/// line with no newline between the window and point must not look one row away.
+#[test]
+fn conservative_scrolling_to_the_end_of_a_long_wrapped_line_recenters() {
+    let text = format!("{}\nlast\n", "x".repeat(60_000));
+    let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 640, 400);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    eval.eval_str("(setq scroll-conservatively 10)").unwrap();
+    engine.layout_frame_rust(&mut eval, frame);
+    let window_rows = text_rows(&eval, frame, window).len();
+
+    eval.eval_str("(goto-char 60001)").unwrap();
+    probe::reset();
+    engine.layout_frame_rust(&mut eval, frame);
+    let attempts = probe::attempts();
+    let rows = text_rows(&eval, frame, window);
+    let point_row = rows
+        .iter()
+        .position(|row| {
+            row.start_buffer_pos.unwrap().as_i64() <= 60_001
+                && 60_001 <= row.end_buffer_pos.unwrap().as_i64()
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "point must be visible after redisplay; window-start {} after {attempts} walks",
+                window_start(&eval, frame, window)
+            )
+        });
+    assert!(
+        attempts <= 4,
+        "one jump laid the window out {attempts} times"
+    );
+    assert!(
+        point_row.abs_diff(window_rows / 2) <= 1,
+        "point must be centred: row {point_row} of {window_rows}"
+    );
+}
+
 #[test]
 fn forward_line_through_wrapped_lines_recenters_by_display_rows() {
     const STEPS: usize = 200;
