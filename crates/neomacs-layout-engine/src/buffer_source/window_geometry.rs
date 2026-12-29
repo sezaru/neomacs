@@ -570,6 +570,38 @@ impl BufferWindowGeometryRequest {
     }
 }
 
+/// The columns of the line-number field, with the spaces around the number.
+/// `line_index` counts the lines above the one the numbers are planned from.
+pub(crate) fn line_number_field_columns(
+    mode: DisplayLineNumbersMode,
+    current_absolute: bool,
+    min_width: Option<i64>,
+    max_rows: usize,
+    canonical_columns: i64,
+    line_index: impl FnOnce() -> i64,
+) -> i32 {
+    // GNU maybe_produce_line_number bounds the number by the viewport's
+    // matrix rows, even when the buffer ends before that bound. Logical
+    // indices here are zero-based, matching its this_line and pt_lnum.
+    let rows = i64::try_from(max_rows.max(1)).unwrap_or(i64::MAX);
+    let relative = matches!(
+        mode,
+        DisplayLineNumbersMode::Relative | DisplayLineNumbersMode::Visual
+    );
+    let max_number = if relative && !current_absolute {
+        rows.saturating_sub(2)
+    } else {
+        line_index().saturating_add(rows).saturating_sub(1)
+    };
+    let digits = max_number.max(1).to_string().len() as i64;
+    let minimum = min_width
+        .map(|width| width.clamp(1, canonical_columns.saturating_sub(7).max(1)))
+        .unwrap_or(0);
+    i32::try_from(digits.max(minimum))
+        .unwrap_or(i32::MAX)
+        .saturating_add(2)
+}
+
 impl BufferWindowLocalDisplayPolicy {
     /// Build buffer-local display policy under the window snapshot's semantic
     /// gates.
@@ -613,36 +645,24 @@ impl BufferWindowLocalDisplayPolicy {
         if !self.line_numbers_enabled() {
             return 0;
         }
-        // GNU maybe_produce_line_number bounds the number by the viewport's
-        // matrix rows, even when the buffer ends before that bound. Logical
-        // indices here are zero-based, matching its this_line and pt_lnum.
-        let rows = i64::try_from(max_rows.max(1)).unwrap_or(i64::MAX);
-        let relative = matches!(
-            self.line_number_mode,
-            DisplayLineNumbersMode::Relative | DisplayLineNumbersMode::Visual
-        );
-        let max_number = if relative && !self.line_number_current_absolute {
-            rows.saturating_sub(2)
+        let position = if self.line_number_mode == DisplayLineNumbersMode::Visual {
+            point_charpos
         } else {
-            let position = if self.line_number_mode == DisplayLineNumbersMode::Visual {
-                point_charpos
-            } else {
-                window_start
-            };
-            let index = access.count_lines(
-                self.line_number_count_begin(access),
-                access.charpos_to_bytepos(position),
-            );
-            index.saturating_add(rows).saturating_sub(1)
+            window_start
         };
-        let digits = max_number.max(1).to_string().len() as i64;
-        let minimum = self
-            .line_number_min_width
-            .map(|width| width.clamp(1, canonical_columns.saturating_sub(7).max(1)))
-            .unwrap_or(0);
-        i32::try_from(digits.max(minimum))
-            .unwrap_or(i32::MAX)
-            .saturating_add(2)
+        line_number_field_columns(
+            self.line_number_mode,
+            self.line_number_current_absolute,
+            self.line_number_min_width,
+            max_rows,
+            canonical_columns,
+            || {
+                access.count_lines(
+                    self.line_number_count_begin(access),
+                    access.charpos_to_bytepos(position),
+                )
+            },
+        )
     }
 
     fn line_number_count_begin<B: LayoutBufferView>(self, access: &RustBufferAccess<'_, B>) -> i64 {

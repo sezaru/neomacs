@@ -11,7 +11,7 @@ use neovm_core::window::{FrameId, WindowDisplaySnapshot, WindowId, WindowLayoutQ
 fn gui_text_frame(text: &str) -> (Context, FrameId, BufferId, WindowId, LayoutEngine) {
     let (mut eval, frame_id, buf_id, window_id) = super::incr_editing_frame(text, 800, 320);
     // Ensure GUI window-system is active so `ParkedGuiFrameFonts` and
-    // `direct_text_extent` engage.
+    // `plain_rows` engage.
     if let Some(frame) = eval.frame_manager_mut().get_mut(frame_id) {
         frame.set_window_system(Some(Value::symbol("neo")));
     }
@@ -154,7 +154,7 @@ fn direct_text_extent_matches_canonical_bit_for_bit_1182() {
                       end: i64,
                       width: Option<usize>,
                       height: Option<std::num::NonZeroUsize>| {
-        let hits_before = engine.direct_text_extent_hits;
+        let hits_before = engine.plain_row_hits;
         let direct = engine
             .query_window_layout(
                 eval,
@@ -170,7 +170,7 @@ fn direct_text_extent_matches_canonical_bit_for_bit_1182() {
             )
             .expect("direct TextExtentGeometry query");
         assert_eq!(
-            engine.direct_text_extent_hits,
+            engine.plain_row_hits,
             hits_before + 1,
             "{label}: expected direct_text_extent fast path to hit"
         );
@@ -303,7 +303,7 @@ fn direct_text_extent_matches_canonical_bit_for_bit_1182() {
         // Re-warm parked fonts after changing `device_scale_factor`.
         let attempt = engine.redisplay_frame_attempt(&mut eval, frame_id);
         assert!(matches!(attempt, FrameLayoutAttempt::Prepared(_)));
-        let hits_before = engine.direct_text_extent_hits;
+        let hits_before = engine.plain_row_hits;
         let direct = engine
             .query_window_layout(
                 &mut eval,
@@ -318,7 +318,7 @@ fn direct_text_extent_matches_canonical_bit_for_bit_1182() {
                 },
             )
             .expect("direct fractional overline query");
-        assert_eq!(engine.direct_text_extent_hits, hits_before + 1);
+        assert_eq!(engine.plain_row_hits, hits_before + 1);
         let canonical = engine
             .query_window_layout(
                 &mut eval,
@@ -355,7 +355,7 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
          end: i64,
          width: Option<usize>,
          height: Option<std::num::NonZeroUsize>| {
-            let hits_before = engine.direct_text_extent_hits;
+            let hits_before = engine.plain_row_hits;
             let query = engine
                 .query_window_layout(
                     eval,
@@ -371,7 +371,7 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
                 )
                 .expect("TextExtentGeometry query with hazard");
             assert_eq!(
-                engine.direct_text_extent_hits, hits_before,
+                engine.plain_row_hits, hits_before,
                 "{label}: direct_text_extent must fail closed to canonical layout"
             );
             let canonical = engine
@@ -414,22 +414,7 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
         );
     }
 
-    // 2. Tabs and non-ASCII characters.
-    {
-        let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("a\tb");
-        assert_falls_back_and_matches(
-            "tab-char",
-            &mut eval,
-            frame_id,
-            buf_id,
-            window_id,
-            &mut engine,
-            1,
-            4,
-            None,
-            None,
-        );
-    }
+    // 2. Non-ASCII characters.
     {
         let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("café");
         assert_falls_back_and_matches(
@@ -669,7 +654,7 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
     }
     {
         let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("\n");
-        let hits_before = engine.direct_text_extent_hits;
+        let hits_before = engine.plain_row_hits;
         let query = engine
             .query_window_layout(
                 &mut eval,
@@ -685,7 +670,7 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
             )
             .expect("zero-width TextExtentGeometry");
         assert_eq!(
-            engine.direct_text_extent_hits, hits_before,
+            engine.plain_row_hits, hits_before,
             "width = Some(0) must fail closed to canonical"
         );
         let canonical = engine

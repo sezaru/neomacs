@@ -10,8 +10,9 @@ use neovm_core::emacs_core::xdisp::XdispContextExt;
 use neovm_core::window::display::WindowDisplayContextExt;
 mod cursor_geometry_log;
 mod diagnostic_knobs;
-mod direct_text_extent;
+mod far_position;
 mod leaf_cursor_checkpoint;
+mod plain_rows;
 mod window_input_ownership;
 use neovm_core::window::DisplayFrameExt;
 use neovm_core::window::DisplayFrameManagerExt;
@@ -1638,7 +1639,9 @@ pub struct LayoutEngine {
     #[cfg(test)]
     prepared_gui_fonts_misses: usize,
     #[cfg(test)]
-    direct_text_extent_hits: usize,
+    plain_row_hits: usize,
+    #[cfg(test)]
+    far_position_hits: usize,
     /// Last accepted layout per window, used by cursor, scroll, and edit
     /// replay. Speculative attempts never replace this state.
     retained_window_matrices: rustc_hash::FxHashMap<DisplayWindowId, RetainedWindowMatrix>,
@@ -3629,7 +3632,9 @@ impl LayoutEngine {
             #[cfg(test)]
             prepared_gui_fonts_misses: 0,
             #[cfg(test)]
-            direct_text_extent_hits: 0,
+            plain_row_hits: 0,
+            #[cfg(test)]
+            far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
             #[cfg(test)]
@@ -3744,7 +3749,9 @@ impl LayoutEngine {
             #[cfg(test)]
             prepared_gui_fonts_misses: 0,
             #[cfg(test)]
-            direct_text_extent_hits: 0,
+            plain_row_hits: 0,
+            #[cfg(test)]
+            far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
             #[cfg(test)]
@@ -9385,27 +9392,10 @@ impl LayoutEngine {
         >,
     ) -> Result<neovm_core::window::WindowLayoutQuery, neovm_core::window::WindowLayoutQueryFailure>
     {
-        if let neovm_core::window::WindowLayoutQueryScope::TextExtentGeometry {
-            buffer,
-            start,
-            end,
-            width,
-            height,
-        } = scope
-            && let direct_text_extent::DirectTextExtentOutcome::Measured(query) = self
-                .try_direct_text_extent_geometry(
-                    evaluator,
-                    direct_text_extent::DirectTextExtentRequest {
-                        frame_id,
-                        window_id,
-                        buffer_id: buffer,
-                        start,
-                        end,
-                        width,
-                        height,
-                    },
-                )
-        {
+        if let Some(query) = self.try_plain_row_geometry(evaluator, frame_id, window_id, scope) {
+            return Ok(query);
+        }
+        if let Some(query) = self.try_far_position(evaluator, frame_id, window_id, scope) {
             return Ok(query);
         }
         let text_extent = matches!(

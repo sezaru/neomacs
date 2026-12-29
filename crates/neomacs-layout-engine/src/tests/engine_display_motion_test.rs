@@ -8271,7 +8271,7 @@ fn gui_row_geometry_scope_stays_full_presentation_20934() {
         window::{SnapshotContentKind, WindowLayoutQueryScope},
     };
 
-    let (mut eval, frame, window) = position_query_fixture("alpha\nbeta\ngamma\n", 640, 320);
+    let (mut eval, frame, window) = position_query_fixture("älpha\nbeta\ngamma\n", 640, 320);
     let mut engine = LayoutEngine::new();
     let rows_geom = engine
         .query_window_layout(
@@ -8289,7 +8289,7 @@ fn gui_row_geometry_scope_stays_full_presentation_20934() {
     assert_eq!(
         rows_geom.content_kind,
         SnapshotContentKind::FullPresentation,
-        "GUI RowGeometry (vertical-motion) must stay FullPresentation"
+        "a laid-out GUI RowGeometry (vertical-motion) must stay FullPresentation"
     );
     let rows_until = engine
         .query_window_layout(
@@ -8308,7 +8308,7 @@ fn gui_row_geometry_scope_stays_full_presentation_20934() {
     assert_eq!(
         rows_until.content_kind,
         SnapshotContentKind::FullPresentation,
-        "GUI RowGeometryUntil (vertical-motion) must stay FullPresentation"
+        "a laid-out GUI RowGeometryUntil (vertical-motion) must stay FullPresentation"
     );
 }
 

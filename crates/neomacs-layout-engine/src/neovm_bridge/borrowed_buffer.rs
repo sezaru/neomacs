@@ -68,6 +68,13 @@ impl<'a> BorrowedLayoutBuffer<'a> {
         }
     }
 
+    /// The same view for a reader that no automatic composition can affect.
+    pub(crate) fn without_automatic_compositions(mut self) -> Self {
+        self.spans.clear();
+        self.automatic_composition_capture_end = None;
+        self
+    }
+
     pub(crate) fn with_window_display_table(mut self, table: Value) -> Self {
         self.window_display_table = (!table.is_nil()).then_some(table);
         self

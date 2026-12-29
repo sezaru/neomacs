@@ -145,7 +145,7 @@ impl DisplayLineNumbersSymbol {
 }
 
 impl DisplayLineNumbersMode {
-    fn from_lisp_value(value: Option<Value>) -> Self {
+    pub(crate) fn from_lisp_value(value: Option<Value>) -> Self {
         match value {
             // GNU dispatches only the two special symbols
             // (`xdisp.c` maybe_produce_line_number: `EQ (..., Qrelative)`
@@ -3677,11 +3677,28 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
         byte_limit: i64,
         n: usize,
     ) -> Option<i64> {
-        let bounds =
-            clamped_layout_emacs_byte_range(self.buffer, byte_from, byte_limit.min(self.zv()))?;
         if n == 0 {
+            let bounds =
+                clamped_layout_emacs_byte_range(self.buffer, byte_from, byte_limit.min(self.zv()))?;
             return Some(bounds.start().get() as i64);
         }
+        let mut remaining = n;
+        self.find_preserved_newline_within(byte_from, byte_limit, |_| {
+            remaining -= 1;
+            remaining == 0
+        })
+    }
+
+    /// [`Self::find_nth_preserved_newline_within`] for the first preserved
+    /// newline that `accept` takes. It sees them all, in order.
+    pub(crate) fn find_preserved_newline_within(
+        &self,
+        byte_from: i64,
+        byte_limit: i64,
+        mut accept: impl FnMut(EmacsBytePos) -> bool,
+    ) -> Option<i64> {
+        let bounds =
+            clamped_layout_emacs_byte_range(self.buffer, byte_from, byte_limit.min(self.zv()))?;
         // GNU `get_next_display_element` (`src/xdisp.c:8488-8513`): if the
         // active display table remaps `?\n` without a trailing `?\n` (e.g. `[]`
         // or `[? ]`), raw newlines join lines instead of breaking display rows.
@@ -3706,7 +3723,6 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
         ];
         let check_overlays = overlay_lookup_relevant.iter().any(|&relevant| relevant);
         let mut start = bounds.start();
-        let mut remaining = n;
         while start < bounds.end() {
             let mut offset = start.get();
             let result = self.buffer.layout_try_for_each_emacs_byte_range_chunk(
@@ -3782,8 +3798,7 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
                         if skip_to > pos {
                             return Err((false, skip_to));
                         }
-                        remaining -= 1;
-                        if remaining == 0 {
+                        if accept(pos) {
                             return Err((true, after));
                         }
                     }

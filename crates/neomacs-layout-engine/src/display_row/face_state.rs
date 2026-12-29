@@ -781,6 +781,23 @@ pub(crate) fn resolve_gui_ascii_face_metrics(
     })
 }
 
+/// The space width of the font `face` selects, which sets its tab stops.
+pub(crate) fn gui_face_space_width(
+    service: &mut FontMetricsService,
+    face_id: FaceId,
+    face: &ResolvedFace,
+) -> Option<f32> {
+    let default_family = neomacs_display_protocol::face::default_font_family();
+    let selection = realized_selection_for_resolved_face(
+        Some(&*service),
+        face_id,
+        face,
+        default_family.as_ref(),
+    );
+    let width = service.font_metrics_for_selection(selection).space_width;
+    (width.is_finite() && width > 0.0).then_some(width)
+}
+
 /// Zero-allocation printable-ASCII measurement for `GUI_ROW_GEOMETRY_ONLY` on
 /// classified plain-text segments (`!has_tab && !has_wide && composed.is_empty()`).
 ///
