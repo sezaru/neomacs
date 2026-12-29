@@ -10,7 +10,7 @@
 use super::Context;
 use super::protocol::DisplayHost;
 use super::protocol::image_catalog::{
-    ImageAnimationInvalidation, ImageInvalidation, ImageLookup, ImageResolveRequest,
+    ImageAnimationInvalidation, ImageCatalog, ImageInvalidation, ImageLookup, ImageResolveRequest,
     ImageSyncResolution,
 };
 use crate::host_effect::encoded;
@@ -20,7 +20,7 @@ use crate::host_effect::image_host::{
 };
 use std::time::Duration;
 
-use neomacs_display_protocol::ImageSizeLimit;
+use neomacs_display_protocol::{ImageLayoutExtent, ImageSizeLimit};
 use neovm_value::error::{Flow, signal};
 use neovm_value::value::Value;
 
@@ -261,6 +261,42 @@ impl Context {
             other => Err(host_error_flow(format!(
                 "Display host answered image resolve with unexpected reply: {other:?}"
             ))),
+        }
+    }
+
+    /// Measure an image without decoding it, when its header allows that.
+    pub fn image_host_measure_undecoded(
+        &mut self,
+        request: &ImageResolveRequest,
+        limit: ImageSizeLimit,
+    ) -> Option<ImageLayoutExtent> {
+        self.ask_local_image_catalog("image_host::measure_undecoded", |catalog| {
+            catalog.measure_undecoded(request, limit)
+        })?
+    }
+
+    /// Whether an image's header shows it to be one still picture.
+    pub fn image_host_is_known_still(&mut self, request: &ImageResolveRequest) -> bool {
+        self.ask_local_image_catalog("image_host::is_known_still", |catalog| {
+            catalog.is_known_still(request)
+        })
+        .unwrap_or(false)
+    }
+
+    /// A question that only saves a decode. A routed owner always gets `None`
+    /// and pays for the full resolve.
+    fn ask_local_image_catalog<R>(
+        &mut self,
+        site: &'static str,
+        ask: impl FnOnce(&dyn ImageCatalog) -> R,
+    ) -> Option<R> {
+        match self.host_route_tier() {
+            super::HostRouteTier::LocalMain => self
+                .with_reclaim_suspended_for_display_host(site, |host| host.image_catalog().map(ask))
+                .flatten(),
+            super::HostRouteTier::NoHost
+            | super::HostRouteTier::RoutedGreen(_)
+            | super::HostRouteTier::RoutedParallel(_) => None,
         }
     }
 

@@ -112,7 +112,8 @@ pub use x11_monitors::X11MonitorTracker;
 /// Header-only image geometry, for placing an image whose pixels have not been
 /// decoded yet (see `neomacs_renderer_wgpu::image_probe`).
 pub use neomacs_renderer_wgpu::image_probe::{
-    ImageProbeSource, probe_image_layout, probe_image_layout_for_frame,
+    ImageProbeSource, is_still_picture, probe_admitted_image_layout, probe_image_layout,
+    probe_image_layout_for_frame,
 };
 
 /// Rows of an image whose decode is still running, as published by

@@ -605,7 +605,7 @@ impl WgpuRenderer {
                     );
                     continue;
                 }
-                let Some(cached) = self.caches.image.get(*image_id) else {
+                let Some((texture_id, cached)) = self.caches.image.drawable(*image_id) else {
                     continue;
                 };
                 let draw = inline_image_rect(
@@ -649,10 +649,10 @@ impl WgpuRenderer {
                     clipped_height
                 );
                 self.media_budget
-                    .touch(crate::media_budget::MediaType::Image, image_id.get());
+                    .touch(crate::media_budget::MediaType::Image, texture_id.get());
                 // Create vertices for image quad (white color = no tinting)
                 quads.push(MediaQuad {
-                    id: *image_id,
+                    id: texture_id,
                     vertices: textured_quad_vertices_uv(
                         clipped.draw_x,
                         clipped.draw_y,
@@ -700,7 +700,7 @@ impl WgpuRenderer {
             render_pass.set_pipeline(&self.pipelines.image);
             render_pass.set_vertex_buffer(0, upload.buffer_slice());
             for (i, quad) in quads.iter().enumerate() {
-                if let Some(cached) = self.caches.image.get(quad.id) {
+                if let Some(cached) = self.caches.image.bound(quad.id) {
                     render_pass.set_bind_group(1, &cached.bind_group, &[]);
                     render_pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
                 }

@@ -1346,28 +1346,37 @@ pub fn builtin_image_size_in_context(eval: &mut Context, args: &[Value]) -> Eval
         ));
     };
 
-    let Some((resolved, diagnostics)) =
-        eval.image_host_resolve_sync(request, environment.size_limit())?
-    else {
-        return Err(signal(
-            "error",
-            vec![Value::string("Window system frame should be used")],
-        ));
+    // Zooming measures an image at sizes nobody displays; decoding it at each
+    // of them would block the editor once per size.
+    let limit = environment.size_limit();
+    let measured = match eval.image_host_measure_undecoded(&request, limit) {
+        Some(layout) => Ok(layout),
+        None => {
+            let Some((resolved, diagnostics)) = eval.image_host_resolve_sync(request, limit)?
+            else {
+                return Err(signal(
+                    "error",
+                    vec![Value::string("Window system frame should be used")],
+                ));
+            };
+            log_image_diagnostics(eval, diagnostics);
+            match resolved {
+                ImageSyncResolution::Ready(image) => Ok(image.metadata.layout),
+                other => Err(other),
+            }
+        }
     };
-    log_image_diagnostics(eval, diagnostics);
 
     let pixels = args.get(1).copied().unwrap_or(Value::NIL);
-    match resolved {
-        ImageSyncResolution::Ready(image) => {
+    match measured {
+        Ok(layout) => {
             // GNU `Fimage_size` (`src/image.c:1676-1683`): both pixel and
             // canonical-character units come from the single authoritative
             // `img->width`/`img->height` extent (plus margins/relief), which
             // is the exact extent redisplay and `window-text-pixel-size` use.
             let margins = ImageSpecMargins::from_image_spec(&args[0]);
-            let (width_px, height_px) = margins.add_to_pixel_size(
-                i64::from(image.metadata.layout.width()),
-                i64::from(image.metadata.layout.height()),
-            );
+            let (width_px, height_px) =
+                margins.add_to_pixel_size(i64::from(layout.width()), i64::from(layout.height()));
             if !pixels.is_nil() {
                 return Ok(Value::cons(
                     Value::fixnum(width_px.max(1)),
@@ -1387,7 +1396,7 @@ pub fn builtin_image_size_in_context(eval: &mut Context, args: &[Value]) -> Eval
                 Value::make_float(height_px as f64 / line_height),
             ))
         }
-        ImageSyncResolution::LoadFailed(failed) => {
+        Err(ImageSyncResolution::LoadFailed(failed)) => {
             let extent = failed.failed_extent();
             let width_px = i64::from(extent.width());
             let height_px = i64::from(extent.height());
@@ -1409,13 +1418,13 @@ pub fn builtin_image_size_in_context(eval: &mut Context, args: &[Value]) -> Eval
                 Value::make_float(height_px as f64 / line_height),
             ))
         }
-        ImageSyncResolution::TimedOut { image_id } => Err(signal(
+        Err(ImageSyncResolution::TimedOut { image_id }) => Err(signal(
             "error",
             vec![Value::string(format!(
                 "Timed out waiting for image decode (id {image_id})"
             ))],
         )),
-        ImageSyncResolution::Unsupported => Err(signal(
+        Err(ImageSyncResolution::Ready(_) | ImageSyncResolution::Unsupported) => Err(signal(
             "error",
             vec![Value::string("Invalid image specification")],
         )),
@@ -1989,6 +1998,9 @@ pub fn builtin_image_metadata_in_context(eval: &mut Context, args: &[Value]) -> 
     else {
         return Ok(Value::NIL);
     };
+    if eval.image_host_is_known_still(&request) {
+        return Ok(Value::NIL);
+    }
     let Some((resolved, diagnostics)) =
         eval.image_host_resolve_sync(request, environment.size_limit())?
     else {

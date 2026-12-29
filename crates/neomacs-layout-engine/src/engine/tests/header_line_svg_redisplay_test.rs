@@ -183,6 +183,19 @@ impl ImageCatalog for TimeoutHost {
     }
 }
 
+/// The waits a frame makes for an image that never decodes: long enough for an
+/// icon, then slices between which quit is polled, up to the frame's deadline.
+fn stalled_wait() -> Vec<Duration> {
+    let mut waits = vec![super::SYNC_IMAGE_SETTLE];
+    let mut left = super::SYNC_IMAGE_FRAME_DEADLINE - super::SYNC_IMAGE_SETTLE;
+    while !left.is_zero() {
+        let slice = left.min(super::SYNC_IMAGE_QUIT_POLL);
+        waits.push(slice);
+        left -= slice;
+    }
+    waits
+}
+
 fn bind_mini(eval: &mut neovm_core::emacs_core::Context, frame_id: neovm_core::window::FrameId) {
     let minibuffer = eval
         .buffer_manager_mut()
@@ -730,20 +743,88 @@ fn stalled_decoder_probes_once_on_the_next_redisplay() {
     engine.layout_frame_rust(&mut eval, frame_id);
     assert!(engine.last_frame_display_state.is_some());
     let first: Vec<Duration> = timeouts.lock().expect("timeouts").clone();
-    let slice_count = (super::SYNC_IMAGE_FRAME_DEADLINE.as_millis()
-        / super::SYNC_IMAGE_QUIT_POLL.as_millis()) as usize;
-    assert_eq!(first.len(), slice_count);
-    assert!(
-        first
-            .iter()
-            .all(|timeout| *timeout == super::SYNC_IMAGE_QUIT_POLL)
-    );
+    let slice_count = stalled_wait().len();
+    assert_eq!(first, stalled_wait());
 
     engine.layout_frame_rust(&mut eval, frame_id);
     assert!(engine.last_frame_display_state.is_some());
     let second = timeouts.lock().expect("timeouts");
     assert_eq!(second.len(), slice_count + 1);
     assert_eq!(*second.last().expect("probe"), Duration::ZERO);
+}
+
+#[test]
+fn image_with_a_measured_header_never_holds_up_the_frame() {
+    struct MeasuringHost {
+        waits: Arc<Mutex<Vec<Duration>>>,
+        measured: AtomicBool,
+    }
+    impl DisplayHost for MeasuringHost {
+        fn realize_gui_frame(&mut self, _: GuiFrameHostRequest) -> Result<(), String> {
+            Ok(())
+        }
+        fn resize_gui_frame(&mut self, _: GuiFrameHostRequest) -> Result<(), String> {
+            Ok(())
+        }
+        fn image_catalog(&self) -> Option<&dyn ImageCatalog> {
+            Some(self)
+        }
+        fn resolve_image_sync(
+            &self,
+            _request: &ImageResolveRequest,
+            _limit: ImageSizeLimit,
+            timeout: Duration,
+        ) -> ImageSyncResolution {
+            self.waits.lock().expect("waits").push(timeout);
+            ImageSyncResolution::TimedOut {
+                image_id: ImageId::new(78),
+            }
+        }
+    }
+    impl ImageCatalog for MeasuringHost {
+        fn lookup(&self, _request: ImageResolveRequest, _limit: ImageSizeLimit) -> ImageLookup {
+            let load = test_load(78);
+            ImageLookup::Pending(if self.measured.load(Ordering::Acquire) {
+                PendingImage::resolved(load, ImageLayoutExtent::new(80, 40))
+            } else {
+                PendingImage::new(load, ImageLayoutExtent::new(1, 1))
+            })
+        }
+        fn measure_undecoded(
+            &self,
+            _request: &ImageResolveRequest,
+            _limit: ImageSizeLimit,
+        ) -> Option<ImageLayoutExtent> {
+            self.measured.store(true, Ordering::Release);
+            Some(ImageLayoutExtent::new(80, 40))
+        }
+    }
+
+    let (mut eval, frame_id) = header_image_frame(320);
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    eval.set_display_host(Box::new(MeasuringHost {
+        waits: Arc::clone(&waits),
+        measured: AtomicBool::new(false),
+    }));
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    for _ in 0..2 {
+        engine.layout_frame_rust(&mut eval, frame_id);
+        assert_eq!(*waits.lock().expect("waits"), [super::SYNC_IMAGE_SETTLE]);
+        let header_height = engine
+            .last_frame_display_state
+            .as_ref()
+            .expect("published")
+            .window_matrices
+            .iter()
+            .flat_map(|window| window.matrix.rows.iter())
+            .filter(|row| {
+                row.enabled
+                    && row.role == neomacs_display_protocol::frame_glyphs::GlyphRowRole::HeaderLine
+            })
+            .map(|row| row.height_px)
+            .fold(0.0, f32::max);
+        assert!(header_height >= 40.0, "header is {header_height} px high");
+    }
 }
 
 #[test]
@@ -898,8 +979,7 @@ fn child_frame_redisplay_does_not_clear_another_frames_timed_out_image() {
         .set_window_system(Some(neovm_core::emacs_core::Value::symbol("neo")));
 
     let mut engine = crate::font::metrics::test_catalog::layout_engine();
-    let slice_count = (super::SYNC_IMAGE_FRAME_DEADLINE.as_millis()
-        / super::SYNC_IMAGE_QUIT_POLL.as_millis()) as usize;
+    let slice_count = stalled_wait().len();
 
     engine.layout_frame_rust(&mut eval, frame_a);
     assert_eq!(timeouts.lock().expect("timeouts").len(), slice_count);
@@ -1106,8 +1186,7 @@ fn timed_out_load_survives_later_resolve_pass_and_shares_frame_budget() {
         .set_window_system(Some(neovm_core::emacs_core::Value::symbol("neo")));
 
     let mut engine = crate::font::metrics::test_catalog::layout_engine();
-    let slice_count = (super::SYNC_IMAGE_FRAME_DEADLINE.as_millis()
-        / super::SYNC_IMAGE_QUIT_POLL.as_millis()) as usize;
+    let slice_count = stalled_wait().len();
 
     // Frame 1: pass 1 times out A across `slice_count` slices; pass 2 meets B
     // and must share the remaining (now zero) budget, then resolves B Ready.
@@ -1269,8 +1348,7 @@ fn stalled_load_zero_wait_probe_stays_one_probe_per_redisplay_across_many_frames
         .set_window_system(Some(neovm_core::emacs_core::Value::symbol("neo")));
 
     let mut engine = crate::font::metrics::test_catalog::layout_engine();
-    let slice_count = (super::SYNC_IMAGE_FRAME_DEADLINE.as_millis()
-        / super::SYNC_IMAGE_QUIT_POLL.as_millis()) as usize;
+    let slice_count = stalled_wait().len();
 
     // Frame 1: consumes the initial frame deadline across `slice_count` slices.
     engine.layout_frame_rust(&mut eval, frame_id);

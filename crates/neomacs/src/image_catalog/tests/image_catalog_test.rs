@@ -1367,3 +1367,96 @@ fn image_path_snapshot_matches_live_encode_file_for_japanese_codecs() {
         );
     }
 }
+
+fn blank_image_request() -> ImageResolveRequest {
+    let path = neomacs_infra::workspace_root().join("test/data/image/blank-100x200.png");
+    let mut request = file_request(path.to_str().expect("UTF-8 image fixture"));
+    request.size = ImageSizeSpec::default();
+    request
+}
+
+#[test]
+fn measuring_an_image_reads_its_header_and_decodes_nothing() {
+    use neovm_core::emacs_core::image_catalog::PendingExtent;
+
+    let (cmd_tx, cmd_rx) = neomacs_display_runtime::thread_comm::RenderCommandSender::unbounded();
+    let catalog = test_catalog(cmd_tx, None, Arc::new(ImageRenderState::default()), None);
+    let request = blank_image_request();
+    let mut halved = request.clone();
+    halved.size = ImageSizeSpec::new(AxisSize::AtMost(50), AxisSize::AtMost(100));
+
+    for (request, expected) in [(&request, (100, 200)), (&halved, (50, 100))] {
+        let layout = catalog
+            .measure_undecoded(request, ImageSizeLimit::UNLIMITED)
+            .expect("a PNG header names its size");
+        assert_eq!((layout.width(), layout.height()), expected);
+        assert!(!catalog.has_cached_entry(request));
+    }
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "measuring must not schedule a load"
+    );
+
+    let ImageLookup::Pending(pending) = lookup(&catalog, request) else {
+        panic!("a new image lookup begins pending");
+    };
+    assert_eq!(pending.extent(), PendingExtent::Resolved);
+    assert_eq!(pending.placement().dimensions(), (100, 200));
+}
+
+#[test]
+fn measuring_a_pending_image_settles_its_slot() {
+    use neovm_core::emacs_core::image_catalog::PendingExtent;
+
+    let (cmd_tx, _cmd_rx) = neomacs_display_runtime::thread_comm::RenderCommandSender::unbounded();
+    let catalog = test_catalog(cmd_tx, None, Arc::new(ImageRenderState::default()), None);
+    let request = blank_image_request();
+    let slot = lookup(&catalog, request.clone()).placement().image_id();
+
+    catalog
+        .measure_undecoded(&request, ImageSizeLimit::UNLIMITED)
+        .expect("a PNG header names its size");
+
+    let ImageLookup::Pending(pending) = lookup(&catalog, request) else {
+        panic!("nothing decoded the image");
+    };
+    assert_eq!(pending.placement().image_id(), slot);
+    assert_eq!(pending.extent(), PendingExtent::Resolved);
+    assert_eq!(pending.placement().dimensions(), (100, 200));
+}
+
+#[test]
+fn measuring_leaves_refused_and_unreadable_images_to_the_decoder() {
+    let (cmd_tx, _cmd_rx) = neomacs_display_runtime::thread_comm::RenderCommandSender::unbounded();
+    let catalog = test_catalog(cmd_tx, None, Arc::new(ImageRenderState::default()), None);
+
+    assert_eq!(
+        catalog.measure_undecoded(&blank_image_request(), ImageSizeLimit::from_axis_pixels(64)),
+        None
+    );
+    assert_eq!(
+        catalog.measure_undecoded(
+            &file_request("/nonexistent/neomacs-measure.png"),
+            ImageSizeLimit::UNLIMITED
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_still_pictures_header_answers_for_its_metadata() {
+    let (cmd_tx, cmd_rx) = neomacs_display_runtime::thread_comm::RenderCommandSender::unbounded();
+    let catalog = test_catalog(cmd_tx, None, Arc::new(ImageRenderState::default()), None);
+    let known_still = |file: &str| {
+        let path = neomacs_infra::workspace_root()
+            .join("test/data/image")
+            .join(file);
+        catalog.is_known_still(&file_request(path.to_str().expect("UTF-8 image fixture")))
+    };
+
+    assert!(known_still("blank-100x200.png"));
+    assert!(known_still("black.jpg"));
+    assert!(!known_still("black.gif"), "a GIF may hold more frames");
+    assert!(!known_still("missing.png"));
+    assert!(cmd_rx.try_recv().is_err());
+}

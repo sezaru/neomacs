@@ -179,6 +179,53 @@ pub fn probe_image_layout_for_frame(
     )
 }
 
+/// [`probe_image_layout_for_frame`] for a source nothing has admitted yet.
+///
+/// `None` also covers a source over `limit`: its header names a size the
+/// decoder will refuse, so that size is not the image's.
+#[must_use]
+pub fn probe_admitted_image_layout(
+    source: ImageProbeSource<'_>,
+    frame: ImageFrameIndex,
+    size: ImageSizeSpec,
+    rotation: ImageRotation,
+    realization: ImageRealization,
+    limit: ImageSizeLimit,
+) -> Option<ImageLayoutExtent> {
+    let intrinsic = probe_frame_intrinsic_extent(source, frame)?;
+    limit.permits(intrinsic.native_ceiling()).then(|| {
+        realization
+            .resolve_geometry(size, intrinsic, rotation)
+            .layout()
+    })
+}
+
+/// Whether the header alone proves that `source` is one still picture.
+///
+/// `false` is "not known to be": only formats whose header settles the
+/// question are looked at.
+#[must_use]
+pub fn is_still_picture(source: ImageProbeSource<'_>) -> bool {
+    fn still<R: BufRead + std::io::Seek>(mut reader: R) -> Option<bool> {
+        match image::guess_format(reader.fill_buf().ok()?).ok()? {
+            image::ImageFormat::Jpeg => Some(true),
+            image::ImageFormat::Png => image::codecs::png::PngDecoder::new(reader)
+                .ok()?
+                .is_apng()
+                .ok()
+                .map(|animated| !animated),
+            _ => None,
+        }
+    }
+    catch_unwind(AssertUnwindSafe(|| match source {
+        ImageProbeSource::File(path) => still(BufReader::new(File::open(path).ok()?)),
+        ImageProbeSource::Data(data) => still(std::io::Cursor::new(data)),
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 /// Raster formats read only their header. Animated sources composite to the
 /// canvas the header names, so frame selection cannot change the extent.
 fn file_intrinsic_extent(path: &Path) -> Option<ImageIntrinsicExtent> {

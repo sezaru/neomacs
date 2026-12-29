@@ -1765,7 +1765,7 @@ impl WgpuRenderer {
                         );
                         continue;
                     }
-                    let Some(cached) = self.caches.image.get(*image_id) else {
+                    let Some((texture_id, cached)) = self.caches.image.drawable(*image_id) else {
                         continue;
                     };
                     let translated = Rect::new(*x + offset_x, *y + offset_y, *width, *height);
@@ -1808,7 +1808,7 @@ impl WgpuRenderer {
                         draw_height,
                     );
                     image_quads.push(MediaQuad {
-                        id: *image_id,
+                        id: texture_id,
                         vertices: textured_quad_vertices_uv(
                             clipped.draw_x,
                             clipped.draw_y,
@@ -1855,7 +1855,7 @@ impl WgpuRenderer {
             {
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 for (i, quad) in image_quads.iter().enumerate() {
-                    if let Some(cached) = self.caches.image.get(quad.id) {
+                    if let Some(cached) = self.caches.image.bound(quad.id) {
                         pass.set_bind_group(1, &cached.bind_group, &[]);
                         pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
                     }

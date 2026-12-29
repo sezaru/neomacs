@@ -618,6 +618,14 @@ pub enum ImageCacheEvent {
     },
 }
 
+/// The picture an image shows, whatever its size.
+struct ImageLineage {
+    sequence: ImageSequenceId,
+    rotation: ImageRotation,
+    /// Drawn in this image's place until its own texture is complete.
+    stand_in: Option<ImageId>,
+}
+
 #[derive(Default)]
 struct ImageLoadLifecycle {
     next_attempt: u64,
@@ -873,6 +881,10 @@ pub struct ImageCache {
     pending_dimensions: HashMap<ImageId, ImageLayoutExtent>,
     /// Accounting domain recorded for each in-flight or resident image ID.
     image_domains: HashMap<ImageId, ImageAccountingDomain>,
+    lineages: HashMap<ImageId, ImageLineage>,
+    /// Finished textures flushed while their picture may still be on screen.
+    /// They are out of every account and go once a replacement is complete.
+    afterimages: HashMap<(ImageSequenceId, ImageRotation), (ImageId, CachedImage)>,
     /// CPU ownership moves out before the GPU cache is destroyed.
     decoder: ImageDecoder,
     /// Bind group layout for image textures
@@ -1125,6 +1137,8 @@ impl ImageCache {
             retained_images: RetainedImageSet::default(),
             pending_dimensions: HashMap::new(),
             image_domains: HashMap::new(),
+            lineages: HashMap::new(),
+            afterimages: HashMap::new(),
             decoder,
             bind_group_layout,
             accounting: Vec::new(),
@@ -2321,6 +2335,7 @@ impl ImageCache {
         let image = load.image();
         self.image_domains
             .insert(image, ImageAccountingDomain::EmacsCache);
+        self.record_lineage(image, sequence, rotation);
         // Query dimensions for the pending-image placeholder.
         if let Some(dims) = Self::query_data_intrinsic_extent(&data, &font) {
             self.pending_dimensions.insert(
@@ -2420,6 +2435,7 @@ impl ImageCache {
         let load = self.begin_load(load);
         let image = load.image();
         self.image_domains.insert(image, domain);
+        self.record_lineage(image, sequence, rotation);
         // Query dimensions for the pending-image placeholder.
         if let Some(dims) = Self::query_file_intrinsic_extent(path, &font) {
             self.pending_dimensions.insert(
@@ -3202,6 +3218,68 @@ impl ImageCache {
         Some(cached)
     }
 
+    /// The texture to draw for `image`, and the identity it is bound under.
+    ///
+    /// While `image` is still decoding this is the texture its picture was
+    /// last shown with, at whatever size that was: a zoomed photo or the next
+    /// frame of an animation changes from one picture to the other instead of
+    /// going blank in between. Without one it is the rows decoded so far.
+    pub fn drawable(&self, image: ImageId) -> Option<(ImageId, &CachedImage)> {
+        let own = self.get(image);
+        if own.is_some_and(|cached| cached.filled.is_complete()) {
+            return own.map(|cached| (image, cached));
+        }
+        let Some(lineage) = self.lineages.get(&image) else {
+            return self.bound(image).map(|cached| (image, cached));
+        };
+        lineage
+            .stand_in
+            .and_then(|stand_in| Some((stand_in, self.get(stand_in)?)))
+            .or_else(|| {
+                self.afterimages
+                    .get(&(lineage.sequence, lineage.rotation))
+                    .map(|(flushed, cached)| (*flushed, cached))
+            })
+            .or(own.map(|cached| (image, cached)))
+    }
+
+    /// The texture bound under an identity [`Self::drawable`] returned.
+    pub fn bound(&self, image: ImageId) -> Option<&CachedImage> {
+        self.get(image).or_else(|| {
+            self.afterimages
+                .values()
+                .find_map(|(flushed, cached)| (*flushed == image).then_some(cached))
+        })
+    }
+
+    /// Remember which picture `image` shows, and the finished texture of the
+    /// same picture that was drawn most recently.
+    fn record_lineage(
+        &mut self,
+        image: ImageId,
+        sequence: ImageSequenceId,
+        rotation: ImageRotation,
+    ) {
+        let stand_in = self
+            .lineages
+            .iter()
+            .filter(|(id, lineage)| {
+                **id != image && lineage.sequence == sequence && lineage.rotation == rotation
+            })
+            .filter_map(|(id, _)| Some((*id, self.textures.get(id)?)))
+            .filter(|(_, cached)| cached.filled.is_complete())
+            .max_by_key(|(_, cached)| cached.last_access.get())
+            .map(|(id, _)| id);
+        self.lineages.insert(
+            image,
+            ImageLineage {
+                sequence,
+                rotation,
+                stand_in,
+            },
+        );
+    }
+
     /// Get image dimensions (pending or loaded)
     pub fn get_dimensions(&self, image: ImageId) -> Option<ImageLayoutExtent> {
         // A texture with metadata is a finished decode, and its layout is the
@@ -3257,6 +3335,7 @@ impl ImageCache {
             self.states.insert(image, ImageState::Retiring);
         } else {
             self.image_domains.remove(&image);
+            self.lineages.remove(&image);
             self.states.remove(&image);
         }
     }
@@ -3264,9 +3343,10 @@ impl ImageCache {
     /// Free one image immediately, as GNU's `uncache_image` does for
     /// `image-flush` (`src/image.c:2538-2560`).
     ///
-    /// Unlike [`Self::retire`], the texture, its media-budget charge and its
+    /// Unlike [`Self::retire`], the image, its media-budget charge and its
     /// state are dropped now instead of waiting for the presentation lifetime
-    /// fence; the display realizes the image again on its next lookup.
+    /// fence; the display realizes the image again on its next lookup. Its
+    /// finished pixels only stay to be drawn until that realization is ready.
     pub fn flush(&mut self, image: ImageId) {
         let current = self.loads.current_token(image);
         let is_emacs_cache = self.image_domain(image) == ImageAccountingDomain::EmacsCache;
@@ -3277,8 +3357,14 @@ impl ImageCache {
         }
         self.pending_dimensions.remove(&image);
         self.residency.cancel_retirement(image);
-        self.release(image);
+        let flushed = self.release(image);
         self.image_domains.remove(&image);
+        if let (Some(lineage), Some(cached)) = (self.lineages.remove(&image), flushed)
+            && cached.filled.is_complete()
+        {
+            self.afterimages
+                .insert((lineage.sequence, lineage.rotation), (image, cached));
+        }
     }
 
     /// Publish the complete presentation lifetime fence and release every
@@ -3288,11 +3374,24 @@ impl ImageCache {
         for image in self.residency.take_releasable(&self.retained_images) {
             self.release(image);
             self.image_domains.remove(&image);
+            self.lineages.remove(&image);
         }
+        let (states, lineages, retained) = (&self.states, &self.lineages, &self.retained_images);
+        self.afterimages.retain(|picture, (flushed, _)| {
+            retained.contains(*flushed)
+                || lineages.iter().any(|(image, lineage)| {
+                    (lineage.sequence, lineage.rotation) == *picture
+                        && matches!(
+                            states.get(image),
+                            Some(ImageState::Pending | ImageState::Decoding)
+                        )
+                })
+        });
     }
 
-    fn release(&mut self, image: ImageId) {
-        if let Some(cached) = self.textures.remove(&image) {
+    fn release(&mut self, image: ImageId) -> Option<CachedImage> {
+        let released = self.textures.remove(&image);
+        if let Some(cached) = &released {
             self.sub_memory(cached.memory_size, cached.emacs_memory_size);
             self.accounting
                 .push(crate::media_budget::MediaAccounting::Freed {
@@ -3301,6 +3400,7 @@ impl ImageCache {
                 });
         }
         self.states.remove(&image);
+        released
     }
 
     /// Drain budget accounting events accumulated since the last call.
@@ -3351,6 +3451,8 @@ impl ImageCache {
         self.states.clear();
         self.pending_dimensions.clear();
         self.image_domains.clear();
+        self.lineages.clear();
+        self.afterimages.clear();
         self.total_memory = 0;
         self.emacs_cache_memory = 0;
     }
@@ -3363,3 +3465,7 @@ mod tests;
 #[cfg(test)]
 #[path = "image_cache/tests/clear_admission_test.rs"]
 mod clear_admission_test;
+
+#[cfg(test)]
+#[path = "image_cache/tests/stand_in_test.rs"]
+mod stand_in_test;

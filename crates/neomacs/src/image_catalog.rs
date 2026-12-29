@@ -28,7 +28,8 @@ use neomacs_display_protocol::{
 };
 use neomacs_display_runtime::render_thread::{
     ImageAdmissionTicket, ImageDecodeClient, ImageDecodeTerminal, ImageProbeSource,
-    ImageTerminalProbe, SharedImageRenderState, probe_image_layout_for_frame,
+    ImageTerminalProbe, SharedImageRenderState, is_still_picture, probe_admitted_image_layout,
+    probe_image_layout_for_frame,
 };
 use neomacs_display_runtime::thread_comm::{AssetCommand, RenderCommand, SendTimeoutOutcome};
 use neovm_core::emacs_core::image_catalog::{
@@ -892,6 +893,40 @@ impl ImageCatalog for AsyncImageCatalog {
         AsyncImageCatalog::resolve_sync_within(self, request, limit, timeout)
     }
 
+    fn measure_undecoded(
+        &self,
+        request: &ImageResolveRequest,
+        limit: ImageSizeLimit,
+    ) -> Option<ImageLayoutExtent> {
+        let request = canonical_image_request(request);
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries.get_mut(&request);
+        match &entry {
+            Some(CatalogEntry::Failed(_)) => return None,
+            Some(CatalogEntry::Resident(_) | CatalogEntry::Evicted(_)) => {
+                return entry.map(|entry| entry.placement().layout());
+            }
+            Some(CatalogEntry::Pending(_)) | None => {}
+        }
+        let layout = match self.known_geometry(&request) {
+            Some(layout) => layout,
+            None => {
+                let layout = self.measure_header(&request, limit)?;
+                self.remember_geometry(&request, layout);
+                layout
+            }
+        };
+        if let Some(CatalogEntry::Pending(pending)) = entry {
+            *pending = PendingImage::resolved(pending.load(), layout);
+        }
+        Some(layout)
+    }
+
+    fn is_known_still(&self, request: &ImageResolveRequest) -> bool {
+        self.with_encoded_source(&canonical_image_request(request), is_still_picture)
+            .unwrap_or(false)
+    }
+
     fn lookup_for_display(
         &self,
         request: ImageResolveRequest,
@@ -1464,6 +1499,39 @@ impl AsyncImageCatalog {
                 probed_layout(&poisoned.into_inner(), request, load)
             }
         }
+    }
+
+    /// Read the encoded header on this thread.
+    fn measure_header(
+        &self,
+        request: &ImageResolveRequest,
+        limit: ImageSizeLimit,
+    ) -> Option<ImageLayoutExtent> {
+        self.with_encoded_source(request, |source| {
+            probe_admitted_image_layout(
+                source,
+                request.frame,
+                request.size,
+                request.rotation,
+                request.realization,
+                limit,
+            )
+        })?
+    }
+
+    /// `None` for a file that cannot be found.
+    fn with_encoded_source<R>(
+        &self,
+        request: &ImageResolveRequest,
+        read: impl FnOnce(ImageProbeSource<'_>) -> R,
+    ) -> Option<R> {
+        Some(match &request.source {
+            ImageResolveSource::File(_) => {
+                let path = self.resolve_file_plan(request)?.resolve()?;
+                read(ImageProbeSource::File(&path))
+            }
+            ImageResolveSource::Data(data) => read(ImageProbeSource::Data(data.bytes())),
+        })
     }
 
     /// Geometry already resolved for this image by any of its frames.

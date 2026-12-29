@@ -891,6 +891,28 @@ pub trait ImageCatalog {
         ImageSyncResolution::Unsupported
     }
 
+    /// The layout `request` will have, when that is known without decoding it:
+    /// from an earlier load, or from the encoded header.
+    ///
+    /// This may read the header from disk, so a redisplay walk must not call
+    /// it. It schedules nothing: measuring an image at a size nobody displays
+    /// must not decode it at that size. `None` leaves the answer, including
+    /// every failure and its diagnostic, to [`Self::resolve_sync`].
+    fn measure_undecoded(
+        &self,
+        _request: &ImageResolveRequest,
+        _limit: ImageSizeLimit,
+    ) -> Option<ImageLayoutExtent> {
+        None
+    }
+
+    /// Whether `request` is known, without decoding it, to be one still
+    /// picture: `image-metadata` then has nothing to report. `false` means
+    /// "ask the decoder". The same caller rule as [`Self::measure_undecoded`].
+    fn is_known_still(&self, _request: &ImageResolveRequest) -> bool {
+        false
+    }
+
     /// [`Self::lookup`] that hands the request back only when the result is
     /// still [`ImageLookup::Pending`]. The default may clone `request`. A
     /// catalog with a cache should move a terminal hit and clone only the

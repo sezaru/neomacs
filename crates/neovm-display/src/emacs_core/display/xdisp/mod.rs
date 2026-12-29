@@ -4046,7 +4046,13 @@ fn image_element_extent(
         // (`window-text-pixel-size` / `string-pixel-width`). When the catalog
         // only has a cold Pending placeholder, resolve metadata synchronously
         // to match GNU's `lookup_image` (`src/xdisp.c:32444`).
-        if matches!(lookup, super::image_catalog::ImageLookup::Pending(_))
+        if let super::image_catalog::ImageLookup::Pending(pending) = &lookup
+            && let Some(layout) = eval.image_host_measure_undecoded(&request, limit)
+        {
+            lookup = super::image_catalog::ImageLookup::Pending(
+                super::image_catalog::PendingImage::resolved(pending.load(), layout),
+            );
+        } else if matches!(lookup, super::image_catalog::ImageLookup::Pending(_))
             && let Some((resolved, diagnostics)) = eval.image_host_resolve_sync(request, limit)?
         {
             super::image::log_image_diagnostics(eval, diagnostics);

@@ -181,6 +181,11 @@ const MAX_SYNC_IMAGE_RESOLVE_PASSES: usize = 8;
 /// this deadline is remembered and probed with a zero wait next frame.
 const SYNC_IMAGE_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long one frame waits for the pixels of images whose size the header
+/// already tells. Icons decode within it and appear with their text; a photo
+/// does not, and must not hold up the frame it is in.
+const SYNC_IMAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Quit is polled between slices of [`SYNC_IMAGE_FRAME_DEADLINE`].
 const SYNC_IMAGE_QUIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -2008,17 +2013,29 @@ enum PendingImageDecodeRetry {
     Abort,
 }
 
+type SyncImageAnswer = Result<
+    Option<(
+        neovm_core::emacs_core::image_catalog::ImageSyncResolution,
+        Vec<String>,
+    )>,
+    neovm_core::Flow,
+>;
+
+fn sync_image_timed_out(answer: &SyncImageAnswer) -> bool {
+    matches!(
+        answer,
+        Ok(Some((
+            neovm_core::emacs_core::image_catalog::ImageSyncResolution::TimedOut { .. },
+            _,
+        )))
+    )
+}
+
 enum RedisplayImageWait {
     /// The host returned a resolution, an unhosted owner, or a host `Flow`.
-    Resolved(
-        Result<
-            Option<(
-                neovm_core::emacs_core::image_catalog::ImageSyncResolution,
-                Vec<String>,
-            )>,
-            neovm_core::Flow,
-        >,
-    ),
+    Resolved(SyncImageAnswer),
+    /// The size is known, and the decode goes on without this frame.
+    Measured,
     /// `maybe_quit` raised. Always deferred; never stored as a host fault.
     Interrupt(neovm_core::Flow),
 }
@@ -3199,6 +3216,10 @@ impl LayoutEngine {
                     still_timed_out.remove_load(&load);
                     note_sync_image_resolution(lisp_ledger, &mut still_timed_out, load, resolution);
                 }
+                RedisplayImageWait::Measured => {
+                    still_timed_out.remove_load(&load);
+                    lisp_ledger.resolved_sync_images.insert(load);
+                }
                 RedisplayImageWait::Resolved(Ok(None)) => {
                     still_timed_out.remove_load(&load);
                     lisp_ledger
@@ -3277,28 +3298,36 @@ impl LayoutEngine {
             }
             ImageWaitProbe::Fresh => {}
         }
-        loop {
+        let settle = SYNC_IMAGE_SETTLE.saturating_sub(SYNC_IMAGE_FRAME_DEADLINE - *frame_budget);
+        let started = std::time::Instant::now();
+        let settled = evaluator.image_host_resolve_sync_within(request, limit, settle);
+        if !sync_image_timed_out(&settled) {
+            *frame_budget = frame_budget.saturating_sub(started.elapsed().min(settle));
+            return RedisplayImageWait::Resolved(settled);
+        }
+        *frame_budget = frame_budget.saturating_sub(settle);
+        if let Err(flow) = evaluator.maybe_quit() {
+            return RedisplayImageWait::Interrupt(flow);
+        }
+        if evaluator
+            .image_host_measure_undecoded(request, limit)
+            .is_some()
+        {
+            return RedisplayImageWait::Measured;
+        }
+        let mut resolution = settled;
+        while sync_image_timed_out(&resolution) && !frame_budget.is_zero() {
             let slice = std::cmp::min(*frame_budget, SYNC_IMAGE_QUIT_POLL);
-            if slice.is_zero() {
-                return RedisplayImageWait::Resolved(evaluator.image_host_resolve_sync_within(
-                    request,
-                    limit,
-                    std::time::Duration::ZERO,
-                ));
-            }
             *frame_budget = frame_budget.saturating_sub(slice);
-            match evaluator.image_host_resolve_sync_within(request, limit, slice) {
-                Ok(Some((
-                    neovm_core::emacs_core::image_catalog::ImageSyncResolution::TimedOut { .. },
-                    _,
-                ))) if !frame_budget.is_zero() => {
-                    if let Err(flow) = evaluator.maybe_quit() {
-                        return RedisplayImageWait::Interrupt(flow);
-                    }
-                }
-                other => return RedisplayImageWait::Resolved(other),
+            resolution = evaluator.image_host_resolve_sync_within(request, limit, slice);
+            if sync_image_timed_out(&resolution)
+                && !frame_budget.is_zero()
+                && let Err(flow) = evaluator.maybe_quit()
+            {
+                return RedisplayImageWait::Interrupt(flow);
             }
         }
+        RedisplayImageWait::Resolved(resolution)
     }
 
     /// Whether `window_id`'s retained rows still show a load whose decode
@@ -9569,6 +9598,13 @@ impl LayoutEngine {
                 // Main's QSBR participant across `DisplayHost::resolve_image_sync`.
                 let mut resolve_flow_aborted = false;
                 for (load, request, limit) in next_batch {
+                    if evaluator
+                        .image_host_measure_undecoded(&request, limit)
+                        .is_some()
+                    {
+                        query_lisp_ledger.resolved_sync_images.insert(load);
+                        continue;
+                    }
                     match evaluator.image_host_resolve_sync(request, limit) {
                         Ok(Some((resolution, diagnostics))) => {
                             evaluator.log_image_diagnostics(diagnostics);
