@@ -492,6 +492,16 @@ fn concat_multibyte_result(
     })
 }
 
+/// The propertized strings of a `concat`, with their character offsets.
+type ConcatSources = smallvec::SmallVec<[(Value, usize); 4]>;
+
+fn concat_string_bytes(args: &[Value]) -> usize {
+    args.iter()
+        .filter_map(|arg| arg.as_lisp_string())
+        .map(|string| string.sbytes())
+        .sum()
+}
+
 /// `concat`'s core, probe-free: the body of the subr wrapper's
 /// `perf_trace` closure, with its helper functions hoisted to module
 /// level. `#[inline]` keeps the probe frame flat across the crate
@@ -504,13 +514,16 @@ pub fn concat_impl(args: &[Value]) -> EvalResult {
             arg.as_lisp_string()
                 .is_some_and(|string| string.is_multibyte())
         });
-        let mut combined = Vec::new();
-        let mut string_sources: Vec<(Value, usize)> = Vec::new();
+        // With room for the NUL the string appends.
+        let mut combined = Vec::with_capacity(1 + concat_string_bytes(args));
+        let mut string_sources = ConcatSources::new();
         let mut result_chars = 0usize;
         let mut count_kind = crate::heap_types::StringCharacterCountKind::Computed;
         for arg in args {
             if let Some(string) = arg.as_lisp_string() {
-                string_sources.push((*arg, result_chars));
+                if string.has_intervals() {
+                    string_sources.push((*arg, result_chars));
+                }
                 result_chars = checked_concat_chars(result_chars, string.schars())?;
                 if string.character_count_kind()
                     == crate::heap_types::StringCharacterCountKind::Supplied
@@ -538,15 +551,11 @@ pub fn concat_impl(args: &[Value]) -> EvalResult {
         dest_multibyte |= concat_arg_makes_multibyte(*arg)?;
     }
 
-    let preallocated_len = args.iter().fold(0usize, |acc, arg| match arg.kind() {
-        ValueKind::String => acc + arg.as_lisp_string().map(|ls| ls.sbytes()).unwrap_or(0),
-        _ => acc,
-    });
-    let mut result: Vec<u8> = Vec::with_capacity(preallocated_len);
+    let mut result: Vec<u8> = Vec::with_capacity(1 + concat_string_bytes(args));
     let mut result_chars = 0usize;
     let mut count_kind = crate::heap_types::StringCharacterCountKind::Computed;
     // Track string sources with their character offsets for property preservation.
-    let mut string_sources: Vec<(Value, usize)> = Vec::new();
+    let mut string_sources = ConcatSources::new();
 
     for arg in args {
         match arg.kind() {
