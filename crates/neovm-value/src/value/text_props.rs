@@ -8482,6 +8482,32 @@ impl TextPropertyTable {
         }
     }
 
+    /// The backward twin of [`Self::for_each_interval_from_char_pos`]: the
+    /// interval holding the character before `pos`, then every earlier one.
+    /// Text past the last interval has none, so a walk from there starts with
+    /// an interval that ends before `pos`.
+    pub fn for_each_interval_before_char_pos<'a, F>(&'a self, pos: CharPos0, mut f: F)
+    where
+        F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'a>) -> bool,
+    {
+        let Some(before) = pos.get().checked_sub(1) else {
+            return;
+        };
+        let seat = self
+            .intervals
+            .find_id(CharPos0::new(before))
+            .or_else(|| self.intervals.last_interval());
+        for (start, end, node) in self.intervals.reverse_cursor_from(seat) {
+            if !f(
+                start,
+                end,
+                BorrowedIntervalPlist::new(self, start, node.plist, Some(node.watched_props)),
+            ) {
+                return;
+            }
+        }
+    }
+
     pub fn next_interval_boundary_after_char_pos(&self, pos: CharPos0) -> Option<CharPos0> {
         self.next_interval_boundary_raw(pos)
     }

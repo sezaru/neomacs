@@ -5754,6 +5754,7 @@ impl TaggedValue {
 
 /// `eq` — identity comparison (pointer equality for heap types).
 /// Characters are fixnums, so `(eq ?A 65)` is `t` (same bit pattern).
+#[inline]
 pub fn eq_value(left: &Value, right: &Value) -> bool {
     left.bits() == right.bits()
 }

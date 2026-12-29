@@ -178,11 +178,6 @@ fn buffer_char_to_emacs_byte_pos(buf: &Buffer, char_pos: CharPos0) -> EmacsByteP
 }
 
 #[inline]
-fn buffer_char_to_byte_pos(buf: &Buffer, char_pos: CharPos0) -> usize {
-    buffer_char_to_emacs_byte_pos(buf, char_pos).get()
-}
-
-#[inline]
 fn buffer_end_emacs_byte_pos(buf: &Buffer) -> EmacsBytePos {
     buf.total_emacs_byte_end_pos()
 }
@@ -4151,6 +4146,58 @@ impl SinglePropertyWalk {
     }
 }
 
+/// The property's value in one interval; `None` is text that no interval
+/// covers, which holds the nil plist.
+fn resolve_interval_property(
+    resolver: &CharPropertyResolver<'_>,
+    plist: Option<BorrowedIntervalPlist<'_>>,
+) -> Value {
+    match plist {
+        Some(plist) => resolver.resolve_borrowed_interval_plist(plist),
+        None => resolver.resolve_interval_properties(DirectCharProperties::default(), |_| None),
+    }
+    .unwrap_or(Value::NIL)
+}
+
+/// The shared walk of `previous-single-property-change`: the value to compare
+/// with is the one before `start_pos`, and every interval start below it is a
+/// boundary, compared with the interval that ends there.
+fn walk_previous_single_property_change<T, W>(
+    resolver: &CharPropertyResolver<'_>,
+    start_pos: CharPos0,
+    limit: Option<i64>,
+    to_elisp: T,
+    walk: W,
+) -> SinglePropertyWalk
+where
+    T: Fn(CharPos0) -> i64,
+    W: FnOnce(CharPos0, &mut dyn FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool),
+{
+    let mut here: Option<(Value, CharPos0)> = None;
+    let mut outcome = SinglePropertyWalk::Exhausted;
+    walk(start_pos, &mut |start, end, plist| {
+        let (here_val, boundary) = match here {
+            Some(here) => here,
+            None if end < start_pos => (resolve_interval_property(resolver, None), end),
+            None => {
+                here = Some((resolve_interval_property(resolver, Some(plist)), start));
+                return true;
+            }
+        };
+        let lisp_pos = to_elisp(boundary);
+        if limit.is_some_and(|lim| lisp_pos <= lim) {
+            return false;
+        }
+        if !eq_value(&here_val, &resolve_interval_property(resolver, Some(plist))) {
+            outcome = SinglePropertyWalk::ChangedAt(lisp_pos);
+            return false;
+        }
+        here = Some((here_val, start));
+        true
+    });
+    outcome
+}
+
 /// The shared walk of `next-single-property-change` over a string's or a
 /// buffer's intervals (char positions; `to_elisp` renders one for Lisp).
 ///
@@ -4171,13 +4218,8 @@ where
     T: Fn(CharPos0) -> i64,
     W: FnOnce(CharPos0, &mut dyn FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool),
 {
-    let resolve = |plist: Option<BorrowedIntervalPlist<'_>>| {
-        match plist {
-            Some(plist) => resolver.resolve_borrowed_interval_plist(plist),
-            None => resolver.resolve_interval_properties(DirectCharProperties::default(), |_| None),
-        }
-        .unwrap_or(Value::NIL)
-    };
+    let resolve =
+        |plist: Option<BorrowedIntervalPlist<'_>>| resolve_interval_property(resolver, plist);
     let mut here_val: Option<Value> = None;
     let mut last_end = start_pos;
     let mut outcome: Option<SinglePropertyWalk> = None;
@@ -4220,25 +4262,6 @@ where
     }
 }
 
-/// Byte position of the character immediately preceding `byte_pos`.
-///
-/// GNU's `previous-single-property-change` inspects the property of the
-/// character *before* a position/boundary using a one-*character* step
-/// (`position - 1`, since GNU works in character positions).  In a multibyte
-/// buffer that character can be several bytes back, so a one-*byte* decrement
-/// would land mid-character and trip the Emacs-char-boundary assertion in
-/// `emacs_byte_pos_to_char_pos`.  `byte_pos` must already be a character
-/// boundary (validated points and interval boundaries always are).
-#[doc(hidden)]
-pub fn emacs_byte_pos_of_preceding_char(buf: &Buffer, byte_pos: EmacsBytePos) -> EmacsBytePos {
-    if byte_pos <= EmacsBytePos::ZERO {
-        return EmacsBytePos::ZERO;
-    }
-    let char_pos = buf.emacs_byte_pos_to_char_pos_clamped(byte_pos);
-    let prev_char = char_pos.saturating_sub_len(CharLen::new(1));
-    EmacsBytePos::new(buffer_char_to_byte_pos(buf, prev_char))
-}
-
 /// (previous-single-property-change POS PROP &optional OBJECT LIMIT)
 ///
 /// `previous-single-property-change` as registered: fixed arity 4, called straight off the bytecode
@@ -4266,6 +4289,12 @@ pub(crate) fn builtin_previous_single_property_change_in_state<'a, Vars: EditVar
     let pos = expect_integer_or_marker_in_buffers(buffers, &args[0])?;
     let prop = expect_property_key(&args[1])?;
 
+    let limit = match args.get(3) {
+        Some(v) if !v.is_nil() => Some(expect_integer_or_marker_in_buffers(buffers, v)?),
+        _ => None,
+    };
+    let resolver = CharPropertyResolver::snapshot(vars, buffers, prop);
+
     if let Some(str_val) = is_string_object(args.get(2)) {
         let s = str_val
             .as_lisp_string()
@@ -4279,94 +4308,29 @@ pub(crate) fn builtin_previous_single_property_change_in_state<'a, Vars: EditVar
             }
         };
         let char_pos = validate_string_char_pos_raw(s, pos, args[0])?;
-        let (limit_pos, limit_val) = match args.get(3) {
-            Some(v) if !v.is_nil() => {
-                let lim_int = expect_integer_or_marker_in_buffers(buffers, v)?;
-                (Some(lim_int), Some(lim_int))
-            }
-            _ => (None, None),
-        };
-        let ref_char = char_pos.saturating_sub_len(CharLen::new(1));
-        let current_val = lookup_string_text_property(vars, buffers, &table, ref_char.get(), prop);
-        let mut cursor = char_pos;
-        while let Some(prev) = table.previous_interval_boundary_before_char_pos(cursor) {
-            if let Some(lim) = limit_pos
-                && (prev.get() as i64) <= lim
-            {
-                return Ok(match limit_val {
-                    Some(lv) => Value::fixnum(lv),
-                    None => Value::NIL,
-                });
-            }
-            let check = prev.saturating_sub_len(CharLen::new(1));
-            let new_val = lookup_string_text_property(vars, buffers, &table, check.get(), prop);
-            let changed = !eq_value(&current_val, &new_val);
-            if changed {
-                return Ok(Value::fixnum(string_char_to_elisp_pos(s, prev)));
-            }
-            if prev == CharPos0::ZERO {
-                break;
-            }
-            cursor = if prev < cursor {
-                prev
-            } else {
-                prev.saturating_sub_len(CharLen::new(1))
-            };
-        }
-        return Ok(match limit_val {
-            Some(lv) => Value::fixnum(lv),
-            None => Value::NIL,
-        });
+        let outcome = walk_previous_single_property_change(
+            &resolver,
+            char_pos,
+            limit,
+            |pos| string_char_to_elisp_pos(s, pos),
+            |pos, f| table.for_each_interval_before_char_pos(pos, f),
+        );
+        return Ok(outcome.into_value(limit));
     }
 
     let buf_id = resolve_text_property_buffer_id_in_buffers(buffers, args.get(2))?;
-
     let buf = buffers
         .get(buf_id)
         .ok_or_else(|| signal("error", vec![Value::string("Buffer does not exist")]))?;
-
     let byte_pos = validate_buffer_property_point_emacs_byte_pos_raw(buf, pos, args[0])?;
-    let (limit_pos, limit_val) = match args.get(3) {
-        Some(v) if !v.is_nil() => {
-            let lim_int = expect_integer_or_marker_in_buffers(buffers, v)?;
-            (Some(lim_int), Some(lim_int))
-        }
-        _ => (Some(buf.point_min_lisp_char_pos().as_i64()), None),
-    };
-
-    let ref_byte = emacs_byte_pos_of_preceding_char(buf, byte_pos);
-    let current_val = lookup_buffer_text_property(vars, buffers, buf, ref_byte.get(), prop);
-    let mut cursor = byte_pos;
-
-    while let Some(prev) = buf.text_props_previous_interval_boundary_before_emacs_byte_pos(cursor) {
-        if let Some(lim) = limit_pos
-            && byte_to_elisp_pos(buf, prev) <= lim
-        {
-            return Ok(match limit_val {
-                Some(lv) => Value::fixnum(lv),
-                None => Value::NIL,
-            });
-        }
-        let check = emacs_byte_pos_of_preceding_char(buf, prev);
-        let new_val = lookup_buffer_text_property(vars, buffers, buf, check.get(), prop);
-        let changed = !eq_value(&current_val, &new_val);
-        if changed {
-            return Ok(Value::fixnum(byte_to_elisp_pos(buf, prev)));
-        }
-        if prev == EmacsBytePos::ZERO {
-            break;
-        }
-        cursor = if prev < cursor {
-            prev
-        } else {
-            emacs_byte_pos_of_preceding_char(buf, prev)
-        };
-    }
-
-    Ok(match limit_val {
-        Some(lv) => Value::fixnum(lv),
-        None => Value::NIL,
-    })
+    let outcome = walk_previous_single_property_change(
+        &resolver,
+        buf.emacs_byte_pos_to_char_pos_clamped(byte_pos),
+        Some(limit.unwrap_or_else(|| buf.point_min_lisp_char_pos().as_i64())),
+        |pos| pos.to_lisp().as_i64(),
+        |pos, f| buf.text_props_for_each_interval_before_char_pos(pos, f),
+    );
+    Ok(outcome.into_value(limit))
 }
 
 /// (next-property-change POS &optional OBJECT LIMIT)

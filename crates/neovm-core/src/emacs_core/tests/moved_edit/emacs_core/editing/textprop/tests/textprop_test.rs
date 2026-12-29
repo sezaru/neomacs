@@ -1990,6 +1990,49 @@ fn previous_single_property_change_coalesces_backward_and_reports_point_min() {
     );
 }
 
+/// Every position, limit and narrowing of random texts against the definition:
+/// step back while the character before has the same value.
+#[test]
+fn previous_single_property_change_matches_a_walk_over_characters() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"
+(let ((case 0) bad)
+  (random "previous-single-property-change")
+  (put 'psp-category 'p 'from-category)
+  (while (and (< case 60) (not bad))
+    (setq case (1+ case))
+    (widen) (erase-buffer)
+    (dotimes (_ (1+ (random 40))) (insert (aref "aé漢\nz" (random 5))))
+    (dotimes (_ (random 9))
+      (let ((from (1+ (random (point-max)))) (to (1+ (random (point-max)))))
+        (put-text-property (min from to) (max from to)
+                           (aref [p q category] (random 3)) (aref [nil a b psp-category] (random 4)))))
+    (dolist (string '(nil t))
+      (let ((text (buffer-string)))
+        (when (and (not string) (> (point-max) 4)) (narrow-to-region 2 (- (point-max) 1)))
+        (let* ((object (and string text))
+               (min (if string 0 (point-min))) (max (if string (length text) (point-max)))
+               (pos min))
+          (while (<= pos max)
+            (dolist (limit (list nil min (/ (+ min pos) 2) pos))
+              (let* ((at pos)
+                     (here (and (> pos min) (get-text-property (1- pos) 'p object))))
+                (while (and (> at min) (eq (get-text-property (1- at) 'p object) here))
+                  (setq at (1- at)))
+                (let ((want (cond ((or (= at min) (and limit (<= at limit))) limit) (t at)))
+                      (got (previous-single-property-change pos 'p object limit)))
+                  (unless (or bad (eq want got))
+                    (setq bad (list case text object (list pos limit) 'want want 'got got))))))
+            (setq pos (1+ pos)))))))
+  (prin1-to-string bad))"#,
+        )
+        .expect("compare with the walk over characters");
+    assert_eq!(result.as_utf8_str(), Some("nil"));
+}
+
 #[test]
 fn next_single_property_change_nil_when_none() {
     crate::test_utils::init_test_tracing();

@@ -4934,22 +4934,21 @@ impl Buffer {
             .text_props_for_each_interval_from_char_pos(pos.min(self.total_char_end_pos()), f)
     }
 
+    /// See `TextPropertyTable::for_each_interval_before_char_pos`.
+    pub fn text_props_for_each_interval_before_char_pos<F>(&self, pos: CharPos0, f: F)
+    where
+        F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
+    {
+        self.text
+            .text_props_for_each_interval_before_char_pos(pos.min(self.total_char_end_pos()), f)
+    }
+
     pub fn text_props_next_interval_boundary_after_emacs_byte_pos(
         &self,
         pos: EmacsBytePos,
     ) -> Option<EmacsBytePos> {
         self.text
             .text_props_next_interval_boundary_after_emacs_byte_pos(
-                self.clamped_emacs_byte_pos(pos),
-            )
-    }
-
-    pub(crate) fn text_props_previous_interval_boundary_before_emacs_byte_pos(
-        &self,
-        pos: EmacsBytePos,
-    ) -> Option<EmacsBytePos> {
-        self.text
-            .text_props_previous_interval_boundary_before_emacs_byte_pos(
                 self.clamped_emacs_byte_pos(pos),
             )
     }

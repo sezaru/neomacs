@@ -3712,6 +3712,17 @@ impl BufferText {
             .for_each_interval_from_char_pos(pos, f)
     }
 
+    /// See `TextPropertyTable::for_each_interval_before_char_pos`.
+    pub fn text_props_for_each_interval_before_char_pos<F>(&self, pos: CharPos0, f: F)
+    where
+        F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
+    {
+        self.storage
+            .borrow()
+            .text_props
+            .for_each_interval_before_char_pos(pos, f)
+    }
+
     pub(crate) fn text_props_next_interval_boundary_after_emacs_byte_pos(
         &self,
         pos: EmacsBytePos,
@@ -3726,22 +3737,6 @@ impl BufferText {
                 .next_interval_boundary_after_char_pos(char_pos)
         };
         next.map(|next| self.char_pos_to_emacs_byte_pos(next))
-    }
-
-    pub(crate) fn text_props_previous_interval_boundary_before_emacs_byte_pos(
-        &self,
-        pos: EmacsBytePos,
-    ) -> Option<EmacsBytePos> {
-        let char_pos = self
-            .byte_range_to_char_range(EmacsByteRange::new(pos, pos))
-            .start();
-        let prev = {
-            self.storage
-                .borrow()
-                .text_props
-                .previous_interval_boundary_before_char_pos(char_pos)
-        };
-        prev.map(|prev| self.char_pos_to_emacs_byte_pos(prev))
     }
 
     pub(crate) fn text_props_append_shifted_at_emacs_byte_pos(
