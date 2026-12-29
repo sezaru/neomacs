@@ -2355,6 +2355,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
     pub(crate) fn hidden_hscroll_cursor_for_slot(
         &mut self,
         slot: &crate::display_row::builder::DisplayRowGlyphSlot,
+        byte_idx: usize,
         geometry: &DisplayRowGeometryState,
     ) -> Option<crate::display_cursor::CapturedCursorInfo> {
         use crate::display_cursor::{
@@ -2368,10 +2369,6 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
         {
             return None;
         }
-        let crate::display_item::DisplaySourcePosition::Buffer { byte_pos, .. } = slot.source()
-        else {
-            return None;
-        };
         let primitive = slot.cursor_primitive_admission()?.primitive();
         let face = self
             .output_render
@@ -2400,7 +2397,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
                 background: face.background,
             },
             CapturedCursorPlacement::from_row_text_position(
-                geometry.text_position(slot.x_px(), byte_pos.get(), slot.col()),
+                geometry.text_position(slot.x_px(), byte_idx, slot.col()),
                 CapturedCursorSlotWidth::Explicit(primitive.width_px),
                 primitive.stretch_like,
             ),

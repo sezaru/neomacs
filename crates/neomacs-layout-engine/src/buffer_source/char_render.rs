@@ -641,7 +641,11 @@ fn render_display_table_vector_and_apply<
                 })
                 && let Some(cursor) = state
                     .source_render
-                    .hidden_hscroll_cursor_for_slot(slot, state.row_build.row_geometry)
+                    .hidden_hscroll_cursor_for_slot(
+                        slot,
+                        source_step_char.start_byte_idx(),
+                        state.row_build.row_geometry,
+                    )
             {
                 // Keep the same pending-row lifetime as a visible vector head;
                 // a later vector newline can still move ownership to its tail.

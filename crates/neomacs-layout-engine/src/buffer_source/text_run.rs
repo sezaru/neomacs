@@ -143,6 +143,7 @@ impl BufferSourceTextRunRenderRequest {
             active_face_state,
             &self.geometry,
             self.point_charpos,
+            self.text_origin,
             &append_progress,
             source_render,
         );
@@ -246,6 +247,7 @@ fn capture_whole_text_run_cursor_if_point<FS: crate::neovm_bridge::FaceServices>
     active_face_state: &DisplayRowActiveFaceState,
     geometry: &DisplayRowGeometryState,
     point_charpos: i64,
+    text_origin: DisplaySourceTextOrigin,
     append_progress: &DisplayRowAppendProgress,
     source_render: &mut TextRowSourceRenderState<'_, FS>,
 ) {
@@ -261,21 +263,29 @@ fn capture_whole_text_run_cursor_if_point<FS: crate::neovm_bridge::FaceServices>
     let Some(slot) = slot else {
         return;
     };
+    let DisplaySourcePosition::Buffer {
+        byte_pos, char_pos, ..
+    } = slot.source()
+    else {
+        return;
+    };
+    let Some(source) = text_origin.position_from_buffer(byte_pos, char_pos) else {
+        return;
+    };
     if slot.is_left_hscroll_hidden() {
-        if let Some(cursor) = source_render.hidden_hscroll_cursor_for_slot(slot, geometry) {
+        if let Some(cursor) =
+            source_render.hidden_hscroll_cursor_for_slot(slot, source.byte_idx(), geometry)
+        {
             capture_cursor_approximation(cursor_info, cursor);
         }
         return;
     }
-    let DisplaySourcePosition::Buffer { byte_pos, .. } = slot.source() else {
-        return;
-    };
     capture_cursor_info(
         cursor_info,
         CapturedCursorInfo::from_active_face_state(
             active_face_state,
             CapturedCursorPlacement::from_row_text_position(
-                geometry.text_position(slot.x_px(), byte_pos.get(), slot.col()),
+                geometry.text_position(slot.x_px(), source.byte_idx(), slot.col()),
                 CapturedCursorSlotWidth::Explicit(slot.width_px()),
                 false,
             ),
