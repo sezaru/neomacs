@@ -8718,8 +8718,20 @@ pub(crate) fn invisible_source_run_end_byte(
     byte_pos: usize,
     context: InvisibleRunContext,
 ) -> Result<Option<usize>, Flow> {
-    let byte_pos = EmacsBytePos::new(byte_pos);
     let invisibility_spec = read_invisibility_spec(eval, Some(buffer_id))?;
+    invisible_source_run_end_byte_for_spec(eval, buffer_id, byte_pos, context, invisibility_spec)
+}
+
+/// [`invisible_source_run_end_byte`] for a `buffer-invisibility-spec` the
+/// caller has already read. Runs no Lisp.
+pub(crate) fn invisible_source_run_end_byte_for_spec(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    buffer_id: BufferId,
+    byte_pos: usize,
+    context: InvisibleRunContext,
+    invisibility_spec: Value,
+) -> Result<Option<usize>, Flow> {
+    let byte_pos = EmacsBytePos::new(byte_pos);
     if invisibility_spec.is_nil() {
         return Ok(None);
     }

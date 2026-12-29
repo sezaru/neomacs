@@ -10,8 +10,10 @@ use crate::window::DisplayFrameExt;
 use crate::window::DisplayFrameManagerExt;
 use crate::window::LayoutPrefixInputExt;
 use neovm_edit::buffer::{
-    Buffer, BufferId, BufferManager, CharRange, EmacsByteLen, EmacsByteRange, LispCharPos1,
+    Buffer, BufferId, BufferManager, CharPos0, CharRange, EmacsByteLen, EmacsBytePos,
+    EmacsByteRange, LispCharPos1,
 };
+use neovm_edit::emacs_core::display_metrics::InvisibleRunContext;
 use neovm_eval::emacs_core::eval::data::window_layout_query::{
     LayoutQueryEntry, LayoutQueryExit, LayoutQueryInstallError,
 };
@@ -1996,7 +1998,7 @@ fn snapshot_has_pending_fontification_for_span(
                 return !fully_fontified;
             }
             let fully_fontified =
-                full_range.is_some_and(|range| char_range_is_fully_fontified(buffer, range));
+                full_range.is_some_and(|range| char_range_is_fully_fontified(eval, buffer, range));
             if can_memo {
                 snapshot.fontified_span_memo.set(fully_fontified);
             }
@@ -2015,7 +2017,7 @@ fn snapshot_has_pending_fontification_for_span(
                     if can_memo && snapshot.fontified_span_memo.get() == Some(true) {
                         false
                     } else {
-                        !char_range_is_fully_fontified(buffer, range)
+                        !char_range_is_fully_fontified(eval, buffer, range)
                     }
                 }
                 PrefixFontificationRange::FallbackEntireSnapshot => {
@@ -2023,7 +2025,7 @@ fn snapshot_has_pending_fontification_for_span(
                         !fully_fontified
                     } else {
                         !full_range
-                            .is_some_and(|range| char_range_is_fully_fontified(buffer, range))
+                            .is_some_and(|range| char_range_is_fully_fontified(eval, buffer, range))
                     }
                 }
             }
@@ -2153,7 +2155,20 @@ fn motion_source_char_range(
     CharRange::new(start, end)
 }
 
-fn char_range_is_fully_fontified(buffer: &neovm_edit::buffer::Buffer, range: CharRange) -> bool {
+/// Whether a display walk over `range`, which starts at the beginning of a
+/// line, would call no `fontification-functions`.
+///
+/// GNU `handle_fontified_prop` (`src/xdisp.c:4684-4688`) runs before
+/// `handle_invisible_prop` (`src/xdisp.c:5206-5244`) skips a hidden run in one
+/// step, so a walk asks for the first character of each hidden run and never
+/// for the rest. Redisplay leaves that rest unfontified for as long as it stays
+/// folded, and it needs no callback here either.
+#[doc(hidden)]
+pub fn char_range_is_fully_fontified(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    buffer: &Buffer,
+    range: CharRange,
+) -> bool {
     // GNU `handle_fontified_prop` (`src/xdisp.c:4684-4688`) checks
     // `NILP (Fget_char_property (pos, Qfontified, Qnil)) && IT_CHARPOS (*it) < Z`.
     // In `get_char_property_and_overlay` (`src/textprop.c:652`), overlays with
@@ -2161,17 +2176,51 @@ fn char_range_is_fully_fontified(buffer: &neovm_edit::buffer::Buffer, range: Cha
     // non-nil, never mask a non-nil text property. Checking text properties
     // alone is therefore sound without rejecting buffers that carry overlays
     // with `fontified`.
-    let (start, end) = (range.start(), range.end());
     let fontified_key = Value::from_sym_id(WellKnown::Fontified.id());
-    let mut pos = start;
-    while pos < end {
+    let mut pos = range.start();
+    while pos < range.end() {
         let (val, _, run_end) = buffer.get_property_run_at_char_pos(pos, fontified_key);
-        if val.is_none_or(|v| v.is_nil()) || run_end <= pos {
+        let next = if val.is_none_or(|v| v.is_nil()) {
+            match hidden_run_end_entered_before(eval, buffer, range.start(), pos) {
+                Some(end) => end,
+                None => return false,
+            }
+        } else {
+            run_end
+        };
+        if next <= pos {
             return false;
         }
-        pos = run_end;
+        pos = next;
     }
     true
+}
+
+/// The end of the hidden run holding `pos`, when a walk from `walk_start`
+/// entered that run at an earlier character and so skips `pos`.
+fn hidden_run_end_entered_before(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    buffer: &Buffer,
+    walk_start: CharPos0,
+    pos: CharPos0,
+) -> Option<CharPos0> {
+    if pos <= walk_start {
+        return None;
+    }
+    let spec = eval
+        .variable_value_in_buffer_inline(Some(buffer), WellKnown::BufferInvisibilitySpec.id())
+        .filter(|spec| !spec.is_nil())?;
+    let previous = buffer.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(pos.get() - 1));
+    let end = crate::emacs_core::xdisp::invisible_source_run_end_byte_for_spec(
+        eval,
+        buffer.id(),
+        previous.get(),
+        InvisibleRunContext::DisplayMotion,
+        spec,
+    )
+    .ok()??;
+    let end = buffer.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(end));
+    (end > pos).then_some(end)
 }
 
 /// Shared body-geometry point-dependency check used by both motion queries

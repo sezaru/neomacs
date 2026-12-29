@@ -12,7 +12,7 @@ use neomacs_display_protocol::types::DisplayWindowId;
 use neovm_core::emacs_core::{Context, Value};
 use neovm_core::window::display::{
     FontificationSpan, SnapshotFontificationStatus, WindowDisplayContextExt,
-    layout_query_plists_are_current, snapshot_fontification_status,
+    char_range_is_fully_fontified, layout_query_plists_are_current, snapshot_fontification_status,
 };
 use neovm_core::window::{
     FontificationHookMatch, FrameId, SnapshotContentKind, SnapshotReuseScope,
@@ -1361,17 +1361,13 @@ impl LayoutEngine {
             crate::fixed_symbols::FONTIFICATION_FUNCTIONS.id(),
         )
         .is_some_and(|value| !value.is_nil())
+            && !char_range_is_fully_fontified(
+                evaluator,
+                buffer,
+                neovm_core::buffer::CharRange::new(start.to_char_pos(), reached_end.to_char_pos()),
+            )
         {
-            let fontified_sym = Value::symbol("fontified");
-            let mut pos = start.to_char_pos();
-            let end_pos = reached_end.to_char_pos();
-            while pos < end_pos {
-                let (val, _, run_end) = buffer.get_property_run_at_char_pos(pos, fontified_sym);
-                if val.is_none_or(Value::is_nil) || run_end <= pos {
-                    return None;
-                }
-                pos = run_end;
-            }
+            return None;
         }
         let selected = available.get(..count)?;
         if selected
@@ -1970,18 +1966,16 @@ impl LayoutEngine {
                     crate::fixed_symbols::FONTIFICATION_FUNCTIONS.id(),
                 )
                 .is_some_and(|value| !value.is_nil())
+                    && !char_range_is_fully_fontified(
+                        evaluator,
+                        buffer,
+                        neovm_core::buffer::CharRange::new(
+                            body_rows[0].start_buffer_pos?.to_char_pos(),
+                            last_next_lisp.to_char_pos(),
+                        ),
+                    )
                 {
-                    let fontified_sym = Value::symbol("fontified");
-                    let mut pos = body_rows[0].start_buffer_pos?.to_char_pos();
-                    let end_pos = last_next_lisp.to_char_pos();
-                    while pos < end_pos {
-                        let (val, _, run_end) =
-                            buffer.get_property_run_at_char_pos(pos, fontified_sym);
-                        if val.is_none_or(Value::is_nil) || run_end <= pos {
-                            return None;
-                        }
-                        pos = run_end;
-                    }
+                    return None;
                 }
             }
         }

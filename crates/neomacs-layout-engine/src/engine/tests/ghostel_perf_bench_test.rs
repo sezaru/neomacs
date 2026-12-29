@@ -6708,3 +6708,57 @@ fn a_shifted_query_measures_again_when_visible_text_is_composed() {
         .expect("query");
     assert_ne!(engine.query_body_cache_state, QueryBodyCacheState::Reused);
 }
+
+/// A walk asks for the highlighting of a hidden run at its first character
+/// only, so a fold leaves the rest unfontified on screen.
+#[test]
+fn unfontified_text_inside_a_fold_does_not_refuse_the_drawn_rows() {
+    let fold = "hidden\n".repeat(4);
+    let text = format!("row0\nrow1\n{fold}{}", "row\n".repeat(80));
+    let first_hidden = "row0\nrow1\n".len() + 1;
+    let after_fold = first_hidden + fold.len();
+    let middle = first_hidden + fold.len() / 2;
+    let hide_with_properties = format!(
+        "(put-text-property {first_hidden} {middle} 'invisible 'a)
+         (put-text-property {middle} {after_fold} 'invisible t)"
+    );
+    let hide_with_overlay =
+        format!("(overlay-put (make-overlay {first_hidden} {after_fold}) 'invisible t)");
+    for hide in [hide_with_properties, hide_with_overlay] {
+        let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(&text, 1200, 823);
+        eval.frame_manager_mut()
+            .get_mut(frame_id)
+            .expect("frame")
+            .set_window_system(Some(Value::symbol("neo")));
+        eval.eval_str(&format!(
+            "(progn
+               (setq fontification-functions (list 'ignore) buffer-invisibility-spec t)
+               {hide}
+               (put-text-property 1 (1+ {first_hidden}) 'fontified t)
+               (put-text-property {after_fold} (point-max) 'fontified t))"
+        ))
+        .expect("setup");
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        let mut reused = |eval: &mut Context| {
+            engine.layout_frame_rust(eval, frame_id);
+            engine.query_body_cache_state = QueryBodyCacheState::Produced;
+            engine
+                .query_window_layout_with_policy(
+                    eval,
+                    frame_id,
+                    win_id,
+                    neovm_core::window::WindowLayoutQueryScope::CoordinateY { y: 200 },
+                    &RowsQueryPolicy::disabled(),
+                )
+                .expect("query");
+            engine.query_body_cache_state == QueryBodyCacheState::Reused
+        };
+        assert!(reused(&mut eval), "{hide}");
+
+        eval.eval_str(&format!(
+            "(put-text-property {first_hidden} (1+ {first_hidden}) 'fontified nil)"
+        ))
+        .expect("unfontify");
+        assert!(!reused(&mut eval), "the first hidden character: {hide}");
+    }
+}
