@@ -251,9 +251,17 @@ impl<'a> LiveEvalHost<'a> {
 
     #[inline]
     pub(super) fn variable(&self, name: &str) -> Option<Value> {
+        self.variable_by_id(super::intern(name))
+    }
+
+    pub(super) fn reader_variable(&self, variable: super::ReaderVariable) -> Option<Value> {
+        self.variable_by_id(variable.symbol_id())
+    }
+
+    fn variable_by_id(&self, id: neovm_value::intern::SymId) -> Option<Value> {
         self.ctx
             .borrow()
-            .visible_runtime_variable_value_by_id(super::intern(name))
+            .visible_runtime_variable_value_by_id(id)
             .ok()
             .flatten()
     }

@@ -16,7 +16,7 @@ mod old_unicode_names;
 use super::eval::push_scratch_gc_root;
 use malachite::base::num::conversion::traits::FromStringBase;
 use malachite::integer::Integer;
-use neovm_value::intern::intern;
+use neovm_value::intern::{SymId, intern};
 // bytes_to_unibyte_storage_string and encode_nonunicode_char_for_storage
 // imports removed — using emacs_char + Vec<u8> directly
 use neovm_edit::buffer::{
@@ -772,6 +772,32 @@ impl ReaderEnvironment<'_> {
     }
 }
 
+/// A variable the reader consults for every token or list of a live source.
+#[derive(Clone, Copy, Debug)]
+enum ReaderVariable {
+    GlobalObarray,
+    Obarray,
+    ReadSymbolShorthands,
+    LoadForceDocStrings,
+    LoadFileName,
+}
+
+impl ReaderVariable {
+    fn symbol_id(self) -> SymId {
+        static IDS: std::sync::OnceLock<[SymId; 5]> = std::sync::OnceLock::new();
+        IDS.get_or_init(|| {
+            [
+                "neovm--obarray-object",
+                "obarray",
+                "read-symbol-shorthands",
+                "load-force-doc-strings",
+                "load-file-name",
+            ]
+            .map(intern)
+        })[self as usize]
+    }
+}
+
 /// Snapshot shorthand binding at Lisp string entry. A snapshot borrows
 /// mutator-confined LispString data; it never crosses owner threads and has no
 /// evaluator, callback, GC handle or TLS state. Optionality is converted
@@ -838,13 +864,13 @@ impl<'a> ReaderObarrayBinding<'a> {
             Self::Global => None,
             Self::Custom(value) => Some(value),
             Self::LiveEval(host) => {
-                let proxy = host.variable("neovm--obarray-object")?;
-                let value = host.variable("obarray")?;
+                let proxy = host.reader_variable(ReaderVariable::GlobalObarray)?;
+                let value = host.reader_variable(ReaderVariable::Obarray)?;
                 (value.bits() != proxy.bits()).then_some(value)
             }
             Self::LiveCallable(source) => {
-                let proxy = source.variable("neovm--obarray-object")?;
-                let value = source.variable("obarray")?;
+                let proxy = source.reader_variable(ReaderVariable::GlobalObarray)?;
+                let value = source.reader_variable(ReaderVariable::Obarray)?;
                 (value.bits() != proxy.bits()).then_some(value)
             }
         }
@@ -877,10 +903,10 @@ impl ReaderShorthands<'_> {
             Self::Unbound => false,
             Self::Snapshot(_) => true,
             Self::LiveEval(host) => host
-                .variable("read-symbol-shorthands")
+                .reader_variable(ReaderVariable::ReadSymbolShorthands)
                 .is_some_and(|v| !v.is_nil()),
             Self::LiveCallable(source) => source
-                .variable("read-symbol-shorthands")
+                .reader_variable(ReaderVariable::ReadSymbolShorthands)
                 .is_some_and(|v| !v.is_nil()),
         }
     }
@@ -894,14 +920,14 @@ impl ReaderShorthands<'_> {
             Self::Unbound => Ok(None),
             Self::Snapshot(shorthands) => shorthands.rewrite(name),
             Self::LiveEval(host) => match host
-                .variable("read-symbol-shorthands")
+                .reader_variable(ReaderVariable::ReadSymbolShorthands)
                 .filter(|v| !v.is_nil())
             {
                 Some(value) => ReadSymbolShorthands::rewrite_from_lisp_value(value, name),
                 None => Ok(None),
             },
             Self::LiveCallable(source) => match source
-                .variable("read-symbol-shorthands")
+                .reader_variable(ReaderVariable::ReadSymbolShorthands)
                 .filter(|v| !v.is_nil())
             {
                 Some(value) => ReadSymbolShorthands::rewrite_from_lisp_value(value, name),
@@ -1802,6 +1828,23 @@ impl<'a> Reader<'a> {
         f(input)
     }
 
+    /// Run F on the bytes up to the limit when they are one slice that stays
+    /// put while F runs.
+    #[inline]
+    fn with_contiguous_source<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if let Some(src) = self.byte_backed_source() {
+            return Some(f(src));
+        }
+        let ReaderSource::LiveLispString(string_val) = self.source else {
+            return None;
+        };
+        self.with_live_lisp_string(string_val, |input| {
+            let bytes = input.as_bytes();
+            let bytes = &bytes[..bytes.len().min(self.limit)];
+            (self.pos <= bytes.len()).then(|| f(bytes))
+        })
+    }
+
     #[inline]
     fn finalize_global_symbol(&self, id: neovm_value::intern::SymId) -> Value {
         match self.environment {
@@ -2025,7 +2068,7 @@ impl<'a> Reader<'a> {
     #[doc(hidden)]
     pub fn skip_ws_and_comments(&mut self) -> bool {
         loop {
-            if let Some(src) = self.byte_backed_source() {
+            let next = self.with_contiguous_source(|src| {
                 let mut p = self.pos;
                 let run = &src[..self.ascii_limit(EmacsBytePos::new(src.len()))];
                 loop {
@@ -2046,7 +2089,10 @@ impl<'a> Reader<'a> {
                     }
                     break;
                 }
-                self.advance_ascii_to(EmacsBytePos::new(p));
+                p
+            });
+            if let Some(next) = next {
+                self.advance_ascii_to(EmacsBytePos::new(next));
             }
             let Some(ch) = self.current_code() else {
                 return false;
@@ -2540,12 +2586,10 @@ impl<'a> Reader<'a> {
         // Carrying a parallel unibyte buffer instead cost a second allocation
         // and a second copy of every string literal the reader saw.
         let mut flags = StringLiteralFlags::default();
-        // The source is fixed for the whole literal; only `pos` moves.
-        let byte_source = self.byte_backed_source();
         loop {
             // The ASCII run up to the next quote, backslash or non-ASCII
             // character in one copy.
-            if let Some(src) = byte_source {
+            let next = self.with_contiguous_source(|src| {
                 let start = self.pos;
                 let mut p = start;
                 // Bounding the slice, not the loop, keeps the per-byte
@@ -2560,8 +2604,11 @@ impl<'a> Reader<'a> {
                 }
                 if p > start {
                     buf.extend_from_slice(&src[start..p]);
-                    self.advance_ascii_to(EmacsBytePos::new(p));
                 }
+                p
+            });
+            if let Some(next) = next {
+                self.advance_ascii_to(EmacsBytePos::new(next));
             }
             let Some(ch) = self.take_code() else {
                 return Err(self.end_of_file_error());
@@ -3402,16 +3449,14 @@ impl<'a> Reader<'a> {
                 self.lazy_doc_policy.set(policy);
                 policy
             }
-            ReaderEnvironment::LiveEval(host) => {
-                observe(host.variable("load-force-doc-strings"), || {
-                    host.variable("load-file-name")
-                })
-            }
-            ReaderEnvironment::Callable(source) => {
-                observe(source.variable("load-force-doc-strings"), || {
-                    source.variable("load-file-name")
-                })
-            }
+            ReaderEnvironment::LiveEval(host) => observe(
+                host.reader_variable(ReaderVariable::LoadForceDocStrings),
+                || host.reader_variable(ReaderVariable::LoadFileName),
+            ),
+            ReaderEnvironment::Callable(source) => observe(
+                source.reader_variable(ReaderVariable::LoadForceDocStrings),
+                || source.reader_variable(ReaderVariable::LoadFileName),
+            ),
         }
     }
 
@@ -4143,7 +4188,6 @@ impl<'a> Reader<'a> {
     pub fn read_symbol_token(&mut self) -> Result<ReaderToken, ReadError> {
         let mut bytes = ReaderTokenBytes::new();
         let mut quoting = SymbolQuoting::Plain;
-        let byte_source = self.byte_backed_source();
         if self
             .dot_unread
             .get()
@@ -4157,7 +4201,7 @@ impl<'a> Reader<'a> {
         loop {
             // The ASCII run of the token in one copy; an escape, a non-ASCII
             // character or the delimiter is left to the per-character step.
-            if let Some(src) = byte_source {
+            let next = self.with_contiguous_source(|src| {
                 let start = self.pos;
                 let mut p = start;
                 let run = &src[..self.ascii_limit(EmacsBytePos::new(src.len()))];
@@ -4170,8 +4214,11 @@ impl<'a> Reader<'a> {
                 }
                 if p > start {
                     bytes.extend_from_slice(&src[start..p]);
-                    self.advance_ascii_to(EmacsBytePos::new(p));
                 }
+                p
+            });
+            if let Some(next) = next {
+                self.advance_ascii_to(EmacsBytePos::new(next));
             }
             let Some(ch) = self.current_code() else {
                 break;
