@@ -516,12 +516,10 @@ fn validate_window_text_pixel_size_to_arg(to: Value) -> Result<(), Flow> {
     expect_integer_or_marker(&to)
 }
 
-fn emacs_char_count(bytes: &[u8], multibyte: bool) -> usize {
-    if multibyte {
-        neovm_value::emacs_char::chars_in_multibyte(bytes)
-    } else {
-        bytes.len()
-    }
+fn chars_between(buf: &Buffer, start: EmacsBytePos, end: EmacsBytePos) -> usize {
+    buf.emacs_byte_pos_to_char_pos_clamped(end)
+        .get()
+        .saturating_sub(buf.emacs_byte_pos_to_char_pos_clamped(start).get())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -813,10 +811,10 @@ fn prefix_line_and_column(
                 origin, bol, line,
             )));
     }
-    let mut tail = Vec::new();
-    buf.copy_emacs_byte_range_to(EmacsByteRange::new(bol, end), &mut tail);
-    let col = emacs_char_count(&tail, buf.get_multibyte());
-    LineColumn { line, column: col }
+    LineColumn {
+        line,
+        column: chars_between(buf, bol, end),
+    }
 }
 
 /// Resolve a `(space :align-to SPEC)` / `(space :width SPEC)` value to a count of

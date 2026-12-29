@@ -289,11 +289,6 @@ impl PointContext {
             .prev_newline_emacs_byte(point, origin)
             .map(|nl| nl.add_len(neovm_edit::buffer::EmacsByteLen::new(1)))
             .unwrap_or(origin);
-        let mut tail = Vec::new();
-        buffer.copy_emacs_byte_range_to(
-            neovm_edit::buffer::EmacsByteRange::new(bol, point),
-            &mut tail,
-        );
-        super::emacs_char_count(&tail, buffer.get_multibyte())
+        super::chars_between(buffer, bol, point)
     }
 }
