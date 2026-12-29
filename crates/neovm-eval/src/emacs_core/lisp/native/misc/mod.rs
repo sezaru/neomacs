@@ -720,7 +720,7 @@ pub fn builtin_backtrace_locals(eval: &mut super::eval::Context, args: &[Value])
         ));
     }
     let base = args.get(1).copied().unwrap_or(Value::NIL);
-    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base)?;
+    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base, nframes.saturating_add(1))?;
     if frame_locs.get(nframes).is_none() || frame_locs.get(nframes - 1).is_none() {
         return Err(signal(
             "error",
@@ -859,7 +859,8 @@ pub fn builtin_backtrace_debug(eval: &mut super::eval::Context, args: &[Value]) 
             vec![Value::symbol("wholenump"), args[0]],
         ));
     }
-    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base)?;
+    let frame_locs =
+        runtime_backtrace_frame_locs_from_base(eval, base, (level as usize).saturating_add(1))?;
     // eval.c:4025 `if (backtrace_p (pdl))` -- walking off the end of the
     // backtrace is not an error, it is simply nothing to set.
     if let Some(loc) = frame_locs.get(level as usize).copied() {
@@ -900,7 +901,7 @@ pub fn builtin_backtrace_eval(eval: &mut super::eval::Context, args: &[Value]) -
     expect_max_args("backtrace-eval", &args, 3)?;
     let nframes = expect_wholenump(&args[1])? as usize;
     let base = args.get(2).copied().unwrap_or(Value::NIL);
-    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base)?;
+    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base, nframes.saturating_add(1))?;
     let Some(target_loc) = frame_locs.get(nframes).copied() else {
         return Err(signal(
             "error",
@@ -1103,50 +1104,69 @@ fn backtrace_frame_snapshot_at_loc(
     }
 }
 
-/// Collect backtrace frame locations, ordered oldest-first (index 0 = deepest),
-/// lazily expanding any active ITU frames inline after their owner frame.
-fn collect_backtrace_frame_locs(eval: &mut super::eval::Context) -> Vec<BacktraceFrameLoc> {
-    let has_itu = !eval.itu.active_frames_is_empty();
-    if has_itu {
-        eval.itu.note_backtrace_observed();
-    }
-    let mut locs = Vec::new();
-    for (index, entry) in eval.specpdl.iter().enumerate() {
-        let is_bt = matches!(
-            entry,
-            super::eval::SpecBinding::Backtrace { .. }
-                | super::eval::SpecBinding::Backtrace1 { .. }
-                | super::eval::SpecBinding::Backtrace2 { .. }
-                | super::eval::SpecBinding::BacktraceNative { .. }
-        );
-        if !is_bt {
-            continue;
-        }
-        locs.push(BacktraceFrameLoc::Physical(index));
-        if has_itu {
-            for (active_idx, frame) in eval.itu.active_frames().iter().enumerate() {
-                if frame.owner_specpdl_index == index {
-                    if let Some(site) = frame.current_site() {
-                        for enc_idx in 0..site.enclosing.len() {
-                            locs.push(BacktraceFrameLoc::ItuEnclosing {
-                                active_idx,
-                                enc_idx,
-                            });
-                        }
-                    }
-                    if frame.inlined_fault.is_some() {
-                        locs.push(BacktraceFrameLoc::ItuInlinedFault { active_idx });
-                    }
-                }
-            }
+fn backtrace_function_at_loc(eval: &super::eval::Context, loc: BacktraceFrameLoc) -> Option<Value> {
+    match loc {
+        BacktraceFrameLoc::Physical(index) => match eval.specpdl.get(index)? {
+            super::eval::SpecBinding::Backtrace { function, .. }
+            | super::eval::SpecBinding::Backtrace1 { function, .. }
+            | super::eval::SpecBinding::Backtrace2 { function, .. }
+            | super::eval::SpecBinding::BacktraceNative { function, .. } => Some(*function),
+            _ => None,
+        },
+        BacktraceFrameLoc::ItuEnclosing { .. } | BacktraceFrameLoc::ItuInlinedFault { .. } => {
+            backtrace_frame_snapshot_at_loc(eval, loc).map(|frame| frame.function)
         }
     }
-    locs
 }
 
+/// Backtrace frame locations, newest first, lazily expanding any active ITU
+/// frames inline before their owner frame.
+fn newest_backtrace_frame_locs(
+    eval: &super::eval::Context,
+) -> impl Iterator<Item = BacktraceFrameLoc> + '_ {
+    eval.specpdl
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, entry)| {
+            matches!(
+                entry,
+                super::eval::SpecBinding::Backtrace { .. }
+                    | super::eval::SpecBinding::Backtrace1 { .. }
+                    | super::eval::SpecBinding::Backtrace2 { .. }
+                    | super::eval::SpecBinding::BacktraceNative { .. }
+            )
+        })
+        .flat_map(move |(index, _)| {
+            eval.itu
+                .active_frames()
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(move |(_, frame)| frame.owner_specpdl_index == index)
+                .flat_map(|(active_idx, frame)| {
+                    let enclosing = frame.current_site().map_or(0, |site| site.enclosing.len());
+                    frame
+                        .inlined_fault
+                        .as_ref()
+                        .map(|_| BacktraceFrameLoc::ItuInlinedFault { active_idx })
+                        .into_iter()
+                        .chain((0..enclosing).rev().map(move |enc_idx| {
+                            BacktraceFrameLoc::ItuEnclosing {
+                                active_idx,
+                                enc_idx,
+                            }
+                        }))
+                })
+                .chain(std::iter::once(BacktraceFrameLoc::Physical(index)))
+        })
+}
+
+/// Up to `limit` frame locations from BASE on, newest first.
 fn runtime_backtrace_frame_locs_from_base(
     eval: &mut super::eval::Context,
     base: Value,
+    limit: usize,
 ) -> Result<Vec<BacktraceFrameLoc>, Flow> {
     let mut offset = 0usize;
     let mut base_function = base;
@@ -1167,44 +1187,33 @@ fn runtime_backtrace_frame_locs_from_base(
         }
     }
 
-    let frame_locs = collect_backtrace_frame_locs(eval);
-
-    let start_index = if base_function.is_nil() {
-        frame_locs.len().checked_sub(1)
+    if !eval.itu.active_frames_is_empty() {
+        eval.itu.note_backtrace_observed();
+    }
+    let eval = &*eval;
+    let mut frame_locs = newest_backtrace_frame_locs(eval);
+    let base_loc = if base_function.is_nil() {
+        None
     } else {
         let Some(indirect_base) = runtime_backtrace_indirect_function(eval, base_function) else {
             return Ok(Vec::new());
         };
-        let mut found = None;
-        for (index, loc) in frame_locs.iter().copied().enumerate().rev() {
-            let Some(frame) = backtrace_frame_snapshot_at_loc(eval, loc) else {
-                continue;
-            };
-            let Some(indirect_frame) = runtime_backtrace_indirect_function(eval, frame.function)
-            else {
-                continue;
-            };
-            if eq_value(&indirect_frame, &indirect_base) {
-                found = Some(index);
-                break;
-            }
+        let found = frame_locs.find(|&loc| {
+            backtrace_function_at_loc(eval, loc)
+                .and_then(|function| runtime_backtrace_indirect_function(eval, function))
+                .is_some_and(|indirect_frame| eq_value(&indirect_frame, &indirect_base))
+        });
+        if found.is_none() {
+            return Ok(Vec::new());
         }
         found
     };
-
-    let Some(mut index) = start_index else {
-        return Ok(Vec::new());
-    };
-
-    while offset > 0 {
-        if index == 0 {
-            return Ok(Vec::new());
-        }
-        index -= 1;
-        offset -= 1;
-    }
-
-    Ok(frame_locs.into_iter().take(index + 1).rev().collect())
+    Ok(base_loc
+        .into_iter()
+        .chain(frame_locs)
+        .skip(offset)
+        .take(limit)
+        .collect())
 }
 
 fn runtime_backtrace_frame_flags(frame: &BacktraceFrameSnapshot) -> Value {
@@ -1273,7 +1282,8 @@ pub fn builtin_backtrace_frame_internal(
 ) -> EvalResult {
     expect_args("backtrace-frame--internal", &args, 3)?;
     let nframes = expect_wholenump(&args[1])? as usize;
-    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, args[2])?;
+    let frame_locs =
+        runtime_backtrace_frame_locs_from_base(eval, args[2], nframes.saturating_add(1))?;
     let Some(loc) = frame_locs.get(nframes).copied() else {
         return Ok(Value::NIL);
     };
@@ -1287,7 +1297,7 @@ pub fn builtin_mapbacktrace(eval: &mut super::eval::Context, args: &[Value]) -> 
     expect_min_args("mapbacktrace", &args, 1)?;
     expect_max_args("mapbacktrace", &args, 2)?;
     let base = args.get(1).copied().unwrap_or(Value::NIL);
-    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base)?;
+    let frame_locs = runtime_backtrace_frame_locs_from_base(eval, base, usize::MAX)?;
     for loc in frame_locs {
         apply_backtrace_callback_at_loc(eval, args[0], loc)?;
     }
