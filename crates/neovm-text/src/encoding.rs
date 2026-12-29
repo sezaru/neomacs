@@ -8585,13 +8585,13 @@ impl ExternalEncodingBoundary {
 /// subsidiaries consistently.
 fn encode_external_text_with_boundary<H: TextHost>(
     ctx: &mut H,
-    text: neovm_value::heap_types::LispString,
+    text: Value,
     coding: RuntimeCodingSystem,
     boundary: ExternalEncodingBoundary,
 ) -> Result<EncodedTextBytes, neovm_value::error::Flow> {
     let encoded = builtin_coding_string_in_context(
         ctx,
-        &[Value::heap_string(text), Value::symbol(coding.0)],
+        &[text, Value::symbol(coding.0)],
         CodingDirection::Encode,
         boundary.encoding_boundary(), // Both external writes reach encode_coding_object without the
         // code_convert_string identity shortcut.
@@ -8620,7 +8620,12 @@ pub fn encode_external_text_in_context<H: TextHost>(
     text: neovm_value::heap_types::LispString,
     coding: RuntimeCodingSystem,
 ) -> Result<EncodedTextBytes, neovm_value::error::Flow> {
-    encode_external_text_with_boundary(ctx, text, coding, ExternalEncodingBoundary::CompleteText)
+    encode_external_text_with_boundary(
+        ctx,
+        Value::heap_string(text),
+        coding,
+        ExternalEncodingBoundary::CompleteText,
+    )
 }
 
 /// Encode one subprocess write through runtime coding definitions and hooks.
@@ -8647,7 +8652,7 @@ pub fn encode_process_text_in_context<H: TextHost>(
         .to_vec())
 }
 
-/// Encode the text passed to GNU's `write-region`/`e_write` path.
+/// Encode the Lisp string TEXT passed to GNU's `write-region`/`e_write` path.
 ///
 /// Unlike complete string or region conversion, this operation does not claim
 /// the final coding block. Stateful encoders therefore preserve their ending
@@ -8655,7 +8660,7 @@ pub fn encode_process_text_in_context<H: TextHost>(
 #[doc(hidden)]
 pub fn encode_file_region_in_context<H: TextHost>(
     ctx: &mut H,
-    text: neovm_value::heap_types::LispString,
+    text: Value,
     coding: RuntimeCodingSystem,
 ) -> Result<EncodedTextBytes, neovm_value::error::Flow> {
     encode_external_text_with_boundary(ctx, text, coding, ExternalEncodingBoundary::FileRegion)

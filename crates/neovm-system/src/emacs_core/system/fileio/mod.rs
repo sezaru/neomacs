@@ -5236,22 +5236,29 @@ impl WriteAnnotationStream {
 
     fn intersperse(
         &self,
-        source: &LispString,
+        source: LispString,
         source_start: LispCharPos1,
         source_end: LispCharPos1,
     ) -> LispString {
-        let mut output = source
-            .slice(0, 0)
-            .expect("an empty Lisp string prefix is always in bounds");
         let mut source_char_cursor = 0usize;
         let source_start = source_start.as_i64();
         let source_end = source_end.as_i64();
+        let mut annotations = self
+            .entries
+            .iter()
+            .filter(|annotation| {
+                (source_start..=source_end).contains(&annotation.position.0.as_i64())
+            })
+            .peekable();
+        if annotations.peek().is_none() {
+            return source;
+        }
+        let mut output = source
+            .slice(0, 0)
+            .expect("an empty Lisp string prefix is always in bounds");
 
-        for annotation in &self.entries {
+        for annotation in annotations {
             let position = annotation.position.0.as_i64();
-            if position < source_start || position > source_end {
-                continue;
-            }
             let annotation_char_offset = usize::try_from(position - source_start)
                 .expect("an in-range annotation offset is nonnegative")
                 .min(source.schars());
@@ -5369,14 +5376,13 @@ impl WriteRegionSource {
         match self {
             Self::Literal { .. } => Ok(content),
             Self::BufferRegion { start, end, .. } => {
-                Ok(annotations.intersperse(&content, *start, *end))
+                Ok(annotations.intersperse(content, *start, *end))
             }
         }
     }
 }
 
 struct PreparedWriteRegion {
-    content: LispString,
     source: WriteRegionSource,
     original_buffer: BufferId,
     annotation_buffers: Vec<BufferId>,
@@ -5459,18 +5465,18 @@ fn prepare_write_region(
     original_buffer: BufferId,
     start: Value,
     end: Value,
-) -> Result<PreparedWriteRegion, Flow> {
+) -> Result<(PreparedWriteRegion, LispString), Flow> {
     let mut annotation_buffers = vec![original_buffer];
     if let Some(content) = start.as_lisp_string().cloned() {
-        return Ok(PreparedWriteRegion {
-            content: content.clone(),
+        let prepared = PreparedWriteRegion {
             source: WriteRegionSource::Literal {
-                content,
+                content: content.clone(),
                 coding_buffer: original_buffer,
             },
             original_buffer,
             annotation_buffers,
-        });
+        };
+        return Ok((prepared, content));
     }
 
     // Preserve the caller's original explicit range. build_annotations has
@@ -5592,12 +5598,12 @@ fn prepare_write_region(
     })();
     let (source, content) = materialized?;
 
-    Ok(PreparedWriteRegion {
-        content,
+    let prepared = PreparedWriteRegion {
         source,
         original_buffer,
         annotation_buffers,
-    })
+    };
+    Ok((prepared, content))
 }
 
 type DecodedFileContents = neovm_text::encoding::DecodedFileBytes;
@@ -7488,17 +7494,16 @@ fn write_region_without_handler(
     // GNU builds annotations before coding-system selection and before opening
     // the destination (`src/fileio.c:5596-5627`).  The resulting plan owns the
     // exact source choice and already-interspersed character stream.
-    let prepared = prepare_write_region(
+    let (prepared, content) = prepare_write_region(
         eval,
         current_id,
         args[0],
         args.get(1).copied().unwrap_or(Value::NIL),
     )?;
-    let content = prepared.content.clone();
     // A coding selector can remove the original buffer/annotation string's
-    // properties and collect. Root the materialized snapshot's own interval
-    // values until encoding and cleanup finish, not only the original text.
-    root_native_string_properties(eval, &content);
+    // properties and collect, so the snapshot is rooted in its own right.
+    let content = Value::heap_string(content);
+    eval.push_specpdl_root(content);
 
     // GNU `Fwrite_region` runs the chosen coding system through
     // `Fcheck_coding_system`; an explicit but unknown `coding-system-for-write`
