@@ -460,6 +460,23 @@ fn retained_point_cursor_metrics(
     Some((row.height_without_line_spacing(), row.ascent_px))
 }
 
+/// The width of the space that a cursor on the newline at `point` covers, when
+/// the newline's face is not as wide as the default one. The record is rounded,
+/// so it only tells another width.
+fn retained_newline_width(
+    emitter: &WindowOutputEmitter,
+    row: usize,
+    point: usize,
+    default_char_width: f32,
+) -> Option<f32> {
+    emitter
+        .point_for_lisp_buffer_pos(neovm_core::buffer::LispCharPos1::new(point as i64 + 1))
+        .filter(|newline| newline.row == row as i64)
+        .map(|newline| newline.width)
+        .filter(|&width| width > 0 && width != default_char_width.round() as i64)
+        .map(|width| width as f32)
+}
+
 /// Publish an ordinary buffer-point selection without manufacturing paint or
 /// font metrics. The caller must first exclude explicit string overrides.
 fn publish_canonical_logical_cursor(
@@ -541,6 +558,21 @@ fn try_decorate_window_cursor(
                     style,
                     glyph.pixel_width,
                     matches!(glyph.glyph_type, GlyphType::Stretch { .. }),
+                    params.x_stretch_cursor,
+                    frame_char_width,
+                );
+            } else if buffer_newline
+                && let Some(newline) = retained_newline_width(
+                    output_emitter,
+                    cursor_row,
+                    point,
+                    default_face_char_width,
+                )
+            {
+                width = crate::display_cursor::resolve_cursor_width(
+                    style,
+                    newline,
+                    false,
                     params.x_stretch_cursor,
                     frame_char_width,
                 );
@@ -1094,8 +1126,9 @@ impl BufferSourceOutputSetup {
             // Fall back to row metrics at EOL or hidden text without a glyph.
             // A newline has no semantic point glyph. Preserve the remapped
             // default width for that insertion fallback, independently of the
-            // frame grid (the ordinary newline inherits this default font).
+            // frame grid; a newline in a face of another width has its own.
             let mut cursor_width = default_face.char_width();
+            let mut cursor_has_glyph = false;
             let mut cursor_stretch_like = false;
             let mut cursor_height = geometry.char_height;
             let mut cursor_ascent = window_metrics.ascent();
@@ -1123,6 +1156,7 @@ impl BufferSourceOutputSetup {
                         )
                     {
                         cursor_width = glyph.pixel_width;
+                        cursor_has_glyph = true;
                         cursor_stretch_like = matches!(glyph.glyph_type, GlyphType::Stretch { .. });
                     }
                     if replay.retained_cursor.is_none() && cursor_style_for_window(params).is_some()
@@ -1254,6 +1288,18 @@ impl BufferSourceOutputSetup {
                 let cursor = if let Some(retained) = replay.retained_cursor.as_ref() {
                     FastPathCursorPlacement::Retained(retained.clone())
                 } else {
+                    if !cursor_has_glyph
+                        && buf_access.byte_at(buf_access.charpos_to_bytepos(replay.new_point))
+                            == Some(b'\n')
+                        && let Some(newline) = retained_newline_width(
+                            &output_emitter,
+                            replay.new_cursor_row_index,
+                            replay.new_point as usize,
+                            cursor_width,
+                        )
+                    {
+                        cursor_width = newline;
+                    }
                     let paint = replay_cursor_paint(
                         &mut output,
                         replay.new_cursor_row_index,
