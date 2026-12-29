@@ -2424,7 +2424,7 @@ impl<'a> BufferSourceInvisibleTextScanContext<'a> {
         let hidden_newline_count = self
             .text
             .get(start_byte_idx..end_byte_idx)
-            .map_or(0, |slice| slice.iter().filter(|&&b| b == b'\n').count());
+            .map_or(0, |slice| memchr::memchr_iter(b'\n', slice).count());
 
         BufferSourceInvisibleTextScanAction::Hidden(BufferSourceInvisibleTextSkip::new(
             start_byte_idx,

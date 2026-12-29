@@ -1106,6 +1106,31 @@ fn display_source_text_position_unibyte_steps_raw_bytes_not_utf8() {
     assert_eq!(one_and_line.charpos(), 5);
 }
 
+#[test]
+fn skipping_to_a_position_lands_where_stepping_does() {
+    let text = "plain text é 日本語 \u{10FFFF} and more\n".repeat(8);
+    let text = EmacsTextSlice::Multibyte(text.as_bytes());
+    let len = text.len();
+    let mut stops = vec![DisplaySourceTextPosition::new(0, 10)];
+    while let Some(next) = {
+        let mut next = *stops.last().unwrap();
+        next.consume_step_char(text).map(|_| next)
+    } {
+        stops.push(next);
+    }
+    assert_eq!(stops.last().unwrap().byte_idx(), len);
+    for from in (0..stops.len()).step_by(7) {
+        for (to, stop) in stops.iter().enumerate().skip(from) {
+            let mut position = stops[from];
+            position.skip_chars_until(text, 10 + to as i64);
+            assert_eq!(position, *stop, "from {from} to {to}");
+        }
+        let mut past_the_end = stops[from];
+        past_the_end.skip_chars_until(text, 10 + 10 * len as i64);
+        assert_eq!(past_the_end, *stops.last().unwrap());
+    }
+}
+
 struct ResolvedDisplayPropertyResolver {
     seen_face: Option<RenderFaceRef>,
 }

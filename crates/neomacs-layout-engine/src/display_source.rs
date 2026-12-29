@@ -39,7 +39,7 @@ use neomacs_display_protocol::types::FaceId;
 use neovm_core::buffer::{BufferId, CharLen, CharPos0, CharRange, EmacsBytePos};
 use neovm_core::emacs_core::Value;
 use neovm_core::emacs_core::composite::{AutomaticCompositionRules, AutomaticCompositionSpan};
-use neovm_core::emacs_core::emacs_char::EmacsChar;
+use neovm_core::emacs_core::emacs_char::{EmacsChar, byte_to_char_pos, char_to_byte_pos};
 use neovm_core::emacs_core::intern::WellKnown;
 use neovm_core::emacs_core::invisibility::{Invisibility, text_prop_means_invisible};
 use neovm_core::emacs_core::owned_roots::OwnedRoots;
@@ -915,10 +915,19 @@ impl DisplaySourceTextPosition {
                 }
             }
             EmacsTextSlice::Multibyte(bytes) => {
-                while self.charpos < charpos && self.byte_idx < bytes.len() {
-                    if self.consume_step_char(text).is_none() {
-                        break;
-                    }
+                if self.charpos < charpos && self.byte_idx < bytes.len() {
+                    let rest = &bytes[self.byte_idx..];
+                    let wanted =
+                        usize::try_from(charpos.abs_diff(self.charpos)).unwrap_or(usize::MAX);
+                    let advance = char_to_byte_pos(rest, wanted);
+                    let chars = if advance < rest.len() {
+                        wanted
+                    } else {
+                        wanted.min(byte_to_char_pos(rest, advance))
+                    };
+                    self.byte_idx += advance;
+                    self.charpos = self.charpos.saturating_add(chars as i64);
+                    self.dpvec_index = 0;
                 }
             }
         }
