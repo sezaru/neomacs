@@ -40,11 +40,13 @@ pub(crate) static RETAINED_WINDOW_KEY_BUILDS: std::sync::atomic::AtomicUsize =
 pub(crate) mod buffer_mutation;
 pub(crate) mod chrome_memo;
 pub(crate) mod edit_sync;
+mod line_numbers;
 pub(crate) mod mode_line_gate;
 mod overlay_damage;
 pub(crate) use buffer_mutation::RetainedBufferMutationRelation;
+pub(crate) use line_numbers::{KeptLineNumbers, PointLineChange, ShownLineNumbers};
 pub(crate) use overlay_damage::{
-    OverlayChange, OverlayDamage, ShownOverlays, face_overlay_aliases_supported,
+    LookDamage, OverlayChange, ShownOverlays, face_overlay_aliases_supported,
 };
 
 /// How a window's layout was produced this cycle.
@@ -827,8 +829,7 @@ impl RetainedWindowKey {
     /// Returns `Some(vscroll_shift)` when text/properties changed alongside a
     /// `window_start` move and/or `VscrollChange::ContentShift` on a GUI
     /// `ShiftContentUp` window with no other key changes, no trailing
-    /// whitespace, no `selective-display`, no `display-line-numbers`, and zero
-    /// `scroll-margin`.
+    /// whitespace, no `selective-display`, and zero `scroll-margin`.
     pub(crate) fn edit_scroll_eligible(
         prev: &Self,
         curr: &Self,
@@ -836,7 +837,6 @@ impl RetainedWindowKey {
         if curr.show_trailing_whitespace
             || curr.selective_display != 0
             || !curr.scroll_margin.is_zero()
-            || curr.display_line_numbers.enabled()
             || matches!(curr.vscroll, VscrollMode::ShrinkViewport { .. })
         {
             return None;
@@ -1032,6 +1032,9 @@ pub struct RetainedWindowMatrix {
     pub(crate) recorded_overlay_start_bound: RecordedOverlayStartBound,
     /// The overlays the body rows show, `None` when they are not known.
     pub(crate) shown_overlays: Option<std::sync::Arc<ShownOverlays>>,
+    /// The line numbers the body rows show, `None` without any or when they
+    /// are not known.
+    pub(crate) shown_line_numbers: Option<std::sync::Arc<ShownLineNumbers>>,
     /// Whether the chrome this matrix carries displayed `%c` / `%C`. GNU's
     /// `w->column_number_displayed`; a column is the one point-dependent
     /// construct the same-row precondition does not pin, so chrome that shows
@@ -1081,14 +1084,12 @@ pub enum CursorOnlyDecline {
     MatrixNotValid,
     /// Some layout input other than `point` moved.
     KeyMoved,
-    /// Relative/visual line numbers derive every gutter value from point.
-    LineNumbersCoverWholeWindow,
     /// Nothing non-chrome to reuse.
     NoBodyRows,
     /// No retained body row spans the current point.
     PointOutsideEveryRetainedRow,
-    /// Absolute line numbers bake the current-line face into the margin, and
-    /// point moved to a different display row.
+    /// Line numbers show the line of point in another face, or are counted
+    /// from it, and point moved to a different line.
     LineNumberedCursorRowChanged,
     /// The cursor's row cannot carry a re-decorated cursor.
     CursorRowNotReDecoratable,
@@ -1322,6 +1323,8 @@ pub struct ScrollReplay {
     /// carried from the retained snapshot so pure-reuse replays preserve it even
     /// when zero exposed rows are walked.
     pub(crate) reused_line_number_pixel_width: i64,
+    /// Which line numbers the reused rows still show.
+    pub(crate) line_numbers: Option<KeptLineNumbers>,
 }
 
 /// Exact matrix-row identities reused by one accepted incremental replay.
@@ -1333,6 +1336,8 @@ pub struct ScrollReplay {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReusedMatrixRows {
     rows: std::collections::BTreeSet<usize>,
+    /// The subset that got new line numbers.
+    renumbered: Vec<usize>,
     /// The subset that moved vertically, with the shift's `f32` bits: an
     /// edit replay that synchronized below a span which changed height
     /// (`NEOMACS_LAYOUT_EDIT_SYNC`).
@@ -1343,6 +1348,7 @@ impl ReusedMatrixRows {
     pub(crate) fn from_indices(indices: impl IntoIterator<Item = usize>) -> Self {
         Self {
             rows: indices.into_iter().collect(),
+            renumbered: Vec::new(),
             shifted: None,
         }
     }
@@ -1361,8 +1367,14 @@ impl ReusedMatrixRows {
         self
     }
 
-    pub(crate) fn contains(&self, index: usize) -> bool {
-        self.rows.contains(&index)
+    pub(crate) fn with_renumbered(mut self, indices: Vec<usize>) -> Self {
+        self.renumbered = indices;
+        self
+    }
+
+    /// Whether the row at `index` looks as it did in the last frame.
+    pub(crate) fn unchanged(&self, index: usize) -> bool {
+        self.rows.contains(&index) && !self.renumbered.contains(&index)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -2132,14 +2144,6 @@ impl RetainedWindowMatrix {
         }
         let point_moved = self.key.point != curr.point;
         let point_dependency = curr.display_line_numbers.point_motion_body_dependency();
-        if (point_moved || matches!(basis, BodyReplayBasis::EditStrictlyBelowViewport { .. }))
-            && point_dependency == PointMotionBodyDependency::EntireWindow
-        {
-            // GNU xdisp.c refuses cursor-only / try_window_id redisplay for
-            // relative and visual line numbers: every gutter value is derived
-            // from point, so the retained body as a whole is stale.
-            return Err(CursorOnlyDecline::LineNumbersCoverWholeWindow);
-        }
         let new_point = curr.point;
         let mut body_rows: Vec<(usize, MatrixRow)> = Vec::new();
         let mut body_indices: rustc_hash::FxHashSet<usize> =
@@ -2293,10 +2297,11 @@ impl RetainedWindowMatrix {
         };
         let cursor_row = self.matrix.rows[new_cursor_row_index].as_ref();
         if point_moved
-            && point_dependency == PointMotionBodyDependency::CurrentDisplayRow
+            && point_dependency != PointMotionBodyDependency::Independent
             && retained_cursor_row_index != Some(new_cursor_row_index)
         {
-            // The number face follows the buffer line across its wrapped rows.
+            // The numbers and the face of one follow the buffer line, across
+            // its wrapped rows.
             // Use the same line count as the number producer. A detached replay
             // has no live buffer and must keep the same-display-row fallback.
             let same_buffer_line = live_buffer.is_some_and(|buffer| {
@@ -2544,7 +2549,7 @@ impl RetainedWindowMatrix {
     pub(crate) fn overlay_scroll_replay(
         &self,
         curr: &RetainedWindowKey,
-        damage: OverlayDamage,
+        damage: LookDamage,
         live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> Option<ScrollReplay> {
         self.scroll_replay_for_placement(curr, None, Some(damage.span()), live_buffer)
@@ -2580,21 +2585,18 @@ impl RetainedWindowMatrix {
             // window regions so bottom clipping is exact. With
             // `display-line-numbers` enabled (GNU `src/xdisp.c:21830`,
             // `25559-25605`), only pure `vscroll` shifts in `Absolute` mode
-            // with unchanged `window_start` and `point` are eligible: the
-            // line-number width, current-line face, and every retained row's
-            // prefix glyphs are invariant, and any newly exposed bottom row
-            // initializes its logical line number from `walk_start`.
-            let vscroll_line_numbers_ok = match curr.display_line_numbers {
-                crate::types::DisplayLineNumbersMode::Off => true,
-                crate::types::DisplayLineNumbersMode::Absolute => {
-                    curr.window_start == self.key.window_start
-                        && curr.point == self.key.point
-                        && (curr.smallest_opened_font_height.is_none()
-                            || curr.glyph_matrix_rows.is_some())
-                }
-                crate::types::DisplayLineNumbersMode::Relative
-                | crate::types::DisplayLineNumbersMode::Visual => false,
-            };
+            // with unchanged `window_start` and `point` are eligible unless
+            // the rows can be renumbered: the line-number width, current-line
+            // face, and every retained row's prefix glyphs are invariant, and
+            // any newly exposed bottom row initializes its logical line number
+            // from `walk_start`.
+            let vscroll_line_numbers_ok = !curr.display_line_numbers.enabled()
+                || (self.shown_line_numbers.is_some()
+                    || curr.display_line_numbers == crate::types::DisplayLineNumbersMode::Absolute
+                        && curr.window_start == self.key.window_start
+                        && curr.point == self.key.point)
+                    && (curr.smallest_opened_font_height.is_none()
+                        || curr.glyph_matrix_rows.is_some());
             RetainedWindowKey::scroll_eligible(&self.key, curr)
                 && (vscroll_change.is_unchanged()
                     || (vscroll_shift.is_some()
@@ -2682,6 +2684,7 @@ impl RetainedWindowMatrix {
                 edit: false,
                 face_generation: self.face_generation,
                 reused_line_number_pixel_width: self.display_snapshot.line_number_pixel_width,
+                line_numbers: None,
             });
         }
         let s = body.iter().position(|(_, row)| {
@@ -2968,6 +2971,7 @@ impl RetainedWindowMatrix {
             edit,
             face_generation: self.face_generation,
             reused_line_number_pixel_width: self.display_snapshot.line_number_pixel_width,
+            line_numbers: None,
         })
     }
 
@@ -3018,7 +3022,13 @@ impl RetainedWindowMatrix {
                 .find(|row| row.row == index as i64)
                 .and_then(|row| row.truncated_end_buffer_pos)
                 .map_or(0, |end| end.to_char_pos().get() as i64);
-            hidden_end.max(last.end_charpos as i64) + 1
+            // Where a row wraps depends on the text that did not fit any more.
+            let wrapped = if last.continued {
+                key.partition.text_body().width.max(0.0) as i64
+            } else {
+                0
+            };
+            (hidden_end.max(last.end_charpos as i64) + 1 + wrapped).min(key.buffer_size)
         };
         let start = key.window_start.min(first.1.start_charpos as i64) - 1;
         Some((start, end.max(start)))
@@ -3043,6 +3053,21 @@ impl RetainedWindowMatrix {
             body.push((idx, row));
         }
         Some(body)
+    }
+
+    /// Whether reused rows can get the line numbers of `curr`.
+    pub(crate) fn can_renumber(&self, curr: &RetainedWindowKey) -> bool {
+        !curr.display_line_numbers.enabled() || self.shown_line_numbers.is_some()
+    }
+
+    /// The line numbers that rows of this matrix show when a replay reuses
+    /// them after `edit`.
+    pub(crate) fn kept_line_numbers(
+        &self,
+        edit: Option<EditReplayPositions>,
+    ) -> Option<KeptLineNumbers> {
+        let shown = self.shown_line_numbers.clone()?;
+        Some(KeptLineNumbers { shown, edit })
     }
 
     /// Whether the next row is not one where a walk could start: it continues
@@ -3232,6 +3257,9 @@ impl RetainedWindowMatrix {
         if self.validity != MatrixValidity::Valid || !self.display_snapshot.regions_materialized {
             return None;
         }
+        if !self.can_renumber(curr) {
+            return None;
+        }
         let vscroll_shift = RetainedWindowKey::edit_scroll_eligible(&self.key, curr)?;
         let dirty_start = damage.start();
         // GNU `try_window_id` GIVE_UP (15): decline if window start lies at or
@@ -3416,7 +3444,7 @@ impl RetainedWindowMatrix {
     pub(crate) fn overlay_replay(
         &self,
         curr: &RetainedWindowKey,
-        damage: OverlayDamage,
+        damage: LookDamage,
     ) -> Option<ScrollReplay> {
         if !WindowDelta::between(&self.key, curr).only_point_moved_at_most() {
             return None;
@@ -3436,7 +3464,7 @@ impl RetainedWindowMatrix {
         &self,
         curr: &RetainedWindowKey,
         edit: EditReplayPositions,
-        damage: OverlayDamage,
+        damage: LookDamage,
         synchronize: bool,
     ) -> Option<ScrollReplay> {
         if !RetainedWindowKey::edit_eligible(&self.key, curr) {
@@ -3470,13 +3498,13 @@ impl RetainedWindowMatrix {
         }
         if self.key.vscroll != curr.vscroll
             || !curr.scroll_margin.is_zero()
-            || curr.display_line_numbers.point_motion_body_dependency()
+            || (curr.display_line_numbers.point_motion_body_dependency()
                 == PointMotionBodyDependency::EntireWindow
+                && !self.can_renumber(curr))
         {
             // Relative/visual prefixes live in GlyphArea::Text and depend on
             // point across the whole window. An edit can change point's line
-            // even at the same charpos; neither above nor below row cloning
-            // can preserve these numbers (GNU's try_window_id also declines).
+            // even at the same charpos.
             // A non-zero `scroll-margin` declines for the same reason as
             // `edit_sync::sync_layout_conditions` (GNU `try_window_id` aborts
             // when cursor enters either margin, src/xdisp.c:23091-23115):
@@ -3681,6 +3709,7 @@ impl RetainedWindowMatrix {
                 edit: true,
                 face_generation: self.face_generation,
                 reused_line_number_pixel_width: self.display_snapshot.line_number_pixel_width,
+                line_numbers: None,
             });
         }
 
@@ -3926,6 +3955,7 @@ impl RetainedWindowMatrix {
                     edit: true,
                     face_generation: self.face_generation,
                     reused_line_number_pixel_width: self.display_snapshot.line_number_pixel_width,
+                    line_numbers: None,
                 });
             }
         }
@@ -3957,6 +3987,7 @@ impl RetainedWindowMatrix {
             edit: true,
             face_generation: self.face_generation,
             reused_line_number_pixel_width: self.display_snapshot.line_number_pixel_width,
+            line_numbers: None,
         })
     }
 }

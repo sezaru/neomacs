@@ -1,4 +1,4 @@
-use super::overlay_damage::{OverlayChange, OverlayDamage, ShownOverlays};
+use super::overlay_damage::{LookDamage, OverlayChange, ShownOverlays};
 use super::*;
 
 /// What `change` does to the overlays that the characters from 20 to 60 show,
@@ -31,7 +31,7 @@ fn change(setup: &str, change: &str, edit: Option<(i64, i64, i64)>) -> OverlayCh
 }
 
 fn colors(start: i64, end: i64) -> OverlayChange {
-    OverlayChange::Shown(OverlayDamage {
+    OverlayChange::Shown(LookDamage {
         start,
         end,
         moves_text: false,
@@ -78,7 +78,7 @@ fn a_change_covers_the_characters_that_look_different() {
 fn a_string_moves_the_text_and_belongs_to_the_character_after_it() {
     assert_eq!(
         change("nil", "(overlay-put o 'after-string \"x\")", None),
-        OverlayChange::Shown(OverlayDamage {
+        OverlayChange::Shown(LookDamage {
             start: 30,
             end: 41,
             moves_text: true

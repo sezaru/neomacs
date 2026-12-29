@@ -2223,9 +2223,9 @@ fn pixel_scroll_vscroll_hardening_edge_cases_match_full_layout_bit_for_bit() {
         Some(0),
     );
 
-    // Case 6: `display-line-numbers` ('relative and t) + vscroll + point motion must fail closed.
+    // Case 6: `display-line-numbers` ('relative and t) + vscroll + point motion.
     run_pair(
-        "display_line_numbers_relative_vscroll_fails_closed",
+        "display_line_numbers_relative_vscroll",
         &tall,
         true,
         "(progn
@@ -2234,10 +2234,10 @@ fn pixel_scroll_vscroll_hardening_edge_cases_match_full_layout_bit_for_bit() {
         0.0,
         "(goto-char 100)",
         10.0,
-        Some(0),
+        Some(1),
     );
     run_pair(
-        "display_line_numbers_absolute_vscroll_fails_closed",
+        "display_line_numbers_absolute_vscroll",
         &tall,
         true,
         "(progn
@@ -2246,7 +2246,7 @@ fn pixel_scroll_vscroll_hardening_edge_cases_match_full_layout_bit_for_bit() {
         0.0,
         "(goto-char 100)",
         10.0,
-        Some(0),
+        Some(1),
     );
 
     // Case 7: `line-prefix` (both buffer-local and text-property) near EOB with
@@ -4073,7 +4073,7 @@ fn edit_scroll_replay_bottom_append_with_window_start_and_vscroll_matches_cold()
 }
 
 #[test]
-fn edit_scroll_replay_fails_closed_on_start_edit_and_line_numbers() {
+fn edit_scroll_replay_fails_closed_on_start_edit_and_follows_line_numbers() {
     let (text, line_starts) = build_ghostel_1500_lines();
     let start0 = line_starts[1470];
     let start1 = line_starts[1471];
@@ -4113,7 +4113,7 @@ fn edit_scroll_replay_fails_closed_on_start_edit_and_line_numbers() {
         );
     }
 
-    // 2. `display-line-numbers` enabled must fail closed on edit+scroll.
+    // 2. `display-line-numbers` follow an edit+scroll.
     {
         let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(&text, 1200, 823);
         eval.frame_manager_mut()
@@ -4147,8 +4147,14 @@ fn edit_scroll_replay_fails_closed_on_start_edit_and_line_numbers() {
         warm.layout_frame_rust(&mut eval, frame_id);
         let stats = warm.last_layout_stats();
         assert_eq!(
-            stats.full_windows, 1,
-            "edit+scroll with display-line-numbers must fail closed, got {stats:?}"
+            stats.full_windows, 0,
+            "edit+scroll with display-line-numbers must reuse rows, got {stats:?}"
+        );
+        super::face_overlay_replay_test::assert_matches_full_layout(
+            &mut eval,
+            &mut warm,
+            frame_id,
+            "edit+scroll with line numbers",
         );
     }
 }

@@ -372,7 +372,7 @@ fn display_line_numbers_shifted_position_and_vscroll_replay_match_canonical() {
 }
 
 #[test]
-fn display_line_numbers_fast_paths_fail_closed_when_point_moves_or_width_grows() {
+fn display_line_numbers_fast_paths_follow_point_and_fail_closed_when_width_grows() {
     // 105 lines: window_start at line 1..50 has 2-digit max_lnum (< 100),
     // scrolling forward past line 60 pushes max_lnum >= 100 (3 digits).
     let mut text = String::new();
@@ -413,7 +413,7 @@ fn display_line_numbers_fast_paths_fail_closed_when_point_moves_or_width_grows()
         .expect("shifted pos");
     assert_eq!(warm.query_body_cache_state, QueryBodyCacheState::Produced);
 
-    // Moving point during vscroll with display-line-numbers enabled must fail closed on scroll_replay.
+    // Moving point during vscroll lays out the lines it left and entered again.
     eval.eval_str(&format!(
         "(set-window-start (selected-window) {})",
         line_starts[0]
@@ -427,8 +427,14 @@ fn display_line_numbers_fast_paths_fail_closed_when_point_moves_or_width_grows()
         .expect("move point");
     warm.layout_frame_rust(&mut eval, frame_id);
     let stats = warm.last_layout_stats();
-    assert_eq!(stats.scroll_windows, 0);
-    assert_eq!(stats.full_windows, 1);
+    assert_eq!(stats.scroll_windows + stats.edit_windows, 1);
+    assert_eq!(stats.full_windows, 0);
+    super::face_overlay_replay_test::assert_matches_full_layout(
+        &mut eval,
+        &mut warm,
+        frame_id,
+        "point moves during a vscroll",
+    );
 }
 
 #[test]

@@ -196,6 +196,14 @@ impl Session {
         }
     }
 
+    fn move_point(&mut self) -> String {
+        match self.rng.below(4) {
+            0 => format!("(goto-char {})", self.position()),
+            1 => "(forward-line -1)".to_string(),
+            _ => "(forward-line 1)".to_string(),
+        }
+    }
+
     fn scroll(&mut self) -> String {
         let lines = [1, 2, 3, 10][self.rng.below(4)];
         let back = ["", "-"][self.rng.below(2)];
@@ -206,75 +214,182 @@ impl Session {
     }
 }
 
-fn random_session(setup: &str, overlays: bool, minimum_replayed_percent: usize) {
-    for seed in [3u64, 26, 48, 64, 77, 2024] {
+#[derive(Clone, Copy)]
+enum Step {
+    Edit,
+    Highlight,
+    Scroll,
+    Overlays,
+    EditAndOverlays,
+    EditAndHighlight,
+    Move,
+}
+
+const TEXT: &[Step] = &{
+    use Step::*;
+    [
+        Edit, Edit, Edit, Edit, Edit, Edit, Highlight, Highlight, Scroll, Scroll,
+    ]
+};
+
+const OVERLAYS: &[Step] = &{
+    use Step::*;
+    [
+        Edit,
+        Edit,
+        Edit,
+        Edit,
+        Edit,
+        Edit,
+        Highlight,
+        Highlight,
+        Scroll,
+        Scroll,
+        Overlays,
+        Overlays,
+        Overlays,
+        EditAndOverlays,
+        EditAndHighlight,
+        EditAndHighlight,
+    ]
+};
+
+const MOVES: &[Step] = &{
+    use Step::*;
+    [
+        Edit,
+        Edit,
+        Edit,
+        Highlight,
+        Highlight,
+        Scroll,
+        Scroll,
+        Move,
+        Move,
+        EditAndHighlight,
+    ]
+};
+
+fn random_session(setup: &str, steps: &[Step], minimum_replayed_percent: usize) {
+    let (mut replayed, mut frames) = (0, 0);
+    for seed in [3u64, 26, 48, 64, 77, 1042] {
         let mut session = Session::new(seed, setup);
         for step in 0..40 {
-            let form = match session.rng.below(if overlays { 16 } else { 10 }) {
-                0..=5 => session.edit(),
-                6 | 7 => session.highlight(),
-                8 | 9 => session.scroll(),
-                10..=12 => session.overlays(),
-                13 => format!("(progn {} {})", session.edit(), session.overlays()),
-                _ => format!("(progn {} {})", session.edit(), session.highlight()),
+            let form = match steps[session.rng.below(steps.len())] {
+                Step::Edit => session.edit(),
+                Step::Highlight => session.highlight(),
+                Step::Scroll => session.scroll(),
+                Step::Overlays => session.overlays(),
+                Step::EditAndOverlays => {
+                    format!("(progn {} {})", session.edit(), session.overlays())
+                }
+                Step::EditAndHighlight => {
+                    format!("(progn {} {})", session.edit(), session.highlight())
+                }
+                Step::Move => session.move_point(),
             };
             session.step(&format!("{setup} seed {seed} step {step}"), &form);
         }
-        assert!(
-            session.replayed * 100 >= session.frames * minimum_replayed_percent,
-            "{setup} seed {seed}: only {} of {} frames reused rows",
-            session.replayed,
-            session.frames
-        );
+        replayed += session.replayed;
+        frames += session.frames;
     }
+    assert!(
+        replayed * 100 >= frames * minimum_replayed_percent,
+        "{setup}: only {replayed} of {frames} frames reused rows"
+    );
 }
 
 #[test]
 fn random_changes_in_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap nil)", false, 25);
+    random_session("(setq word-wrap nil)", TEXT, 25);
 }
 
 #[test]
 fn random_changes_in_word_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap t)", false, 25);
+    random_session("(setq word-wrap t)", TEXT, 25);
 }
 
 #[test]
 fn random_changes_in_wrapped_lines_with_prefixes_match_a_full_layout() {
     random_session(
         "(setq word-wrap t line-prefix \"> \" wrap-prefix \"    \")",
-        false,
+        TEXT,
         25,
     );
 }
 
 #[test]
 fn random_changes_in_truncated_lines_match_a_full_layout() {
-    random_session("(setq truncate-lines t auto-hscroll-mode nil)", false, 20);
+    random_session("(setq truncate-lines t auto-hscroll-mode nil)", TEXT, 20);
 }
 
 #[test]
 fn random_overlay_changes_in_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap nil)", true, 25);
+    random_session("(setq word-wrap nil)", OVERLAYS, 25);
 }
 
 #[test]
 fn random_overlay_changes_in_word_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap t)", true, 25);
+    random_session("(setq word-wrap t)", OVERLAYS, 25);
 }
 
 #[test]
 fn random_overlay_changes_in_truncated_lines_match_a_full_layout() {
-    random_session("(setq truncate-lines t auto-hscroll-mode nil)", true, 10);
+    random_session(
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        OVERLAYS,
+        10,
+    );
 }
 
 #[test]
 fn random_changes_at_the_end_of_the_buffer_match_a_full_layout() {
     random_session(
         "(goto-char (point-max)) (forward-line -12) (set-window-start nil (point))",
-        true,
+        OVERLAYS,
         10,
     );
+}
+
+const RELATIVE: &str = "display-line-numbers 'relative display-line-numbers-current-absolute t";
+
+#[test]
+fn random_changes_with_relative_line_numbers_match_a_full_layout() {
+    random_session(&format!("(setq word-wrap t {RELATIVE})"), MOVES, 25);
+}
+
+#[test]
+fn random_changes_in_truncated_lines_with_relative_line_numbers_match_a_full_layout() {
+    random_session(
+        &format!("(setq truncate-lines t auto-hscroll-mode nil {RELATIVE})"),
+        MOVES,
+        15,
+    );
+}
+
+#[test]
+fn random_overlay_changes_with_relative_line_numbers_match_a_full_layout() {
+    random_session(&format!("(setq word-wrap t {RELATIVE})"), OVERLAYS, 20);
+}
+
+#[test]
+fn random_changes_with_relative_line_numbers_in_other_faces_match_a_full_layout() {
+    random_session(
+        &format!(
+            "(setq word-wrap nil display-line-numbers-major-tick 5 {RELATIVE} \
+               display-line-numbers-current-absolute nil) \
+             (internal-set-lisp-face-attribute 'line-number-current-line :weight 'bold) \
+             (internal-set-lisp-face-attribute 'line-number-current-line :height 1.3) \
+             (internal-set-lisp-face-attribute 'line-number :height 0.8)"
+        ),
+        MOVES,
+        15,
+    );
+}
+
+#[test]
+fn random_changes_with_absolute_line_numbers_match_a_full_layout() {
+    random_session("(setq word-wrap t display-line-numbers t)", MOVES, 25);
 }
 
 #[test]

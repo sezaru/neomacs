@@ -1,6 +1,8 @@
 use crate::buffer_source::row_prelude::BufferSourceRowPreludeRequestContext;
 use crate::display_row::lisp_string::DisplayRowPrefixValues;
-use crate::display_row::walk_state::{LineNumberFieldLayout, LineNumberRenderState};
+use crate::display_row::walk_state::{
+    LineNumberFieldLayout, LineNumberRenderState, LineNumberTextPrefix,
+};
 use crate::display_row::width::DisplayRowCharWidthPolicy;
 use crate::neovm_bridge::LayoutVar;
 use crate::neovm_bridge::{
@@ -684,6 +686,25 @@ impl BufferWindowLocalDisplayPolicy {
             0
         };
         LineNumberRenderState::new(self.line_numbers_enabled(), current_line, point_line)
+    }
+
+    /// What the first row of `line` shows while point is on `point_line`,
+    /// both counted from the start of the buffer.
+    pub(crate) fn line_number<B: LayoutBufferView>(
+        self,
+        access: &RustBufferAccess<'_, B>,
+        line: i64,
+        point_line: i64,
+        field: LineNumberFieldLayout,
+    ) -> LineNumberTextPrefix {
+        let first = access.count_lines(0, self.line_number_count_begin(access));
+        LineNumberRenderState::new(true, line - first + 1, point_line - first + 1).number(
+            self.line_number_mode,
+            self.line_number_current_absolute,
+            self.line_number_offset,
+            self.line_number_major_tick,
+            field,
+        )
     }
 
     pub(crate) fn row_prelude_context(

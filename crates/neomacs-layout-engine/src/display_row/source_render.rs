@@ -65,7 +65,7 @@ use crate::window_output::{
     transition_text_window_row_with_limit,
 };
 use neomacs_display_protocol::glyph_matrix::{
-    FringeBitmapInfo, GlyphArea, GlyphProvenance, GlyphRow, GlyphType,
+    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphType,
 };
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::types::FaceId;
@@ -312,54 +312,59 @@ impl DisplayCurrentRowMutation for FitGlyphAreaPaddingToExtentMutation {
     type Output = bool;
 
     fn apply(self, row: &mut GlyphRow) -> Self::Output {
-        if !self.extent_px.is_finite() || self.extent_px <= 0.0 {
-            return false;
-        }
-        let glyphs = &mut row.glyphs[self.area.index()];
-        let mut padding_count = 0usize;
-        let mut content_width = 0.0f32;
-        for glyph in glyphs.iter() {
-            if !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' }) {
-                padding_count += 1;
-            } else if !glyph.padding {
-                content_width += glyph.pixel_width.max(0.0);
-            }
-        }
-        if padding_count == 0 || content_width >= self.extent_px {
-            return false;
-        }
-        let padding_width = (self.extent_px - content_width) / padding_count as f32;
-        if !padding_width.is_finite() || padding_width <= 0.0 {
-            return false;
-        }
-        for glyph in glyphs.iter_mut() {
-            if !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' }) {
-                glyph.pixel_width = padding_width;
-            }
-        }
-        // Keep the structural boundary bit-stable across rows with different
-        // digit counts. Repeating one fractional padding width can accumulate
-        // to either side of `extent_px`; let the final explicit blank absorb
-        // that floating-point residual so following buffer text always starts
-        // at the exact window-planned X.
-        let fitted_width = glyphs
-            .iter()
-            .filter(|glyph| !glyph.padding)
-            .map(|glyph| glyph.pixel_width.max(0.0))
-            .sum::<f32>();
-        let residual = self.extent_px - fitted_width;
-        if residual != 0.0
-            && let Some(last_padding) = glyphs.iter_mut().rfind(|glyph| {
-                !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' })
-            })
-        {
-            let corrected = last_padding.pixel_width + residual;
-            if corrected.is_finite() && corrected > 0.0 {
-                last_padding.pixel_width = corrected;
-            }
-        }
-        true
+        fit_padding_to_extent(&mut row.glyphs[self.area.index()], self.extent_px)
     }
+}
+
+/// Give the spaces among `glyphs` the width that makes them all fill
+/// `extent_px`. Returns whether they could.
+pub(crate) fn fit_padding_to_extent(glyphs: &mut [Glyph], extent_px: f32) -> bool {
+    if !extent_px.is_finite() || extent_px <= 0.0 {
+        return false;
+    }
+    let mut padding_count = 0usize;
+    let mut content_width = 0.0f32;
+    for glyph in glyphs.iter() {
+        if !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' }) {
+            padding_count += 1;
+        } else if !glyph.padding {
+            content_width += glyph.pixel_width.max(0.0);
+        }
+    }
+    if padding_count == 0 || content_width >= extent_px {
+        return false;
+    }
+    let padding_width = (extent_px - content_width) / padding_count as f32;
+    if !padding_width.is_finite() || padding_width <= 0.0 {
+        return false;
+    }
+    for glyph in glyphs.iter_mut() {
+        if !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' }) {
+            glyph.pixel_width = padding_width;
+        }
+    }
+    // Keep the structural boundary bit-stable across rows with different
+    // digit counts. Repeating one fractional padding width can accumulate
+    // to either side of `extent_px`; let the final explicit blank absorb
+    // that floating-point residual so following buffer text always starts
+    // at the exact window-planned X.
+    let fitted_width = glyphs
+        .iter()
+        .filter(|glyph| !glyph.padding)
+        .map(|glyph| glyph.pixel_width.max(0.0))
+        .sum::<f32>();
+    let residual = extent_px - fitted_width;
+    if residual != 0.0
+        && let Some(last_padding) = glyphs.iter_mut().rfind(|glyph| {
+            !glyph.padding && matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' })
+        })
+    {
+        let corrected = last_padding.pixel_width + residual;
+        if corrected.is_finite() && corrected > 0.0 {
+            last_padding.pixel_width = corrected;
+        }
+    }
+    true
 }
 
 impl DisplayCurrentRowMutation for FillMarginLaneToCapacityMutation {

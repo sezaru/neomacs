@@ -115,6 +115,7 @@ pub(super) fn synthetic_matrix(base: i64, n_body: usize) -> RetainedWindowMatrix
         unchanged_modified_tick: None,
         recorded_overlay_start_bound: RecordedOverlayStartBound::Unknown,
         shown_overlays: None,
+        shown_line_numbers: None,
         chrome_uses_column: false,
         chrome_modified_flag: false,
         chrome_fingerprints: None,

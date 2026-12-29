@@ -1,9 +1,9 @@
-//! GNU try_window_id GIVE_UP(24): a retained numbered row is position-
-//! dependent body content, not text whose absolute positions merely shift.
+//! A retained numbered row is position-dependent body content, not text whose
+//! absolute positions merely shift, so GNU's try_window_id gives up (24).
 //! Exercise the real incremental renderer and compare every glyph/face,
 //! snapshot, cursor, row index and window end with a fresh complete layout.
 use super::*;
-use crate::incremental_layout::lazy_proof_test_support::{self as probes, Guard};
+use crate::incremental_layout::lazy_proof_test_support::Guard;
 
 fn source() -> String {
     (0..80)
@@ -93,11 +93,6 @@ fn edits(mode: &str, operation: &str) {
     // Stale rows otherwise survive subsequent Sync edits indefinitely.
     frame.step("(insert \"x\")");
     frame.step("(delete-region (1- (point)) (point))");
-    assert_eq!(
-        probes::counts().sync_admissions,
-        0,
-        "{mode} {operation}: numbered body rows must not enter Sync"
-    );
 }
 
 #[test]

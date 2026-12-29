@@ -1152,6 +1152,7 @@ impl LayoutEngine {
             recorded_overlay_start_bound:
                 crate::incremental_layout::RecordedOverlayStartBound::Unknown,
             shown_overlays: None,
+            shown_line_numbers: None,
             chrome_uses_column: false,
             chrome_modified_flag: retained.chrome_modified_flag,
             chrome_fingerprints: None,

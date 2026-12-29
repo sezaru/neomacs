@@ -401,6 +401,7 @@ fn both_phase_a_face_collectors_admit_deferred_candidates_without_materializing(
         edit: true,
         face_generation: FrameFaceGeneration::default(),
         reused_line_number_pixel_width: 0,
+        line_numbers: None,
     };
     let expected = vec![FaceId::new(3), FaceId::new(7), FaceId::new(11)];
     assert_eq!(replay.retained_face_ids(), expected);
@@ -548,6 +549,7 @@ fn fixture_matrix(base: i64, n_body: usize) -> RetainedWindowMatrix {
         unchanged_modified_tick: None,
         recorded_overlay_start_bound: RecordedOverlayStartBound::Unknown,
         shown_overlays: None,
+        shown_line_numbers: None,
         chrome_uses_column: false,
         chrome_modified_flag: false,
         chrome_fingerprints: None,

@@ -873,14 +873,12 @@ pub(crate) fn row_has_boxed_glyph(row: &GlyphRow) -> bool {
 /// direction (22) -- an edit can flip the direction of the rest of its
 /// paragraph --, `line-spacing` (23), `show-trailing-whitespace` (11) and a
 /// horizontal scroll (7). `word-wrap` (21) is no reason to give up here: a
-/// replay starts and ends at whole lines, never inside one. Numbered gutters (24) are declined too:
-/// the retained key has no proof that normal/current-line faces are equal,
-/// and a position shift cannot regenerate absolute, relative or visual
-/// prefixes. The existing Prove path remains available where its newline-
-/// equality guard proves that these row positions have not changed. A scroll
+/// replay starts and ends at whole lines, never inside one. Neither are line
+/// numbers (24) when the reused rows can be renumbered. A scroll
 /// margin is refused too: a row pushed into it would make the full layout
 /// scroll, which a replay never does.
 pub(crate) fn sync_allowed(
+    prev: &RetainedWindowMatrix,
     curr: &super::RetainedWindowKey,
     scroll_margin: ScrollMargin,
     buffer: &neovm_core::buffer::Buffer,
@@ -890,18 +888,19 @@ pub(crate) fn sync_allowed(
     // refusals therefore live here, not in the shared set below.
     curr.extra_line_spacing == 0.0
         && !super::mode_line_gate::bidi_auto_paragraph(buffer)
-        && sync_layout_conditions(curr, scroll_margin)
+        && sync_layout_conditions(prev, curr, scroll_margin)
 }
 
 /// Structural refusals shared by every synchronized replay, whatever moved:
-/// numbered gutters carry point-dependent prefixes, trailing whitespace adds buffer-dependent glyphs, and a
+/// line numbers must be known to change them, trailing whitespace adds buffer-dependent glyphs, and a
 /// horizontal scroll or scroll margin would make the full layout shift rows
 /// that a replay leaves in place.
 pub(crate) fn sync_layout_conditions(
+    prev: &RetainedWindowMatrix,
     curr: &super::RetainedWindowKey,
     scroll_margin: ScrollMargin,
 ) -> bool {
-    !curr.display_line_numbers.enabled()
+    prev.can_renumber(curr)
         && !curr.show_trailing_whitespace
         && curr.hscroll == 0
         && scroll_margin.is_zero()

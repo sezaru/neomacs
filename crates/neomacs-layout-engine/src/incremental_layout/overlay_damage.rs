@@ -145,10 +145,11 @@ pub(crate) struct ShownOverlays {
     entries: Vec<Entry>,
 }
 
-/// The rows from `start` to `end` show other overlays than before. Positions
-/// before `start` are the same in the old and the new text.
+/// The rows from `start` to `end` look different than before, apart from any
+/// change of their text. Positions before `start` are the same in the old and
+/// the new text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OverlayDamage {
+pub(crate) struct LookDamage {
     pub(crate) start: i64,
     pub(crate) end: i64,
     /// Text was added, hidden or replaced, not only colored.
@@ -159,23 +160,17 @@ pub(crate) struct OverlayDamage {
 pub(crate) enum OverlayChange {
     /// Every retained row looks the same as before.
     NotShown,
-    Shown(OverlayDamage),
+    Shown(LookDamage),
 }
 
-impl OverlayDamage {
+impl LookDamage {
     fn add(this: &mut Option<Self>, start: i64, end: i64, moves_text: bool) {
-        *this = Some(match *this {
-            Some(damage) => Self {
-                start: damage.start.min(start),
-                end: damage.end.max(end),
-                moves_text: damage.moves_text | moves_text,
-            },
-            None => Self {
-                start,
-                end,
-                moves_text,
-            },
-        });
+        let added = Self {
+            start,
+            end,
+            moves_text,
+        };
+        *this = Some(this.map_or(added, |damage| damage.union(added)));
     }
 
     pub(crate) fn span(self) -> (i64, i64) {
@@ -186,7 +181,15 @@ impl OverlayDamage {
         EditReplayPositions::new(self.start, self.end, 0)
     }
 
-    /// The changed text and the changed overlays as one change.
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+            moves_text: self.moves_text | other.moves_text,
+        }
+    }
+
+    /// The changed text and the changed look as one change.
     pub(crate) fn with_edit(self, edit: EditReplayPositions) -> EditReplayPositions {
         EditReplayPositions::new(
             self.start.min(edit.start()),
@@ -350,7 +353,7 @@ impl ShownOverlays {
             {
                 // The edit made it start or end at the first unchanged
                 // character, or no longer do so. Its strings go with that.
-                OverlayDamage::add(
+                LookDamage::add(
                     &mut damage,
                     edit.start(),
                     edit.end_new() + 1,
@@ -363,7 +366,7 @@ impl ShownOverlays {
             if start < end || entry.moves_text {
                 // Its strings appear before the character it ends at.
                 let end = end + i64::from(entry.moves_text);
-                OverlayDamage::add(&mut damage, start, end, entry.moves_text);
+                LookDamage::add(&mut damage, start, end, entry.moves_text);
             }
         };
         gone.sort_unstable_by_key(|entry| entry.serial);
@@ -426,7 +429,7 @@ impl ShownOverlays {
             None => OverlayChange::NotShown,
             Some(damage) => {
                 let start = damage.start.clamp(live.first, live.last);
-                OverlayChange::Shown(OverlayDamage {
+                OverlayChange::Shown(LookDamage {
                     start,
                     end: damage.end.clamp(start, live.last + 1),
                     moves_text: damage.moves_text,

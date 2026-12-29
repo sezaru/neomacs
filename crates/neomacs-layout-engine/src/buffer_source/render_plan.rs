@@ -1447,6 +1447,14 @@ impl BufferSourceOutputSetup {
         // (shifted) above them, splice the snapshots, re-decorate the cursor, and
         // re-walk chrome. Byte-identical to a full rebuild of the scrolled window.
         if let Some(mut scroll) = scroll {
+            let kept_line_numbers = scroll.line_numbers.take();
+            if kept_line_numbers
+                .as_ref()
+                .is_some_and(|kept| !kept.fit(line_number_field))
+            {
+                output.restore_retry_checkpoint(retry_checkpoint);
+                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+            }
             let retained_chrome = scroll.chrome.take();
             let chrome_memo = scroll.chrome_memo.take();
             // Window-relative physical text-area bottom (never the vscroll-lifted
@@ -1520,6 +1528,7 @@ impl BufferSourceOutputSetup {
                     // local retry; restore the chrome taken before this walk.
                     scroll.chrome = retained_chrome;
                     scroll.chrome_memo = chrome_memo;
+                    scroll.line_numbers = kept_line_numbers;
                     return BufferSourceRenderAttemptOutcome::SyncSourceHorizonExhausted {
                         replay: Some(Box::new(scroll)),
                     };
@@ -1593,6 +1602,30 @@ impl BufferSourceOutputSetup {
                     scroll.reused_display_strings =
                         scroll.reused_display_strings.merge(&placed.display_strings);
                 }
+            }
+            let mut renumbered = Vec::new();
+            if let Some(kept) = &kept_line_numbers {
+                let Some(changed) = kept.renumber(
+                    &mut scroll.reused_rows,
+                    buf_access,
+                    scroll.new_point,
+                    line_number_field,
+                    |line, point_line| {
+                        local_display_policy.line_number(
+                            buf_access,
+                            line,
+                            point_line,
+                            line_number_field,
+                        )
+                    },
+                ) else {
+                    crate::window_output::restore_text_window_retry_checkpoint(
+                        output.reborrow(),
+                        retry_checkpoint,
+                    );
+                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                };
+                renumbered = changed;
             }
             // The last row is a walked one, too, when none of the rows it
             // synchronized with fits in the window any more.
@@ -1717,7 +1750,8 @@ impl BufferSourceOutputSetup {
                 }
             };
             let mut reused_matrix_rows =
-                crate::incremental_layout::ReusedMatrixRows::from_replay_rows(&scroll.reused_rows);
+                crate::incremental_layout::ReusedMatrixRows::from_replay_rows(&scroll.reused_rows)
+                    .with_renumbered(renumbered);
             if let Some((shifted, dy)) = edit_sync_shift.take() {
                 reused_matrix_rows = reused_matrix_rows.with_shift(shifted, dy);
             }

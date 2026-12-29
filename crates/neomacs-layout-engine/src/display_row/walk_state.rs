@@ -1140,6 +1140,20 @@ impl LineNumberRenderState {
         }
     }
 
+    /// The number of the current line.
+    pub(crate) fn number(
+        mut self,
+        mode: crate::types::DisplayLineNumbersMode,
+        current_absolute: bool,
+        offset: i64,
+        major_tick: i32,
+        field: LineNumberFieldLayout,
+    ) -> LineNumberTextPrefix {
+        self.phase = LineNumberRenderPhase::Pending(LineNumberRowPrefix::Numbered);
+        self.take_text_prefix(mode, current_absolute, offset, major_tick, field)
+            .expect("a pending number")
+    }
+
     pub(crate) fn take_text_prefix(
         &mut self,
         mode: crate::types::DisplayLineNumbersMode,

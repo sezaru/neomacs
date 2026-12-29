@@ -234,18 +234,10 @@ fn newline_edits(mode: &str, count: usize) {
                 .rows[edit]
                 .cursor_col
         );
-        if edit >= 3 {
-            if matches!(mode, "'relative" | "'visual") {
-                assert_eq!(
-                    stats.edit_windows, 0,
-                    "whole-window line numbers decline localized replay"
-                );
-            } else {
-                assert!(
-                    stats.edit_windows > 0,
-                    "Off/Absolute keep localized edit reuse"
-                );
-            }
+        // A digit that no row showed yet takes a full layout.
+        let every_digit_seen = edit > 10 || !matches!(mode, "'relative" | "'visual");
+        if edit >= 3 && every_digit_seen {
+            assert!(stats.edit_windows > 0, "{mode} keeps localized edit reuse");
         }
     }
     let stable = redisplay(&mut engine, &mut ctx, frame);
@@ -266,8 +258,8 @@ fn relative_newline_edits_keep_incremental_full_and_materialized_gutters_coheren
     }
 }
 #[test]
-fn visual_newline_edits_decline_localized_replay() {
-    newline_edits("'visual", 3);
+fn visual_newline_edits_keep_incremental_full_and_materialized_gutters_coherent() {
+    newline_edits("'visual", 14);
 }
 #[test]
 fn absolute_and_off_newline_edits_preserve_localized_reuse() {

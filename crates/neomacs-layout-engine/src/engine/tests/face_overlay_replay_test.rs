@@ -172,13 +172,22 @@ fn without_covered_rows(mut trace: BackendLayoutTrace) -> BackendLayoutTrace {
         }
         !blank
     });
-    trace
-        .points
-        .retain(|point| (point.y as f32) < mode_line && !covered.contains(&point.y));
+    // The end of the buffer may be behind a string on a row below the window.
+    let drawn: Vec<(i64, i64)> = trace
+        .output_rows
+        .iter()
+        .map(|row| (row.row, row.y))
+        .collect();
+    trace.points.retain(|point| {
+        (point.y as f32) < mode_line
+            && !covered.contains(&point.y)
+            && ((point.y + point.height) as f32 <= mode_line
+                || drawn.contains(&(point.row, point.y)))
+    });
     let records = trace.output_rows.len();
     trace
         .output_rows
-        .retain(|row| row.end_x > 0 || !covered.contains(&row.y));
+        .retain(|row| row.end_x > row.start_x || !covered.contains(&row.y));
     if trace.output_rows.len() < records {
         trace.visible_span = None;
     }
@@ -201,7 +210,8 @@ pub(super) fn assert_matches_full_layout(
     let mut full = crate::font::metrics::test_catalog::layout_engine();
     full.layout_frame_rust(eval, frame);
     let reference = full.last_frame_display_state.as_ref().unwrap();
-    let reference_trace = without_covered_rows(selected_window_layout_trace(eval, &full, frame));
+    let mut reference_trace =
+        without_covered_rows(selected_window_layout_trace(eval, &full, frame));
     // Another full layout may choose another window start, which says nothing
     // about reused rows.
     if fully_laid_out && trace.window_start != reference_trace.window_start {
@@ -213,9 +223,13 @@ pub(super) fn assert_matches_full_layout(
     }
     // Where point has no glyph of its own, only the walk knows the color it
     // would have, and a box around the row adds a pixel to the cursor.
+    let at_end = eval
+        .eval_str("(eobp)")
+        .expect("end of the buffer")
+        .is_truthy();
     let no_glyph = eval
         .eval_str(
-            "(or (eq (char-after) 10) (get-char-property (point) 'invisible) \
+            "(or (memq (char-after) '(nil 10)) (get-char-property (point) 'invisible) \
                  (get-char-property (point) 'display))",
         )
         .expect("character after point")
@@ -227,9 +241,10 @@ pub(super) fn assert_matches_full_layout(
         if (cursor.height - reference.height).abs() <= 1 {
             cursor.height = reference.height;
         }
-        // A fringe bitmap in place of the character has no width.
-        if reference.width == 1 {
-            cursor.width = 1;
+        // A fringe bitmap in place of the character has no width, and a walk
+        // takes the end of the buffer for as wide as the text before it.
+        if reference.width == 1 || at_end {
+            cursor.width = reference.width;
         }
     }
     // A walk that starts at the end of the buffer does not know the face of
@@ -246,13 +261,22 @@ pub(super) fn assert_matches_full_layout(
             point.height = reference.height;
         }
     }
-    // A walk draws no cursor for a point right of a truncated row's edge.
-    let point_shown = reference_trace.phys_cursor.is_some();
+    // A walk draws no cursor for a point right of a truncated row's edge, and
+    // the command loop moves point out of text that is hidden or replaced.
+    let hidden = eval
+        .eval_str(
+            "(or (get-char-property (point) 'invisible) (get-char-property (point) 'display))",
+        )
+        .expect("text at point")
+        .is_truthy();
+    let point_shown = reference_trace.phys_cursor.is_some() && !hidden;
     if !point_shown {
-        trace.phys_cursor = None;
-        for row in &mut trace.matrix_rows {
-            row.cursor_col = None;
-            row.cursor_type = None;
+        for trace in [&mut trace, &mut reference_trace] {
+            trace.phys_cursor = None;
+            for row in &mut trace.matrix_rows {
+                row.cursor_col = None;
+                row.cursor_type = None;
+            }
         }
     }
     assert_eq!(
@@ -287,7 +311,7 @@ pub(super) fn assert_matches_full_layout(
             if (cursor.height - expected.height).abs() <= 1.0 {
                 cursor.height = expected.height;
             }
-            if expected.width <= 1.0 {
+            if expected.width <= 1.0 || at_end {
                 cursor.width = expected.width;
             }
         }
@@ -622,11 +646,23 @@ fn face_overlay_replay_declines_under_structural_configurations() {
     let move_form = "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
     for setup in [
         "(setq show-trailing-whitespace t)",
-        "(setq display-line-numbers t)",
         "(setq scroll-margin 2)",
         "(set-window-hscroll (selected-window) 3)",
     ] {
         exercise(setup, &[(move_form, 0)]);
+    }
+}
+
+/// The line that point left and the one it entered show another kind of line
+/// number. The others at most show another number.
+#[test]
+fn face_overlay_replay_follows_line_numbers() {
+    for mode in ["t", "'relative"] {
+        let move_form = "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
+        exercise(
+            &format!("(setq display-line-numbers {mode})"),
+            &[(move_form, 15), (move_form, 15)],
+        );
     }
 }
 

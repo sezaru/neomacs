@@ -123,9 +123,9 @@ use crate::frame_face_arena::{
 use crate::frame_layout_transaction::{FrameLayoutCoordinator, FrameRelayoutRequest};
 use crate::frame_visual_history::{FrameVisualHistories, FrameVisualHistory};
 use crate::incremental_layout::{
-    CursorOnlyReplay, EditDamage, LayoutClass, LayoutStats, MatrixValidity, OverlayChange,
-    OverlayDamage, RetainedWindowKey, RetainedWindowMatrix, ReusedMatrixRows, RowDamage,
-    ScrollReplay, ShownOverlays, VerbatimBodyReplayKind,
+    CursorOnlyReplay, EditDamage, LayoutClass, LayoutStats, LookDamage, MatrixValidity,
+    OverlayChange, PointLineChange, RetainedWindowKey, RetainedWindowMatrix, ReusedMatrixRows,
+    RowDamage, ScrollReplay, ShownLineNumbers, ShownOverlays, VerbatimBodyReplayKind,
 };
 use crate::layout_effect::{LayoutEffect, WindowScrollHookSite};
 use crate::redisplay_fontification::VisibleFontificationCoverage;
@@ -2759,6 +2759,37 @@ fn prune_retained_composition_advances(
     accepted: impl Fn(&DisplayWindowId) -> bool,
 ) {
     caches.retain(|window, _| accepted(window));
+}
+
+/// What the kept rows of a window show differently than in the last frame.
+struct SettledLook {
+    /// The key of the window with the overlays of the last frame, when they
+    /// changed at most on the rows in `damage`.
+    key: Option<RetainedWindowKey>,
+    /// The rows to lay out again although their text is the same.
+    damage: Option<LookDamage>,
+}
+
+/// The line numbers that the rows about to be retained show. `None` without
+/// any, or when Lisp changed the text after the rows were laid out.
+fn shown_line_numbers_for_retention(
+    key: &RetainedWindowKey,
+    matrix: &neomacs_display_protocol::glyph_matrix::GlyphMatrix,
+    snapshot: &neovm_core::window::WindowDisplaySnapshot,
+    previous: Option<&ShownLineNumbers>,
+    evaluator: &neovm_core::emacs_core::Context,
+) -> Option<std::sync::Arc<ShownLineNumbers>> {
+    if !key.display_line_numbers.enabled() {
+        return None;
+    }
+    let buffer = evaluator
+        .buffer_manager()
+        .get(neovm_core::buffer::BufferId(key.buffer_id))?;
+    if buffer.chars_modified_tick() != key.chars_modified_tick {
+        return None;
+    }
+    let columns = usize::try_from(snapshot.line_number_cols).ok()?;
+    ShownLineNumbers::capture(matrix, columns, key.point, buffer, previous).map(std::sync::Arc::new)
 }
 
 /// An upper bound on the characters a window can display, as
@@ -5400,13 +5431,13 @@ impl LayoutEngine {
                     continue;
                 }
                 // Overlays may have changed only where no row of this window
-                // shows them, or on some of its rows.
-                let settled = self.settle_overlays(params, key, evaluator);
-                let (reuse_key, overlay_damage) = match &settled {
-                    Some((settled, damage)) => (settled, *damage),
-                    None => (key, None),
-                };
-                let unchanged_rows_key = if overlay_damage.is_some() {
+                // shows them, or on some of its rows, and only the lines point
+                // left and entered show another kind of line number.
+                let look = self.settle_look(params, key, evaluator);
+                let settled = look.as_ref().and_then(|look| look.key.as_ref());
+                let look_damage = look.as_ref().and_then(|look| look.damage);
+                let reuse_key = settled.unwrap_or(key);
+                let unchanged_rows_key = if look_damage.is_some() {
                     key
                 } else {
                     reuse_key
@@ -5535,18 +5566,14 @@ impl LayoutEngine {
                     }
                 }
                 let mut is_edit = false;
-                let mut scroll = if cursor_only.is_none() {
+                let mut scroll = if cursor_only.is_none() && look.is_some() {
                     if let Some(scroll) =
-                        self.build_scroll_replay(params, reuse_key, overlay_damage, evaluator)
+                        self.build_scroll_replay(params, reuse_key, look_damage, evaluator)
                     {
                         Some(scroll)
-                    } else if let Some(edit) = self.build_edit_replay(
-                        frame_id,
-                        params,
-                        reuse_key,
-                        overlay_damage,
-                        evaluator,
-                    ) {
+                    } else if let Some(edit) =
+                        self.build_edit_replay(frame_id, params, reuse_key, look_damage, evaluator)
+                    {
                         is_edit = true;
                         Some(edit)
                     } else {
@@ -8181,7 +8208,7 @@ impl LayoutEngine {
                         let d = if verbatim_replay.is_some() {
                             RowDamage::Reused
                         } else if let Some((ref reused, dvpos)) = scroll_reused {
-                            if reused.contains(idx) {
+                            if reused.unchanged(idx) {
                                 // A backward scroll records its shift with
                                 // the rows (P3.5 G3); a forward one plans it.
                                 RowDamage::ReusedShifted {
@@ -8191,7 +8218,7 @@ impl LayoutEngine {
                                 RowDamage::New
                             }
                         } else if let Some(ref reused) = edit_reused {
-                            if !reused.contains(idx) {
+                            if !reused.unchanged(idx) {
                                 RowDamage::New
                             } else if let Some(dy) = reused.shift_of(idx) {
                                 RowDamage::ReusedShifted { dvpos: Px(dy) }
@@ -8309,6 +8336,16 @@ impl LayoutEngine {
                         &display_snapshot,
                         evaluator,
                     );
+                    let retained_line_numbers = shown_line_numbers_for_retention(
+                        &displayed_key,
+                        &entry.matrix,
+                        &display_snapshot,
+                        self.retained_window_matrices
+                            .get(&window_id)
+                            .filter(|prev| prev.face_generation == sealed_face_arena.generation())
+                            .and_then(|prev| prev.shown_line_numbers.as_deref()),
+                        evaluator,
+                    );
                     retained.insert(
                         window_id,
                         RetainedWindowMatrix {
@@ -8358,6 +8395,7 @@ impl LayoutEngine {
                             },
                             unchanged_modified_tick: None,
                             shown_overlays: retained_shown_overlays,
+                            shown_line_numbers: retained_line_numbers,
                             recorded_overlay_start_bound: if self
                                 .prepared_window_ids
                                 .contains(&window_id)
@@ -10092,7 +10130,7 @@ impl LayoutEngine {
         params: &WindowParams,
         key: &RetainedWindowKey,
         evaluator: &neovm_core::emacs_core::Context,
-    ) -> Option<(RetainedWindowKey, Option<OverlayDamage>)> {
+    ) -> Option<(RetainedWindowKey, Option<LookDamage>)> {
         use crate::incremental_layout::edit_sync::{EditSyncMode, edit_sync_mode};
         let prev = self
             .retained_window_matrices
@@ -10108,19 +10146,7 @@ impl LayoutEngine {
         let buffer = evaluator
             .buffer_manager()
             .get(neovm_core::buffer::BufferId(params.buffer_id))?;
-        let edit = if prev.key.chars_modified_tick == key.chars_modified_tick
-            && prev.key.props_modified_tick == key.props_modified_tick
-        {
-            None
-        } else {
-            prev.prove_damage_baseline(buffer)?;
-            let (start, end) = (*self.pre_fontify_dirty_spans.get(&params.buffer_id)?)?;
-            Some(crate::incremental_layout::EditReplayPositions::new(
-                start,
-                end,
-                key.buffer_size - prev.key.buffer_size,
-            ))
-        };
+        let edit = self.text_change_since(prev, key, buffer)?;
         let change = shown.change_since(buffer, edit, &|category, property| {
             evaluator.obarray().get_property_id(category, property)
         });
@@ -10131,6 +10157,69 @@ impl LayoutEngine {
             OverlayChange::Shown(damage) => Some(damage),
         };
         Some((settled, damage))
+    }
+
+    /// What the rows of this window show differently although their text is
+    /// the same, `None` when no row can be reused.
+    fn settle_look(
+        &self,
+        params: &WindowParams,
+        key: &RetainedWindowKey,
+        evaluator: &neovm_core::emacs_core::Context,
+    ) -> Option<SettledLook> {
+        let (settled_key, mut damage) = match self.settle_overlays(params, key, evaluator) {
+            Some((settled, damage)) => (Some(settled), damage),
+            None => (None, None),
+        };
+        if key.display_line_numbers.enabled() {
+            let prev = self
+                .retained_window_matrices
+                .get(&DisplayWindowId::new(params.window_id))
+                .filter(|prev| prev.key.buffer_id == key.buffer_id)?;
+            let buffer = evaluator
+                .buffer_manager()
+                .get(neovm_core::buffer::BufferId(params.buffer_id))?;
+            let change = prev.shown_line_numbers.as_ref()?.point_line_change(
+                buffer,
+                key.point,
+                key.window_start,
+                key.display_line_numbers != crate::types::DisplayLineNumbersMode::Absolute,
+                self.text_change_since(prev, key, buffer)?,
+            );
+            match change {
+                PointLineChange::None => {}
+                PointLineChange::Rows(rows) => {
+                    damage = damage.into_iter().chain(rows).reduce(LookDamage::union);
+                }
+                PointLineChange::UnknownDigits => return None,
+            }
+        }
+        Some(SettledLook {
+            key: settled_key,
+            damage,
+        })
+    }
+
+    /// The text that changed since `prev` was laid out: `None` when that is
+    /// not known, `Some(None)` when it is the same.
+    fn text_change_since(
+        &self,
+        prev: &RetainedWindowMatrix,
+        key: &RetainedWindowKey,
+        buffer: &neovm_core::buffer::Buffer,
+    ) -> Option<Option<crate::incremental_layout::EditReplayPositions>> {
+        if prev.key.chars_modified_tick == key.chars_modified_tick
+            && prev.key.props_modified_tick == key.props_modified_tick
+        {
+            return Some(None);
+        }
+        prev.prove_damage_baseline(buffer)?;
+        let (start, end) = (*self.pre_fontify_dirty_spans.get(&key.buffer_id)?)?;
+        Some(Some(crate::incremental_layout::EditReplayPositions::new(
+            start,
+            end,
+            key.buffer_size - prev.key.buffer_size,
+        )))
     }
 
     /// The overlays that the rows about to be retained show. `None` when Lisp
@@ -10169,10 +10258,11 @@ impl LayoutEngine {
 
     /// Whether rows whose overlays did not change can be kept, in the other
     /// conditions of this window.
-    fn overlay_damage_replayable(
+    fn look_damage_replayable(
+        prev: &RetainedWindowMatrix,
         params: &WindowParams,
         curr_key: &RetainedWindowKey,
-        damage: OverlayDamage,
+        damage: LookDamage,
         evaluator: &neovm_core::emacs_core::Context,
     ) -> bool {
         use crate::incremental_layout::edit_sync;
@@ -10188,13 +10278,13 @@ impl LayoutEngine {
                 ),
             );
         if colors_only {
-            edit_sync::sync_layout_conditions(curr_key, params.scroll_margin)
+            edit_sync::sync_layout_conditions(prev, curr_key, params.scroll_margin)
         } else {
             evaluator
                 .buffer_manager()
                 .get(buffer_id)
                 .is_some_and(|buffer| {
-                    edit_sync::sync_allowed(curr_key, params.scroll_margin, buffer)
+                    edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
                 })
         }
     }
@@ -10234,7 +10324,7 @@ impl LayoutEngine {
         &self,
         params: &WindowParams,
         curr_key: &RetainedWindowKey,
-        overlay_damage: Option<OverlayDamage>,
+        look_damage: Option<LookDamage>,
         evaluator: &neovm_core::emacs_core::Context,
     ) -> Option<ScrollReplay> {
         if !params.selected {
@@ -10258,10 +10348,10 @@ impl LayoutEngine {
         let live_buffer = evaluator
             .buffer_manager()
             .get(neovm_core::buffer::BufferId(params.buffer_id));
-        let mut replay = match overlay_damage {
+        let mut replay = match look_damage {
             None => prev.scroll_replay_with_buffer(curr_key, live_buffer)?,
             Some(damage) => {
-                if !Self::overlay_damage_replayable(params, curr_key, damage, evaluator) {
+                if !Self::look_damage_replayable(prev, params, curr_key, damage, evaluator) {
                     return None;
                 }
                 prev.overlay_scroll_replay(curr_key, damage, live_buffer)?
@@ -10272,6 +10362,7 @@ impl LayoutEngine {
         if crate::incremental_layout::chrome_memo::chrome_memo_mode().enabled() {
             replay.chrome_memo = prev.chrome_memo();
         }
+        replay.line_numbers = prev.kept_line_numbers(None);
         Some(replay)
     }
 
@@ -10283,12 +10374,9 @@ impl LayoutEngine {
         key: &RetainedWindowKey,
         evaluator: &neovm_core::emacs_core::Context,
     ) -> Option<ScrollReplay> {
-        match self.settle_overlays(params, key, evaluator) {
-            Some((settled, damage)) => {
-                self.build_scroll_replay(params, &settled, damage, evaluator)
-            }
-            None => self.build_scroll_replay(params, key, None, evaluator),
-        }
+        let look = self.settle_look(params, key, evaluator)?;
+        let settled = look.key.as_ref().unwrap_or(key);
+        self.build_scroll_replay(params, settled, look.damage, evaluator)
     }
 
     /// Choose reuse only when most rows can survive. Count logical lines
@@ -10469,17 +10557,42 @@ impl LayoutEngine {
         count
     }
 
-    /// Phase 3: if this window's previous-frame matrix can be reused after a
-    /// localized (plain) edit — reuse the rows above the dirty span verbatim and
-    /// re-walk only the dirty line + below — return the replay (a [`ScrollReplay`]
-    /// with `dvpos = 0`); else `None`. Reads the accumulated dirty char span from
-    /// the buffer. Selected window only.
+    /// [`Self::build_edited_rows_replay`] with what the kept rows show as line
+    /// numbers.
     fn build_edit_replay(
         &self,
         frame_id: neovm_core::window::FrameId,
         params: &WindowParams,
         curr_key: &RetainedWindowKey,
-        overlay_damage: Option<OverlayDamage>,
+        look_damage: Option<LookDamage>,
+        evaluator: &neovm_core::emacs_core::Context,
+    ) -> Option<ScrollReplay> {
+        let mut replay =
+            self.build_edited_rows_replay(frame_id, params, curr_key, look_damage, evaluator)?;
+        let prev = self
+            .retained_window_matrices
+            .get(&DisplayWindowId::new(params.window_id))?;
+        if prev.shown_line_numbers.is_some() {
+            let buffer = evaluator
+                .buffer_manager()
+                .get(neovm_core::buffer::BufferId(params.buffer_id))?;
+            let edit = self.text_change_since(prev, curr_key, buffer)?;
+            replay.line_numbers = prev.kept_line_numbers(edit);
+        }
+        Some(replay)
+    }
+
+    /// Phase 3: if this window's previous-frame matrix can be reused after a
+    /// localized (plain) edit — reuse the rows above the dirty span verbatim and
+    /// re-walk only the dirty line + below — return the replay (a [`ScrollReplay`]
+    /// with `dvpos = 0`); else `None`. Reads the accumulated dirty char span from
+    /// the buffer. Selected window only.
+    fn build_edited_rows_replay(
+        &self,
+        frame_id: neovm_core::window::FrameId,
+        params: &WindowParams,
+        curr_key: &RetainedWindowKey,
+        look_damage: Option<LookDamage>,
         evaluator: &neovm_core::emacs_core::Context,
     ) -> Option<ScrollReplay> {
         use crate::incremental_layout::edit_sync::{self, BelowReuse, EditSyncMode};
@@ -10501,7 +10614,7 @@ impl LayoutEngine {
             .get(neovm_core::buffer::BufferId(params.buffer_id))?;
         let text_changed = prev.key.chars_modified_tick != curr_key.chars_modified_tick
             || prev.key.props_modified_tick != curr_key.props_modified_tick;
-        if let Some(damage) = overlay_damage
+        if let Some(damage) = look_damage
             && !text_changed
         {
             // Fontification callbacks are deliberately NOT a refusal here:
@@ -10511,7 +10624,7 @@ impl LayoutEngine {
             // tick, so the leaf's post-fontification freshness revalidation
             // rejects the attempt and the retry rebuilds from the new inputs
             // rather than publishing rows this plan measured without them.
-            if !Self::overlay_damage_replayable(params, curr_key, damage, evaluator)
+            if !Self::look_damage_replayable(prev, params, curr_key, damage, evaluator)
                 || Self::point_motion_breaks_composition(prev, curr_key, buffer)
             {
                 return None;
@@ -10556,7 +10669,7 @@ impl LayoutEngine {
             );
             let mut edit_scroll_positions =
                 EditReplayPositions::new(edit_scroll_dirty_start, dirty_end, delta);
-            if let Some(damage) = overlay_damage {
+            if let Some(damage) = look_damage {
                 edit_scroll_positions = damage.with_edit(edit_scroll_positions);
             }
             let mut edit_scroll =
@@ -10567,11 +10680,11 @@ impl LayoutEngine {
             return Some(edit_scroll);
         }
         let positions = EditReplayPositions::new(dirty_start, dirty_end, delta);
-        if let Some(damage) = overlay_damage {
+        if let Some(damage) = look_damage {
             if Self::point_motion_breaks_composition(prev, curr_key, buffer) {
                 return None;
             }
-            let synchronize = edit_sync::sync_allowed(curr_key, params.scroll_margin, buffer);
+            let synchronize = edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer);
             let mut replay =
                 prev.edit_and_overlay_replay(curr_key, positions, damage, synchronize)?;
             if crate::incremental_layout::chrome_memo::chrome_memo_mode().enabled() {
@@ -10625,7 +10738,7 @@ impl LayoutEngine {
             && self.allow_below_reuse
             && edit_sync::edit_sync_mode() == EditSyncMode::Sync
             && !edit_sync::prove_first_enabled()
-            && edit_sync::sync_allowed(curr_key, params.scroll_margin, buffer)
+            && edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
         {
             #[cfg(test)]
             crate::incremental_layout::lazy_proof_test_support::note_lazy_entry();
@@ -10739,7 +10852,7 @@ impl LayoutEngine {
             // when no row below can be synchronized with.
             let below = if self.allow_below_reuse
                 && edit_sync::edit_sync_mode() == EditSyncMode::Sync
-                && edit_sync::sync_allowed(curr_key, params.scroll_margin, buffer)
+                && edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
             {
                 BelowReuse::Sync {
                     prove_fallback: span_structure_safe,

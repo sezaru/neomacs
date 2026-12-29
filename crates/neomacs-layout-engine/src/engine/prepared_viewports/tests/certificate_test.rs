@@ -194,6 +194,7 @@ fn shorter_destination_completes_a_prefix_that_fills_the_viewport() {
         unchanged_modified_tick: None,
         recorded_overlay_start_bound: crate::incremental_layout::RecordedOverlayStartBound::Unknown,
         shown_overlays: None,
+        shown_line_numbers: None,
         chrome_uses_column: false,
         chrome_modified_flag: false,
         chrome_fingerprints: None,
@@ -240,6 +241,7 @@ fn shorter_destination_completes_a_prefix_that_fills_the_viewport() {
         edit: false,
         face_generation: arena.generation(),
         reused_line_number_pixel_width: 0,
+        line_numbers: None,
     };
     let joined = prepared.complete_forward_scroll(
         frame,

@@ -675,7 +675,17 @@ impl PreparedViewports {
             if potential <= minimum_reused || entry.retained.key.vscroll != key.vscroll {
                 return None;
             }
+            let line_numbers = if key.display_line_numbers.enabled() {
+                let shown = entry.retained.shown_line_numbers.as_ref()?;
+                if !shown.fit_point(live_buffer?, key) {
+                    return None;
+                }
+                entry.retained.kept_line_numbers(None)
+            } else {
+                None
+            };
             let mut replay = entry.retained.scroll_replay_with_buffer(key, live_buffer)?;
+            replay.line_numbers = line_numbers;
             if !entry.complete_viewport {
                 // The synchronous walk must fill the rest of the viewport,
                 // not merely replace the rows shifted out of this prefix.
