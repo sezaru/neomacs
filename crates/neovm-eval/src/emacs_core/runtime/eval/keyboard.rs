@@ -8512,6 +8512,9 @@ impl crate::emacs_core::eval::Context {
     }
 
     fn push_staged_host_input_event(&mut self, event: InputEvent) {
+        if !super::frontend_events::is_internal(&event) {
+            super::input_boost::input_arrived();
+        }
         self.command_loop
             .keyboard
             .pending_input_events
@@ -8719,6 +8722,7 @@ impl crate::emacs_core::eval::Context {
             use crate::emacs_core::eval::data::command_loop::QueuedUnreadEventPriority;
 
             let this_pass = std::mem::replace(&mut pass_cause, ReadCharPassCause::Other);
+            super::input_boost::settle();
             self.sync_keyboard_terminal_owner();
             // Service cross-thread tasks (e.g. diagnostics profile capture) at
             // this Lisp-safe point — between forms, never mid-primitive. Runs on

@@ -9313,6 +9313,7 @@ pub use gc_pacing::BufferSelection;
 pub use neovm_edit::buffer::BufferRecording;
 mod green_select;
 pub mod hooks_proof;
+mod input_boost;
 pub mod input_hooks;
 pub mod interactive_registry;
 pub mod kbd;

@@ -978,6 +978,13 @@ const TLS_CLASSIFICATION: &[(&str, &str, TlsClass)] = &[
         "PROXY_SESSION",
         TlsClass::CarrierIntrinsic,
     ),
+    // CarrierIntrinsic: no Lisp Value; when the user last gave input, while this
+    // OS thread holds a CPU speed request. The request belongs to the thread.
+    (
+        "neovm-eval/src/emacs_core/runtime/eval/input_boost.rs",
+        "LAST_INPUT",
+        TlsClass::CarrierIntrinsic,
+    ),
     // CarrierIntrinsic: a Cell<u32> generation count. Nested pure-span
     // resumes snapshot it around their own resume. It holds no Lisp Value,
     // the hot poll does not read it, and a between-job reset would not
