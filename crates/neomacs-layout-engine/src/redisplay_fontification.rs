@@ -13,7 +13,7 @@ mod fontify_coverage;
 use crate::neovm_bridge::LayoutBufferView;
 use neovm_core::buffer::{CharLen, CharPos0};
 use neovm_core::emacs_core::Value;
-use neovm_core::window::WindowDisplaySnapshot;
+use neovm_core::window::{DisplayRowLeadingSkip, WindowDisplaySnapshot};
 
 /// One half-open 0-based buffer span reached by the display walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +201,16 @@ impl VisibleFontificationCoverage {
                 let row_start = CharPos0::new(start.as_i64().saturating_sub(1) as usize)
                     .max(contiguous_prepass_end);
                 let row_end = CharPos0::new(end.as_i64().saturating_sub(1) as usize);
+                // `long_line_hscroll_jump` skips the scrolled-off prefix of a
+                // long line at one column per character without visiting it.
+                let row_start = if row.leading_skip == DisplayRowLeadingSkip::Hscroll
+                    && buffer.layout_long_line_optimizations_p()
+                {
+                    let drawn = usize::try_from(row.end_col - row.start_col).unwrap_or(0);
+                    row_start.max(row_end.saturating_sub_len(CharLen::new(drawn)))
+                } else {
+                    row_start
+                };
                 if row_start >= accessible_end || row_end < row_start {
                     continue;
                 }

@@ -283,3 +283,71 @@ fn long_line_optimizations_p_interleaved_unchanged_modified_matches_gnu() {
         "Neo must match GNU after prop burst + 1-char edit before redisplay"
     );
 }
+
+/// Moving to and around the end of a long line fontifies the text near point,
+/// not everything before it.  GNU skips the hidden part of a truncated line
+/// (`src/xdisp.c:16813-16823`) and backs up a wrapped one by a few rows
+/// (`get_small_narrowing_begv`, `src/xdisp.c:3784-3791`).
+fn fontified_chars_around_line_end(truncate_lines: &str) {
+    let (mut gnu, mut neo) = boot_pair("");
+    resize_both(&mut gnu, &mut neo, 40, 160);
+    read_both(&mut gnu, &mut neo, Duration::from_millis(700));
+    eval_expression(
+        &mut gnu,
+        &mut neo,
+        &format!(
+            "(progn \
+               (switch-to-buffer (get-buffer-create \"*long-line-end*\")) \
+               (erase-buffer) \
+               (insert \"start\\n\" (make-string 1000000 ?a) \"\\nend\\n\") \
+               (setq truncate-lines {truncate_lines}) \
+               (defvar long-line-fontified 0) \
+               (setq long-line-fontified 0) \
+               (set (make-local-variable 'fontification-functions) \
+                    (list (lambda (pos) \
+                            (let ((end (min (point-max) (+ pos 1500)))) \
+                              (setq long-line-fontified (+ long-line-fontified (- end pos))) \
+                              (put-text-property pos end 'fontified t))))) \
+               (goto-char (point-min)) \
+               (redisplay t) \
+               (forward-line 1) \
+               nil)"
+        ),
+    );
+    read_both(&mut gnu, &mut neo, Duration::from_secs(1));
+    for key in ["C-e", "C-b", "C-p", "C-n"] {
+        send_both(&mut gnu, &mut neo, key);
+        read_both(&mut gnu, &mut neo, Duration::from_secs(1));
+    }
+    let (gnu_value, neo_value) = paired_message(
+        &mut gnu,
+        &mut neo,
+        "LLEND",
+        "(list (window-hscroll) (point) long-line-fontified)",
+    );
+    eprintln!("long line end: GNU={gnu_value} NEO={neo_value}");
+    let fontified = |value: &str| -> i64 {
+        value
+            .trim_end_matches(')')
+            .rsplit(' ')
+            .next()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or_else(|| panic!("no count in {value}"))
+    };
+    let (gnu_count, neo_count) = (fontified(&gnu_value), fontified(&neo_value));
+    assert!(gnu_count < 50_000, "GNU fontified {gnu_count} characters");
+    assert!(
+        neo_count < 50_000,
+        "Neo fontified {neo_count} characters where GNU fontified {gnu_count}"
+    );
+}
+
+#[test]
+fn truncated_long_line_end_fontifies_only_text_near_point() {
+    fontified_chars_around_line_end("t");
+}
+
+#[test]
+fn wrapped_long_line_end_fontifies_only_text_near_point() {
+    fontified_chars_around_line_end("nil");
+}

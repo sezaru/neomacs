@@ -203,13 +203,16 @@ struct CellAssertionPin {
 /// wrapped-line backward/forward display-row scroll trace oracles
 /// (`wrapped_line_recenter_oracle.rs`) as `LispOracleOrProperty`:
 /// `min_total = 1232, min_text_and_cells = 1004, text_and_face = 2, text_only = 226, blocked_chrome_divergence = 0`.
+/// After adding the two long-line-end fontification-extent oracles in
+/// `issue_640_long_lines/fontification.rs` (`LispOracleOrProperty`):
+/// `min_total = 1234, min_text_and_cells = 1004, text_and_face = 2, text_only = 228, blocked_chrome_divergence = 0`.
 const CELL_ASSERTION_PINS: &[(&str, CellAssertionPin)] = &[(
     "neomacs-tui-tests",
     CellAssertionPin {
-        min_total: 1232,
+        min_total: 1234,
         min_text_and_cells: 1004,
         text_and_face: 2,
-        text_only: 226,
+        text_only: 228,
         blocked_chrome_divergence: 0,
     },
 )];
@@ -700,6 +703,18 @@ const NON_CELL_ALLOWLIST: &[NonCellAllowance] = &[
     NonCellAllowance {
         file: "tests/issue_640_long_lines/fontification.rs",
         test: "pre_command_hook_accessible_bounds_match_gnu",
+        kind: NonCellAssertionKind::LispOracleOrProperty,
+        reason: "Lisp long-line column/scroll/fontification-bounds oracle against GNU",
+    },
+    NonCellAllowance {
+        file: "tests/issue_640_long_lines/fontification.rs",
+        test: "truncated_long_line_end_fontifies_only_text_near_point",
+        kind: NonCellAssertionKind::LispOracleOrProperty,
+        reason: "Lisp long-line column/scroll/fontification-bounds oracle against GNU",
+    },
+    NonCellAllowance {
+        file: "tests/issue_640_long_lines/fontification.rs",
+        test: "wrapped_long_line_end_fontifies_only_text_near_point",
         kind: NonCellAssertionKind::LispOracleOrProperty,
         reason: "Lisp long-line column/scroll/fontification-bounds oracle against GNU",
     },

@@ -708,7 +708,51 @@ impl BufferSourceTruncationSkipAction {
                 crossed_any_buffer_newline |= reached;
             } else {
                 // Slow path (`src/xdisp.c:7784-7794`): keep stepping elements.
-                while let Some((broke, crossed_nl, _)) = step_element(position) {
+                // GNU's iterator only consults properties at `stop_charpos`,
+                // so characters between two stops cost one decode each. Cross
+                // each run without properties in one move instead of resolving
+                // every property at every character of a long line.
+                let mut next_raw_nl = next_raw_nl;
+                loop {
+                    if !has_display_table && position.dpvec_index() == 0 {
+                        let from_byte =
+                            EmacsBytePos::new(text_start_byte.saturating_add(position.byte_idx()));
+                        if from_byte > next_raw_nl {
+                            next_raw_nl = memchr::memchr(b'\n', &text[position.byte_idx()..])
+                                .map_or_else(
+                                    || {
+                                        EmacsBytePos::new(
+                                            text_start_byte.saturating_add(text.len()),
+                                        )
+                                    },
+                                    |off| EmacsBytePos::new(from_byte.get().saturating_add(off)),
+                                );
+                        }
+                        let from_char =
+                            neovm_core::buffer::CharPos0::new(position.charpos().max(0) as usize);
+                        let next_auto_span =
+                            auto_spans.get(auto_spans.partition_point(|s| s.end() <= from_char));
+                        let run_limit = match next_auto_span {
+                            Some(span) if span.start() <= from_char => from_byte,
+                            Some(span) => next_raw_nl
+                                .min(buffer.layout_char_pos_to_emacs_byte_pos(span.start())),
+                            None => next_raw_nl,
+                        };
+                        if run_limit > from_byte
+                            && let Some(run_end) = crate::neovm_bridge::plain_display_run_end(
+                                buffer, from_byte, run_limit, window_id,
+                            )
+                        {
+                            position.advance_to(
+                                run_end.get() - text_start_byte,
+                                buffer.layout_emacs_byte_pos_to_char_pos(run_end).get() as i64,
+                            );
+                            continue;
+                        }
+                    }
+                    let Some((broke, crossed_nl, _)) = step_element(position) else {
+                        break;
+                    };
                     crossed_any_buffer_newline |= crossed_nl;
                     if broke {
                         reached = true;

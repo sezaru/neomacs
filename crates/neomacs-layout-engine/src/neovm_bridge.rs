@@ -1663,12 +1663,19 @@ pub(crate) fn buffer_may_collapse_newlines<B: LayoutBufferView + ?Sized>(buffer:
     {
         return true;
     }
+    // Only an alias of a property that can hide or replace text matters.
+    // Font-lock sets `((face font-lock-face))` in every buffer it fontifies.
+    let aliased = |sym| {
+        PropertyKeyOrder::capture(buffer, Value::symbol(sym))
+            .ordered()
+            .nth(1)
+            .is_some()
+    };
     if buffer
         .layout_buffer_local_value(LayoutVar::DefaultTextProperties)
         .is_some_and(|v| !v.is_nil())
-        || buffer
-            .layout_buffer_local_value(LayoutVar::CharPropertyAliasAlist)
-            .is_some_and(|v| !v.is_nil())
+        || aliased(&crate::fixed_symbols::DISPLAY)
+        || aliased(&crate::fixed_symbols::INVISIBLE)
     {
         return true;
     }
@@ -1780,6 +1787,71 @@ pub(crate) fn display_replacement_span_at<B: LayoutBufferView + ?Sized>(
             })
         }
     }
+}
+
+/// End of the run starting at `from` over which every character displays as
+/// itself: no `display`, `invisible` or `composition` value, from a text
+/// property or an overlay, applies before the returned position (at most
+/// `limit`). `None` when `from` itself carries one of them, or when
+/// `default-text-properties` can supply one everywhere.
+///
+/// Automatic compositions and display tables are not properties; the caller
+/// handles both.
+pub(crate) fn plain_display_run_end<B: LayoutBufferView + ?Sized>(
+    buffer: &B,
+    from: EmacsBytePos,
+    limit: EmacsBytePos,
+    window_id: Option<u64>,
+) -> Option<EmacsBytePos> {
+    if buffer
+        .layout_buffer_local_value(LayoutVar::DefaultTextProperties)
+        .is_some_and(|value| !value.is_nil())
+    {
+        return None;
+    }
+    let display = PropertyKeyOrder::capture(buffer, Value::symbol(&crate::fixed_symbols::DISPLAY));
+    let invisible =
+        PropertyKeyOrder::capture(buffer, Value::symbol(&crate::fixed_symbols::INVISIBLE));
+    let keys: Vec<Value> = display
+        .ordered()
+        .chain(invisible.ordered())
+        .chain([
+            Value::symbol(&crate::fixed_symbols::COMPOSITION),
+            Value::symbol(&crate::fixed_symbols::CATEGORY),
+        ])
+        .collect();
+    let overlays = buffer.layout_overlays();
+    let mut end = limit;
+    for &key in &keys {
+        if buffer.layout_text_prop_present_anywhere(key) {
+            if buffer
+                .layout_text_prop_at_emacs_byte_pos(from, key)
+                .is_some_and(|value| !value.is_nil())
+            {
+                return None;
+            }
+            if let Some(change) = buffer
+                .layout_next_single_text_prop_change_after_emacs_byte_pos_bounded(from, key, end)
+            {
+                end = end.min(change);
+            }
+        }
+        if !overlays.is_empty()
+            && overlays.may_contain_property(key)
+            && overlays
+                .highest_priority_overlay_property_value_at_emacs_byte_pos(from, key, window_id)
+                .is_some_and(|value| !value.is_nil())
+        {
+            return None;
+        }
+    }
+    if !overlays.is_empty()
+        && let Some(boundary) =
+            overlays.next_property_boundary_after_until_emacs_byte_pos(from, end, &keys)
+    {
+        end = end.min(boundary);
+    }
+    (end > from).then_some(end)
 }
 
 /// Validated static `composition` property matching GNU Emacs 31.1's exact
