@@ -90,7 +90,7 @@ fn decoded_payload_domains_and_ancestor_mutations_keep_original_authority() {
         .after_partial_walk(capture(&context, second))
         .unwrap();
     assert!(
-        !expanded.can_replay(),
+        !Rc::ptr_eq(&expanded.0, &original.0),
         "the same string does not cover a new decoded operand"
     );
     context
@@ -184,7 +184,7 @@ fn equal_content_new_source_expands_partial_domain() {
     let original = capture(first);
     let expanded = original.after_partial_walk(capture(second)).unwrap();
     assert!(
-        !expanded.can_replay(),
+        !Rc::ptr_eq(&expanded.0, &original.0),
         "equal text does not certify a different original object"
     );
     assert!(expanded.unchanged());
@@ -218,8 +218,8 @@ fn repeated_string_projections_share_one_root_lease() {
     );
 }
 
-/// Partial walks preserve original read origins without accumulating a chain
-/// of removed source strings; new strings after an empty domain are complete.
+/// Partial walks preserve original read origins and accumulate new ones up to a
+/// limit; new strings after an empty domain are complete.
 #[test]
 fn partial_source_domains_preserve_original_authority_and_bound_history() {
     for target in ["neo-source-first", "neo-source-second"] {
@@ -252,11 +252,24 @@ fn partial_source_domains_preserve_original_authority_and_bound_history() {
         );
         let expanded = original.after_partial_walk(capture(&[second])).unwrap();
         assert!(expanded.unchanged());
-        assert!(
-            !expanded.can_replay(),
-            "reset expanded histories with a full walk"
-        );
-        assert!(expanded.after_partial_walk(capture(&[first])).is_none());
+        assert!(expanded.can_replay());
+        for known in [&[first][..], &[second], &[first, second]] {
+            let same = expanded.after_partial_walk(capture(known)).unwrap();
+            assert!(Rc::ptr_eq(&same.0, &expanded.0));
+        }
+        let mut full = expanded.clone();
+        for _ in 1..MAX_PARTIAL_DELTAS {
+            full = full
+                .after_partial_walk(capture(&[Value::string("one more")]))
+                .unwrap();
+            assert!(full.can_replay());
+        }
+        let last = full
+            .after_partial_walk(capture(&[Value::string("too many")]))
+            .unwrap();
+        assert!(last.unchanged());
+        assert!(!last.can_replay(), "a full walk starts a new history");
+        assert!(last.after_partial_walk(capture(&[first])).is_none());
         context
             .eval_str(&format!("(put-text-property 0 1 'cursor 1 {target})"))
             .unwrap();
@@ -264,6 +277,7 @@ fn partial_source_domains_preserve_original_authority_and_bound_history() {
             !expanded.unchanged(),
             "mutation of either union arm must invalidate it: {target}"
         );
+        assert!(!full.unchanged() && !last.unchanged());
     }
 }
 
@@ -681,10 +695,10 @@ fn face_collection_partial_deltas_stay_replayable_detect_mutation_and_cap_growth
         .unwrap();
     assert!(Rc::ptr_eq(&repeated.0, &with_delta.0));
 
-    // Accumulating up to MAX_PARTIAL_FACE_DELTAS stays replayable; one more
+    // Accumulating up to MAX_PARTIAL_DELTAS stays replayable; one more
     // degrades cleanly to FrameOnly so the next canonical walk drops old roots.
     let mut acc = with_delta.clone();
-    for i in 1..MAX_PARTIAL_FACE_DELTAS {
+    for i in 1..MAX_PARTIAL_DELTAS {
         let extra = context
             .eval_str(&format!("(list :height {:.1})", 2.0 + i as f64))
             .unwrap();
@@ -702,7 +716,7 @@ fn face_collection_partial_deltas_stay_replayable_detect_mutation_and_cap_growth
         .unwrap();
     assert!(
         !capped.can_replay(),
-        "exceeding MAX_PARTIAL_FACE_DELTAS must degrade to FrameOnly"
+        "exceeding MAX_PARTIAL_DELTAS must degrade to FrameOnly"
     );
     assert!(capped.ordinary_cursor_source_proof().is_some());
 

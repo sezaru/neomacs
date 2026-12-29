@@ -463,7 +463,7 @@ fn frame_only_original_certificate_is_not_cached_as_history() {
     let (context, entry) = viewport();
     let original = capture(&context, Value::string("original"));
     let fresh = capture(&context, Value::string("expanded"));
-    let partial = original.after_partial_walk(fresh).unwrap();
+    let partial = CursorSourceDependencies::frame_only_for_test(original, fresh);
     assert!(partial.unchanged());
     assert!(!partial.can_replay());
     let history = FrameVisualHistory::default()
