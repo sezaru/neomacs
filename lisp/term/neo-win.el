@@ -601,13 +601,14 @@ Mirrors the symbolic-pair unwrap in `pgtk-get-selection-internal' before
                     data))))
   (neo--clean-local-selection-data value))
 
+(defconst neo--raw-byte-regexp
+  (string ?\[ #x3fff80 ?- #x3fffff ?\])
+  "Regexp matching a raw byte, which `utf-8' decoding leaves for invalid input.")
+
 (defun neo--utf8-bytes-valid-p (bytes)
   "Return non-nil when unibyte BYTES decode as valid UTF-8."
-  (let ((decoded (decode-coding-string bytes 'utf-8)))
-    (catch 'invalid
-      (dotimes (i (length decoded) t)
-        (when (>= (logand (aref decoded i) #x3FFFFF) #x3FFF00)
-          (throw 'invalid nil))))))
+  (not (string-match-p neo--raw-byte-regexp
+                       (decode-coding-string bytes 'utf-8))))
 
 (defun neo--selection-text-payload (value)
   "Return VALUE's plain text encoded as valid UTF-8 bytes, or nil.
