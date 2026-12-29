@@ -45,10 +45,8 @@ use neovm_core::window::{
 /// Text properties besides `face` that can change what a line shows, how wide
 /// or tall it is, or which font draws it.
 const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
-    &crate::fixed_symbols::DISPLAY,
     &crate::fixed_symbols::INVISIBLE,
     &crate::fixed_symbols::COMPOSITION,
-    &crate::fixed_symbols::CATEGORY,
     &crate::fixed_symbols::LINE_PREFIX,
     &crate::fixed_symbols::WRAP_PREFIX,
     &crate::fixed_symbols::LINE_HEIGHT,
@@ -313,15 +311,22 @@ struct PlainRowWalk {
     stopped: bool,
     limits: RowLimits,
     max_width: f32,
-    wrap: Option<RowWrap>,
+    edge: Option<RowEdge>,
+    /// Where the edge cut the line the walk is in.
+    cut: Option<CharPos0>,
+    /// How many characters of a line were prepared for being drawn.
+    line_capacity: usize,
     /// The characters of the row, kept for its points and to move the last word
     /// to the next row.
     cells: Vec<Cell>,
     /// Where the row may end instead of at its last character.
     word_break: Option<WordBreak>,
     after_blank: bool,
+    has_space: bool,
+    leading_skip: DisplayRowLeadingSkip,
     frame_char_width: f32,
     tab_policy: Option<DisplayTabPolicy>,
+    line_start: CharPos0,
     row_start: CharPos0,
     origin: RowOrigin,
     y: f32,
@@ -351,10 +356,111 @@ struct WordBreak {
 
 /// How a line goes on when it reaches the right edge.
 #[derive(Clone, Copy)]
-struct RowWrap {
+struct RowEdge {
     /// The width of a row up to the edge itself.
-    edge: f32,
-    at_words: bool,
+    width: f32,
+    overflow: RowOverflow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowOverflow {
+    /// The rest of the line is not shown.
+    Cut,
+    Wrap {
+        at_words: bool,
+    },
+}
+
+impl RowEdge {
+    fn wraps(self) -> bool {
+        self.overflow != RowOverflow::Cut
+    }
+}
+
+/// A character shown as blank space, by its `display` property.
+#[derive(Clone, Copy)]
+enum PlainSpace {
+    Width(f32),
+    /// The space reaches this far behind the start of the text.
+    AlignTo(f32),
+}
+
+impl PlainSpace {
+    fn from_display(value: Value, column_width: f32) -> Option<Self> {
+        let items = neovm_core::emacs_core::value::list_to_vec(&value)?;
+        let &[space, key, amount] = items.as_slice() else {
+            return None;
+        };
+        let number = |value: Value| {
+            let number = match value.as_fixnum() {
+                Some(number) => number as f64,
+                None if value.is_float() => value.xfloat(),
+                None => return None,
+            };
+            (0.0..10_000.0).contains(&number).then_some(number)
+        };
+        if space.as_bare_symbol_name() != Some("space") {
+            return None;
+        }
+        let columns = || Some((number(amount)? * f64::from(column_width)) as f32);
+        match key.as_bare_symbol_name()? {
+            ":width" if amount.is_cons() => {
+                let count = number(amount.cons_car())?;
+                let unit = match amount.cons_cdr() {
+                    unit if unit.is_nil() => 1.0,
+                    // The font of such a space is as wide as the frame's.
+                    unit if unit.as_bare_symbol_name() == Some("width") => {
+                        f64::from(column_width.round().max(1.0))
+                    }
+                    _ => return None,
+                };
+                Some(Self::Width((count * unit) as f32))
+            }
+            ":width" => columns().map(Self::Width),
+            ":align-to" => columns().map(Self::AlignTo),
+            _ => None,
+        }
+    }
+}
+
+/// The characters in `range` shown as blank space. `None` when a `display`
+/// property there does something else.
+fn plain_spaces(
+    buffer: &Buffer,
+    range: EmacsByteRange,
+    column_width: f32,
+) -> Option<Vec<(EmacsBytePos, PlainSpace)>> {
+    const MANY: usize = 512;
+    let display = Value::from_sym_id(crate::fixed_symbols::DISPLAY.id());
+    let mut spaces = Vec::new();
+    if !buffer.text_props_has_property_anywhere(display) {
+        return Some(spaces);
+    }
+    let value_at = |pos| {
+        buffer
+            .text_props_get_property_at_emacs_byte_pos(pos, display)
+            .filter(|value| !value.is_nil())
+    };
+    let mut pos = range.start();
+    while pos < range.end() {
+        let end = buffer
+            .text_props_next_single_change_after_emacs_byte_pos_bounded(pos, display, range.end())
+            .map_or(range.end(), |change| change.min(range.end()));
+        if let Some(value) = value_at(pos) {
+            let one_character = end.get() == pos.get() + 1
+                && buffer
+                    .emacs_byte_at_pos(pos)
+                    .is_some_and(|byte| matches!(byte, 0x20..0x7f))
+                && (end < range.end()
+                    || value_at(end).is_none_or(|next| next.bits() != value.bits()));
+            if !one_character || spaces.len() == MANY {
+                return None;
+            }
+            spaces.push((pos, PlainSpace::from_display(value, column_width)?));
+        }
+        pos = end;
+    }
+    Some(spaces)
 }
 
 /// What ends the rows of a query before its text does.
@@ -387,17 +493,22 @@ impl PlainRowWalk {
             stopped: false,
             limits,
             max_width: lines.max_width - origin.x,
-            wrap: lines.wrap.map(|wrap| RowWrap {
-                edge: wrap.edge - origin.x,
-                ..wrap
+            edge: lines.edge.map(|edge| RowEdge {
+                width: edge.width - origin.x,
+                ..edge
             }),
+            cut: None,
+            line_capacity: lines.line_capacity,
             cells: Vec::new(),
             word_break: None,
             after_blank: false,
+            has_space: false,
+            leading_skip: DisplayRowLeadingSkip::None,
             frame_char_width: cell.char_width.max(1.0),
             tab_policy: lines
                 .has_tab
                 .then(|| DisplayTabPolicy::from_origin_and_tab_width(0.0, lines.tab_width)),
+            line_start: start,
             row_start: start,
             origin,
             y: origin.y,
@@ -426,15 +537,21 @@ impl PlainRowWalk {
         );
         let mode = DisplayRowMeasurementMode::ConcreteFont;
         let fallback_advance = self.frame_char_width.max(face.char_width);
-        let keeps_cells = self.with_points || self.wrap.is_some();
+        let keeps_cells = self.with_points || self.wraps();
+        let breaks_words = self
+            .edge
+            .is_some_and(|edge| matches!(edge.overflow, RowOverflow::Wrap { at_words: true }));
         let mut pos = run.start().get();
         let mut included = false;
         let walked = buffer.try_for_each_emacs_byte_range_chunk(bytes, |chunk| {
             for &byte in chunk {
+                if byte != b'\n' && pos - self.line_start.get() >= self.line_capacity {
+                    return Err(());
+                }
                 if byte == b'\n' {
                     self.end_line(CharPos0::new(pos), DisplayRowEndSource::BufferNewline, face)?;
                     pos += 1;
-                    self.start_row(CharPos0::new(pos))?;
+                    self.start_row(CharPos0::new(pos), false)?;
                     included = false;
                     continue;
                 }
@@ -466,16 +583,24 @@ impl PlainRowWalk {
                     }
                     _ => return Err(()),
                 };
-                if self.x + advance > self.max_width {
-                    let Some(wrap) = self.wrap.filter(|_| self.tab_policy.is_none()) else {
+                let clipped_tab = byte == b'\t' && self.edge.is_some_and(|edge| !edge.wraps());
+                if self.x + advance > self.max_width && !clipped_tab {
+                    let Some(edge) = self
+                        .edge
+                        .filter(|edge| !edge.wraps() || self.tab_policy.is_none())
+                    else {
                         return Err(());
                     };
-                    if self.x + advance > wrap.edge {
+                    if self.x + advance > edge.width {
                         // A sum of fractions could round to either side.
-                        if self.x + advance < wrap.edge + 0.01 {
+                        if self.x + advance < edge.width + 0.01 {
                             return Err(());
                         }
-                        self.wrap_row(CharPos0::new(pos), wrap.at_words)?;
+                        if !edge.wraps() {
+                            self.cut = Some(CharPos0::new(pos));
+                            return Err(());
+                        }
+                        self.wrap_row(CharPos0::new(pos), breaks_words)?;
                         included = false;
                     }
                 }
@@ -486,7 +611,7 @@ impl PlainRowWalk {
                 if keeps_cells {
                     self.cells.push(Cell { advance, columns });
                 }
-                self.after_blank = blank && self.wrap.is_some_and(|wrap| wrap.at_words);
+                self.after_blank = blank && breaks_words;
                 self.x += advance;
                 self.col += columns;
                 pos += 1;
@@ -494,7 +619,49 @@ impl PlainRowWalk {
             }
             Ok(())
         });
-        (walked.is_ok() || self.stopped).then_some(())
+        (walked.is_ok() || self.stopped || self.cut.is_some()).then_some(())
+    }
+
+    fn add_run(
+        &mut self,
+        buffer: &Buffer,
+        run: CharRange,
+        space: Option<PlainSpace>,
+        face: &AsciiRunFace,
+    ) -> Option<()> {
+        match space {
+            Some(space) => self.add_space(run.start(), space, face),
+            None => self.measure_run(buffer, run, face),
+        }
+    }
+
+    /// Add the character at `pos`, which is shown as `space`.
+    fn add_space(&mut self, pos: CharPos0, space: PlainSpace, face: &AsciiRunFace) -> Option<()> {
+        let advance = match space {
+            PlainSpace::Width(width) => width,
+            PlainSpace::AlignTo(target) => (target - self.x).max(0.0),
+        };
+        // Its columns are counted in characters of its own font.
+        if self.x + advance > self.max_width || face.char_width != self.frame_char_width {
+            return None;
+        }
+        self.include_glyph(DisplayRowVerticalMetrics::new(
+            face.blank.height_px(),
+            face.blank.ascent_px().trunc(),
+        ));
+        let columns = (advance / self.frame_char_width).ceil() as i64;
+        if self.with_points || self.wraps() {
+            self.cells.push(Cell { advance, columns });
+        }
+        self.has_space = true;
+        if advance <= 0.0 && pos == self.row_start {
+            self.leading_skip = DisplayRowLeadingSkip::Invisible;
+        }
+        self.after_blank = false;
+        self.x += advance;
+        self.col += columns;
+        self.reached = CharPos0::new(pos.get() + 1);
+        Some(())
     }
 
     /// End the row at the newline or the end of the text at `end`.
@@ -504,8 +671,22 @@ impl PlainRowWalk {
         source: DisplayRowEndSource,
         face: &AsciiRunFace,
     ) -> Result<(), ()> {
+        if let Some(cut) = self.cut.take() {
+            if cut <= self.row_start {
+                return Err(());
+            }
+            self.push_row(CharPos0::new(cut.get() - 1), DisplayRowEndSource::Buffer);
+            let row = self.rows.last_mut().expect("the row just ended");
+            row.truncated_end_buffer_pos = Some(end.to_lisp());
+            self.begin_row();
+            return Ok(());
+        }
         // The place behind the text could need a row of its own.
-        if self.x > self.max_width {
+        let room = match self.edge {
+            Some(edge) if !edge.wraps() => edge.width,
+            _ => self.max_width,
+        };
+        if self.x > room {
             return Err(());
         }
         if source == DisplayRowEndSource::BufferNewline {
@@ -525,6 +706,11 @@ impl PlainRowWalk {
                 col: row.end_col,
             });
         }
+        self.begin_row();
+        Ok(())
+    }
+
+    fn begin_row(&mut self) {
         self.cells.clear();
         self.x = 0.0;
         self.col = 0;
@@ -532,13 +718,32 @@ impl PlainRowWalk {
         self.word_metrics = self.empty_row;
         self.word_break = None;
         self.after_blank = false;
-        Ok(())
+        self.has_space = false;
+        self.leading_skip = DisplayRowLeadingSkip::None;
+    }
+
+    fn wraps(&self) -> bool {
+        self.edge.is_some_and(RowEdge::wraps)
+    }
+
+    /// Where to go on after the run ending at `run_end`: behind it, or at the
+    /// end of the line when the edge cut the line.
+    fn next_run(&self, buffer: &Buffer, run_end: CharPos0, limit: CharPos0) -> CharPos0 {
+        let Some(cut) = self.cut else {
+            return run_end;
+        };
+        let from = buffer.char_pos_to_emacs_byte_pos_clamped(cut);
+        let limit = buffer.char_pos_to_emacs_byte_pos_clamped(limit);
+        buffer.emacs_byte_pos_to_char_pos_clamped(line_end(buffer, from, limit))
     }
 
     /// Begin the next row at `start`, unless the query has all its rows.
-    fn start_row(&mut self, start: CharPos0) -> Result<(), ()> {
+    fn start_row(&mut self, start: CharPos0, wrapped: bool) -> Result<(), ()> {
         self.reached = start;
         self.row_start = start;
+        if !wrapped {
+            self.line_start = start;
+        }
         let RowLimits {
             count,
             stop_after,
@@ -553,6 +758,10 @@ impl PlainRowWalk {
     /// End the row before the character at `pos`, which has no room on it, and
     /// take the word it belongs to along to the next row.
     fn wrap_row(&mut self, pos: CharPos0, at_words: bool) -> Result<(), ()> {
+        // How words break at such a space is not worked out here.
+        if self.has_space {
+            return Err(());
+        }
         let word_break = self.word_break.take().filter(|_| at_words);
         let taken = match word_break {
             Some(word) => {
@@ -578,7 +787,7 @@ impl PlainRowWalk {
         self.cells = taken;
         self.metrics = metrics;
         self.word_metrics = metrics;
-        self.start_row(start)
+        self.start_row(start, true)
     }
 
     fn push_row(&mut self, end: CharPos0, end_source: DisplayRowEndSource) {
@@ -588,6 +797,10 @@ impl PlainRowWalk {
         let (mut x, mut col) = (self.origin.x, self.origin.col);
         if self.with_points {
             for (index, cell) in self.cells.iter().enumerate() {
+                // A space of no width is no place to go to.
+                if cell.advance <= 0.0 {
+                    continue;
+                }
                 self.points.push(DisplayPointSnapshot {
                     buffer_pos: self.row_start.add_len(CharLen::new(index)).to_lisp(),
                     role: DisplayPointRole::Glyph,
@@ -602,7 +815,7 @@ impl PlainRowWalk {
                 col += cell.columns;
             }
         }
-        if self.wrap.is_some() {
+        if self.wraps() {
             self.x = self.cells.iter().fold(0.0, |x, cell| x + cell.advance);
             self.col = self.cells.iter().map(|cell| cell.columns).sum();
         }
@@ -618,7 +831,7 @@ impl PlainRowWalk {
             start_buffer_pos: Some(self.row_start.to_lisp()),
             end_buffer_pos: Some(end.to_lisp()),
             end_source,
-            leading_skip: DisplayRowLeadingSkip::None,
+            leading_skip: self.leading_skip,
             truncated_end_buffer_pos: None,
             fringe: Default::default(),
         });
@@ -652,18 +865,41 @@ struct PlainLines {
     /// The walk ends in the row holding the end of the text.
     at_text_end: bool,
     has_tab: bool,
+    /// The parts of the lines that can reach the window.
+    shown: Vec<EmacsByteRange>,
+}
+
+/// How far a line that is cut at the edge may go on behind it.
+const CUT_LINE_BYTES: usize = 10_000;
+
+fn line_end(buffer: &Buffer, from: EmacsBytePos, limit: EmacsBytePos) -> EmacsBytePos {
+    let mut pos = from.get();
+    let _ = buffer.try_for_each_emacs_byte_range_chunk(EmacsByteRange::new(from, limit), |chunk| {
+        match memchr::memchr(b'\n', chunk) {
+            Some(at) => {
+                pos += at;
+                Err(())
+            }
+            None => {
+                pos += chunk.len();
+                Ok(())
+            }
+        }
+    });
+    EmacsBytePos::new(pos)
 }
 
 /// Find where the rows of `extent` end, or a place behind them when lines wrap:
 /// no more than `row_capacity` characters are expected on a row. `None` when a
-/// byte is not plain, or a line is longer than one row and does not wrap.
+/// byte is not plain, or a line is longer than one row and nothing tells what
+/// happens to the rest of it.
 fn plain_lines(
     buffer: &Buffer,
     start: EmacsBytePos,
     extent: LineExtent,
     frame_line_height: f32,
     row_capacity: usize,
-    wraps: bool,
+    overflow: Option<RowOverflow>,
 ) -> Option<PlainLines> {
     let (limit, count, stop_after) = match extent {
         LineExtent::Rows { count, stop_after } => (
@@ -684,6 +920,9 @@ fn plain_lines(
     let mut row_start = pos;
     let mut rows = 0usize;
     let mut has_tab = false;
+    let mut shown = Vec::new();
+    let mut shown_from = pos;
+    let mut in_view = true;
     enum Stop {
         NotPlain,
         Covered,
@@ -692,14 +931,34 @@ fn plain_lines(
         buffer.try_for_each_emacs_byte_range_chunk(EmacsByteRange::new(start, limit), |chunk| {
             for &byte in chunk {
                 let row_ends = match byte {
-                    b'\n' => true,
+                    b'\n' => {
+                        if !in_view {
+                            in_view = true;
+                            shown_from = pos;
+                        }
+                        true
+                    }
+                    _ if !in_view => {
+                        if pos - row_start > CUT_LINE_BYTES {
+                            return Err(Stop::NotPlain);
+                        }
+                        false
+                    }
                     0x20..0x7f | b'\t' => {
                         has_tab |= byte == b'\t';
                         let full = pos - row_start >= row_capacity;
-                        if full && !wraps {
-                            return Err(Stop::NotPlain);
+                        match overflow {
+                            None if full => return Err(Stop::NotPlain),
+                            Some(RowOverflow::Cut) if full => {
+                                in_view = false;
+                                shown.push(EmacsByteRange::new(
+                                    EmacsBytePos::new(shown_from),
+                                    EmacsBytePos::new(pos),
+                                ));
+                                false
+                            }
+                            _ => full,
                         }
-                        full
                     }
                     _ => return Err(Stop::NotPlain),
                 };
@@ -721,10 +980,14 @@ fn plain_lines(
         Err(Stop::Covered) => (EmacsBytePos::new(pos), false),
         Ok(()) => (limit, true),
     };
+    if in_view {
+        shown.push(EmacsByteRange::new(EmacsBytePos::new(shown_from), end));
+    }
     Some(PlainLines {
         end,
         at_text_end,
         has_tab,
+        shown,
     })
 }
 
@@ -797,20 +1060,107 @@ fn face_property_keys(buffer: &Buffer, vars: VariableView<'_>) -> Option<Vec<Val
     alist.is_nil().then_some(keys)
 }
 
-/// The `face` text property at `pos` and where it may change next.
-fn text_face_run(buffer: &Buffer, pos: CharPos0, keys: &[Value]) -> (Option<Value>, CharPos0) {
-    let mut face = None;
-    let mut run_end = buffer.point_max_char_pos();
-    for &key in keys {
-        let (value, _, end) = buffer.get_property_run_at_char_pos(pos, key);
-        if end > pos {
-            run_end = run_end.min(end);
+/// What supplies the `face` text property.
+struct TextFaces {
+    /// `face` itself, then its aliases.
+    keys: Vec<Value>,
+    /// The categories of the text and the faces they stand for.
+    categories: Vec<(Value, Option<Value>)>,
+}
+
+impl TextFaces {
+    /// `None` when a category of the text in `range` stands for more than a face.
+    fn find(
+        evaluator: &Context,
+        buffer: &Buffer,
+        range: EmacsByteRange,
+        keys: Vec<Value>,
+    ) -> Option<Self> {
+        const MANY: usize = 512;
+        let mut categories: Vec<(Value, Option<Value>)> = Vec::new();
+        let category = Value::from_sym_id(crate::fixed_symbols::CATEGORY.id());
+        if buffer.text_props_has_property_anywhere(category) {
+            let mut pos = range.start();
+            let mut runs = 0;
+            while pos < range.end() {
+                if let Some(value) = buffer
+                    .text_props_get_property_at_emacs_byte_pos(pos, category)
+                    .filter(|value| !value.is_nil())
+                    && !categories
+                        .iter()
+                        .any(|(known, _)| known.bits() == value.bits())
+                {
+                    let plist = evaluator
+                        .obarray()
+                        .symbol_plist_id(value.as_bare_symbol_id()?);
+                    let get = |key| {
+                        neovm_core::emacs_core::plist::plist_get(plist, &key)
+                            .filter(|value| !value.is_nil())
+                    };
+                    let hazard = HAZARD_TEXT_PROPERTIES
+                        .iter()
+                        .chain([&&crate::fixed_symbols::DISPLAY])
+                        .map(|property| Value::from_sym_id(property.id()))
+                        .chain(keys[1..].iter().copied())
+                        .any(|key| get(key).is_some());
+                    if hazard {
+                        return None;
+                    }
+                    categories.push((value, get(keys[0])));
+                }
+                runs += 1;
+                if runs > MANY {
+                    return None;
+                }
+                pos = buffer
+                    .text_props_next_single_change_after_emacs_byte_pos_bounded(
+                        pos,
+                        category,
+                        range.end(),
+                    )
+                    .map_or(range.end(), |change| change.min(range.end()));
+            }
         }
-        if face.is_none() {
-            face = value;
-        }
+        Some(Self { keys, categories })
     }
-    (face.filter(|value| !value.is_nil()), run_end)
+
+    fn any_in(&self, buffer: &Buffer, range: EmacsByteRange) -> bool {
+        !buffer.text_props_is_empty()
+            && (self.categories.iter().any(|(_, face)| face.is_some())
+                || self
+                    .keys
+                    .iter()
+                    .any(|&key| text_property_in_range(buffer, range, key)))
+    }
+
+    /// The face at `pos` and where it may change next.
+    fn run_at(&self, buffer: &Buffer, pos: CharPos0) -> (Option<Value>, CharPos0) {
+        let mut run_end = buffer.point_max_char_pos();
+        let mut value_of = |key| {
+            let (value, _, end) = buffer.get_property_run_at_char_pos(pos, key);
+            if end > pos {
+                run_end = run_end.min(end);
+            }
+            value
+        };
+        let mut face = value_of(self.keys[0]);
+        let seen = |value: &Value| !value.is_nil();
+        if !self.categories.is_empty() {
+            let category = value_of(Value::from_sym_id(crate::fixed_symbols::CATEGORY.id()));
+            face = face.or_else(|| {
+                let category = category?;
+                self.categories
+                    .iter()
+                    .find(|(known, _)| known.bits() == category.bits())?
+                    .1
+            });
+        }
+        for &alias in &self.keys[1..] {
+            let value = value_of(alias).filter(seen);
+            face = face.or(value);
+        }
+        (face.filter(seen), run_end)
+    }
 }
 
 /// An overlay over the measured lines, reduced to its face.
@@ -1009,13 +1359,16 @@ impl LayoutEngine {
             return None;
         }
         self.cached_prepared_gui_fonts.as_ref()?;
-        let lines = match QueryLines::find(evaluator, frame_id, window_id, scope)? {
-            FoundLines::Ready(lines) => lines,
-            FoundLines::Unfontified(buffer, range) => {
-                fontify(evaluator, frame_id, window_id, buffer, range)?;
-                match QueryLines::find(evaluator, frame_id, window_id, scope)? {
-                    FoundLines::Ready(lines) => lines,
-                    FoundLines::Unfontified(..) => return None,
+        let mut fontified = None;
+        let lines = loop {
+            match QueryLines::find(evaluator, frame_id, window_id, scope)? {
+                FoundLines::Ready(lines) => break lines,
+                FoundLines::Unfontified(_, range) if fontified >= Some(range.start()) => {
+                    return None;
+                }
+                FoundLines::Unfontified(buffer, range) => {
+                    fontify(evaluator, frame_id, window_id, buffer, range)?;
+                    fontified = Some(range.start());
                 }
             }
         };
@@ -1163,74 +1516,86 @@ impl LayoutEngine {
             },
             lines.line_numbers.map(|_| frame_face.vertical),
         );
-        let keys = &lines.face_keys;
-        let faced = !buffer.text_props_is_empty()
-            && keys
-                .iter()
-                .any(|&key| text_property_in_range(buffer, lines.range, key));
-        if !faced && lines.overlays.iter().all(|entry| entry.face.is_none()) {
-            walk.measure_run(buffer, range, &frame_face)?;
-        } else {
-            let mut faces: Vec<(FaceKey, AsciiRunFace)> = Vec::new();
-            let mut pos = range.start();
-            while pos < range.end() && !walk.stopped {
-                let byte = buffer.char_pos_to_emacs_byte_pos_clamped(pos);
-                let (text_face, mut run_end) = if faced {
-                    text_face_run(buffer, pos, keys)
-                } else {
-                    (None, range.end())
-                };
-                run_end = run_end.min(range.end());
-                let mut overlay_faces = Vec::new();
-                for entry in &lines.overlays {
-                    for edge in [entry.range.start(), entry.range.end()] {
-                        if edge > byte {
-                            run_end = run_end.min(buffer.emacs_byte_pos_to_char_pos_clamped(edge));
-                        }
-                    }
-                    if entry.range.start() <= byte && byte < entry.range.end() {
-                        overlay_faces.extend(entry.face);
+        let faced = lines.text_faces.any_in(buffer, lines.range);
+        let mut spaces = lines.spaces.as_slice();
+        let mut pos = range.start();
+        let mut faces: Vec<(FaceKey, AsciiRunFace)> = Vec::new();
+        while pos < range.end() && !walk.stopped {
+            let byte = buffer.char_pos_to_emacs_byte_pos_clamped(pos);
+            let (text_face, mut run_end) = if faced {
+                lines.text_faces.run_at(buffer, pos)
+            } else {
+                (None, range.end())
+            };
+            run_end = run_end.min(range.end());
+            let mut overlay_faces = Vec::new();
+            for entry in &lines.overlays {
+                for edge in [entry.range.start(), entry.range.end()] {
+                    if edge > byte {
+                        run_end = run_end.min(buffer.emacs_byte_pos_to_char_pos_clamped(edge));
                     }
                 }
-                let run = CharRange::new(pos, run_end);
-                if text_face.is_none() && overlay_faces.is_empty() {
-                    walk.measure_run(buffer, run, &frame_face)?;
-                    pos = run_end;
-                    continue;
+                if entry.range.start() <= byte && byte < entry.range.end() {
+                    overlay_faces.extend(entry.face);
                 }
-                let key = FaceKey {
-                    text: text_face.map(|value| value.bits()),
-                    overlays: overlay_faces.iter().map(|value| value.bits()).collect(),
-                };
-                let known = match faces.iter().position(|(known, _)| *known == key) {
-                    Some(index) => index,
-                    None => {
-                        let sources =
-                            OrderedFaceSources::from_text_and_overlays(text_face, overlay_faces);
-                        let resolved = match &remapped {
-                            Some(view) => {
-                                resolver.resolve_buffer_face_sources_over(view, &base, &sources)
-                            }
-                            None => resolver.resolve_face_sources_over(&base, &sources),
-                        };
-                        if !resolver.take_invalid_face_references().is_empty() {
-                            return None;
-                        }
-                        let measured = AsciiRunFace::measure(
-                            service,
-                            FaceId::new(BasicFaceId::SENTINEL),
-                            resolved.as_ref().unwrap_or(&base),
-                            frame_char_width,
-                            margin,
-                            lines.has_tab,
-                        )?;
-                        faces.push((key, measured));
-                        faces.len() - 1
-                    }
-                };
-                walk.measure_run(buffer, run, &faces[known].1)?;
-                pos = run_end;
             }
+            while let Some(((at, _), rest)) = spaces.split_first()
+                && *at < byte
+            {
+                spaces = rest;
+            }
+            let space = match spaces.first() {
+                Some(&(at, space)) if at == byte => {
+                    run_end = CharPos0::new(pos.get() + 1);
+                    Some(space)
+                }
+                Some(&(at, _)) => {
+                    run_end = run_end.min(buffer.emacs_byte_pos_to_char_pos_clamped(at));
+                    None
+                }
+                None => None,
+            };
+            let run = CharRange::new(pos, run_end);
+            if text_face.is_none() && overlay_faces.is_empty() {
+                walk.add_run(buffer, run, space, &frame_face)?;
+                pos = walk.next_run(buffer, run_end, range.end());
+                continue;
+            }
+            let key = FaceKey {
+                text: text_face.map(|value| value.bits()),
+                overlays: overlay_faces.iter().map(|value| value.bits()).collect(),
+            };
+            let known = match faces.iter().position(|(known, _)| *known == key) {
+                Some(index) => index,
+                None => {
+                    let sources =
+                        OrderedFaceSources::from_text_and_overlays(text_face, overlay_faces);
+                    let resolved = match &remapped {
+                        Some(view) => {
+                            resolver.resolve_buffer_face_sources_over(view, &base, &sources)
+                        }
+                        None => resolver.resolve_face_sources_over(&base, &sources),
+                    };
+                    if !resolver.take_invalid_face_references().is_empty() {
+                        return None;
+                    }
+                    let measured = AsciiRunFace::measure(
+                        service,
+                        FaceId::new(BasicFaceId::SENTINEL),
+                        resolved.as_ref().unwrap_or(&base),
+                        frame_char_width,
+                        margin,
+                        lines.has_tab,
+                    )?;
+                    faces.push((key, measured));
+                    faces.len() - 1
+                }
+            };
+            walk.add_run(buffer, run, space, &faces[known].1)?;
+            pos = walk.next_run(buffer, run_end, range.end());
+        }
+        if walk.cut.is_some() {
+            return None;
         }
         // A height that the text reaches with its last newline still shows the
         // empty row behind it.
@@ -1368,7 +1733,8 @@ struct QueryLines {
     range: EmacsByteRange,
     count: usize,
     stop_after: Option<EmacsBytePos>,
-    wrap: Option<RowWrap>,
+    edge: Option<RowEdge>,
+    line_capacity: usize,
     /// The query asks for the place of each character.
     with_points: bool,
     /// The rows are rows of the window, and not of the text alone.
@@ -1379,8 +1745,9 @@ struct QueryLines {
     max_width: f32,
     height: Option<f32>,
     tab_width: i32,
-    face_keys: Vec<Value>,
+    text_faces: TextFaces,
     overlays: Vec<FaceOverlay>,
+    spaces: Vec<(EmacsBytePos, PlainSpace)>,
 }
 
 impl QueryLines {
@@ -1450,22 +1817,24 @@ impl QueryLines {
         if max_width <= 0.0 {
             return None;
         }
-        let wrap = match extent {
-            LineExtent::Rows { .. } => window_row_wrap(evaluator, frame_id, window, buffer),
+        let edge = match extent {
+            LineExtent::Rows { .. } => window_row_edge(evaluator, frame_id, window, buffer),
             LineExtent::Text { .. } => None,
         };
+        let overflow = edge.map(|edge| edge.overflow);
         let columns = max_width / frame.char_width.max(1.0);
+        let row_capacity = match overflow {
+            Some(RowOverflow::Wrap { .. }) => (columns * 1.25) as usize + 8,
+            Some(RowOverflow::Cut) => (columns * 3.0) as usize + 8,
+            None => (columns * 2.0) as usize,
+        };
         let lines = plain_lines(
             buffer,
             start,
             extent,
             frame.char_height.max(1.0),
-            if wrap.is_some() {
-                (columns * 1.25) as usize + 8
-            } else {
-                (columns * 2.0) as usize
-            },
-            wrap.is_some(),
+            row_capacity,
+            overflow,
         )?;
         // The tab stops of a line count from its start.
         if lines.has_tab && !at_line_start {
@@ -1507,6 +1876,12 @@ impl QueryLines {
         {
             return None;
         }
+        let text_faces = TextFaces::find(evaluator, buffer, range, face_keys)?;
+        let spaces = plain_spaces(buffer, range, frame.char_width.max(1.0))?;
+        // A tab behind such a space has other stops.
+        if lines.has_tab && !spaces.is_empty() {
+            return None;
+        }
         let overlays = face_overlays(buffer, range, window_id)?;
         if vars
             .value_in_buffer(
@@ -1514,14 +1889,18 @@ impl QueryLines {
                 crate::fixed_symbols::FONTIFICATION_FUNCTIONS.id(),
             )
             .is_some_and(|functions| !functions.is_nil())
-            && !neovm_core::window::display::char_range_is_fully_fontified(
-                evaluator,
-                buffer,
-                char_range(buffer, range),
-            )
+            && let Some(missing) = lines
+                .shown
+                .iter()
+                .map(|&shown| char_range(buffer, shown))
+                .find(|&shown| {
+                    !neovm_core::window::display::char_range_is_fully_fontified(
+                        evaluator, buffer, shown,
+                    )
+                })
         {
             return matches!(extent, LineExtent::Rows { .. })
-                .then(|| FoundLines::Unfontified(buffer_id, char_range(buffer, range)));
+                .then_some(FoundLines::Unfontified(buffer_id, missing));
         }
         let (count, stop_after) = match extent {
             LineExtent::Rows { count, stop_after } => (count, stop_after),
@@ -1532,7 +1911,11 @@ impl QueryLines {
             range,
             count,
             stop_after,
-            wrap,
+            edge,
+            line_capacity: match overflow {
+                Some(RowOverflow::Cut) => row_capacity,
+                _ => usize::MAX,
+            },
             with_points: matches!(
                 scope,
                 WindowLayoutQueryScope::Rows { .. } | WindowLayoutQueryScope::RowsUntil { .. }
@@ -1547,20 +1930,21 @@ impl QueryLines {
                 .and_then(|value| value.as_fixnum())
                 .filter(|width| (1..=1000).contains(width))
                 .unwrap_or(8) as i32,
-            face_keys,
+            text_faces,
             overlays,
+            spaces,
         }))
     }
 }
 
-/// How the lines of `buffer` wrap in `window`. `None` when they do not, or mark
+/// What the lines of `buffer` do at the edge of `window`. `None` when they mark
 /// the edge with a glyph, or break at more than blanks.
-fn window_row_wrap(
+fn window_row_edge(
     evaluator: &Context,
     frame_id: FrameId,
     window: &Window,
     buffer: &Buffer,
-) -> Option<RowWrap> {
+) -> Option<RowEdge> {
     let frames = evaluator.frame_manager();
     let frame = frames.get(frame_id)?;
     let vars = evaluator.variables();
@@ -1573,28 +1957,31 @@ fn window_row_wrap(
     else {
         return None;
     };
-    if effective_wrap_mode(window, buffer, frame, vars, *hscroll) != LineWrapMode::Wrap {
-        return None;
-    }
     let set = |var: LayoutVar| {
         vars.value_in_buffer(Some(buffer), var.sym_id())
             .is_some_and(|value| !value.is_nil())
     };
-    let at_words = set(LayoutVar::WordWrap);
-    if at_words && set(LayoutVar::WordWrapByCategory) {
-        return None;
-    }
+    let overflow = match effective_wrap_mode(window, buffer, frame, vars, *hscroll) {
+        LineWrapMode::Truncate => RowOverflow::Cut,
+        LineWrapMode::Wrap => {
+            let at_words = set(LayoutVar::WordWrap);
+            if at_words && set(LayoutVar::WordWrapByCategory) {
+                return None;
+            }
+            RowOverflow::Wrap { at_words }
+        }
+    };
     let window_id = window.id();
     let (left_fringe, right_fringe, ..) = frames.window_fringes(window_id)?;
     if left_fringe <= 0 || right_fringe <= 0 {
         return None;
     }
     let beside_text = left_fringe + right_fringe + frames.window_scroll_bar_area_width(window_id);
-    Some(RowWrap {
-        edge: bounds.width
+    Some(RowEdge {
+        width: bounds.width
             - beside_text as f32
             - (margins.left() + margins.right()) as f32 * frame.char_width.max(1.0),
-        at_words,
+        overflow,
     })
 }
 

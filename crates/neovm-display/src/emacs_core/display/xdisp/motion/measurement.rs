@@ -602,6 +602,9 @@ pub(super) fn resolve_with_snapshot_min_rows(
     let Some(buffer) = eval.edit.buffers.get(request.buffer) else {
         return Ok(None);
     };
+    // The rows up to `request.origin` are all that such a motion looks at,
+    // unless it has to leave a replacement there.
+    let mut ends_at_origin = request.rows < 0 || request.rows == 0 && min_rows.is_none();
     let needed_backward = if request.rows < 0 {
         request.rows.unsigned_abs() as usize
     } else {
@@ -632,7 +635,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
     let mut progress_guard = super::MeasurementProgressGuard::new();
     let mut widened_to_begv = false;
     loop {
-        let Some(snapshot) = (if request.rows < 0 {
+        let Some(snapshot) = (if ends_at_origin {
             if needs_points {
                 query_rows_until(
                     eval,
@@ -678,6 +681,10 @@ pub(super) fn resolve_with_snapshot_min_rows(
             | RowMotion::NeedsMoreRows
             | RowMotion::NeedsWrapInfo => {}
         }
+        if ends_at_origin && request.rows == 0 {
+            ends_at_origin = false;
+            continue;
+        }
         // GNU backs up through source lines and measures forward. Expand
         // geometrically only when the measured rows prove the region too short.
         let rows = snapshot_text_rows(&snapshot);
@@ -715,7 +722,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
         let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
         let last_end = stamp.last_end();
         let stopped_without_exhausting_budget =
-            request.rows < 0 && rows.len() < count.get() && !incomplete_eob_tail;
+            ends_at_origin && rows.len() < count.get() && !incomplete_eob_tail;
         let made_no_progress = progress_guard.observe(stamp) == super::MeasurementProgress::Stalled
             && !incomplete_eob_tail;
 

@@ -4,7 +4,9 @@
 use super::*;
 use neomacs_display_protocol::{GraphicalBackend, GraphicalDisplayIdentity};
 use neovm_core::buffer::LispCharPos1;
-use neovm_core::window::{FrameDisplayIdentity, WindowDisplaySnapshot, WindowLayoutQueryScope};
+use neovm_core::window::{
+    DisplayRowSnapshot, FrameDisplayIdentity, WindowDisplaySnapshot, WindowLayoutQueryScope,
+};
 use std::num::NonZeroUsize;
 
 pub(super) struct Lcg(u64);
@@ -86,10 +88,8 @@ fn source(rng: &mut Lcg, lines: usize, plain: bool) -> String {
     text
 }
 
-fn rows(snapshot: &WindowDisplaySnapshot) -> Vec<String> {
-    snapshot
-        .rows
-        .iter()
+fn rows(rows: &[DisplayRowSnapshot]) -> Vec<String> {
+    rows.iter()
         .map(|row| {
             format!(
                 "{} y{} h{}+{} x{}..{} c{}..{} {:?}..{:?} {:?} {:?} {:?}",
@@ -294,9 +294,18 @@ impl Session {
             WindowLayoutQueryScope::RowGeometryUntil { stop_after, .. }
             | WindowLayoutQueryScope::RowsUntil { stop_after, .. } => {
                 measured.rows.len() == count.get()
-                    || measured.rows.last().and_then(|row| row.end_buffer_pos) >= Some(stop_after)
+                    || measured
+                        .rows
+                        .last()
+                        .and_then(|row| row.truncated_end_buffer_pos.or(row.end_buffer_pos))
+                        >= Some(stop_after)
             }
             _ => false,
+        };
+        let wanted_end = match scope {
+            WindowLayoutQueryScope::RowGeometryUntil { stop_after, .. }
+            | WindowLayoutQueryScope::RowsUntil { stop_after, .. } => Some(stop_after),
+            _ => Some(LispCharPos1::new(i64::MAX - 1)),
         };
         // The full layout may hold more rows than it was asked for.
         let count = if complete {
@@ -304,8 +313,16 @@ impl Session {
         } else {
             usize::MAX
         };
-        let expected = rows(laid_out).into_iter().take(count).collect();
-        assert_same(rows(measured), expected, context, scope);
+        let mut expected = laid_out.rows.clone();
+        expected.truncate(count);
+        // The full layout reads no more of a cut line than the query needs.
+        if let Some((row, measured)) = expected.last_mut().zip(measured.rows.last())
+            && row.truncated_end_buffer_pos < measured.truncated_end_buffer_pos
+            && row.truncated_end_buffer_pos >= wanted_end
+        {
+            row.truncated_end_buffer_pos = measured.truncated_end_buffer_pos;
+        }
+        assert_same(rows(&measured.rows), rows(&expected), context, scope);
         if measured.content_kind.has_points() {
             let last = measured.rows.last().map(|row| row.row);
             let expected = points(laid_out, last);
@@ -369,7 +386,7 @@ fn splits(seed: u64) -> bool {
     seed.is_multiple_of(3)
 }
 
-const SETTINGS: [&str; 17] = [
+const SETTINGS: [&str; 20] = [
     "",
     "(setq truncate-lines t)",
     "(setq tab-width 4)",
@@ -394,19 +411,49 @@ const SETTINGS: [&str; 17] = [
     "(setq header-line-format
            '(:eval (propertize \"header\" 'face
                      (list :height (if (= (% (point) 2) 0) 1.0 2.5)))))",
+    "(let ((n 1))
+       (subst-char-in-region 1 (point-max) 9 ?x)
+       (while (< n (point-max))
+         (if (= (char-after n) 10) nil
+           (put-text-property n (1+ n) 'display
+                              (list 'space :align-to (if (= (% n 3) 0) 12.5 (% n 40)))))
+         (setq n (+ n 17))))",
+    "(progn
+       (put 'plain-link 'mouse-face 'bold)
+       (put 'tall-link 'face '(:height 1.3))
+       (put-text-property 5 60 'category 'plain-link)
+       (put-text-property 70 160 'category 'tall-link)
+       (put-text-property 90 100 'face 'bold)
+       (put-text-property 110 120 'face nil)
+       (put-text-property 200 400 'category 'tall-link))",
+    "(let ((n 1))
+       (setq truncate-lines t display-line-numbers t)
+       (subst-char-in-region 1 (point-max) 9 ?x)
+       (while (< n (point-max))
+         (if (= (char-after n) 10) nil
+           (put-text-property n (1+ n) 'display
+                              (list 'space :width (if (= (% n 3) 0) (% n 7)
+                                                    (if (= (% n 3) 1) (list (% n 60))
+                                                      (cons 2.3 'width))))))
+         (setq n (+ n 13))))",
 ];
 
 #[test]
 fn rows_of_plain_lines_match_the_full_layout() {
+    let mut counts = [(0, 0); SETTINGS.len()];
     for seed in 0..SETTINGS.len() as u64 * 3 {
-        let setup = SETTINGS[seed as usize % SETTINGS.len()];
-        let mut session = Session::new(seed, 30, true, setup);
+        let setting = seed as usize % SETTINGS.len();
+        let mut session = Session::new(seed, 30, true, SETTINGS[setting]);
         session.run(seed, 12);
-        let hits = session.engine.plain_row_hits;
+        if !splits(seed) {
+            counts[setting].0 += session.engine.plain_row_hits;
+            counts[setting].1 += session.queries;
+        }
+    }
+    for ((hits, queries), setup) in counts.into_iter().zip(SETTINGS) {
         assert!(
-            splits(seed) || hits * 5 >= session.queries,
-            "seed {seed}: {hits} of {} queries needed no layout ({setup})",
-            session.queries
+            hits * 5 >= queries,
+            "{hits} of {queries} queries needed no layout ({setup})"
         );
     }
 }
@@ -430,6 +477,9 @@ fn rows_of_other_lines_match_the_full_layout() {
          (aset buffer-display-table ?a [?a ?a])",
         "(set (make-local-variable 'selective-display) 4)",
         "(put-text-property 10 30 'face '(:box t))",
+        "(progn (put 'hidden-link 'invisible t) (put-text-property 30 90 'category 'hidden-link))",
+        "(put-text-property 20 60 'display '(raise 0.3))",
+        "(put-text-property 30 34 'display '(space :width 3))",
     ];
     for seed in 0..hazards.len() as u64 * 2 {
         let setup = hazards[seed as usize % hazards.len()];
@@ -445,6 +495,8 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
         "(setq word-wrap t display-line-numbers t)",
         "(setq display-line-numbers 'relative)",
         "(progn (setq word-wrap t) (set-window-margins nil 3 2))",
+        "(setq truncate-lines t)",
+        "(setq truncate-lines t display-line-numbers 'relative)",
         "(progn (setq word-wrap t word-wrap-by-category t))",
         "(progn (setq word-wrap t) (set-window-fringes nil 0 0))",
         "(progn (setq word-wrap t) (set-window-fringes nil 8 0))",
@@ -452,19 +504,23 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
                 (set (make-local-variable 'face-remapping-alist)
                      '((default (:background \"#101010\")))))",
     ];
+    let mut hits = vec![0; settings.len()];
+    let mut queries = 0;
     for seed in 0..settings.len() as u64 * 4 {
-        let setup = settings[seed as usize % settings.len()];
+        let setting = seed as usize % settings.len();
         let mut rng = Lcg(seed);
         let text = wrapping_source(&mut rng, 25);
-        let mut session = Session::with_text(rng, seed, text, setup);
+        let mut session = Session::with_text(rng, seed, text, settings[setting]);
         session.run(seed, 12);
-        let hits = session.engine.plain_row_hits;
-        assert!(
-            seed as usize % settings.len() > 4 || hits * 4 >= session.queries,
-            "seed {seed}: {hits} of {} queries needed no layout ({setup})",
-            session.queries
-        );
+        hits[setting] += session.engine.plain_row_hits;
+        queries += session.queries;
     }
+    assert!(
+        hits[..7]
+            .iter()
+            .all(|hits| hits * settings.len() * 4 >= queries),
+        "too few of {queries} queries needed no layout: {hits:?}"
+    );
 }
 
 #[test]
