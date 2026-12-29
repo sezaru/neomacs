@@ -783,3 +783,37 @@ fn unlock_file_routes_lock_errors_to_the_userlock_handler_like_gnu() {
         "the error is handed to userlock--handle-unlock-error"
     );
 }
+
+/// GNU `Frestore_buffer_modified_p` looks at the lock only when modification
+/// hooks may run, so fontification leaves the file system alone.
+#[cfg(unix)]
+#[test]
+fn restoring_the_modified_flag_with_inhibited_hooks_leaves_the_lock_alone() {
+    crate::test_utils::init_test_tracing();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let visited = dir.path().join("note.txt");
+    fs::write(&visited, b"hello\n").expect("write visited file");
+    let mut eval = crate::emacs_core::eval_hook_installers::new_context();
+    let result = eval.eval_str(&format!(
+        r#"(progn
+             (setq calls nil create-lockfiles t
+                   buffer-file-name "{0}" buffer-file-truename "{0}")
+             (setq file-name-handler-alist
+                   (list (cons "note" (lambda (operation &rest _)
+                                        (setq calls (cons operation calls))))))
+             (let ((inhibit-modification-hooks t))
+               (insert "x")
+               (restore-buffer-modified-p nil)
+               (insert "x")
+               (set-buffer-modified-p nil))
+             (let ((silent calls))
+               (insert "x")
+               (restore-buffer-modified-p nil)
+               (list silent (reverse calls))))"#,
+        visited.display()
+    ));
+    assert_eq!(
+        neovm_eval::emacs_core::print::format_eval_result(&result),
+        "OK (nil (lock-file unlock-file))"
+    );
+}

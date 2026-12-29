@@ -4324,7 +4324,9 @@ pub fn builtin_set_buffer_modified_p<H: EditHost>(host: &mut H, args: &[Value]) 
         let lock_target = super::file_name::buffer_file_lock_target(&edit.buffers, current_id);
         (current_id, was_modified, lock_target)
     };
-    if let Some(filename) = lock_target {
+    // GNU leaves the lock alone while modification hooks are inhibited, which is
+    // how `with-silent-modifications` restores the flag.
+    if let Some(filename) = lock_target.filter(|_| !host.inhibit_modification_hooks()) {
         // No expansion here: GNU's restore_buffer_modified_p hands
         // BVAR (b, file_truename) to Flock_file / Funlock_file untouched.
         if !was_modified && !args[0].is_nil() {
@@ -4359,7 +4361,9 @@ pub fn builtin_restore_buffer_modified_p<H: EditHost>(host: &mut H, args: &[Valu
         let lock_target = super::file_name::buffer_file_lock_target(&edit.buffers, current_id);
         (current_id, was_modified, lock_target)
     };
-    if let Some(filename) = lock_target {
+    // GNU leaves the lock alone while modification hooks are inhibited, which is
+    // how `with-silent-modifications` restores the flag.
+    if let Some(filename) = lock_target.filter(|_| !host.inhibit_modification_hooks()) {
         // No expansion here: GNU's restore_buffer_modified_p hands
         // BVAR (b, file_truename) to Flock_file / Funlock_file untouched.
         if !was_modified && !args[0].is_nil() {
