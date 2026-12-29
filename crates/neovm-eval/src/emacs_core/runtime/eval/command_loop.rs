@@ -1480,7 +1480,15 @@ impl Context {
             if neovm_edit::buffer::buffer::variable_affects_chrome_by_sym_id(resolved) {
                 self.gnu_mark_buffer_chrome_cache(buffer);
             }
-            self.mark_buffer_display_var_redisplay(buffer);
+            // The fingerprint of the display variables holds the whole value of
+            // `cursor-type`, so rows drawn with another value are discarded
+            // without this mark. Evil stores `cursor-type` after every command,
+            // and nearly always ends on the value the rows were drawn with.
+            if resolved == neovm_value::display_vocab::WindowLayoutVariable::CursorType.sym_id() {
+                self.invalidate_display_var_fingerprint_pass_memo();
+            } else {
+                self.mark_buffer_display_var_redisplay(buffer);
+            }
         }
     }
 

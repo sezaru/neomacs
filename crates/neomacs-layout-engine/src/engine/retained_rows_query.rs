@@ -15,8 +15,8 @@ use neovm_core::window::display::{
     layout_query_plists_are_current, snapshot_fontification_status,
 };
 use neovm_core::window::{
-    FontificationHookMatch, FrameId, SnapshotContentKind, SnapshotReuseScope, WindowId,
-    WindowLayoutQuery, WindowLayoutQueryScope,
+    FontificationHookMatch, FrameId, SnapshotContentKind, SnapshotReuseScope,
+    WindowDisplaySnapshotFreshness, WindowId, WindowLayoutQuery, WindowLayoutQueryScope,
 };
 
 /// Projection scope for [`LayoutEngine::query_published_gui_rows`].
@@ -1469,6 +1469,8 @@ impl LayoutEngine {
             base.buffer_id,
         )?;
         let recorded = base.published.layout_freshness.as_ref()?;
+        let current =
+            ignoring_unread_window_state(current, recorded, base.retained.key.display_line_numbers);
         let point_moved = recorded.window.point != current.window.point;
         if (base.retained.key.show_trailing_whitespace
             || base.retained.key.display_line_numbers.enabled()
@@ -1876,7 +1878,8 @@ impl LayoutEngine {
             return None;
         }
 
-        let mut point_aligned = current.clone();
+        let mut point_aligned =
+            ignoring_unread_window_state(current.clone(), recorded, display_line_numbers);
         point_aligned.window.point = recorded.window.point;
         if matches!(
             edit_relation,
@@ -1901,16 +1904,11 @@ impl LayoutEngine {
             SnapshotReuseScope::QueryRowContent,
             FontificationHookMatch::DeferredToPendingFontificationCheck,
         )?;
-        let has_composition = buffer.text_props_has_property_anywhere(Value::from_sym_id(
-            neovm_core::emacs_core::intern::WellKnown::Composition.id(),
-        ));
-        if has_composition
-            || point_breaks_static_composition(
-                buffer,
-                recorded.window.point.to_char_pos(),
-                current.window.point.to_char_pos(),
-            )
-        {
+        if point_breaks_static_composition(
+            buffer,
+            recorded.window.point.to_char_pos(),
+            current.window.point.to_char_pos(),
+        ) {
             return None;
         }
         let current_line_hscroll = evaluator
@@ -1932,7 +1930,7 @@ impl LayoutEngine {
             .iter()
             .filter(|row| row.start_buffer_pos.is_some())
             .collect();
-        if body_rows.is_empty() {
+        if body_rows.is_empty() || rows_may_hold_static_composition(buffer, &body_rows) {
             return None;
         }
 
@@ -2370,6 +2368,59 @@ fn verify_shifted_position_target(
         return None;
     }
     Some(ShiftedPositionTargetDisposition::VisibleInShiftedViewport)
+}
+
+/// CURRENT with the changes since RECORDED that no row shows.
+///
+/// A stored display variable moves a counter even when it keeps its value or is
+/// a mode line format; the fingerprint of their values is compared besides.
+/// Scrolling changes how many rows the window's matrix holds, which only the
+/// width of line numbers depends on.
+fn ignoring_unread_window_state(
+    mut current: WindowDisplaySnapshotFreshness,
+    recorded: &WindowDisplaySnapshotFreshness,
+    line_numbers: crate::types::DisplayLineNumbersMode,
+) -> WindowDisplaySnapshotFreshness {
+    current.body_redisplay = current
+        .body_redisplay
+        .with_late_chrome_display_var(recorded.body_redisplay);
+    let capacity = &mut current.window.glyph_matrix_row_scale;
+    let recorded_capacity = recorded.window.glyph_matrix_row_scale;
+    if !line_numbers.enabled() && capacity.row_scale() == recorded_capacity.row_scale() {
+        *capacity = recorded_capacity;
+    }
+    current
+}
+
+/// Whether `composition` text properties reach the text of `rows`, or the
+/// character on either side of it.
+fn rows_may_hold_static_composition(
+    buffer: &neovm_core::buffer::Buffer,
+    rows: &[&neovm_core::window::DisplayRowSnapshot],
+) -> bool {
+    let property = Value::from_sym_id(neovm_core::emacs_core::intern::WellKnown::Composition.id());
+    if !buffer.text_props_has_property_anywhere(property) {
+        return false;
+    }
+    let (Some(first), Some(last)) = (
+        rows.iter().find_map(|row| row.start_buffer_pos),
+        rows.iter().rev().find_map(|row| row.end_buffer_pos),
+    ) else {
+        return true;
+    };
+    let accessible = buffer.accessible_char_region();
+    let byte_at = |pos: i64| {
+        let pos = neovm_core::buffer::LispCharPos1::new(pos)
+            .clamp(accessible.start_lisp(), accessible.end_lisp());
+        buffer.lisp_pos_to_emacs_byte_pos(pos)
+    };
+    let (start, end) = (byte_at(first.as_i64() - 1), byte_at(last.as_i64() + 2));
+    buffer
+        .text_props_get_property_at_emacs_byte_pos(start, property)
+        .is_some_and(|value| !value.is_nil())
+        || buffer
+            .text_props_next_single_change_after_emacs_byte_pos_bounded(start, property, end)
+            .is_some_and(|change| change < end)
 }
 
 /// Returns `true` when no buffer overlay overlaps `[start, end]` inclusive of

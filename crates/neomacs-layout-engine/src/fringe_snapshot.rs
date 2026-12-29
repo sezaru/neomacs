@@ -10,16 +10,23 @@
 //! the truncation, continuation, empty-line or overlay-arrow indicators that
 //! redisplay itself puts in the fringe.
 
+use crate::incremental_layout::RetainedWindowMatrix;
 use neomacs_display_protocol::glyph_matrix::{GlyphRow, WindowMatrixEntry};
+use neomacs_display_protocol::types::DisplayWindowId;
 use neovm_core::window::{
     FringeBitmapIndex, RowFringeBitmaps, RowOverlayArrowBitmap, WindowPresentationSnapshot,
 };
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 /// Copy the fringe slots of every matrix row onto the snapshot row that shares
-/// its output row index.
+/// its output row index. A matrix in `retained` that shares the snapshot follows
+/// it: position queries only trust the published snapshot while it is the very
+/// one its matrix retains.
 pub(crate) fn publish_row_fringe_bitmaps(
     entries: &[WindowMatrixEntry],
     snapshots: &mut [WindowPresentationSnapshot],
+    retained: &mut FxHashMap<DisplayWindowId, RetainedWindowMatrix>,
 ) {
     for publication in snapshots.iter_mut() {
         let window_id = publication.display_snapshot().window_id;
@@ -47,8 +54,17 @@ pub(crate) fn publish_row_fringe_bitmaps(
         {
             continue;
         }
+        let retained = retained.get_mut(&entry.window_id).filter(|retained| {
+            Arc::ptr_eq(
+                &retained.display_snapshot,
+                publication.shared_display_snapshot(),
+            )
+        });
         for row in &mut publication.display_snapshot_mut().rows {
             row.fringe = fringe_of(row);
+        }
+        if let Some(retained) = retained {
+            retained.display_snapshot = Arc::clone(publication.shared_display_snapshot());
         }
     }
 }

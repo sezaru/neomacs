@@ -8739,6 +8739,7 @@ impl LayoutEngine {
             crate::fringe_snapshot::publish_row_fringe_bitmaps(
                 &sealed.window_matrices,
                 &mut self.window_snapshots,
+                &mut self.retained_window_matrices,
             );
         }
 

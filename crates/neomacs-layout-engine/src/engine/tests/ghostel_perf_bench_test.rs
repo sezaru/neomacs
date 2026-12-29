@@ -6608,3 +6608,103 @@ fn partial_dirty_text_extent_reuses_prefix_with_divergent_point_and_disjoint_eob
         "face overlay added inside prefix must fail closed when overlay_modified_tick changed"
     );
 }
+
+/// A continued line carries fringe arrows, which are published after its matrix
+/// was retained.
+#[test]
+fn queries_reuse_the_drawn_rows_of_continued_lines_across_changes_they_do_not_show() {
+    let line = format!("{}\n", "wrapped words ".repeat(40));
+    let text = line.repeat(60);
+    let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(&text, 1200, 823);
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
+    eval.eval_str(
+        "(progn (setq cursor-type 'box mode-line-format \"before\")
+                (put-text-property (- (point-max) 9) (- (point-max) 5) 'composition '(0)))",
+    )
+    .expect("setup");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+    assert!(
+        eval.frame_manager()
+            .get(frame_id)
+            .and_then(|frame| frame.redisplay_snapshot(win_id))
+            .expect("snapshot")
+            .rows
+            .iter()
+            .any(|row| row.fringe != Default::default()),
+        "a continued line has fringe arrows"
+    );
+
+    let query = |engine: &mut LayoutEngine, eval: &mut Context| {
+        engine.query_body_cache_state = QueryBodyCacheState::Produced;
+        let rows = engine
+            .query_window_layout_with_policy(
+                eval,
+                frame_id,
+                win_id,
+                neovm_core::window::WindowLayoutQueryScope::CoordinateY { y: 200 },
+                &RowsQueryPolicy::disabled(),
+            )
+            .expect("query")
+            .geometry()
+            .expect("geometry")
+            .rows
+            .iter()
+            .filter(|row| row.y <= 200)
+            .map(|row| (row.row, row.y, row.height, row.start_buffer_pos))
+            .collect::<Vec<_>>();
+        (engine.query_body_cache_state, rows)
+    };
+    let mut check = |form: &str, reused: bool| {
+        eval.eval_str(form).expect("form");
+        let (state, rows) = query(&mut engine, &mut eval);
+        assert_eq!(state == QueryBodyCacheState::Reused, reused, "{form}");
+        let mut cold = crate::font::metrics::test_catalog::layout_engine();
+        assert_eq!(rows, query(&mut cold, &mut eval).1, "{form}");
+    };
+    check("nil", true);
+    check("(progn (setq cursor-type t) (setq cursor-type 'box))", true);
+    check("(setq mode-line-format \"after\")", true);
+    let second_line = line.len() + 1;
+    check(
+        &format!("(set-window-start (selected-window) {second_line} t)"),
+        true,
+    );
+    check("(setq cursor-type 'bar)", false);
+}
+
+#[test]
+fn a_shifted_query_measures_again_when_visible_text_is_composed() {
+    let line = format!("{}\n", "wrapped words ".repeat(40));
+    let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(&line.repeat(60), 1200, 823);
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
+    let second_line = line.len() + 1;
+    eval.eval_str(&format!(
+        "(put-text-property {0} (+ {0} 4) 'composition '(0))",
+        second_line + 20
+    ))
+    .expect("compose");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+    eval.eval_str(&format!(
+        "(set-window-start (selected-window) {second_line} t)"
+    ))
+    .expect("scroll");
+    engine.query_body_cache_state = QueryBodyCacheState::Produced;
+    engine
+        .query_window_layout_with_policy(
+            &mut eval,
+            frame_id,
+            win_id,
+            neovm_core::window::WindowLayoutQueryScope::CoordinateY { y: 200 },
+            &RowsQueryPolicy::disabled(),
+        )
+        .expect("query");
+    assert_ne!(engine.query_body_cache_state, QueryBodyCacheState::Reused);
+}

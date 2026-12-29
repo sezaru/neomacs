@@ -5901,9 +5901,9 @@ fn layout_and_position_query_invalidate_when_category_transitions_from_absent_to
         .expect("post-category Position query")
         .into_geometry()
         .expect("post-category Position geometry");
-    assert_ne!(
-        engine.query_body_cache_state,
-        QueryBodyCacheState::Reused,
+    // It may reuse the rows just laid out, but no geometry from before them.
+    assert!(
+        after_query.rows[0].height > before_query.rows[0].height,
         "Position query cache must not reuse stale pre-category geometry"
     );
     let after_query_row0_height = after_query.rows[0].height;
