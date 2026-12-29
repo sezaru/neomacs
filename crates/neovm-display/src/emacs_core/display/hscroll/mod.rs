@@ -686,21 +686,38 @@ fn infinite_line_x(
     // GNU's iterator accumulates `continuation_lines_width` across the rows of
     // a wrapped line, so `it.current_x` is measured from the LOGICAL line
     // start, not from the cursor row's start.
-    let line_start = {
+    let (line_start, large_hscroll_threshold) = {
         let buffer = ctx.edit.buffers.get(buffer_id)?;
-        let mut byte = buffer.lisp_pos_to_emacs_byte_pos(point);
         let begv = buffer.accessible_emacs_byte_region().start();
-        while byte > begv {
-            let previous = byte.saturating_sub_len(neovm_edit::buffer::EmacsByteLen::new(1));
-            if buffer.emacs_byte_at_pos(previous) == Some(b'\n') {
-                break;
-            }
-            byte = previous;
-        }
-        buffer.emacs_byte_pos_to_char_pos_clamped(byte).to_lisp()
+        let line_start = buffer
+            .prev_newline_emacs_byte(buffer.lisp_pos_to_emacs_byte_pos(point), begv)
+            .map_or(begv, |newline| {
+                newline.add_len(neovm_edit::buffer::EmacsByteLen::new(1))
+            });
+        let threshold = buffer.long_line_optimizations_p().then(|| {
+            ctx.variables()
+                .value_in_buffer_by_name(Some(buffer), "large-hscroll-threshold")
+                .and_then(|value| value.as_fixnum())
+                .unwrap_or(10_000)
+        });
+        (
+            buffer
+                .emacs_byte_pos_to_char_pos_clamped(line_start)
+                .to_lisp(),
+            threshold,
+        )
     };
     if point <= line_start {
         return Some(LineX::new(0));
+    }
+    // GNU skips the walk on a long line and counts one column per character
+    // (src/xdisp.c:16813-16823).  The exact walk would lay out, and so
+    // fontify, everything between the line start and point.
+    let hidden_chars = point.as_i64().saturating_sub(line_start.as_i64());
+    if large_hscroll_threshold.is_some_and(|threshold| hidden_chars > threshold) {
+        let column_width =
+            FrameColumnWidth::from_char_width(ctx.frame_manager().get(frame_id)?.char_width);
+        return Some(LineX::new(hidden_chars.saturating_mul(column_width.px())));
     }
     let outcome = ctx
         .query_window_layout_scope(

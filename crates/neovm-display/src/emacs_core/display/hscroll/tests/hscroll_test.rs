@@ -525,6 +525,52 @@ fn post_layout_decision_scrolls_a_right_margin_cursor() {
     assert_eq!(window_hscroll(&ctx, frame_id, window_id), 38);
 }
 
+/// GNU counts one column per character on a long line instead of walking it
+/// (src/xdisp.c:16813-16823), so the pass must answer without a layout query.
+#[test]
+fn post_layout_decision_does_not_walk_a_long_line() {
+    let (mut ctx, frame_id, window_id) = post_layout_context();
+    ctx.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .char_width = 10.0;
+    let buffer_id = ctx.edit.buffers.current_buffer().expect("buffer").id();
+    let line_start = {
+        let buffer = ctx.edit.buffers.get_mut(buffer_id).expect("buffer");
+        let line_start = buffer.point_max_lisp_char_pos().as_i64();
+        buffer.goto_emacs_byte_pos(buffer.accessible_emacs_byte_region().end());
+        buffer.insert(&"a".repeat(60_000));
+        buffer.refresh_long_line_optimizations(50_000);
+        assert!(buffer.long_line_optimizations_p());
+        line_start
+    };
+    let point_pos = line_start + 30_000;
+    set_point(&mut ctx, point_pos);
+    let row = crate::window::DisplayRowSnapshot {
+        row: 0,
+        start_buffer_pos: Some(LispCharPos1::new(line_start)),
+        end_buffer_pos: Some(LispCharPos1::new(line_start + 78)),
+        truncated_end_buffer_pos: Some(LispCharPos1::new(line_start + 60_000)),
+        end_x: 780,
+        ..Default::default()
+    };
+    publish_rows(
+        &mut ctx,
+        frame_id,
+        window_id,
+        vec![point(line_start, 0)],
+        row,
+        (780, 78),
+    );
+    ctx.install_window_layout_query(|_eval, _frame, _window, scope| {
+        panic!("auto-hscroll must not lay out a long line: {scope:?}")
+    })
+    .expect("install the layout query");
+    assert!(update_auto_hscroll_after_layout(&mut ctx, frame_id));
+    // Center target: (300_000 px - 400 px) / 10.
+    assert_eq!(window_hscroll(&ctx, frame_id, window_id), 29_960);
+}
+
 /// A wrapped row (no right truncation, no hscroll) never auto-scrolls.
 #[test]
 fn post_layout_decision_ignores_a_wrapped_row() {
