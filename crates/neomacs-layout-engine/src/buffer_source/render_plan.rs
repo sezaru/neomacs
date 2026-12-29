@@ -1514,6 +1514,7 @@ impl BufferSourceOutputSetup {
             // Where the walked rows end when the walk synchronized: the first
             // synchronized row starts here.
             let mut synced_stop = None;
+            let rows_reused_above = scroll.reused_rows.len();
             if let Some(selected) = selected_sync {
                 synced_stop = Some(selected.source_position().get());
                 let Some(bottom) =
@@ -1547,6 +1548,10 @@ impl BufferSourceOutputSetup {
                         scroll.reused_display_strings.merge(&placed.display_strings);
                 }
             }
+            // The last row is a walked one, too, when none of the rows it
+            // synchronized with fits in the window any more.
+            let last_row_reused = scroll.bound_walk
+                || synced_stop.is_some() && scroll.reused_rows.len() > rows_reused_above;
             // Whether reused rows sit BELOW the walked span.
             // Sync still reuses rows below the walk when dy is zero; the
             // optional vertical-shift ledger does not name this fact.
@@ -1607,7 +1612,7 @@ impl BufferSourceOutputSetup {
             //  - SCROLL: reused rows sit ABOVE the exposed (bottom) rows, so the
             //    last visible row is the last EXPOSED row — compute BEFORE the
             //    reused rows are spliced in out of visual order.
-            //  - BELOW-REUSE (bound_walk): reused rows sit BELOW the exposed
+            //  - BELOW-REUSE: reused rows sit BELOW the exposed
             //    (edited) line, so the last visible row is the last reused-below
             //    row — compute AFTER they are spliced into the emitter.
             let char_to_byte = |pos: neovm_core::buffer::CharPos0| {
