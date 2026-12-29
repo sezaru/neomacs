@@ -893,15 +893,6 @@ impl CompletionText {
             .expect("validated completion prefix slice");
         Value::heap_string(sliced)
     }
-
-    fn searched_string(&self) -> neovm_text::emacs_core::regex::SearchedString {
-        match self {
-            Self::LispObject(value) => neovm_text::emacs_core::regex::SearchedString::Heap(*value),
-            Self::Atom { string, .. } => {
-                neovm_text::emacs_core::regex::SearchedString::Owned((*string).clone())
-            }
-        }
-    }
 }
 
 fn completion_text_from_value(value: &Value) -> Option<CompletionText> {
@@ -1013,29 +1004,101 @@ impl CompletionPrefix {
 
 /// Leaves candidates that cannot match out of the set collected for a scan, so
 /// that a scan of the whole obarray neither stores nor roots all of them.
-#[derive(Default)]
-struct CandidateFilter {
-    prefix: Option<CompletionPrefix>,
-    ignore_case: bool,
+///
+/// It decides by the case table current when the scan starts, before any
+/// predicate runs. The scan compares again what this lets through.
+enum CandidateFilter {
+    AcceptAll,
+    Prefix {
+        prefix: CompletionPrefix,
+        ignore_case: bool,
+    },
+    CaseTable(crate::emacs_core::fns::CaseFoldedPrefix),
 }
 
 impl CandidateFilter {
-    fn for_prefix(string: &Value, ignore_case: bool) -> Self {
-        // The case table of the buffer decides in the scan itself.
-        let by_case_table = ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled();
-        Self {
-            prefix: string
-                .as_lisp_string()
-                .filter(|_| !by_case_table)
-                .map(CompletionPrefix::from_lisp_string),
-            ignore_case,
-        }
+    fn for_prefix(
+        ctx: &mut crate::emacs_core::eval::Context,
+        string: &Value,
+        ignore_case: bool,
+    ) -> Result<Self, Flow> {
+        let Some(string) = string.as_lisp_string() else {
+            return Ok(Self::AcceptAll);
+        };
+        let prefix = CompletionPrefix::from_lisp_string(string);
+        Ok(if prefix == CompletionPrefix::Empty {
+            Self::AcceptAll
+        } else if ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled() {
+            Self::CaseTable(
+                crate::emacs_core::fns::CaseFoldedPrefix::for_current_buffer(ctx, string)?,
+            )
+        } else {
+            Self::Prefix {
+                prefix,
+                ignore_case,
+            }
+        })
     }
 
     fn accepts(&self, completion: &CompletionText) -> bool {
-        self.prefix
-            .as_ref()
-            .is_none_or(|prefix| prefix.matches(completion, self.ignore_case))
+        match self {
+            Self::AcceptAll => true,
+            Self::Prefix {
+                prefix,
+                ignore_case,
+            } => prefix.matches(completion, *ignore_case),
+            Self::CaseTable(prefix) => prefix.matches(completion.lisp_string()),
+        }
+    }
+}
+
+/// The bytes of `string` when each is one character with that code.
+fn single_byte_codes(string: &neovm_value::heap_types::LispString) -> Option<&[u8]> {
+    let bytes = string.as_bytes();
+    (!string.is_multibyte() || (string.schars() == bytes.len() && bytes.is_ascii()))
+        .then_some(bytes)
+}
+
+/// The character codes of a completion, borrowed when they are its bytes.
+enum CompletionCodes<'a> {
+    Bytes(&'a [u8]),
+    Decoded(Vec<u32>),
+}
+
+impl<'a> CompletionCodes<'a> {
+    fn of(string: &'a neovm_value::heap_types::LispString) -> Self {
+        match single_byte_codes(string) {
+            Some(bytes) => Self::Bytes(bytes),
+            None => Self::Decoded(completion_char_codes(string)),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Decoded(codes) => codes.len(),
+        }
+    }
+
+    fn at(&self, index: usize) -> u32 {
+        match self {
+            Self::Bytes(bytes) => u32::from(bytes[index]),
+            Self::Decoded(codes) => codes[index],
+        }
+    }
+
+    /// The first index from `start` up to `end` where the two differ.
+    fn first_difference(&self, other: &Self, start: usize, end: usize) -> Option<usize> {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => {
+                let (a, b) = (&a[start..end], &b[start..end]);
+                (a != b)
+                    .then(|| a.iter().zip(b).position(|(a, b)| a != b))
+                    .flatten()
+                    .map(|index| start + index)
+            }
+            _ => (start..end).find(|&index| self.at(index) != other.at(index)),
+        }
     }
 }
 
@@ -1053,6 +1116,14 @@ fn completion_text_matches_nonempty_prefix(
     let string = completion.lisp_string();
     if prefix_codes.len() > string.schars() {
         return false;
+    }
+    if let Some(bytes) = single_byte_codes(string) {
+        return prefix_codes.iter().zip(bytes).all(|(&left, &right)| {
+            let right = u32::from(right);
+            left == right
+                || (ignore_case
+                    && completion_fold_char(left, true) == completion_fold_char(right, true))
+        });
     }
     let mut chars = lisp_string_chars(string);
     prefix_codes.iter().all(|&left| match chars.next() {
@@ -1171,35 +1242,39 @@ fn upcase_code(code: u32) -> u32 {
 /// Compare the first `len` characters of `a` and `b` (each starting at offset 0),
 /// matching GNU `Fcompare_strings` semantics.  `len` is the number of chars to
 /// compare; callers pass `min(SCHARS(a), SCHARS(b))` as in `Ftry_completion`.
-fn gnu_compare_strings(a: &[u32], b: &[u32], len: usize, ignore_case: bool) -> StringCompare {
+fn gnu_compare_strings(
+    a: &CompletionCodes<'_>,
+    b: &CompletionCodes<'_>,
+    len: usize,
+    ignore_case: bool,
+) -> StringCompare {
     let to1 = len.min(a.len());
     let to2 = len.min(b.len());
-    let mut i = 0;
-    while i < to1 && i < to2 {
-        let mut c1 = a[i];
-        let mut c2 = b[i];
-        if c1 != c2 {
-            if ignore_case {
-                c1 = upcase_code(c1);
-                c2 = upcase_code(c2);
-            }
-            if c1 != c2 {
-                // GNU returns -(i+1) / (i+1) with `i` already advanced past the
-                // mismatch; both encode `i` leading matching characters.
-                return if c1 < c2 {
-                    StringCompare::Less(i)
-                } else {
-                    StringCompare::Greater(i)
-                };
-            }
+    let common = to1.min(to2);
+    let mut from = 0;
+    while let Some(i) = a.first_difference(b, from, common) {
+        let mut c1 = a.at(i);
+        let mut c2 = b.at(i);
+        if ignore_case {
+            c1 = upcase_code(c1);
+            c2 = upcase_code(c2);
         }
-        i += 1;
+        if c1 != c2 {
+            // GNU returns -(i+1) / (i+1) with `i` already advanced past the
+            // mismatch; both encode `i` leading matching characters.
+            return if c1 < c2 {
+                StringCompare::Less(i)
+            } else {
+                StringCompare::Greater(i)
+            };
+        }
+        from = i + 1;
     }
     // One side ran out of compared range before the other.
-    if i < to1 {
-        StringCompare::Greater(i)
-    } else if i < to2 {
-        StringCompare::Less(i)
+    if common < to1 {
+        StringCompare::Greater(common)
+    } else if common < to2 {
+        StringCompare::Less(common)
     } else {
         StringCompare::Equal
     }
@@ -1366,11 +1441,10 @@ pub(crate) fn builtin_try_completion_with_candidates(
     // to a later candidate so the returned case pattern matches GNU exactly.
     let prefix = CompletionPrefix::from_lisp_string(&string);
     let case_table_parity = ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled();
-    let string_codes = prefix.characters();
+    let string_codes = CompletionCodes::of(&string);
     let string_schars = string_codes.len();
 
     let mut bestmatch: Option<&CompletionCandidate> = None;
-    let mut best_codes: Vec<u32> = Vec::new();
     let mut bestmatchsize = 0usize;
     let mut matchcount = 0i32;
 
@@ -1401,26 +1475,23 @@ pub(crate) fn builtin_try_completion_with_candidates(
             continue;
         }
 
-        let elt_codes = completion_char_codes(candidate.completion.lisp_string());
+        let elt_codes = CompletionCodes::of(candidate.completion.lisp_string());
         let elt_schars = elt_codes.len();
 
-        if bestmatch.is_none() {
+        let Some(best) = bestmatch else {
             matchcount = 1;
             bestmatch = Some(candidate);
             bestmatchsize = elt_schars;
-            best_codes = elt_codes;
             continue;
-        }
+        };
 
+        let best_codes = CompletionCodes::of(best.completion.lisp_string());
         let best_schars = best_codes.len();
         let compare = bestmatchsize.min(elt_schars);
         let cmp = if case_table_parity {
             let result = crate::emacs_core::fns::compare_string_prefixes_in_state(
                 eval,
-                bestmatch
-                    .expect("best match was initialized")
-                    .completion
-                    .lisp_string(),
+                best.completion.lisp_string(),
                 candidate.completion.lisp_string(),
                 compare,
             )?;
@@ -1439,7 +1510,6 @@ pub(crate) fn builtin_try_completion_with_candidates(
         let old_best_prefix_eq =
             gnu_compare_strings(&best_codes, &elt_codes, compare, false) == StringCompare::Equal;
 
-        let mut switched = false;
         if ignore_case {
             // If this is an exact match except for case, prefer it so the
             // returned value carries the actual match's case pattern.
@@ -1450,16 +1520,15 @@ pub(crate) fn builtin_try_completion_with_candidates(
             // whose case agrees with the input over the current bestmatch which
             // does not.
             let elt_matches_input_case =
-                gnu_compare_strings(&elt_codes, string_codes, string_schars, false)
+                gnu_compare_strings(&elt_codes, &string_codes, string_schars, false)
                     == StringCompare::Equal;
             let best_matches_input_case =
-                gnu_compare_strings(&best_codes, string_codes, string_schars, false)
+                gnu_compare_strings(&best_codes, &string_codes, string_schars, false)
                     == StringCompare::Equal;
             let cond2 =
                 (elt_exact == best_exact) && elt_matches_input_case && !best_matches_input_case;
             if cond1 || cond2 {
                 bestmatch = Some(candidate);
-                switched = true;
             }
         }
 
@@ -1474,9 +1543,6 @@ pub(crate) fn builtin_try_completion_with_candidates(
         }
 
         bestmatchsize = matchsize;
-        if switched {
-            best_codes = elt_codes;
-        }
 
         if matchsize <= string_schars && !ignore_case && matchcount > 1 {
             // No need to look any further.
@@ -1489,12 +1555,12 @@ pub(crate) fn builtin_try_completion_with_candidates(
     };
 
     // Return t if the supplied string is an exact (case-sensitive) match.
+    let best_codes = CompletionCodes::of(best.completion.lisp_string());
     if matchcount == 1
         && best_codes.len() == string_schars
         && best_codes
-            .iter()
-            .zip(string_codes.iter())
-            .all(|(l, r)| l == r)
+            .first_difference(&string_codes, 0, string_schars)
+            .is_none()
     {
         return Ok(Value::T);
     }
@@ -1845,12 +1911,11 @@ fn matches_completion_regexps(
     regexps: &[neovm_value::heap_types::LispString],
     ignore_case: bool,
 ) -> Result<bool, Flow> {
-    completion_string_matches_regexps(
+    lisp_string_matches_completion_regexps(
         syntax,
         vars,
         buffers,
         candidate.lisp_string(),
-        candidate.searched_string(),
         regexps,
         ignore_case,
     )
@@ -1864,37 +1929,8 @@ pub fn lisp_string_matches_completion_regexps(
     regexps: &[neovm_value::heap_types::LispString],
     ignore_case: bool,
 ) -> Result<bool, Flow> {
-    completion_string_matches_regexps(
-        syntax,
-        vars,
-        buffers,
-        candidate,
-        neovm_text::emacs_core::regex::SearchedString::Owned(candidate.clone()),
-        regexps,
-        ignore_case,
-    )
-}
-
-#[allow(clippy::too_many_arguments)] // match-time state stays explicit at the GNU-regexp boundary
-fn completion_string_matches_regexps(
-    syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
-    vars: VariableView<'_>,
-    buffers: &neovm_edit::buffer::BufferManager,
-    candidate: &neovm_value::heap_types::LispString,
-    searched_string: neovm_text::emacs_core::regex::SearchedString,
-    regexps: &[neovm_value::heap_types::LispString],
-    ignore_case: bool,
-) -> Result<bool, Flow> {
     for re in regexps {
-        match syntax.search(
-            vars,
-            buffers,
-            re,
-            candidate,
-            searched_string.clone(),
-            0,
-            ignore_case,
-        ) {
+        match syntax.search_start(vars, buffers, re, candidate, 0, ignore_case) {
             Ok(Some(_)) => {} // matched — continue checking remaining regexps
             Ok(None) => return Ok(false),
             Err(crate::emacs_core::builtins::search::FastStringMatchError::Regexp(message)) => {
@@ -1931,21 +1967,32 @@ fn completion_candidates_root_holder(candidates: &[CompletionCandidate]) -> Valu
     holder
 }
 
+/// Keep the candidates alive while the completion predicate runs Lisp. Without
+/// a predicate the arguments keep them alive.
+fn root_candidates_across_predicate(
+    eval: &mut crate::emacs_core::eval::Context,
+    args: &[Value],
+    candidates: Option<&[CompletionCandidate]>,
+) {
+    if args.get(2).is_some_and(|predicate| !predicate.is_nil())
+        && let Some(candidates) = candidates
+    {
+        eval.push_specpdl_root(completion_candidates_root_holder(candidates));
+    }
+}
+
 pub fn builtin_try_completion(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
-    let filter = CandidateFilter::for_prefix(&args[0], ignore_case);
+    let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
     let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
-    // Root the candidate set across the predicate calls (see the holder doc).
     let root_scope = eval.save_specpdl_roots();
-    if let Some(candidates) = &candidates {
-        eval.push_specpdl_root(completion_candidates_root_holder(candidates));
-    }
+    root_candidates_across_predicate(eval, args, candidates.as_deref());
     let result = builtin_try_completion_with_candidates(
         eval,
         args,
@@ -1963,16 +2010,13 @@ pub fn builtin_all_completions(
     args: &[Value],
 ) -> EvalResult {
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
-    let filter = CandidateFilter::for_prefix(&args[0], ignore_case);
+    let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
     let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
-    // Root the candidate set across the predicate calls (see the holder doc).
     let root_scope = eval.save_specpdl_roots();
-    if let Some(candidates) = &candidates {
-        eval.push_specpdl_root(completion_candidates_root_holder(candidates));
-    }
+    root_candidates_across_predicate(eval, args, candidates.as_deref());
     let result = builtin_all_completions_with_candidates(
         eval,
         args,
@@ -2028,17 +2072,14 @@ pub fn builtin_test_completion(
             ObarrayProbe::WalkRequired => {}
         }
     }
-    let candidates =
-        completion_candidates_from_collection(eval, &args[1], &CandidateFilter::default())?;
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
+    let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
+    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
-    // Root the candidate set across the predicate calls (see the holder doc).
     let root_scope = eval.save_specpdl_roots();
-    if let Some(candidates) = &candidates {
-        eval.push_specpdl_root(completion_candidates_root_holder(candidates));
-    }
+    root_candidates_across_predicate(eval, args, candidates.as_deref());
     let result = builtin_test_completion_with_candidates(
         eval,
         args,

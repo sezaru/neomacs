@@ -1402,6 +1402,47 @@ impl CompareStringsCase {
     }
 }
 
+/// A string to look for at the start of many others, folded by the case table
+/// of the buffer that was current when it was made.
+///
+/// Lisp must not run between making it and the last match: the table is rooted
+/// by the buffer alone.
+pub struct CaseFoldedPrefix {
+    /// Each character with what it folds to.
+    chars: Vec<(u32, i32)>,
+    case: CompareStringsCase,
+}
+
+impl CaseFoldedPrefix {
+    pub fn for_current_buffer(
+        ctx: &mut Context,
+        prefix: &neovm_value::heap_types::LispString,
+    ) -> Result<Self, Flow> {
+        let case = CompareStringsCase::for_current_buffer(ctx)?;
+        let mut codes = CompareStringsChars::new(prefix, 0);
+        let chars = (0..prefix.schars())
+            .map(|_| {
+                let code = codes.next_code();
+                (code, case.upcase_code(code))
+            })
+            .collect();
+        Ok(Self { chars, case })
+    }
+
+    /// Whether `compare_string_prefixes_in_state` would find it equal to the
+    /// start of `string`, which must be as long.
+    pub fn matches(&self, string: &neovm_value::heap_types::LispString) -> bool {
+        if self.chars.len() > string.schars() {
+            return false;
+        }
+        let mut codes = CompareStringsChars::new(string, 0);
+        self.chars.iter().all(|&(code, folded)| {
+            let other = codes.next_code();
+            other == code || self.case.upcase_code(other) == folded
+        })
+    }
+}
+
 fn compare_strings_with_current_case_table(ctx: &mut Context, args: &[Value]) -> EvalResult {
     expect_args_range("compare-strings", &args, 6, 7)?;
     let s1 = borrow_lisp_string(&args[0])?;
