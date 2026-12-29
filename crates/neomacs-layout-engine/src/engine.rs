@@ -12020,6 +12020,7 @@ impl LayoutEngine {
             face_resolver.is_window_system(),
         );
         let freshness_mode = crate::attempt_freshness::mode();
+        let mut display_when_scan_skipped = false;
         let (
             fontification_outcome,
             display_when,
@@ -12155,9 +12156,30 @@ impl LayoutEngine {
                 .is_synchronous_query()
                 .then(|| lisp_ledger.display_when.carried(window_id))
                 .flatten();
+            // The scan reads several screens of properties and overlays. The
+            // walk notices a clause without an answer, so a window that showed
+            // none in its last frame leaves the search to it.
+            display_when_scan_skipped = run_prewalk_display_when
+                && display_when_reuse == DisplayWhenPrewalkReuse::None
+                && !position_publication.is_synchronous_query()
+                && !matches!(
+                    &viewport_resolution,
+                    ViewportResolutionPhase::Measure(_)
+                        | ViewportResolutionPhase::ContinuationSnap(_)
+                )
+                && accepted_display_when.is_some_and(|retention| {
+                    retention.record == crate::display_when::DisplayWhenRecord::NoSites
+                })
+                && self
+                    .retained_window_matrices
+                    .get(&DisplayWindowId::new(params.window_id))
+                    .is_some_and(|prev| prev.key.buffer_id == params.buffer_id)
+                && !lisp_ledger.display_when.scan_required(window_id);
             let display_when = if let Some(carried) = carried_display_when {
                 carried
-            } else if display_when_reuse != DisplayWhenPrewalkReuse::None {
+            } else if display_when_reuse != DisplayWhenPrewalkReuse::None
+                || display_when_scan_skipped
+            {
                 crate::display_when::DisplayWhenConditions::reused_without_evaluation(
                     neovm_core::emacs_core::value::Value::make_buffer(buf_id),
                 )
@@ -13315,6 +13337,13 @@ impl LayoutEngine {
                     .settle_window(window_id, crate::display_when::DisplayWhenRecord::Unknown);
             } else {
                 let conditions = post_walk_display_when.conditions();
+                if display_when_scan_skipped && conditions.met_unanswered_clause() {
+                    lisp_ledger.display_when.require_scan(window_id);
+                    if let Some(attempt) = window_end_attempt.take() {
+                        evaluator.reject_redisplay_window_end_attempt(attempt);
+                    }
+                    return LeafLayoutAttempt::DisplayWhenReplay;
+                }
                 let evaluates_lisp = conditions.has_recorded_visits();
                 let settlement = crate::display_when::settle_display_when_visits_with_mode(
                     evaluator,

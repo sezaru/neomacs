@@ -435,6 +435,33 @@ impl Session {
         ][self.rng.below(8)];
         format!("(put-text-property {at} (min (point-max) (+ {at} {length})) {property})")
     }
+
+    /// Add or remove `(when FORM . SPEC)` display conditions near the window.
+    fn conditions(&mut self) -> String {
+        if self.rng.below(4) == 0 {
+            return "(progn (remove-text-properties 1 (point-max) '(display nil))
+                           (mapc 'delete-overlay (overlays-in 1 (point-max))))"
+                .to_owned();
+        }
+        let end = self.number("(point-max)");
+        let at = (self.position() + self.rng.below(400)).clamp(1, end - 1);
+        let to = (at + [1, 5, 90][self.rng.below(3)]).min(end);
+        let form = [
+            "(> (% buffer-position 3) 0)",
+            "(= 1 2)",
+            "(bufferp object)",
+            "(= position buffer-position)",
+        ][self.rng.below(4)];
+        let spec = format!("'(when {form} . \"shown\")");
+        match self.rng.below(3) {
+            0 => format!("(put-text-property {at} {to} 'display {spec})"),
+            1 => format!("(overlay-put (make-overlay {at} {to}) 'display {spec})"),
+            _ => format!(
+                "(overlay-put (make-overlay {at} {to}) 'after-string
+                   (concat \"<\" (propertize \"hidden\" 'display {spec}) \">\"))"
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -449,6 +476,7 @@ enum Step {
     EditAndOverlays,
     EditAndHighlight,
     Move,
+    Conditions,
 }
 
 const TEXT: &[Step] = &{
@@ -549,6 +577,7 @@ fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize,
                 Step::Move => session.move_point(),
                 Step::ScrollRows => session.scroll_rows(),
                 Step::Properties => session.properties(),
+                Step::Conditions => session.conditions(),
                 Step::PropertiesAndScroll => {
                     format!("(progn {} {})", session.properties(), session.scroll_rows())
                 }
@@ -622,6 +651,20 @@ fn random_overlay_changes_in_truncated_lines_match_a_full_layout() {
         OVERLAYS,
         10,
     );
+}
+
+#[test]
+fn random_display_conditions_match_a_full_layout() {
+    use Step::*;
+    for setup in ["(setq word-wrap t)", "(setq truncate-lines t)"] {
+        random_session(
+            setup,
+            &[
+                Conditions, Conditions, Edit, Edit, Scroll, ScrollRows, Highlight, Move,
+            ],
+            5,
+        );
+    }
 }
 
 #[test]

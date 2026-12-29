@@ -1028,6 +1028,35 @@ fn cursor_only_replay_skips_category_composition_and_no_sites_display_when_scans
     );
 }
 
+/// The scan for `display (when ...)` clauses reads several screens. A window
+/// that showed none leaves the search to its walk, wherever it scrolls.
+#[test]
+fn a_scrolled_window_without_conditions_is_not_scanned_for_them() {
+    use std::sync::atomic::Ordering;
+
+    let (mut eval, frame_id, _, _) = setup_composition_query_fixture("scroll-no-scan", 400, 0);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    eval.eval_str("(put-text-property 1 5 'display \"plain\")")
+        .expect("install a plain display property");
+    engine.layout_frame_rust(&mut eval, frame_id);
+    activate_last_engine_presentation(&mut eval, &engine, frame_id);
+
+    crate::display_when::DISPLAY_WHEN_SCANS.store(0, Ordering::Relaxed);
+    for line in [40, 80, 120] {
+        eval.eval_str(&format!(
+            "(progn (goto-char 1) (forward-line {line})
+                    (set-window-start nil (point)) (set-window-point nil (point)))"
+        ))
+        .expect("scroll");
+        engine.layout_frame_rust(&mut eval, frame_id);
+        activate_last_engine_presentation(&mut eval, &engine, frame_id);
+    }
+    assert_eq!(
+        crate::display_when::DISPLAY_WHEN_SCANS.load(Ordering::Relaxed),
+        0
+    );
+}
+
 /// GH #840 Wave 3 (W3-5): On steady-state `CursorOnlyReplay` frames, body rows
 /// are reused verbatim, so `realize_frame_fonts` must hit the cached body font
 /// realization instead of re-scanning all ~30 body rows per frame while

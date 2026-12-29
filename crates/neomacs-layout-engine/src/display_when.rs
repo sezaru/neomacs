@@ -330,6 +330,13 @@ impl DisplayWhenConditions {
         matches!(self, Self::Evaluated(answers) if !answers.visits.sites.borrow().is_empty())
     }
 
+    /// Whether the walk took a clause by the structural rule.
+    #[inline]
+    pub(crate) fn met_unanswered_clause(&self) -> bool {
+        self.has_recorded_visits()
+            || matches!(self, Self::Evaluated(answers) if answers.visits.unevaluable.get())
+    }
+
     /// GC roots (`property`, `object`) for any recorded post-walk visits.
     ///
     /// Returns an empty `Vec` when no visits were recorded (the common case).
@@ -527,6 +534,8 @@ struct DisplayWhenCarry {
     answers: FxHashMap<DisplayWhenSiteKey, bool>,
     roots: Vec<neovm_core::emacs_core::owned_roots::OwnedRoots>,
     replayed: bool,
+    /// A walk without the scan met a clause: the replay scans.
+    scan: bool,
     /// What this frame pass's walk settled for the window; `None` until a
     /// leaf settles one (a window the pass did not lay out keeps no record).
     settled: Option<DisplayWhenRecord>,
@@ -575,6 +584,18 @@ impl DisplayWhenReplayLedger {
         {
             carry.roots.push(owned);
         }
+    }
+
+    /// Make the replay of WINDOW scan for clauses before it walks.
+    pub(crate) fn require_scan(&mut self, window: neovm_core::window::WindowId) {
+        self.windows.entry(window).or_default().scan = true;
+    }
+
+    #[inline]
+    pub(crate) fn scan_required(&self, window: neovm_core::window::WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|carry| carry.scan || !carry.answers.is_empty())
     }
 
     /// Record what this frame pass's walk settled for WINDOW.  Last write
