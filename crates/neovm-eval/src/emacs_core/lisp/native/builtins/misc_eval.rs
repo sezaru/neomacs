@@ -2670,27 +2670,20 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
     // fns.c:789-794). Recounting bytes loses supplied shorthand metadata.
     let new_str = Value::heap_string(string.without_properties());
 
-    // Copy existing text properties from source string
-    if args[0].is_string()
-        && let Some(src_table) = get_string_text_properties_table_for_value(args[0])
-    {
-        // GNU `Fpropertize' starts with `Fcopy_sequence', whose string branch
-        // copies the interval tree and each interval plist spine.  Sharing the
-        // plist cons cells lets the properties added below mutate STRING.
-        set_string_text_properties_table_for_value(new_str, src_table.copy_interval_plist_spines());
-    }
+    // GNU `Fpropertize' starts with `Fcopy_sequence', whose string branch
+    // copies the interval tree and each interval plist spine.  Sharing the
+    // plist cons cells lets the properties added below mutate STRING.
+    let copied = neovm_value::value::borrow_string_text_properties_table_for_value(args[0])
+        .map(neovm_value::value::text_props::TextPropertyTable::copy_interval_plist_spines);
 
     // Parse and apply plist properties.  GNU `propertize` reverses this plist
     // before calling `add-text-properties`, so select that typed application
     // policy rather than encoding the semantic distinction as iterator
     // direction at this call site.
     if args.len() > 1 {
-        let char_len = new_str
-            .as_lisp_string()
-            .expect("new string must carry LispString payload")
-            .schars();
-        let mut table = get_string_text_properties_table_for_value(new_str).unwrap_or_default();
-        let properties: Vec<_> = args[1..]
+        let char_len = string.schars();
+        let mut table = copied.unwrap_or_default();
+        let properties: smallvec::SmallVec<[(Value, Value); 8]> = args[1..]
             .chunks_exact(2)
             .map(|chunk| (chunk[0], chunk[1]))
             .collect();
@@ -2700,6 +2693,8 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
             &properties,
             PropertyPlistApplication::PreserveSuppliedOrder,
         );
+        set_string_text_properties_table_for_value(new_str, table);
+    } else if let Some(table) = copied {
         set_string_text_properties_table_for_value(new_str, table);
     }
 

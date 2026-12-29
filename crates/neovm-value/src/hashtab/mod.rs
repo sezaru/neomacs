@@ -359,7 +359,7 @@ fn sxhash_equal_including_properties_emacs_uint(value: &Value, symbol_mode: Symb
     let Some(string) = value.as_lisp_string() else {
         return hash;
     };
-    if let Some(table) = get_string_text_properties_table_for_value(*value) {
+    if let Some(table) = borrow_string_text_properties_table_for_value(*value) {
         let _ = table.try_for_each_interval_in_char_range(
             CharRange::from_start_len(CharPos0::ZERO, CharLen::new(string.schars())),
             |range, plist| {

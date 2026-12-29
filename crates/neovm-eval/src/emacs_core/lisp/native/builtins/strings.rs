@@ -3200,7 +3200,7 @@ fn apply_format_string_prop_spans(result: Value, format_value: Value, spans: &[F
         return;
     }
     let Some(src_table) =
-        neovm_value::value::get_string_text_properties_table_for_value(format_value)
+        neovm_value::value::borrow_string_text_properties_table_for_value(format_value)
     else {
         return;
     };
@@ -3294,7 +3294,7 @@ fn apply_format_prop_spans(result: Value, spans: &[FormatPropSpan]) {
     let mut touched = false;
     for span in spans {
         let Some(src_table) =
-            neovm_value::value::get_string_text_properties_table_for_value(span.source)
+            neovm_value::value::borrow_string_text_properties_table_for_value(span.source)
         else {
             continue;
         };
