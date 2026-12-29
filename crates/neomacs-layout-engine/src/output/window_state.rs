@@ -516,6 +516,7 @@ impl OutputWindowBuildState {
                 self.current_window_id,
                 row,
                 self.current_pixel_bounds,
+                self.current_text_pixel_bounds,
                 phys_cursor,
                 paragraph_direction,
                 self.current_text_geometry_units,
@@ -1014,6 +1015,7 @@ impl OutputWindowRowGrid {
         window_id: u64,
         row: usize,
         pixel_bounds: Rect,
+        text_pixel_bounds: Rect,
         phys_cursor: Option<&mut PhysCursor>,
         paragraph_direction: ParagraphDirection,
         text_geometry_units: TextGeometryUnits,
@@ -1042,6 +1044,7 @@ impl OutputWindowRowGrid {
         };
         GlyphRowFinalizationContext::new(window_id, row, pixel_bounds)
             .with_bidi_paragraph_direction(paragraph_direction)
+            .with_text_pixel_bounds(text_pixel_bounds)
             .with_text_geometry_units(text_geometry_units)
             .finalize_row(matrix_row, matrix_ncols, phys_cursor);
     }

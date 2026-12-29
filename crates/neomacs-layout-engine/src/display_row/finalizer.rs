@@ -479,6 +479,8 @@ pub(crate) struct GlyphRowFinalizationContext {
     pub(crate) window_id: u64,
     pub(crate) row: usize,
     pub(crate) window_pixel_bounds: Rect,
+    /// Where the text area of the row starts, which cursor positions count from.
+    text_pixel_bounds: Rect,
     /// The displayed buffer's paragraph direction (GNU
     /// `it->paragraph_embedding`, `src/xdisp.c:3600-3611`).
     pub(crate) paragraph_direction: ParagraphDirection,
@@ -492,6 +494,7 @@ impl GlyphRowFinalizationContext {
             window_id,
             row,
             window_pixel_bounds,
+            text_pixel_bounds: window_pixel_bounds,
             paragraph_direction: ParagraphDirection::Auto,
             text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits::default(
             ),
@@ -503,6 +506,11 @@ impl GlyphRowFinalizationContext {
         paragraph_direction: ParagraphDirection,
     ) -> Self {
         self.paragraph_direction = paragraph_direction;
+        self
+    }
+
+    pub(crate) fn with_text_pixel_bounds(mut self, bounds: Rect) -> Self {
+        self.text_pixel_bounds = bounds;
         self
     }
 
@@ -598,7 +606,7 @@ impl<'cursor> GlyphRowFinalizer<'cursor> {
             let units = self.context.text_geometry_units;
             let geometry = TextRowGeometry::new_with_units(
                 row,
-                self.context.window_pixel_bounds,
+                self.context.text_pixel_bounds,
                 char_w,
                 units,
                 neomacs_display_protocol::glyph_matrix::TerminalCharWidths::new(
