@@ -57,7 +57,7 @@ use neomacs_display_protocol::glyph_matrix::{FaceFillItem, GlyphRow, GlyphType};
 use neomacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use neovm_core::buffer::BufferId;
 use neovm_core::window::display::WindowDisplayContextExt;
-use neovm_core::window::{FrameId, WindowCursorSnapshot, WindowId};
+use neovm_core::window::{DisplayRowSnapshot, FrameId, WindowCursorSnapshot, WindowId};
 
 /// Selects the one authoritative source for a window's chrome rows.
 ///
@@ -1736,6 +1736,24 @@ impl BufferSourceOutputSetup {
             // the reused rows like one the walk never asked for.
             let point_in_walk = scroll.new_point >= scroll.walk_start.get()
                 && synced_stop.is_none_or(|stop| scroll.new_point < stop);
+            // A walk that is bound to its rows has no row for the cursor of a
+            // point at the end of the buffer behind them.
+            if scroll.bound_walk
+                && post_loop.cursor_publish_status
+                    == crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus::Published
+                && output_emitter.phys_cursor().is_some_and(|cursor| {
+                    scroll
+                        .reused_row_snapshots
+                        .iter()
+                        .any(|row| row.row == cursor.row)
+                })
+            {
+                crate::window_output::restore_text_window_retry_checkpoint(
+                    output.reborrow(),
+                    retry_checkpoint,
+                );
+                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+            }
             let cursor_status = {
                 use crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus;
                 match post_loop.cursor_publish_status {
@@ -1774,17 +1792,18 @@ impl BufferSourceOutputSetup {
                 let point = scroll.new_point.max(0) as usize;
                 let viewport_rows = i64::try_from(geometry.max_rows).unwrap_or(i64::MAX);
                 let scroll_margin = params.scroll_margin.lines(viewport_rows);
-                let pixel_margin = (scroll_margin.max(0) as f32) * geometry.char_height;
-                let window_at_buffer_top = scroll.new_window_start <= source.accessible_start();
+                let text_bounds = (
+                    (layout_box.body().y - params.bounds.y).round() as i64,
+                    visible_bottom.round() as i64,
+                );
+                let laid_out_rows =
+                    |reused: &[DisplayRowSnapshot], walked: &[DisplayRowSnapshot]| {
+                        let mut rows = reused.to_vec();
+                        rows.extend_from_slice(walked);
+                        rows.sort_by_key(|row| row.row);
+                        rows
+                    };
                 let text_top = layout_box.body().y - params.bounds.y;
-                let outside_scroll_margin = |rel_y: f32| -> bool {
-                    if scroll_margin <= 0 {
-                        return true;
-                    }
-                    let above_bottom_margin = rel_y < geometry.text_height - pixel_margin - 0.5;
-                    let below_top_margin = window_at_buffer_top || rel_y >= pixel_margin - 0.5;
-                    above_bottom_margin && below_top_margin
-                };
                 let point_row_on_screen = match cursor_status {
                     // `output_emitter.phys_cursor().y` is window-top relative
                     // (including any header/tab line height `text_top`), so the
@@ -1800,8 +1819,7 @@ impl BufferSourceOutputSetup {
                         output_emitter.phys_cursor().is_some_and(|cursor| {
                             let rel_y = (cursor.y as f32) - text_top;
                             ((cursor.y as f32) >= text_top - 0.5
-                                && (cursor.y + cursor.height) as f32 <= visible_bottom + 0.5
-                                && outside_scroll_margin(rel_y))
+                                && (cursor.y + cursor.height) as f32 <= visible_bottom + 0.5)
                                 || (cursor.row == 0
                                     && cursor.y >= 0
                                     && rel_y < geometry.text_height
@@ -1812,14 +1830,9 @@ impl BufferSourceOutputSetup {
                                         .is_some_and(|r| (r.height as f32) >= geometry.text_height))
                         })
                     }
-                    TextWindowCursorPublishStatus::NoWindowCursor => {
-                        scroll_margin <= 0
-                            && output.builder().current_window_shows_charpos(
-                                point,
-                                text_top,
-                                visible_bottom,
-                            )
-                    }
+                    TextWindowCursorPublishStatus::NoWindowCursor => output
+                        .builder()
+                        .current_window_shows_charpos(point, text_top, visible_bottom),
                     TextWindowCursorPublishStatus::Clipped => false,
                     TextWindowCursorPublishStatus::NotRequested
                     | TextWindowCursorPublishStatus::MissingCapture => output
@@ -1829,9 +1842,29 @@ impl BufferSourceOutputSetup {
                         .is_some_and(|row| {
                             row.pixel_y >= text_top - 0.5
                                 && row.pixel_y + row.height_px <= visible_bottom + 0.5
-                                && outside_scroll_margin(row.pixel_y - text_top)
                         }),
                 };
+                // A full layout counts the scroll margins in rows.
+                let point_row_on_screen = point_row_on_screen
+                    && (scroll_margin <= 0
+                        || crate::display_text_window_row_lifecycle::TextWindowVisibilityRetryRequest::new(
+                            &laid_out_rows(&scroll.reused_row_snapshots, output_emitter.rows()),
+                            scroll.new_window_start,
+                            source.accessible_start(),
+                            source.accessible_end(),
+                            scroll.new_point,
+                            walk_setup.charpos,
+                            false,
+                            text_bounds.0,
+                            text_bounds.1,
+                            crate::scroll_policy::ScrollPolicy::from_window_params(params),
+                            params.scroll_margin,
+                            None,
+                            buf_access,
+                        )
+                        .point_row_clears_scroll_margins(
+                            geometry.char_height.round().max(1.0) as i64,
+                        ));
                 if !point_row_on_screen {
                     // An above-only edit walk has already measured point and
                     // the viewport tail. Together with its unchanged prefix it
@@ -1845,11 +1878,9 @@ impl BufferSourceOutputSetup {
                         && scroll.new_point < source.accessible_end()
                         && scroll.new_window_start == params.window_start
                     {
-                        let mut rows = scroll.reused_row_snapshots.clone();
-                        rows.extend_from_slice(output_emitter.rows());
-                        rows.sort_by_key(|row| row.row);
-                        let text_top = (layout_box.body().y - params.bounds.y).round() as i64;
-                        let text_bottom = visible_bottom.round() as i64;
+                        let rows =
+                            laid_out_rows(&scroll.reused_row_snapshots, output_emitter.rows());
+                        let (text_top, text_bottom) = text_bounds;
                         let point_row_prefix_height = rows
                             .iter()
                             .find_map(|row| {

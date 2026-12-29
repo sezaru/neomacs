@@ -2,7 +2,9 @@
 //! overlays. Random edits, overlay changes and scrolls are laid out from the
 //! retained rows, and every frame must equal a full layout of the same state.
 
-use super::face_overlay_replay_test::assert_matches_full_layout;
+use super::face_overlay_replay_test::{
+    assert_matches_full_layout, assert_matches_full_layout_from,
+};
 use super::*;
 
 struct Lcg(u64);
@@ -49,6 +51,7 @@ struct Session {
     frame: neovm_core::window::FrameId,
     engine: LayoutEngine,
     rng: Lcg,
+    scroll_margin: usize,
     /// Frames laid out with some retained row, out of all frames.
     replayed: usize,
     frames: usize,
@@ -77,9 +80,16 @@ impl Session {
             frame,
             engine,
             rng,
+            scroll_margin: 0,
             replayed: 0,
             frames: 0,
         }
+        .with_scroll_margin()
+    }
+
+    fn with_scroll_margin(mut self) -> Self {
+        self.scroll_margin = self.number("scroll-margin");
+        self
     }
 
     fn number(&mut self, form: &str) -> usize {
@@ -104,12 +114,54 @@ impl Session {
         self.eval
             .eval_str(form)
             .unwrap_or_else(|error| panic!("{label}: {form}: {error:?}"));
+        let start = self.number("(window-start)");
         self.engine.layout_frame_rust(&mut self.eval, self.frame);
         let stats = self.engine.last_layout_stats();
         self.frames += 1;
         self.replayed += usize::from(stats.edit_windows > 0 || stats.scroll_windows > 0);
         let label = format!("{label}: {form}: {stats:?}");
-        assert_matches_full_layout(&mut self.eval, &mut self.engine, self.frame, &label);
+        let (edited, cursor_only) = (stats.edit_windows > 0, stats.cursor_only_windows > 0);
+        // A start that Lisp chose holds for one frame, and a window whose text
+        // did not change may keep a start at the end of the buffer.
+        let margin = self.scroll_margin;
+        let moved = self.number("(window-start)") != start;
+        if form.contains("set-window-start") || (cursor_only && start >= self.number("(point-max)"))
+        {
+            self.number("(progn (set-window-start nil (window-start)) 0)");
+        } else if margin > 0 {
+            // GNU's `try_cursor_movement`, `try_scrolling` and `try_window`
+            // measure the margins in different ways, so a second layout may
+            // scroll again.
+            if edited && !moved {
+                self.assert_point_clears_scroll_margins(&label);
+            }
+            self.number("(setq scroll-margin 0)");
+        }
+        assert_matches_full_layout_from(
+            &mut self.eval,
+            &mut self.engine,
+            self.frame,
+            &label,
+            moved,
+        );
+        self.number(&format!("(setq scroll-margin {margin})"));
+    }
+
+    fn assert_point_clears_scroll_margins(&mut self, label: &str) {
+        let start = self.number("(window-start)");
+        let trace = selected_window_layout_trace(&self.eval, &self.engine, self.frame);
+        let text: Vec<_> = trace
+            .matrix_rows
+            .iter()
+            .filter(|row| row.enabled && !row.mode_line)
+            .collect();
+        let row = trace.phys_cursor.as_ref().expect("cursor").row as usize;
+        assert!(
+            (start == 1 || row >= self.scroll_margin)
+                && (text.iter().any(|row| row.ends_at_zv) || row + self.scroll_margin < text.len()),
+            "{label}: point is in row {row} of {}",
+            text.len()
+        );
     }
 
     fn edit(&mut self) -> String {
@@ -392,6 +444,42 @@ fn random_changes_with_absolute_line_numbers_match_a_full_layout() {
     random_session("(setq word-wrap t display-line-numbers t)", MOVES, 25);
 }
 
+/// Edits and point motion can put point in a margin, where the window scrolls.
+fn random_changes_with_a_scroll_margin(wrap: &str) {
+    for policy in ["", "scroll-conservatively 101", "scroll-step 1"] {
+        random_session(
+            &format!("(setq {wrap} scroll-margin 4 {policy})"),
+            MOVES,
+            10,
+        );
+    }
+}
+
+#[test]
+fn random_changes_in_wrapped_lines_with_a_scroll_margin_match_a_full_layout() {
+    random_changes_with_a_scroll_margin("word-wrap t");
+}
+
+#[test]
+fn random_changes_in_truncated_lines_with_a_scroll_margin_match_a_full_layout() {
+    random_changes_with_a_scroll_margin("truncate-lines t auto-hscroll-mode nil");
+}
+
+#[test]
+fn random_overlay_changes_with_a_scroll_margin_match_a_full_layout() {
+    random_session("(setq word-wrap t scroll-margin 2)", OVERLAYS, 10);
+}
+
+#[test]
+fn random_changes_with_a_scroll_margin_at_the_end_of_the_buffer_match_a_full_layout() {
+    random_session(
+        "(setq scroll-margin 1 scroll-conservatively 101) \
+           (goto-char (point-max)) (forward-line -12) (set-window-start nil (point))",
+        OVERLAYS,
+        10,
+    );
+}
+
 #[test]
 fn scrolling_back_above_a_fold_keeps_the_height_of_its_first_newline() {
     for (offset, spec) in [(0, "fold"), (4, "fold"), (0, "nil")] {
@@ -537,6 +625,20 @@ fn rows_that_continue_a_string_are_indented_by_the_line_numbers() {
             assert_eq!(trace.output_rows[1].start_col, 4, "{property}");
         }
     }
+}
+
+#[test]
+fn the_cursor_stays_in_the_last_row_when_the_line_above_changes() {
+    let mut session = Session::new(
+        3,
+        "(progn (goto-char (point-max)) (insert \"\\nlast line\\n\") \
+           (forward-line -1) (set-window-start nil (point)) (goto-char (point-max)))",
+    );
+    session.step("start", "nil");
+    session.step(
+        "change",
+        "(put-text-property (- (point-max) 6) (point-max) 'face nil)",
+    );
 }
 
 /// GNU shows the cursor behind a string at the end of the buffer.

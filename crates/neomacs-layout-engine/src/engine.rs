@@ -10278,14 +10278,12 @@ impl LayoutEngine {
                 ),
             );
         if colors_only {
-            edit_sync::sync_layout_conditions(prev, curr_key, params.scroll_margin)
+            edit_sync::sync_layout_conditions(prev, curr_key)
         } else {
             evaluator
                 .buffer_manager()
                 .get(buffer_id)
-                .is_some_and(|buffer| {
-                    edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
-                })
+                .is_some_and(|buffer| edit_sync::sync_allowed(prev, curr_key, buffer))
         }
     }
 
@@ -10684,7 +10682,7 @@ impl LayoutEngine {
             if Self::point_motion_breaks_composition(prev, curr_key, buffer) {
                 return None;
             }
-            let synchronize = edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer);
+            let synchronize = edit_sync::sync_allowed(prev, curr_key, buffer);
             let mut replay =
                 prev.edit_and_overlay_replay(curr_key, positions, damage, synchronize)?;
             if crate::incremental_layout::chrome_memo::chrome_memo_mode().enabled() {
@@ -10738,7 +10736,7 @@ impl LayoutEngine {
             && self.allow_below_reuse
             && edit_sync::edit_sync_mode() == EditSyncMode::Sync
             && !edit_sync::prove_first_enabled()
-            && edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
+            && edit_sync::sync_allowed(prev, curr_key, buffer)
         {
             #[cfg(test)]
             crate::incremental_layout::lazy_proof_test_support::note_lazy_entry();
@@ -10852,7 +10850,7 @@ impl LayoutEngine {
             // when no row below can be synchronized with.
             let below = if self.allow_below_reuse
                 && edit_sync::edit_sync_mode() == EditSyncMode::Sync
-                && edit_sync::sync_allowed(prev, curr_key, params.scroll_margin, buffer)
+                && edit_sync::sync_allowed(prev, curr_key, buffer)
             {
                 BelowReuse::Sync {
                     prove_fallback: span_structure_safe,

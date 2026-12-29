@@ -1330,6 +1330,14 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     /// to the last row's height when no context is supplied). Rows that stop
     /// short of ZV already fill the window and are counted as laid out.
     fn window_row_capacity(&self) -> usize {
+        self.row_capacity_in_lines_of(
+            self.tall_point_row_context
+                .map(|ctx| ctx.default_line_height),
+        )
+    }
+
+    /// [`Self::window_row_capacity`] with the window's default line height.
+    fn row_capacity_in_lines_of(&self, default_line_height: Option<i64>) -> usize {
         let laid_out_rows = self.rows.len();
         let accessible_end = layout_i64_char_pos_to_lisp_char_pos(self.accessible_end);
         let reached_accessible_end =
@@ -1340,9 +1348,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         let Some(last) = self.rows.last() else {
             return laid_out_rows;
         };
-        let blank_row_height = self
-            .tall_point_row_context
-            .map(|ctx| ctx.default_line_height)
+        let blank_row_height = default_line_height
             .filter(|&height| height > 0)
             .unwrap_or(last.height);
         if blank_row_height <= 0 {
@@ -1352,6 +1358,23 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             .text_area_bottom
             .saturating_sub(last.y.saturating_add(last.height));
         laid_out_rows.saturating_add(usize::try_from(blank_height / blank_row_height).unwrap_or(0))
+    }
+
+    /// Whether point is on a laid-out row outside both scroll margins, where
+    /// a layout keeps the window start.
+    pub(crate) fn point_row_clears_scroll_margins(&self, default_line_height: i64) -> bool {
+        let capacity = self.row_capacity_in_lines_of(Some(default_line_height));
+        let point = layout_i64_char_pos_to_lisp_char_pos(self.point_charpos);
+        let row = self.rows.iter().position(|row| {
+            row.start_buffer_pos
+                .zip(row.end_buffer_pos)
+                .is_some_and(|(start, end)| start <= point && point <= end)
+        });
+        row.is_some_and(|row| {
+            row as i64 <= last_usable_row(capacity, self.scroll_margin)
+                && (row as i64 >= self.scroll_margin.lines(capacity as i64)
+                    || self.window_start <= self.accessible_start)
+        })
     }
 
     /// Index of the new top row within `self.rows` for a recenter from

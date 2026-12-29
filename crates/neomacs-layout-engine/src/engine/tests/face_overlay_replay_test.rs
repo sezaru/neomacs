@@ -204,6 +204,18 @@ pub(super) fn assert_matches_full_layout(
     frame: neovm_core::window::FrameId,
     label: &str,
 ) {
+    assert_matches_full_layout_from(eval, engine, frame, label, false);
+}
+
+/// Like [`assert_matches_full_layout`]. With `any_start`, another full layout
+/// may move a window start that is in the middle of a line.
+pub(super) fn assert_matches_full_layout_from(
+    eval: &mut Context,
+    engine: &mut LayoutEngine,
+    frame: neovm_core::window::FrameId,
+    label: &str,
+    any_start: bool,
+) {
     let incremental = engine.last_frame_display_state.as_ref().unwrap().clone();
     let fully_laid_out = engine.last_layout_stats().full_windows == 1;
     let trace = without_covered_rows(selected_window_layout_trace(eval, engine, frame));
@@ -214,7 +226,7 @@ pub(super) fn assert_matches_full_layout(
         without_covered_rows(selected_window_layout_trace(eval, &full, frame));
     // Another full layout may choose another window start, which says nothing
     // about reused rows.
-    if fully_laid_out && trace.window_start != reference_trace.window_start {
+    if (fully_laid_out || any_start) && trace.window_start != reference_trace.window_start {
         return;
     }
     let mut trace = trace;
@@ -646,11 +658,20 @@ fn face_overlay_replay_declines_under_structural_configurations() {
     let move_form = "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
     for setup in [
         "(setq show-trailing-whitespace t)",
-        "(setq scroll-margin 2)",
         "(set-window-hscroll (selected-window) 3)",
     ] {
         exercise(setup, &[(move_form, 0)]);
     }
+}
+
+/// Point stays outside of the margins, so the window does not scroll.
+#[test]
+fn face_overlay_replay_works_with_a_scroll_margin() {
+    let move_form = "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
+    exercise(
+        "(setq scroll-margin 2)",
+        &[(move_form, 15), (move_form, 15)],
+    );
 }
 
 /// The line that point left and the one it entered show another kind of line

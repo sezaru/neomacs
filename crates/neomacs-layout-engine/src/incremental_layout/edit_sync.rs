@@ -63,7 +63,7 @@ use neomacs_display_protocol::glyph_matrix::{
     GlyphPointerOccurrenceIdentity, GlyphPointerSourceKind, GlyphRow, MatrixRow,
 };
 use neovm_core::buffer::position::LispCharPos1;
-use neovm_core::window::{DisplayPointSnapshot, DisplayRowSnapshot, ScrollMargin};
+use neovm_core::window::{DisplayPointSnapshot, DisplayRowSnapshot};
 
 /// Pure process-selector parser: absence selects ON; explicit empty, invalid
 /// and nonUnicode values select OFF. It reads no Lisp state and does not
@@ -880,7 +880,6 @@ pub(crate) fn row_has_boxed_glyph(row: &GlyphRow) -> bool {
 pub(crate) fn sync_allowed(
     prev: &RetainedWindowMatrix,
     curr: &super::RetainedWindowKey,
-    scroll_margin: ScrollMargin,
     buffer: &neovm_core::buffer::Buffer,
 ) -> bool {
     // An edit can rewrite the rest of a paragraph, changing its automatic
@@ -888,22 +887,18 @@ pub(crate) fn sync_allowed(
     // refusals therefore live here, not in the shared set below.
     curr.extra_line_spacing == 0.0
         && !super::mode_line_gate::bidi_auto_paragraph(buffer)
-        && sync_layout_conditions(prev, curr, scroll_margin)
+        && sync_layout_conditions(prev, curr)
 }
 
 /// Structural refusals shared by every synchronized replay, whatever moved:
-/// line numbers must be known to change them, trailing whitespace adds buffer-dependent glyphs, and a
-/// horizontal scroll or scroll margin would make the full layout shift rows
-/// that a replay leaves in place.
+/// line numbers must be known to change them, trailing whitespace adds
+/// buffer-dependent glyphs, and a horizontal scroll would make the full layout
+/// shift rows that a replay leaves in place.
 pub(crate) fn sync_layout_conditions(
     prev: &RetainedWindowMatrix,
     curr: &super::RetainedWindowKey,
-    scroll_margin: ScrollMargin,
 ) -> bool {
-    prev.can_renumber(curr)
-        && !curr.show_trailing_whitespace
-        && curr.hscroll == 0
-        && scroll_margin.is_zero()
+    prev.can_renumber(curr) && !curr.show_trailing_whitespace && curr.hscroll == 0
 }
 
 /// Build the synchronization plan for an edit, or `None` when no old row

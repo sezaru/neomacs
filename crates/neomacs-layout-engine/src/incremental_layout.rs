@@ -829,14 +829,13 @@ impl RetainedWindowKey {
     /// Returns `Some(vscroll_shift)` when text/properties changed alongside a
     /// `window_start` move and/or `VscrollChange::ContentShift` on a GUI
     /// `ShiftContentUp` window with no other key changes, no trailing
-    /// whitespace, no `selective-display`, and zero `scroll-margin`.
+    /// whitespace and no `selective-display`.
     pub(crate) fn edit_scroll_eligible(
         prev: &Self,
         curr: &Self,
     ) -> Option<Option<std::num::NonZeroI64>> {
         if curr.show_trailing_whitespace
             || curr.selective_display != 0
-            || !curr.scroll_margin.is_zero()
             || matches!(curr.vscroll, VscrollMode::ShrinkViewport { .. })
         {
             return None;
@@ -3533,7 +3532,6 @@ impl RetainedWindowMatrix {
             return None;
         }
         if self.key.vscroll != curr.vscroll
-            || !curr.scroll_margin.is_zero()
             || (curr.display_line_numbers.point_motion_body_dependency()
                 == PointMotionBodyDependency::EntireWindow
                 && !self.can_renumber(curr))
@@ -3541,11 +3539,6 @@ impl RetainedWindowMatrix {
             // Relative/visual prefixes live in GlyphArea::Text and depend on
             // point across the whole window. An edit can change point's line
             // even at the same charpos.
-            // A non-zero `scroll-margin` declines for the same reason as
-            // `edit_sync::sync_layout_conditions` (GNU `try_window_id` aborts
-            // when cursor enters either margin, src/xdisp.c:23091-23115):
-            // appending or editing lines can push point into the bottom margin
-            // where full layout must scroll, which localized replay never does.
             return None;
         }
         let body = self.reusable_body_rows()?;
