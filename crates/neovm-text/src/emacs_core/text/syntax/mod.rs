@@ -3346,7 +3346,7 @@ const _: () = assert!(std::mem::size_of::<ParseSyntaxEntry>() == 2);
 /// The raw values are exactly what `ct_lookup` resolves for each ASCII code,
 /// so every decoded entry is unchanged.  Falls back to the per-character
 /// path when the backing value is not a char-table.
-fn flat_ascii_syntax_entries(table: &SyntaxTable) -> [SyntaxEntry; 128] {
+fn flat_ascii_syntax_entries(table: &SyntaxTable) -> ([SyntaxEntry; 128], SyntaxDescriptors) {
     let effective = if table.chartable.is_nil() {
         ensure_standard_syntax_table_object().unwrap_or(Value::NIL)
     } else {
@@ -3354,13 +3354,17 @@ fn flat_ascii_syntax_entries(table: &SyntaxTable) -> [SyntaxEntry; 128] {
     };
     let mut raw = [Value::NIL; 128];
     if effective.is_nil() || !super::chartable::ct_ascii_raw_values(&effective, &mut raw) {
-        return std::array::from_fn(|cp| syntax_entry_from_table(table, cp as u8 as char));
+        return (
+            std::array::from_fn(|cp| syntax_entry_from_table(table, cp as u8 as char)),
+            SyntaxDescriptors(None),
+        );
     }
-    std::array::from_fn(|cp| {
+    let entries = std::array::from_fn(|cp| {
         record_syntax_table_decode();
         syntax_entry_from_chartable_entry(&raw[cp])
             .unwrap_or_else(|| SyntaxEntry::simple(table.char_syntax(cp as u8 as char)))
-    })
+    });
+    (entries, SyntaxDescriptors::read(&raw))
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -3444,12 +3448,46 @@ impl AsciiSyntaxGeneration {
     }
 }
 
+/// The descriptor conses a decode read, with what they held.
+///
+/// The cons tick moves on writes that cannot reach the table, so a decode under
+/// an older cons tick is still good when these are unchanged. `None` when the
+/// decode did not say what it read.
+struct SyntaxDescriptors(Option<Vec<(Value, Value, Value)>>);
+
+impl SyntaxDescriptors {
+    fn read(raw: &[Value; 128]) -> Self {
+        let mut read = Vec::<(Value, Value, Value)>::new();
+        for value in raw {
+            if value.is_cons() && !read.iter().any(|(cons, ..)| cons.bits() == value.bits()) {
+                read.push((*value, value.cons_car(), value.cons_cdr()));
+            }
+        }
+        Self(Some(read))
+    }
+
+    /// Whether every descriptor still holds what the decode read.
+    ///
+    /// Only for a live table with no char-table write since the decode: the
+    /// table then still references, and keeps alive, each of these conses.
+    fn are_unchanged(&self) -> bool {
+        self.0.as_ref().is_some_and(|read| {
+            read.iter().all(|(cons, car, cdr)| {
+                cons.cons_car().bits() == car.bits() && cons.cons_cdr().bits() == cdr.bits()
+            })
+        })
+    }
+}
+
 struct FlatAsciiRcCache {
-    tick: SyntaxTableContentTick,
+    char_table_writes: u64,
     len: usize,
     order: [usize; SYNTAX_FLAT_ASCII_SLOTS],
     bits: [usize; SYNTAX_FLAT_ASCII_SLOTS],
     entries: [Option<std::rc::Rc<FlatAsciiSyntaxTable>>; SYNTAX_FLAT_ASCII_SLOTS],
+    /// The cons tick each slot was last found current at.
+    syntax_cons_writes: [u64; SYNTAX_FLAT_ASCII_SLOTS],
+    descriptors: [SyntaxDescriptors; SYNTAX_FLAT_ASCII_SLOTS],
     /// Decodes made under an older tick, kept by table identity only so a
     /// re-decode with the same entries can keep their generation. Never
     /// served as a hit.
@@ -3459,18 +3497,20 @@ struct FlatAsciiRcCache {
 impl FlatAsciiRcCache {
     const fn new() -> Self {
         Self {
-            tick: SyntaxTableContentTick::UNSET,
+            char_table_writes: 0,
             len: 0,
             order: [0; SYNTAX_FLAT_ASCII_SLOTS],
             bits: [0; SYNTAX_FLAT_ASCII_SLOTS],
             entries: [const { None }; SYNTAX_FLAT_ASCII_SLOTS],
+            syntax_cons_writes: [0; SYNTAX_FLAT_ASCII_SLOTS],
+            descriptors: [const { SyntaxDescriptors(None) }; SYNTAX_FLAT_ASCII_SLOTS],
             previous: [const { None }; SYNTAX_FLAT_ASCII_SLOTS],
         }
     }
 
     #[inline]
     fn invalidate_stale(&mut self, tick: SyntaxTableContentTick) {
-        if self.len != 0 && self.tick != tick {
+        if self.len != 0 && self.char_table_writes != tick.char_table_writes {
             // Any older decode is a valid comparison base: equal entries are
             // equal contents, whatever tick they were decoded under.
             for slot in 0..self.len {
@@ -3480,7 +3520,7 @@ impl FlatAsciiRcCache {
             }
             self.len = 0;
         }
-        self.tick = tick;
+        self.char_table_writes = tick.char_table_writes;
     }
 
     /// The decode for `bits`: the previous one when it decodes to the same
@@ -3490,6 +3530,13 @@ impl FlatAsciiRcCache {
         bits: usize,
         entries: [SyntaxEntry; 128],
     ) -> std::rc::Rc<FlatAsciiSyntaxTable> {
+        if let Some(table) = self
+            .position(bits)
+            .and_then(|pos| self.entries[self.order[pos]].as_ref())
+            && table.entries == entries
+        {
+            return std::rc::Rc::clone(table);
+        }
         for previous in &mut self.previous {
             if let Some((previous_bits, table)) = previous
                 && *previous_bits == bits
@@ -3503,6 +3550,12 @@ impl FlatAsciiRcCache {
             }
         }
         std::rc::Rc::new(FlatAsciiSyntaxTable::from_entries(entries))
+    }
+
+    /// The position in `order` of the slot that decoded `bits`.
+    #[inline]
+    fn position(&self, bits: usize) -> Option<usize> {
+        (0..self.len).find(|&pos| self.bits[self.order[pos]] == bits)
     }
 
     #[inline]
@@ -3522,13 +3575,16 @@ impl FlatAsciiRcCache {
         tick: SyntaxTableContentTick,
     ) -> Option<&std::rc::Rc<FlatAsciiSyntaxTable>> {
         self.invalidate_stale(tick);
-        for pos in 0..self.len {
-            if self.bits[self.order[pos]] == bits {
-                self.promote(pos);
-                return self.entries[self.order[0]].as_ref();
+        let pos = self.position(bits)?;
+        let slot = self.order[pos];
+        if self.syntax_cons_writes[slot] != tick.syntax_cons_writes {
+            if !self.descriptors[slot].are_unchanged() {
+                return None;
             }
+            self.syntax_cons_writes[slot] = tick.syntax_cons_writes;
         }
-        None
+        self.promote(pos);
+        self.entries[slot].as_ref()
     }
 
     #[inline]
@@ -3537,21 +3593,24 @@ impl FlatAsciiRcCache {
         bits: usize,
         tick: SyntaxTableContentTick,
         table: std::rc::Rc<FlatAsciiSyntaxTable>,
+        descriptors: SyntaxDescriptors,
     ) -> std::rc::Rc<FlatAsciiSyntaxTable> {
         self.invalidate_stale(tick);
-        let (slot, pos) = if self.len < SYNTAX_FLAT_ASCII_SLOTS {
-            let slot = self.len;
-            self.len += 1;
-            self.order[slot] = slot;
-            (slot, slot)
-        } else {
-            (
-                self.order[SYNTAX_FLAT_ASCII_SLOTS - 1],
-                SYNTAX_FLAT_ASCII_SLOTS - 1,
-            )
+        let pos = match self.position(bits) {
+            Some(pos) => pos,
+            None if self.len < SYNTAX_FLAT_ASCII_SLOTS => {
+                let slot = self.len;
+                self.len += 1;
+                self.order[slot] = slot;
+                slot
+            }
+            None => SYNTAX_FLAT_ASCII_SLOTS - 1,
         };
+        let slot = self.order[pos];
         self.bits[slot] = bits;
         self.entries[slot] = Some(std::rc::Rc::clone(&table));
+        self.syntax_cons_writes[slot] = tick.syntax_cons_writes;
+        self.descriptors[slot] = descriptors;
         self.promote(pos);
         table
     }
@@ -3606,7 +3665,8 @@ pub(crate) fn with_flat_ascii_syntax_table<R>(
         let guard = slot.borrow();
         if let Some(cache) = guard.as_deref()
             && cache.len != 0
-            && cache.tick == tick
+            && cache.char_table_writes == tick.char_table_writes
+            && cache.syntax_cons_writes[cache.order[0]] == tick.syntax_cons_writes
             && cache.bits[cache.order[0]] == bits
             && let Some(entries) = cache.entries[cache.order[0]].as_deref()
         {
@@ -3648,7 +3708,7 @@ fn refill_flat_ascii_syntax_table_cache(
     table: &SyntaxTable,
     bits: usize,
 ) -> std::rc::Rc<FlatAsciiSyntaxTable> {
-    let entries = flat_ascii_syntax_entries(table);
+    let (entries, descriptors) = flat_ascii_syntax_entries(table);
     // The fill may have materialized the standard table (a char-table
     // allocation, hence a tick bump); key the entry on the tick it is valid at.
     let tick = syntax_table_content_tick();
@@ -3657,7 +3717,7 @@ fn refill_flat_ascii_syntax_table_cache(
         let cache = slot.get_or_insert_with(|| Box::new(FlatAsciiRcCache::new()));
         cache.invalidate_stale(tick);
         let built = cache.revalidate(bits, entries);
-        cache.insert(bits, tick, built)
+        cache.insert(bits, tick, built, descriptors)
     })
 }
 

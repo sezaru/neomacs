@@ -314,3 +314,31 @@ fn in_place_setcar_and_setcdr_on_syntax_entry_invalidate_flat_ascii_caches() {
         Some(']')
     );
 }
+
+#[test]
+fn writing_a_number_into_an_unrelated_cons_keeps_every_resident_table() {
+    crate::test_utils::init_test_tracing();
+    let table_a = SyntaxTable::new_standard().copy_syntax_table();
+    let mut table_b = table_a.copy_syntax_table();
+    table_b.modify_syntax_entry('a', SyntaxEntry::simple(SyntaxClass::Punctuation));
+    let classes = || {
+        [&table_a, &table_b].map(|table| {
+            [
+                with_flat_ascii_syntax_table(table, |t| t.classes[b'a' as usize]),
+                flat_ascii_entries_for_table(table)[b'a' as usize].class,
+                flat_ascii_syntax_entry(table, b'a').class,
+            ]
+        })
+    };
+    let warm = classes();
+    assert_eq!(warm[0], [SyntaxClass::Word; 3]);
+    assert_eq!(warm[1], [SyntaxClass::Punctuation; 3]);
+    reset_syntax_table_decodes_for_test();
+
+    let counter = Value::cons(Value::fixnum(0), Value::NIL);
+    for n in 1..50 {
+        counter.set_car(Value::fixnum(n));
+        assert_eq!(classes(), warm);
+    }
+    assert_eq!(syntax_table_decodes_for_test(), 0);
+}
