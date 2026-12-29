@@ -274,6 +274,16 @@ thread_local! {
     > = const { std::cell::RefCell::new(None) };
 }
 
+/// How often some heap's collection may have taken dead markers off a buffer's
+/// chain, across all heaps.
+static MARKER_CHAIN_SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A list of chained markers is stale once this number changes.
+#[inline]
+pub fn marker_chain_sweeps() -> u64 {
+    MARKER_CHAIN_SWEEPS.load(Ordering::Relaxed)
+}
+
 /// Whether `with_tagged_heap` may create the per-thread fallback heap.
 ///
 /// A unified workspace test build (CI's `cargo nextest archive --workspace`)

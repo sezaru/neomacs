@@ -144,3 +144,112 @@ fn remap_marker_anchors_lets_the_closure_read_the_marker() {
     assert_eq!(saw, Some(before));
     assert_eq!(marker.anchor(), Some(after));
 }
+
+/// Edits near one place walk only the markers behind it. Whatever the order of
+/// edits, attachments, moves and removals, every marker must end up where a
+/// walk of the whole chain would have put it.
+#[test]
+fn markers_follow_random_edits_like_a_full_walk() {
+    use crate::buffer::{CharLen, EmacsByteLen, InsertionType, TextPositionAnchor};
+
+    let mut heap = TaggedHeap::new();
+    set_tagged_heap(&mut heap);
+    let bt = BufferText::new();
+    let anchor = |at: usize| TextPositionAnchor::from_usize(at, at);
+    let extent = |len: usize| TextExtent::new(CharLen::new(len), EmacsByteLen::new(len));
+
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let mut len = 400;
+    let mut near = 0;
+    let mut model: Vec<(*mut MarkerObj, usize, bool)> = Vec::new();
+    for step in 0..20_000 {
+        if random(200) == 0 {
+            near = random(len + 1);
+        }
+        let place = (near + random(9)).min(len);
+        match random(10) {
+            0..3 if model.len() < 300 => {
+                let at = if random(2) == 0 {
+                    place
+                } else {
+                    random(len + 1)
+                };
+                let after = random(2) == 0;
+                let kind = if after {
+                    InsertionType::After
+                } else {
+                    InsertionType::Before
+                };
+                let marker = alloc_marker_for_test(&mut heap);
+                unsafe { bt.register_marker(marker, BufferId(1), anchor(at), kind) };
+                model.push((marker, at, after));
+            }
+            3 if !model.is_empty() => {
+                let (marker, ..) = model.swap_remove(random(model.len()));
+                bt.chain_unlink(marker);
+            }
+            4 if !model.is_empty() => {
+                let which = random(model.len());
+                let to = random(len + 1);
+                unsafe { bt.move_marker_ptr_to_anchor(model[which].0, anchor(to)) };
+                model[which].1 = to;
+            }
+            5 | 6 => {
+                let end = (place + random(20)).min(len);
+                let new = if random(2) == 0 { 0 } else { random(20) };
+                let range = TextEditRange::new(
+                    EmacsByteRange::new(EmacsBytePos::new(place), EmacsBytePos::new(end)),
+                    CharPos0::new(place),
+                    CharPos0::new(end),
+                );
+                if new == 0 {
+                    bt.adjust_markers_for_delete_range(range);
+                } else {
+                    bt.adjust_markers_for_replace_range(range, extent(new));
+                }
+                for (_, at, after) in &mut model {
+                    if new > 0 && place == end {
+                        *at += if *at > end || (*at == end && *after) {
+                            new
+                        } else {
+                            0
+                        };
+                    } else if *at > end || (new > 0 && *at == end) {
+                        *at = *at - (end - place) + new;
+                    } else if *at > place {
+                        *at = place;
+                    }
+                }
+                len = len - (end - place) + new;
+                near = place;
+            }
+            _ => {
+                let new = 1 + random(8);
+                bt.adjust_markers_for_insert_extent(EmacsBytePos::new(place), extent(new));
+                for (_, at, after) in &mut model {
+                    if *at > place || (*at == place && *after) {
+                        *at += new;
+                    }
+                }
+                len += new;
+                near = place + new;
+            }
+        }
+        for &(marker, at, _) in &model {
+            assert_eq!(
+                super::marker_data_anchor(unsafe { &(*marker).data }),
+                anchor(at),
+                "step {step}"
+            );
+        }
+        if step % 5_000 == 4_999 {
+            bt.remap_marker_anchors(|old| old);
+        }
+    }
+}

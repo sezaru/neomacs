@@ -2769,6 +2769,7 @@ impl TaggedHeap {
         let slots = std::mem::take(&mut self.marker_chain_head_slots);
         let parity = self.mark_parity;
         let scope = self.collection_scope();
+        crate::tagged::gc::MARKER_CHAIN_SWEEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for slot in slots {
             unsafe {
                 let mut prev: *mut MarkerObj = std::ptr::null_mut();

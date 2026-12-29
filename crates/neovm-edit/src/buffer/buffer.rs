@@ -26,7 +26,7 @@ use super::buffer_text::{
     BufferText, NeutralSyntaxRuns, SyntaxRunMemoKey, SyntaxRunMemoLookup, SyntaxScanAdmission,
 };
 use super::manager_view::BufferManagerMut;
-use super::marker_data::{marker_data_anchor, positioned_marker_data, set_marker_data_anchor};
+use super::marker_data::{marker_data_anchor, positioned_marker_data};
 use super::minibuffer_pool::{
     MinibufferAcquisition, MinibufferDepth, MinibufferPool, PooledMinibuffer,
 };
@@ -5816,9 +5816,7 @@ impl Buffer {
         let ptr = self.mark_marker.as_ptr();
         if self.mark_marker.buffer_id() == Some(self.id) && self.mark_marker.is_chained() {
             // Update existing marker position via the chain.
-            unsafe {
-                set_marker_data_anchor(&mut (*ptr).data, position);
-            }
+            unsafe { self.text.move_marker_ptr_to_anchor(ptr, position) };
             return;
         }
         // GNU `set_marker_both (BVAR (buf, mark), buf, ...)`: the buffer's
