@@ -2420,28 +2420,71 @@ pub fn current_buffer_multibyte(buffers: &BufferManager) -> Result<bool, Flow> {
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))
 }
 
-#[doc(hidden)]
-pub fn lisp_string_byte_to_char(
-    string: &neovm_value::heap_types::LispString,
-    byte_pos: usize,
-) -> usize {
-    let clamped = byte_pos.min(string.sbytes());
-    if string.is_multibyte() {
-        neovm_value::emacs_char::byte_to_char_pos(string.as_bytes(), clamped)
-    } else {
-        clamped
-    }
+/// Byte and character positions in one string, for callers that convert many of
+/// them.
+///
+/// Holds the character count at every [`Self::STRIDE`]th byte, so a lookup
+/// counts at most one stride instead of the whole prefix.
+pub struct LispStringCharIndex<'a> {
+    string: &'a neovm_value::heap_types::LispString,
+    chars_before_stride: Vec<usize>,
 }
 
-fn lisp_string_char_to_byte(
-    string: &neovm_value::heap_types::LispString,
-    char_pos: usize,
-) -> usize {
-    let clamped = char_pos.min(string.schars());
-    if string.is_multibyte() {
-        neovm_value::emacs_char::char_to_byte_pos(string.as_bytes(), clamped)
-    } else {
-        clamped
+impl<'a> LispStringCharIndex<'a> {
+    const STRIDE: usize = 1024;
+
+    pub fn new(string: &'a neovm_value::heap_types::LispString) -> Self {
+        let mut chars_before_stride = Vec::new();
+        if string.is_multibyte() && string.schars() != string.sbytes() {
+            let bytes = string.as_bytes();
+            chars_before_stride.reserve(bytes.len() / Self::STRIDE + 1);
+            let mut chars = 0;
+            for stride in bytes.chunks(Self::STRIDE) {
+                chars_before_stride.push(chars);
+                chars += neovm_value::emacs_char::byte_to_char_pos(stride, stride.len());
+            }
+        }
+        Self {
+            string,
+            chars_before_stride,
+        }
+    }
+
+    pub fn byte_to_char(&self, byte_pos: usize) -> usize {
+        let clamped = byte_pos.min(self.string.sbytes());
+        if self.chars_before_stride.is_empty() {
+            return clamped;
+        }
+        let stride = (clamped / Self::STRIDE).min(self.chars_before_stride.len() - 1);
+        let start = stride * Self::STRIDE;
+        self.chars_before_stride[stride]
+            + neovm_value::emacs_char::byte_to_char_pos(
+                &self.string.as_bytes()[start..],
+                clamped - start,
+            )
+    }
+
+    pub fn char_to_byte(&self, char_pos: usize) -> usize {
+        if self.chars_before_stride.is_empty() {
+            return char_pos.min(self.string.sbytes());
+        }
+        if char_pos >= self.string.schars() {
+            return self.string.sbytes();
+        }
+        let bytes = self.string.as_bytes();
+        let stride = self
+            .chars_before_stride
+            .partition_point(|&chars| chars <= char_pos)
+            - 1;
+        let mut start = stride * Self::STRIDE;
+        while !neovm_value::emacs_char::char_head_p(bytes[start]) {
+            start += 1;
+        }
+        start
+            + neovm_value::emacs_char::char_to_byte_pos(
+                &bytes[start..],
+                char_pos - self.chars_before_stride[stride],
+            )
     }
 }
 
@@ -2720,10 +2763,12 @@ fn remap_string_text_props_for_conversion(
         BufferMultibyteConversionMode::AsUnibyte | BufferMultibyteConversionMode::AsMultibyte => {
             let source_string = source.as_lisp_string().expect("source string");
             let target_string = target.as_lisp_string().expect("target string");
+            let source_index = LispStringCharIndex::new(source_string);
+            let target_index = LispStringCharIndex::new(target_string);
             remap_text_property_table(&table, |char_pos| {
-                let source_byte = lisp_string_char_to_byte(source_string, char_pos);
+                let source_byte = source_index.char_to_byte(char_pos);
                 let boundary = lisp_string_advance_byte_to_boundary(target_string, source_byte);
-                lisp_string_byte_to_char(target_string, boundary)
+                target_index.byte_to_char(boundary)
             })
         }
     };

@@ -1,4 +1,4 @@
-use super::super::lisp_string_advance_byte_to_boundary;
+use super::super::{LispStringCharIndex, lisp_string_advance_byte_to_boundary};
 
 use neovm_value::emacs_char;
 
@@ -75,5 +75,40 @@ fn conversion_boundary_at_the_end_of_a_long_ascii_prefix_advances_only_to_the_ne
             lisp_string_advance_byte_to_boundary(&ascii, byte_pos),
             byte_pos
         );
+    }
+}
+
+#[test]
+fn char_index_answers_like_a_prefix_count_at_every_offset() {
+    let codes = [
+        0x61, 0x7f, 0x80, 0x800, 0x10000, 0x200000, 0x3fff80, 0x3fffff,
+    ];
+    for length in [0, 1, 255, 1023, 1024, 1025, 3000] {
+        for step in [1, 3] {
+            let mut bytes = Vec::new();
+            for i in 0..length {
+                let mut encoded = [0; emacs_char::MAX_MULTIBYTE_LENGTH];
+                let width = emacs_char::char_string(codes[i * step % codes.len()], &mut encoded);
+                bytes.extend_from_slice(&encoded[..width]);
+            }
+            let string = LispString::from_emacs_bytes(bytes);
+            let index = LispStringCharIndex::new(&string);
+            for byte_pos in 0..=string.sbytes() + 2 {
+                let clamped = byte_pos.min(string.sbytes());
+                assert_eq!(
+                    index.byte_to_char(byte_pos),
+                    emacs_char::byte_to_char_pos(string.as_bytes(), clamped),
+                    "byte {byte_pos} of {length} characters"
+                );
+            }
+            for char_pos in 0..=string.schars() + 2 {
+                let clamped = char_pos.min(string.schars());
+                assert_eq!(
+                    index.char_to_byte(char_pos),
+                    emacs_char::char_to_byte_pos(string.as_bytes(), clamped),
+                    "character {char_pos} of {length}"
+                );
+            }
+        }
     }
 }

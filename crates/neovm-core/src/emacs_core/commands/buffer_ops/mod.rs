@@ -11,13 +11,13 @@ use crate::buffer::{
     TextPositionAnchor,
 };
 use crate::emacs_core::buffer::{
-    BufferMultibyteConversionMode, buffer_insert_lisp_string_from_lisp_string,
+    BufferMultibyteConversionMode, LispStringCharIndex, buffer_insert_lisp_string_from_lisp_string,
     buffer_insert_piece_from_string, buffer_slice_value_range, build_multibyte_conversion_byte_map,
     builtin_narrow_to_region_2, convert_buffer_string_for_multibyte, current_buffer_multibyte,
     decode_chars_with_byte_offsets, eq_fixnum_zero, expect_integer_or_marker_in_buffers,
-    is_hidden_buffer, lisp_string_byte_to_char, lisp_string_from_buffer_bytes,
-    other_buffer_designator, remap_old_byte_to_new_boundary, remap_text_property_table,
-    replace_diff, replace_region_max_costs, replace_region_source_value_in_state,
+    is_hidden_buffer, lisp_string_from_buffer_bytes, other_buffer_designator,
+    remap_old_byte_to_new_boundary, remap_text_property_table, replace_diff,
+    replace_region_max_costs, replace_region_source_value_in_state,
     resolve_buffer_designator_allow_nil_current,
 };
 use crate::emacs_core::error::{
@@ -474,6 +474,7 @@ pub(crate) fn builtin_set_buffer_multibyte(
     let new_storage = piece.into_text();
     let new_total_bytes = new_storage.sbytes();
     let conversion_byte_map = build_multibyte_conversion_byte_map(&old_bytes, mode);
+    let new_char_index = LispStringCharIndex::new(&new_storage);
 
     let new_props = {
         let buffer = eval
@@ -497,7 +498,7 @@ pub(crate) fn builtin_set_buffer_multibyte(
                         new_total_bytes,
                         logical_byte,
                     );
-                    lisp_string_byte_to_char(&new_storage, boundary)
+                    new_char_index.byte_to_char(boundary)
                 })
             }
         }
@@ -521,7 +522,7 @@ pub(crate) fn builtin_set_buffer_multibyte(
                 new_total_bytes,
                 old_byte,
             );
-            let new_char = lisp_string_byte_to_char(&new_storage, boundary);
+            let new_char = new_char_index.byte_to_char(boundary);
             TextPositionAnchor::new(CharPos0::new(new_char), EmacsBytePos::new(boundary))
         });
     }
@@ -590,7 +591,7 @@ pub(crate) fn builtin_set_buffer_multibyte(
             .set_buffer_last_window_start(
                 snapshot.id,
                 LispCharPos1::from_one_based_usize(
-                    lisp_string_byte_to_char(&new_storage, last_window_start_byte) + 1,
+                    new_char_index.byte_to_char(last_window_start_byte) + 1,
                 ),
             )
             .ok_or_else(|| signal("error", vec![Value::string("Missing shared buffer")]))?;
