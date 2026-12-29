@@ -47,6 +47,24 @@ fn face(rng: &mut Lcg) -> String {
     }
 }
 
+/// Lines that wrap, some of which fill their last row.
+fn wrapping_source(rng: &mut Lcg, lines: usize) -> String {
+    (0..lines)
+        .map(|_| {
+            let chars = [3, 40, 97, 98, 99, 100, 196, 300, 900][rng.below(9)];
+            let longest_word = [1, 8, 20, 150][rng.below(4)];
+            let mut line = String::new();
+            while line.len() < chars {
+                line.extend((0..1 + rng.below(longest_word)).map(|_| 'x'));
+                line.extend((0..[1, 1, 1, 3][rng.below(4)]).map(|_| ' '));
+            }
+            line.truncate(chars);
+            line.push('\n');
+            line
+        })
+        .collect()
+}
+
 fn source(rng: &mut Lcg, lines: usize, plain: bool) -> String {
     let mut text: String = (0..lines)
         .map(|_| {
@@ -96,6 +114,54 @@ fn rows(snapshot: &WindowDisplaySnapshot) -> Vec<String> {
         .collect()
 }
 
+fn assert_same(
+    measured: Vec<String>,
+    expected: Vec<String>,
+    context: &str,
+    scope: WindowLayoutQueryScope,
+) {
+    if let Some(at) = (0..measured.len().max(expected.len()))
+        .find(|&index| measured.get(index) != expected.get(index))
+    {
+        let around = |list: &[String]| {
+            list[at.saturating_sub(2).min(list.len())..]
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        };
+        panic!(
+            "{context}: {scope:?}\nmeasured\n  {}\nlaid out\n  {}",
+            around(&measured),
+            around(&expected)
+        );
+    }
+}
+
+/// The places a column can lead to on the rows up to `last`.
+fn points(snapshot: &WindowDisplaySnapshot, last: Option<i64>) -> Vec<String> {
+    let mut points: Vec<_> = snapshot
+        .iter_points()
+        .filter(|point| Some(point.row) <= last && point.role.is_goal_stop(true))
+        .collect();
+    points.sort_by_key(|point| (point.row, point.x, point.buffer_pos));
+    points
+        .iter()
+        .map(|point| {
+            format!(
+                "{} {} x{} y{} c{} {:?}",
+                point.row,
+                crate::coords::lisp_char_pos_to_layout_i64(point.buffer_pos),
+                point.x,
+                point.y,
+                point.col,
+                point.role
+            )
+        })
+        .collect()
+}
+
 pub(super) struct Session {
     pub(super) eval: Context,
     pub(super) frame: neovm_core::window::FrameId,
@@ -109,6 +175,10 @@ impl Session {
     pub(super) fn new(seed: u64, lines: usize, plain: bool, setup: &str) -> Self {
         let mut rng = Lcg(seed);
         let text = source(&mut rng, lines, plain);
+        Self::with_text(rng, seed, text, setup)
+    }
+
+    fn with_text(rng: Lcg, seed: u64, text: String, setup: &str) -> Self {
         let (mut eval, frame, buffer, _) = incr_editing_frame(&text, 800, 600);
         realize_test_gui_frame(&mut eval, frame);
         install_test_gnu_line_number_face_inheritance(&mut eval);
@@ -174,50 +244,31 @@ impl Session {
         ));
         let start = LispCharPos1::new(start);
         let count = NonZeroUsize::new(1 + self.rng.below(12)).expect("nonzero");
-        let (geometry, full) = if self.rng.below(3) == 0 {
-            let end = LispCharPos1::new(
-                crate::coords::lisp_char_pos_to_layout_i64(start) + 2 + self.rng.below(200) as i64,
-            );
-            let width = [None, Some(900), Some(300)][self.rng.below(3)];
-            let height = NonZeroUsize::new([0, 0, 30, 100][self.rng.below(4)]);
-            let buffer = self.buffer;
-            (
-                WindowLayoutQueryScope::TextExtentGeometry {
-                    buffer,
-                    start,
-                    end,
-                    width,
-                    height,
-                },
-                WindowLayoutQueryScope::TextExtent {
-                    buffer,
-                    start,
-                    end,
-                    width,
-                    height,
-                },
+        let near = |rng: &mut Lcg, chars| {
+            LispCharPos1::new(
+                crate::coords::lisp_char_pos_to_layout_i64(start) + 1 + rng.below(chars) as i64,
             )
-        } else if self.rng.below(2) == 0 {
-            (
-                WindowLayoutQueryScope::RowGeometry { start, count },
-                WindowLayoutQueryScope::Rows { start, count },
-            )
-        } else {
-            let stop_after = LispCharPos1::new(
-                crate::coords::lisp_char_pos_to_layout_i64(start) + 1 + self.rng.below(80) as i64,
-            );
-            (
-                WindowLayoutQueryScope::RowGeometryUntil {
-                    start,
-                    count,
-                    stop_after,
-                },
-                WindowLayoutQueryScope::RowsUntil {
-                    start,
-                    count,
-                    stop_after,
-                },
-            )
+        };
+        let scope = match self.rng.below(6) {
+            0 | 1 => WindowLayoutQueryScope::TextExtentGeometry {
+                buffer: self.buffer,
+                start,
+                end: near(&mut self.rng, 200),
+                width: [None, Some(900), Some(300)][self.rng.below(3)],
+                height: NonZeroUsize::new([0, 0, 30, 100][self.rng.below(4)]),
+            },
+            2 => WindowLayoutQueryScope::RowGeometry { start, count },
+            3 => WindowLayoutQueryScope::Rows { start, count },
+            4 => WindowLayoutQueryScope::RowGeometryUntil {
+                start,
+                count,
+                stop_after: near(&mut self.rng, 80),
+            },
+            _ => WindowLayoutQueryScope::RowsUntil {
+                start,
+                count,
+                stop_after: near(&mut self.rng, 80),
+            },
         };
         let window = self
             .eval
@@ -225,30 +276,56 @@ impl Session {
             .get(self.frame)
             .expect("frame")
             .selected_window;
-        let mut ask = |scope| {
+        let mut ask = |plain_rows_off| {
+            self.engine.plain_rows_off = plain_rows_off;
             self.engine
                 .query_window_layout(&mut self.eval, self.frame, window, scope)
                 .expect("row query")
         };
-        let measured = ask(geometry);
-        let laid_out = ask(full);
+        let measured = ask(false);
+        let laid_out = ask(true);
         self.queries += 1;
         let measured = measured.geometry().expect("measured rows");
-        let complete = match geometry {
-            WindowLayoutQueryScope::RowGeometry { .. } => measured.rows.len() == count.get(),
-            WindowLayoutQueryScope::RowGeometryUntil { stop_after, .. } => {
+        let laid_out = laid_out.geometry().expect("laid out rows");
+        let complete = match scope {
+            WindowLayoutQueryScope::RowGeometry { .. } | WindowLayoutQueryScope::Rows { .. } => {
+                measured.rows.len() == count.get()
+            }
+            WindowLayoutQueryScope::RowGeometryUntil { stop_after, .. }
+            | WindowLayoutQueryScope::RowsUntil { stop_after, .. } => {
                 measured.rows.len() == count.get()
                     || measured.rows.last().and_then(|row| row.end_buffer_pos) >= Some(stop_after)
             }
             _ => false,
         };
-        let measured = rows(measured);
-        let mut laid_out = rows(laid_out.geometry().expect("laid out rows"));
         // The full layout may hold more rows than it was asked for.
-        if complete {
-            laid_out.truncate(measured.len());
+        let count = if complete {
+            measured.rows.len()
+        } else {
+            usize::MAX
+        };
+        let expected = rows(laid_out).into_iter().take(count).collect();
+        assert_same(rows(measured), expected, context, scope);
+        if measured.content_kind.has_points() {
+            let last = measured.rows.last().map(|row| row.row);
+            let expected = points(laid_out, last);
+            assert_same(points(measured, last), expected, context, scope);
+            // Whether an empty last row is among these depends on `count`.
+            let shared = measured.body_rows.len().min(laid_out.body_rows.len());
+            assert!(
+                shared + 1 >= measured.body_rows.len(),
+                "{context}: {scope:?}"
+            );
+            assert_eq!(measured.body_rows[..shared], laid_out.body_rows[..shared]);
+            assert_eq!(measured.line_number_cols, laid_out.line_number_cols);
+            if measured.line_number_cols > 0 {
+                assert_eq!(
+                    measured.line_number_row_capacity,
+                    laid_out.line_number_row_capacity
+                );
+            }
+            assert_eq!(measured.buffer_modiff, laid_out.buffer_modiff);
         }
-        assert_eq!(measured, laid_out, "{context}: {geometry:?}");
     }
 
     pub(super) fn change(&mut self) -> String {
@@ -292,7 +369,7 @@ fn splits(seed: u64) -> bool {
     seed.is_multiple_of(3)
 }
 
-const SETTINGS: [&str; 16] = [
+const SETTINGS: [&str; 17] = [
     "",
     "(setq truncate-lines t)",
     "(setq tab-width 4)",
@@ -314,6 +391,9 @@ const SETTINGS: [&str; 16] = [
     "(setq display-line-numbers 'relative display-line-numbers-current-absolute nil
            display-line-numbers-width 5)",
     "(setq display-line-numbers t display-line-numbers-widen t header-line-format \"header\")",
+    "(setq header-line-format
+           '(:eval (propertize \"header\" 'face
+                     (list :height (if (= (% (point) 2) 0) 1.0 2.5)))))",
 ];
 
 #[test]
@@ -355,4 +435,57 @@ fn rows_of_other_lines_match_the_full_layout() {
         let setup = hazards[seed as usize % hazards.len()];
         Session::new(seed, 30, seed % 2 == 0, setup).run(seed, 8);
     }
+}
+
+#[test]
+fn rows_of_wrapping_lines_match_the_full_layout() {
+    let settings = [
+        "",
+        "(setq word-wrap t)",
+        "(setq word-wrap t display-line-numbers t)",
+        "(setq display-line-numbers 'relative)",
+        "(progn (setq word-wrap t) (set-window-margins nil 3 2))",
+        "(progn (setq word-wrap t word-wrap-by-category t))",
+        "(progn (setq word-wrap t) (set-window-fringes nil 0 0))",
+        "(progn (setq word-wrap t) (set-window-fringes nil 8 0))",
+        "(progn (setq word-wrap t)
+                (set (make-local-variable 'face-remapping-alist)
+                     '((default (:background \"#101010\")))))",
+    ];
+    for seed in 0..settings.len() as u64 * 4 {
+        let setup = settings[seed as usize % settings.len()];
+        let mut rng = Lcg(seed);
+        let text = wrapping_source(&mut rng, 25);
+        let mut session = Session::with_text(rng, seed, text, setup);
+        session.run(seed, 12);
+        let hits = session.engine.plain_row_hits;
+        assert!(
+            seed as usize % settings.len() > 4 || hits * 4 >= session.queries,
+            "seed {seed}: {hits} of {} queries needed no layout ({setup})",
+            session.queries
+        );
+    }
+}
+
+#[test]
+fn a_row_query_fontifies_the_lines_it_covers() {
+    let setup = "(progn
+        (setq word-wrap t fontified-from nil)
+        (set (make-local-variable 'fontification-functions)
+             (list (function (lambda (start)
+               (setq fontified-from (cons start fontified-from))
+               (let ((end (min (point-max) (+ start 150))))
+                 (put-text-property start end 'fontified t)
+                 (put-text-property start (min end (+ start 20)) 'face '(:height 1.5))))))))";
+    let mut hits = 0;
+    for seed in 0..12 {
+        let mut session = Session::new(seed, 60, true, setup);
+        for step in 0..12 {
+            let change = session.change();
+            session.eval("(set-text-properties (point-min) (point-max) nil)");
+            session.check(&format!("seed {seed} step {step} after {change}"));
+        }
+        hits += session.engine.plain_row_hits;
+    }
+    assert!(hits > 0);
 }

@@ -1325,7 +1325,7 @@ fn window_total_cols(window: &Window, char_width: f32) -> i64 {
     }
 }
 
-fn effective_wrap_mode(
+pub(crate) fn effective_wrap_mode(
     window: &Window,
     buffer: &Buffer,
     frame: &Frame,

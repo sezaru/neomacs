@@ -510,7 +510,7 @@ impl WindowRowGeometry {
     pub(super) fn restore_current_row_pen(&mut self, x: f32, col: usize) {
         if let Some(progress) = &mut self.current_row_progress {
             progress.x = (x - self.text_x).round() as i64;
-            progress.col = col as i64;
+            progress.col = col.saturating_add(self.current_row_line_number_cols) as i64;
         }
     }
 

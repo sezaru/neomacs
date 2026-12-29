@@ -4,9 +4,9 @@
 //! iterator with no glyph row, so moving over or measuring a short line costs
 //! a few microseconds. The canonical query lays the window out. When a run of
 //! buffer lines holds nothing but printable ASCII and tabs, fits the width it
-//! is given and carries nothing that adds, hides or replaces text, every buffer
-//! line is one screen line and its geometry follows from the font metrics alone.
-//! Anything else is left to the canonical layout.
+//! is given or wraps, and carries nothing that adds, hides or replaces text, its
+//! geometry follows from the font metrics alone. Anything else is left to the
+//! canonical layout.
 
 use super::{LayoutEngine, ParkedGuiFrameFonts, scroll_coverage};
 use crate::buffer_source::window_geometry::line_number_field_columns;
@@ -22,18 +22,22 @@ use crate::display_row::walk_state::LineNumberTextPrefixFace;
 use crate::font::metrics::{FontMetricsService, FrameCellGeometry};
 use crate::neovm_bridge::{
     BorrowedLayoutBuffer, FaceResolver, LayoutVar, OrderedFaceSources, ResolvedFace,
-    RustBufferAccess, live_display_table, resolve_single_layout_var,
+    RustBufferAccess, effective_wrap_mode, live_display_table, resolve_single_layout_var,
 };
-use crate::types::DisplayLineNumbersMode;
+use crate::types::{DisplayLineNumbersMode, LineWrapMode};
 use neomacs_display_protocol::face::BasicFaceId;
 use neomacs_display_protocol::types::{DisplayWindowId, FaceId};
-use neovm_core::buffer::{Buffer, BufferId, CharPos0, CharRange, EmacsBytePos, EmacsByteRange};
+use neovm_core::buffer::{
+    Buffer, BufferId, CharLen, CharPos0, CharRange, EmacsBytePos, EmacsByteRange,
+};
 use neovm_core::emacs_core::eval::VariableView;
 use neovm_core::emacs_core::intern::WellKnown;
+use neovm_core::emacs_core::xdisp::{ProbeRow, RedisplayFontificationRequest};
 use neovm_core::emacs_core::{Context, Value};
 use neovm_core::window::{
-    DisplayFrameExt, DisplayFrameManagerExt, DisplayRowEndSource, DisplayRowLeadingSkip,
-    DisplayRowSnapshot, FrameDivider, FrameId, FrameParam, Window, WindowChromeLine,
+    DisplayFrameExt, DisplayFrameManagerExt, DisplayPointRole, DisplayPointSnapshot,
+    DisplayRowEndSource, DisplayRowLeadingSkip, DisplayRowSnapshot, FrameDivider, FrameId,
+    FrameParam, PresentedBodyRowSnapshot, SnapshotContentKind, Window, WindowChromeLine,
     WindowChromePresence, WindowDisplaySnapshot, WindowId, WindowLayoutQuery,
     WindowLayoutQueryScope,
 };
@@ -301,11 +305,21 @@ struct RowOrigin {
 
 struct PlainRowWalk {
     rows: Vec<DisplayRowSnapshot>,
+    /// Where each character is, as tall as its row. Empty unless the query asks
+    /// for columns.
+    points: Vec<DisplayPointSnapshot>,
     reached: CharPos0,
-    /// The rows fill the height they were given.
+    /// The rows are as many as the query wants.
     stopped: bool,
-    y_limit: Option<f32>,
+    limits: RowLimits,
     max_width: f32,
+    wrap: Option<RowWrap>,
+    /// The characters of the row, kept for its points and to move the last word
+    /// to the next row.
+    cells: Vec<Cell>,
+    /// Where the row may end instead of at its last character.
+    word_break: Option<WordBreak>,
+    after_blank: bool,
     frame_char_width: f32,
     tab_policy: Option<DisplayTabPolicy>,
     row_start: CharPos0,
@@ -313,9 +327,42 @@ struct PlainRowWalk {
     y: f32,
     x: f32,
     col: i64,
+    with_points: bool,
     metrics: CurrentDisplayRowMetrics,
+    /// The metrics of the characters behind the last break.
+    word_metrics: CurrentDisplayRowMetrics,
     /// The metrics of a row that has no text yet.
     empty_row: CurrentDisplayRowMetrics,
+}
+
+/// One character on a row.
+#[derive(Clone, Copy)]
+struct Cell {
+    advance: f32,
+    columns: i64,
+}
+
+#[derive(Clone, Copy)]
+struct WordBreak {
+    /// The first cell of the next row.
+    cell: usize,
+    metrics: CurrentDisplayRowMetrics,
+}
+
+/// How a line goes on when it reaches the right edge.
+#[derive(Clone, Copy)]
+struct RowWrap {
+    /// The width of a row up to the edge itself.
+    edge: f32,
+    at_words: bool,
+}
+
+/// What ends the rows of a query before its text does.
+#[derive(Clone, Copy)]
+struct RowLimits {
+    count: usize,
+    stop_after: Option<CharPos0>,
+    y: Option<f32>,
 }
 
 impl PlainRowWalk {
@@ -323,9 +370,8 @@ impl PlainRowWalk {
         start: CharPos0,
         origin: RowOrigin,
         cell: &crate::font::metrics::FontMetrics,
-        max_width: f32,
-        y_limit: Option<f32>,
-        tab_policy: Option<DisplayTabPolicy>,
+        lines: &QueryLines,
+        limits: RowLimits,
         line_number: Option<DisplayRowVerticalMetrics>,
     ) -> Self {
         let default_height = cell.line_height.max(1.0);
@@ -336,23 +382,43 @@ impl PlainRowWalk {
         }
         Self {
             rows: Vec::with_capacity(4),
+            points: Vec::new(),
             reached: start,
             stopped: false,
-            y_limit,
-            max_width,
+            limits,
+            max_width: lines.max_width - origin.x,
+            wrap: lines.wrap.map(|wrap| RowWrap {
+                edge: wrap.edge - origin.x,
+                ..wrap
+            }),
+            cells: Vec::new(),
+            word_break: None,
+            after_blank: false,
             frame_char_width: cell.char_width.max(1.0),
-            tab_policy,
+            tab_policy: lines
+                .has_tab
+                .then(|| DisplayTabPolicy::from_origin_and_tab_width(0.0, lines.tab_width)),
             row_start: start,
             origin,
             y: origin.y,
             x: 0.0,
             col: 0,
             metrics: empty_row,
+            word_metrics: empty_row,
             empty_row,
+            with_points: lines.with_points,
         }
     }
 
-    /// Add the characters of `run`. `None` when a row gets too wide.
+    fn include_glyph(&mut self, glyph: DisplayRowVerticalMetrics) {
+        self.metrics
+            .include_glyph(glyph.height_px(), glyph.ascent_px());
+        self.word_metrics
+            .include_glyph(glyph.height_px(), glyph.ascent_px());
+    }
+
+    /// Add the characters of `run`. `None` when a row cannot be told from the
+    /// metrics.
     fn measure_run(&mut self, buffer: &Buffer, run: CharRange, face: &AsciiRunFace) -> Option<()> {
         let bytes = EmacsByteRange::new(
             buffer.char_pos_to_emacs_byte_pos_clamped(run.start()),
@@ -360,55 +426,68 @@ impl PlainRowWalk {
         );
         let mode = DisplayRowMeasurementMode::ConcreteFont;
         let fallback_advance = self.frame_char_width.max(face.char_width);
+        let keeps_cells = self.with_points || self.wrap.is_some();
         let mut pos = run.start().get();
         let mut included = false;
         let walked = buffer.try_for_each_emacs_byte_range_chunk(bytes, |chunk| {
             for &byte in chunk {
                 if byte == b'\n' {
-                    self.metrics
-                        .include_glyph(face.blank.height_px(), face.blank.ascent_px());
-                    self.push_row(CharPos0::new(pos), DisplayRowEndSource::BufferNewline);
+                    self.end_line(CharPos0::new(pos), DisplayRowEndSource::BufferNewline, face)?;
                     pos += 1;
-                    self.reached = CharPos0::new(pos);
-                    self.row_start = self.reached;
+                    self.start_row(CharPos0::new(pos))?;
                     included = false;
-                    if self.y_limit.is_some_and(|limit| self.y >= limit) {
-                        self.stopped = true;
-                        return Err(());
-                    }
                     continue;
                 }
-                let columns = match (byte, self.tab_policy) {
-                    (0x20..0x7f, _) => {
-                        if !included {
-                            self.metrics.include_glyph(
-                                face.vertical.height_px(),
-                                face.vertical.ascent_px(),
-                            );
-                            included = true;
-                        }
-                        self.x += mode.resolve_ascii_byte_advance_px(
+                let blank = matches!(byte, b' ' | b'\t');
+                if self.after_blank && !blank {
+                    self.word_break = Some(WordBreak {
+                        cell: self.cells.len(),
+                        metrics: self.metrics,
+                    });
+                    self.word_metrics = self.empty_row;
+                    included = false;
+                }
+                let (advance, columns, vertical) = match (byte, self.tab_policy) {
+                    (0x20..0x7f, _) => (
+                        mode.resolve_ascii_byte_advance_px(
                             face.ascii_widths[usize::from(byte)],
                             fallback_advance,
                             face.char_width,
-                        );
-                        1
-                    }
+                        ),
+                        1,
+                        face.vertical,
+                    ),
                     (b'\t', Some(policy)) => {
-                        self.metrics
-                            .include_glyph(face.blank.height_px(), face.blank.ascent_px());
                         let advance = policy.advance_from(
                             DisplayRowPosition::new(self.x, self.col as usize),
                             face.space_width,
                         );
-                        self.x += advance.pixel_width;
-                        advance.width_cols as i64
+                        (advance.pixel_width, advance.width_cols as i64, face.blank)
                     }
                     _ => return Err(()),
                 };
-                if self.x > self.max_width {
-                    return Err(());
+                if self.x + advance > self.max_width {
+                    let Some(wrap) = self.wrap.filter(|_| self.tab_policy.is_none()) else {
+                        return Err(());
+                    };
+                    if self.x + advance > wrap.edge {
+                        // A sum of fractions could round to either side.
+                        if self.x + advance < wrap.edge + 0.01 {
+                            return Err(());
+                        }
+                        self.wrap_row(CharPos0::new(pos), wrap.at_words)?;
+                        included = false;
+                    }
                 }
+                if blank || !included {
+                    self.include_glyph(vertical);
+                    included = !blank;
+                }
+                if keeps_cells {
+                    self.cells.push(Cell { advance, columns });
+                }
+                self.after_blank = blank && self.wrap.is_some_and(|wrap| wrap.at_words);
+                self.x += advance;
                 self.col += columns;
                 pos += 1;
                 self.reached = CharPos0::new(pos);
@@ -418,11 +497,118 @@ impl PlainRowWalk {
         (walked.is_ok() || self.stopped).then_some(())
     }
 
+    /// End the row at the newline or the end of the text at `end`.
+    fn end_line(
+        &mut self,
+        end: CharPos0,
+        source: DisplayRowEndSource,
+        face: &AsciiRunFace,
+    ) -> Result<(), ()> {
+        // The place behind the text could need a row of its own.
+        if self.x > self.max_width {
+            return Err(());
+        }
+        if source == DisplayRowEndSource::BufferNewline {
+            self.include_glyph(face.blank);
+        }
+        self.push_row(end, source);
+        if self.with_points {
+            let row = self.rows.last().expect("the row just ended");
+            self.points.push(DisplayPointSnapshot {
+                buffer_pos: end.to_lisp(),
+                role: DisplayPointRole::Glyph,
+                x: row.end_x,
+                y: row.y,
+                width: face.char_width.round() as i64,
+                height: row.height,
+                row: row.row,
+                col: row.end_col,
+            });
+        }
+        self.cells.clear();
+        self.x = 0.0;
+        self.col = 0;
+        self.metrics = self.empty_row;
+        self.word_metrics = self.empty_row;
+        self.word_break = None;
+        self.after_blank = false;
+        Ok(())
+    }
+
+    /// Begin the next row at `start`, unless the query has all its rows.
+    fn start_row(&mut self, start: CharPos0) -> Result<(), ()> {
+        self.reached = start;
+        self.row_start = start;
+        let RowLimits {
+            count,
+            stop_after,
+            y,
+        } = self.limits;
+        self.stopped = self.rows.len() == count
+            || stop_after.is_some_and(|stop| start > stop)
+            || y.is_some_and(|limit| self.y >= limit);
+        if self.stopped { Err(()) } else { Ok(()) }
+    }
+
+    /// End the row before the character at `pos`, which has no room on it, and
+    /// take the word it belongs to along to the next row.
+    fn wrap_row(&mut self, pos: CharPos0, at_words: bool) -> Result<(), ()> {
+        let word_break = self.word_break.take().filter(|_| at_words);
+        let taken = match word_break {
+            Some(word) => {
+                // The row was as tall as the word that leaves it.
+                if word.metrics != self.metrics {
+                    return Err(());
+                }
+                self.cells.split_off(word.cell)
+            }
+            None if self.cells.is_empty() => return Err(()),
+            None => Vec::new(),
+        };
+        let metrics = if taken.is_empty() {
+            self.empty_row
+        } else {
+            self.word_metrics
+        };
+        let start = CharPos0::new(pos.get() - taken.len());
+        self.push_row(CharPos0::new(start.get() - 1), DisplayRowEndSource::Buffer);
+        self.after_blank = at_words && !taken.is_empty() && self.after_blank;
+        self.x = taken.iter().fold(0.0, |x, cell| x + cell.advance);
+        self.col = taken.iter().map(|cell| cell.columns).sum();
+        self.cells = taken;
+        self.metrics = metrics;
+        self.word_metrics = metrics;
+        self.start_row(start)
+    }
+
     fn push_row(&mut self, end: CharPos0, end_source: DisplayRowEndSource) {
         let height = self.metrics.height().max(0.0);
+        let row = self.origin.row + self.rows.len() as i64;
+        let y = self.y.round() as i64;
+        let (mut x, mut col) = (self.origin.x, self.origin.col);
+        if self.with_points {
+            for (index, cell) in self.cells.iter().enumerate() {
+                self.points.push(DisplayPointSnapshot {
+                    buffer_pos: self.row_start.add_len(CharLen::new(index)).to_lisp(),
+                    role: DisplayPointRole::Glyph,
+                    x: x.round() as i64,
+                    y,
+                    width: cell.advance.round() as i64,
+                    height: height.round() as i64,
+                    row,
+                    col,
+                });
+                x += cell.advance;
+                col += cell.columns;
+            }
+        }
+        if self.wrap.is_some() {
+            self.x = self.cells.iter().fold(0.0, |x, cell| x + cell.advance);
+            self.col = self.cells.iter().map(|cell| cell.columns).sum();
+        }
         self.rows.push(DisplayRowSnapshot {
-            row: self.origin.row + self.rows.len() as i64,
-            y: self.y.round() as i64,
+            row,
+            y,
             height: height.round() as i64,
             extra_line_spacing: 0,
             start_x: self.origin.x.round() as i64,
@@ -437,14 +623,12 @@ impl PlainRowWalk {
             fringe: Default::default(),
         });
         self.y += height;
-        self.x = 0.0;
-        self.col = 0;
-        self.metrics = self.empty_row;
     }
 
     /// The row the text ends in, which is empty after a final newline.
-    fn push_last_row(&mut self) {
-        self.push_row(self.reached, DisplayRowEndSource::Buffer);
+    fn push_last_row(&mut self, face: &AsciiRunFace) -> Option<()> {
+        self.end_line(self.reached, DisplayRowEndSource::Buffer, face)
+            .ok()
     }
 }
 
@@ -470,14 +654,16 @@ struct PlainLines {
     has_tab: bool,
 }
 
-/// Find where the rows of `extent` end when each line is one row. `None` when a
-/// byte is not plain or a line is longer than `longest_line`.
+/// Find where the rows of `extent` end, or a place behind them when lines wrap:
+/// no more than `row_capacity` characters are expected on a row. `None` when a
+/// byte is not plain, or a line is longer than one row and does not wrap.
 fn plain_lines(
     buffer: &Buffer,
     start: EmacsBytePos,
     extent: LineExtent,
     frame_line_height: f32,
-    longest_line: usize,
+    row_capacity: usize,
+    wraps: bool,
 ) -> Option<PlainLines> {
     let (limit, count, stop_after) = match extent {
         LineExtent::Rows { count, stop_after } => (
@@ -495,7 +681,7 @@ fn plain_lines(
         ),
     };
     let mut pos = start.get();
-    let mut line_start = pos;
+    let mut row_start = pos;
     let mut rows = 0usize;
     let mut has_tab = false;
     enum Stop {
@@ -505,25 +691,28 @@ fn plain_lines(
     let walked =
         buffer.try_for_each_emacs_byte_range_chunk(EmacsByteRange::new(start, limit), |chunk| {
             for &byte in chunk {
-                match byte {
-                    b'\n' => {
-                        rows += 1;
-                        let covered = stop_after.is_some_and(|stop| pos >= stop.get());
-                        pos += 1;
-                        line_start = pos;
-                        if rows == count || covered {
-                            return Err(Stop::Covered);
-                        }
-                    }
+                let row_ends = match byte {
+                    b'\n' => true,
                     0x20..0x7f | b'\t' => {
                         has_tab |= byte == b'\t';
-                        pos += 1;
-                        if pos - line_start > longest_line {
+                        let full = pos - row_start >= row_capacity;
+                        if full && !wraps {
                             return Err(Stop::NotPlain);
                         }
+                        full
                     }
                     _ => return Err(Stop::NotPlain),
+                };
+                if row_ends {
+                    rows += 1;
+                    let covered = stop_after.is_some_and(|stop| pos >= stop.get());
+                    row_start = pos + 1;
+                    if rows == count || covered {
+                        pos += 1;
+                        return Err(Stop::Covered);
+                    }
                 }
+                pos += 1;
             }
             Ok(())
         });
@@ -796,8 +985,8 @@ impl LayoutEngine {
         measured
     }
 
-    /// Answer a geometry query from the font metrics when every line it covers is
-    /// one plain row.
+    /// Answer a row query from the font metrics when every line it covers is
+    /// plain.
     pub(super) fn try_plain_row_geometry(
         &mut self,
         evaluator: &mut Context,
@@ -807,14 +996,29 @@ impl LayoutEngine {
     ) -> Option<WindowLayoutQuery> {
         if !matches!(
             scope,
-            WindowLayoutQueryScope::RowGeometry { .. }
+            WindowLayoutQueryScope::Rows { .. }
+                | WindowLayoutQueryScope::RowsUntil { .. }
+                | WindowLayoutQueryScope::RowGeometry { .. }
                 | WindowLayoutQueryScope::RowGeometryUntil { .. }
                 | WindowLayoutQueryScope::TextExtentGeometry { .. }
         ) {
             return None;
         }
+        #[cfg(test)]
+        if self.plain_rows_off {
+            return None;
+        }
         self.cached_prepared_gui_fonts.as_ref()?;
-        let lines = QueryLines::find(evaluator, frame_id, window_id, scope)?;
+        let lines = match QueryLines::find(evaluator, frame_id, window_id, scope)? {
+            FoundLines::Ready(lines) => lines,
+            FoundLines::Unfontified(buffer, range) => {
+                fontify(evaluator, frame_id, window_id, buffer, range)?;
+                match QueryLines::find(evaluator, frame_id, window_id, scope)? {
+                    FoundLines::Ready(lines) => lines,
+                    FoundLines::Unfontified(..) => return None,
+                }
+            }
+        };
         self.with_warm_gui_fonts(evaluator, frame_id, |engine, evaluator, parked| {
             engine.measure_plain_lines(evaluator, frame_id, window_id, &lines, parked)
         })
@@ -933,7 +1137,7 @@ impl LayoutEngine {
             }
             None => resolver.default_face().clone(),
         };
-        if let Some(columns) = lines.line_number_columns {
+        if let Some(LineNumberColumns { width, .. }) = lines.line_numbers {
             let digit = line_number_digit_width(
                 service,
                 resolver,
@@ -942,19 +1146,22 @@ impl LayoutEngine {
                 frame_char_width,
                 margin,
             )?;
-            origin.col = i64::from(columns);
-            origin.x = columns as f32 * digit;
+            origin.col = i64::from(width);
+            origin.x = width as f32 * digit;
         }
         let mut walk = PlainRowWalk::new(
             range.start(),
             origin,
             &graphic.metrics,
-            lines.max_width - origin.x,
-            lines.height,
-            lines
-                .has_tab
-                .then(|| DisplayTabPolicy::from_origin_and_tab_width(0.0, lines.tab_width)),
-            lines.line_number_columns.map(|_| frame_face.vertical),
+            lines,
+            RowLimits {
+                count: lines.count,
+                stop_after: lines
+                    .stop_after
+                    .map(|stop| buffer.emacs_byte_pos_to_char_pos_clamped(stop)),
+                y: lines.height,
+            },
+            lines.line_numbers.map(|_| frame_face.vertical),
         );
         let keys = &lines.face_keys;
         let faced = !buffer.text_props_is_empty()
@@ -1025,20 +1232,43 @@ impl LayoutEngine {
                 pos = run_end;
             }
         }
-        if lines.at_text_end && walk.reached == range.end() {
-            walk.push_last_row();
-        } else if lines.height.is_some() && !walk.stopped {
+        // A height that the text reaches with its last newline still shows the
+        // empty row behind it.
+        if lines.at_text_end
+            && walk.reached == range.end()
+            && (!walk.stopped || lines.height.is_some())
+        {
+            walk.push_last_row(&frame_face)?;
+        } else if !walk.stopped {
             return None;
         }
         #[cfg(test)]
         {
             self.plain_row_hits += 1;
         }
+        let mut snapshot = WindowDisplaySnapshot::gui_row_geometry_only(window_id, walk.rows);
+        if lines.with_points {
+            snapshot.content_kind = SnapshotContentKind::FullPresentation;
+            snapshot.points = walk.points;
+            snapshot.line_number_cols = origin.col;
+            snapshot.line_number_pixel_width = origin.x.round() as i64;
+            snapshot.line_number_row_capacity = lines
+                .line_numbers
+                .map_or(0, |numbers| numbers.window_rows as i64);
+            snapshot.buffer_modiff = Some(buffer.modified_tick());
+            snapshot.body_rows = snapshot
+                .points
+                .chunk_by(|one, next| one.row == next.row)
+                .map(|row| PresentedBodyRowSnapshot {
+                    output_row: row[0].row,
+                    body_row: row[0].row - origin.row,
+                    body_y: row[0].y - origin.y.round() as i64,
+                })
+                .collect();
+        }
         Some(WindowLayoutQuery::new(
             walk.reached.to_lisp(),
-            Some(WindowDisplaySnapshot::gui_row_geometry_only(
-                window_id, walk.rows,
-            )),
+            Some(snapshot),
         ))
     }
 }
@@ -1083,14 +1313,67 @@ struct FaceKey {
     overlays: Vec<usize>,
 }
 
+/// Fontify the lines a query covers, as its layout would. `None` when that left
+/// something for the caller to handle.
+fn fontify(
+    evaluator: &mut Context,
+    frame_id: FrameId,
+    window_id: WindowId,
+    buffer_id: BufferId,
+    range: CharRange,
+) -> Option<()> {
+    let point = {
+        let frame = evaluator.frame_manager().get(frame_id)?;
+        let Window::Leaf { point, .. } = frame.find_window(window_id)? else {
+            return None;
+        };
+        if frame.selected_window == window_id {
+            evaluator
+                .buffer_manager()
+                .get(buffer_id)?
+                .point_char_pos()
+                .to_lisp()
+        } else {
+            *point
+        }
+    };
+    LayoutEngine::ensure_fontified_rust(
+        evaluator,
+        buffer_id,
+        range.start().get() as i64,
+        range.end().get() as i64,
+        RedisplayFontificationRequest::VisibleWalk,
+        ProbeRow::None,
+        crate::coords::lisp_char_pos_to_layout_i64(point) + 1,
+    );
+    (!evaluator.redisplay_hook_flow_pending()).then_some(())
+}
+
+enum FoundLines {
+    Ready(QueryLines),
+    /// Only the fontification of these characters is missing.
+    Unfontified(BufferId, CharRange),
+}
+
+#[derive(Clone, Copy)]
+struct LineNumberColumns {
+    width: i32,
+    /// How many rows the window is taken to have when their numbers are counted.
+    window_rows: usize,
+}
+
 /// The plain lines of one query and what their rows depend on.
 struct QueryLines {
     buffer: BufferId,
     range: EmacsByteRange,
+    count: usize,
+    stop_after: Option<EmacsBytePos>,
+    wrap: Option<RowWrap>,
+    /// The query asks for the place of each character.
+    with_points: bool,
     /// The rows are rows of the window, and not of the text alone.
     in_window: bool,
-    /// The width of the line numbers in columns.
-    line_number_columns: Option<i32>,
+    line_numbers: Option<LineNumberColumns>,
     at_text_end: bool,
     has_tab: bool,
     max_width: f32,
@@ -1108,11 +1391,13 @@ impl QueryLines {
         frame_id: FrameId,
         window_id: WindowId,
         scope: WindowLayoutQueryScope,
-    ) -> Option<Self> {
+    ) -> Option<FoundLines> {
         let frame = evaluator.frame_manager().get(frame_id)?;
         let window = frame.find_window(window_id)?;
         let (buffer_id, start) = match scope {
-            WindowLayoutQueryScope::RowGeometry { start, .. }
+            WindowLayoutQueryScope::Rows { start, .. }
+            | WindowLayoutQueryScope::RowsUntil { start, .. }
+            | WindowLayoutQueryScope::RowGeometry { start, .. }
             | WindowLayoutQueryScope::RowGeometryUntil { start, .. } => {
                 (window.buffer_id()?, start)
             }
@@ -1135,14 +1420,18 @@ impl QueryLines {
                 },
                 width.map_or(f32::INFINITY, |width| width.min(i32::MAX as usize) as f32),
             ),
-            WindowLayoutQueryScope::RowGeometry { count, .. } => (
+            WindowLayoutQueryScope::Rows { count, .. }
+            | WindowLayoutQueryScope::RowGeometry { count, .. } => (
                 LineExtent::Rows {
                     count: count.get(),
                     stop_after: None,
                 },
                 window_line_width(evaluator, frame_id, window_id)?,
             ),
-            WindowLayoutQueryScope::RowGeometryUntil {
+            WindowLayoutQueryScope::RowsUntil {
+                count, stop_after, ..
+            }
+            | WindowLayoutQueryScope::RowGeometryUntil {
                 count, stop_after, ..
             } => (
                 LineExtent::Rows {
@@ -1161,12 +1450,22 @@ impl QueryLines {
         if max_width <= 0.0 {
             return None;
         }
+        let wrap = match extent {
+            LineExtent::Rows { .. } => window_row_wrap(evaluator, frame_id, window, buffer),
+            LineExtent::Text { .. } => None,
+        };
+        let columns = max_width / frame.char_width.max(1.0);
         let lines = plain_lines(
             buffer,
             start,
             extent,
             frame.char_height.max(1.0),
-            (max_width / frame.char_width.max(1.0) * 2.0) as usize,
+            if wrap.is_some() {
+                (columns * 1.25) as usize + 8
+            } else {
+                (columns * 2.0) as usize
+            },
+            wrap.is_some(),
         )?;
         // The tab stops of a line count from its start.
         if lines.has_tab && !at_line_start {
@@ -1184,7 +1483,7 @@ impl QueryLines {
                 vars.value_in_buffer(Some(buffer), LayoutVar::DisplayLineNumbers.sym_id()),
             )
         };
-        let line_number_columns = if line_numbers.enabled() {
+        let line_numbers = if line_numbers.enabled() {
             if !matches!(extent, LineExtent::Rows { .. }) {
                 return None;
             }
@@ -1221,13 +1520,25 @@ impl QueryLines {
                 char_range(buffer, range),
             )
         {
-            return None;
+            return matches!(extent, LineExtent::Rows { .. })
+                .then(|| FoundLines::Unfontified(buffer_id, char_range(buffer, range)));
         }
-        Some(Self {
+        let (count, stop_after) = match extent {
+            LineExtent::Rows { count, stop_after } => (count, stop_after),
+            LineExtent::Text { .. } => (usize::MAX, None),
+        };
+        Some(FoundLines::Ready(Self {
             buffer: buffer_id,
             range,
+            count,
+            stop_after,
+            wrap,
+            with_points: matches!(
+                scope,
+                WindowLayoutQueryScope::Rows { .. } | WindowLayoutQueryScope::RowsUntil { .. }
+            ),
             in_window: matches!(extent, LineExtent::Rows { .. }),
-            line_number_columns,
+            line_numbers,
             at_text_end: lines.at_text_end,
             has_tab: lines.has_tab,
             max_width,
@@ -1238,8 +1549,53 @@ impl QueryLines {
                 .unwrap_or(8) as i32,
             face_keys,
             overlays,
-        })
+        }))
     }
+}
+
+/// How the lines of `buffer` wrap in `window`. `None` when they do not, or mark
+/// the edge with a glyph, or break at more than blanks.
+fn window_row_wrap(
+    evaluator: &Context,
+    frame_id: FrameId,
+    window: &Window,
+    buffer: &Buffer,
+) -> Option<RowWrap> {
+    let frames = evaluator.frame_manager();
+    let frame = frames.get(frame_id)?;
+    let vars = evaluator.variables();
+    let Window::Leaf {
+        bounds,
+        hscroll,
+        margins,
+        ..
+    } = window
+    else {
+        return None;
+    };
+    if effective_wrap_mode(window, buffer, frame, vars, *hscroll) != LineWrapMode::Wrap {
+        return None;
+    }
+    let set = |var: LayoutVar| {
+        vars.value_in_buffer(Some(buffer), var.sym_id())
+            .is_some_and(|value| !value.is_nil())
+    };
+    let at_words = set(LayoutVar::WordWrap);
+    if at_words && set(LayoutVar::WordWrapByCategory) {
+        return None;
+    }
+    let window_id = window.id();
+    let (left_fringe, right_fringe, ..) = frames.window_fringes(window_id)?;
+    if left_fringe <= 0 || right_fringe <= 0 {
+        return None;
+    }
+    let beside_text = left_fringe + right_fringe + frames.window_scroll_bar_area_width(window_id);
+    Some(RowWrap {
+        edge: bounds.width
+            - beside_text as f32
+            - (margins.left() + margins.right()) as f32 * frame.char_width.max(1.0),
+        at_words,
+    })
 }
 
 /// What a continuation glyph or a cursor behind the text could need.
@@ -1253,14 +1609,14 @@ fn line_number_columns(
     mode: DisplayLineNumbersMode,
     start: EmacsBytePos,
     window_columns: i64,
-) -> Option<i32> {
+) -> Option<LineNumberColumns> {
     // The other numbers count from point or from wrapped rows.
     if mode == DisplayLineNumbersMode::Visual {
         return None;
     }
     let frame = evaluator.frame_manager().get(frame_id)?;
     frame.layout_inputs().smallest_opened_font_height?;
-    let rows = window
+    let window_rows = window
         .display()?
         .glyph_matrix_row_scale
         .snapshot()
@@ -1276,16 +1632,17 @@ fn line_number_columns(
     } else {
         buffer.accessible_emacs_byte_region().start()
     };
-    Some(line_number_field_columns(
+    let width = line_number_field_columns(
         mode,
         set(LayoutVar::DisplayLineNumbersCurrentAbsolute),
         value(LayoutVar::DisplayLineNumbersWidth)
             .and_then(|value| value.as_fixnum())
             .filter(|width| *width >= 0),
-        rows,
+        window_rows,
         window_columns,
         || RustBufferAccess::new(buffer).count_lines(count_begin.get() as i64, start.get() as i64),
-    ))
+    );
+    Some(LineNumberColumns { width, window_rows })
 }
 
 /// How wide a line can be in the window and still be one row for certain: the

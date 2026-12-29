@@ -1737,6 +1737,8 @@ pub struct LayoutEngine {
     #[cfg(test)]
     plain_row_hits: usize,
     #[cfg(test)]
+    plain_rows_off: bool,
+    #[cfg(test)]
     far_position_hits: usize,
     /// Last accepted layout per window, used by cursor, scroll, and edit
     /// replay. Speculative attempts never replace this state.
@@ -3731,6 +3733,8 @@ impl LayoutEngine {
             #[cfg(test)]
             plain_row_hits: 0,
             #[cfg(test)]
+            plain_rows_off: false,
+            #[cfg(test)]
             far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
@@ -3848,6 +3852,8 @@ impl LayoutEngine {
             prepared_gui_fonts_misses: 0,
             #[cfg(test)]
             plain_row_hits: 0,
+            #[cfg(test)]
+            plain_rows_off: false,
             #[cfg(test)]
             far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
