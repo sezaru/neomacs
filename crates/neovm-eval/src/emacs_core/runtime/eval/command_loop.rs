@@ -3562,6 +3562,9 @@ impl Context {
     #[inline(never)]
     #[doc(hidden)]
     pub fn maybe_quit_slow(&mut self) -> Result<(), Flow> {
+        if self.throw_on_input_has_no_news() {
+            return Ok(());
+        }
         // GNU `probably_quit` inhibits collection across the drain, the
         // re-test, the dispatch, and pending-signal handling.
         let mut inhibit = GcInhibitGuard::enter_quit_dispatch(self);
@@ -4781,6 +4784,26 @@ impl Context {
         crate::emacs_core::eval::process_hooks::open_channel_for_module(self, process)
     }
 
+    /// Whether a bound `throw-on-input` is all that sent this safe point to
+    /// its slow path, with no input queued for it.
+    ///
+    /// Every call and loop inside `while-no-input` asks this.
+    #[inline]
+    fn throw_on_input_has_no_news(&self) -> bool {
+        // A disconnected host channel looks empty too, so one poll in this many
+        // takes the slow path, which notices.
+        const FULL_POLL_INTERVAL: u32 = 1024;
+        static POLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let polls = POLLS
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        POLLS.store(polls, std::sync::atomic::Ordering::Relaxed);
+        !polls.is_multiple_of(FULL_POLL_INTERVAL)
+            && self.attention_clear(AttentionMask::QUIT_FLAG)
+            && self.command_loop.keyboard.pending_input_events.is_empty()
+            && !self.host_input_queued()
+    }
+
     #[inline(always)]
     #[doc(hidden)]
     pub fn has_throw_on_input_poll_source(&self) -> bool {
@@ -4852,6 +4875,9 @@ impl Context {
     #[cold]
     #[inline(never)]
     fn maybe_quit_before_gc_slow(&mut self) -> Result<(), Flow> {
+        if self.throw_on_input_has_no_news() {
+            return Ok(());
+        }
         let mut inhibit = GcInhibitGuard::enter_quit_dispatch(self);
         inhibit
             .context()

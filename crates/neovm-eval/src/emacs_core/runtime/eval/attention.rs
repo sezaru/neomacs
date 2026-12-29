@@ -68,6 +68,9 @@ impl AttentionMask {
     #[doc(hidden)]
     pub const QUIT: Self = Self(AttentionBit::QuitFlag as u32 | AttentionBit::ThrowOnInput as u32);
 
+    /// [`Self::QUIT`] without the host-input poll.
+    pub(super) const QUIT_FLAG: Self = Self(AttentionBit::QuitFlag as u32);
+
     /// Bytecode callback entry: census recording precedes the quit poll.
     /// Sharing its guard avoids an extra flag load on every mapped element.
     #[cfg(feature = "jit")]
