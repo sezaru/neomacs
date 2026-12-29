@@ -490,6 +490,15 @@ impl IntervalBPlusTree {
         self.records.next_key_position_after(position, limit)
     }
 
+    /// The smallest interval start.
+    #[doc(hidden)]
+    pub fn first_start(&self) -> Option<EmacsBytePos> {
+        self.records
+            .matches(IntervalBPlusQuery::All)
+            .next()
+            .map(|record| record.range.start())
+    }
+
     /// Previous start strictly before position and at or after limit.
     #[doc(hidden)]
     pub fn previous_start_before(

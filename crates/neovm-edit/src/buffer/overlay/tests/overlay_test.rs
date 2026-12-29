@@ -385,6 +385,26 @@ fn materialized_region_matches_stream_order_and_boundaries_after_lazy_shifts() {
 }
 
 #[test]
+fn first_start_follows_changes_and_counts_empty_overlays() {
+    crate::test_utils::init_test_tracing();
+    let mut list = OverlayList::new();
+    assert_eq!(list.first_start_emacs_byte_pos(), None);
+    for index in 0..500 {
+        let start = 1_000 - index;
+        list.insert_overlay(alloc_overlay(start, start + index));
+        assert_eq!(
+            list.first_start_emacs_byte_pos(),
+            Some(emacs_byte_pos(start))
+        );
+    }
+    let empty = alloc_overlay(0, 0);
+    list.insert_overlay(empty);
+    assert_eq!(list.first_start_emacs_byte_pos(), Some(emacs_byte_pos(0)));
+    assert!(list.delete_overlay(empty));
+    assert_eq!(list.first_start_emacs_byte_pos(), Some(emacs_byte_pos(501)));
+}
+
+#[test]
 fn next_boundary_uses_one_logarithmic_endpoint_search() {
     crate::test_utils::init_test_tracing();
     let mut list = OverlayList::new();

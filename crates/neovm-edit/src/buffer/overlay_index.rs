@@ -3419,6 +3419,10 @@ impl OverlayIndex {
         best
     }
 
+    pub(super) fn first_start(&self) -> Option<EmacsBytePos> {
+        self.intervals.read().first_start()
+    }
+
     pub(super) fn next_boundary_after(
         &self,
         pos: EmacsBytePos,

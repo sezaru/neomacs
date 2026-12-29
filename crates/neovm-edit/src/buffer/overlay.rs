@@ -2479,6 +2479,11 @@ impl OverlayList {
         self.index.all_ascending()
     }
 
+    /// Where the first overlay of the buffer starts.
+    pub fn first_start_emacs_byte_pos(&self) -> Option<EmacsBytePos> {
+        self.index.first_start()
+    }
+
     /// Exact direct-key presence, including nil-valued and duplicate keys.
     /// Owner mutations maintain numeric refcounts; category inheritance and
     /// alias selection remain the caller's separate property semantics.

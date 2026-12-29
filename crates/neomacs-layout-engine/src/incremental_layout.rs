@@ -946,21 +946,10 @@ impl RecordedOverlayStartBound {
         if overlays.is_empty() {
             return Self::NoOverlays;
         }
-        let mut min_start: Option<neovm_core::buffer::LispCharPos1> = None;
-        for overlay in overlays.overlays_in_gnu_lists_order() {
-            let Some(start_byte) = overlays.overlay_start_emacs_byte_pos(overlay) else {
-                return Self::Unknown;
-            };
-            let start_lisp = buffer
-                .emacs_byte_pos_to_char_pos_clamped(start_byte)
-                .to_lisp();
-            min_start = Some(match min_start {
-                Some(prev) => prev.min(start_lisp),
-                None => start_lisp,
-            });
-        }
-        match min_start {
-            Some(pos) => Self::AllAtOrAfter(pos),
+        match overlays.first_start_emacs_byte_pos() {
+            Some(start) => {
+                Self::AllAtOrAfter(buffer.emacs_byte_pos_to_char_pos_clamped(start).to_lisp())
+            }
             None => Self::NoOverlays,
         }
     }
