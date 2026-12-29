@@ -2782,6 +2782,31 @@ fn visible_char_bound(params: &WindowParams) -> (usize, usize) {
     )
 }
 
+/// Where the `lines`th source line from `start` ends, or `limit` when it ends
+/// beyond it (0-based character positions).
+///
+/// A window row shows at most one line's end, so a window of N rows cannot
+/// display more than N whole lines of unhidden text. That bound is what keeps
+/// a jump into unfontified code from fontifying several screenfuls of short
+/// lines: GNU fontifies only the text its iterator visits
+/// (`handle_fontified_prop`, src/xdisp.c:4667).
+fn source_lines_end(
+    buffer: &neovm_core::buffer::Buffer,
+    start: i64,
+    limit: i64,
+    lines: usize,
+) -> i64 {
+    use neovm_core::buffer::CharPos0;
+    let byte_at =
+        |pos: i64| buffer.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(pos.max(0) as usize));
+    let (end, crossed) = buffer.nth_newline_emacs_byte(byte_at(start), byte_at(limit), lines);
+    if crossed < lines {
+        limit
+    } else {
+        buffer.emacs_byte_pos_to_char_pos_clamped(end).get() as i64
+    }
+}
+
 /// The span-start range of automatic compositions the row walk painted but
 /// the visible-range resolver did not cover, or `None` when the resolved
 /// range is sufficient.
@@ -11358,6 +11383,14 @@ impl LayoutEngine {
         let mut fontify_end = window_start
             .saturating_add(max_rows.saturating_mul(200))
             .min(prepass_walk_end);
+        if let Some(buffer) = evaluator.buffer_manager().get(buf_id) {
+            fontify_end = fontify_end.min(source_lines_end(
+                buffer,
+                window_start,
+                fontify_end,
+                params.source_interpretation_rows().saturating_add(1),
+            ));
+        }
         // GNU `pos_visible_p` (src/xdisp.c:1772-1774) stops at `charpos` (plus
         // completing that row in `line_bottom_y`). Do not speculatively
         // prepass-fontify rows beyond `query_target`; any unfontified tail of

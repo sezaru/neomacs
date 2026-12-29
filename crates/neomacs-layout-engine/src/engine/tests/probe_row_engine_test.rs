@@ -197,6 +197,35 @@ fn recorded_fontification_positions(eval: &mut Context, variable: &str) -> Vec<i
     positions
 }
 
+/// A window of 37 rows over 11-character lines shows about 400 characters, so
+/// that is about what a first display may fontify, however wide the window is.
+#[test]
+fn first_display_of_short_lines_fontifies_only_what_the_window_shows() {
+    let text = "abcdefghij\n".repeat(2000);
+    let (mut eval, frame_id, buffer_id, window_id) = tty_probe_frame(&text, 160, 37);
+    eval.edit.buffers.set_current(buffer_id);
+    let hook = eval
+        .eval_str(
+            "(progn (setq short-lines-calls nil)
+                    (list (lambda (pos)
+                            (setq short-lines-calls (cons pos short-lines-calls))
+                            (put-text-property pos (min (point-max) (+ pos 100)) 'fontified t))))",
+        )
+        .expect("build the marking hook");
+    eval.store_variable_by_name("fontification-functions", hook);
+    let window_end = walk_and_published_end(&mut eval, frame_id, buffer_id, window_id).as_i64();
+    let positions = recorded_fontification_positions(&mut eval, "short-lines-calls");
+    let last = *positions.last().expect("the hook ran");
+    assert!(
+        last + 100 >= window_end,
+        "everything shown is fontified: {positions:?}, window end {window_end}"
+    );
+    assert!(
+        last <= window_end + 2 * 11,
+        "nothing past the probe row is asked for: {positions:?}, window end {window_end}"
+    );
+}
+
 /// GNU's probe row follows `current_matrix_up_to_date_p`, not Neo's reuse
 /// choice.
 ///
