@@ -5693,7 +5693,12 @@ impl LayoutEngine {
                     }
                 }
                 let mut is_edit = false;
-                let mut scroll = if cursor_only.is_none() && look.is_some() {
+                // The window has to move once more for a point above it, and the
+                // leaf reuses rows for the start it finds.
+                let moves_to_point = purpose == LayoutPurpose::Redisplay
+                    && !params.force_start
+                    && params.point < params.window_start;
+                let mut scroll = if cursor_only.is_none() && look.is_some() && !moves_to_point {
                     if let Some(scroll) =
                         self.build_scroll_replay(params, reuse_key, look_damage, evaluator)
                     {
@@ -10666,7 +10671,8 @@ impl LayoutEngine {
             .iter()
             .filter(|row| row.enabled && !RetainedWindowMatrix::is_chrome_role(row.role))
             .count()
-            / 2;
+            * 3
+            / 4;
         if to.get().saturating_sub(from.get()) <= 65_536 {
             let range = EmacsByteRange::new(from, to);
             // An estimate that only picks an optimization: an existing index may
