@@ -6622,6 +6622,7 @@ fn queries_reuse_the_drawn_rows_of_continued_lines_across_changes_they_do_not_sh
         .set_window_system(Some(Value::symbol("neo")));
     eval.eval_str(
         "(progn (setq cursor-type 'box mode-line-format \"before\")
+                (put-text-property 1 (point-max) 'note 'any)
                 (put-text-property (- (point-max) 9) (- (point-max) 5) 'composition '(0)))",
     )
     .expect("setup");
@@ -6668,6 +6669,10 @@ fn queries_reuse_the_drawn_rows_of_continued_lines_across_changes_they_do_not_sh
     check("nil", true);
     check("(progn (setq cursor-type t) (setq cursor-type 'box))", true);
     check("(setq mode-line-format \"after\")", true);
+    check(
+        "(progn (text-properties-at 1) (format-mode-line (list #(\"%l\" 0 2 (help 1)))))",
+        true,
+    );
     let second_line = line.len() + 1;
     check(
         &format!("(set-window-start (selected-window) {second_line} t)"),

@@ -692,6 +692,13 @@ impl PercentAppendDriver for StoredAppendDriver<'_, '_, '_, '_> {
                             self.prepared,
                         )?;
                     self.eval.push_specpdl_root(properties);
+                    // This is the string's own plist. Writing the element
+                    // number into it would report a possible change of every
+                    // plist Lisp has ever read, and with it of all the text
+                    // that redisplay could otherwise reuse.
+                    let properties =
+                        neovm_eval::emacs_core::builtins::copy_sequence_value(properties)?;
+                    self.eval.push_specpdl_root(properties);
                     self.inherited = InheritedProperties(
                         ElementAttribution::FormatElement(owner.current())
                             .apply_to_inherited(properties)?,
