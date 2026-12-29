@@ -121,9 +121,9 @@ fn tty_rows_hit_actual_same_request_preserves_complete_geometry_and_current_fres
 
 #[test]
 fn tty_rows_hit_ignores_live_plists_outside_the_measured_source() {
-    // Position 2 is in the rows, 240 is reached only by the speculative
+    // Position 2 is in the rows, 80 is reached only by the speculative
     // fontification prepass, and 1000 is beyond both walks.
-    for covered in [2, 240] {
+    for covered in [2, 80] {
         let (mut context, frame, window, _, _restore) = fixture();
         context
             .eval_str(&format!(
@@ -147,7 +147,7 @@ fn tty_rows_hit_ignores_live_plists_outside_the_measured_source() {
             &on_policy(),
         );
         certified(&reports);
-        assert!(initial.end().as_i64() < 240);
+        assert!(initial.end().as_i64() < 80, "{:?}", initial.end());
         context.eval_str("(text-properties-at 1000)").unwrap();
         let _ = hit(&mut context, &mut engine, frame, window);
         // Mutating an exposed plist outside the covered source still hits.
