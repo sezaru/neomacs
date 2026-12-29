@@ -71,11 +71,12 @@ impl DirectoryNameReader {
         })
     }
 
-    pub(in super::super) fn next_name(
+    /// The next name; a listing here does not say what is a directory.
+    pub(in super::super) fn next_entry(
         &mut self,
         _ctx: &mut Context,
-    ) -> Result<Option<LispString>, Flow> {
-        Ok(self.names.next())
+    ) -> Result<Option<(LispString, Option<bool>)>, Flow> {
+        Ok(self.names.next().map(|name| (name, None)))
     }
 }
 

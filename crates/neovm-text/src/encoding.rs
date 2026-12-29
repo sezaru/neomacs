@@ -4365,14 +4365,14 @@ fn codec_subsumes_conversion_hook(codecs: &ResolvedCodecs, hook: SymId, encode: 
 }
 
 /// True when GNU's `code_convert_string` identity fast path applies: the coding
-/// is `:ascii-compatible-p`, the input `args[0]` is pure ASCII, and no
+/// is `:ascii-compatible-p`, the input `bytes` is pure ASCII, and no
 /// end-of-line conversion is required (unix EOL, or no `\n`/`\r` to convert).
 /// In that case GNU returns the string unchanged and never enters
 /// encode/decode_coding_object, so the pre/post-conversion hooks do not run.
 fn coding_ascii_identity_fast_path<H: TextHost>(
     ctx: &H,
     coding: RuntimeCodingSystem,
-    args: &[Value],
+    bytes: &[u8],
     encode: bool,
     eol_conversion: crate::emacs_core::coding::EolConversion,
 ) -> bool {
@@ -4382,10 +4382,6 @@ fn coding_ascii_identity_fast_path<H: TextHost>(
     if !view.ascii_compatible_p() {
         return false;
     }
-    let Some(string) = args[0].as_lisp_string() else {
-        return false;
-    };
-    let bytes = string.as_bytes();
     // For both unibyte and all-ASCII multibyte strings every storage byte is
     // < 0x80 (eight-bit and multibyte chars use >= 0x80 lead bytes).
     if !bytes.is_ascii() {
@@ -7525,7 +7521,16 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
     // `make_unibyte_string` on encode (src/coding.c:9625-9627).
     if entry.has_identity_fast_path()
         && destination.is_none()
-        && coding_ascii_identity_fast_path(ctx, coding, &args, encode, ctx.eol_conversion())
+        && coding_ascii_identity_fast_path(
+            ctx,
+            coding,
+            args[0]
+                .as_lisp_string()
+                .expect("string validated above")
+                .as_bytes(),
+            encode,
+            ctx.eol_conversion(),
+        )
     {
         // Nothing was decoded, so nothing was left over: `code_convert_string`
         // returns the argument's own bytes (src/coding.c:9609-9628).
@@ -8335,6 +8340,10 @@ pub fn decode_file_name_in_context<H: TextHost>(
     let source = neovm_value::heap_types::LispString::from_unibyte(bytes.to_vec());
     let coding = file_name_coding_system(ctx);
     if coding.is_nil() {
+        return Ok(source);
+    }
+    let name = context_coding_name(ctx, coding)?;
+    if coding_ascii_identity_fast_path(ctx, name, bytes, false, ctx.eol_conversion()) {
         return Ok(source);
     }
     let decoded = builtin_coding_string_in_context(

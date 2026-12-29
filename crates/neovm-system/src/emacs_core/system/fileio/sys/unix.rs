@@ -15,7 +15,7 @@ use neovm_value::value::Value;
 use crate::emacs_core::errno::Errno;
 use crate::emacs_core::timefns::UnixTimestamp;
 
-use super::super::directory_stream::{DirectoryNextError, DirectoryStream};
+use super::super::directory_stream::{DirectoryNextError, DirectoryStream, EntryKind};
 #[cfg(not(target_vendor = "apple"))]
 use super::super::local_copy::LocalCopy;
 use super::super::{
@@ -105,12 +105,14 @@ impl DirectoryNameReader {
         })
     }
 
-    pub(in super::super) fn next_name(
+    /// The next name, and whether it is a directory when the listing says.
+    pub(in super::super) fn next_entry(
         &mut self,
         ctx: &mut Context,
-    ) -> Result<Option<LispString>, Flow> {
-        self.stream
-            .next_name(|| ctx.maybe_quit())
+    ) -> Result<Option<(LispString, Option<bool>)>, Flow> {
+        let entry = self
+            .stream
+            .next_entry(|| ctx.maybe_quit())
             .map_err(|err| match err {
                 DirectoryNextError::Quit(flow) => flow,
                 DirectoryNextError::Io(err) => signal_file_action_error_value(
@@ -118,7 +120,15 @@ impl DirectoryNameReader {
                     "Reading directory",
                     Value::heap_string(self.directory.clone()),
                 ),
-            })
+            })?;
+        Ok(entry.map(|(name, kind)| {
+            let is_directory = match kind {
+                EntryKind::Directory => Some(true),
+                EntryKind::Other => Some(false),
+                EntryKind::Unknown => None,
+            };
+            (name, is_directory)
+        }))
     }
 }
 

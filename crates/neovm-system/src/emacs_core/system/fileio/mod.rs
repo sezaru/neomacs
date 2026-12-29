@@ -617,8 +617,30 @@ impl DirectoryNameSource {
     }
 
     pub fn next_name(&mut self, ctx: &mut Context) -> Result<Option<LispString>, Flow> {
-        self.reader.next_name(ctx)
+        Ok(self.next_entry(ctx)?.map(|entry| entry.name))
     }
+
+    pub fn next_entry(&mut self, ctx: &mut Context) -> Result<Option<DirectoryEntry>, Flow> {
+        Ok(self
+            .reader
+            .next_entry(ctx)?
+            .map(|(name, is_directory)| DirectoryEntry { name, is_directory }))
+    }
+
+    /// Whether an entry `next_entry` returned is a directory or leads to one.
+    pub fn is_directory(&self, entry: &DirectoryEntry) -> bool {
+        entry
+            .is_directory
+            .unwrap_or_else(|| self.entry_path(&entry.name).is_dir())
+    }
+}
+
+/// One name of a directory scan, as the system spells it.
+#[doc(hidden)]
+pub struct DirectoryEntry {
+    pub name: LispString,
+    /// `None` when the listing did not say.
+    is_directory: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -1727,7 +1749,11 @@ pub fn builtin_expand_file_name(eval: &mut Context, args: &[Value]) -> EvalResul
                 if expand_file_name_can_return_working_name(name_bytes) {
                     return Ok(name);
                 }
-                let home_dir = home_directory_for_expand_file_name(eval);
+                let home_dir = [name_bytes, directory_string.as_bytes()]
+                    .iter()
+                    .any(|part| part.starts_with(b"~"))
+                    .then(|| home_directory_for_expand_file_name(eval))
+                    .flatten();
                 (
                     expand_file_name_bytes_with_home(
                         name_bytes,

@@ -63,6 +63,54 @@ pub(crate) enum DirectoryNextError {
     Quit(Flow),
 }
 
+/// What `readdir` said an entry is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EntryKind {
+    Directory,
+    /// Neither a directory nor a link that may lead to one.
+    Other,
+    /// A link, or the file system does not say.
+    Unknown,
+}
+
+impl EntryKind {
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "linux",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    ))]
+    /// # Safety
+    /// `entry` points to a live dirent.
+    unsafe fn from_raw(entry: *const libc::dirent) -> Self {
+        // SAFETY: the caller's; only this field is read, because the entry can
+        // be shorter than the declared struct.
+        match unsafe { (*entry).d_type } {
+            libc::DT_DIR => Self::Directory,
+            libc::DT_LNK | libc::DT_UNKNOWN => Self::Unknown,
+            _ => Self::Other,
+        }
+    }
+
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "linux",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    )))]
+    /// # Safety
+    /// None is needed; this mirrors the variant that reads the entry.
+    unsafe fn from_raw(_entry: *const libc::dirent) -> Self {
+        Self::Unknown
+    }
+}
+
 /// GNU dired.c:196 retries precisely these native errno values.
 /// ErrorKind alone would also accept synthesized, non-OS errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, num_enum::TryFromPrimitive)]
@@ -87,7 +135,7 @@ impl DirectoryStream {
             })
             .ok_or_else(|| DirectoryReadError::Open(io::Error::last_os_error()))
     }
-    fn read_once(&mut self) -> io::Result<Option<LispString>> {
+    fn read_once(&mut self) -> io::Result<Option<(LispString, EntryKind)>> {
         ::errno::set_errno(::errno::Errno(0));
         // SAFETY: the private handle belongs to this live stream, and &mut self
         // excludes another read or close. No callback executes until the entry
@@ -105,27 +153,32 @@ impl DirectoryStream {
         // guarantees a NUL-terminated d_name. The unique stream is neither
         // read nor closed while this borrowed name is copied into the result.
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        Ok(Some(LispString::from_unibyte(name.to_bytes().to_vec())))
+        // SAFETY: the same live dirent, whose fixed-size head readdir filled in.
+        let kind = unsafe { EntryKind::from_raw(entry) };
+        Ok(Some((
+            LispString::from_unibyte(name.to_bytes().to_vec()),
+            kind,
+        )))
     }
-    /// Return an owned filename or EOF; propagate permanent native errors and
-    /// any control flow raised by the invocation's retry quit callback.
-    pub fn next_name(
+    /// Return an owned filename and its kind, or EOF; propagate permanent native
+    /// errors and any control flow raised by the invocation's retry quit callback.
+    pub fn next_entry(
         &mut self,
         quit: impl FnMut() -> Result<(), Flow>,
-    ) -> Result<Option<LispString>, DirectoryNextError> {
+    ) -> Result<Option<(LispString, EntryKind)>, DirectoryNextError> {
         next_with_retry(|| self.read_once(), quit)
     }
 }
 
 // GNU dired.c:188-208: a retry has its own quit point. The injected operations
 // also make permanent EINTR/EAGAIN deterministic in tests without host races.
-fn next_with_retry(
-    mut read: impl FnMut() -> io::Result<Option<LispString>>,
+fn next_with_retry<T>(
+    mut read: impl FnMut() -> io::Result<Option<T>>,
     mut quit: impl FnMut() -> Result<(), Flow>,
-) -> Result<Option<LispString>, DirectoryNextError> {
+) -> Result<Option<T>, DirectoryNextError> {
     loop {
         match read() {
-            Ok(name) => return Ok(name),
+            Ok(entry) => return Ok(entry),
             Err(err)
                 if err
                     .raw_os_error()

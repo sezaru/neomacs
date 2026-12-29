@@ -822,18 +822,18 @@ fn collect_file_name_completions(
     let mut names = super::fileio::DirectoryNameSource::open(ctx, directory)?;
     let mut completions = Vec::new();
 
-    while let Some(raw_name) = names.next_name(ctx)? {
+    while let Some(entry) = names.next_entry(ctx)? {
         ctx.maybe_quit()?;
-        if !byte_prefix_matches(raw_name.as_bytes(), prefix.encoded.as_bytes(), ignore_case) {
+        let raw_name = entry.name.as_bytes();
+        if !byte_prefix_matches(raw_name, prefix.encoded.as_bytes(), ignore_case) {
             continue;
         }
 
-        let entry_path = names.entry_path(&raw_name);
-        let name = decode_name(ctx, raw_name.as_bytes())?;
+        let name = decode_name(ctx, raw_name)?;
         if prefix.check_decoded && !prefix.matches_decoded(ctx, &name, ignore_case)? {
             continue;
         }
-        let completion = if entry_path.is_dir() {
+        let completion = if names.is_directory(&entry) {
             ensure_trailing_slash_lisp(&name)
         } else {
             name
@@ -867,19 +867,19 @@ fn collect_file_name_completions_with_parity(
     }
     let mut names = super::fileio::DirectoryNameSource::open(ctx, directory)?;
     let mut completions = Vec::new();
-    while let Some(raw_name) = names.next_name(ctx)? {
+    while let Some(entry) = names.next_entry(ctx)? {
         ctx.maybe_quit()?;
+        let raw_name = entry.name.as_bytes();
         // GNU keeps the encoded byte-length eligibility check even when
         // differently-sized decoded characters would compare equal.
-        if raw_name.as_bytes().len() < prefix.encoded.as_bytes().len() {
+        if raw_name.len() < prefix.encoded.as_bytes().len() {
             continue;
         }
-        let name = super::fileio::decode_file_name_lisp(ctx, raw_name.as_bytes())?;
+        let name = super::fileio::decode_file_name_lisp(ctx, raw_name)?;
         if !prefix.matches_decoded(ctx, &name, true)? {
             continue;
         }
-        let path = names.entry_path(&raw_name);
-        completions.push(if path.is_dir() {
+        completions.push(if names.is_directory(&entry) {
             ensure_trailing_slash_lisp(&name)
         } else {
             name

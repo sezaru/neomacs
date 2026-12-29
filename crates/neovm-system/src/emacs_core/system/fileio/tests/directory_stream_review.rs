@@ -4,7 +4,7 @@ use neovm_value::error::{FlowKind, signal};
 fn retry_checks_quit_without_requiring_host_signals_or_a_race() {
     let mut attempts = 0;
     let mut polls = 0;
-    let result = next_with_retry(
+    let result = next_with_retry::<LispString>(
         || {
             attempts += 1;
             Err(io::Error::from_raw_os_error(if attempts % 2 == 0 {
@@ -36,7 +36,7 @@ fn retry_checks_quit_without_requiring_host_signals_or_a_race() {
 fn retry_distinguishes_end_of_stream_from_permanent_errors() {
     let mut polls = 0;
     assert!(
-        next_with_retry(
+        next_with_retry::<LispString>(
             || Ok(None),
             || {
                 polls += 1;
@@ -47,7 +47,7 @@ fn retry_distinguishes_end_of_stream_from_permanent_errors() {
         .is_none()
     );
     assert_eq!(polls, 0);
-    match next_with_retry(
+    match next_with_retry::<LispString>(
         || Err(io::Error::from_raw_os_error(libc::EIO)),
         || {
             polls += 1;
@@ -64,7 +64,7 @@ fn retry_distinguishes_end_of_stream_from_permanent_errors() {
 fn retry_requires_native_errno_instead_of_a_synthesized_error_kind() {
     for kind in [io::ErrorKind::Interrupted, io::ErrorKind::WouldBlock] {
         let mut polls = 0;
-        let result = next_with_retry(
+        let result = next_with_retry::<LispString>(
             || Err(io::Error::new(kind, "synthetic error without native errno")),
             || {
                 polls += 1;
