@@ -1,41 +1,17 @@
-//! Bounded, value-free coverage for overlays whose only display effect is a
-//! face. Keep both generations' coverage: deleting or moving hl-line must
-//! repaint its old row as well as its new row.
+//! Which part of a window has to be drawn again because overlays changed.
 //!
-//! Coverage is a bounded list of `(span, plist fingerprint)` entries, not one
-//! bounding box: a `hl-line` move must not rewalk from an unrelated `region`
-//! overlay on the first line, and a change outside the viewport must decline
-//! the replay instead of falling back to a full relayout (issue #609).
+//! A retained window remembers the overlays that its rows show. Comparing them
+//! with the live ones tells apart a change somewhere else in the buffer, a
+//! rebuilt set that looks the same, and a change on some of the rows. Text
+//! typed in between only moves the overlays after it.
 
-use neovm_core::buffer::Buffer;
+use super::EditReplayPositions;
+use neovm_core::buffer::{Buffer, CharPos0, EmacsByteRange};
 use neovm_core::emacs_core::Value;
-use neovm_core::emacs_core::value::{ValueKind, VecLikeType};
+use neovm_core::emacs_core::intern::SymId;
 
-/// The standard face-overlay plists are tiny; this bound keeps capture and
-/// the multiset diff linear on pathological buffers.
-const MAX_FACE_OVERLAYS: usize = 32;
-const MAX_PLIST_PAIRS: usize = 16;
-const MAX_VALUE_NODES: usize = 64;
-const MAX_STRING_BYTES: usize = 64;
 const MAX_ALIAS_ENTRIES: usize = 16;
 const MAX_ALIASES_PER_ENTRY: usize = 16;
-
-/// Distinct value-kind tags keep `t`, fixnum `1`, the symbol `nil` and an
-/// opaque pointer from sharing a byte stream (`overlay_priority` treats `t`
-/// as 0, so a `1` -> `t` change must be visible).
-const TAG_NIL: u64 = 0;
-const TAG_T: u64 = 1;
-const TAG_FIXNUM: u64 = 2;
-const TAG_SYMBOL: u64 = 3;
-const TAG_UNBOUND: u64 = 4;
-const TAG_STRING: u64 = 5;
-const TAG_CONS: u64 = 6;
-const TAG_OPAQUE: u64 = 7;
-const TAG_PAIR_KEY: u64 = 8;
-const TAG_PAIR_VALUE: u64 = 9;
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// The standard `(face font-lock-face)` fallback only influences face
 /// selection. An entry whose *own* property is not `face` may not reach
@@ -136,320 +112,326 @@ fn property_reaches_face(
     false
 }
 
-fn mix_bytes(hash: &mut u64, bytes: &[u8]) {
-    for byte in bytes {
-        *hash ^= u64::from(*byte);
-        *hash = hash.wrapping_mul(FNV_PRIME);
+/// Looks up a property of a `category` symbol.
+pub(crate) type CategoryProperty<'a> = &'a dyn Fn(SymId, SymId) -> Option<Value>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    start: i64,
+    end: i64,
+    serial: u64,
+    content: Option<u64>,
+    moves_text: bool,
+}
+
+impl Entry {
+    /// Overlays that look the same sort next to each other.
+    fn order(&self) -> (i64, i64, Option<u64>, u64) {
+        (self.start, self.end, self.content, self.serial)
     }
 }
 
-fn mix_value(hash: &mut u64, value: u64) {
-    mix_bytes(hash, &value.to_le_bytes());
+/// The overlays that the rows of one window were laid out with.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownOverlays {
+    window_id: u64,
+    /// The characters the rows depend on, from the one before the first row
+    /// to the one after the last.
+    first: i64,
+    last: i64,
+    /// Ticks of the overlays and the text at that time.
+    overlay_tick: i64,
+    chars_tick: i64,
+    entries: Vec<Entry>,
 }
 
-/// A cheap, value-free fingerprint of one face overlay's plist content.
-///
-/// `overlay-put` mutates the plist cells in place, so identity bits alone
-/// cannot distinguish a changed face. Walk a bounded number of value nodes and
-/// hash symbols by name, integers by value and strings by (bounded) bytes;
-/// anything else conservatively declines the replay.
-fn overlay_plist_fingerprint(plist: Value) -> Option<u64> {
-    let mut hash = FNV_OFFSET;
-    let mut pairs = 0;
-    let mut tail = plist;
-    while !tail.is_nil() {
-        if pairs == MAX_PLIST_PAIRS || !tail.is_cons() {
-            return None;
-        }
-        let key = tail.cons_car();
-        let rest = tail.cons_cdr();
-        if !rest.is_cons() {
-            return None;
-        }
-        let name = key.as_bare_symbol_name()?;
-        mix_value(&mut hash, TAG_PAIR_KEY);
-        mix_bytes(&mut hash, name.as_bytes());
-        mix_value(&mut hash, TAG_PAIR_VALUE);
-        fingerprint_value(rest.cons_car(), &mut hash)?;
-        tail = rest.cons_cdr();
-        pairs += 1;
-    }
-    Some(hash)
-}
-
-fn fingerprint_value(root: Value, hash: &mut u64) -> Option<()> {
-    let mut stack = [Value::NIL; MAX_VALUE_NODES];
-    let mut top: usize = 0;
-    stack[top] = root;
-    top += 1;
-    let mut nodes = 0;
-    while top > 0 {
-        top -= 1;
-        let value = stack[top];
-        nodes += 1;
-        if nodes > MAX_VALUE_NODES {
-            return None;
-        }
-        match value.kind() {
-            ValueKind::Nil => mix_value(hash, TAG_NIL),
-            ValueKind::T => mix_value(hash, TAG_T),
-            ValueKind::Fixnum(number) => {
-                mix_value(hash, TAG_FIXNUM);
-                mix_value(hash, number as u64);
-            }
-            ValueKind::Symbol(_) => {
-                let name = value.as_bare_symbol_name()?;
-                mix_value(hash, TAG_SYMBOL);
-                mix_bytes(hash, name.as_bytes());
-            }
-            ValueKind::Unbound => mix_value(hash, TAG_UNBOUND),
-            ValueKind::String => {
-                let string = value.as_lisp_string()?;
-                let bytes = string.as_bytes();
-                // Hashing a prefix would make two long strings with equal
-                // prefixes indistinguishable, losing a real face change.
-                if bytes.len() > MAX_STRING_BYTES {
-                    return None;
-                }
-                mix_value(hash, TAG_STRING);
-                mix_bytes(hash, bytes);
-            }
-            ValueKind::Cons => {
-                mix_value(hash, TAG_CONS);
-                if top + 2 > MAX_VALUE_NODES {
-                    return None;
-                }
-                stack[top] = value.cons_car();
-                top += 1;
-                stack[top] = value.cons_cdr();
-                top += 1;
-            }
-            ValueKind::Float => {
-                let number = value.as_float()?;
-                mix_value(hash, TAG_OPAQUE);
-                mix_value(hash, number.to_bits());
-            }
-            // A window's identity is its meaning: the overlay is scoped to
-            // that window and the object itself carries no face state.
-            ValueKind::Veclike(VecLikeType::Window) => {
-                mix_value(hash, TAG_OPAQUE);
-                mix_value(hash, value.bits() as u64);
-            }
-            // Any other opaque value can be mutated in place (font-specs via
-            // `font-put`, vectors, records, hash tables, markers, …), so its
-            // identity bits cannot prove the rendered face is unchanged.
-            // Keep the canonical full walk instead.
-            _ => return None,
-        }
-    }
-    Some(())
+/// The rows from `start` to `end` show other overlays than before. Positions
+/// before `start` are the same in the old and the new text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OverlayDamage {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    /// Text was added, hidden or replaced, not only colored.
+    pub(crate) moves_text: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FaceOverlayEntry {
-    /// Creation serial: fully equal overlays are ordered by it, so a deleted
-    /// and recreated overlay is a change even at the same span and plist.
-    serial: u64,
-    start: i64,
-    end: i64,
-    fingerprint: u64,
+pub(crate) enum OverlayChange {
+    /// Every retained row looks the same as before.
+    NotShown,
+    Shown(OverlayDamage),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FaceOverlayCoverage {
-    #[default]
-    Unsupported,
-    Entries {
-        count: u8,
-        entries: [FaceOverlayEntry; MAX_FACE_OVERLAYS],
-    },
+impl OverlayDamage {
+    fn add(this: &mut Option<Self>, start: i64, end: i64, moves_text: bool) {
+        *this = Some(match *this {
+            Some(damage) => Self {
+                start: damage.start.min(start),
+                end: damage.end.max(end),
+                moves_text: damage.moves_text | moves_text,
+            },
+            None => Self {
+                start,
+                end,
+                moves_text,
+            },
+        });
+    }
+
+    pub(crate) fn span(self) -> (i64, i64) {
+        (self.start, self.end)
+    }
+
+    pub(crate) fn positions(self) -> EditReplayPositions {
+        EditReplayPositions::new(self.start, self.end, 0)
+    }
+
+    /// The changed text and the changed overlays as one change.
+    pub(crate) fn with_edit(self, edit: EditReplayPositions) -> EditReplayPositions {
+        EditReplayPositions::new(
+            self.start.min(edit.start()),
+            self.end.max(edit.end_new()),
+            edit.delta(),
+        )
+    }
 }
 
-impl FaceOverlayCoverage {
-    pub(crate) fn capture(buffer: &Buffer) -> Self {
-        let overlays = buffer.overlays();
-        // This optimization targets a few moving highlights. Do not add an
-        // unbounded scan to each retained-key collection in diagnostic buffers.
-        if overlays.len() > MAX_FACE_OVERLAYS {
-            return Self::Unsupported;
-        }
-        let mut entries = [FaceOverlayEntry {
-            serial: 0,
-            start: 0,
-            end: 0,
-            fingerprint: 0,
-        }; MAX_FACE_OVERLAYS];
-        let mut count = 0usize;
-        for overlay in overlays.overlays_in_gnu_lists_order() {
-            let Some(mut plist) = overlays.overlay_plist(overlay) else {
-                return Self::Unsupported;
-            };
-            let original_plist = plist;
-            let mut pairs = 0;
-            while !plist.is_nil() {
-                if pairs == MAX_PLIST_PAIRS || !plist.is_cons() {
-                    return Self::Unsupported;
-                }
-                let key = plist.cons_car();
-                let rest = plist.cons_cdr();
-                if !rest.is_cons()
-                    || !matches!(
-                        key.as_bare_symbol_name().as_deref(),
-                        Some("face" | "priority" | "window")
-                    )
-                {
-                    // In particular: no category indirection, display strings,
-                    // invisibility, prefixes or cursor decorations. Unknown
-                    // keys conservatively keep the canonical full walk.
-                    return Self::Unsupported;
-                }
-                plist = rest.cons_cdr();
-                pairs += 1;
-            }
-            let (Some(start), Some(end)) = (
-                overlays.overlay_start_emacs_byte_pos(overlay),
-                overlays.overlay_end_emacs_byte_pos(overlay),
-            ) else {
-                return Self::Unsupported;
-            };
-            let Some(fingerprint) = overlay_plist_fingerprint(original_plist) else {
-                return Self::Unsupported;
-            };
-            let Some(serial) = overlays.overlay_creation_serial(overlay) else {
-                return Self::Unsupported;
-            };
-            entries[count] = FaceOverlayEntry {
-                serial,
-                start: buffer.emacs_byte_pos_to_char_pos_clamped(start).get() as i64,
-                end: buffer.emacs_byte_pos_to_char_pos_clamped(end).get() as i64,
-                fingerprint,
-            };
-            count += 1;
-        }
-        Self::Entries {
-            count: count as u8,
+impl ShownOverlays {
+    pub(crate) fn capture(
+        buffer: &Buffer,
+        window_id: u64,
+        (first, last): (i64, i64),
+        category_property: CategoryProperty<'_>,
+    ) -> Self {
+        let byte = |position: i64| {
+            buffer.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(position.max(0) as usize))
+        };
+        let char = |position| buffer.emacs_byte_pos_to_char_pos_clamped(position).get() as i64;
+        let mut entries: Vec<Entry> = if buffer.overlays().is_empty() {
+            Vec::new()
+        } else {
+            buffer
+                .overlays()
+                .shown_overlays(
+                    EmacsByteRange::new(byte(first), byte(last.max(first))),
+                    window_id,
+                    category_property,
+                )
+                .into_iter()
+                .map(|overlay| Entry {
+                    start: char(overlay.range.start()),
+                    end: char(overlay.range.end()),
+                    serial: overlay.serial,
+                    content: overlay.content,
+                    moves_text: overlay.moves_text,
+                })
+                .collect()
+        };
+        entries.sort_unstable_by_key(Entry::order);
+        Self {
+            window_id,
+            first,
+            last,
+            overlay_tick: buffer.overlay_modified_tick(),
+            chars_tick: buffer.chars_modified_tick(),
             entries,
         }
     }
 
-    /// Char range to rewalk, localized to the entries whose span or plist
-    /// fingerprint differs between the retained and current generations.
-    ///
-    /// `viewport_start` is the first character of the body rows: damage above
-    /// it is clamped away, and a change that ends before it declines the
-    /// replay so the caller can keep its canonical layout.
-    pub(crate) fn damage(self, current: Self, viewport_start: i64) -> Option<(i64, i64)> {
-        let Self::Entries {
-            count: previous_count,
-            entries: previous,
-        } = self
-        else {
-            return None;
+    /// Whether a capture of the same range would give the same answer.
+    pub(crate) fn is_current(&self, buffer: &Buffer, range: (i64, i64)) -> bool {
+        (self.first, self.last) == range
+            && self.overlay_tick == buffer.overlay_modified_tick()
+            && self.chars_tick == buffer.chars_modified_tick()
+    }
+
+    /// Compare the overlays with the live ones. `edit` covers everything that
+    /// changed in the text in the meantime.
+    pub(crate) fn change_since(
+        &self,
+        buffer: &Buffer,
+        edit: Option<EditReplayPositions>,
+        category_property: CategoryProperty<'_>,
+    ) -> OverlayChange {
+        // Without an edit no position is inside of one.
+        let edit = edit.unwrap_or(EditReplayPositions::new(-1, -1, 0));
+        let start_now = |old: i64| {
+            if old < edit.start() {
+                old
+            } else if old <= edit.end_old() {
+                edit.start()
+            } else {
+                old + edit.delta()
+            }
         };
-        let Self::Entries {
-            count: current_count,
-            entries: current,
-        } = current
-        else {
-            return None;
+        let end_now = |old: i64| {
+            if old < edit.start() {
+                old
+            } else {
+                old.max(edit.end_old()) + edit.delta()
+            }
         };
-        let mut matched = [false; MAX_FACE_OVERLAYS];
-        let mut damage: Option<(i64, i64)> = None;
-        let mut add = |span: (i64, i64)| {
-            damage = Some(match damage {
-                Some((start, end)) => (start.min(span.0), end.max(span.1)),
-                None => span,
-            });
-        };
-        for index in 0..current_count as usize {
-            let entry = current[index];
-            let mut found = false;
-            for (slot, retained) in matched.iter_mut().zip(previous.iter()) {
-                if !*slot && *retained == entry {
-                    *slot = true;
-                    found = true;
-                    break;
+        let live = Self::capture(
+            buffer,
+            self.window_id,
+            (start_now(self.first), end_now(self.last)),
+            category_property,
+        );
+        // The rows with changed text are laid out again in any case, so it is
+        // enough to know that an overlay starts or ends somewhere in it.
+        let settle = |mut entry: Entry| {
+            for position in [&mut entry.start, &mut entry.end] {
+                if (edit.start()..=edit.end_new()).contains(position) {
+                    *position = edit.start();
                 }
             }
-            if !found {
-                add((entry.start, entry.end));
+            entry
+        };
+        let mut before: Vec<(Entry, Entry)> = self
+            .entries
+            .iter()
+            .map(|old| {
+                let mut entry = *old;
+                entry.start = start_now(old.start);
+                entry.end = start_now(old.end);
+                (entry, *old)
+            })
+            .collect();
+        let mut after: Vec<(Entry, Entry)> = live
+            .entries
+            .iter()
+            .map(|new| (settle(*new), *new))
+            .collect();
+        before.sort_unstable_by_key(|(entry, _)| entry.order());
+        after.sort_unstable_by_key(|(entry, _)| entry.order());
+
+        let mut damage = None;
+        let mut same = Vec::with_capacity(before.len().min(after.len()));
+        let mut gone = Vec::new();
+        let mut added = Vec::new();
+        let look = |entry: &Entry| (entry.start, entry.end, entry.content);
+        let (mut b, mut a) = (0, 0);
+        while b < before.len() || a < after.len() {
+            match (before.get(b), after.get(a)) {
+                (Some((old, _)), Some((new, _)))
+                    if old.content.is_some() && look(old) == look(new) =>
+                {
+                    same.push((before[b].1, after[a].1));
+                    b += 1;
+                    a += 1;
+                }
+                (Some((old, raw)), Some((new, _))) if look(old) <= look(new) => {
+                    gone.push(*raw);
+                    b += 1;
+                }
+                (Some((_, raw)), None) => {
+                    gone.push(*raw);
+                    b += 1;
+                }
+                (_, Some((_, raw))) => {
+                    added.push(*raw);
+                    a += 1;
+                }
+                (None, None) => break,
             }
         }
-        for (index, retained) in previous.iter().enumerate().take(previous_count as usize) {
-            if !matched[index] {
-                add((retained.start, retained.end));
+
+        // Precedence ties go to the overlay made last.
+        same.sort_unstable_by_key(|(old, _)| old.serial);
+        let in_order = same
+            .windows(2)
+            .all(|pair| pair[0].1.serial < pair[1].1.serial);
+        for (old, new) in &same {
+            if !in_order && old.serial != new.serial {
+                gone.push(*old);
+                added.push(*new);
+            } else if (old.start == edit.end_old()) != (new.start == edit.end_new())
+                || (old.end == edit.end_old()) != (new.end == edit.end_new())
+            {
+                // The edit made it start or end at the first unchanged
+                // character, or no longer do so. Its strings go with that.
+                OverlayDamage::add(
+                    &mut damage,
+                    edit.start(),
+                    edit.end_new() + 1,
+                    new.moves_text,
+                );
             }
         }
-        let (start, end) = damage?;
-        if end < viewport_start {
-            return None;
-        }
-        Some((start.max(viewport_start), end))
-    }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn coverage(entries: &[(u64, i64, i64, u64)]) -> FaceOverlayCoverage {
-        let mut slots = [FaceOverlayEntry {
-            serial: 0,
-            start: 0,
-            end: 0,
-            fingerprint: 0,
-        }; MAX_FACE_OVERLAYS];
-        for (slot, (serial, start, end, fingerprint)) in slots.iter_mut().zip(entries) {
-            *slot = FaceOverlayEntry {
-                serial: *serial,
-                start: *start,
-                end: *end,
-                fingerprint: *fingerprint,
+        let mut draw_again = |entry: &Entry, start: i64, end: i64| {
+            if start < end || entry.moves_text {
+                // Its strings appear before the character it ends at.
+                let end = end + i64::from(entry.moves_text);
+                OverlayDamage::add(&mut damage, start, end, entry.moves_text);
+            }
+        };
+        gone.sort_unstable_by_key(|entry| entry.serial);
+        added.sort_unstable_by_key(|entry| entry.serial);
+        for old in &gone {
+            let (start, end) = (start_now(old.start), end_now(old.end));
+            let new = added
+                .binary_search_by_key(&old.serial, |entry| entry.serial)
+                .ok()
+                .map(|index| &added[index]);
+            // Growing or shrinking a region changes the characters it gained
+            // or lost, and those where its rank depends on what moved: of two
+            // overlays the one that starts later wins, then the shorter one.
+            let others = || {
+                let before = self.entries.iter().map(|entry| Entry {
+                    start: start_now(entry.start),
+                    end: end_now(entry.end),
+                    ..*entry
+                });
+                before
+                    .chain(live.entries.iter().copied())
+                    .filter(|entry| entry.serial != old.serial)
             };
+            match new {
+                Some(new) if old.content.is_none() || old.content != new.content => {
+                    draw_again(old, start, end);
+                    draw_again(new, new.start, new.end);
+                }
+                Some(new) if start == new.start => {
+                    let low = if others().any(|other| other.start == start) {
+                        start
+                    } else {
+                        end.min(new.end)
+                    };
+                    draw_again(old, low, end.max(new.end));
+                }
+                Some(new) if end == new.end => {
+                    let (low, high) = (start.min(new.start), start.max(new.start));
+                    let high = others()
+                        .filter(|other| (low..=high).contains(&other.start))
+                        .fold(high, |high, other| high.max(other.end));
+                    draw_again(old, low, high);
+                }
+                Some(new) => {
+                    draw_again(old, start, end);
+                    draw_again(new, new.start, new.end);
+                }
+                None => draw_again(old, start, end),
+            }
         }
-        FaceOverlayCoverage::Entries {
-            count: entries.len() as u8,
-            entries: slots,
+        for new in &added {
+            if gone
+                .binary_search_by_key(&new.serial, |entry| entry.serial)
+                .is_err()
+            {
+                draw_again(new, new.start, new.end);
+            }
         }
-    }
-
-    #[test]
-    fn damage_covers_only_the_entry_that_changed() {
-        let previous = coverage(&[(1, 1, 2, 0x11), (2, 50, 51, 0x22)]);
-        let current = coverage(&[(1, 1, 2, 0x11), (2, 60, 61, 0x22)]);
-        assert_eq!(
-            previous.damage(current, 1),
-            Some((50, 61)),
-            "the unchanged far-away overlay must not widen the damage"
-        );
-    }
-
-    #[test]
-    fn damage_is_clamped_to_the_body_start() {
-        let previous = coverage(&[(2, 50, 51, 0x22)]);
-        let current = coverage(&[(2, 60, 61, 0x22)]);
-        assert_eq!(previous.damage(current, 55), Some((55, 61)));
-    }
-
-    #[test]
-    fn a_change_entirely_above_the_viewport_declines() {
-        let previous = coverage(&[(1, 1, 2, 0x11)]);
-        let current = coverage(&[(2, 2, 3, 0x11)]);
-        assert_eq!(previous.damage(current, 10), None);
-    }
-
-    #[test]
-    fn recreated_overlay_at_the_same_span_is_damage() {
-        // Same span and plist, new creation serial: the winning face at an
-        // overlap can change, so the entry is not reusable.
-        let previous = coverage(&[(1, 10, 20, 0x33)]);
-        let current = coverage(&[(2, 10, 20, 0x33)]);
-        assert_eq!(previous.damage(current, 1), Some((10, 20)));
-    }
-
-    #[test]
-    fn identical_coverage_declines() {
-        let coverage = coverage(&[(1, 1, 2, 0x11), (2, 50, 51, 0x22)]);
-        assert_eq!(coverage.damage(coverage, 1), None);
+        match damage {
+            None => OverlayChange::NotShown,
+            Some(damage) => {
+                let start = damage.start.clamp(live.first, live.last);
+                OverlayChange::Shown(OverlayDamage {
+                    start,
+                    end: damage.end.clamp(start, live.last + 1),
+                    moves_text: damage.moves_text,
+                })
+            }
+        }
     }
 }

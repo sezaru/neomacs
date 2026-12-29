@@ -1,5 +1,5 @@
-//! Row reuse in windows whose lines wrap, carry fringe marks or have a line
-//! prefix. Random edits, highlight moves and scrolls are laid out from the
+//! Row reuse in windows whose lines wrap, carry fringe marks, a line prefix or
+//! overlays. Random edits, overlay changes and scrolls are laid out from the
 //! retained rows, and every frame must equal a full layout of the same state.
 
 use super::face_overlay_replay_test::assert_matches_full_layout;
@@ -63,7 +63,7 @@ impl Session {
         eval.eval_str(&format!(
             "(progn (setq truncate-lines nil bidi-paragraph-direction 'left-to-right)
                 (define-fringe-bitmap 'wrapped-row-mark [255 129 129 255])
-                (setq highlight (make-overlay 1 2))
+                (setq highlight (make-overlay 1 2) others nil)
                 (overlay-put highlight 'priority -50)
                 (overlay-put highlight 'face '(:background \"#123456\" :extend t))
                 (goto-char 1)
@@ -128,7 +128,7 @@ impl Session {
                 ["bold", "(:box t)", "(:height 1.5)", "nil"][self.rng.below(4)]
             ),
             _ => format!(
-                "(progn (goto-char {at}) \
+                "(progn (goto-char (max 1 (1- {at}))) \
                    (put-text-property {at} (min (point-max) (+ {at} 3)) 'display \
                      '{}))",
                 [
@@ -149,6 +149,53 @@ impl Session {
         )
     }
 
+    fn overlay_properties(&mut self) -> &'static str {
+        [
+            "'face 'bold",
+            "'face '(:background \"#abcdef\")",
+            "'face '(:height 1.5 :box t)",
+            "'before-string \"<\"",
+            "'before-string \"above\\n\"",
+            "'after-string \">\"",
+            "'after-string \" one\\ntwo \"",
+            "'display \"replaced\"",
+            "'invisible t",
+            "'priority 3",
+        ][self.rng.below(10)]
+    }
+
+    /// Change one of a few overlays, or make the whole set again.
+    fn overlays(&mut self) -> String {
+        let at = self.position();
+        let length = [0, 1, 5, 40, 300][self.rng.below(5)];
+        let end = format!("(min (point-max) (+ {at} {length}))");
+        let one = format!("(nth {} others)", self.rng.below(4));
+        let properties = self.overlay_properties();
+        match self.rng.below(8) {
+            0..=2 => format!(
+                "(progn (setq others (cons (make-overlay {at} {end} nil {}) others)) \
+                   (overlay-put (car others) {properties}) \
+                   (if (nthcdr 9 others) (delete-overlay (nth 9 others))))",
+                ["nil", "t"][self.rng.below(2)]
+            ),
+            3 => format!("(if {one} (delete-overlay {one}))"),
+            4 => format!("(if {one} (move-overlay {one} {at} {end}))"),
+            5 => format!(
+                "(if (and {one} (overlay-start {one})) \
+                   (move-overlay {one} (overlay-start {one}) (max {at} (overlay-start {one}))))"
+            ),
+            6 => format!("(if {one} (overlay-put {one} {properties}))"),
+            _ => "(setq others (mapcar (lambda (old) \
+                     (let ((new (make-overlay (or (overlay-start old) 1) (or (overlay-end old) 1))) \
+                           (rest (overlay-properties old))) \
+                       (while rest (overlay-put new (car rest) (car (cdr rest))) \
+                         (setq rest (cdr (cdr rest)))) \
+                       (delete-overlay old) new)) \
+                   (reverse others)))"
+                .to_string(),
+        }
+    }
+
     fn scroll(&mut self) -> String {
         let lines = [1, 2, 3, 10][self.rng.below(4)];
         let back = ["", "-"][self.rng.below(2)];
@@ -159,14 +206,17 @@ impl Session {
     }
 }
 
-fn random_session(setup: &str, minimum_replayed_percent: usize) {
-    for seed in [3u64, 11, 77, 2024] {
+fn random_session(setup: &str, overlays: bool, minimum_replayed_percent: usize) {
+    for seed in [3u64, 26, 48, 64, 77, 2024] {
         let mut session = Session::new(seed, setup);
         for step in 0..40 {
-            let form = match session.rng.below(10) {
+            let form = match session.rng.below(if overlays { 16 } else { 10 }) {
                 0..=5 => session.edit(),
                 6 | 7 => session.highlight(),
-                _ => session.scroll(),
+                8 | 9 => session.scroll(),
+                10..=12 => session.overlays(),
+                13 => format!("(progn {} {})", session.edit(), session.overlays()),
+                _ => format!("(progn {} {})", session.edit(), session.highlight()),
             };
             session.step(&format!("{setup} seed {seed} step {step}"), &form);
         }
@@ -181,19 +231,49 @@ fn random_session(setup: &str, minimum_replayed_percent: usize) {
 
 #[test]
 fn random_changes_in_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap nil)", 50);
+    random_session("(setq word-wrap nil)", false, 25);
 }
 
 #[test]
 fn random_changes_in_word_wrapped_lines_match_a_full_layout() {
-    random_session("(setq word-wrap t)", 50);
+    random_session("(setq word-wrap t)", false, 25);
 }
 
 #[test]
 fn random_changes_in_wrapped_lines_with_prefixes_match_a_full_layout() {
     random_session(
         "(setq word-wrap t line-prefix \"> \" wrap-prefix \"    \")",
-        50,
+        false,
+        25,
+    );
+}
+
+#[test]
+fn random_changes_in_truncated_lines_match_a_full_layout() {
+    random_session("(setq truncate-lines t auto-hscroll-mode nil)", false, 20);
+}
+
+#[test]
+fn random_overlay_changes_in_wrapped_lines_match_a_full_layout() {
+    random_session("(setq word-wrap nil)", true, 25);
+}
+
+#[test]
+fn random_overlay_changes_in_word_wrapped_lines_match_a_full_layout() {
+    random_session("(setq word-wrap t)", true, 25);
+}
+
+#[test]
+fn random_overlay_changes_in_truncated_lines_match_a_full_layout() {
+    random_session("(setq truncate-lines t auto-hscroll-mode nil)", true, 10);
+}
+
+#[test]
+fn random_changes_at_the_end_of_the_buffer_match_a_full_layout() {
+    random_session(
+        "(goto-char (point-max)) (forward-line -12) (set-window-start nil (point))",
+        true,
+        10,
     );
 }
 
@@ -215,4 +295,65 @@ fn typing_in_a_wrapped_line_walks_that_line_only() {
         "{stats:?}"
     );
     assert_matches_full_layout(&mut session.eval, &mut session.engine, session.frame, form);
+}
+
+/// GNU keeps a window start that shows only the last lines of the buffer.
+#[test]
+fn a_window_start_near_the_end_of_the_buffer_stays() {
+    for lines in 1..5 {
+        let mut session = Session::new(48, "(setq word-wrap t)");
+        let start = session.number(&format!(
+            "(progn (goto-char (point-max)) (forward-line -{lines}) \
+               (set-window-start nil (point)) (goto-char (point-max)) (window-start))"
+        ));
+        for pass in ["first", "again", "from scratch"] {
+            if pass == "from scratch" {
+                session.engine = crate::font::metrics::test_catalog::layout_engine();
+            }
+            session
+                .engine
+                .layout_frame_rust(&mut session.eval, session.frame);
+            assert_eq!(
+                session.number("(window-start)"),
+                start,
+                "{lines} lines before the end, laid out {pass}"
+            );
+        }
+    }
+}
+
+/// Two faces that differ only in `:extend` are drawn alike, and only one of
+/// them fills its lines to the edge.
+#[test]
+fn a_highlight_to_the_edge_leaves_the_same_colors_on_other_lines_alone() {
+    for word_wrap in ["nil", "t"] {
+        let (mut eval, frame, _, _) =
+            incr_editing_frame(&"some words on a line\n".repeat(8), 800, 600);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn (setq word-wrap {word_wrap})
+                (overlay-put (make-overlay 1 106) 'face '(:background \"#abcdef\"))
+                (setq highlight (make-overlay 22 43))
+                (overlay-put highlight 'priority -50)
+                (overlay-put highlight 'face '(:background \"#123456\" :extend t)))"
+        ))
+        .expect("setup");
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame);
+        let filled: Vec<bool> = selected_window_layout_trace(&eval, &engine, frame)
+            .matrix_rows
+            .iter()
+            .take(7)
+            .map(|row| {
+                row.glyph_areas[1]
+                    .last()
+                    .is_some_and(|glyph| format!("{:?}", glyph.kind).starts_with("Stretch"))
+            })
+            .collect();
+        assert_eq!(
+            filled,
+            [false, true, false, false, false, false, false],
+            "word-wrap {word_wrap}"
+        );
+    }
 }

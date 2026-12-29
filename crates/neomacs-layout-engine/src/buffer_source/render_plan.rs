@@ -1685,7 +1685,7 @@ impl BufferSourceOutputSetup {
                 }
             }
             let scroll_positions =
-                (!below_reused && !output_emitter.rows().is_empty()).then(|| {
+                (!last_row_reused && !output_emitter.rows().is_empty()).then(|| {
                     TextWindowRedisplayPositions::from_output_rows(
                         &output_emitter,
                         scroll.new_window_start,

@@ -43,8 +43,9 @@ pub(crate) mod edit_sync;
 pub(crate) mod mode_line_gate;
 mod overlay_damage;
 pub(crate) use buffer_mutation::RetainedBufferMutationRelation;
-use overlay_damage::FaceOverlayCoverage;
-pub(crate) use overlay_damage::face_overlay_aliases_supported;
+pub(crate) use overlay_damage::{
+    OverlayChange, OverlayDamage, ShownOverlays, face_overlay_aliases_supported,
+};
 
 /// How a window's layout was produced this cycle.
 ///
@@ -228,7 +229,6 @@ impl WindowDelta {
         // that decides, so an identical rebuild is not a change.
         aligned.overlay_modified_tick = curr.overlay_modified_tick;
         aligned.overlay_digest = curr.overlay_digest;
-        aligned.face_overlay_coverage = curr.face_overlay_coverage;
         aligned.window_start = curr.window_start;
         let vscroll_change = prev.vscroll.delta_to(curr.vscroll);
         if matches!(vscroll_change, VscrollChange::ContentShift(_)) {
@@ -398,8 +398,6 @@ pub struct RetainedWindowKey {
     /// LSP client re-creates its diagnostics on every change -- and without
     /// this every such rebuild forces a full relayout of the window.
     pub overlay_digest: u64,
-    /// Numeric coverage only; no Lisp objects survive a layout/GC boundary.
-    pub(crate) face_overlay_coverage: FaceOverlayCoverage,
     /// Per-buffer snapshot of active overlay arrows targeting `buffer_id`
     /// (GNU `overlay_arrows_changed_p`, `src/xdisp.c:17098-17135`). Invalidates
     /// windows whose own arrows appear, move, change string/bitmap, or clear
@@ -675,11 +673,6 @@ impl RetainedWindowKey {
             props_modified_tick,
             overlay_modified_tick,
             overlay_digest,
-            face_overlay_coverage: evaluator
-                .buffer_manager()
-                .get(neovm_core::buffer::BufferId(p.buffer_id))
-                .map(FaceOverlayCoverage::capture)
-                .unwrap_or_default(),
             overlay_arrows: crate::display_overlay_arrow::capture_overlay_arrow_key(
                 evaluator,
                 neovm_core::buffer::BufferId(p.buffer_id),
@@ -922,7 +915,6 @@ impl RetainedWindowKey {
             props_modified_tick,
             overlay_modified_tick,
             overlay_digest,
-            face_overlay_coverage,
             overlay_arrows,
             face_change_count,
             display_vars,
@@ -1038,6 +1030,8 @@ pub struct RetainedWindowMatrix {
     /// partial-dirty prefix queries can soundly prove overlay disjointness
     /// across overlay edits (including overlay deletions/moves).
     pub(crate) recorded_overlay_start_bound: RecordedOverlayStartBound,
+    /// The overlays the body rows show, `None` when they are not known.
+    pub(crate) shown_overlays: Option<std::sync::Arc<ShownOverlays>>,
     /// Whether the chrome this matrix carries displayed `%c` / `%C`. GNU's
     /// `w->column_number_displayed`; a column is the one point-dependent
     /// construct the same-row precondition does not pin, so chrome that shows
@@ -1538,6 +1532,10 @@ impl EditReplayPositions {
     #[inline]
     fn start(self) -> i64 {
         self.span_start
+    }
+    #[inline]
+    fn end_new(self) -> i64 {
+        self.span_end_new
     }
     #[inline]
     fn end_old(self) -> i64 {
@@ -2540,32 +2538,16 @@ impl RetainedWindowMatrix {
         self.scroll_replay_for_placement(curr, None, None, live_buffer)
     }
 
-    /// Reuse only rows outside both generations of face-overlay coverage.
-    /// Forward scrolling keeps a clean prefix; backward scrolling walks to a
-    /// clean suffix. Faces can change row heights and box-run boundaries, not
-    /// just colors, so every affected row must be measured again.
-    pub(crate) fn face_overlay_scroll_replay_with_buffer(
+    /// Scroll while the overlays changed too: keep only the rows outside
+    /// `damage`. Scrolling forward keeps the rows above it, scrolling backward
+    /// walks to those below. `curr` has the retained overlay digest.
+    pub(crate) fn overlay_scroll_replay(
         &self,
         curr: &RetainedWindowKey,
+        damage: OverlayDamage,
         live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> Option<ScrollReplay> {
-        if !RetainedWindowKey::trailing_whitespace_unchanged_by_point_motion(&self.key, curr) {
-            return None;
-        }
-        let delta = WindowDelta::between(&self.key, curr);
-        if !delta.overlays_changed
-            || !(delta.window_start_moved || delta.vscroll_change.content_shift_px().is_some())
-            || delta.text_changed
-            || delta.properties_changed
-            || delta.other_changed
-        {
-            return None;
-        }
-        let damage = self
-            .key
-            .face_overlay_coverage
-            .damage(curr.face_overlay_coverage, self.key.window_start)?;
-        self.scroll_replay_for_placement(curr, None, Some(damage), live_buffer)
+        self.scroll_replay_for_placement(curr, None, Some(damage.span()), live_buffer)
     }
 
     /// A shifted prefix for joining with prepared coverage. It is not a
@@ -2582,7 +2564,7 @@ impl RetainedWindowMatrix {
         &self,
         curr: &RetainedWindowKey,
         projected_y: Option<f32>,
-        face_damage: Option<(i64, i64)>,
+        overlay_damage: Option<(i64, i64)>,
         live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> Option<ScrollReplay> {
         if self.validity != MatrixValidity::Valid {
@@ -2593,9 +2575,7 @@ impl RetainedWindowMatrix {
         let eligible = if projected_y.is_some() {
             RetainedWindowKey::row_content_eligible(&self.key, curr)
         } else {
-            // A damage bound is supplied only by the checked face-overlay
-            // entry point above; ordinary scrolling keeps its existing
-            // eligibility rules. Changing `vscroll` requires a guaranteed GUI
+            // Changing `vscroll` requires a guaranteed GUI
             // non-minibuffer `VscrollChange::ContentShift` and materialized
             // window regions so bottom clipping is exact. With
             // `display-line-numbers` enabled (GNU `src/xdisp.c:21830`,
@@ -2615,7 +2595,7 @@ impl RetainedWindowMatrix {
                 crate::types::DisplayLineNumbersMode::Relative
                 | crate::types::DisplayLineNumbersMode::Visual => false,
             };
-            (face_damage.is_some() || RetainedWindowKey::scroll_eligible(&self.key, curr))
+            RetainedWindowKey::scroll_eligible(&self.key, curr)
                 && (vscroll_change.is_unchanged()
                     || (vscroll_shift.is_some()
                         && self.display_snapshot.regions_materialized
@@ -2659,7 +2639,7 @@ impl RetainedWindowMatrix {
                 // the reused tail; let full layout rebuild cleanly.
                 return None;
             }
-            let first_clean = if let Some((_, end)) = face_damage {
+            let first_clean = if let Some((_, end)) = overlay_damage {
                 // A suffix row and its preceding source character must both
                 // be outside the old and new overlay spans (box boundaries).
                 body.iter()
@@ -2724,7 +2704,7 @@ impl RetainedWindowMatrix {
         }
         let new_first_y = body[0].1.pixel_y + vscroll_delta;
         let dvpos = projected_y.unwrap_or(new_first_y) - body[s].1.pixel_y;
-        let mut reuse_end = if let Some((start, _)) = face_damage {
+        let mut reuse_end = if let Some((start, _)) = overlay_damage {
             // The next row's source start bounds even a row ending in a
             // display replacement. Include the predecessor for box-run end
             // ownership, which depends on the following character's face.
@@ -3013,6 +2993,35 @@ impl RetainedWindowMatrix {
             .iter()
             .find(|snap| snap.row == matrix_row_idx as i64)
             .and_then(|snap| snap.truncated_end_buffer_pos)
+    }
+
+    /// The characters that the body rows depend on, from the one before the
+    /// first row, where a box may start, to the one after the last.
+    pub(crate) fn shown_char_range(
+        key: &RetainedWindowKey,
+        matrix: &GlyphMatrix,
+        snapshot: &neovm_core::window::WindowDisplaySnapshot,
+    ) -> Option<(i64, i64)> {
+        let mut body = matrix
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.enabled && !Self::is_chrome_role(row.role));
+        let first = body.next()?;
+        let (index, last) = body.next_back().unwrap_or(first);
+        let end = if last.ends_at_zv {
+            key.buffer_size
+        } else {
+            let hidden_end = snapshot
+                .rows
+                .iter()
+                .find(|row| row.row == index as i64)
+                .and_then(|row| row.truncated_end_buffer_pos)
+                .map_or(0, |end| end.to_char_pos().get() as i64);
+            hidden_end.max(last.end_charpos as i64) + 1
+        };
+        let start = key.window_start.min(first.1.start_charpos as i64) - 1;
+        Some((start, end.max(start)))
     }
 
     /// The body rows in matrix order, `None` when one of them cannot be reused
@@ -3400,32 +3409,49 @@ impl RetainedWindowMatrix {
         )
     }
 
-    /// The text and its properties are unchanged. Rewalk the union of ALL old
-    /// and new face-overlay spans, then synchronize with unchanged rows. Never
-    /// use the monospace proof: a face can change font metrics and row height.
-    pub(crate) fn face_overlay_replay(&self, curr: &RetainedWindowKey) -> Option<ScrollReplay> {
-        let delta = WindowDelta::between(&self.key, curr);
-        if !delta.overlays_changed
-            || delta.text_changed
-            || delta.properties_changed
-            || delta.window_start_moved
-            || !delta.vscroll_change.is_unchanged()
-            || delta.other_changed
-        {
+    /// Walk the rows in `damage`, whose overlays changed, and synchronize with
+    /// the unchanged rows below. The text did not change. `curr` has the
+    /// retained overlay digest. Never use the monospace proof: a face can
+    /// change font metrics and row height.
+    pub(crate) fn overlay_replay(
+        &self,
+        curr: &RetainedWindowKey,
+        damage: OverlayDamage,
+    ) -> Option<ScrollReplay> {
+        if !WindowDelta::between(&self.key, curr).only_point_moved_at_most() {
             return None;
         }
-        let (start, end) = self
-            .key
-            .face_overlay_coverage
-            .damage(curr.face_overlay_coverage, self.key.window_start)?;
         self.localized_replay_with_source_proof(
             curr,
-            EditReplayPositions::new(start, end, 0),
+            damage.positions(),
             edit_sync::BelowReuse::Sync {
                 prove_fallback: false,
             },
             || EditReplaySourceProof::Rejected,
         )
+    }
+
+    /// [`Self::overlay_replay`] together with a text edit.
+    pub(crate) fn edit_and_overlay_replay(
+        &self,
+        curr: &RetainedWindowKey,
+        edit: EditReplayPositions,
+        damage: OverlayDamage,
+        synchronize: bool,
+    ) -> Option<ScrollReplay> {
+        if !RetainedWindowKey::edit_eligible(&self.key, curr) {
+            return None;
+        }
+        let below = if synchronize {
+            edit_sync::BelowReuse::Sync {
+                prove_fallback: false,
+            }
+        } else {
+            edit_sync::BelowReuse::Off
+        };
+        self.localized_replay_with_source_proof(curr, damage.with_edit(edit), below, || {
+            EditReplaySourceProof::Rejected
+        })
     }
 
     fn localized_replay_with_source_proof(
@@ -4095,6 +4121,10 @@ pub(crate) mod lazy_proof_test_support;
 #[cfg(test)]
 #[path = "incremental_layout/tests/buffer_mutation_test.rs"]
 mod buffer_mutation_tests;
+
+#[cfg(test)]
+#[path = "incremental_layout/tests/overlay_damage_test.rs"]
+mod overlay_damage_tests;
 
 #[cfg(test)]
 #[path = "incremental_layout/tests/retained_face_gather_boundary_test.rs"]

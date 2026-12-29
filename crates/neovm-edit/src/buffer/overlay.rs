@@ -447,6 +447,20 @@ impl std::ops::Deref for OverlaySnapshot {
     }
 }
 
+/// An overlay as far as the glyphs of a window can depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownOverlay {
+    pub range: EmacsByteRange,
+    /// Creation order, which breaks precedence ties.
+    pub serial: u64,
+    /// Hash of every property that redisplay reads, including those that come
+    /// from its `category`. `None` when a value holds an object that Lisp can
+    /// write into without touching the overlay, such as a font-spec.
+    pub content: Option<u64>,
+    /// Whether it adds, hides or replaces text instead of only coloring it.
+    pub moves_text: bool,
+}
+
 /// One overlay's contribution to the commutative content hash. A category
 /// indirection cannot be hashed from the overlay alone.
 #[derive(Clone, Copy)]
@@ -2642,6 +2656,77 @@ impl OverlayList {
         OverlayContentComponent::Hashable(hasher.finish())
     }
 
+    /// The overlays that window `window_id` shows and that overlap or touch
+    /// `range`, for comparing two redisplays. `category_property` looks up a
+    /// property of a `category` symbol.
+    pub fn shown_overlays(
+        &self,
+        range: EmacsByteRange,
+        window_id: u64,
+        category_property: impl Fn(SymId, SymId) -> Option<Value>,
+    ) -> Vec<ShownOverlay> {
+        let query = EmacsByteRange::new(
+            EmacsBytePos::new(range.start().get().saturating_sub(1)),
+            EmacsBytePos::new(range.end().get().saturating_add(1)),
+        );
+        self.index
+            .overlays_in_region_iter(query, query.end())
+            .filter(|overlay| overlay_applies_to_window(*overlay, Some(window_id)))
+            .filter_map(|overlay| {
+                let range = self.index.range(overlay)?;
+                let data = overlay.as_overlay_data()?;
+                let (content, moves_text) = Self::shown_content(data.plist, &category_property);
+                Some(ShownOverlay {
+                    range,
+                    serial: data.serial.get(),
+                    content,
+                    moves_text,
+                })
+            })
+            .collect()
+    }
+
+    fn shown_content(
+        plist: Value,
+        category_property: &impl Fn(SymId, SymId) -> Option<Value>,
+    ) -> (Option<u64>, bool) {
+        let mut hasher = rustc_hash::FxHasher::default();
+        let mut by_content = true;
+        let mut moves_text = false;
+        let mut cursor = plist;
+        while cursor.is_cons() {
+            let key = cursor.cons_car();
+            let rest = cursor.cons_cdr();
+            if !rest.is_cons() {
+                break;
+            }
+            let value = rest.cons_car();
+            match OverlayPropertyRelevance::of(key) {
+                OverlayPropertyRelevance::Rendered => {
+                    hash_value_content(key, 0, &mut hasher);
+                    by_content &= hash_value_content(value, 0, &mut hasher);
+                    moves_text |= !value.is_nil() && moves_text_property(key);
+                }
+                OverlayPropertyRelevance::CategoryIndirection => {
+                    hash_value_content(value, 0, &mut hasher);
+                    let category = value.as_bare_symbol_id();
+                    for property in RENDERED_OVERLAY_PROPERTIES {
+                        let value = category
+                            .and_then(|category| category_property(category, property.id()))
+                            .unwrap_or(Value::NIL);
+                        by_content &= hash_value_content(value, 0, &mut hasher);
+                        moves_text |=
+                            !value.is_nil() && moves_text_property(Value::symbol(property));
+                    }
+                }
+                OverlayPropertyRelevance::Unrendered => {}
+            }
+            cursor = rest.cons_cdr();
+        }
+        let content = by_content.then(|| std::hash::Hasher::finish(&hasher));
+        (content, moves_text)
+    }
+
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn overlays_in_accessible_emacs_byte_range(
         &self,
@@ -3928,8 +4013,11 @@ enum OverlayPropertyRelevance {
 ///
 /// Fixed `WellKnown` identities, as GNU compares against `Qface` and friends:
 /// no obarray lookup, and nothing a pdump load can make stale.
-const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 12] = [
+const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 13] = [
     WellKnown::Face,
+    // Every font-lock and comint buffer reads it as another name for `face`
+    // (`char-property-alias-alist`).
+    WellKnown::FontLockFace,
     WellKnown::Display,
     WellKnown::Invisible,
     WellKnown::BeforeString,
@@ -3942,6 +4030,19 @@ const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 12] = [
     WellKnown::MouseFace,
     WellKnown::NeomacsCursorEffect,
 ];
+
+fn moves_text_property(key: Value) -> bool {
+    [
+        WellKnown::Display,
+        WellKnown::Invisible,
+        WellKnown::BeforeString,
+        WellKnown::AfterString,
+        WellKnown::LinePrefix,
+        WellKnown::WrapPrefix,
+    ]
+    .into_iter()
+    .any(|property| key.bits() == Value::symbol(property).bits())
+}
 
 impl OverlayPropertyRelevance {
     #[inline]
@@ -3957,15 +4058,19 @@ impl OverlayPropertyRelevance {
     }
 }
 
-fn hash_value_content(value: Value, depth: u32, hasher: &mut rustc_hash::FxHasher) {
+/// Returns whether all of `value` was folded by content. Where it was not, an
+/// equal hash only says that the same object is still there, not that nobody
+/// wrote into it.
+fn hash_value_content(value: Value, depth: u32, hasher: &mut rustc_hash::FxHasher) -> bool {
     use neovm_value::value::ValueKind;
     use std::hash::Hasher;
 
     const MAX_DEPTH: u32 = 32;
     if depth > MAX_DEPTH {
         hasher.write_u64(value.bits() as u64);
-        return;
+        return false;
     }
+    let mut by_content = true;
     match value.kind() {
         ValueKind::Nil => hasher.write_u8(1),
         ValueKind::T => hasher.write_u8(2),
@@ -3990,7 +4095,10 @@ fn hash_value_content(value: Value, depth: u32, hasher: &mut rustc_hash::FxHashe
                     // an honest rebuild.
                     hasher.write_u64(s.intervals().mutation_tick());
                 }
-                None => hasher.write_u64(value.bits() as u64),
+                None => {
+                    hasher.write_u64(value.bits() as u64);
+                    by_content = false;
+                }
             }
         }
         ValueKind::Cons => {
@@ -3999,21 +4107,27 @@ fn hash_value_content(value: Value, depth: u32, hasher: &mut rustc_hash::FxHashe
             // Iterative along the cdr so a long plist cannot recurse deeply.
             let mut seen = 0u32;
             while cursor.is_cons() && seen < 4096 {
-                hash_value_content(cursor.cons_car(), depth + 1, hasher);
+                by_content &= hash_value_content(cursor.cons_car(), depth + 1, hasher);
                 cursor = cursor.cons_cdr();
                 seen += 1;
             }
             if !cursor.is_nil() {
-                hash_value_content(cursor, depth + 1, hasher);
+                by_content &= hash_value_content(cursor, depth + 1, hasher);
             }
         }
-        // Floats, vectors, records, buffers, markers, hash tables and anything
+        ValueKind::Float => {
+            hasher.write_u8(8);
+            hasher.write_u64(value.xfloat().to_bits());
+        }
+        // Vectors, records, buffers, markers, hash tables and anything
         // else fold in by identity: a rebuilt one differs, which escalates.
         _ => {
             hasher.write_u8(7);
             hasher.write_u64(value.bits() as u64);
+            by_content = value.as_window_id().is_some();
         }
     }
+    by_content
 }
 
 #[doc(hidden)]

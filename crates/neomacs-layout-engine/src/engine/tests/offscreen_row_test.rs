@@ -3744,7 +3744,10 @@ fn check_active_capture_reversal(rich: bool, fractional: bool, prepared: bool, p
     let mut fresh = crate::font::metrics::test_catalog::layout_engine();
     fresh.layout_frame_rust(&mut eval, frame);
     assert!(
-        visible == selected_window_layout_trace(&eval, &fresh, frame),
+        same_on_screen(
+            &visible,
+            &selected_window_layout_trace(&eval, &fresh, frame)
+        ),
         "visible layout must match fresh layout"
     );
 }
@@ -4140,7 +4143,10 @@ fn check_short_urgent_backward_bridge(rich: bool) {
     let mut fresh = crate::font::metrics::test_catalog::layout_engine();
     fresh.layout_frame_rust(&mut eval, frame);
     assert!(
-        visible == selected_window_layout_trace(&eval, &fresh, frame),
+        same_on_screen(
+            &visible,
+            &selected_window_layout_trace(&eval, &fresh, frame)
+        ),
         "visible geometry must match a fresh layout"
     );
 }
@@ -4377,7 +4383,10 @@ fn check_paused_capture_resume(rich: bool, backward: bool, mutation: PausedCaptu
     let mut fresh = crate::font::metrics::test_catalog::layout_engine();
     fresh.layout_frame_rust(&mut eval, frame);
     assert!(
-        visible == selected_window_layout_trace(&eval, &fresh, frame),
+        same_on_screen(
+            &visible,
+            &selected_window_layout_trace(&eval, &fresh, frame)
+        ),
         "visible geometry must match fresh layout after resuming"
     );
 }

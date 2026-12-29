@@ -3419,6 +3419,20 @@ struct BackendLayoutTrace {
 /// `display_strings` glyph in a [`BackendLayoutTrace`].
 type DisplayStringGlyphTrace = (i64, i64, i64, LispCharPos1, Option<String>, usize, u32);
 
+/// Whether two windows look the same. The number of rows a window has room for
+/// follows the smallest font its engine has opened, and the mode line comes
+/// after them all, so its index may differ.
+fn same_on_screen(left: &BackendLayoutTrace, right: &BackendLayoutTrace) -> bool {
+    let placed = |trace: &BackendLayoutTrace| {
+        let mut trace = trace.clone();
+        if let Some(mode_line) = trace.output_rows.last_mut() {
+            mode_line.row = 0;
+        }
+        trace
+    };
+    placed(left) == placed(right)
+}
+
 fn selected_window_layout_trace(
     eval: &Context,
     engine: &LayoutEngine,

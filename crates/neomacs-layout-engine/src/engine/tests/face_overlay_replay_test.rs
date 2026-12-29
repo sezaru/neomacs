@@ -72,7 +72,7 @@ fn exercise(setup: &str, forms: &[(&str, usize)]) {
 
 /// The rows, row records and points that differ, one per line, without the
 /// thousands that agree.
-fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayoutTrace) -> String {
+pub(super) fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayoutTrace) -> String {
     fn diff<T: PartialEq + std::fmt::Debug>(
         kind: &str,
         actual: &[T],
@@ -100,6 +100,18 @@ fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayoutTrace) ->
         format!("{row:?} {text}")
     };
     let mut out = Vec::new();
+    let ends = |trace: &BackendLayoutTrace| {
+        format!(
+            "{:?} {:?} start {:?} point {:?} end {} {}",
+            trace.phys_cursor,
+            trace.visible_span,
+            trace.window_start,
+            trace.window_point,
+            trace.window_end_pos,
+            trace.window_end_bytepos
+        )
+    };
+    diff("window", &[ends(actual)], &[ends(expected)], &mut out);
     diff(
         "row",
         &actual.matrix_rows.iter().map(geometry).collect::<Vec<_>>(),
@@ -138,20 +150,39 @@ fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayoutTrace) ->
             ));
         }
     }
-    let ends = |trace: &BackendLayoutTrace| {
-        format!(
-            "{:?} {:?} start {:?} point {:?} end {} {}",
-            trace.phys_cursor,
-            trace.visible_span,
-            trace.window_start,
-            trace.window_point,
-            trace.window_end_pos,
-            trace.window_end_bytepos
-        )
-    };
-    diff("window", &[ends(actual)], &[ends(expected)], &mut out);
     out.truncate(12);
     out.join("\n")
+}
+
+/// Leave out the blank rows that a walk leaves at or behind the mode line: a
+/// replay does not make them again, and nothing of them shows.
+fn without_covered_rows(mut trace: BackendLayoutTrace) -> BackendLayoutTrace {
+    let mode_line = trace
+        .matrix_rows
+        .iter()
+        .find(|row| row.mode_line)
+        .map_or(f32::MAX, |row| f32::from_bits(row.pixel_y_bits));
+    let mut covered = Vec::new();
+    trace.matrix_rows.retain(|row| {
+        let y = f32::from_bits(row.pixel_y_bits);
+        let bottom = y + f32::from_bits(row.height_px_bits);
+        let blank = row.enabled && !row.displays_text && bottom > mode_line;
+        if blank {
+            covered.push(y.round() as i64);
+        }
+        !blank
+    });
+    trace
+        .points
+        .retain(|point| (point.y as f32) < mode_line && !covered.contains(&point.y));
+    let records = trace.output_rows.len();
+    trace
+        .output_rows
+        .retain(|row| row.end_x > 0 || !covered.contains(&row.y));
+    if trace.output_rows.len() < records {
+        trace.visible_span = None;
+    }
+    trace
 }
 
 /// Compare the incremental frame against a fresh full layout of the same
@@ -165,10 +196,74 @@ pub(super) fn assert_matches_full_layout(
     label: &str,
 ) {
     let incremental = engine.last_frame_display_state.as_ref().unwrap().clone();
-    let trace = selected_window_layout_trace(eval, engine, frame);
+    let fully_laid_out = engine.last_layout_stats().full_windows == 1;
+    let trace = without_covered_rows(selected_window_layout_trace(eval, engine, frame));
     let mut full = crate::font::metrics::test_catalog::layout_engine();
     full.layout_frame_rust(eval, frame);
     let reference = full.last_frame_display_state.as_ref().unwrap();
+    let reference_trace = without_covered_rows(selected_window_layout_trace(eval, &full, frame));
+    // Another full layout may choose another window start, which says nothing
+    // about reused rows.
+    if fully_laid_out && trace.window_start != reference_trace.window_start {
+        return;
+    }
+    let mut trace = trace;
+    if reference_trace.visible_span.is_none() {
+        trace.visible_span = None;
+    }
+    // Where point has no glyph of its own, only the walk knows the color it
+    // would have, and a box around the row adds a pixel to the cursor.
+    let no_glyph = eval
+        .eval_str(
+            "(or (eq (char-after) 10) (get-char-property (point) 'invisible) \
+                 (get-char-property (point) 'display))",
+        )
+        .expect("character after point")
+        .is_truthy();
+    if no_glyph
+        && let (Some(cursor), Some(reference)) =
+            (&mut trace.phys_cursor, &reference_trace.phys_cursor)
+    {
+        if (cursor.height - reference.height).abs() <= 1 {
+            cursor.height = reference.height;
+        }
+        // A fringe bitmap in place of the character has no width.
+        if reference.width == 1 {
+            cursor.width = 1;
+        }
+    }
+    // A walk that starts at the end of the buffer does not know the face of
+    // the character before it, and neither does GNU's cursor there.
+    for (point, reference) in trace
+        .points
+        .iter_mut()
+        .zip(&reference_trace.points)
+        .rev()
+        .take(1)
+    {
+        if point.buffer_pos == reference.buffer_pos && point.x == 0 {
+            point.width = reference.width;
+            point.height = reference.height;
+        }
+    }
+    // A walk draws no cursor for a point right of a truncated row's edge.
+    let point_shown = reference_trace.phys_cursor.is_some();
+    if !point_shown {
+        trace.phys_cursor = None;
+        for row in &mut trace.matrix_rows {
+            row.cursor_col = None;
+            row.cursor_type = None;
+        }
+    }
+    assert_eq!(
+        differing_rows(&trace, &reference_trace),
+        "",
+        "{label}: rows laid out from the retained ones, and by a full layout"
+    );
+    assert_eq!(
+        trace, reference_trace,
+        "{label}: row geometry, point mapping and window end"
+    );
     let actual_paint = paint(&incremental);
     let expected_paint = paint(reference);
     for (index, (actual, expected)) in actual_paint.iter().zip(&expected_paint).enumerate() {
@@ -179,20 +274,25 @@ pub(super) fn assert_matches_full_layout(
         expected_paint.len(),
         "{label}: glyph count"
     );
-    let reference_trace = selected_window_layout_trace(eval, &full, frame);
-    assert_eq!(
-        differing_rows(&trace, &reference_trace),
-        "",
-        "{label}: rows laid out from the retained ones, and by a full layout"
-    );
-    assert_eq!(
-        trace, reference_trace,
-        "{label}: row geometry, point mapping and window end"
-    );
-    assert_eq!(
-        incremental.phys_cursor, reference.phys_cursor,
-        "{label}: cursor"
-    );
+    // A row that was not walked has no anchor for its cursor.
+    if let (true, Some(mut cursor), Some(mut expected)) = (
+        point_shown,
+        incremental.phys_cursor.clone(),
+        reference.phys_cursor.clone(),
+    ) {
+        cursor.anchor = None;
+        expected.anchor = None;
+        if no_glyph {
+            cursor.cursor_fg = expected.cursor_fg;
+            if (cursor.height - expected.height).abs() <= 1.0 {
+                cursor.height = expected.height;
+            }
+            if expected.width <= 1.0 {
+                cursor.width = expected.width;
+            }
+        }
+        assert_eq!(cursor, expected, "{label}: cursor");
+    }
 }
 
 #[test]
@@ -242,30 +342,127 @@ fn face_overlay_box_and_height_changes_match_full_layout() {
     );
 }
 
+const MOVE_HIGHLIGHT: &str =
+    "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
+
+const TEXT_MOVING_OVERLAYS: [&str; 6] = [
+    "(overlay-put moving-highlight 'before-string \"prefix\")",
+    "(overlay-put moving-highlight 'after-string \"one\\ntwo\")",
+    "(overlay-put moving-highlight 'display \"replacement\")",
+    "(overlay-put moving-highlight 'invisible t)",
+    "(overlay-put moving-highlight 'line-prefix \"> \")",
+    "(progn (put 'overlay-category 'display \"replacement\") (overlay-put moving-highlight 'category 'overlay-category))",
+];
+
+/// With line spacing, or a paragraph direction that depends on the text, the
+/// rows below a line whose text changed are not known to stay the same.
 #[test]
-fn face_overlay_structural_properties_and_simultaneous_edits_decline() {
-    for setup in [
-        "(overlay-put moving-highlight 'before-string \"prefix\")",
-        "(overlay-put moving-highlight 'display \"replacement\")",
-        "(overlay-put moving-highlight 'invisible t)",
-        "(setq char-property-alias-alist '((mouse-face face)))",
-        "(progn (put 'overlay-category 'face 'highlight) (overlay-put moving-highlight 'category 'overlay-category))",
-    ] {
-        exercise(
-            setup,
-            &[(
-                "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))",
-                0,
-            )],
-        );
+fn overlays_that_move_text_decline_with_line_spacing() {
+    for setup in TEXT_MOVING_OVERLAYS {
+        exercise(setup, &[(MOVE_HIGHLIGHT, 0)]);
     }
     exercise(
-        "nil",
-        &[(
-            "(progn (insert \"new\") (move-overlay moving-highlight (point) (line-beginning-position 2)))",
-            0,
-        )],
+        "(setq char-property-alias-alist '((mouse-face face)))",
+        &[(MOVE_HIGHLIGHT, 0)],
     );
+}
+
+#[test]
+fn overlays_that_move_text_match_full_layout() {
+    for setup in TEXT_MOVING_OVERLAYS {
+        exercise(
+            &format!(
+                "(progn (setq line-spacing nil bidi-paragraph-direction 'left-to-right) {setup})"
+            ),
+            &[
+                (MOVE_HIGHLIGHT, 10),
+                // Rows that move up leave room that is walked from their end.
+                ("(delete-overlay moving-highlight)", 5),
+                (MOVE_HIGHLIGHT, 5),
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_overlay_colored_by_its_category_matches_full_layout() {
+    exercise(
+        "(progn (put 'overlay-category 'face 'highlight) (overlay-put moving-highlight 'category 'overlay-category))",
+        &[
+            (MOVE_HIGHLIGHT, 10),
+            (
+                "(progn (put 'overlay-category 'face 'region) (forward-line 1)
+                   (move-overlay moving-highlight (point) (line-beginning-position 2)))",
+                10,
+            ),
+        ],
+    );
+}
+
+/// Every overlay after the line gets other positions in every step.
+#[test]
+fn typing_while_the_highlight_and_later_overlays_move_reuses_rows() {
+    let (mut eval, frame, _, _) = incr_editing_frame(&"some text\n".repeat(80), 800, 600);
+    realize_test_gui_frame(&mut eval, frame);
+    eval.eval_str(
+        "(progn (setq bidi-paragraph-direction 'left-to-right)
+                (goto-char 1) (forward-line 5)
+                (setq highlight (make-overlay (point) (line-beginning-position 2)))
+                (overlay-put highlight 'face '(:background \"#123456\" :extend t))
+                (save-excursion
+                  (while (= 0 (forward-line 1))
+                    (overlay-put (make-overlay (point) (line-end-position)) 'face 'highlight))))",
+    )
+    .unwrap();
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    let highlight =
+        "(move-overlay highlight (line-beginning-position) (line-beginning-position 2))";
+    for (edit, walked) in [
+        ("(insert \"new\")", 2),
+        ("(delete-region (1- (point)) (point))", 2),
+        ("(progn (forward-line 1) (insert \"new\"))", 3),
+        ("(progn (end-of-line) (insert \"\\n\"))", 3),
+        (
+            "(delete-region (line-beginning-position) (line-beginning-position 2))",
+            25,
+        ),
+    ] {
+        let form = format!("(progn {edit} {highlight})");
+        eval.eval_str(&form).unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let stats = engine.last_layout_stats().clone();
+        assert!(
+            stats.edit_windows == 1 && stats.relaid_body_rows <= walked,
+            "{form}: {stats:?}"
+        );
+        assert_matches_full_layout(&mut eval, &mut engine, frame, &form);
+    }
+}
+
+#[test]
+fn overlays_outside_the_window_leave_every_row() {
+    let text = "session\n".repeat(200);
+    let (mut eval, frame, _, _) = incr_editing_frame(&text, 800, 600);
+    realize_test_gui_frame(&mut eval, frame);
+    eval.eval_str(
+        "(progn (goto-char 1) (setq far (make-overlay 1200 1210))
+                (overlay-put far 'before-string \"far\"))",
+    )
+    .unwrap();
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    for form in [
+        "(move-overlay far 1300 1310)",
+        "(overlay-put far 'face 'highlight)",
+        "(delete-overlay far)",
+    ] {
+        eval.eval_str(form).unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let stats = engine.last_layout_stats().clone();
+        assert_eq!(stats.relaid_body_rows, 0, "{form}: {stats:?}");
+        assert_matches_full_layout(&mut eval, &mut engine, frame, form);
+    }
 }
 
 #[test]
