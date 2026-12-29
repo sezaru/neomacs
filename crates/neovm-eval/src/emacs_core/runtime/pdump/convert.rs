@@ -7721,6 +7721,7 @@ fn load_font_slant(s: &DumpFontSlant) -> FontSlant {
 
 fn load_face(decoder: &mut LoadDecoder, df: &DumpFace) -> Face {
     Face {
+        over_default: false,
         // Retained color input is reconstructed from the frame's authoritative
         // Lisp face vectors when its runtime face table is synchronized.
         color_specifications: Default::default(),

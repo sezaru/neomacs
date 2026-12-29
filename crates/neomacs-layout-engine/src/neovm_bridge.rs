@@ -119,10 +119,10 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 use crate::fixed_symbols::X_CURSOR_FORE_PIXEL;
 use crate::fixed_symbols::{
     BAR as BAR_CURSOR_TYPE, CATEGORY as OVERLAY_CATEGORY_PROPERTY, CHARSET as CHARSET_PROPERTY,
-    DEFAULT_FACE as DEFAULT_FACE_NAME, DISPLAY as DISPLAY_TEXT_PROPERTY,
-    FACE as OVERLAY_FACE_PROPERTY, FRINGE_INDICATOR_ALIST, INVISIBLE as INVISIBLE_TEXT_PROPERTY,
-    MODE_LINE_IN_NON_SELECTED_WINDOWS, NEOMACS_CURSOR_EFFECT, NOBREAK_CHAR_ASCII_DISPLAY,
-    PRIORITY as OVERLAY_PRIORITY_PROPERTY, SCROLL_MINIBUFFER_CONSERVATIVELY, X_STRETCH_CURSOR,
+    DISPLAY as DISPLAY_TEXT_PROPERTY, FACE as OVERLAY_FACE_PROPERTY, FRINGE_INDICATOR_ALIST,
+    INVISIBLE as INVISIBLE_TEXT_PROPERTY, MODE_LINE_IN_NON_SELECTED_WINDOWS, NEOMACS_CURSOR_EFFECT,
+    NOBREAK_CHAR_ASCII_DISPLAY, PRIORITY as OVERLAY_PRIORITY_PROPERTY,
+    SCROLL_MINIBUFFER_CONSERVATIVELY, X_STRETCH_CURSOR,
 };
 use neovm_core::emacs_core::intern::WellKnown;
 
@@ -6324,7 +6324,7 @@ impl ResolvedFace {
             self.source_attributes = Some(shared);
             return;
         }
-        let mut merged = source.attributes().merge(overlay);
+        let mut merged = source.attributes().overridden_by(overlay);
         merged.inherit = None;
         merged.doc = None;
         let Some(shared) = resolver.shared_composed_source(merged, Some(&source)) else {
@@ -6531,6 +6531,14 @@ impl OrderedFaceSources {
     }
 }
 
+/// The contribution of a reference to `default`.
+fn default_face_reference() -> NeoFace {
+    NeoFace {
+        over_default: true,
+        ..NeoFace::default()
+    }
+}
+
 /// One resolved face source: its logical attributes plus, when the source is
 /// a single named face folded in this resolver, the shared specification it
 /// was folded into. The identity lets a repeated composition be recognized by
@@ -6597,6 +6605,7 @@ impl UnresolvedFaceComposition {
     fn realize_sources(
         self,
         resolver: &FaceResolver,
+        remapping: Option<BufferFaceRemapping>,
         base: &ResolvedFace,
         sources: &OrderedFaceSources,
     ) -> Option<ResolvedFace> {
@@ -6606,15 +6615,21 @@ impl UnresolvedFaceComposition {
         // A bound TTY has a distinct slot even when no source adds attributes.
         // GUI/unbound resolution retains the inherited face in that case.
         let mut resolved = self
-            .realize(resolver, base)
+            .realize(resolver, remapping, base)
             .or_else(|| resolver.has_tty_realization().then(|| base.clone()))?;
         resolved.require_generic_tty_lookup();
         Some(resolved)
     }
 
-    fn realize(self, resolver: &FaceResolver, base: &ResolvedFace) -> Option<ResolvedFace> {
+    fn realize(
+        self,
+        resolver: &FaceResolver,
+        remapping: Option<BufferFaceRemapping>,
+        base: &ResolvedFace,
+    ) -> Option<ResolvedFace> {
         self.attributes.map(|attributes| {
-            resolver.apply_specified_face_over(base, &attributes, self.identity.as_ref())
+            let base = resolver.base_beneath(remapping, base, &attributes);
+            resolver.apply_specified_face_over(&base, &attributes, self.identity.as_ref())
         })
     }
 }
@@ -8393,6 +8408,24 @@ impl FaceResolver {
         }
     }
 
+    /// What `face` is realized over: `base`, unless a reference to `default`
+    /// in it has replaced everything underneath (GNU `merge_named_face`,
+    /// whose `default` lookup yields a fully specified, remapped vector).
+    fn base_beneath<'base>(
+        &self,
+        remapping: Option<BufferFaceRemapping>,
+        base: &'base ResolvedFace,
+        face: &NeoFace,
+    ) -> std::borrow::Cow<'base, ResolvedFace> {
+        if !face.over_default {
+            return std::borrow::Cow::Borrowed(base);
+        }
+        std::borrow::Cow::Owned(match remapping {
+            Some(remapping) => self.resolve_remapped_default_face(remapping),
+            None => (*self.default_face).clone(),
+        })
+    }
+
     fn apply_specified_face_over(
         &self,
         base: &ResolvedFace,
@@ -8516,15 +8549,11 @@ impl FaceResolver {
         if depth > 40 {
             return std::sync::Arc::new(NeoFace::default());
         }
-        if name == "default" && depth > 0 {
-            return std::sync::Arc::new(NeoFace::default());
+        if name == "default" {
+            return std::sync::Arc::new(default_face_reference());
         }
-        // `default` folds differently per depth, so only ordinary names are
-        // shared; invalid names stay unmemoized to keep per-lookup
-        // diagnostics.
-        if name != "default"
-            && let Some(shared) = self.cached_named_overlay_spec(name)
-        {
+        // Invalid names stay unmemoized to keep per-lookup diagnostics.
+        if let Some(shared) = self.cached_named_overlay_spec(name) {
             return shared;
         }
 
@@ -8538,11 +8567,7 @@ impl FaceResolver {
         };
         let folded =
             self.resolve_face_overlay_spec(face, depth, FaceReferenceDiagnostics::Suppress);
-        if name != "default" {
-            self.record_named_overlay_spec(name, folded)
-        } else {
-            std::sync::Arc::new(folded)
-        }
+        self.record_named_overlay_spec(name, folded)
     }
 
     fn resolve_face_overlay_spec(
@@ -8867,6 +8892,18 @@ impl FaceResolver {
             return None;
         }
 
+        // Inside `default`'s own remapping the name stands for the definition
+        // the result is realized over anyway.
+        if name == "default" {
+            return Some(FaceSpecContribution::anonymous(
+                if remap_stack.iter().any(|active| active == name) {
+                    NeoFace::default()
+                } else {
+                    default_face_reference()
+                },
+            ));
+        }
+
         let alist_bits = remapping.alist().map_or(0, Value::bits);
 
         // A fold recorded for this exact alist object already encodes that
@@ -8900,16 +8937,6 @@ impl FaceResolver {
             if remapped.is_some() {
                 return remapped;
             }
-        }
-
-        // Every logical composition is ultimately realized over the already
-        // resolved buffer default.  GNU therefore treats an inherited
-        // `default` here as a merge point, not as a second fully specified
-        // face.  Re-merging its weight/colors into each named source would
-        // let a higher-priority `italic` overlay erase a lower-priority
-        // `bold` text face.
-        if name == "default" {
-            return Some(FaceSpecContribution::anonymous(NeoFace::default()));
         }
 
         // Reaching here means the name's own remapping `assq` missed above,
@@ -9072,7 +9099,11 @@ impl FaceResolver {
             FaceReferenceDiagnostics::Report,
         )
         .map(|contribution| {
-            self.apply_specified_face_over(base, &contribution.face, contribution.identity.as_ref())
+            self.apply_specified_face_over(
+                &self.base_beneath(Some(remapping), base, &contribution.face),
+                &contribution.face,
+                contribution.identity.as_ref(),
+            )
         })
     }
 
@@ -9103,7 +9134,11 @@ impl FaceResolver {
             FaceReferenceDiagnostics::Suppress,
         )
         .map(|contribution| {
-            self.apply_specified_face_over(base, &contribution.face, contribution.identity.as_ref())
+            self.apply_specified_face_over(
+                &self.base_beneath(Some(remapping), base, &contribution.face),
+                &contribution.face,
+                contribution.identity.as_ref(),
+            )
         })
     }
 
@@ -9271,7 +9306,7 @@ impl FaceResolver {
             }
         });
         composition
-            .realize_sources(self, base, sources)
+            .realize_sources(self, Some(remapping), base, sources)
             .map(|mut face| {
                 face.frame_font = self.uses_frame_font(&face);
                 face
@@ -9296,16 +9331,16 @@ impl FaceResolver {
         // `default` returns the definition unchanged (`merge_named_face`
         // assq miss, src/xfaces.c:3269-3295). Answer the common case with the
         // assq alone and skip the anonymous composition probe entirely.
-        if Self::buffer_face_remapping_specs(remapping, "default").is_none() {
+        let Some(specs) = Self::buffer_face_remapping_specs(remapping, "default") else {
             return (*self.default_face).clone();
-        }
-        let mut remap_stack = Vec::new();
+        };
+        let mut remap_stack = vec!["default".to_string()];
         self.resolve_buffer_face_value_overlay_spec_inner(
             remapping,
-            &Value::symbol(&DEFAULT_FACE_NAME),
+            &specs,
             &mut remap_stack,
             0,
-            FaceReferenceDiagnostics::Report,
+            FaceReferenceDiagnostics::Suppress,
         )
         .map(|contribution| {
             self.apply_specified_face_over(
@@ -9325,7 +9360,7 @@ impl FaceResolver {
         self.resolve_face_value_overlay_spec(*val, 0, FaceReferenceDiagnostics::Report)
             .map(|contribution| {
                 let mut resolved = self.apply_specified_face_over(
-                    base,
+                    &self.base_beneath(None, base, &contribution.face),
                     &contribution.face,
                     contribution.identity.as_ref(),
                 );
@@ -9345,7 +9380,7 @@ impl FaceResolver {
         self.resolve_face_value_overlay_spec(face_ref, 0, FaceReferenceDiagnostics::Suppress)
             .map(|contribution| {
                 self.apply_specified_face_over(
-                    base,
+                    &self.base_beneath(None, base, &contribution.face),
                     &contribution.face,
                     contribution.identity.as_ref(),
                 )
@@ -9373,7 +9408,7 @@ impl FaceResolver {
             ));
         }
         composition
-            .realize_sources(self, base, sources)
+            .realize_sources(self, None, base, sources)
             .map(|mut face| {
                 face.frame_font = self.uses_frame_font(&face);
                 face

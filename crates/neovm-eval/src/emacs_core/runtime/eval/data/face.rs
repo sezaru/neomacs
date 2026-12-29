@@ -739,6 +739,10 @@ pub struct Face {
     pub fontset: Option<Value>,
     /// Font width (condensed/expanded).
     pub width: Option<FontWidth>,
+    /// Attributes left unset here are the `default` face's, not those of the
+    /// faces underneath: a reference to `default`, whose definition sets every
+    /// attribute, was merged first. Only folded references carry this.
+    pub over_default: bool,
 }
 
 #[doc(hidden)]
@@ -866,6 +870,7 @@ impl Face {
         discriminant(&self.height).hash(&mut state);
         discriminant(&self.underline).hash(&mut state);
         discriminant(&self.box_border).hash(&mut state);
+        state.write_u8(u8::from(self.over_default));
         state.finish()
     }
 
@@ -1072,6 +1077,15 @@ impl Face {
     /// Merge `overlay` on top of `self`.  Non-None fields in `overlay`
     /// override those in `self`.
     pub fn merge(&self, overlay: &Face) -> Face {
+        if overlay.over_default {
+            return overlay.clone();
+        }
+        self.overridden_by(overlay)
+    }
+
+    /// [`Self::merge`] for a `self` that already is what `overlay` is realized
+    /// over, so that it stands even beneath a reference to `default`.
+    pub fn overridden_by(&self, overlay: &Face) -> Face {
         Face {
             color_specifications: FaceColorSpecifications {
                 foreground: merged_color_specification(
@@ -1126,6 +1140,7 @@ impl Face {
             foundry: overlay.foundry.or(self.foundry),
             fontset: overlay.fontset.or(self.fontset),
             width: overlay.width.or(self.width),
+            over_default: self.over_default,
         }
     }
 
@@ -1956,20 +1971,17 @@ impl FaceTable {
         // bold
         let mut bold = Face::new("bold");
         bold.weight = Some(FontWeight::BOLD);
-        bold.inherit = Some(face_symbol_value("default"));
         self.define("bold", bold);
 
         // italic
         let mut italic = Face::new("italic");
         italic.slant = Some(FontSlant::Italic);
-        italic.inherit = Some(face_symbol_value("default"));
         self.define("italic", italic);
 
         // bold-italic
         let mut bold_italic = Face::new("bold-italic");
         bold_italic.weight = Some(FontWeight::BOLD);
         bold_italic.slant = Some(FontSlant::Italic);
-        bold_italic.inherit = Some(face_symbol_value("default"));
         self.define("bold-italic", bold_italic);
 
         // underline
@@ -1979,18 +1991,13 @@ impl FaceTable {
             color: None,
             position: UnderlinePosition::FontMetric,
         });
-        underline.inherit = Some(face_symbol_value("default"));
         self.define("underline", underline);
 
         // fixed-pitch
-        let mut fixed_pitch = Face::new("fixed-pitch");
-        fixed_pitch.inherit = Some(face_symbol_value("default"));
-        self.define("fixed-pitch", fixed_pitch);
+        self.define("fixed-pitch", Face::new("fixed-pitch"));
 
         // variable-pitch
-        let mut variable_pitch = Face::new("variable-pitch");
-        variable_pitch.inherit = Some(face_symbol_value("default"));
-        self.define("variable-pitch", variable_pitch);
+        self.define("variable-pitch", Face::new("variable-pitch"));
 
         // mode-line
         let mut mode_line = Face::new("mode-line");
@@ -2247,7 +2254,6 @@ impl FaceTable {
         if let Some(s) = slant {
             face.slant = Some(s);
         }
-        face.inherit = Some(face_symbol_value("default"));
         self.define(name, face);
     }
 
