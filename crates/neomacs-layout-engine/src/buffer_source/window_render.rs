@@ -788,6 +788,18 @@ where
             reserve_right_special_col,
         )
         .into_setup();
+        // GNU `start_display` (xdisp.c) finds out how much of the line is above
+        // the window: the first row then continues it.
+        if params.wrap_mode == crate::types::LineWrapMode::Wrap
+            && buf_access
+                .continues_shown_line_at(buf_access.charpos_to_bytepos(text_source.window_start()))
+        {
+            walk_setup.prefix_request.request_wrap();
+            walk_setup.row_flags.mark(
+                0,
+                crate::display_row::geometry::DisplayRowFlagKind::Continuation,
+            );
+        }
         let text_append_surface = walk_setup.text_append_surface.clone();
         // `display_text_rows` is 1 for a growing AccessibleEnd grid while
         // `max_rows` stays the real walk budget. Use the widened slot count

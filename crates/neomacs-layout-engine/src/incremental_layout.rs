@@ -2654,10 +2654,15 @@ impl RetainedWindowMatrix {
             };
             let clean_start =
                 (first_clean..body.len()).find(|&index| match index.checked_sub(1) {
-                    Some(above) => !Self::next_row_continues(body[above].1),
+                    Some(above) => {
+                        let above = body[above].1;
+                        !Self::next_row_continues(above)
+                            || Self::wrapped_row_starts_a_window(above, body[index].1, live_buffer)
+                    }
                     None => {
-                        Self::top_row_starts_a_line(curr, body[0].1, live_buffer)
-                            && !Self::row_starts_in_hidden_text(body[0].1, live_buffer)
+                        !Self::row_starts_in_hidden_text(body[0].1, live_buffer)
+                            && (Self::top_row_starts_a_line(curr, body[0].1, live_buffer)
+                                || Self::row_restarts_inside_line(body[0].1, live_buffer))
                     }
                 })?;
             let preparation = edit_sync::prepare_backward_scroll(self, &body[clean_start..])?;
@@ -2699,7 +2704,9 @@ impl RetainedWindowMatrix {
         if s == 0 && vscroll_shift.is_none() && projected_y.is_none() {
             return None;
         }
-        if Self::line_first_row(&body, s) != s {
+        if Self::line_first_row(&body, s) != s
+            && !Self::wrapped_row_starts_a_window(body[s - 1].1, body[s].1, live_buffer)
+        {
             return None;
         }
         // Overlay strings with newlines give one buffer position several rows.
@@ -3117,6 +3124,32 @@ impl RetainedWindowMatrix {
             index -= 1;
         }
         index
+    }
+
+    /// Whether a window that starts at `row`, which continues the line of the
+    /// row above it, shows it the same way.
+    fn wrapped_row_starts_a_window(
+        above: &GlyphRow,
+        row: &GlyphRow,
+        live_buffer: Option<&neovm_core::buffer::Buffer>,
+    ) -> bool {
+        above.continued
+            && !above.ends_in_newline_from_string
+            && Self::row_restarts_inside_line(row, live_buffer)
+    }
+
+    /// Whether `row` starts inside of a wrapped line and looks the same whether
+    /// the rows above it are laid out before it or not.
+    fn row_restarts_inside_line(
+        row: &GlyphRow,
+        live_buffer: Option<&neovm_core::buffer::Buffer>,
+    ) -> bool {
+        !edit_sync::row_has_boxed_glyph(row)
+            && live_buffer.is_some_and(|buffer| {
+                buffer.wrapped_line_restarts_at(buffer.char_pos_to_emacs_byte_pos_clamped(
+                    neovm_core::buffer::CharPos0::new(row.start_charpos),
+                ))
+            })
     }
 
     /// Whether the window's top row starts its line. The rows cannot tell: a

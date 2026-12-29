@@ -719,7 +719,7 @@ impl RowMeasurer {
         accessible: AccessibleCharRange,
     ) -> Result<Option<(WindowDisplaySnapshot, DisplayRowSnapshot)>, Flow> {
         let clean = eval.edit.buffers.get(self.buffer).is_some_and(|buffer| {
-            is_clean_line_boundary(buffer, target.start_buffer_pos, accessible)
+            is_independent_row_start(buffer, target.start_buffer_pos, accessible)
         });
         let fast_snap = if clean {
             self.pixel_rows_with_points(eval, target.start_buffer_pos, 1)?
@@ -1477,6 +1477,17 @@ pub(super) fn is_clean_line_boundary(
     true
 }
 
+/// Whether the rows from `pos` on are the same however far above it the walk
+/// started: `pos` starts a line, or a wrapped line goes on there.
+pub(super) fn is_independent_row_start(
+    buffer: &neovm_edit::buffer::Buffer,
+    pos: LispCharPos1,
+    accessible: AccessibleCharRange,
+) -> bool {
+    is_clean_line_boundary(buffer, pos, accessible)
+        || buffer.wrapped_line_restarts_at(buffer.lisp_pos_to_emacs_byte_pos(pos))
+}
+
 fn decimal_digit_count(n: i64) -> i64 {
     let mut v = n.max(1);
     let mut digits = 1i64;
@@ -1996,7 +2007,7 @@ fn resolve_candidate_point_from_spliced_snapshots(
         let start_idx = rows
             .iter()
             .position(|row| row.start_buffer_pos == Some(new_start))?;
-        if !is_clean_line_boundary(buffer, new_start, accessible) {
+        if !is_independent_row_start(buffer, new_start, accessible) {
             return None;
         }
         let base_y = rows[start_idx].y;
@@ -2107,7 +2118,7 @@ fn resolve_candidate_point_from_spliced_snapshots(
     if backward_prefix.is_empty() {
         return None;
     }
-    if !is_clean_line_boundary(buffer, viewport_start, accessible) {
+    if !is_independent_row_start(buffer, viewport_start, accessible) {
         return None;
     }
     let chunk_rows_list: Vec<SnapshotTextRows<'_>> =

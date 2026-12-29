@@ -54,6 +54,8 @@ struct Session {
     scroll_margin: usize,
     /// Also ask about the window between a change and its frame.
     queries: bool,
+    /// Where the window started since the text changed.
+    starts: Vec<usize>,
     /// Frames laid out with some retained row, out of all frames.
     replayed: usize,
     frames: usize,
@@ -84,6 +86,7 @@ impl Session {
             rng,
             scroll_margin: 0,
             queries: false,
+            starts: Vec::new(),
             replayed: 0,
             frames: 0,
         }
@@ -113,11 +116,21 @@ impl Session {
             .clamp(1, max)
     }
 
+    /// A walk that starts inside a line lines tabs up with the row, the
+    /// retained rows line them up with the line.
+    fn starts_before_a_tab_of_its_line(&mut self) -> bool {
+        self.number(
+            "(save-excursion
+               (goto-char (window-start))
+               (if (or (bolp) (null (search-forward \"\\t\" (line-end-position) t))) 0 1))",
+        ) == 1
+    }
+
     fn step(&mut self, label: &str, form: &str) {
         self.eval
             .eval_str(form)
             .unwrap_or_else(|error| panic!("{label}: {form}: {error:?}"));
-        if self.queries {
+        if self.queries && !self.starts_before_a_tab_of_its_line() {
             self.query(&format!("{label}: {form}"));
         }
         let start = self.number("(window-start)");
@@ -376,10 +389,59 @@ impl Session {
                (set-window-start nil (point)) (forward-line 3))"
         )
     }
+
+    /// Scroll to any row of the window, or back to an earlier window start.
+    fn scroll_rows(&mut self) -> String {
+        let start = self.number("(window-start)");
+        let rows: Vec<usize> = selected_window_layout_trace(&self.eval, &self.engine, self.frame)
+            .output_rows
+            .iter()
+            .filter_map(|row| row.start_buffer_pos)
+            .map(|position| position.as_i64() as usize)
+            .filter(|position| *position > start)
+            .collect();
+        let to = if self.rng.below(5) < 2 {
+            self.starts.pop()
+        } else {
+            None
+        };
+        let to = to.or_else(|| {
+            let reach = [4, 12, 40][self.rng.below(3)];
+            let row = self.rng.below(rows.len().min(reach));
+            self.starts.push(start);
+            rows.get(row).copied()
+        });
+        let to = to.unwrap_or(start);
+        format!("(progn (set-window-start nil {to}) (goto-char {to}) (vertical-motion 3))")
+    }
+
+    /// Fontify some text in or near the window.
+    fn properties(&mut self) -> String {
+        let reach = [0, 400, 3000][self.rng.below(3)];
+        let at = self.position() + self.rng.below(2 * reach + 1);
+        let at = at
+            .saturating_sub(reach)
+            .clamp(1, self.number("(point-max)"));
+        let length = [3, 40, 700][self.rng.below(3)];
+        let property = [
+            "'face 'bold",
+            "'face 'italic",
+            "'face '(:height 1.5)",
+            "'face '(:box t)",
+            "'invisible t",
+            "'display \"replaced\"",
+            "'fontified t",
+            "'wrap-prefix \"  | \"",
+        ][self.rng.below(8)];
+        format!("(put-text-property {at} (min (point-max) (+ {at} {length})) {property})")
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Step {
+    ScrollRows,
+    Properties,
+    PropertiesAndScroll,
     Edit,
     Highlight,
     Scroll,
@@ -434,6 +496,22 @@ const MOVES: &[Step] = &{
     ]
 };
 
+const SCROLLS: &[Step] = &{
+    use Step::*;
+    [
+        ScrollRows,
+        ScrollRows,
+        ScrollRows,
+        ScrollRows,
+        PropertiesAndScroll,
+        PropertiesAndScroll,
+        Properties,
+        Highlight,
+        Overlays,
+        Move,
+    ]
+};
+
 fn random_session(setup: &str, steps: &[Step], minimum_replayed_percent: usize) {
     let (replayed, _, frames) = random_sessions(setup, steps, false);
     assert!(
@@ -469,6 +547,11 @@ fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize,
                     format!("(progn {} {})", session.edit(), session.highlight())
                 }
                 Step::Move => session.move_point(),
+                Step::ScrollRows => session.scroll_rows(),
+                Step::Properties => session.properties(),
+                Step::PropertiesAndScroll => {
+                    format!("(progn {} {})", session.properties(), session.scroll_rows())
+                }
             };
             session.step(&format!("{setup} seed {seed} step {step}"), &form);
         }
@@ -496,6 +579,25 @@ fn random_changes_in_wrapped_lines_with_prefixes_match_a_full_layout() {
         TEXT,
         25,
     );
+}
+
+#[test]
+fn random_scrolls_to_continued_rows_match_a_full_layout() {
+    for setup in [
+        "(setq word-wrap nil)",
+        "(setq word-wrap t)",
+        "(setq word-wrap t line-prefix \"> \" wrap-prefix \"    \")",
+        "(setq word-wrap t display-line-numbers t)",
+    ] {
+        random_session(setup, SCROLLS, 30);
+    }
+}
+
+#[test]
+fn queries_after_scrolls_to_continued_rows_match_a_full_layout() {
+    for setup in ["(setq word-wrap nil)", "(setq word-wrap t)"] {
+        random_queries(setup, SCROLLS, 25);
+    }
 }
 
 #[test]

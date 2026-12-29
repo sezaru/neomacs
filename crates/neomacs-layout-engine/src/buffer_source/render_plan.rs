@@ -1428,6 +1428,9 @@ impl BufferSourceOutputSetup {
             tail_context.window_start,
             loop_context.point_charpos(),
         );
+        if walk_setup.prefix_request.is_wrap() {
+            line_numbers.mark_continuation_row();
+        }
         let mut face_scan = FaceScanCheckpoint::initial();
         let default_measured_face = default_face.measurement_policy().measured_face(
             default_face_id,

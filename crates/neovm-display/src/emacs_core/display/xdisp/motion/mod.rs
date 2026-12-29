@@ -1197,7 +1197,7 @@ pub(crate) fn resolve_backward_screen_line_viewport_from_snapshot(
     ) {
         return None;
     }
-    if !paging::is_clean_line_boundary(buffer, viewport_start, accessible) {
+    if !paging::is_independent_row_start(buffer, viewport_start, accessible) {
         return None;
     }
     let p1 = back_rows
@@ -1737,7 +1737,7 @@ fn resolve_goal_column_on_target_row(
         let Some(buffer) = eval.edit.buffers.get(request.buffer) else {
             return Ok(None);
         };
-        let clean = paging::is_clean_line_boundary(buffer, target.start_buffer_pos, accessible);
+        let clean = paging::is_independent_row_start(buffer, target.start_buffer_pos, accessible);
         let line_start = if clean {
             target.start_buffer_pos
         } else {

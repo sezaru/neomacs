@@ -3831,6 +3831,20 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
         }
     }
 
+    /// Whether `pos` is inside of a line that is shown above it too. Hidden
+    /// text before `pos` leaves open whether it is.
+    pub(crate) fn continues_shown_line_at(&self, pos: i64) -> bool {
+        if pos <= self.begv() || self.byte_at(pos - 1).is_none_or(|byte| byte == b'\n') {
+            return false;
+        }
+        let Some(before) = layout_emacs_byte_pos_from_i64(pos - 1) else {
+            return false;
+        };
+        LayoutCharPropertyLookup::new(self.buffer, Value::symbol(&crate::fixed_symbols::INVISIBLE))
+            .overlay_or_text_value_at(self.buffer, before, None)
+            .is_none_or(|value| value.is_nil())
+    }
+
     /// Get the buffer's narrowed beginning (begv) as byte position.
     pub fn begv(&self) -> i64 {
         self.buffer.layout_point_min_emacs_byte_pos().get() as i64

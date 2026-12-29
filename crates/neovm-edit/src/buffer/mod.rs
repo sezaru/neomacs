@@ -41,6 +41,7 @@ pub mod text_props;
 pub mod text_snapshot;
 pub mod undo;
 pub mod visited_file_modtime;
+mod wrapped_start;
 
 pub use buffer::{
     Buffer, BufferAcquisition, BufferCreationHooks, BufferId, BufferListing, BufferManager,
