@@ -362,7 +362,7 @@ impl BufferText {
             let index = storage.line_index(config, LineIndexBuild::for_line_move(n, config))?;
             let text = &*storage.backend;
             let base = index.line_ends_before(text, from.get(), LineEnd::Newline);
-            match index.newline_position(text, base + n as u64) {
+            match index.newline_position(text, base.saturating_add(n as u64)) {
                 Some(at) if at < limit.get() => (EmacsBytePos::new(at + 1), n),
                 // Fewer than N newlines before LIMIT: past the last one
                 // crossed, as the scan reports when it runs out.

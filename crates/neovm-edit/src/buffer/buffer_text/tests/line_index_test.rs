@@ -123,6 +123,15 @@ fn check_queries(text: &BufferText, rng: &mut Rng) {
             model_nth(&bytes, from, limit, n),
             "nth [{from}, {limit}) n={n}"
         );
+        assert_eq!(
+            text.nth_newline_emacs_byte(emacs_byte_pos(from), emacs_byte_pos(limit), usize::MAX),
+            text.nth_newline_emacs_byte(
+                emacs_byte_pos(from),
+                emacs_byte_pos(limit),
+                bytes.len() + 1
+            ),
+            "past every line of [{from}, {limit})"
+        );
         if n > 0 {
             let got = text
                 .lines_backward_emacs_byte(emacs_byte_pos(limit), emacs_byte_pos(from), n)
