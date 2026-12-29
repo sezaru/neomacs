@@ -641,10 +641,11 @@ pub(crate) fn screen_line_height_at(
     if eval.window_layout_query_cannot_reenter() {
         return Ok(None);
     }
+    let reach = measurement::line_start_reach(eval, frame, window, buffer);
     let Some(source) = eval.edit.buffers.get(buffer) else {
         return Ok(None);
     };
-    let start = measurement::backtrack(source, pos, 0);
+    let start = measurement::backtrack(source, pos, 0, reach);
     let end = source.accessible_char_region().end_lisp();
     // The common case needs only the complete first screen row. A wrapped
     // point can still grow the measured prefix using the existing retry.
@@ -1731,6 +1732,7 @@ fn resolve_goal_column_on_target_row(
 ) -> Result<Option<MeasuredMotion>, Flow> {
     use std::num::NonZeroUsize;
 
+    let reach = measurement::line_start_reach(eval, frame_id, window_id, request.buffer);
     let (clean, line_start) = {
         let Some(buffer) = eval.edit.buffers.get(request.buffer) else {
             return Ok(None);
@@ -1739,7 +1741,7 @@ fn resolve_goal_column_on_target_row(
         let line_start = if clean {
             target.start_buffer_pos
         } else {
-            measurement::backtrack(buffer, target.start_buffer_pos, 0)
+            measurement::backtrack(buffer, target.start_buffer_pos, 0, reach)
         };
         (clean, line_start)
     };

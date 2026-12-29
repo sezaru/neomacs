@@ -5,6 +5,7 @@ use super::policy::{PreservePoint, ScrollPolicy};
 use super::*;
 use crate::window::display::WindowDisplayContextExt;
 use crate::window::{Window, WindowScrollUpdate};
+use neovm_edit::emacs_core::line_start_reach::LineStartReach;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -124,16 +125,17 @@ impl RowMeasurer {
 
     fn backtrack(
         &self,
-        eval: &Context,
+        eval: &mut Context,
         start: LispCharPos1,
         lines: usize,
     ) -> Result<LispCharPos1, Flow> {
+        let reach = measurement::line_start_reach(eval, self.frame, self.window, self.buffer);
         let buffer = eval
             .edit
             .buffers
             .get(self.buffer)
             .ok_or_else(|| failure("Scroll buffer was deleted"))?;
-        Ok(measurement::backtrack(buffer, start, lines))
+        Ok(measurement::backtrack(buffer, start, lines, reach))
     }
 
     /// GNU `move_it_vertically_backward` (`src/xdisp.c:11270-11282`) backs up
@@ -143,11 +145,12 @@ impl RowMeasurer {
     /// step rather than consuming the visible-character budget.
     fn backtrack_bounded(
         &self,
-        eval: &Context,
+        eval: &mut Context,
         start: LispCharPos1,
         lines: usize,
         visible_char_budget: Option<usize>,
     ) -> Result<(LispCharPos1, usize), Flow> {
+        let reach = measurement::line_start_reach(eval, self.frame, self.window, self.buffer);
         let buffer = eval
             .edit
             .buffers
@@ -155,7 +158,7 @@ impl RowMeasurer {
             .ok_or_else(|| failure("Scroll buffer was deleted"))?;
         let begv = buffer.accessible_emacs_byte_region().start();
         let mut position =
-            measurement::source_line_start(buffer, buffer.lisp_pos_to_emacs_byte_pos(start));
+            measurement::source_line_start(buffer, buffer.lisp_pos_to_emacs_byte_pos(start), reach);
         let mut stepped = 0usize;
         let mut visible_bytes = 0usize;
         for _ in 0..lines {
@@ -163,7 +166,7 @@ impl RowMeasurer {
                 break;
             }
             let prev_end = position.saturating_sub_len(neovm_edit::buffer::EmacsByteLen::new(1));
-            let next = measurement::source_line_start(buffer, prev_end);
+            let next = measurement::source_line_start(buffer, prev_end, reach);
             let span_bytes = position.get().saturating_sub(next.get());
             // A span containing internal newlines jumped an invisible or
             // replacing display region; do not charge its hidden bytes
@@ -1450,7 +1453,7 @@ pub(super) fn is_clean_line_boundary(
     if buffer.char_before_emacs_byte_pos(byte_pos) != Some('\n') {
         return false;
     }
-    if measurement::source_line_start(buffer, byte_pos) != byte_pos {
+    if measurement::source_line_start(buffer, byte_pos, LineStartReach::WHOLE_LINE) != byte_pos {
         return false;
     }
     // An overlay covering the preceding newline with `after-string` would emit

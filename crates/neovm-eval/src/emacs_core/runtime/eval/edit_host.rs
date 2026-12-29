@@ -666,9 +666,38 @@ impl EditHost for Context {
             .ok()
             .and_then(|value| value.as_fixnum())
             .unwrap_or(0);
+        let shown = match window.as_window_id() {
+            Some(id) => {
+                let id = neovm_edit::emacs_core::display_metrics::WindowId(id);
+                self.frames
+                    .find_window_frame_id(id)
+                    .and_then(|frame_id| Some((self.frames.get(frame_id)?, id)))
+            }
+            None => self
+                .frames
+                .selected_frame()
+                .map(|frame| (frame, frame.selected_window)),
+        };
+        let line_number_columns = shown.map_or(0, |(frame, id)| {
+            frame.redisplay_snapshot(id).map_or(0, |snapshot| {
+                let column = frame.column_width().px().max(1) as u64;
+                snapshot
+                    .line_number_pixel_width
+                    .max(0)
+                    .unsigned_abs()
+                    .div_ceil(column) as i64
+            })
+        });
         WindowGeometry {
             body_width,
             hscroll,
+            graphical: shown.is_some_and(|(frame, _)| frame.effective_window_system().is_some()),
+            has_fringes: shown
+                .and_then(|(frame, id)| frame.window_layout_inputs(id))
+                .is_some_and(|inputs| {
+                    inputs.left_fringe_width > 0 && inputs.right_fringe_width > 0
+                }),
+            line_number_columns,
         }
     }
 

@@ -7254,6 +7254,79 @@ fn presented_fringe_geometry_and_scrollbar_tuple_keep_live_gnu_configuration() {
 /// buffer newlines.  This matters for folded Org subtrees: invisible logical
 /// lines occupy no part of the window and therefore cannot consume a page.
 
+/// GNU's display iterator starts a backward search on a long line at most a few
+/// rows before the position (`get_small_narrowing_begv`, src/xdisp.c:3784-3791),
+/// so the scanner must not visit the line from its start either.
+#[test]
+fn screen_line_scan_enters_a_long_wrapped_line_near_the_origin() {
+    crate::test_utils::init_test_tracing();
+    const LINE_CHARS: usize = 60_000;
+    for word_wrap in [false, true] {
+        let mut ev = Context::new(crate::test_utils::unit_runtime());
+        neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ev, false);
+        let buffer_id = ev.edit.buffers.create_buffer("*long-line-scan*");
+        ev.edit.buffers.set_current(buffer_id);
+        let frame_id = ev
+            .frame_manager_mut()
+            .create_frame("long-line-scan", 800, 600, buffer_id);
+        let window_id = ev
+            .frame_manager()
+            .get(frame_id)
+            .expect("frame")
+            .selected_window;
+        let window = Value::make_window(window_id.0);
+        let buffer = ev.edit.buffers.get_mut(buffer_id).expect("buffer");
+        buffer.insert(&format!("first\n{}\nlast", "x".repeat(LINE_CHARS)));
+        buffer.set_buffer_local("word-wrap", Value::bool_val(word_wrap));
+        let last_line = buffer.accessible_emacs_byte_region().end();
+        let line_start = "first\n".len();
+        let scan = |ev: &mut Context, origin: usize, rows: i64| {
+            neovm_edit::test_support::authority::reset_screen_line_scan_steps_for_test();
+            let motion = neovm_edit::emacs_core::indent::scan_screen_line_motion_target(
+                ev,
+                buffer_id,
+                EmacsBytePos::new(origin),
+                Some(window),
+                rows,
+            )
+            .expect("scan");
+            (
+                motion.target().get(),
+                neovm_edit::emacs_core::indent::screen_line_scan_steps_for_test(),
+            )
+        };
+
+        let origins = [
+            line_start + 37_123,
+            line_start + LINE_CHARS,
+            last_line.get(),
+        ];
+        let motions: Vec<(usize, i64)> = origins
+            .into_iter()
+            .flat_map(|origin| [0, -1, -3, -40].map(|rows| (origin, rows)))
+            .collect();
+        let whole_line: Vec<usize> = motions
+            .iter()
+            .map(|&(origin, rows)| scan(&mut ev, origin, rows).0)
+            .collect();
+
+        let buffer = ev.edit.buffers.get_mut(buffer_id).expect("buffer");
+        buffer.refresh_long_line_optimizations(50_000);
+        assert!(buffer.long_line_optimizations_p());
+        for (&(origin, rows), whole_line) in motions.iter().zip(whole_line) {
+            let (target, steps) = scan(&mut ev, origin, rows);
+            assert_eq!(
+                target, whole_line,
+                "word-wrap {word_wrap}: {rows} rows from {origin}"
+            );
+            assert!(
+                steps < 10_000,
+                "word-wrap {word_wrap}: {rows} rows from {origin} visited {steps} characters"
+            );
+        }
+    }
+}
+
 /// Page-up near the end of a large buffer must not restart display scanning at
 /// `point-min` for every requested screen row.  That made one `C-b` in a
 /// 149-KiB Org journal execute roughly `page_height * buffer_size` display

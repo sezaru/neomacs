@@ -18,6 +18,8 @@ pub mod editfns;
 pub mod file_name;
 #[path = "editing/indent/mod.rs"]
 pub mod indent;
+#[path = "editing/line_start_reach.rs"]
+pub mod line_start_reach;
 #[path = "editing/marker/mod.rs"]
 pub mod marker;
 #[path = "editing/mode/mod.rs"]

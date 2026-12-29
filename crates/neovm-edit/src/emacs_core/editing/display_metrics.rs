@@ -224,6 +224,13 @@ pub struct MeasuredMotion {
 pub struct WindowGeometry {
     pub body_width: i64,
     pub hscroll: i64,
+    /// GNU `FRAME_WINDOW_P` of the window's frame.
+    pub graphical: bool,
+    /// Whether both fringes are shown, so that a wrapped row needs no column
+    /// for its marker.
+    pub has_fringes: bool,
+    /// Columns the line-number display takes from every row.
+    pub line_number_columns: i64,
 }
 
 // ---------------------------------------------------------------------------

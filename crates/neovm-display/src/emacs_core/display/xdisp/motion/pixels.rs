@@ -103,11 +103,9 @@ pub(crate) fn backward_extent(
             let deficit_px = rows[0].y.saturating_sub(goal).max(0) as u64;
             let deficit_lines = usize::try_from(deficit_px.div_ceil(line_h)).unwrap_or(usize::MAX);
             let extra_lines = backtrack_lines.max(deficit_lines).max(1);
-            start = measurement::backtrack(
-                eval.edit.buffers.get(buffer).expect("validated buffer"),
-                start,
-                extra_lines,
-            );
+            let reach = measurement::line_start_reach(eval, frame, window, buffer);
+            let source = eval.edit.buffers.get(buffer).expect("validated buffer");
+            start = measurement::backtrack(source, start, extra_lines, reach);
             backtrack_lines = backtrack_lines.saturating_add(extra_lines);
         } else if rows.is_empty()
             || stamp.last_end() == Some(accessible.end_lisp())

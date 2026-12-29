@@ -236,7 +236,13 @@ fn measure(
             // so recenter across many tiny/collapsed lines reaches `BEGV` in
             // `O(log N)` iterations without overflowing `budget_height`.
             let extra_lines = backtrack_lines.max(1);
-            start = measurement::backtrack(source, start, extra_lines);
+            let reach = measurement::line_start_reach(eval, frame, window, buffer);
+            let source = eval
+                .edit
+                .buffers
+                .get(buffer)
+                .ok_or_else(|| failure("Recenter buffer was deleted"))?;
+            start = measurement::backtrack(source, start, extra_lines, reach);
             backtrack_lines = backtrack_lines.saturating_add(extra_lines);
         } else if stamp.last_end() == Some(accessible.end_lisp())
             || (progress == super::MeasurementProgress::Stalled

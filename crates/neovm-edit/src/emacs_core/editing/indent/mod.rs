@@ -18,6 +18,7 @@ use crate::emacs_core::display_metrics::{
     line_number_digit_width,
 };
 use crate::emacs_core::edit_host::{EditHost, EditVariableRead};
+use crate::emacs_core::line_start_reach::LineStartReach;
 use crate::emacs_core::word_wrap::{WordWrapDirection, WordWrapOpportunity, WordWrapPolicy};
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
@@ -353,6 +354,7 @@ fn previous_screen_line_target<H: EditHost>(
     current: ScreenLineStart,
     screen_width: usize,
     wrap: LineWrap,
+    mut reach: LineStartReach,
     count: usize,
 ) -> Result<(EmacsBytePos, i64), Flow> {
     let current = current.pos();
@@ -367,23 +369,35 @@ fn previous_screen_line_target<H: EditHost>(
         return Ok((current, 0));
     }
 
-    let mut anchor = host
+    // A row holds at most one character per column, so this many characters
+    // hold at least COUNT rows.
+    let back = count.saturating_mul(screen_width);
+    let has_long_lines = !reach.is_whole_line();
+    let (mut anchor, mut inside_line) = host
         .edit_and_vars()
         .0
         .buffers
         .get(buffer_id)
-        .map(|buf| line_start_at_or_before(buf, current))
-        .unwrap_or(point_min);
+        .map(|buf| {
+            let line_start = line_start_at_or_before(buf, current);
+            let anchor = reach.bound(buf, line_start, current, back);
+            (anchor, anchor > line_start)
+        })
+        .unwrap_or((point_min, false));
     let mut logical_lines_to_back = count.max(1);
 
     loop {
-        if let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) {
+        if !inside_line && let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) {
             for _ in 0..logical_lines_to_back {
                 let Some(previous) = previous_logical_line_start(buf, anchor) else {
                     anchor = point_min;
                     break;
                 };
-                anchor = previous;
+                anchor = reach.bound(buf, previous, anchor, back);
+                if anchor > previous {
+                    inside_line = true;
+                    break;
+                }
             }
         }
 
@@ -503,6 +517,12 @@ fn previous_screen_line_target<H: EditHost>(
             }
         }
 
+        // Rows counted from inside a long line need not meet the rows that
+        // counting from another place in it gives, so the last one may run past
+        // CURRENT.
+        if has_long_lines && recent_rows.back().copied() != Some(current) {
+            recent_rows.push_back(current);
+        }
         if recent_rows.back().copied() == Some(current) && recent_rows.len() > count {
             return Ok((recent_rows[recent_rows.len() - count - 1], -(count as i64)));
         }
@@ -512,6 +532,13 @@ fn previous_screen_line_target<H: EditHost>(
                 recent_rows.front().copied().unwrap_or(point_min),
                 -(moved as i64),
             ));
+        }
+        if inside_line {
+            inside_line = false;
+            reach = LineStartReach::WHOLE_LINE;
+            if let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) {
+                anchor = line_start_at_or_before(buf, anchor);
+            }
         }
         logical_lines_to_back = logical_lines_to_back.saturating_mul(2);
     }
@@ -604,10 +631,19 @@ impl ScreenLineExtent {
 fn vertical_motion_screen_extent<H: EditHost>(
     host: &mut H,
     window: Option<Value>,
+    engine: MotionEngine,
 ) -> ScreenLineExtent {
     let geometry: WindowGeometry = host.window_geometry(window);
+    let taken = match engine {
+        // `init_iterator` (src/xdisp.c:3512-3518) and `maybe_produce_line_number`.
+        MotionEngine::DisplayIterator => {
+            i64::from(!geometry.has_fringes) + geometry.line_number_columns
+        }
+        // `compute_motion` (src/indent.c:1326-1334) knows no line numbers.
+        MotionEngine::ComputeMotion => i64::from(!geometry.graphical),
+    };
     let body_width = (geometry.body_width > 1)
-        .then(|| (geometry.body_width as usize).saturating_sub(1))
+        .then(|| (geometry.body_width as usize).saturating_sub(taken as usize))
         .unwrap_or(79)
         .max(1);
     let hscroll = (geometry.hscroll > 0)
@@ -617,6 +653,29 @@ fn vertical_motion_screen_extent<H: EditHost>(
         first_visible_col: hscroll,
         last_visible_col: body_width.saturating_add(hscroll),
     }
+}
+
+/// GNU narrows only the display iterator's backward searches; `compute_motion`
+/// (src/indent.c) walks a long line from its start.  A truncated line is one
+/// row however long it is, so its row must start at the line start.
+fn long_line_reach<H: EditHost>(
+    host: &mut H,
+    buffer_id: BufferId,
+    window: Option<Value>,
+    screen_width: usize,
+    wrap: LineWrap,
+    engine: MotionEngine,
+) -> LineStartReach {
+    let has_long_lines = host
+        .edit_and_vars()
+        .0
+        .buffers
+        .get(buffer_id)
+        .is_some_and(|buf| buf.long_line_optimizations_p());
+    if !has_long_lines || wrap == LineWrap::Truncate || engine != MotionEngine::DisplayIterator {
+        return LineStartReach::WHOLE_LINE;
+    }
+    LineStartReach::rows(screen_width, host.window_geometry(window).graphical)
 }
 
 #[inline]
@@ -634,8 +693,9 @@ fn current_screen_line_start_with_truncation<H: EditHost>(
     pos: EmacsBytePos,
     screen_width: usize,
     wrap: LineWrap,
+    reach: LineStartReach,
 ) -> Result<Option<ResolvedScreenLine>, Flow> {
-    let (accessible, target, mut current) = {
+    let (accessible, target, line_start) = {
         let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) else {
             return Ok(None);
         };
@@ -643,6 +703,7 @@ fn current_screen_line_start_with_truncation<H: EditHost>(
         let target = accessible.clamp(pos);
         (accessible, target, line_start_at_or_before(buf, target))
     };
+    let mut current = line_start;
 
     // GNU `vmotion` backs across lines hidden by `selective-display` or
     // invisible newline characters before it computes the current display row
@@ -724,6 +785,14 @@ fn current_screen_line_start_with_truncation<H: EditHost>(
             break;
         };
         current = previous;
+    }
+
+    // Hidden text joined to this line may be of any length, so only an unjoined
+    // line is entered part way.
+    if current == line_start
+        && let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id)
+    {
+        current = reach.bound(buf, line_start, target, 0);
     }
 
     // When `current == target` (point already sits at a logical line start
@@ -1191,10 +1260,11 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                             // nothing mutates `buf` within this closure.
                             let window = unsafe { std::slice::from_raw_parts(base, win_len) };
                             let off = scan.get() - win_start;
-                            let end = (stop_limit - win_start).min(win_len);
                             let remaining_cols = screen_width.saturating_sub(column);
-                            let run =
-                                printable_ascii_prefix_len(&window[off..end]).min(remaining_cols);
+                            let end = (stop_limit - win_start)
+                                .min(win_len)
+                                .min(off.saturating_add(remaining_cols));
+                            let run = printable_ascii_prefix_len(&window[off..end]);
                             (run > 0).then_some(run)
                         });
                     if let Some(run) = taken {
@@ -1589,15 +1659,30 @@ pub fn vertical_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult 
         return Ok(Value::fixnum(snapshot_motion.moved));
     }
 
-    let extent = vertical_motion_screen_extent(host, args.get(1).copied());
+    let extent = vertical_motion_screen_extent(host, args.get(1).copied(), engine);
     let screen_width = extent.last_visible_col;
     let wrap = host.window_line_wrap(current_id, args.get(1).copied(), engine);
 
+    let reach = long_line_reach(
+        host,
+        current_id,
+        args.get(1).copied(),
+        screen_width,
+        wrap,
+        engine,
+    );
+
     if lines == 0 && goal_cols.is_none() {
         // Move to beginning of current screen line.
-        let bol =
-            current_screen_line_start_with_truncation(host, current_id, pt, screen_width, wrap)?
-                .map_or(begv, |r| r.start.pos());
+        let bol = current_screen_line_start_with_truncation(
+            host,
+            current_id,
+            pt,
+            screen_width,
+            wrap,
+            reach,
+        )?
+        .map_or(begv, |r| r.start.pos());
         let _ = host
             .edit_and_vars()
             .0
@@ -1607,7 +1692,7 @@ pub fn vertical_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult 
     }
 
     let resolved =
-        current_screen_line_start_with_truncation(host, current_id, pt, screen_width, wrap)?;
+        current_screen_line_start_with_truncation(host, current_id, pt, screen_width, wrap, reach)?;
     let mut pos = resolved.map_or(pt, |r| r.start.pos());
     let mut first_step = resolved.and_then(|r| r.first_step);
     let mut moved: i64 = 0;
@@ -1633,6 +1718,7 @@ pub fn vertical_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult 
             resolved.map_or(ScreenLineStart(pt), |r| r.start),
             screen_width,
             wrap,
+            reach,
             (-lines) as usize,
         )?;
     } else {
@@ -1971,10 +2057,17 @@ pub fn count_screen_lines_between_bounded<H: EditHost>(
     }
 
     let engine = host.motion_engine();
-    let screen_width = vertical_motion_screen_extent(host, window).last_visible_col;
+    let screen_width = vertical_motion_screen_extent(host, window, engine).last_visible_col;
     let wrap = host.window_line_wrap(current_buffer, window, engine);
-    let resolved =
-        current_screen_line_start_with_truncation(host, current_buffer, from, screen_width, wrap)?;
+    let reach = long_line_reach(host, current_buffer, window, screen_width, wrap, engine);
+    let resolved = current_screen_line_start_with_truncation(
+        host,
+        current_buffer,
+        from,
+        screen_width,
+        wrap,
+        reach,
+    )?;
     let mut cursor = resolved.map_or(from, |r| r.start.pos());
     let mut first_step = resolved.and_then(|r| r.first_step);
     let mut rows = 0_i64;
@@ -2056,10 +2149,17 @@ fn scan_screen_line_motion_target_with_engine<H: EditHost>(
         buf.accessible_emacs_byte_region().clamp(point)
     };
 
-    let screen_width = vertical_motion_screen_extent(host, window).last_visible_col;
+    let screen_width = vertical_motion_screen_extent(host, window, engine).last_visible_col;
     let wrap = host.window_line_wrap(current_buffer, window, engine);
-    let resolved =
-        current_screen_line_start_with_truncation(host, current_buffer, point, screen_width, wrap)?;
+    let reach = long_line_reach(host, current_buffer, window, screen_width, wrap, engine);
+    let resolved = current_screen_line_start_with_truncation(
+        host,
+        current_buffer,
+        point,
+        screen_width,
+        wrap,
+        reach,
+    )?;
     let mut target = resolved.map_or(point, |r| r.start.pos());
     let mut first_step = resolved.and_then(|r| r.first_step);
     let mut moved = 0_i64;
@@ -2087,6 +2187,7 @@ fn scan_screen_line_motion_target_with_engine<H: EditHost>(
             resolved.map_or(ScreenLineStart(point), |r| r.start),
             screen_width,
             wrap,
+            reach,
             (-lines) as usize,
         )?;
         last_occupied_target = target;

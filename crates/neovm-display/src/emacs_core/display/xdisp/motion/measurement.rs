@@ -3,19 +3,69 @@
 
 use super::*;
 use crate::window::display::WindowDisplayContextExt;
-use crate::window::{WindowLayoutQueryOutcome, WindowLayoutQueryScope};
+use crate::window::{DisplayFrameManagerExt, WindowLayoutQueryOutcome, WindowLayoutQueryScope};
 use neovm_edit::buffer::{Buffer, EmacsByteLen, EmacsBytePos};
+use neovm_edit::emacs_core::line_start_reach::LineStartReach;
 use neovm_value::intern::WellKnown;
 use std::num::NonZeroUsize;
 
-pub(super) fn source_line_start(buffer: &Buffer, pos: EmacsBytePos) -> EmacsBytePos {
+/// GNU `get_narrowed_width` (src/xdisp.c:3717-3730).  A truncated line is one
+/// row however long it is, so its row must start at the line start.
+pub(super) fn line_start_reach(
+    eval: &mut Context,
+    frame_id: FrameId,
+    window_id: WindowId,
+    buffer_id: BufferId,
+) -> LineStartReach {
+    let has_long_lines = eval
+        .edit
+        .buffers
+        .get(buffer_id)
+        .is_some_and(|buffer| buffer.long_line_optimizations_p());
+    if !has_long_lines
+        || crate::emacs_core::window_cmds::window_line_wrap(
+            eval,
+            Some(Value::make_window(window_id.0)),
+            buffer_id,
+            MotionEngine::DisplayIterator,
+        ) == LineWrap::Truncate
+    {
+        return LineStartReach::WHOLE_LINE;
+    }
+    let frames = eval.frame_manager();
+    let Some((frame, window)) = frames
+        .get(frame_id)
+        .and_then(|frame| Some((frame, frame.find_window(window_id)?)))
+    else {
+        return LineStartReach::WHOLE_LINE;
+    };
+    let graphical = frame.effective_window_system().is_some();
+    let columns =
+        crate::emacs_core::window_cmds::window_body_width_pixels(&frames, frame_id, window)
+            / FrameColumnWidth::from_char_width(frame.char_width)
+                .px()
+                .max(1);
+    let has_fringes = graphical
+        && frames
+            .window_fringes(window_id)
+            .is_some_and(|(left, right, ..)| left > 0 && right > 0);
+    let columns = (columns - i64::from(!has_fringes)).max(1);
+    LineStartReach::rows(columns as usize, graphical)
+}
+
+pub(super) fn source_line_start(
+    buffer: &Buffer,
+    pos: EmacsBytePos,
+    reach: LineStartReach,
+) -> EmacsBytePos {
     let region = buffer.accessible_emacs_byte_region();
     let raw_line_start = |position| {
-        buffer
+        let line_start = buffer
             .prev_newline_emacs_byte(position, region.start())
             .map_or(region.start(), |newline| {
                 newline.add_len(EmacsByteLen::new(1))
-            })
+            });
+        reach.bound(buffer, line_start, position, 0)
     };
     let mut start = raw_line_start(region.clamp(pos));
     // A source newline is not necessarily a display boundary. A replacing
@@ -89,14 +139,23 @@ pub(super) fn source_line_start(buffer: &Buffer, pos: EmacsBytePos) -> EmacsByte
     start
 }
 
-pub(super) fn backtrack(buffer: &Buffer, start: LispCharPos1, count: usize) -> LispCharPos1 {
+pub(super) fn backtrack(
+    buffer: &Buffer,
+    start: LispCharPos1,
+    count: usize,
+    reach: LineStartReach,
+) -> LispCharPos1 {
     let begv = buffer.accessible_emacs_byte_region().start();
-    let mut position = source_line_start(buffer, buffer.lisp_pos_to_emacs_byte_pos(start));
+    let mut position = source_line_start(buffer, buffer.lisp_pos_to_emacs_byte_pos(start), reach);
     for _ in 0..count {
         if position <= begv {
             break;
         }
-        position = source_line_start(buffer, position.saturating_sub_len(EmacsByteLen::new(1)));
+        position = source_line_start(
+            buffer,
+            position.saturating_sub_len(EmacsByteLen::new(1)),
+            reach,
+        );
     }
     buffer.emacs_byte_pos_to_lisp_char_pos(position)
 }
@@ -132,8 +191,10 @@ pub(super) fn backtrack_for_pixel_delta(
     let wrap_cols = (!matches!(wrap, LineWrap::Truncate))
         .then(|| estimated_wrap_columns(eval, frame, window))
         .flatten();
+    let reach = line_start_reach(eval, frame, window, buffer);
     let source = eval.edit.buffers.get(buffer)?;
-    let (start, lines_backed) = backtrack_with_wrap_estimate(source, origin, est_lines, wrap_cols);
+    let (start, lines_backed) =
+        backtrack_with_wrap_estimate(source, origin, est_lines, wrap_cols, reach);
     Some((start, lines_backed.max(1), line_h))
 }
 
@@ -156,10 +217,11 @@ fn backtrack_with_wrap_estimate(
     start: LispCharPos1,
     target_rows: usize,
     wrap_cols: Option<usize>,
+    reach: LineStartReach,
 ) -> (LispCharPos1, usize) {
     let begv = buffer.accessible_emacs_byte_region().start();
     let origin_byte = buffer.lisp_pos_to_emacs_byte_pos(start);
-    let mut position = source_line_start(buffer, origin_byte);
+    let mut position = source_line_start(buffer, origin_byte, reach);
     let mut estimated_rows = match wrap_cols {
         Some(cols) => origin_byte
             .get()
@@ -172,7 +234,7 @@ fn backtrack_with_wrap_estimate(
     let mut lines_backed = 0usize;
     while estimated_rows < target_rows && position > begv && lines_backed < target_rows {
         let prev_end = position.saturating_sub_len(EmacsByteLen::new(1));
-        let prev_start = source_line_start(buffer, prev_end);
+        let prev_start = source_line_start(buffer, prev_end, reach);
         let line_rows = match wrap_cols {
             Some(cols) => prev_end
                 .get()
@@ -372,6 +434,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
     let wrap_cols = (request.rows < 0 && !matches!(initial_wrap, LineWrap::Truncate))
         .then(|| estimated_wrap_columns(eval, frame, window))
         .flatten();
+    let reach = line_start_reach(eval, frame, window, request.buffer);
     let Some(buffer) = eval.edit.buffers.get(request.buffer) else {
         return Ok(None);
     };
@@ -381,11 +444,17 @@ pub(super) fn resolve_with_snapshot_min_rows(
         0
     };
     let (mut start, mut backtrack_lines) = if request.rows < 0 {
-        backtrack_with_wrap_estimate(buffer, request.origin, needed_backward.min(64), wrap_cols)
+        backtrack_with_wrap_estimate(
+            buffer,
+            request.origin,
+            needed_backward.min(64),
+            wrap_cols,
+            reach,
+        )
     } else if request.rows == 0 && min_rows.is_none() {
-        (backtrack(buffer, request.origin, 1), 1)
+        (backtrack(buffer, request.origin, 1, reach), 1)
     } else {
-        (backtrack(buffer, request.origin, 0), 0)
+        (backtrack(buffer, request.origin, 0, reach), 0)
     };
     // For backward motion (`request.rows < 0`), `RowsUntil` stops the walk
     // immediately after the row covering `request.origin`, so a generous safety
@@ -502,12 +571,13 @@ pub(super) fn resolve_with_snapshot_min_rows(
                 .saturating_mul(backtrack_lines.max(1))
                 .div_ceil(covered_rows)
                 .clamp(1, 128);
+            let reach = line_start_reach(eval, frame, window, request.buffer);
             let buffer = eval
                 .edit
                 .buffers
                 .get(request.buffer)
                 .expect("validated source buffer");
-            start = backtrack(buffer, start, extra_lines);
+            start = backtrack(buffer, start, extra_lines, reach);
             backtrack_lines = backtrack_lines.saturating_add(extra_lines);
         } else if (last_end == Some(accessible.end_lisp()) && !incomplete_eob_tail)
             || stopped_without_exhausting_budget
@@ -568,7 +638,32 @@ pub(super) fn resolve_with_snapshot_min_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neovm_edit::buffer::EmacsByteRange;
+    use neovm_edit::buffer::{CharPos0, EmacsByteRange};
+
+    /// GNU `get_small_narrowing_begv` (src/xdisp.c:3784-3791): the line start of
+    /// a long line lies on a multiple of the reach, one to two reaches back.
+    #[test]
+    fn source_line_start_of_a_long_line_stays_within_reach() {
+        let mut eval = crate::test_utils::unit_context();
+        let buf_id = eval.edit.buffers.create_buffer("long-line-reach");
+        let buf = eval.edit.buffers.get_mut(buf_id).expect("buffer");
+        buf.insert(&format!("ab\u{e9}\n{}", "\u{e9}".repeat(1000)));
+        let reach = LineStartReach::rows(100, true);
+        let line_start = |chars: usize, reach| {
+            let pos = buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(4 + chars));
+            buf.emacs_byte_pos_to_char_pos_clamped(source_line_start(buf, pos, reach))
+                .get()
+                - 4
+        };
+        for (chars, expected) in [(0, 0), (299, 0), (599, 0), (600, 300), (999, 600)] {
+            assert_eq!(
+                line_start(chars, reach),
+                expected,
+                "{chars} chars into the line"
+            );
+            assert_eq!(line_start(chars, LineStartReach::WHOLE_LINE), 0);
+        }
+    }
 
     /// Equivalence parity pin for `source_line_start`'s presence-gated branches
     /// (all-absent fast return, overlay-only, and text-only). Passes on the
@@ -594,7 +689,7 @@ mod tests {
         });
         buf.overlays_mut().insert_overlay(face_ov);
         assert_eq!(
-            source_line_start(buf, EmacsBytePos::new(14)),
+            source_line_start(buf, EmacsBytePos::new(14), LineStartReach::WHOLE_LINE),
             EmacsBytePos::new(12)
         );
 
@@ -612,7 +707,7 @@ mod tests {
         });
         buf.overlays_mut().insert_overlay(inv_ov);
         assert_eq!(
-            source_line_start(buf, EmacsBytePos::new(14)),
+            source_line_start(buf, EmacsBytePos::new(14), LineStartReach::WHOLE_LINE),
             EmacsBytePos::new(6)
         );
 
@@ -623,7 +718,7 @@ mod tests {
             Value::string("X"),
         );
         assert_eq!(
-            source_line_start(buf, EmacsBytePos::new(14)),
+            source_line_start(buf, EmacsBytePos::new(14), LineStartReach::WHOLE_LINE),
             EmacsBytePos::new(0)
         );
     }
