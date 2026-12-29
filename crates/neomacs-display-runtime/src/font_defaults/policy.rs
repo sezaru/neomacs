@@ -117,16 +117,19 @@ pub enum InitialFontCandidate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitialFontFamilyMatch {
     /// Missing a named family advances the ordered platform fallback list.
+    /// Desktop settings often name a font that is not installed; GNU
+    /// `ftfont_match` rejects whatever Fontconfig substitutes for it, so
+    /// `x_default_font_parameter` goes on to `monospace-10`.
     RequireNamedFamily,
-    /// Native aliases/substitution may satisfy a desktop or generic request.
+    /// Native aliases/substitution may satisfy a configured or generic request.
     NativeSubstitution,
 }
 
 impl InitialFontCandidate {
     pub fn family_match(&self) -> InitialFontFamilyMatch {
         match self {
-            Self::Windows(_) => InitialFontFamilyMatch::RequireNamedFamily,
-            Self::Configured(_) | Self::Desktop(_) | Self::Cocoa(_) | Self::Monospace(_) => {
+            Self::Desktop(_) | Self::Windows(_) => InitialFontFamilyMatch::RequireNamedFamily,
+            Self::Configured(_) | Self::Cocoa(_) | Self::Monospace(_) => {
                 InitialFontFamilyMatch::NativeSubstitution
             }
         }

@@ -6,7 +6,7 @@
 use super::*;
 use neomacs_display_protocol::{DisplayObservation, GraphicalBackend, GraphicalDisplayIdentity};
 use neomacs_display_runtime::font_defaults::GuiFontDefaults;
-use neovm_core::emacs_core::display_host::SystemFontName;
+use neovm_core::emacs_core::display_host::{SystemFontName, SystemFonts};
 use std::{fs, path::PathBuf, process::Command};
 
 #[derive(Clone, Copy, Debug, strum::EnumString, strum::AsRefStr)]
@@ -16,6 +16,9 @@ enum CatalogCase {
     OnlyFixedsys,
     PortableFallback,
     CocoaNamedDefault,
+    DesktopFontInstalled,
+    DesktopFontMissing,
+    DesktopGenericFont,
 }
 
 impl CatalogCase {
@@ -24,7 +27,20 @@ impl CatalogCase {
             Self::AllWindowsFamilies => &["Courier New", "Courier", "Fixedsys", "Test Mono"],
             Self::MissingCourierNew => &["Courier", "Fixedsys", "Test Mono"],
             Self::OnlyFixedsys => &["Fixedsys", "Test Mono"],
-            Self::PortableFallback | Self::CocoaNamedDefault => &["Test Mono"],
+            Self::PortableFallback
+            | Self::CocoaNamedDefault
+            | Self::DesktopFontInstalled
+            | Self::DesktopFontMissing
+            | Self::DesktopGenericFont => &["Test Mono"],
+        }
+    }
+
+    fn desktop_font(self) -> Option<&'static str> {
+        match self {
+            Self::DesktopFontInstalled => Some("Test Mono 11"),
+            Self::DesktopFontMissing => Some("Missing Mono 11"),
+            Self::DesktopGenericFont => Some("Monospace 11"),
+            _ => None,
         }
     }
 }
@@ -52,6 +68,21 @@ fn windows_startup_retains_neomacs_portable_last_resort() {
 #[test]
 fn cocoa_named_fixed_pitch_default_uses_twelve_points() {
     check_in_isolated_catalog(CatalogCase::CocoaNamedDefault);
+}
+
+#[test]
+fn desktop_startup_uses_the_installed_font_at_its_own_size() {
+    check_in_isolated_catalog(CatalogCase::DesktopFontInstalled);
+}
+
+#[test]
+fn desktop_startup_ignores_a_font_that_is_not_installed() {
+    check_in_isolated_catalog(CatalogCase::DesktopFontMissing);
+}
+
+#[test]
+fn desktop_startup_resolves_a_generic_font_name() {
+    check_in_isolated_catalog(CatalogCase::DesktopGenericFont);
 }
 
 fn check_in_isolated_catalog(case: CatalogCase) {
@@ -149,6 +180,18 @@ fn isolated_startup_font_probe() {
             "Test Mono",
             12,
         ),
+        CatalogCase::DesktopFontInstalled | CatalogCase::DesktopGenericFont => (
+            GraphicalBackend::Wayland,
+            DisplayObservation::Wayland,
+            "Test Mono",
+            15,
+        ),
+        CatalogCase::DesktopFontMissing => (
+            GraphicalBackend::Wayland,
+            DisplayObservation::Wayland,
+            "Test Mono",
+            13,
+        ),
     };
     let mut eval =
         create_bootstrap_evaluator_cached_with_features(BOOTSTRAP_CORE_FEATURES).unwrap();
@@ -161,6 +204,10 @@ fn isolated_startup_font_probe() {
         display.font_defaults = GuiFontDefaults::Cocoa {
             fixed_pitch: SystemFontName::new("Test Mono".to_owned()),
         };
+    }
+    if let Some(name) = case.desktop_font() {
+        display.font_defaults =
+            GuiFontDefaults::Desktop(SystemFonts::new(SystemFontName::new(name.to_owned()), None));
     }
     bootstrap_buffers(&mut eval, 960, 640, display);
     assert!(
