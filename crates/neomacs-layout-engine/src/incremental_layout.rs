@@ -2652,7 +2652,10 @@ impl RetainedWindowMatrix {
             let clean_start =
                 (first_clean..body.len()).find(|&index| match index.checked_sub(1) {
                     Some(above) => !Self::next_row_continues(body[above].1),
-                    None => Self::top_row_starts_a_line(curr, body[0].1, live_buffer),
+                    None => {
+                        Self::top_row_starts_a_line(curr, body[0].1, live_buffer)
+                            && !Self::row_starts_in_hidden_text(body[0].1, live_buffer)
+                    }
                 })?;
             let preparation = edit_sync::prepare_backward_scroll(self, &body[clean_start..])?;
             let (first_index, first_row) = body[0];
@@ -2700,7 +2703,9 @@ impl RetainedWindowMatrix {
         // Only the first starts where a window starting there would.
         if s > 0 {
             let above = body[s - 1].1;
-            if above.ends_in_newline_from_string || above.start_charpos as i64 == curr.window_start
+            if above.ends_in_newline_from_string
+                || above.start_charpos as i64 == curr.window_start
+                || Self::row_starts_in_hidden_text(body[s].1, live_buffer)
             {
                 return None;
             }
@@ -3105,6 +3110,37 @@ impl RetainedWindowMatrix {
                 .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(before));
             buffer.char_at_emacs_byte_pos(byte) == Some('\n')
         })
+    }
+
+    /// Whether a row may begin with an ellipsis, which has the face of the text
+    /// before it. A window that starts at that row draws it differently.
+    fn row_starts_in_hidden_text(
+        row: &GlyphRow,
+        live_buffer: Option<&neovm_core::buffer::Buffer>,
+    ) -> bool {
+        let Some(buffer) = live_buffer else {
+            return false;
+        };
+        let invisible = neovm_core::emacs_core::value::Value::from_sym_id(
+            neovm_core::emacs_core::intern::WellKnown::Invisible.id(),
+        );
+        let start = buffer.char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(
+            row.start_charpos,
+        ));
+        buffer
+            .text_props_get_property_at_emacs_byte_pos(start, invisible)
+            .is_some_and(|value| !value.is_nil())
+            || (buffer.overlays().may_contain_property(invisible)
+                && buffer
+                    .overlays()
+                    .overlays_at_emacs_byte_pos(start)
+                    .into_iter()
+                    .any(|overlay| {
+                        buffer
+                            .overlays()
+                            .overlay_get_named(overlay, invisible)
+                            .is_some_and(|value| !value.is_nil())
+                    }))
     }
 
     fn next_buffer_row_start_for_matrix_row(

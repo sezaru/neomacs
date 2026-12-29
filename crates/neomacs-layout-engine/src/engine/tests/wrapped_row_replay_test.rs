@@ -393,6 +393,31 @@ fn random_changes_with_absolute_line_numbers_match_a_full_layout() {
 }
 
 #[test]
+fn scrolling_back_above_a_fold_keeps_the_height_of_its_first_newline() {
+    for (offset, spec) in [(0, "fold"), (4, "fold"), (0, "nil")] {
+        let mut session = Session::new(5, "(setq truncate-lines t auto-hscroll-mode nil)");
+        session.step(
+            "fold below a tall newline",
+            &format!(
+                "(progn (goto-char 1) (forward-line 20)
+                   (setq fold-start (point))
+                   (setq buffer-invisibility-spec '((fold . t)))
+                   (put-text-property (1- fold-start) fold-start 'face '(:height 3.0))
+                   (forward-line 3)
+                   (put-text-property (+ fold-start {offset}) (point) 'invisible '{spec})
+                   (forward-line 5)
+                   (set-window-start nil fold-start t))"
+            ),
+        );
+        session.step(
+            "scroll back",
+            "(progn (save-excursion (goto-char fold-start) (forward-line -4)
+               (set-window-start nil (point) t)))",
+        );
+    }
+}
+
+#[test]
 fn typing_in_a_wrapped_line_walks_that_line_only() {
     let mut session = Session::new(5, "(setq word-wrap t)");
     let at = session.number(
