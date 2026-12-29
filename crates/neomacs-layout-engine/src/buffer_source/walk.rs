@@ -228,6 +228,11 @@ impl<'request, B: LayoutBufferView> BufferSourceWalk<'request, B> {
             .has_pending_overlay_strings_at(source_position)
     }
 
+    /// See [`BufferTextSourceCursor::row_prefix_anchor`](super::text_source::BufferTextSourceCursor::row_prefix_anchor).
+    pub(crate) fn row_prefix_anchor(&self, charpos: i64) -> i64 {
+        self.producer.row_prefix_anchor(charpos)
+    }
+
     pub(crate) fn can_restart_after_buffer_newline(&self, charpos: i64) -> bool {
         self.producer.can_restart_after_buffer_newline(charpos)
     }

@@ -3303,7 +3303,7 @@ impl LispStringSourceCursor {
         }
     }
 
-    fn has_remaining_text(&self) -> bool {
+    pub(crate) fn has_remaining_text(&self) -> bool {
         self.stack
             .frames
             .iter()

@@ -288,6 +288,12 @@ impl<'request, B: LayoutBufferView> BufferElementProducer<'request, B> {
         })
     }
 
+    pub(crate) fn row_prefix_anchor(&self, charpos: i64) -> i64 {
+        self.source_cursor
+            .row_prefix_anchor(CharPos0::new(charpos.max(0) as usize))
+            .get() as i64
+    }
+
     /// Whether production at `source_position` must first yield an anchored
     /// overlay-string insertion.  This does not move or mark the cursor; the
     /// regular production step remains the sole consumer of the element.

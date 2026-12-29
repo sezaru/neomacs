@@ -2724,6 +2724,15 @@ impl RetainedWindowMatrix {
         if s == 0 && vscroll_shift.is_none() && projected_y.is_none() {
             return None;
         }
+        // Overlay strings with newlines give one buffer position several rows.
+        // Only the first starts where a window starting there would.
+        if s > 0 {
+            let above = body[s - 1].1;
+            if above.ends_in_newline_from_string || above.start_charpos as i64 == curr.window_start
+            {
+                return None;
+            }
+        }
         let new_first_y = body[0].1.pixel_y + vscroll_delta;
         let dvpos = projected_y.unwrap_or(new_first_y) - body[s].1.pixel_y;
         let mut reuse_end = if let Some((start, _)) = face_damage {

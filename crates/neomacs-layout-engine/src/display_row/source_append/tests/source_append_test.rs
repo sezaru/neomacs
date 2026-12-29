@@ -5598,6 +5598,7 @@ fn overlay_string_row_break_context_finishes_current_row() {
         assert_eq!(
             OverlayStringRowBreakRenderContext::new(5, row_context).finish_row(
                 &buffer,
+                crate::types::LayoutCharPos0::new(5),
                 crate::display_source::LispStringPrefixProperties::default(),
                 &mut state,
             ),

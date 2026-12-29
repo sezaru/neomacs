@@ -500,7 +500,8 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
         let positions = OverlayStringRenderPositions::from_attachment_and_layout_point(
             strings.anchor_charpos(),
             self.loop_context.point_charpos(),
-        );
+        )
+        .with_row_prefix(strings.row_prefix_charpos());
         let continuation = self
             .state
             .surface

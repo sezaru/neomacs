@@ -879,6 +879,14 @@ impl<'a> LispStringSourceRowAppendSession<'a> {
             .prefix_properties_at(self.source_session.source_state.pending_string_position())
     }
 
+    pub(crate) fn is_exhausted(&self) -> bool {
+        self.source_session
+            .source_state
+            .pending_string_position()
+            .is_none()
+            && !self.source_session.source.has_remaining_text()
+    }
+
     pub(crate) fn continues_display_replacement(&self) -> bool {
         self.source_session
             .source

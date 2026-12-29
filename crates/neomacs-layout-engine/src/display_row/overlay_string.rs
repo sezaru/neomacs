@@ -65,11 +65,22 @@ pub(crate) struct OverlayStringRenderSource {
 pub(crate) struct OverlayStringRenderPositions {
     attachment: CharPos0,
     point: CharPos0,
+    row_prefix: CharPos0,
 }
 
 impl OverlayStringRenderPositions {
     pub(crate) const fn new(attachment: CharPos0, point: CharPos0) -> Self {
-        Self { attachment, point }
+        Self {
+            attachment,
+            point,
+            row_prefix: attachment,
+        }
+    }
+
+    /// Whose `line-prefix` a row takes that begins once the strings are done.
+    pub(crate) const fn with_row_prefix(mut self, row_prefix: CharPos0) -> Self {
+        self.row_prefix = row_prefix;
+        self
     }
 
     pub(crate) fn from_layout_i64(attachment: i64, point: i64) -> Self {
@@ -176,9 +187,17 @@ impl<'a> OverlayStringRenderRequest<'a> {
         self,
         buffer: &B,
         point: CharPos0,
+        row_prefix: CharPos0,
         state: &mut OverlayStringRenderState<'_, FS>,
     ) -> DisplayRowTransitionContinuation {
-        render_overlay_string(buffer, self.source, point, self.row_context, state)
+        render_overlay_string(
+            buffer,
+            self.source,
+            point,
+            row_prefix,
+            self.row_context,
+            state,
+        )
     }
 }
 
@@ -548,6 +567,11 @@ impl<'a> BufferOverlayStringTextRowRenderContext<'a> {
             } else {
                 OverlayStringKind::Before
             };
+            let row_prefix = if index + 1 == strings.len() {
+                positions.row_prefix
+            } else {
+                positions.attachment()
+            };
             let continuation = OverlayStringRenderRequest::new(
                 OverlayStringRenderSource::new(
                     overlay_string,
@@ -557,7 +581,7 @@ impl<'a> BufferOverlayStringTextRowRenderContext<'a> {
                 ),
                 row_context,
             )
-            .render(buffer, positions.point(), state);
+            .render(buffer, positions.point(), row_prefix, state);
             if state.source_completion == OverlaySourceCompletion::Incomplete {
                 completion = OverlaySourceCompletion::Incomplete;
             }
@@ -789,6 +813,7 @@ impl<'a> OverlayStringRowBreakRenderContext<'a> {
     pub(crate) fn finish_row<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServices>(
         self,
         buffer: &B,
+        prefix_charpos: LayoutCharPos0,
         properties: LispStringPrefixProperties,
         state: &mut OverlayStringRenderState<'_, FS>,
     ) -> DisplayRowTransitionContinuation {
@@ -843,7 +868,7 @@ impl<'a> OverlayStringRowBreakRenderContext<'a> {
         {
             return DisplayRowTransitionContinuation::Hidden;
         }
-        state.render_continuation_row_prelude(buffer, self.anchor_charpos, properties);
+        state.render_continuation_row_prelude(buffer, prefix_charpos, properties);
         state.progress.record_row_text_start();
         DisplayRowTransitionContinuation::Continue
     }
@@ -853,6 +878,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
     buffer: &B,
     source_request: OverlayStringRenderSource,
     point: CharPos0,
+    row_prefix: CharPos0,
     row_context: OverlayStringRenderRowContext<'_>,
     state: &mut OverlayStringRenderState<'_, FS>,
 ) -> DisplayRowTransitionContinuation {
@@ -896,6 +922,14 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
     else {
         state.source_completion = OverlaySourceCompletion::Complete;
         return DisplayRowTransitionContinuation::Continue;
+    };
+
+    let next_row_prefix_charpos = |source: &LispStringSourceRowAppendSession<'_>| {
+        if source.is_exhausted() {
+            LayoutCharPos0::new(row_prefix.get() as i64)
+        } else {
+            row_break_context.anchor_charpos
+        }
     };
 
     while state.geometry.is_within_row_limit(row_limit) {
@@ -1006,6 +1040,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                 );
             let continuation = row_break_context.finish_row(
                 buffer,
+                next_row_prefix_charpos(&source_context),
                 source_context.pending_prefix_properties(),
                 state,
             );
@@ -1080,6 +1115,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                         );
                     let continuation = row_break_context.finish_row(
                         buffer,
+                        next_row_prefix_charpos(&source_context),
                         source_context.pending_prefix_properties(),
                         state,
                     );

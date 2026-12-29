@@ -61,6 +61,7 @@ pub(crate) struct BufferOverlayStringsItem {
     anchor_charpos: CharPos0,
     strings: Vec<OverlayDisplayString>,
     box_boundaries: DisplayStringBoxBoundaries,
+    row_prefix_charpos: CharPos0,
 }
 
 /// The first and last characters in one non-empty, GNU-ordered overlay-string
@@ -86,6 +87,11 @@ impl BufferOverlayStringWordWrapBoundary {
 impl BufferOverlayStringsItem {
     pub(crate) fn anchor_charpos(&self) -> CharPos0 {
         self.anchor_charpos
+    }
+
+    /// See [`BufferTextSourceCursor::row_prefix_anchor`].
+    pub(crate) const fn row_prefix_charpos(&self) -> CharPos0 {
+        self.row_prefix_charpos
     }
 
     pub(crate) fn strings(&self) -> &[OverlayDisplayString] {
@@ -414,6 +420,35 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
     pub(crate) fn has_pending_overlay_strings_at(&self, char_pos: CharPos0) -> bool {
         self.overlay_strings_produced_at != Some(char_pos)
             && self.overlay_strings_at(char_pos).is_some()
+    }
+
+    /// Whose `line-prefix` / `wrap-prefix` a row starting at `char_pos` takes.
+    ///
+    /// GNU drops an empty `display` string as soon as the overlay strings in
+    /// front of it are done, so the row they leave behind is indented like the
+    /// text after it. With no strings in front the row has started before the
+    /// empty one is looked at, and the covered text itself decides.
+    pub(crate) fn row_prefix_anchor(&self, char_pos: CharPos0) -> CharPos0 {
+        if self.overlay_strings_produced_at != Some(char_pos) {
+            return char_pos;
+        }
+        match self.display_prop_source_at(char_pos) {
+            Some(source)
+                if source
+                    .value
+                    .as_lisp_string()
+                    .is_some_and(|string| string.is_empty()) =>
+            {
+                ReplacementCoveredSpan::for_property_source(
+                    source,
+                    char_pos,
+                    self.next_property_change(char_pos),
+                    self,
+                )
+                .resume()
+            }
+            _ => char_pos,
+        }
     }
 
     /// A fresh buffer cursor seated here produces the same next source item.
@@ -1294,6 +1329,7 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
                         anchor_charpos: start,
                         strings,
                         box_boundaries: self.overlay_string_box_boundaries(start, context),
+                        row_prefix_charpos: self.row_prefix_anchor(start),
                     },
                 ));
             }

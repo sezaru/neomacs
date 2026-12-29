@@ -206,11 +206,14 @@ struct CellAssertionPin {
 /// After adding the two long-line-end fontification-extent oracles in
 /// `issue_640_long_lines/fontification.rs` (`LispOracleOrProperty`):
 /// `min_total = 1234, min_text_and_cells = 1004, text_and_face = 2, text_only = 228, blocked_chrome_divergence = 0`.
+/// After adding the two `empty_display_string_row_prefix_oracle.rs` oracles and
+/// `default_face_reference_oracle.rs::reference_to_default_resets_the_faces_beneath_it_like_gnu`:
+/// `min_total = 1237, min_text_and_cells = 1007, text_and_face = 2, text_only = 228, blocked_chrome_divergence = 0`.
 const CELL_ASSERTION_PINS: &[(&str, CellAssertionPin)] = &[(
     "neomacs-tui-tests",
     CellAssertionPin {
-        min_total: 1234,
-        min_text_and_cells: 1004,
+        min_total: 1237,
+        min_text_and_cells: 1007,
         text_and_face: 2,
         text_only: 228,
         blocked_chrome_divergence: 0,

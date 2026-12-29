@@ -85,7 +85,13 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
                 params,
                 active_face_state,
             );
-            self.render_row_prelude(row_prelude_context, params, active_face_state, buffer);
+            self.render_row_prelude_at(
+                source_walk.row_prefix_anchor(self.progress.charpos()),
+                row_prelude_context,
+                params,
+                active_face_state,
+                buffer,
+            );
             if let Some(deferred) = self.invisible_text_checkpoint.take_deferred_ellipsis() {
                 if let BufferSourceInvisibleTextRenderOutcome::EllipsisContinuesOnNextRow(
                     wrap_break,
@@ -462,6 +468,18 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
         active_face_state: &DisplayRowActiveFaceState,
         buffer: &B,
     ) {
+        let charpos = self.progress.charpos();
+        self.render_row_prelude_at(charpos, context, params, active_face_state, buffer);
+    }
+
+    fn render_row_prelude_at<B: LayoutBufferView>(
+        &mut self,
+        prefix_charpos: i64,
+        context: BufferSourceRowPreludeRequestContext,
+        params: &WindowParams,
+        active_face_state: &DisplayRowActiveFaceState,
+        buffer: &B,
+    ) {
         self.render_pending_line_number_prefix(context);
 
         let prefix_requested = self.row_carryover.prefix_request.is_requested();
@@ -484,7 +502,6 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             self.progress.row_position()
         };
         let prefix_start_x = row_position.x_px();
-        let charpos = self.progress.charpos();
         let prefix_end_x = {
             let (x, col) = self.progress.row_progress_mut().coordinates_mut();
             context
@@ -500,7 +517,7 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
                     self.row_carryover.prefix_request,
                     &mut self.source_render,
                     buffer,
-                    charpos,
+                    prefix_charpos,
                     self.face_ids,
                     x,
                     col,
