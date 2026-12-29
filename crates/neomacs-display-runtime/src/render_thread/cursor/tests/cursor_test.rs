@@ -2189,3 +2189,36 @@ fn set_target_reports_moved_when_window_id_changes_at_same_coords() {
     assert!(had_target);
     assert!(moved);
 }
+
+#[test]
+fn a_cursor_leaving_an_image_outline_does_not_sweep_from_its_size() {
+    let at = t0();
+    let mut state = CursorState::new(at);
+    state.anim_enabled = true;
+    state.anim_style = CursorAnimStyle::CriticallyDampedSpring;
+    state.set_target(make_target(0.0, 0.0, 8.0, 18.0, CursorStyle::FilledBox), at);
+
+    let later = at.plus(Duration::from_secs(1));
+    state.set_target(
+        make_target(0.0, 0.0, 900.0, 700.0, CursorStyle::Hollow),
+        later,
+    );
+    assert!(!state.animating);
+
+    state.set_target(
+        make_target(0.0, 36.0, 8.0, 18.0, CursorStyle::FilledBox),
+        later.plus(Duration::from_secs(1)),
+    );
+    assert!(!state.animating && !state.size_animating);
+    assert_eq!((state.current_w, state.current_h), (8.0, 18.0));
+    assert_eq!(
+        (state.corner_springs[2].x, state.corner_springs[2].y),
+        (8.0, 54.0)
+    );
+
+    state.set_target(
+        make_target(0.0, 90.0, 8.0, 18.0, CursorStyle::FilledBox),
+        later.plus(Duration::from_secs(2)),
+    );
+    assert!(state.animating);
+}

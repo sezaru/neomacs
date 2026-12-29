@@ -259,7 +259,14 @@ impl CursorState {
                 || (old.height - new_target.height).abs() > 0.5
         });
 
-        let hard_reset = !had_target || frame_changed;
+        // An outline is never drawn in motion, and the one around an image can
+        // fill the window: a solid cursor must not start out at its size.
+        let outlined = new_target.style.is_hollow()
+            || self
+                .target
+                .as_ref()
+                .is_some_and(|old| old.style.is_hollow());
+        let hard_reset = !had_target || frame_changed || outlined;
         if hard_reset || !self.anim_enabled {
             self.current_x = new_target.x;
             self.current_y = new_target.y;
