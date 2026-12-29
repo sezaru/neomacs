@@ -247,3 +247,55 @@ fn combined_dirty_char_start_folds_pre_fontify_live_and_gnu_beg_unchanged() {
     // An even earlier `pre_fontify_dirty_start` (2) wins.
     assert_eq!(proof.combined_dirty_char_start_0(2, Some(4)), 2);
 }
+
+#[test]
+fn kept_rows_take_the_property_tick_when_no_write_reached_them() {
+    let (mut ctx, buf_id) = setup_buffer("0123456789abcdefghijklmnopqrstuvwxyz\n");
+    let retained = {
+        let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
+        retained_snapped_to(buf)
+    };
+    let old = retained.text_props_mutation_tick;
+    for (start, end) in [(7, 10), (25, 28)] {
+        let buf = ctx.buffer_manager_mut().get_mut(buf_id).expect("buffer");
+        let start = buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(start));
+        let end = buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(end));
+        buf.text_props_put_property_in_emacs_byte_range(
+            EmacsByteRange::new(start, end),
+            Value::symbol("face"),
+            Value::symbol("bold"),
+        );
+    }
+    let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
+    assert_eq!(buf.changed_property_range(), Some((6, 27)));
+    let current = Some(buf.text_props_mutation_tick());
+    assert_ne!(current, old);
+    for (kept, tick) in [
+        (Some((0, 5)), current),
+        (Some((27, 40)), current),
+        (Some((0, 6)), old),
+        (Some((26, 40)), old),
+        (Some((12, 15)), old),
+        (None, old),
+    ] {
+        assert_eq!(
+            retained.property_tick_of_kept_rows(buf, kept),
+            tick,
+            "{kept:?}"
+        );
+    }
+
+    // Moved text, and a record that another frame started again.
+    ctx.eval_str("(save-excursion (goto-char (point-max)) (insert \"tail\"))")
+        .expect("append");
+    let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
+    assert_eq!(retained.property_tick_of_kept_rows(buf, Some((0, 5))), old);
+    let later = retained_snapped_to(buf);
+    buf.reset_unchanged_region();
+    assert_eq!(buf.changed_property_range(), None);
+    assert_eq!(
+        later.property_tick_of_kept_rows(buf, Some((0, 5))),
+        Some(buf.text_props_mutation_tick())
+    );
+    assert_eq!(retained.property_tick_of_kept_rows(buf, Some((0, 5))), old);
+}

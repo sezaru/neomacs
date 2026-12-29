@@ -1376,6 +1376,10 @@ impl ReusedMatrixRows {
         self.rows.contains(&index) && !self.renumbered.contains(&index)
     }
 
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        self.rows.contains(&index)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
@@ -2711,7 +2715,10 @@ impl RetainedWindowMatrix {
         }
         let new_first_y = body[0].1.pixel_y + vscroll_delta;
         let dvpos = projected_y.unwrap_or(new_first_y) - body[s].1.pixel_y;
-        let mut reuse_end = if let Some((start, _)) = overlay_damage {
+        // Rows that are scrolled away take the damage with them, unless the first
+        // one kept or the character before it shows some of it.
+        let damage = overlay_damage.filter(|(_, end)| *end >= body[s].1.start_charpos as i64);
+        let mut reuse_end = if let Some((start, _)) = damage {
             // The next row's source start bounds even a row ending in a
             // display replacement. Include the predecessor for box-run end
             // ownership, which depends on the following character's face.
@@ -3010,13 +3017,35 @@ impl RetainedWindowMatrix {
         matrix: &GlyphMatrix,
         snapshot: &neovm_core::window::WindowDisplaySnapshot,
     ) -> Option<(i64, i64)> {
+        Self::char_range_of_rows(key, matrix, snapshot, |_| true)
+    }
+
+    /// The characters that those body rows depend on whose index `among`
+    /// accepts, from the one before the first to the one after the last.
+    pub(crate) fn char_range_of_rows(
+        key: &RetainedWindowKey,
+        matrix: &GlyphMatrix,
+        snapshot: &neovm_core::window::WindowDisplaySnapshot,
+        among: impl Fn(usize) -> bool,
+    ) -> Option<(i64, i64)> {
         let mut body = matrix
             .rows
             .iter()
             .enumerate()
             .filter(|(_, row)| row.enabled && !Self::is_chrome_role(row.role));
-        let first = body.next()?;
-        let (index, last) = body.next_back().unwrap_or(first);
+        // Hidden text may separate a row from the one above.
+        let mut start = key.window_start;
+        let first = loop {
+            let (index, row) = body.next()?;
+            if among(index) {
+                break (index, row);
+            }
+            start = row.end_charpos as i64;
+        };
+        let (index, last) = body
+            .filter(|(index, _)| among(*index))
+            .last()
+            .unwrap_or(first);
         let end = if last.ends_at_zv {
             key.buffer_size
         } else {
@@ -3034,7 +3063,7 @@ impl RetainedWindowMatrix {
             };
             (hidden_end.max(last.end_charpos as i64) + 1 + wrapped).min(key.buffer_size)
         };
-        let start = key.window_start.min(first.1.start_charpos as i64) - 1;
+        let start = start.min(first.1.start_charpos as i64) - 1;
         Some((start, end.max(start)))
     }
 

@@ -173,6 +173,19 @@ impl LookDamage {
         *this = Some(this.map_or(added, |damage| damage.union(added)));
     }
 
+    /// Changed properties of a text that stayed the same.
+    pub(crate) fn of_properties(edit: EditReplayPositions) -> Option<Self> {
+        (edit.delta() == 0).then(|| Self {
+            start: edit.start(),
+            end: edit.end_new(),
+            moves_text: true,
+        })
+    }
+
+    pub(crate) fn touches(self, (first, last): (i64, i64)) -> bool {
+        self.start <= last && self.end >= first
+    }
+
     pub(crate) fn span(self) -> (i64, i64) {
         (self.start, self.end)
     }

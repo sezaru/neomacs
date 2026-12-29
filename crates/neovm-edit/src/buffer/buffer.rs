@@ -5941,6 +5941,13 @@ impl Buffer {
         self.text.effective_dirty_char_start(current_z)
     }
 
+    /// The characters between the first and the last one whose text properties
+    /// were written since the last [`Self::reset_unchanged_region`], valid as
+    /// long as the text itself did not change.
+    pub fn changed_property_range(&self) -> Option<(i64, i64)> {
+        self.text.changed_property_range()
+    }
+
     /// Reset the unchanged-region accumulator — the redisplay ack, performed at
     /// the committed (accepted) layout break.
     pub fn reset_unchanged_region(&self) {

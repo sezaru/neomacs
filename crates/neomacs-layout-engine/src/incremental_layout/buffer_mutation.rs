@@ -124,6 +124,30 @@ impl RetainedWindowMatrix {
         Some(RetainedDamageBaselineProof { buffer })
     }
 
+    /// The property tick for a matrix that keeps rows of this one, which show
+    /// or depend on the characters `kept`. A property written there since makes
+    /// the rows doubtful: they keep their old tick, which no longer proves
+    /// anything.
+    pub(crate) fn property_tick_of_kept_rows(
+        &self,
+        buffer: &Buffer,
+        kept: Option<(i64, i64)>,
+    ) -> Option<u64> {
+        let untouched = kept.is_some_and(|(first, last)| {
+            buffer
+                .changed_property_range()
+                .is_none_or(|(start, end)| end <= first || start > last)
+        });
+        if untouched
+            && self.key.chars_modified_tick == buffer.chars_modified_tick()
+            && self.text_props_mutation_tick == Some(buffer.unchanged_text_props_mutation_tick())
+        {
+            Some(buffer.text_props_mutation_tick())
+        } else {
+            self.text_props_mutation_tick
+        }
+    }
+
     /// Classify `buffer`'s text/property mutations relative to this committed
     /// matrix. Returns `None` (fail closed) whenever `buffer` differs or
     /// mutations occurred whose damage baseline was reset or whose earliest

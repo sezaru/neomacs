@@ -175,6 +175,10 @@ mod wrapped_row_replay_test;
 
 #[path = "display_line_numbers_scroll_perf_test.rs"]
 mod display_line_numbers_scroll_perf_test;
+#[path = "far_position_test.rs"]
+mod far_position_test;
+#[path = "fontified_scroll_test.rs"]
+mod fontified_scroll_test;
 #[path = "fontset_context_test.rs"]
 mod fontset_context_test;
 #[path = "forward_jump_test.rs"]

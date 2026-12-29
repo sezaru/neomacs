@@ -8484,6 +8484,13 @@ impl LayoutEngine {
                     let displayed_window_start = displayed_key.window_start;
                     let displayed_buffer_id = displayed_key.buffer_id;
                     let displayed_overlay_modified_tick = displayed_key.overlay_modified_tick;
+                    let scrolled_rows = self.scroll_window_ids.get(&window_id);
+                    let kept_chars = RetainedWindowMatrix::char_range_of_rows(
+                        &displayed_key,
+                        &entry.matrix,
+                        &display_snapshot,
+                        |index| scrolled_rows.is_none_or(|(rows, _)| rows.contains(index)),
+                    );
                     let retained_shown_overlays = self.shown_overlays_for_retention(
                         window_id,
                         &displayed_key,
@@ -8541,7 +8548,14 @@ impl LayoutEngine {
                                 self.retained_window_matrices
                                     .get(&window_id)
                                     .filter(|prev| prev.key.buffer_id == displayed_buffer_id)
-                                    .and_then(|prev| prev.text_props_mutation_tick)
+                                    .zip(
+                                        evaluator.buffer_manager().get(
+                                            neovm_core::buffer::BufferId(displayed_buffer_id),
+                                        ),
+                                    )
+                                    .and_then(|(prev, buffer)| {
+                                        prev.property_tick_of_kept_rows(buffer, kept_chars)
+                                    })
                             } else {
                                 evaluator
                                     .buffer_manager()
@@ -10359,6 +10373,32 @@ impl LayoutEngine {
         Some((settled, damage))
     }
 
+    /// Changed text properties as a changed look, when the text itself is the
+    /// same: scrolling to text that was never shown fontifies it. Returns `key`
+    /// with the retained property tick, and the rows that may look different.
+    fn settle_properties(
+        &self,
+        prev: &RetainedWindowMatrix,
+        key: &RetainedWindowKey,
+        buffer: &neovm_core::buffer::Buffer,
+    ) -> Option<(RetainedWindowKey, Option<LookDamage>)> {
+        if prev.key.buffer_id != key.buffer_id
+            || prev.key.chars_modified_tick != key.chars_modified_tick
+            || prev.key.props_modified_tick == key.props_modified_tick
+        {
+            return None;
+        }
+        let damage = LookDamage::of_properties(self.text_change_since(prev, key, buffer)??)?;
+        let shown = RetainedWindowMatrix::shown_char_range(
+            &prev.key,
+            &prev.matrix,
+            &prev.display_snapshot,
+        )?;
+        let mut settled = key.clone();
+        settled.props_modified_tick = prev.key.props_modified_tick;
+        Some((settled, Some(damage).filter(|damage| damage.touches(shown))))
+    }
+
     /// What the rows of this window show differently although their text is
     /// the same, `None` when no row can be reused.
     fn settle_look(
@@ -10371,6 +10411,20 @@ impl LayoutEngine {
             Some((settled, damage)) => (Some(settled), damage),
             None => (None, None),
         };
+        // Text properties that changed out of sight.
+        let settled_key = self
+            .retained_window_matrices
+            .get(&DisplayWindowId::new(params.window_id))
+            .zip(
+                evaluator
+                    .buffer_manager()
+                    .get(neovm_core::buffer::BufferId(params.buffer_id)),
+            )
+            .and_then(|(prev, buffer)| {
+                self.settle_properties(prev, settled_key.as_ref().unwrap_or(key), buffer)
+            })
+            .and_then(|(settled, damage)| damage.is_none().then_some(settled))
+            .or(settled_key);
         if key.display_line_numbers.enabled() {
             let prev = self
                 .retained_window_matrices
@@ -10546,6 +10600,17 @@ impl LayoutEngine {
         let live_buffer = evaluator
             .buffer_manager()
             .get(neovm_core::buffer::BufferId(params.buffer_id));
+        let settled = self.settle_properties(prev, curr_key, live_buffer?);
+        let (curr_key, look_damage) = match &settled {
+            Some((key, damage)) => (
+                key,
+                look_damage
+                    .into_iter()
+                    .chain(*damage)
+                    .reduce(LookDamage::union),
+            ),
+            None => (curr_key, look_damage),
+        };
         let mut replay = match look_damage {
             None => prev.scroll_replay_with_buffer(curr_key, live_buffer)?,
             Some(damage) => {
