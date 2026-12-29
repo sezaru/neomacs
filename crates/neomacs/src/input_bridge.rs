@@ -443,6 +443,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                 ScrollDelta::Pixels { x, y } => KbInputEvent::PixelScroll {
                     delta_x: x,
                     delta_y: y,
+                    line_count: 1,
                     x: position.x,
                     y: position.y,
                     modifiers,

@@ -30854,6 +30854,82 @@ fn native_input_progress_waits_through_command_hooks_and_finalization() {
 }
 
 #[test]
+fn a_queued_wheel_burst_runs_one_command_and_completes_every_event() {
+    use crate::emacs_core::eval::keyboard::{InputEvent, KeyEvent, Modifiers};
+    let (mut ev, global_map) = command_loop_error_test_context();
+    let buffer = ev.edit.buffers.current_buffer_id().expect("current buffer");
+    let frame = ev
+        .frame_manager_mut()
+        .create_frame("wheel", 800, 600, buffer);
+    assert!(ev.frame_manager_mut().select_frame(frame));
+    ev.eval_str(
+        "(progn (setq neo-wheel-log nil)
+                (fset 'neo-wheel-probe
+                      '(lambda () (interactive)
+                         (setq neo-wheel-log
+                               (cons (cdr (cdr last-input-event)) neo-wheel-log)))))",
+    )
+    .unwrap();
+    for (key, command) in [
+        (Value::symbol("wheel-up"), "neo-wheel-probe"),
+        (
+            Value::fixnum('q' as i64),
+            "neo-stop-command-loop-error-test-command",
+        ),
+    ] {
+        crate::emacs_core::keymap::list_keymap_define_seq(
+            global_map,
+            &[key],
+            Value::symbol(command),
+            neovm_value::tagged::SymbolMode::Bare,
+        )
+        .unwrap();
+    }
+    let stream = neomacs_display_protocol::input_progress::InputStream::default();
+    let tx = neovm_system::emacs_core::host_input::HostInputPublisher::install(&mut ev);
+    let mut receipts = Vec::new();
+    for _ in 0..5 {
+        let receipt = stream.issue().unwrap();
+        receipts.push(receipt.receipt());
+        tx.send(InputEvent::Tracked {
+            receipt,
+            event: Box::new(InputEvent::PixelScroll {
+                delta_x: 0.0,
+                delta_y: 3.0,
+                line_count: 1,
+                x: 8.0,
+                y: 8.0,
+                modifiers: Modifiers::none(),
+                target_frame_id: frame.0,
+            }),
+        })
+        .unwrap();
+    }
+    tx.send(InputEvent::KeyPress {
+        key: KeyEvent::char('q'),
+        emacs_frame_id: frame.0,
+    })
+    .unwrap();
+    ev.command_loop_mut().running = true;
+    ev.recursive_edit_inner().unwrap();
+
+    assert_eq!(
+        ev.eval_str("(prin1-to-string neo-wheel-log)")
+            .unwrap()
+            .as_lisp_string()
+            .and_then(|log| log.as_utf8_str()),
+        Some("((1 5 (0.0 . 15.0)))"),
+        "one command scrolls the whole distance"
+    );
+    let done = ev.input_progress.checkpoint();
+    assert!(
+        receipts
+            .iter()
+            .all(|receipt| receipt.acknowledged_by(&done))
+    );
+}
+
+#[test]
 fn native_input_progress_completion_requires_a_fresh_presentation() {
     let mut ev = crate::test_utils::new_context();
     let stream = neomacs_display_protocol::input_progress::InputStream::default();

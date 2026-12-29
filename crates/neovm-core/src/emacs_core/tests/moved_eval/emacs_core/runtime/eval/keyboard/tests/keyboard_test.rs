@@ -188,6 +188,7 @@ fn precise_scroll_is_a_lisp_wheel_command_with_pixel_payload() {
             InputEvent::PixelScroll {
                 delta_x: 1.5,
                 delta_y: -4.25,
+                line_count: 3,
                 x: 30.0,
                 y: 40.0,
                 modifiers: Modifiers::default(),
@@ -201,8 +202,228 @@ fn precise_scroll_is_a_lisp_wheel_command_with_pixel_payload() {
     assert_eq!(parts.len(), 5, "GNU wheel event with pixel delta payload");
     assert_eq!(parts[0].as_bare_symbol_name(), Some("wheel-down"));
     assert_eq!(parts[2].as_fixnum(), Some(1));
+    assert_eq!(parts[3].as_fixnum(), Some(3), "GNU LINE-COUNT");
     assert_eq!(parts[4].cons_car().as_float(), Some(1.5));
     assert_eq!(parts[4].cons_cdr().as_float(), Some(-4.25));
+}
+
+/// One wheel event as the GUI bridge publishes it: an observation of what is
+/// under the pointer, then the action carrying its delivery receipt.
+fn push_wheel(
+    queue: &mut crate::emacs_core::eval::frontend_events::FrontendEventQueue,
+    frames: &crate::emacs_core::eval::data::window_state::FrameManager,
+    stream: &neomacs_display_protocol::input_progress::InputStream,
+    (delta_x, delta_y): (f32, f32),
+    (x, y): (f32, f32),
+    modifiers: Modifiers,
+    kind: neomacs_display_protocol::PresentedRegionKind,
+) {
+    use neomacs_display_protocol::{
+        DisplayWindowId, FrameRect, PresentationId, PresentedHitIndex, PresentedHitQuery,
+        PresentedHitRegion,
+    };
+    let frame = frames.selected_frame().expect("selected frame");
+    let presentation = PresentationId::new(1);
+    let region = PresentedHitRegion::new(
+        Some(DisplayWindowId::new(frame.selected_window.0 as i64)),
+        kind,
+        FrameRect::new(0.0, 0.0, 800.0, 600.0).unwrap(),
+        0,
+    );
+    let hit = PresentedHitIndex::from_parts(presentation, vec![region], Vec::new())
+        .unwrap()
+        .resolve(PresentedHitQuery::new(settled_point(presentation, x, y)))
+        .unwrap();
+    queue.push_host_event(
+        frames,
+        InputEvent::PresentedRegion {
+            presentation: presentation.get(),
+            hit,
+            x,
+            y,
+            target_frame_id: frame.id.0,
+        },
+    );
+    queue.push_host_event(
+        frames,
+        InputEvent::Tracked {
+            receipt: stream.issue().expect("ledger has room"),
+            event: Box::new(InputEvent::PixelScroll {
+                delta_x,
+                delta_y,
+                line_count: 1,
+                x,
+                y,
+                modifiers,
+                target_frame_id: frame.id.0,
+            }),
+        },
+    );
+}
+
+/// The visible events left in `queue` as (deltas, LINE-COUNT, receipts), with
+/// other events as `None`.
+#[allow(clippy::type_complexity)]
+fn wheel_events(
+    queue: &crate::emacs_core::eval::frontend_events::FrontendEventQueue,
+) -> Vec<Option<((f32, f32), u32, usize)>> {
+    queue
+        .iter()
+        .filter(|event| {
+            !matches!(
+                event,
+                InputEvent::PresentedRegion { .. } | InputEvent::PresentationRetired { .. }
+            )
+        })
+        .map(|event| {
+            let (mut event, mut receipts) = (event, 0);
+            while let InputEvent::Tracked { event: inner, .. } = event {
+                (event, receipts) = (inner, receipts + 1);
+            }
+            match event {
+                InputEvent::PixelScroll {
+                    delta_x,
+                    delta_y,
+                    line_count,
+                    ..
+                } => Some(((*delta_x, *delta_y), *line_count, receipts)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_wheel_burst_folds_into_one_event_that_keeps_every_receipt() {
+    use neomacs_display_protocol::PresentedRegionKind::TextBody;
+
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("wheel-burst");
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("wheel-burst", 800, 600, buffer);
+    eval.frame_manager_mut().select_frame(frame);
+    let frames = eval.frame_manager();
+    let frame = frames.selected_frame().expect("selected frame").id.0;
+    let stream = neomacs_display_protocol::input_progress::InputStream::default();
+    let mut queue = crate::emacs_core::eval::frontend_events::FrontendEventQueue::default();
+    let wheel =
+        |queue: &mut crate::emacs_core::eval::frontend_events::FrontendEventQueue, delta, at| {
+            push_wheel(
+                queue,
+                frames,
+                &stream,
+                delta,
+                at,
+                Modifiers::none(),
+                TextBody,
+            );
+        };
+
+    wheel(&mut queue, (0.0, 20.0), (30.0, 40.0));
+    wheel(&mut queue, (1.0, 20.0), (30.0, 40.0));
+    queue.push_host_event(frames, InputEvent::PresentationRetired { presentation: 3 });
+    queue.push_host_event(
+        frames,
+        InputEvent::MouseMove {
+            x: 31.0,
+            y: 42.0,
+            modifiers: Modifiers::none(),
+            target_frame_id: frame,
+        },
+    );
+    wheel(&mut queue, (0.0, 20.0), (31.0, 42.0));
+
+    assert_eq!(
+        wheel_events(&queue),
+        [None, Some(((1.0, 60.0), 3, 3))],
+        "one wheel event for the whole distance, after the motion"
+    );
+    let observations: Vec<_> = queue
+        .iter()
+        .filter_map(|event| match event {
+            InputEvent::PresentedRegion { x, .. } => Some(*x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(observations, [31.0], "only the latest observation is left");
+}
+
+#[test]
+fn a_wheel_burst_stops_at_what_would_change_its_meaning() {
+    use neomacs_display_protocol::PresentedRegionKind::{ModeLine, TextBody};
+
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("wheel-burst");
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("wheel-burst", 800, 600, buffer);
+    eval.frame_manager_mut().select_frame(frame);
+    let frames = eval.frame_manager();
+    let frame = frames.selected_frame().expect("selected frame");
+    let height = frame
+        .find_window(frame.selected_window)
+        .expect("selected window")
+        .bounds()
+        .height;
+    let stream = neomacs_display_protocol::input_progress::InputStream::default();
+    let wheel = |queue: &mut crate::emacs_core::eval::frontend_events::FrontendEventQueue,
+                 delta,
+                 at,
+                 modifiers,
+                 kind| {
+        push_wheel(queue, frames, &stream, delta, at, modifiers, kind);
+    };
+    let at = (30.0, 40.0);
+    let plain = Modifiers::none();
+    let count = |first: (f32, f32), modifiers, second: ((f32, f32), (f32, f32)), kind| {
+        let mut queue = crate::emacs_core::eval::frontend_events::FrontendEventQueue::default();
+        wheel(&mut queue, first, at, modifiers, TextBody);
+        wheel(&mut queue, second.0, second.1, modifiers, kind);
+        wheel_events(&queue).len()
+    };
+
+    assert_eq!(count((0.0, 5.0), plain, ((0.0, 5.0), at), TextBody), 1);
+    assert_eq!(
+        count((0.0, 5.0), plain, ((0.0, -5.0), at), TextBody),
+        2,
+        "the other direction is another command"
+    );
+    assert_eq!(
+        count((0.0, 5.0), plain, ((9.0, 5.0), at), TextBody),
+        2,
+        "and so is the other axis"
+    );
+    assert_eq!(
+        count((0.0, 5.0), Modifiers::ctrl(), ((0.0, 5.0), at), TextBody),
+        2,
+        "modified events count steps"
+    );
+    assert_eq!(
+        count((0.0, 5.0), plain, ((0.0, 5.0), (30.0, 41.0)), ModeLine),
+        2,
+        "the mode line has bindings of its own"
+    );
+    assert_eq!(
+        count(
+            (0.0, height * 0.7),
+            plain,
+            ((0.0, height * 0.7), at),
+            TextBody
+        ),
+        2,
+        "a step stays within the window"
+    );
+
+    let mut queue = crate::emacs_core::eval::frontend_events::FrontendEventQueue::default();
+    wheel(&mut queue, (0.0, 5.0), at, plain, TextBody);
+    queue.push_host_event(frames, InputEvent::key_press(KeyEvent::char('a')));
+    wheel(&mut queue, (0.0, 5.0), at, plain, TextBody);
+    assert_eq!(
+        wheel_events(&queue),
+        [Some(((0.0, 5.0), 1, 1)), None, Some(((0.0, 5.0), 1, 1))],
+        "a key between them runs between them"
+    );
 }
 
 #[test]
@@ -531,6 +752,7 @@ fn mouse_wheel_and_pixel_scroll_events_use_canonical_modifier_prefixes() {
                 InputEvent::PixelScroll {
                     delta_x: 0.0,
                     delta_y: -12.0,
+                    line_count: 1,
                     x: 20.0,
                     y: 30.0,
                     modifiers,

@@ -637,6 +637,7 @@ fn positioned_pixel_scroll_maps_typed_pixels_to_core_smooth_scroll() {
         [KbInputEvent::PixelScroll {
             delta_x: 1.5,
             delta_y: -7.25,
+            line_count: 1,
             x: 12.0,
             y: 18.0,
             modifiers,

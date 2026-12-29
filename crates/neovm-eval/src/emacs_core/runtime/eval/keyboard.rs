@@ -1716,6 +1716,9 @@ pub enum InputEvent {
     PixelScroll {
         delta_x: f32,
         delta_y: f32,
+        /// Wheel events folded into this one, GNU's LINE-COUNT: commands that
+        /// ignore the pixel deltas still move one step for each.
+        line_count: u32,
         x: f32,
         y: f32,
         modifiers: Modifiers,
@@ -3308,7 +3311,7 @@ fn apply_window_fullscreen_input_event_in_keyboard_runtime(
 /// records `tty->top_frame` (or a selected child frame on that terminal)
 /// into `kbd_buffer` during `gobble_input` before `redisplay` can switch
 /// frames for window-configuration hooks.
-fn stamp_tty_input_target_in_frames(
+pub(super) fn stamp_tty_input_target_in_frames(
     frames: &crate::emacs_core::eval::data::window_state::FrameManager,
     event: InputEvent,
 ) -> InputEvent {
@@ -3433,7 +3436,7 @@ fn sync_pending_resize_events_in_keyboard_runtime(
             match rx.try_recv() {
                 Ok(event) if is_resize_or_fullscreen(&event) => drained.push(event),
                 Ok(event) => {
-                    pending_input_events.push_back(stamp_tty_input_target_in_frames(frames, event));
+                    pending_input_events.push_host_event(frames, event);
                 }
                 Err(crossbeam_channel::TryRecvError::Empty)
                 | Err(crossbeam_channel::TryRecvError::Disconnected) => break,
@@ -8098,6 +8101,7 @@ impl crate::emacs_core::eval::Context {
             InputEvent::PixelScroll {
                 delta_x,
                 delta_y,
+                line_count,
                 x,
                 y,
                 modifiers,
@@ -8135,7 +8139,7 @@ impl crate::emacs_core::eval::Context {
                     Value::from_sym_id(intern((&symbol).as_ref())),
                     position,
                     Value::fixnum(1),
-                    Value::fixnum(1),
+                    Value::fixnum(i64::from(line_count)),
                     Value::cons(
                         Value::make_float(delta_x as f64),
                         Value::make_float(delta_y as f64),
@@ -8508,11 +8512,10 @@ impl crate::emacs_core::eval::Context {
     }
 
     fn push_staged_host_input_event(&mut self, event: InputEvent) {
-        let event = stamp_tty_input_target_in_frames(&self.frames, event);
         self.command_loop
             .keyboard
             .pending_input_events
-            .push_back(event);
+            .push_host_event(&self.frames, event);
     }
 
     /// Move any immediately ready transport events from the host channel into
@@ -8778,11 +8781,19 @@ impl crate::emacs_core::eval::Context {
             // Before popping host input on a fresh read (not resuming after a
             // blocking wait), decide preliminary redisplay with the single
             // `!(input_pending && input_was_pending)` rule for both GUI & -nw.
+            // Queued wheel steps are the exception: a scroll that is only drawn
+            // once the wheel stops reads as a freeze.
             if !preliminary_redisplay_done && this_pass != ReadCharPassCause::HostInput {
                 self.pull_ready_host_events_into_pending_queue()?;
                 let input_pending = self.has_pending_read_char_host_input();
                 if input_pending {
-                    if !self.input_was_pending() {
+                    if !self.input_was_pending()
+                        || self
+                            .command_loop
+                            .keyboard
+                            .pending_input_events
+                            .next_is_wheel_step()
+                    {
                         // GNU `keyboard.c:2707-2711`: latch `input_was_pending`
                         // before redisplay so `redisplay-skip-fontification-on-input`
                         // observes it, then perform one feedback redisplay.

@@ -372,6 +372,7 @@ fn every_transport_variant_has_locked_down_semantics() {
         InputEvent::PixelScroll {
             delta_x: 0.0,
             delta_y: 1.0,
+            line_count: 1,
             x: 0.0,
             y: 0.0,
             modifiers: Modifiers::none(),

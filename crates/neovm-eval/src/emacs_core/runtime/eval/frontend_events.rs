@@ -3,6 +3,7 @@
 //! `InputEvent` is a transport enum.  Consumers must use this module instead
 //! of inferring command-input semantics from the transport variant directly.
 
+use super::data::window_state::FrameManager;
 use super::keyboard::InputEvent;
 use neovm_value::system_vocab::input::InputPendingFilter;
 use std::collections::VecDeque;
@@ -223,6 +224,83 @@ impl FrontendEventQueue {
         }
         self.events.push_back(event);
         self.debug_check_resize_count();
+    }
+
+    /// Queue an event from the host transport, folding it into the wheel burst
+    /// it continues.
+    #[doc(hidden)]
+    pub fn push_host_event(&mut self, frames: &FrameManager, event: InputEvent) {
+        let event = super::keyboard::stamp_tty_input_target_in_frames(frames, event);
+        let event = self.fold_wheel_burst(frames, event);
+        self.push_back(event);
+    }
+
+    /// Fold a precise wheel event into the unread one it continues, so a burst
+    /// that arrives faster than its scroll command runs costs one command and
+    /// one redisplay for the whole distance instead of one per event.
+    ///
+    /// Modified wheel events count steps (text scaling, horizontal scrolling)
+    /// and stay separate, as do events over another part of the frame or in
+    /// another direction. Motion between them is no barrier: GNU reads it after
+    /// the events in `kbd_buffer`.
+    fn fold_wheel_burst(&mut self, frames: &FrameManager, mut event: InputEvent) -> InputEvent {
+        let Some(next) = wheel_step(&event) else {
+            return event;
+        };
+        let presented = self
+            .events
+            .back()
+            .is_some_and(|tail| is_matching_presented_region(tail, next.x, next.y, next.frame))
+            .then(|| self.events.pop_back().expect("tail checked"));
+        if let Some((mut earlier, step)) =
+            self.take_continued_wheel_event(frames, &next, presented.as_ref())
+        {
+            // The earlier event's delivery receipts wrap the later one, whose
+            // command then completes both.
+            step.store(&mut event);
+            *innermost_mut(&mut earlier) = event;
+            event = earlier;
+        }
+        self.events.extend(presented);
+        event
+    }
+
+    /// Whether the next event a command reads scrolls by a precise distance.
+    pub(crate) fn next_is_wheel_step(&self) -> bool {
+        self.events
+            .iter()
+            .find(|event| !is_internal(event) && !matches!(event, InputEvent::MouseMove { .. }))
+            .is_some_and(|event| wheel_step(event).is_some())
+    }
+
+    /// Remove the unread wheel event `next` continues, with its observation,
+    /// and return it with both steps added up.
+    fn take_continued_wheel_event(
+        &mut self,
+        frames: &FrameManager,
+        next: &WheelStep,
+        presented: Option<&InputEvent>,
+    ) -> Option<(InputEvent, WheelStep)> {
+        let index = self.events.iter().rposition(|event| {
+            !is_internal(event) && !matches!(event, InputEvent::MouseMove { .. })
+        })?;
+        let earlier = wheel_step(&self.events[index])?;
+        let observation = index.checked_sub(1).filter(|&index| {
+            is_matching_presented_region(&self.events[index], earlier.x, earlier.y, earlier.frame)
+        });
+        let same_place = earlier.frame == next.frame
+            && (earlier.x.to_bits() == next.x.to_bits() && earlier.y.to_bits() == next.y.to_bits()
+                || observation
+                    .and_then(|index| presented_region(&self.events[index]))
+                    .is_some_and(|region| presented.and_then(presented_region) == Some(region)));
+        let step = earlier
+            .then(next)
+            .filter(|step| same_place && step.distance() <= wheel_burst_limit(frames, step))?;
+        let event = self.events.remove(index)?;
+        if let Some(observation) = observation {
+            self.events.remove(observation);
+        }
+        Some((event, step))
     }
 
     /// Collapse consecutive continuation `Pinch` events (and their paired
@@ -592,6 +670,114 @@ pub(crate) fn is_internal(event: &InputEvent) -> bool {
     matches!(semantics(event), FrontendEventSemantics::Internal(_))
 }
 
+/// The event a chain of delivery receipts wraps.
+fn innermost(mut event: &InputEvent) -> &InputEvent {
+    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
+        event
+    {
+        event = inner;
+    }
+    event
+}
+
+fn innermost_mut(mut event: &mut InputEvent) -> &mut InputEvent {
+    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
+        event
+    {
+        event = inner;
+    }
+    event
+}
+
+/// The mergeable part of an unmodified `PixelScroll`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WheelStep {
+    delta_x: f32,
+    delta_y: f32,
+    line_count: u32,
+    x: f32,
+    y: f32,
+    frame: u64,
+}
+
+fn wheel_step(event: &InputEvent) -> Option<WheelStep> {
+    match innermost(event) {
+        InputEvent::PixelScroll {
+            delta_x,
+            delta_y,
+            line_count,
+            x,
+            y,
+            modifiers,
+            target_frame_id,
+        } if *modifiers == super::keyboard::Modifiers::none() => Some(WheelStep {
+            delta_x: *delta_x,
+            delta_y: *delta_y,
+            line_count: *line_count,
+            x: *x,
+            y: *y,
+            frame: *target_frame_id,
+        }),
+        _ => None,
+    }
+}
+
+impl WheelStep {
+    /// Receipts nest one level per event, and a command publishes none of its
+    /// receipts past 128.
+    const MAX_EVENTS: u32 = 64;
+
+    /// Both steps as one, when they scroll the same way.
+    fn then(self, next: &Self) -> Option<Self> {
+        let same_way = |a: f32, b: f32| a * b > 0.0;
+        let vertical = |step: &Self| step.delta_y.abs() >= step.delta_x.abs();
+        let continues = if vertical(&self) {
+            vertical(next) && same_way(self.delta_y, next.delta_y)
+        } else {
+            !vertical(next) && same_way(self.delta_x, next.delta_x)
+        };
+        let line_count = self.line_count.saturating_add(next.line_count);
+        (continues && line_count <= Self::MAX_EVENTS).then(|| Self {
+            delta_x: self.delta_x + next.delta_x,
+            delta_y: self.delta_y + next.delta_y,
+            line_count,
+            ..*next
+        })
+    }
+
+    fn distance(&self) -> f32 {
+        self.delta_x.abs().max(self.delta_y.abs())
+    }
+
+    fn store(&self, event: &mut InputEvent) {
+        if let InputEvent::PixelScroll {
+            delta_x,
+            delta_y,
+            line_count,
+            ..
+        } = innermost_mut(event)
+        {
+            *delta_x = self.delta_x;
+            *delta_y = self.delta_y;
+            *line_count = self.line_count;
+        }
+    }
+}
+
+/// The longest distance one folded wheel event may carry: three quarters of
+/// the window under the pointer, below the text height above which
+/// `pixel-scroll-precision` falls back to line scrolling.
+fn wheel_burst_limit(frames: &FrameManager, step: &WheelStep) -> f32 {
+    let frame = if step.frame == 0 {
+        frames.selected_frame()
+    } else {
+        frames.get(neovm_value::display_vocab::FrameId(step.frame))
+    };
+    frame
+        .and_then(|frame| frame.find_window(frame.tree.window_at(step.x, step.y)?))
+        .map_or(0.0, |window| window.bounds().height * 0.75)
+}
+
 fn is_pinch_continuation(dx: f64, dy: f64, angle: f64) -> bool {
     dx != 0.0 || dy != 0.0 || angle != 0.0
 }
@@ -606,6 +792,21 @@ fn is_matching_presented_region(event: &InputEvent, x: f32, y: f32, target_frame
             ..
         } if *rfid == target_frame_id && rx.to_bits() == x.to_bits() && ry.to_bits() == y.to_bits()
     )
+}
+
+/// The window part a pointer observation landed on.
+fn presented_region(
+    event: &InputEvent,
+) -> Option<(
+    Option<neomacs_display_protocol::DisplayWindowId>,
+    neomacs_display_protocol::PresentedRegionKind,
+)> {
+    match event {
+        InputEvent::PresentedRegion { hit: Some(hit), .. } => {
+            Some((hit.region().window(), hit.region().kind()))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn interrupts(event: &InputEvent) -> bool {
