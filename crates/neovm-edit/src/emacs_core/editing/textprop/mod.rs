@@ -429,6 +429,20 @@ pub fn buffer_has_direct_display_stop_path<'a, Vars: EditVariableRead<'a>>(
     true
 }
 
+/// Whether `char-property-alias-alist` names other properties to look up in
+/// `buf` for the one asked for.
+pub(crate) fn buffer_has_char_property_aliases<'a, Vars: EditVariableRead<'a>>(
+    vars: Vars,
+    buf: &Buffer,
+) -> bool {
+    textprop_variable_value_for_buffer(
+        vars,
+        Some(buf),
+        TextPropertyControlVariable::CharPropertyAliasAlist,
+    )
+    .is_some_and(|v| v.is_cons())
+}
+
 /// Whether `default-text-properties` is nil (or unbound) in `buf`.
 ///
 /// Used by display/motion fast paths to prove that an overlay-free buffer with

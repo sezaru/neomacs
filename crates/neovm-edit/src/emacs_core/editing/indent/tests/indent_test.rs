@@ -390,3 +390,37 @@ mod gdm_columns;
 #[cfg(test)]
 #[path = "compute_motion_scan.rs"]
 mod compute_motion_scan;
+
+#[test]
+fn a_run_of_printable_text_leaves_the_wrap_point_of_its_characters() {
+    let row_start = EmacsBytePos::new(100);
+    let policy = WordWrapPolicy::whitespace();
+    for bits in 0u32..1 << 10 {
+        let text: Vec<u8> = (0..10)
+            .map(|i| if bits >> i & 1 == 1 { b' ' } else { b'x' })
+            .collect();
+        for split in 0..=text.len() {
+            let mut each = WordWrapPoint::new();
+            for (i, &byte) in text.iter().enumerate() {
+                each.observe(
+                    row_start.add_len(EmacsByteLen::new(i)),
+                    row_start,
+                    policy.opportunity(u32::from(byte), WordWrapDirection::Forward),
+                );
+            }
+            let mut runs = WordWrapPoint::new();
+            runs.observe_printable_run(&text[..split], row_start, row_start);
+            runs.observe_printable_run(
+                &text[split..],
+                row_start.add_len(EmacsByteLen::new(split)),
+                row_start,
+            );
+            assert_eq!(
+                (runs.may_wrap, runs.saved),
+                (each.may_wrap, each.saved),
+                "{:?} split at {split}",
+                String::from_utf8_lossy(&text)
+            );
+        }
+    }
+}

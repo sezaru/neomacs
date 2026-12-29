@@ -1569,3 +1569,52 @@ fn indexed_filtered_property_boundary_forward_and_backward_and_ranges() {
         expected
     );
 }
+
+#[test]
+fn a_narrow_cold_property_boundary_equals_the_indexed_one() {
+    crate::test_utils::init_test_tracing();
+    let (display, face) = (Value::symbol("display"), Value::symbol("face"));
+    let mut list = OverlayList::new();
+    let mut seed = 7usize;
+    let mut next = |bound: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % bound
+    };
+    for _ in 0..200 {
+        let start = next(3_000);
+        let property = if next(4) == 0 { display } else { face };
+        list.insert_overlay(overlay_with_plist(
+            start,
+            start + next(60),
+            Value::list(vec![property, Value::T]),
+        ));
+    }
+    let queries: Vec<_> = (0..500)
+        .map(|_| {
+            let pos = next(3_000);
+            (emacs_byte_pos(pos), emacs_byte_pos(pos + next(400)))
+        })
+        .collect();
+    let answers = |list: &OverlayList| -> Vec<_> {
+        queries
+            .iter()
+            .map(|&(pos, limit)| {
+                list.next_property_boundary_after_until_emacs_byte_pos(pos, limit, &[display])
+            })
+            .collect()
+    };
+    reset_endpoint_publication_interval_read_count();
+    let cold = answers(&list);
+    assert_eq!(endpoint_publication_interval_read_count(), 0);
+    let _ = list
+        .index
+        .endpoint_records_strictly_within(
+            emacs_byte_range(0, 4_000),
+            OverlayPropertyFilter::unfiltered(),
+        )
+        .next();
+    assert_eq!(cold, answers(&list));
+    assert!(cold.iter().flatten().count() > 100);
+}

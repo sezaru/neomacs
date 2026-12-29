@@ -3250,7 +3250,50 @@ impl OverlayIndex {
                 return endpoints.next_after_filtered(pos, limit, property_filter);
             }
         }
+        if limit.get() - pos.get() <= Self::COLD_FILTERED_SCAN_MAX_SPAN_BYTES {
+            return self.next_boundary_after_matching_cold(pos, limit, property_filter);
+        }
         self.next_boundary_after_no_alloc(pos, limit)
+    }
+
+    /// Widest span for which a cold filtered query looks at every overlay it
+    /// holds instead of settling for the nearest boundary of any overlay.
+    const COLD_FILTERED_SCAN_MAX_SPAN_BYTES: usize = 512;
+
+    fn next_boundary_after_matching_cold(
+        &self,
+        pos: EmacsBytePos,
+        limit: EmacsBytePos,
+        property_filter: OverlayPropertyFilter,
+    ) -> Option<EmacsBytePos> {
+        #[cfg(test)]
+        self.cold_intervals_probe.record_intervals_read(&self.core);
+        // `intervals` before `core`, the lock order of the writers.
+        let intervals = self.intervals.read();
+        let core = self.core.read();
+        let mut next: Option<EmacsBytePos> = None;
+        intervals.records().for_each_match(
+            IntervalDeletionQuery::new(EmacsByteRange::new(pos, limit)),
+            |record| {
+                let range = record.range();
+                let nearest = [range.start(), range.end()].into_iter().find(|&endpoint| {
+                    endpoint > pos
+                        && endpoint <= limit
+                        && next.is_none_or(|current| endpoint < current)
+                });
+                let Some(endpoint) = nearest else {
+                    return;
+                };
+                let matches = core
+                    .property_masks
+                    .get(&record.identity())
+                    .is_some_and(|&mask| property_filter.record_may_match(mask));
+                if matches {
+                    next = Some(endpoint);
+                }
+            },
+        );
+        next
     }
 
     /// Minimum byte span for a cold filtered boundary query to justify

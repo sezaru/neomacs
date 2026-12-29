@@ -864,6 +864,23 @@ impl WordWrapPoint {
         self.may_wrap = opportunity.after();
     }
 
+    /// [`Self::observe`] every character of `run`, printable ASCII that starts
+    /// at `pos`, for a policy that wraps at whitespace only.
+    fn observe_printable_run(&mut self, run: &[u8], pos: EmacsBytePos, row_start: EmacsBytePos) {
+        let Some(&last) = run.last() else {
+            return;
+        };
+        let last_word_start = run
+            .windows(2)
+            .rposition(|pair| pair[0] == b' ' && pair[1] != b' ')
+            .map(|space| space + 1)
+            .or_else(|| (self.may_wrap && run[0] != b' ' && pos > row_start).then_some(0));
+        if let Some(offset) = last_word_start {
+            self.saved = Some(pos.add_len(EmacsByteLen::new(offset)));
+        }
+        self.may_wrap = last == b' ';
+    }
+
     /// Where the row breaks when the glyph at `overflow_at` does not fit.
     fn break_at(self, overflow_at: EmacsBytePos) -> EmacsBytePos {
         self.saved.unwrap_or(overflow_at)
@@ -892,10 +909,6 @@ mod screen_line_scan_seal {
 trait ScreenLineScanPolicy<H: EditHost>: screen_line_scan_seal::Sealed {
     type State;
 
-    /// Whether `observe` inspects every character (true for word-wrap, false
-    /// for truncate/window-wrap where printable ASCII runs can batch in SWAR).
-    const NEEDS_PER_CHAR_OBSERVE: bool = false;
-
     fn initial(host: &H, buffer_id: BufferId) -> Self::State;
 
     #[inline(always)]
@@ -906,6 +919,23 @@ trait ScreenLineScanPolicy<H: EditHost>: screen_line_scan_seal::Sealed {
         _state: &mut Self::State,
         _host: &mut H,
         _buffer_id: BufferId,
+        _scan: EmacsBytePos,
+        _start: EmacsBytePos,
+    ) {
+    }
+
+    /// Whether [`Self::observe_printable_run`] stands for observing each
+    /// character of a run of printable ASCII.
+    #[inline(always)]
+    fn observes_printable_runs(_state: &Self::State) -> bool {
+        true
+    }
+
+    /// Observe the printable ASCII characters of `run`, which begins at `scan`.
+    #[inline(always)]
+    fn observe_printable_run(
+        _state: &mut Self::State,
+        _run: &[u8],
         _scan: EmacsBytePos,
         _start: EmacsBytePos,
     ) {
@@ -1025,8 +1055,6 @@ impl<H: EditHost> ScreenLineScanPolicy<H> for WindowWrapScan {
 impl<H: EditHost> ScreenLineScanPolicy<H> for WordWrapScan {
     type State = WordWrapScanState;
 
-    const NEEDS_PER_CHAR_OBSERVE: bool = true;
-
     #[inline(always)]
     fn initial(host: &H, buffer_id: BufferId) -> WordWrapScanState {
         WordWrapScanState::for_buffer(host, buffer_id)
@@ -1058,6 +1086,21 @@ impl<H: EditHost> ScreenLineScanPolicy<H> for WordWrapScan {
                 state.policy.opportunity(code, WordWrapDirection::Forward),
             );
         }
+    }
+
+    #[inline(always)]
+    fn observes_printable_runs(state: &WordWrapScanState) -> bool {
+        state.policy.is_whitespace_only()
+    }
+
+    #[inline(always)]
+    fn observe_printable_run(
+        state: &mut WordWrapScanState,
+        run: &[u8],
+        scan: EmacsBytePos,
+        start: EmacsBytePos,
+    ) {
+        state.point.observe_printable_run(run, scan, start);
     }
 
     #[inline(always)]
@@ -1143,7 +1186,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
         let Some(buf) = edit.buffers.get(buffer_id) else {
             return Ok(None);
         };
-        let headers = DisplayCharacterHeaders::read(vars, buf);
+        let headers = DisplayCharacterHeaders::read_for_scan(vars, buf);
         let stop_cache = DisplayStopCache::for_buffer(vars, buf, headers.end);
         let direct_stops = !stop_cache.is_clear_through(headers.end)
             && crate::emacs_core::textprop::buffer_has_direct_display_stop_path(vars, buf);
@@ -1222,7 +1265,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
         }
         // Below the cached stop (and when display-stop validation is off), no
         // property probe can enter Lisp: reuse hoisted `headers` and batch
-        // printable ASCII runs for policies that do not observe per character.
+        // printable ASCII runs.
         let advance = if let Some(advance) = direct_invisible_advance {
             #[cfg(any(test, feature = "test-support"))]
             SCREEN_LINE_SCAN_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
@@ -1242,7 +1285,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                     .get()
                     .min(point_max.get())
                     .min(stop_cache.recompute_at.get());
-                if !P::NEEDS_PER_CHAR_OBSERVE
+                if P::observes_printable_runs(&word_wrap)
                     && headers.display_table.is_none()
                     && headers.selective == SelectiveDisplayMode::Off
                     && scan.get() < stop_limit
@@ -1265,6 +1308,12 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                                 .min(win_len)
                                 .min(off.saturating_add(remaining_cols));
                             let run = printable_ascii_prefix_len(&window[off..end]);
+                            P::observe_printable_run(
+                                &mut word_wrap,
+                                &window[off..off + run],
+                                scan,
+                                start,
+                            );
                             (run > 0).then_some(run)
                         });
                     if let Some(run) = taken {
@@ -1285,6 +1334,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                             {
                                 continue;
                             }
+                            P::observe(&mut word_wrap, host, buffer_id, scan, start);
                             return Ok(Some(P::full_row_step(
                                 host, buffer_id, scan, point_max, word_wrap,
                             )?));
@@ -1320,7 +1370,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                     P::after_display_stop(&mut word_wrap, host, buffer_id);
                     let (edit, vars) = host.edit_and_vars();
                     if let Some(buf) = edit.buffers.get(buffer_id) {
-                        headers = DisplayCharacterHeaders::read(vars, buf);
+                        headers = DisplayCharacterHeaders::read_for_scan(vars, buf);
                         direct_stops =
                             crate::emacs_core::textprop::buffer_has_direct_display_stop_path(
                                 vars, buf,
@@ -2474,6 +2524,13 @@ fn composition_prop_symbol() -> Value {
     Value::symbol(*SYMBOL.get_or_init(|| neovm_value::intern::intern("composition")))
 }
 
+/// GNU's staticpro'd `Qcategory`.
+#[inline(always)]
+fn category_prop_symbol() -> Value {
+    static SYMBOL: OnceLock<neovm_value::intern::SymId> = OnceLock::new();
+    Value::symbol(*SYMBOL.get_or_init(|| neovm_value::intern::intern("category")))
+}
+
 /// GNU's staticpro'd `Qspace` (the `(space ...)` display-spec tag).
 #[inline(always)]
 fn space_prop_symbol() -> Value {
@@ -2836,7 +2893,8 @@ impl DisplayStopProp {
     }
 }
 
-fn next_display_stop(
+fn next_display_stop<'a, Vars: EditVariableRead<'a>>(
+    vars: Vars,
     buffers: &BufferManager,
     buffer_id: crate::buffer::BufferId,
     byte: usize,
@@ -2855,10 +2913,20 @@ fn next_display_stop(
     let watched = DisplayStopProp::ALL.map(|prop| prop.watched_symbol());
     let change_char = buf.next_watched_property_change_at_char_pos(char_pos, cap_char, &watched);
     let mut stop = buf.char_pos_to_emacs_byte_pos_clamped(change_char).get();
-    if let Some(overlay_boundary) = buf
-        .overlays
-        .next_boundary_after_emacs_byte_pos(EmacsBytePos::new(byte))
-    {
+    let overlay_boundary =
+        if crate::emacs_core::textprop::buffer_has_char_property_aliases(vars, buf) {
+            buf.overlays
+                .next_boundary_after_emacs_byte_pos(EmacsBytePos::new(byte))
+        } else {
+            let [invisible, display, composition] = watched;
+            buf.overlays
+                .next_property_boundary_after_until_emacs_byte_pos(
+                    EmacsBytePos::new(byte),
+                    EmacsBytePos::new(stop.min(end)),
+                    &[invisible, display, composition, category_prop_symbol()],
+                )
+        };
+    if let Some(overlay_boundary) = overlay_boundary {
         stop = stop.min(overlay_boundary.get());
     }
     stop.min(end).max(byte.saturating_add(1))
@@ -3029,6 +3097,16 @@ impl DisplayCharacterHeaders {
             display_table,
             selective: SelectiveDisplayMode::from_buffer(buf),
         }
+    }
+
+    /// [`Self::read`] for a scan of many characters: a display table that
+    /// replaces nothing counts as none, which lets plain text go in runs.
+    fn read_for_scan<'a, Vars: EditVariableRead<'a>>(vars: Vars, buf: &Buffer) -> Self {
+        let mut headers = Self::read(vars, buf);
+        headers.display_table = headers
+            .display_table
+            .filter(|&table| !neovm_value::chartab::char_table_is_blank(table));
+        headers
     }
 }
 
@@ -3207,12 +3285,9 @@ pub(crate) fn display_advance_at<H: EditHost>(
         // None present here: cache the span over which none can appear so the
         // following chars skip these probes entirely, then fall through to the
         // ordinary per-char width branch.
-        stop.recompute_at.set(next_display_stop(
-            &host.edit_and_vars().0.buffers,
-            buffer_id,
-            byte,
-            end,
-        ));
+        let (edit, vars) = host.edit_and_vars();
+        stop.recompute_at
+            .set(next_display_stop(vars, &edit.buffers, buffer_id, byte, end));
     } else {
         // FAST PATH: below the cached stop, no watched property can be present,
         // so skip the probes. The validator (opt-in via the `display-stop-validate`
@@ -4242,7 +4317,7 @@ fn scan_for_column<H: EditHost>(
         vars.value_in_buffer(buf, buffer_display_table_sym_id())
             .filter(|v| !v.is_nil())
             .or_else(|| vars.value_in_buffer(buf, standard_display_table_sym_id()))
-            .filter(|v| !v.is_nil())
+            .filter(|&v| !v.is_nil() && !neovm_value::chartab::char_table_is_blank(v))
     };
 
     // GNU `current_column` (src/indent.c:352-357) takes its simple backward
@@ -4739,10 +4814,12 @@ pub fn current_column<H: EditHost>(host: &mut H) -> EvalResult {
         {
             let has_display_table = vars
                 .value_in_buffer(Some(buf), buffer_display_table_sym_id())
-                .is_some_and(|v| !v.is_nil())
-                || vars
-                    .value_in_buffer(Some(buf), standard_display_table_sym_id())
-                    .is_some_and(|v| !v.is_nil());
+                .filter(|v| !v.is_nil())
+                .or_else(|| {
+                    vars.value_in_buffer(Some(buf), standard_display_table_sym_id())
+                        .filter(|v| !v.is_nil())
+                })
+                .is_some_and(|table| !neovm_value::chartab::char_table_is_blank(table));
             if !has_display_table {
                 Some(simple_buffer_current_column(buf, cache_key, point))
             } else {

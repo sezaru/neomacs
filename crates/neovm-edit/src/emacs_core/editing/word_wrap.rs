@@ -84,6 +84,12 @@ impl WordWrapPolicy {
         Self(WordWrapPolicyKind::Whitespace)
     }
 
+    /// Whether rows break at whitespace only, as opposed to between
+    /// characters of some categories too.
+    pub fn is_whitespace_only(&self) -> bool {
+        self.0 == WordWrapPolicyKind::Whitespace
+    }
+
     /// Freeze a category projection into adjacent equal-category ranges.
     /// No category-table or bool-vector Lisp object is retained.
     pub fn category_from_runs(runs: impl IntoIterator<Item = (u32, u32, u128)>) -> Self {
