@@ -94,7 +94,11 @@ impl KeymapMarker {
     }
 
     pub fn is_value(self, value: Value, symbol_mode: SymbolMode) -> bool {
-        value.as_symbol_id(symbol_mode) == Some(self.symbol_id())
+        eq_value_swp(
+            &value,
+            &self.symbol_value(),
+            symbol_mode == SymbolMode::Positioned,
+        )
     }
 }
 
@@ -584,6 +588,44 @@ enum KeymapLevelHit {
 struct KeymapLevelOutcome {
     hit: KeymapLevelHit,
     t_binding: Option<Value>,
+    /// Where on the spine the scan stopped; the parent is there or further on.
+    rest: Value,
+}
+
+/// Skip the plain `(EVENT . DEF)` entries at `cursor` for other events.
+///
+/// Stops at the first element that may bind `event`, hold a default binding,
+/// embed a keymap or start the parent.
+#[inline]
+fn skip_other_events(
+    mut cursor: Value,
+    event: KeymapLookupEvent,
+    t_ok: bool,
+    entries: &mut usize,
+    symbol_mode: SymbolMode,
+) -> Value {
+    if symbol_mode == SymbolMode::Positioned {
+        return cursor;
+    }
+    let keymap = KeymapMarker::Keymap.symbol_value().bits();
+    let event = event.value().bits();
+    while cursor.is_cons() {
+        let entry = cursor.cons_car();
+        if !entry.is_cons() {
+            break;
+        }
+        let key = entry.cons_car().bits();
+        if key == event
+            || key == keymap
+            || (t_ok && key == Value::T.bits())
+            || *entries >= MAX_KEYMAP_SPINE_STEPS
+        {
+            break;
+        }
+        *entries += 1;
+        cursor = cursor.cons_cdr();
+    }
+    cursor
 }
 
 fn lookup_in_keymap_level_visited(
@@ -597,21 +639,17 @@ fn lookup_in_keymap_level_visited(
     symbol_mode: SymbolMode,
 ) -> Result<KeymapLevelOutcome, Flow> {
     let keymap_bits = keymap.bits();
-    if visited.contains(&keymap_bits) {
-        // Neomacs termination guard: GNU Emacs has no cycle check in
-        // `access_keymap_1` and overflows the C stack on cyclic composed
-        // keymaps such as `(fset 'c (list 'keymap 'c 'c))`. Skipping a map
-        // already on the active recursion path prevents exponential blowup
-        // and stack overflow while still allowing DAG-shared members.
+    let spine = keymap_binding_spine(keymap, symbol_mode);
+    // Neomacs termination guard: GNU Emacs has no cycle check in
+    // `access_keymap_1` and overflows the C stack on cyclic composed
+    // keymaps such as `(fset 'c (list 'keymap 'c 'c))`. Skipping a map
+    // already on the active recursion path prevents exponential blowup
+    // and stack overflow while still allowing DAG-shared members.
+    let (Some(mut cursor), false) = (spine, visited.contains(&keymap_bits)) else {
         return Ok(KeymapLevelOutcome {
             hit: KeymapLevelHit::Unbound,
             t_binding: None,
-        });
-    }
-    let Some(mut cursor) = keymap_binding_spine(keymap, symbol_mode) else {
-        return Ok(KeymapLevelOutcome {
-            hit: KeymapLevelHit::Unbound,
-            t_binding: None,
+            rest: spine.unwrap_or(Value::NIL),
         });
     };
     visited.push(keymap_bits);
@@ -622,7 +660,8 @@ fn lookup_in_keymap_level_visited(
         let mut prefix_binding: Option<Value> = None;
         let mut nil_binding_found = false;
         while cursor.is_cons() {
-            if is_list_keymap(&cursor, symbol_mode) {
+            cursor = skip_other_events(cursor, event, t_ok, &mut entries, symbol_mode);
+            if !cursor.is_cons() || is_list_keymap(&cursor, symbol_mode) {
                 break; // parent boundary
             }
             entries += 1;
@@ -673,6 +712,7 @@ fn lookup_in_keymap_level_visited(
                                 return Ok(KeymapLevelOutcome {
                                     hit: KeymapLevelHit::Specific(val),
                                     t_binding,
+                                    rest: entry_cdr,
                                 });
                             }
                         }
@@ -706,6 +746,7 @@ fn lookup_in_keymap_level_visited(
                             return Ok(KeymapLevelOutcome {
                                 hit: KeymapLevelHit::Specific(val),
                                 t_binding,
+                                rest: entry_cdr,
                             });
                         }
                     }
@@ -755,6 +796,7 @@ fn lookup_in_keymap_level_visited(
                         return Ok(KeymapLevelOutcome {
                             hit: KeymapLevelHit::Specific(found),
                             t_binding,
+                            rest: entry_cdr,
                         });
                     }
                 }
@@ -781,6 +823,7 @@ fn lookup_in_keymap_level_visited(
                         return Ok(KeymapLevelOutcome {
                             hit: KeymapLevelHit::Specific(val),
                             t_binding,
+                            rest: entry_cdr,
                         });
                     }
                 }
@@ -822,7 +865,11 @@ fn lookup_in_keymap_level_visited(
         } else {
             KeymapLevelHit::Unbound
         };
-        Ok(KeymapLevelOutcome { hit, t_binding })
+        Ok(KeymapLevelOutcome {
+            hit,
+            t_binding,
+            rest: cursor,
+        })
     })();
     visited.pop();
     result
@@ -880,7 +927,7 @@ fn access_keymap_in_member_visited(
                         visited.push(current_bits);
                         resolution.retain_value(binding);
                         let parent =
-                            get_keymap_tail_parent_resolved(&current, resolution, symbol_mode)?;
+                            keymap_parent_from_rest(outcome.rest, resolution, symbol_mode)?;
                         if !parent.is_nil() {
                             let parent_binding = access_keymap_in_member_visited(
                                 &parent,
@@ -920,8 +967,7 @@ fn access_keymap_in_member_visited(
                         break;
                     }
                     visited.push(current_bits);
-                    let parent =
-                        get_keymap_tail_parent_resolved(&current, resolution, symbol_mode)?;
+                    let parent = keymap_parent_from_rest(outcome.rest, resolution, symbol_mode)?;
                     if parent.is_nil() {
                         break;
                     }
@@ -961,17 +1007,15 @@ fn resolve_parent_prefix_entry(
     Ok(None)
 }
 
-/// Get the parent keymap from a keymap (the tail after all alist entries),
-/// resolving a dotted symbol tail through `resolution.resolve_keymap` just as
-/// GNU `access_keymap_1` (`src/keymap.c:380-414`) does.
-pub(crate) fn get_keymap_tail_parent_resolved(
-    keymap: &Value,
+/// Get the parent keymap from what is left of a keymap's spine (the tail after
+/// all alist entries), resolving a dotted symbol tail through
+/// `resolution.resolve_keymap` just as GNU `access_keymap_1`
+/// (`src/keymap.c:380-414`) does.
+fn keymap_parent_from_rest(
+    mut cursor: Value,
     resolution: &mut dyn KeyeltResolution,
     symbol_mode: SymbolMode,
 ) -> Result<Value, Flow> {
-    let Some(mut cursor) = keymap_binding_spine(keymap, symbol_mode) else {
-        return Ok(Value::NIL);
-    };
     let mut steps = 0usize;
     while cursor.is_cons() {
         if is_list_keymap(&cursor, symbol_mode) {

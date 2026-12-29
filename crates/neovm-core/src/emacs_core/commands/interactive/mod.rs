@@ -3207,6 +3207,12 @@ pub fn builtin_where_is_internal(eval: &mut Context, args: &[Value]) -> EvalResu
             if where_is_sequence_is_non_key_event(eval.obarray(), &sequence, symbol_mode) {
                 continue;
             }
+            if prefer_single_binding
+                && where_is_sequence_preference(preferred_modifier, &sequence)
+                    == WhereIsSequencePreference::Preferred
+            {
+                return Ok(Value::vector(sequence));
+            }
             if found_set.insert(sequence.clone()) {
                 found.push(sequence);
             }
