@@ -2130,6 +2130,36 @@ pub fn vmotion_target<H: EditHost>(
     Ok((scan.target, scan.moved))
 }
 
+/// Where the screen row starting at ROW_START ends (exclusive), by the rules
+/// of [`vmotion_target`], or `None` when no row follows it.
+///
+/// ROW_START must be the first position of a screen row.  `vmotion_target`
+/// finds that position by walking the logical line from its beginning, which
+/// for a row deep inside a file without newlines is most of the file.
+pub fn screen_row_end<H: EditHost>(
+    host: &mut H,
+    current_buffer: BufferId,
+    row_start: EmacsBytePos,
+    window: Option<Value>,
+) -> Result<Option<EmacsBytePos>, Flow> {
+    let engine = MotionEngine::ComputeMotion;
+    let Some(row_start) = host
+        .edit_and_vars()
+        .0
+        .buffers
+        .get(current_buffer)
+        .map(|buf| buf.accessible_emacs_byte_region().clamp(row_start))
+    else {
+        return Ok(None);
+    };
+    let screen_width = vertical_motion_screen_extent(host, window, engine).last_visible_col;
+    let wrap = host.window_line_wrap(current_buffer, window, engine);
+    let step = next_visible_line_start(host, current_buffer, row_start, screen_width, wrap)?;
+    Ok(step
+        .filter(|step| step.counts_forward_line(engine))
+        .map(|step| step.next))
+}
+
 fn scan_screen_line_motion_target_with_engine<H: EditHost>(
     host: &mut H,
     current_buffer: BufferId,

@@ -13619,16 +13619,15 @@ fn fontification_probe_row(
     // Pass the laid-out window, not the selected one: GNU's
     // `move_it_by_lines` uses THIS window's width and wrap decision.
     let window_value = Value::make_window(window_id.0);
-    let Ok((end_byte, moved)) = neovm_core::emacs_core::indent::vmotion_target(
+    let Ok(Some(end_byte)) = neovm_core::emacs_core::indent::screen_row_end(
         evaluator,
         buf_id,
         start_byte,
         Some(window_value),
-        1,
     ) else {
         return ProbeRow::None;
     };
-    if moved == 0 || end_byte <= start_byte {
+    if end_byte <= start_byte {
         return ProbeRow::None;
     }
     let Some(buffer) = evaluator.edit.buffers.get(buf_id) else {

@@ -127,6 +127,44 @@ fn probe_row_starts_at_the_published_window_end() {
     );
 }
 
+/// The probe measures the row from its own start. Every row of a wrapped line
+/// must end where the walk from the beginning of the line says it ends.
+#[test]
+fn probe_row_inside_a_long_line_ends_where_the_line_walk_says() {
+    let line: String = "one two\tthree \u{6f22}\u{5b57} four_five_six ".repeat(40);
+    let text = format!("{line}\nnext line\n");
+    let (mut eval, frame_id, buffer_id, window_id) = tty_probe_frame(&text, 37, 5);
+    let params = probe_params(window_id, buffer_id);
+    let window = Some(Value::make_window(window_id.0));
+    let mut row_start = neovm_core::buffer::EmacsBytePos::new(0);
+    let mut rows = 0;
+    loop {
+        let (line_walk_end, moved) = neovm_core::emacs_core::indent::vmotion_target(
+            &mut eval, buffer_id, row_start, window, 1,
+        )
+        .expect("motion");
+        let buffer = eval.buffer_manager().get(buffer_id).expect("buffer");
+        let start = buffer.emacs_byte_pos_to_lisp_char_pos(row_start);
+        let end = buffer.emacs_byte_pos_to_lisp_char_pos(line_walk_end);
+        let expected = if moved == 1 && end.as_i64() > start.as_i64() {
+            neovm_core::emacs_core::xdisp::ProbeRow::Through(end.as_i64())
+        } else {
+            neovm_core::emacs_core::xdisp::ProbeRow::None
+        };
+        assert_eq!(
+            fontification_probe_row(&mut eval, &params, frame_id, window_id, buffer_id, start),
+            expected,
+            "row {rows} starting at {start:?}"
+        );
+        if moved == 0 || line_walk_end <= row_start {
+            break;
+        }
+        row_start = line_walk_end;
+        rows += 1;
+    }
+    assert!(rows > 30, "the line wraps into many rows, got {rows}");
+}
+
 /// Install a declining fontification function that records every position it
 /// is entered at.
 ///
