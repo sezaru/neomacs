@@ -423,6 +423,16 @@ pub trait WindowDisplayContextExt {
         buffer_id: BufferId,
     ) -> Option<std::sync::Arc<WindowDisplaySnapshot>>;
 
+    /// The rows of the last redisplay when text properties changed since, but
+    /// only outside of the lines they show: a query for text above or below the
+    /// window fontifies it.
+    fn viewport_beside_property_changes(
+        &self,
+        frame_id: FrameId,
+        window_id: WindowId,
+        buffer_id: BufferId,
+    ) -> Option<std::sync::Arc<WindowDisplaySnapshot>>;
+
     fn fresh_viewport_or_scroll_carried_snapshot_for(
         &self,
         frame_id: FrameId,
@@ -1330,6 +1340,45 @@ impl WindowDisplayContextExt for neovm_eval::emacs_core::eval::Context {
     ) -> Option<std::sync::Arc<WindowDisplaySnapshot>> {
         let current = self.window_display_snapshot_freshness(frame_id, window_id, buffer_id)?;
         self.fresh_viewport_or_scroll_carried_snapshot_for(frame_id, window_id, &current)
+    }
+
+    fn viewport_beside_property_changes(
+        &self,
+        frame_id: FrameId,
+        window_id: WindowId,
+        buffer_id: BufferId,
+    ) -> Option<std::sync::Arc<WindowDisplaySnapshot>> {
+        let snapshot = self
+            .frame_manager()
+            .get(frame_id)?
+            .shared_redisplay_snapshot(window_id)?;
+        let recorded = snapshot.layout_freshness.as_ref()?;
+        let buffer = self.edit.buffers.get(buffer_id)?;
+        if recorded.buffer.id != buffer_id
+            || recorded.buffer.chars_modified_tick != buffer.chars_modified_tick()
+            || recorded.buffer.modified_tick != buffer.unchanged_modified_tick()
+        {
+            return None;
+        }
+        let (changed_start, changed_end) = buffer.changed_char_range()?;
+        let shown = snapshot_motion_source_char_range(buffer, &snapshot)?;
+        if changed_end > shown.start().get() as i64 && changed_start < shown.end().get() as i64 {
+            return None;
+        }
+        let mut current = self.window_display_snapshot_freshness(frame_id, window_id, buffer_id)?;
+        current.buffer.modified_tick = recorded.buffer.modified_tick;
+        current.buffer.props_modified_tick = recorded.buffer.props_modified_tick;
+        snapshot_matches_live_query(
+            self,
+            buffer_id,
+            &snapshot,
+            recorded,
+            &current,
+            SnapshotReuseScope::ViewportRows,
+            FontificationSpan::EntireSnapshot,
+            &mut None,
+        )
+        .then_some(snapshot)
     }
 
     fn fresh_viewport_or_scroll_carried_snapshot_for(

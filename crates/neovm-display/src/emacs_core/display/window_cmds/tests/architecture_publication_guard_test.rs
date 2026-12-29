@@ -236,6 +236,12 @@ const ALLOWED: &[Allowed] = &[
     item(
         "window::display",
         "neovm_eval::emacs_core::eval::Context",
+        &["viewport_beside_property_changes"],
+        &["shared_redisplay_snapshot"],
+    ),
+    item(
+        "window::display",
+        "neovm_eval::emacs_core::eval::Context",
         &["fresh_viewport_or_scroll_carried_snapshot_for_motion"],
         &["shared_redisplay_snapshot"],
     ),

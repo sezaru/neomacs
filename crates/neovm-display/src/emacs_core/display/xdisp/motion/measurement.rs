@@ -517,6 +517,9 @@ pub(super) fn query_scope(
     scope: WindowLayoutQueryScope,
 ) -> Result<Option<WindowDisplaySnapshot>, Flow> {
     eval.maybe_quit()?;
+    if let Some(answer) = plan_answer(eval, frame, window, buffer, scope) {
+        return Ok(Some(answer));
+    }
     let snapshot = match eval.query_window_layout_scope(frame, window, scope)? {
         WindowLayoutQueryOutcome::Ready(query) => query
             .into_geometry()
@@ -542,7 +545,35 @@ pub(super) fn query_scope(
     }) {
         return Err(failed("Display motion query returned stale rows"));
     }
+    if snapshot.layout_freshness.is_some()
+        && let Some(answers) = eval
+            .frame_manager_mut()
+            .get_mut(frame)
+            .and_then(|frame| frame.plan_answers.as_mut())
+    {
+        answers.push((scope, snapshot.clone()));
+    }
     Ok(Some(snapshot))
+}
+
+/// The answer to `scope` from the plan being measured, when it still holds.
+fn plan_answer(
+    eval: &Context,
+    frame: FrameId,
+    window: WindowId,
+    buffer: BufferId,
+    scope: WindowLayoutQueryScope,
+) -> Option<WindowDisplaySnapshot> {
+    let frames = eval.frame_manager();
+    let (_, answer) = frames
+        .get(frame)?
+        .plan_answers
+        .as_ref()?
+        .iter()
+        .rev()
+        .find(|(asked, answer)| *asked == scope && answer.window_id == window)?;
+    (answer.layout_freshness == eval.window_display_snapshot_freshness(frame, window, buffer))
+        .then(|| answer.clone())
 }
 
 pub(super) fn resolve_with_snapshot(

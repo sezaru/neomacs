@@ -927,9 +927,26 @@ pub(crate) fn commit_scroll_plan<Plan: Into<ScrollPlan>>(
     Ok(true)
 }
 
+pub(super) fn measure_stable_plan<Plan>(
+    eval: &mut Context,
+    target: MeasurementTarget,
+    measure: impl FnMut(&mut Context) -> Result<Option<Plan>, Flow>,
+) -> Result<Option<Plan>, Flow> {
+    let frame = target.resolve(eval)?.map(|identity| identity.frame);
+    let remember = |eval: &mut Context, on: bool| {
+        if let Some(frame) = frame.and_then(|id| eval.frame_manager_mut().get_mut(id)) {
+            frame.plan_answers = on.then(Vec::new);
+        }
+    };
+    remember(eval, true);
+    let plan = measure_until_stable(eval, target, measure);
+    remember(eval, false);
+    plan
+}
+
 /// All queries contributing to a viewport decision must describe the same
 /// source, point, geometry and scrolling policy, including after fontification.
-pub(super) fn measure_stable_plan<Plan>(
+fn measure_until_stable<Plan>(
     eval: &mut Context,
     target: MeasurementTarget,
     mut measure: impl FnMut(&mut Context) -> Result<Option<Plan>, Flow>,
@@ -1424,8 +1441,9 @@ fn fresh_current_viewport_snapshot(
     required_height: i64,
     accessible_end: LispCharPos1,
 ) -> Option<Arc<WindowDisplaySnapshot>> {
-    let snapshot =
-        eval.fresh_viewport_or_scroll_carried_snapshot(frame_id, window_id, buffer_id)?;
+    let snapshot = eval
+        .fresh_viewport_or_scroll_carried_snapshot(frame_id, window_id, buffer_id)
+        .or_else(|| eval.viewport_beside_property_changes(frame_id, window_id, buffer_id))?;
     let rows = snapshot_text_rows(&snapshot);
     let first = rows.first()?;
     let last = rows.last()?;

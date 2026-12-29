@@ -4889,6 +4889,14 @@ pub struct Frame {
     /// [`Frame::shared_scroll_carried_snapshot`], [`Frame::set_scroll_carried_snapshot`],
     /// and [`Frame::clear_scroll_carried_cache`].
     pub(crate) scroll_carried_cache: HashMap<WindowId, std::sync::Arc<WindowDisplaySnapshot>>,
+    /// What the viewport plan being measured asked for so far. A plan starts
+    /// over when fontification changes its input; most answers still hold then.
+    pub plan_answers: Option<
+        Vec<(
+            super::window_layout_query::WindowLayoutQueryScope,
+            WindowDisplaySnapshot,
+        )>,
+    >,
     /// Exact accepted TTY frame-pool numeric cells, independent of a leaf's
     /// surviving redisplay cache. One frame mutator replaces a fully initialized
     /// Arc only at validated presentation prepare; concurrent readers retain
@@ -10093,6 +10101,7 @@ impl Frame {
             presentation_state: FramePresentationState::default(),
             redisplay_cache: HashMap::default(),
             scroll_carried_cache: HashMap::default(),
+            plan_answers: None,
             tty_posn_pool: None,
             tty_posn_pool_can_repartition: false,
             #[cfg(any(test, feature = "redisplay-test-policy"))]
