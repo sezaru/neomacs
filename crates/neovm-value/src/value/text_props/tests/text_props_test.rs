@@ -3,6 +3,7 @@ use super::*;
 #[cfg(test)]
 #[path = "source_slice_graft_test.rs"]
 mod source_slice_graft;
+use source_slice_graft::assert_same_tables;
 
 #[cfg(test)]
 #[path = "watched_prop_demand_test.rs"]
@@ -2518,6 +2519,58 @@ fn random_table(rng: &mut u64, len: usize, segments: usize) -> TextPropertyTable
         }
     }
     table
+}
+
+#[test]
+fn merging_missing_properties_matches_the_whole_table_reference() {
+    let mut rng = 0xf111_u64;
+    for case in 0..600 {
+        let target_len = 1 + (lcg(&mut rng) as usize) % 120;
+        let base_segments = (lcg(&mut rng) as usize) % 8;
+        let base = random_table(&mut rng, target_len, base_segments);
+        let source_len = 1 + (lcg(&mut rng) as usize) % 40;
+        let source_segments = 1 + (lcg(&mut rng) as usize) % 6;
+        let source = random_table(&mut rng, source_len, source_segments);
+        let offset = (lcg(&mut rng) as usize) % (target_len + 10);
+
+        let mut expected = base.clone();
+        expected.merge_missing_shifted_reference_for_test(&source, char_len(offset));
+        let mut actual = base.clone();
+        actual.merge_missing_shifted_at_char_offset(&source, char_len(offset));
+        assert_same_tables(&actual, &expected, &format!("case {case}, offset {offset}"));
+    }
+}
+
+#[test]
+fn merging_missing_properties_leaves_distant_intervals_in_place() {
+    let face = Value::symbol("face");
+    let mut table = TextPropertyTable::new();
+    for line in 0..500 {
+        put_chars(
+            &mut table,
+            line * 4,
+            line * 4 + 2,
+            face,
+            Value::fixnum(line as i64),
+        );
+    }
+    let mut source = TextPropertyTable::new();
+    put_chars(&mut source, 0, 2, Value::symbol("help-echo"), Value::T);
+    let nodes = table.intervals.nodes.len();
+    let distant = table.intervals.find_id(char_pos(1600)).unwrap().1;
+
+    table.merge_missing_shifted_at_char_offset(&source, char_len(40));
+
+    assert_eq!(
+        table.intervals.nodes.len(),
+        nodes,
+        "a merge on interval boundaries allocates nothing"
+    );
+    assert_eq!(
+        table.intervals.find_id(char_pos(1600)).unwrap().1.0,
+        distant.0,
+        "the rest of the tree keeps its nodes"
+    );
 }
 
 #[test]

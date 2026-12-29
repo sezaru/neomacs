@@ -1,6 +1,10 @@
 use super::*;
 
-fn assert_same_tables(actual: &TextPropertyTable, expected: &TextPropertyTable, context: &str) {
+pub(super) fn assert_same_tables(
+    actual: &TextPropertyTable,
+    expected: &TextPropertyTable,
+    context: &str,
+) {
     actual.assert_tree_invariants_for_test();
     expected.assert_tree_invariants_for_test();
     assert_eq!(

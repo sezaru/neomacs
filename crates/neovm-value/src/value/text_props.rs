@@ -5007,15 +5007,6 @@ impl ExposedNameCache {
     }
 }
 
-/// Effect a wholesale interval-tree replacement can have on property names.
-///
-/// Requiring this at the replacement boundary makes a mutation that can add
-/// names declare its source.  Pure structural rewrites retain the shared
-/// summary without an O(intervals) recount.
-enum ReplacementPropertyNames<'a> {
-    Include(&'a ConservativePropertyNames),
-}
-
 /// An owned native read projection of a text-property interval partition.
 ///
 /// This copies live ranges and their ORIGINAL plist heads, not interval nodes
@@ -6354,52 +6345,6 @@ impl TextPropertyTable {
         let table = Self::from_interval_runs_preserving_shape(runs);
         restore_scratch_gc_roots(saved_roots);
         table
-    }
-
-    fn replace_runs_preserving_shape(
-        &mut self,
-        runs: Vec<IntervalRun>,
-        property_names: ReplacementPropertyNames<'_>,
-    ) {
-        self.bump_mutation_tick();
-        // The replacement can be empty (every grafted run nil), but the table
-        // already owned GNU's tree.
-        self.note_interval_tree_presence();
-        match property_names {
-            ReplacementPropertyNames::Include(names) => {
-                self.property_names.get_mut().include(names)
-            }
-        }
-        self.intervals.replace_runs_preserving_aliases(runs);
-    }
-
-    fn split_runs_at(runs: &mut Vec<IntervalRun>, pos: CharPos0) {
-        if pos == CharPos0::ZERO {
-            return;
-        }
-        let Some(index) = runs
-            .iter()
-            .position(|run| run.start() < pos && pos < run.end())
-        else {
-            return;
-        };
-
-        let right_plist = copy_plist_value(runs[index].plist);
-        let mut right = runs[index].clone();
-        right.set_start(pos);
-        right.replace_with_copied_plist(right_plist);
-        runs[index].set_end(pos);
-        runs.insert(index + 1, right);
-    }
-
-    fn ensure_runs_cover(runs: &mut Vec<IntervalRun>, end: CharPos0) {
-        let current_end = runs.last().map(IntervalRun::end).unwrap_or(CharPos0::ZERO);
-        if current_end < end {
-            runs.push(IntervalRun::default_in_char_range(CharRange::new(
-                current_end,
-                end,
-            )));
-        }
     }
 
     // -- Public API ----------------------------------------------------------
@@ -9248,6 +9193,10 @@ impl TextPropertyTable {
             .collect()
     }
 
+    /// Give the text at OFFSET the properties of OTHER that it does not have
+    /// yet (`insert-and-inherit` of a propertized string).  Works on the tree
+    /// in place: the cost follows the intervals of OTHER, not the intervals of
+    /// the whole buffer.
     pub fn merge_missing_shifted_at_char_offset(
         &mut self,
         other: &TextPropertyTable,
@@ -9266,38 +9215,41 @@ impl TextPropertyTable {
         } else {
             self.syntax_ranges_revalidate();
         }
-        let mut target_runs = self.intervals.runs();
         let source_is_current = other.plist_facts_are_current();
         for source in other.intervals.runs() {
             if !source_is_current {
                 self.property_names.get_mut().observe_plist(source.plist);
             }
-            if source.is_empty_plist() {
+            if source.is_empty_plist() || source.start() >= source.end() {
                 continue;
             }
-            let shifted_start = source.start().add_len(offset);
-            let shifted_end = source.end().add_len(offset);
-
-            Self::ensure_runs_cover(&mut target_runs, shifted_end);
-            Self::split_runs_at(&mut target_runs, shifted_start);
-            Self::split_runs_at(&mut target_runs, shifted_end);
-
-            for target in &mut target_runs {
-                if target.start() < shifted_end && target.end() > shifted_start {
-                    for (name, value) in plist_pairs(source.plist) {
-                        if plist_value_get(target.plist, name).is_none() {
-                            target.plist = plist_value_prepend_pair(target.plist, name, value);
-                        }
+            let range =
+                CharRange::new(source.start().add_len(offset), source.end().add_len(offset));
+            let pairs = plist_pairs(source.plist);
+            for (_, id) in self.intervals.intervals_overlapping_after_splits(range) {
+                let node = &mut self.intervals.nodes[id];
+                let previous = node.plist;
+                for &(name, value) in &pairs {
+                    if plist_value_get(node.plist, name).is_none() {
+                        plist_value_put_replace(
+                            &mut node.plist,
+                            name,
+                            value,
+                            &self.plist_revisions,
+                        );
                     }
-                    target.refresh_cache();
+                }
+                if node.plist.bits() != previous.bits() {
+                    self.intervals.refresh_written_plist(id, previous);
                 }
             }
         }
-        self.replace_runs_preserving_shape(
-            target_runs,
-            ReplacementPropertyNames::Include(&other.property_names.borrow()),
-        );
+        self.property_names
+            .get_mut()
+            .include(&other.property_names.borrow());
+        self.intervals.compact_if_sparse();
         self.note_interval_tree_presence();
+        self.mark_journal_dirty();
     }
 
     pub fn merge_adjacent_equal_properties_around_char_range(&mut self, range: CharRange) {
@@ -9776,6 +9728,88 @@ pub(crate) mod b13_test_hooks {
             self.intervals.max_depth_for_test()
         }
 
+        fn replace_runs_preserving_shape(
+            &mut self,
+            runs: Vec<IntervalRun>,
+            property_names: &ConservativePropertyNames,
+        ) {
+            self.bump_mutation_tick();
+            // The replacement can be empty (every grafted run nil), but the table
+            // already owned GNU's tree.
+            self.note_interval_tree_presence();
+            self.property_names.get_mut().include(property_names);
+            self.intervals.replace_runs_preserving_aliases(runs);
+        }
+
+        fn split_runs_at(runs: &mut Vec<IntervalRun>, pos: CharPos0) {
+            if pos == CharPos0::ZERO {
+                return;
+            }
+            let Some(index) = runs
+                .iter()
+                .position(|run| run.start() < pos && pos < run.end())
+            else {
+                return;
+            };
+
+            let right_plist = copy_plist_value(runs[index].plist);
+            let mut right = runs[index].clone();
+            right.set_start(pos);
+            right.replace_with_copied_plist(right_plist);
+            runs[index].set_end(pos);
+            runs.insert(index + 1, right);
+        }
+
+        fn ensure_runs_cover(runs: &mut Vec<IntervalRun>, end: CharPos0) {
+            let current_end = runs.last().map(IntervalRun::end).unwrap_or(CharPos0::ZERO);
+            if current_end < end {
+                runs.push(IntervalRun::default_in_char_range(CharRange::new(
+                    current_end,
+                    end,
+                )));
+            }
+        }
+
+        /// The whole-table rewrite that
+        /// [`TextPropertyTable::merge_missing_shifted_at_char_offset`] must
+        /// agree with.
+        pub(crate) fn merge_missing_shifted_reference_for_test(
+            &mut self,
+            other: &TextPropertyTable,
+            offset: CharLen,
+        ) {
+            self.syntax_prop_tick += 1;
+            let mut target_runs = self.intervals.runs();
+            let source_is_current = other.plist_facts_are_current();
+            for source in other.intervals.runs() {
+                if !source_is_current {
+                    self.property_names.get_mut().observe_plist(source.plist);
+                }
+                if source.is_empty_plist() {
+                    continue;
+                }
+                let shifted_start = source.start().add_len(offset);
+                let shifted_end = source.end().add_len(offset);
+
+                Self::ensure_runs_cover(&mut target_runs, shifted_end);
+                Self::split_runs_at(&mut target_runs, shifted_start);
+                Self::split_runs_at(&mut target_runs, shifted_end);
+
+                for target in &mut target_runs {
+                    if target.start() < shifted_end && target.end() > shifted_start {
+                        for (name, value) in plist_pairs(source.plist) {
+                            if plist_value_get(target.plist, name).is_none() {
+                                target.plist = plist_value_prepend_pair(target.plist, name, value);
+                            }
+                        }
+                        target.refresh_cache();
+                    }
+                }
+            }
+            self.replace_runs_preserving_shape(target_runs, &other.property_names.borrow());
+            self.note_interval_tree_presence();
+        }
+
         pub(crate) fn merge_adjacent_equal_properties_around_reference_for_test(
             &mut self,
             range: CharRange,
@@ -9820,7 +9854,7 @@ pub(crate) mod b13_test_hooks {
                 }
             }
             let names = ConservativePropertyNames::Empty;
-            self.replace_runs_preserving_shape(runs, ReplacementPropertyNames::Include(&names));
+            self.replace_runs_preserving_shape(runs, &names);
         }
 
         pub(crate) fn debug_interval_bounds(&self) -> Vec<(usize, usize, bool)> {
