@@ -658,6 +658,7 @@ impl RowMeasurer {
                 start,
                 height,
                 stop_after,
+                retain: false,
             },
         )
     }

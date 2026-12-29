@@ -554,6 +554,7 @@ impl QueryCache {
                             | WindowLayoutQueryScope::RowGeometry { .. }
                             | WindowLayoutQueryScope::Pixels { .. }
                             | WindowLayoutQueryScope::PixelsGeometry { .. }
+                            | WindowLayoutQueryScope::PixelsGeometryUntil { .. }
                     ))
             {
                 return None;

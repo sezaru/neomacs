@@ -150,7 +150,7 @@ fn measure(
         let budget = NonZeroUsize::new(budget_height).expect("nonzero pixel budget");
         let Some(snapshot) = (if rows_below.is_none() {
             measurement::query_pixels_geometry_until(
-                eval, frame, window, buffer, start, budget, origin,
+                eval, frame, window, buffer, start, budget, origin, false,
             )?
         } else {
             measurement::query_pixels_geometry(eval, frame, window, buffer, start, budget)?

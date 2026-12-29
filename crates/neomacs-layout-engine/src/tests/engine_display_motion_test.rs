@@ -1614,6 +1614,65 @@ fn backward_pixel_measurement_uses_the_offscreen_rows_actual_height() {
 }
 
 #[test]
+fn backward_pixel_measurement_walks_once_across_folded_sections() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    eval.buffer_manager_mut()
+        .get_mut(buffer)
+        .unwrap()
+        .insert(&"row\n".repeat(200));
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("pixel-folds", 400, 160, buffer);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .window_system = Some(Value::symbol("neomacs"));
+    eval.eval_str(
+        "(progn
+           (setq buffer-invisibility-spec '(fold))
+           (goto-char (point-min))
+           (while (< (point) (point-max))
+             (end-of-line)
+             (insert (propertize (apply #'concat (make-list 300 \"\\nhidden\"))
+                                 'invisible 'fold))
+             (forward-line 1)))",
+    )
+    .expect("fold a section under every row");
+    let walks = Rc::new(RefCell::new(Vec::new()));
+    let observed = walks.clone();
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => {
+                observed.borrow_mut().push(query.end().as_i64());
+                WindowLayoutQueryOutcome::Ready(query)
+            }
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let section = 4 + 300 * 7;
+    let origin = 1 + 100 * section;
+    let measured = eval
+        .eval_str(&format!(
+            "(cdr (window-text-pixel-size nil '({origin} . -160) {origin} nil nil nil t))"
+        ))
+        .unwrap();
+    assert_eq!(
+        neovm_core::emacs_core::print::print_value(&measured),
+        format!("(160 {})", origin - 10 * section)
+    );
+    let walks = walks.borrow();
+    assert_eq!(walks.len(), 1, "measured in one walk: {walks:?}");
+    assert!(
+        walks[0] <= origin + section,
+        "laid out rows below the origin {origin}: {walks:?}"
+    );
+}
+
+#[test]
 fn backward_pixel_measurement_expands_past_wrapped_source_lines() {
     use neovm_core::window::WindowLayoutQueryScope;
     use std::num::NonZeroUsize;
@@ -3237,6 +3296,7 @@ fn bounded_gui_pixel_geometry_scopes_match_the_canonical_walk() {
             start,
             height,
             stop_after: start,
+            retain: false,
         },
     ] {
         // Give each scope a published viewport and an empty query cache.
@@ -7966,6 +8026,7 @@ fn gui_row_geometry_only_matches_full_presentation_on_rich_buffer() {
                         start: LispCharPos1::ONE,
                         height: px_height,
                         stop_after,
+                        retain: false,
                     },
                 )
                 .expect("gui pixels geometry until query")
@@ -8426,6 +8487,7 @@ fn gui_scroll_preserve_goal_x_survives_long_wrapped_line_beyond_32_rows_20934() 
                         start,
                         height,
                         stop_after,
+                        retain: false,
                     } => WindowLayoutQueryScope::PixelsUntil {
                         start,
                         height,
@@ -8696,6 +8758,7 @@ fn gui_scroll_preserve_x_and_next_line_on_long_wrapped_line_avoids_pos1_rewalk_2
                         start,
                         height,
                         stop_after,
+                        retain: false,
                     } => WindowLayoutQueryScope::PixelsUntil {
                         start,
                         height,

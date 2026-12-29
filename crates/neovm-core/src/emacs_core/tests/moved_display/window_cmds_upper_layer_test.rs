@@ -111,6 +111,7 @@ fn graphical_recenter_context(
                 start,
                 height,
                 stop_after,
+                ..
             } => {
                 let by_height = height.get().div_ceil(row_height as usize);
                 let by_stop = ((stop_after.as_i64() - start.as_i64()).max(0) / 5 + 1) as usize;

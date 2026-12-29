@@ -24,29 +24,29 @@ pub(crate) fn backward_extent(
     debug_assert!(offset < 0);
     let delta_px = offset.unsigned_abs();
     let Some((mut start, mut backtrack_lines, line_h)) =
-        measurement::backtrack_for_pixel_delta(eval, frame, window, buffer, origin, delta_px, 32)
+        measurement::backtrack_for_pixel_delta(eval, frame, window, buffer, origin, delta_px, 256)
     else {
         return Ok(None);
     };
-    // Start with `PixelsGeometry` (`GUI_ROW_GEOMETRY_ONLY` / `TTY_ROW_GEOMETRY_ONLY`):
-    // skips per-character `DisplayPoint` and glyph-row materialization on GUI
-    // while populating `QueryCache` so an immediately following backward-scroll
-    // `Position` query (`pos-visible-in-window-p`) can reuse `[new_start, old_start)`.
+    // The walk ends with the row at `origin`; the pixel budget only bounds one
+    // whose start turns out to lie much further up than estimated.
     let initial_height = (backtrack_lines as u64)
         .saturating_mul(line_h)
-        .saturating_add(line_h)
-        .max(line_h.saturating_mul(3))
+        .saturating_mul(4)
+        .max(delta_px)
         .min((usize::MAX / 2) as u64);
     let mut budget_height = usize::try_from(initial_height.max(1)).unwrap_or(usize::MAX / 2);
     let mut progress_guard = super::MeasurementProgressGuard::new();
     loop {
-        let Some(snapshot) = measurement::query_pixels_geometry(
+        let Some(snapshot) = measurement::query_pixels_geometry_until(
             eval,
             frame,
             window,
             buffer,
             start,
             NonZeroUsize::new(budget_height).expect("nonzero pixel budget"),
+            origin,
+            true,
         )?
         else {
             return Ok(None);
@@ -96,17 +96,23 @@ pub(crate) fn backward_extent(
                         .unwrap_or(0),
                 }));
             }
-            // Grow backtracking geometrically in lockstep with `budget_height`
-            // (lower-bounded by the observed pixel deficit) so large negative
-            // pixel offsets reach `BEGV` in `O(log N)` iterations without
-            // overflowing `budget_height`.
+            // Grow backtracking geometrically, lower-bounded by the observed
+            // pixel deficit, so large negative pixel offsets reach `BEGV` in
+            // `O(log N)` iterations.
             let deficit_px = rows[0].y.saturating_sub(goal).max(0) as u64;
-            let deficit_lines = usize::try_from(deficit_px.div_ceil(line_h)).unwrap_or(usize::MAX);
-            let extra_lines = backtrack_lines.max(deficit_lines).max(1);
-            let reach = measurement::line_start_reach(eval, frame, window, buffer);
-            let source = eval.edit.buffers.get(buffer).expect("validated buffer");
-            start = measurement::backtrack(source, start, extra_lines, reach);
-            backtrack_lines = backtrack_lines.saturating_add(extra_lines);
+            let deficit_rows = usize::try_from(deficit_px.div_ceil(line_h)).unwrap_or(usize::MAX);
+            let Some((earlier, lines)) = measurement::backtrack_estimated_rows(
+                eval,
+                frame,
+                window,
+                buffer,
+                start,
+                backtrack_lines.max(deficit_rows),
+            ) else {
+                return Ok(None);
+            };
+            start = earlier;
+            backtrack_lines = backtrack_lines.saturating_add(lines);
         } else if rows.is_empty()
             || stamp.last_end() == Some(accessible.end_lisp())
             || (progress == super::MeasurementProgress::Stalled

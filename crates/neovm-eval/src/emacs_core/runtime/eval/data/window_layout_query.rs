@@ -128,11 +128,13 @@ pub enum WindowLayoutQueryScope {
         height: std::num::NonZeroUsize,
     },
     /// Like [`Self::PixelsUntil`], requesting only pixel row geometry without
-    /// glyph rows or per-character display points.
+    /// glyph rows or per-character display points. `retain` keeps the rows for
+    /// the queries that follow once the window scrolls back to `start`.
     PixelsGeometryUntil {
         start: LispCharPos1,
         height: std::num::NonZeroUsize,
         stop_after: LispCharPos1,
+        retain: bool,
     },
 }
 

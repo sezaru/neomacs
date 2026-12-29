@@ -9472,17 +9472,20 @@ impl LayoutEngine {
                 });
                 // Single-use backward-scroll probes (`RowsUntil` / `RowGeometryUntil`
                 // and `PixelsUntil` / `PixelsGeometryUntil`) carry a fresh
-                // `(start, stop_after)` on every page and are no longer retained in
-                // `query_cache`, and `TextExtent` is never cached either. Skip
-                // `collection_reads::capture_normalized` so these walks do not record
-                // every property cons read.
+                // `(start, stop_after)` on every page and are not retained in
+                // `query_cache` unless they ask for it, and `TextExtent` is never
+                // cached either. Skip `collection_reads::capture_normalized` so these
+                // walks do not record every property cons read.
                 let skip_collection_capture = (text_extent && !caches_text_extent_prefix)
                     || matches!(
                         scope,
                         neovm_core::window::WindowLayoutQueryScope::RowsUntil { .. }
                             | neovm_core::window::WindowLayoutQueryScope::RowGeometryUntil { .. }
                             | neovm_core::window::WindowLayoutQueryScope::PixelsUntil { .. }
-                            | neovm_core::window::WindowLayoutQueryScope::PixelsGeometryUntil { .. }
+                            | neovm_core::window::WindowLayoutQueryScope::PixelsGeometryUntil {
+                                retain: false,
+                                ..
+                            }
                     );
                 let (query, collections) =
                     if let neovm_core::window::WindowLayoutQueryScope::Position { target } = scope {

@@ -1,11 +1,13 @@
 //! Offscreen motion through the canonical row producer. Source newlines only
 //! choose a safe backtracking region; they never answer a display-row count.
 
+use super::super::read_invisibility_spec;
 use super::*;
 use crate::window::display::WindowDisplayContextExt;
 use crate::window::{DisplayFrameManagerExt, WindowLayoutQueryOutcome, WindowLayoutQueryScope};
 use neovm_edit::buffer::{Buffer, EmacsByteLen, EmacsBytePos};
 use neovm_edit::emacs_core::line_start_reach::LineStartReach;
+use neovm_value::display_vocab::{Invisibility, text_prop_means_invisible};
 use neovm_value::intern::WellKnown;
 use std::num::NonZeroUsize;
 
@@ -110,7 +112,7 @@ pub(super) fn source_line_start(
             {
                 owner_start = owner_start.min(
                     buffer
-                        .text_props_previous_single_change_before_emacs_byte_pos(start, property)
+                        .text_props_previous_single_change_before_emacs_byte_pos(newline, property)
                         .unwrap_or(region.start()),
                 );
             }
@@ -182,67 +184,196 @@ pub(super) fn backtrack_for_pixel_delta(
 ) -> Option<(LispCharPos1, usize, u64)> {
     let line_h = default_line_height_px(eval, frame);
     let est_lines = delta_px.div_ceil(line_h).clamp(1, max_lines.max(1) as u64) as usize;
+    let (start, lines_backed) =
+        backtrack_estimated_rows(eval, frame, window, buffer, origin, est_lines)?;
+    Some((start, lines_backed, line_h))
+}
+
+/// Backtrack from `origin` by at least one source line and until the source
+/// passed is estimated to fill `rows` rows, returning `(start, lines_backed)`.
+pub(super) fn backtrack_estimated_rows(
+    eval: &mut Context,
+    frame: FrameId,
+    window: WindowId,
+    buffer: BufferId,
+    origin: LispCharPos1,
+    rows: usize,
+) -> Option<(LispCharPos1, usize)> {
     let wrap = crate::emacs_core::window_cmds::window_line_wrap(
         eval,
         Some(Value::make_window(window.0)),
         buffer,
         MotionEngine::DisplayIterator,
     );
-    let wrap_cols = (!matches!(wrap, LineWrap::Truncate))
-        .then(|| estimated_wrap_columns(eval, frame, window))
+    let wrap = (!matches!(wrap, LineWrap::Truncate))
+        .then(|| WrapEstimate::capture(eval, frame, window, buffer))
         .flatten();
     let reach = line_start_reach(eval, frame, window, buffer);
     let source = eval.edit.buffers.get(buffer)?;
-    let (start, lines_backed) =
-        backtrack_with_wrap_estimate(source, origin, est_lines, wrap_cols, reach);
-    Some((start, lines_backed.max(1), line_h))
+    let (start, lines_backed) = backtrack_with_wrap_estimate(source, origin, rows, wrap, reach);
+    Some((start, lines_backed.max(1)))
 }
 
-/// Estimate the window's text column width for backward wrapped-line
-/// backtracking. This is only a starting-point heuristic; the canonical row
-/// walk below still establishes the exact visual row count.
-fn estimated_wrap_columns(eval: &Context, frame: FrameId, window: WindowId) -> Option<usize> {
-    let frame_ref = eval.frame_manager().get(frame)?;
-    let char_w = frame_ref.char_width.max(1.0);
-    let bounds = frame_ref.find_window(window)?.bounds();
-    let cols = (bounds.width / char_w).floor() as usize;
-    (cols >= 4).then_some(cols)
+/// Estimates how many rows source text fills in a window that wraps lines.
+/// This is only a starting-point heuristic; the canonical row walk below still
+/// establishes the exact visual row count.
+#[derive(Clone, Copy)]
+struct WrapEstimate {
+    columns: usize,
+    invisibility_spec: Value,
+}
+
+impl WrapEstimate {
+    fn capture(
+        eval: &mut Context,
+        frame: FrameId,
+        window: WindowId,
+        buffer: BufferId,
+    ) -> Option<Self> {
+        let columns = {
+            let frames = eval.frame_manager();
+            let frame = frames.get(frame)?;
+            let char_w = frame.char_width.max(1.0);
+            (frame.find_window(window)?.bounds().width / char_w).floor() as usize
+        };
+        let invisibility_spec = read_invisibility_spec(eval, Some(buffer)).ok()?;
+        (columns >= 4).then_some(Self {
+            columns,
+            invisibility_spec,
+        })
+    }
+
+    /// Whole rows filled by the source in `[start, end)`, at most `max_rows`.
+    fn full_rows(
+        self,
+        buffer: &Buffer,
+        start: EmacsBytePos,
+        end: EmacsBytePos,
+        max_rows: usize,
+    ) -> usize {
+        self.visible_len(buffer, start, end, max_rows) / self.columns
+    }
+
+    /// Rows of the source line `[start, end)`, at most `max_rows`.
+    fn line_rows(
+        self,
+        buffer: &Buffer,
+        start: EmacsBytePos,
+        end: EmacsBytePos,
+        max_rows: usize,
+    ) -> usize {
+        self.visible_len(buffer, start, end, max_rows)
+            .max(1)
+            .div_ceil(self.columns)
+    }
+
+    /// Length of the source in `[start, end)` that is not invisible, counted up
+    /// to `max_rows` rows. A folded section belongs to the line it hangs from,
+    /// so one source line can hide any amount of text without filling a row.
+    fn visible_len(
+        self,
+        buffer: &Buffer,
+        start: EmacsBytePos,
+        end: EmacsBytePos,
+        max_rows: usize,
+    ) -> usize {
+        static INVISIBLE_PROPERTY: WellKnown = WellKnown::Invisible;
+        let property = Value::symbol(INVISIBLE_PROPERTY);
+        let enough = max_rows.saturating_mul(self.columns);
+        let len = end.get().saturating_sub(start.get());
+        let has_text = buffer.text_props_has_property_anywhere(property);
+        let has_overlay = buffer.overlays().may_contain_property(property);
+        if len <= self.columns || (!has_text && !has_overlay) {
+            return len.min(enough);
+        }
+        let hides = |value: Value| {
+            text_prop_means_invisible(value, self.invisibility_spec) != Invisibility::Visible
+        };
+        let mut visible = 0usize;
+        let mut position = start;
+        while position < end && visible < enough {
+            let hidden_until = has_text
+                .then(|| {
+                    buffer
+                        .text_props_get_property_at_emacs_byte_pos(position, property)
+                        .is_some_and(hides)
+                        .then(|| {
+                            buffer
+                                .text_props_next_single_change_after_emacs_byte_pos_bounded(
+                                    position, property, end,
+                                )
+                                .unwrap_or(end)
+                        })
+                })
+                .flatten()
+                .or_else(|| {
+                    let overlays = has_overlay.then(|| buffer.overlays())?;
+                    overlays
+                        .iter_overlays_at_emacs_byte_pos(position)
+                        .filter(|&overlay| {
+                            overlays
+                                .overlay_get_named(overlay, property)
+                                .is_some_and(hides)
+                        })
+                        .filter_map(|overlay| overlays.overlay_end_emacs_byte_pos(overlay))
+                        .max()
+                });
+            if let Some(next) = hidden_until.filter(|&next| next > position) {
+                position = next;
+                continue;
+            }
+            let limit = position
+                .add_len(EmacsByteLen::new(enough - visible))
+                .min(end);
+            let mut next = limit;
+            if has_text {
+                next = buffer
+                    .text_props_next_single_change_after_emacs_byte_pos_bounded(
+                        position, property, limit,
+                    )
+                    .map_or(next, |change| next.min(change));
+            }
+            if has_overlay {
+                next = buffer
+                    .overlays()
+                    .next_boundary_after_emacs_byte_pos(position)
+                    .map_or(next, |boundary| next.min(boundary));
+            }
+            if next <= position {
+                break;
+            }
+            visible += next.get() - position.get();
+            position = next;
+        }
+        visible.min(enough)
+    }
 }
 
 /// Backtrack through source lines until the estimated visual row count covers
-/// `target_rows`, returning `(start, source_lines_backed)`. When `wrap_cols` is
+/// `target_rows`, returning `(start, source_lines_backed)`. When `wrap` is
 /// `None` (truncated lines), every source line contributes 1 visual row.
 fn backtrack_with_wrap_estimate(
     buffer: &Buffer,
     start: LispCharPos1,
     target_rows: usize,
-    wrap_cols: Option<usize>,
+    wrap: Option<WrapEstimate>,
     reach: LineStartReach,
 ) -> (LispCharPos1, usize) {
     let begv = buffer.accessible_emacs_byte_region().start();
     let origin_byte = buffer.lisp_pos_to_emacs_byte_pos(start);
     let mut position = source_line_start(buffer, origin_byte, reach);
-    let mut estimated_rows = match wrap_cols {
-        Some(cols) => origin_byte
-            .get()
-            .saturating_sub(position.get())
-            .checked_div(cols)
-            .unwrap_or(0)
-            .saturating_sub(1),
-        None => 0,
-    };
+    // One row past the target, for the row that is taken off again.
+    let mut estimated_rows = wrap.map_or(0, |wrap| {
+        wrap.full_rows(buffer, position, origin_byte, target_rows.saturating_add(1))
+            .saturating_sub(1)
+    });
     let mut lines_backed = 0usize;
     while estimated_rows < target_rows && position > begv && lines_backed < target_rows {
         let prev_end = position.saturating_sub_len(EmacsByteLen::new(1));
         let prev_start = source_line_start(buffer, prev_end, reach);
-        let line_rows = match wrap_cols {
-            Some(cols) => prev_end
-                .get()
-                .saturating_sub(prev_start.get())
-                .max(1)
-                .div_ceil(cols),
-            None => 1,
-        };
+        let line_rows = wrap.map_or(1, |wrap| {
+            wrap.line_rows(buffer, prev_start, prev_end, target_rows)
+        });
         estimated_rows = estimated_rows.saturating_add(line_rows);
         position = prev_start;
         lines_backed += 1;
@@ -362,6 +493,7 @@ pub(super) fn query_pixels_geometry_until(
     start: LispCharPos1,
     height: NonZeroUsize,
     stop_after: LispCharPos1,
+    retain: bool,
 ) -> Result<Option<WindowDisplaySnapshot>, Flow> {
     query_scope(
         eval,
@@ -372,6 +504,7 @@ pub(super) fn query_pixels_geometry_until(
             start,
             height,
             stop_after,
+            retain,
         },
     )
 }
@@ -431,8 +564,8 @@ pub(super) fn resolve_with_snapshot_min_rows(
     let Some((_, initial_wrap)) = motion_parameters(eval, request) else {
         return Ok(None);
     };
-    let wrap_cols = (request.rows < 0 && !matches!(initial_wrap, LineWrap::Truncate))
-        .then(|| estimated_wrap_columns(eval, frame, window))
+    let wrap = (request.rows < 0 && !matches!(initial_wrap, LineWrap::Truncate))
+        .then(|| WrapEstimate::capture(eval, frame, window, request.buffer))
         .flatten();
     let reach = line_start_reach(eval, frame, window, request.buffer);
     let Some(buffer) = eval.edit.buffers.get(request.buffer) else {
@@ -444,13 +577,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
         0
     };
     let (mut start, mut backtrack_lines) = if request.rows < 0 {
-        backtrack_with_wrap_estimate(
-            buffer,
-            request.origin,
-            needed_backward.min(64),
-            wrap_cols,
-            reach,
-        )
+        backtrack_with_wrap_estimate(buffer, request.origin, needed_backward.min(64), wrap, reach)
     } else if request.rows == 0 && min_rows.is_none() {
         (backtrack(buffer, request.origin, 1, reach), 1)
     } else {
@@ -663,6 +790,68 @@ mod tests {
             );
             assert_eq!(line_start(chars, LineStartReach::WHOLE_LINE), 0);
         }
+    }
+
+    #[test]
+    fn a_folded_section_fills_no_rows_of_the_line_it_hangs_from() {
+        let mut eval = crate::test_utils::unit_context();
+        let buf_id = eval.edit.buffers.create_buffer("folded-rows");
+        let buf = eval.edit.buffers.get_mut(buf_id).expect("buffer");
+        let body = "\u{e9}xyz\n".repeat(1000);
+        buf.insert(&format!("head{body}\nhead{body}\nlast\n"));
+        let begv = EmacsBytePos::new(0);
+        let section = 4 + body.len() + 1;
+        let body_of = |section: usize| {
+            let start = section + 4;
+            EmacsByteRange::new(
+                EmacsBytePos::new(start),
+                EmacsBytePos::new(start + body.len()),
+            )
+        };
+        let invisible = Value::symbol("invisible");
+        buf.text_props_put_property_in_emacs_byte_range(
+            body_of(0),
+            invisible,
+            Value::symbol("fold"),
+        );
+        let overlay = body_of(section);
+        let overlay = Value::make_overlay(neovm_value::heap_types::OverlayDataInit {
+            serial: neovm_value::heap_types::OverlaySerialSource::Preserved(
+                neovm_value::heap_types::OverlaySerial::from_u64(1).unwrap(),
+            ),
+            plist: Value::list(vec![invisible, Value::symbol("fold")]),
+            buffer: Some(buf_id),
+            start: overlay.start().get(),
+            end: overlay.end().get(),
+            front_advance: false,
+            rear_advance: false,
+        });
+        buf.overlays_mut().insert_overlay(overlay);
+
+        let folded = WrapEstimate {
+            columns: 10,
+            invisibility_spec: Value::T,
+        };
+        let unfolded = WrapEstimate {
+            invisibility_spec: Value::NIL,
+            ..folded
+        };
+        for line in [begv, EmacsBytePos::new(section)] {
+            let end = EmacsBytePos::new(line.get() + section - 1);
+            assert_eq!(folded.line_rows(buf, line, end, 5000), 1);
+            assert_eq!(
+                unfolded.line_rows(buf, line, end, 5000),
+                (section - 1).div_ceil(10)
+            );
+            assert_eq!(unfolded.line_rows(buf, line, end, 7), 7);
+        }
+
+        let last = buf.emacs_byte_pos_to_lisp_char_pos(EmacsBytePos::new(2 * section));
+        let reach = LineStartReach::WHOLE_LINE;
+        assert_eq!(
+            backtrack_with_wrap_estimate(buf, last, 2, Some(folded), reach),
+            (LispCharPos1::ONE, 2)
+        );
     }
 
     /// Equivalence parity pin for `source_line_start`'s presence-gated branches

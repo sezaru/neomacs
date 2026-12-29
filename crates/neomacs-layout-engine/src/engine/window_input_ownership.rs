@@ -145,6 +145,7 @@ pub(super) fn resolve_window_display_source_params_legacy(
                 start,
                 height,
                 stop_after,
+                ..
             } => {
                 params.measurement_pixels = Some(height);
                 params.measurement_stop_after_charpos = Some(crate::types::LayoutCharPos0::new(
@@ -350,6 +351,7 @@ pub(super) fn resolve_window_display_source_params(
                 start,
                 height,
                 stop_after,
+                ..
             } => {
                 params.measurement_pixels = Some(height);
                 params.measurement_stop_after_charpos = Some(crate::types::LayoutCharPos0::new(
