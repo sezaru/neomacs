@@ -877,6 +877,74 @@ fn resolve_backward_display_scroll(
     ))
 }
 
+/// Decide forward jumps from the rows of the old window, for comparison.
+#[cfg(test)]
+static FORWARD_JUMPS_FROM_ROWS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The start for a point that jumped out of reach below the window, or `None`
+/// when it turns out to be close enough for a scroll.
+fn resolve_forward_jump(
+    evaluator: &mut neovm_core::emacs_core::Context,
+    buffer_id: neovm_core::buffer::BufferId,
+    window_id: neovm_core::window::WindowId,
+    jump: crate::buffer_source::window_source::ForwardJumpPlan,
+) -> Option<ResolvedWindowStart> {
+    let char_pos = |pos: i64| neovm_core::buffer::CharPos0::new(pos.max(0) as usize);
+    let distance = evaluator.redisplay_display_rows_between_bounded(
+        buffer_id,
+        window_id,
+        char_pos(jump.window_start),
+        char_pos(jump.point_charpos),
+        jump.reach_rows,
+    )?;
+    if distance != neovm_core::emacs_core::indent::DisplayRowDistance::ExceedsLimit {
+        return None;
+    }
+    evaluator
+        .redisplay_start_before_point_by_display_rows(
+            buffer_id,
+            window_id,
+            char_pos(jump.point_charpos),
+            jump.lines_above_point,
+        )
+        .map(|start| ResolvedWindowStart::from_layout_charpos(start.get() as i64))
+        .filter(|start| start.get() > jump.window_start)
+}
+
+/// The start [`resolve_leaf_window_start`] selected.
+#[derive(Clone, Copy)]
+struct LeafWindowStart {
+    start: ResolvedWindowStart,
+    /// Whether display rows were counted for it, which is worth remembering.
+    measured: bool,
+}
+
+impl LeafWindowStart {
+    fn immediate(start: ResolvedWindowStart) -> Self {
+        Self {
+            start,
+            measured: false,
+        }
+    }
+
+    fn measured(start: ResolvedWindowStart) -> Self {
+        Self {
+            start,
+            measured: true,
+        }
+    }
+}
+
+/// A measured window start that planning selected, for the walk that follows.
+struct PlannedWindowStart {
+    window_id: neovm_core::window::WindowId,
+    requested_start: i64,
+    point: i64,
+    freshness: neovm_core::window::WindowLayoutAttemptFreshness,
+    start: ResolvedWindowStart,
+}
+
 fn resolve_leaf_window_start(
     evaluator: &mut neovm_core::emacs_core::Context,
     params: &WindowParams,
@@ -885,7 +953,7 @@ fn resolve_leaf_window_start(
     position_publication: WindowPositionPublication,
     incremental_partial_walk: bool,
     allow_display_motion: bool,
-) -> ResolvedWindowStart {
+) -> LeafWindowStart {
     let buffer_id = neovm_core::buffer::BufferId(params.buffer_id);
     let request_max_rows = |buffer: &neovm_core::buffer::Buffer| {
         let frame_rows = frame_params.height / params.char_height.max(1.0);
@@ -917,24 +985,49 @@ fn resolve_leaf_window_start(
         || position_publication.uses_exact_window_start()
         || params.force_start
     {
-        return request.resolve_exact();
+        return LeafWindowStart::immediate(request.resolve_exact());
+    }
+
+    let window_id = neovm_core::window::WindowId(params.window_id as u64);
+    #[cfg(not(test))]
+    let decide_jumps = true;
+    #[cfg(test)]
+    let decide_jumps = !FORWARD_JUMPS_FROM_ROWS.load(std::sync::atomic::Ordering::Relaxed);
+    if allow_display_motion && decide_jumps {
+        let window_columns = (params.text_bounds.width / params.char_width.max(1.0)) as i64;
+        let jump = evaluator
+            .buffer_manager()
+            .get(buffer_id)
+            .and_then(|buffer| {
+                request.forward_jump(
+                    window_columns,
+                    &crate::neovm_bridge::RustBufferAccess::new(buffer),
+                )
+            });
+        if let Some(start) =
+            jump.and_then(|jump| resolve_forward_jump(evaluator, buffer_id, window_id, jump))
+        {
+            return LeafWindowStart::measured(start);
+        }
     }
 
     let plan = {
         let Some(buffer) = evaluator.buffer_manager().get(buffer_id) else {
-            return request.resolve_exact();
+            return LeafWindowStart::immediate(request.resolve_exact());
         };
         request.resolve_plan(&crate::neovm_bridge::RustBufferAccess::new(buffer))
     };
 
     match plan {
-        crate::buffer_source::window_source::WindowStartPlan::Resolved(start) => start,
+        crate::buffer_source::window_source::WindowStartPlan::Resolved(start) => {
+            LeafWindowStart::immediate(start)
+        }
         crate::buffer_source::window_source::WindowStartPlan::BackwardByDisplayRows(plan) => {
             if !allow_display_motion {
-                return plan.fallback;
+                return LeafWindowStart::immediate(plan.fallback);
             }
-            let window_id = neovm_core::window::WindowId(params.window_id as u64);
-            match resolve_backward_display_scroll(evaluator, buffer_id, window_id, plan) {
+            let start = match resolve_backward_display_scroll(evaluator, buffer_id, window_id, plan)
+            {
                 BackwardDisplayScrollOutcome::Adjusted(adjusted) => {
                     tracing::debug!(
                         "layout_window_rust: display-row backward-adjusted window_start {} -> {} (point={})",
@@ -946,7 +1039,9 @@ fn resolve_leaf_window_start(
                 }
                 BackwardDisplayScrollOutcome::NotAboveTopMargin => {
                     let Some(buffer) = evaluator.buffer_manager().get(buffer_id) else {
-                        return ResolvedWindowStart::from_layout_charpos(plan.window_start);
+                        return LeafWindowStart::immediate(
+                            ResolvedWindowStart::from_layout_charpos(plan.window_start),
+                        );
                     };
                     request.resolve_forward_only(
                         plan.window_start,
@@ -954,7 +1049,8 @@ fn resolve_leaf_window_start(
                     )
                 }
                 BackwardDisplayScrollOutcome::Unavailable => plan.fallback,
-            }
+            };
+            LeafWindowStart::measured(start)
         }
     }
 }
@@ -1666,6 +1762,7 @@ pub struct LayoutEngine {
     #[cfg(test)]
     last_frame_window_layout_attempts: rustc_hash::FxHashMap<neovm_core::window::WindowId, usize>,
     prepared_viewports: PreparedViewports,
+    planned_window_starts: Vec<PlannedWindowStart>,
     scroll_coverage: scroll_coverage::ScrollCoverage,
     /// Every OTHER frame's retained state, parked while this one is laid out.
     ///
@@ -3646,6 +3743,7 @@ impl LayoutEngine {
             #[cfg(test)]
             last_frame_window_layout_attempts: rustc_hash::FxHashMap::default(),
             prepared_viewports: PreparedViewports::default(),
+            planned_window_starts: Vec::new(),
             scroll_coverage: scroll_coverage::ScrollCoverage::default(),
             retained_by_frame: rustc_hash::FxHashMap::default(),
             retained_frame: None,
@@ -3763,6 +3861,7 @@ impl LayoutEngine {
             #[cfg(test)]
             last_frame_window_layout_attempts: rustc_hash::FxHashMap::default(),
             prepared_viewports: PreparedViewports::default(),
+            planned_window_starts: Vec::new(),
             scroll_coverage: scroll_coverage::ScrollCoverage::default(),
             retained_by_frame: rustc_hash::FxHashMap::default(),
             retained_frame: None,
@@ -5366,6 +5465,7 @@ impl LayoutEngine {
             // same-buffer ordering guarantee and the ownership boundary for the
             // frame-wide face namespace below.
             lisp_ledger.replay_sources.clear();
+            self.planned_window_starts.clear();
             let mut window_plans: Vec<IncrementalWindowPlan> =
                 Vec::with_capacity(window_params_list.len());
             for ((params, (window_geometry, layout_box)), (_, key)) in window_params_list
@@ -5624,6 +5724,28 @@ impl LayoutEngine {
                         false,
                         attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                     );
+                    let LeafWindowStart {
+                        start: resolved_start,
+                        measured,
+                    } = resolved_start;
+                    let window_id = neovm_core::window::WindowId(params.window_id as u64);
+                    let planned = measured
+                        .then(|| {
+                            evaluator.window_layout_attempt_freshness(
+                                frame_id,
+                                window_id,
+                                neovm_core::buffer::BufferId(params.buffer_id),
+                            )
+                        })
+                        .flatten()
+                        .map(|freshness| PlannedWindowStart {
+                            window_id,
+                            requested_start: params.window_start,
+                            point: params.point,
+                            freshness,
+                            start: resolved_start,
+                        });
+                    self.planned_window_starts.extend(planned);
                     if resolved_start.get() != key.window_start {
                         let mut prepared_key = key.clone();
                         prepared_key.window_start = resolved_start.get();
@@ -11558,8 +11680,29 @@ impl LayoutEngine {
             ViewportResolutionPhase::Resolve => lisp_ledger
                 .exact_hook_resume(window_id, live_window_start)
                 .unwrap_or_else(|| {
+                    let planned = self
+                        .planned_window_starts
+                        .iter()
+                        .position(|planned| planned.window_id == window_id)
+                        .map(|index| self.planned_window_starts.swap_remove(index))
+                        .filter(|planned| {
+                            planned.requested_start == params.window_start
+                                && planned.point == params.point
+                                && !params.force_start
+                                && position_publication == WindowPositionPublication::Redisplay
+                                && scroll_replay.is_none()
+                                && evaluator
+                                    .window_layout_attempt_freshness(
+                                        frame_id,
+                                        window_id,
+                                        neovm_core::buffer::BufferId(params.buffer_id),
+                                    )
+                                    .is_some_and(|freshness| freshness == planned.freshness)
+                        });
                     if let Some(replay) = cursor_only_replay.as_ref() {
                         ResolvedWindowStart::from_layout_charpos(replay.window_start)
+                    } else if let Some(planned) = planned {
+                        planned.start
                     } else {
                         resolve_leaf_window_start(
                             evaluator,
@@ -11570,6 +11713,7 @@ impl LayoutEngine {
                             scroll_replay.is_some(),
                             attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                         )
+                        .start
                     }
                 }),
             ViewportResolutionPhase::Measure(measurement) => {

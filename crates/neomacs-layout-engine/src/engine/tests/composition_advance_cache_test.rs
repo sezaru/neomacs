@@ -1195,6 +1195,8 @@ fn normal_redisplay_scroll_retains_validated_advances_across_revisits_and_invali
     let (mut eval, frame_id, window_id, _) =
         setup_composition_query_fixture("wave5-scroll-retain", 120, 0);
     let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    eval.eval_str("(goto-char (point-min))")
+        .expect("start at the top");
 
     // Pass 1: top of buffer (line 1).
     engine.layout_frame_rust(&mut eval, frame_id);

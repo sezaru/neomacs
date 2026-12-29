@@ -177,6 +177,8 @@ mod wrapped_row_replay_test;
 mod display_line_numbers_scroll_perf_test;
 #[path = "fontset_context_test.rs"]
 mod fontset_context_test;
+#[path = "forward_jump_test.rs"]
+mod forward_jump_test;
 #[path = "ghostel_perf_bench_test.rs"]
 mod ghostel_perf_bench_test;
 #[path = "../../tests/engine_layout_validity_test.rs"]

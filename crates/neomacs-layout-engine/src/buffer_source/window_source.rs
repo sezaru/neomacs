@@ -322,6 +322,18 @@ pub(crate) enum WindowStartPlan {
     BackwardByDisplayRows(BackwardDisplayScrollPlan),
 }
 
+/// A forward jump that probably takes point further than a scroll follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ForwardJumpPlan {
+    pub(crate) window_start: i64,
+    pub(crate) point_charpos: i64,
+    /// Point is out of reach when more display rows than this lie between the
+    /// window start and it.
+    pub(crate) reach_rows: i64,
+    /// Display rows that recentering leaves above point.
+    pub(crate) lines_above_point: i64,
+}
+
 /// Parameters for resolving a backward scroll or top `scroll-margin` check via
 /// visible display-row motion when lines can wrap or collapse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,6 +537,54 @@ impl BufferWindowSourceRequest {
         WindowStartPlan::Resolved(ResolvedWindowStart(
             self.resolve_window_start_with_measurement(access, measurement),
         ))
+    }
+
+    /// Recentering for a point so far below the window that no scroll would
+    /// bring it back, which needs no rows of the window as it was.
+    /// `window_columns` is the most characters a row holds.
+    pub(crate) fn forward_jump<B: LayoutBufferView>(
+        self,
+        window_columns: i64,
+        access: &RustBufferAccess<'_, B>,
+    ) -> Option<ForwardJumpPlan> {
+        if self.kind.is_minibuffer() || self.max_rows <= 1 {
+            return None;
+        }
+        let window_start = self
+            .requested_window_start
+            .clamp(self.accessible_start, self.accessible_end);
+        let hidden_from = match self.previous_viewport_point_relation() {
+            PreviousViewportPointRelation::Below {
+                visible_end_exclusive,
+            } => visible_end_exclusive.max(window_start),
+            PreviousViewportPointRelation::Unknown => window_start,
+            PreviousViewportPointRelation::Visible
+            | PreviousViewportPointRelation::NeedsMeasuredLayout => return None,
+        };
+        let search_limit = self.scroll_policy.search_limit_lines();
+        let window_rows = self.max_rows as i64;
+        // Half a window more than fits, for rows of a smaller font.
+        let reach_rows = window_rows + window_rows / 2 + search_limit;
+        let may_be_out_of_reach = self.point_charpos.saturating_sub(hidden_from)
+            > search_limit.saturating_mul(window_columns.max(1))
+            || !count_lines_bounded(hidden_from, self.point_charpos, search_limit, access).1;
+        if !may_be_out_of_reach {
+            return None;
+        }
+        match self.scroll_policy.forward_scroll(
+            reach_rows,
+            false,
+            self.max_rows,
+            self.scroll_margin,
+        ) {
+            ForwardScroll::Recenter { lines_above_point } => Some(ForwardJumpPlan {
+                window_start,
+                point_charpos: self.point_charpos,
+                reach_rows,
+                lines_above_point,
+            }),
+            ForwardScroll::Advance { .. } => None,
+        }
     }
 
     /// Resolve only the forward-scroll branch after a display-row top-margin
