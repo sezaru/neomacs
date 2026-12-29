@@ -1503,16 +1503,13 @@ struct ReadyRegexpSearch {
 enum RegexpSearchPrep {
     /// `syntax-propertize` already ran far enough; search directly.
     Ready(ReadyRegexpSearch),
-    /// Forward search with a finite per-attempt span: the caller runs the
-    /// probe ladder in [`propertize_window_for_forward_regexp`] before the
-    /// committed search. `region_end_char` is the search's reachable end
-    /// (BOUND when given, else the accessible end), so the ladder's final
-    /// rung propertizes exactly what the conservative path always did.
-    Windowed {
+    /// Syntax-reading forward search over text that is not all propertized:
+    /// the caller runs [`propertize_for_forward_regexp`] before the committed
+    /// search. `region_end_char` is the search's reachable end (BOUND when
+    /// given, else the accessible end).
+    Lazy {
         syntax_properties: BufferRegexpSyntaxProperties,
-        start_char: usize,
         region_end_char: usize,
-        margin_chars: usize,
         bound_byte: Option<usize>,
     },
 }
@@ -1562,11 +1559,9 @@ fn prepare_buffer_regexp_search(
         }),
     };
 
-    // A forward search whose pattern has a finite per-attempt span doesn't
-    // need its whole reachable range propertized up front: the probe ladder
-    // covers exactly as much as the search examines. This applies bounded
-    // searches too — newcomment-style loops pass the region end as BOUND,
-    // and re-propertizing edit..BOUND per iteration is the same quadratic.
+    // A forward search does not need its whole reachable range propertized up
+    // front: newcomment-style loops pass the region end as BOUND, and
+    // re-propertizing edit..BOUND per iteration is quadratic.
     if matches!(opts.direction, SearchDirection::Forward)
         && opts.steps == 1
         && neovm_text::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval)
@@ -1597,45 +1592,35 @@ fn prepare_buffer_regexp_search(
                 compiled: None,
             }));
         }
-        let windowed = {
+        let region_end_char = {
             let pattern = eval.expect_lisp_string(args[0])?;
             let buf = eval
                 .edit
                 .buffers
                 .current_buffer()
                 .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-            let (dependency, span) =
-                super::regex::buffer_regexp_syntax_dependency_and_span_with_whitespace(
+            let (dependency, _) =
+                super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
                     buf,
                     pattern,
                     case_fold,
                     posix,
                     whitespace_regexp,
+                    eval.symbol_mode(),
                 )
                 .map_err(regex_error_signal)?;
-            (dependency.is_buffer_syntax_dependent())
-                .then_some(span)
-                .flatten()
-                .map(|span| {
-                    let accessible_end = buf.accessible_char_region().end().get();
-                    // With a BOUND, the reachable end is the bound (target
-                    // holds bound + 1), clamped like the conservative path.
-                    let region_end_char = target
-                        .map(|t| ((t - 1).max(1) as usize).min(accessible_end))
-                        .unwrap_or(accessible_end);
-                    (
-                        start_char.max(1) as usize,
-                        region_end_char,
-                        span.saturating_add(2),
-                    )
-                })
+            dependency.is_buffer_syntax_dependent().then(|| {
+                let accessible_end = buf.accessible_char_region().end().get();
+                // TARGET holds BOUND + 1.
+                target
+                    .map(|t| ((t - 1).max(1) as usize).min(accessible_end))
+                    .unwrap_or(accessible_end)
+            })
         };
-        if let Some((start_char, region_end_char, margin_chars)) = windowed {
-            return Ok(RegexpSearchPrep::Windowed {
+        if let Some(region_end_char) = region_end_char {
+            return Ok(RegexpSearchPrep::Lazy {
                 syntax_properties: BufferRegexpSyntaxProperties::Honor,
-                start_char,
                 region_end_char,
-                margin_chars,
                 bound_byte: opts.bound.map(|bound| bound.get()),
             });
         }
@@ -1660,8 +1645,8 @@ fn prepare_buffer_regexp_search(
     })
 }
 
-/// Unpack a [`RegexpSearchPrep`], running the probe ladder for the
-/// windowed case so the committed search reads only propertized text.
+/// Unpack a [`RegexpSearchPrep`], propertizing what the lazy case turns out
+/// to read, so the committed search reads only propertized text.
 fn resolve_regexp_search_prep(
     eval: &mut super::eval::Context,
     args: &[Value],
@@ -1672,23 +1657,19 @@ fn resolve_regexp_search_prep(
 ) -> Result<ReadyRegexpSearch, Flow> {
     match prep {
         RegexpSearchPrep::Ready(ready) => Ok(ready),
-        RegexpSearchPrep::Windowed {
+        RegexpSearchPrep::Lazy {
             syntax_properties,
-            start_char,
             region_end_char,
-            margin_chars,
             bound_byte,
         } => {
-            propertize_window_for_forward_regexp(
+            propertize_for_forward_regexp(
                 eval,
                 args,
                 case_fold,
                 posix,
                 whitespace_regexp,
                 syntax_properties,
-                start_char,
                 region_end_char,
-                margin_chars,
                 bound_byte,
             )?;
             Ok(ReadyRegexpSearch {
@@ -1699,101 +1680,79 @@ fn resolve_regexp_search_prep(
     }
 }
 
-/// Propertize just enough of the buffer for an unbounded forward regexp
-/// search whose pattern has a finite per-attempt span (`margin_chars` =
-/// that span + 2). GNU's matcher extends `syntax-propertize--done` lazily
-/// as it advances (`update_syntax_table_forward` →
-/// `parse_sexp_propertize`, which stops at charpos + 1); our matcher
-/// cannot run Lisp mid-match, and propertizing to point-max on every
-/// search made each syntax-dependent search after a buffer edit re-run
-/// `syntax-propertize` over the whole tail — quadratic under
-/// search/replace loops.
+/// Propertize just enough of the buffer for a forward regexp search. GNU's
+/// matcher extends `syntax-propertize--done` as it advances
+/// (`update_syntax_table_forward` → `parse_sexp_propertize`); our matcher
+/// cannot run Lisp mid-match, and propertizing to point-max instead made each
+/// syntax-dependent search after a buffer edit re-run `syntax-propertize` over
+/// the whole tail.
 ///
-/// Ladder: propertize a window, run a pure probe through the same
-/// searcher core the committed search uses (no point/match-data commit),
-/// and accept once the found match end clears the window frontier by
-/// `margin_chars`. Every attempt at or before the found start examines at
-/// most its start + span + 1 positions, all inside the window, so the
-/// committed re-run reads only propertized text and returns the identical
-/// result. Failures widen the window ×4 until it covers the region — at
-/// which point behavior equals the old conservative full propertize.
+/// A pure probe through the same searcher core the committed search uses (no
+/// point/match-data commit) records its first syntax read past
+/// `syntax-propertize--done`. A probe without one read only propertized text,
+/// and so will the committed search. Otherwise propertize past that read and
+/// probe again, each time ×4 further ahead.
 #[allow(clippy::too_many_arguments)]
-fn propertize_window_for_forward_regexp(
+fn propertize_for_forward_regexp(
     eval: &mut super::eval::Context,
     args: &[Value],
     case_fold: bool,
     posix: bool,
     whitespace_regexp: Option<&[u8]>,
     syntax_properties: BufferRegexpSyntaxProperties,
-    start_char: usize,
     region_end_char: usize,
-    margin_chars: usize,
     bound_byte: Option<usize>,
 ) -> Result<(), Flow> {
     // Bounded searches come from region loops (newcomment et al.) whose
-    // matches sit within a line or two; start them on a small window so a
-    // per-edit retreat of `--done` re-propertizes only that much.
-    let base = if bound_byte.is_some() {
+    // matches sit within a line or two.
+    let mut lookahead = if bound_byte.is_some() {
         512usize
     } else {
         4096usize
     };
-    let mut lookahead = base.max(margin_chars.saturating_mul(4));
+    let mut previous_frontier = None;
     loop {
-        let window_end = start_char.saturating_add(lookahead).min(region_end_char);
-        neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
-            eval,
-            window_end.saturating_add(1),
-        )?;
-        if window_end >= region_end_char {
+        let frontier = AnchoredPropertize::frontier_byte(eval, true);
+        if frontier.is_none() || frontier == previous_frontier {
             return Ok(());
         }
-        let match_context = current_buffer_regexp_match_context(
+        previous_frontier = frontier;
+        let crossed = std::cell::Cell::new(None);
+        let mut match_context = current_buffer_regexp_match_context(
             VariableView::new(&eval.obarray, &eval.owner),
             &eval.edit.buffers,
             current_word_boundary_lookup(eval),
             syntax_properties,
         );
-        let probe = {
-            let pattern = expect_lisp_string(&args[0])?;
-            let Some(buf) = eval.edit.buffers.current_buffer() else {
-                return Ok(());
-            };
-            super::regex::re_search_forward_lisp_with_posix_and_whitespace(
-                buf,
-                pattern,
-                bound_byte,
-                false,
-                case_fold,
-                posix,
-                whitespace_regexp,
-                match_context,
-            )
-        };
-        match probe {
-            Ok(Some(success)) => {
-                let (_, end_byte, _) = success.into_parts();
-                let end_char = eval
-                    .edit
-                    .buffers
-                    .current_buffer()
-                    .map(|buf| buf.emacs_byte_pos_to_char_pos_clamped(end_byte).get())
-                    .unwrap_or(usize::MAX);
-                if end_char.saturating_add(margin_chars) <= window_end {
-                    return Ok(());
-                }
-            }
-            // A real regexp error reproduces in the committed search; give
-            // it full coverage so its semantics match the old path exactly.
-            Err(msg) if msg != "Search failed" => {
-                neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
-                    eval,
-                    region_end_char.saturating_add(1),
-                )?;
-                return Ok(());
-            }
-            Ok(None) | Err(_) => {}
+        if let Some(byte) = frontier {
+            match_context =
+                match_context.with_frontier(super::regex::PropertizeFrontier::new(byte, &crossed));
         }
+        let pattern = expect_lisp_string(&args[0])?;
+        let Some(buf) = eval.edit.buffers.current_buffer() else {
+            return Ok(());
+        };
+        // A regexp error, like any other result, is the committed search's to
+        // report once everything it depends on is propertized.
+        let _ = super::regex::re_search_forward_lisp_with_posix_and_whitespace(
+            buf,
+            pattern,
+            bound_byte,
+            false,
+            case_fold,
+            posix,
+            whitespace_regexp,
+            match_context,
+        );
+        let Some(crossed) = crossed.get() else {
+            return Ok(());
+        };
+        let crossed_char = buf.emacs_byte_pos_to_char_pos_clamped(crossed).get();
+        let ahead = crossed_char.saturating_add(lookahead).min(region_end_char);
+        neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
+            eval,
+            ahead.max(crossed_char.saturating_add(1)).saturating_add(1),
+        )?;
         lookahead = lookahead.saturating_mul(4);
     }
 }

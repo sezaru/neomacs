@@ -189,6 +189,53 @@ fn prepared_regexp_preserves_options_and_gc_during_syntax_propertize() {
 }
 
 #[test]
+fn a_forward_search_propertizes_only_as_far_as_it_reads() {
+    crate::test_utils::init_test_tracing();
+    let observed = crate::test_utils::runtime_startup_eval_one(
+        r#"(progn
+  (require 'syntax)
+  (defun lazy-search-setup (text)
+    (insert text)
+    (setq-local parse-sexp-lookup-properties t)
+    (setq-local syntax-propertize-function
+                (lambda (start end)
+                  (goto-char start)
+                  (while (re-search-forward "[-'q_x]" end t)
+                    (put-text-property (match-beginning 0) (match-end 0) 'syntax-table
+                                       (string-to-syntax (pcase (char-before) (?- "w") (?' "_") (?q ".") (?_ " ") (_ "w"))))))))
+  (let ((mismatches nil) (letters "ab-'qx_ \n\n =(;") (hits 0))
+    (random "lazy search")
+    (dotimes (round 60)
+      (let* ((text (apply #'string (mapcar (lambda (_) (aref letters (random (length letters)))) (make-list (+ 40 (random 1500)) nil))))
+             (start (1+ (random (length text)))) (edit (1+ (random (length text))))
+             (bound (and (zerop (random 2)) (min (1+ (length text)) (+ start (random 700))))))
+        (dolist (pattern '("\\`[[:space:]\n]*<\\?xml" "\\s-*a\\s-*b" "\\_<[a-x-]+\\_>" "\\w+ *=" "\\S-+$"
+                           "\\(?:\\sw\\|\\s_\\)+(" "[[:word:]]*;" "\\<a[^\n]*b\\>" "\\s.\\s.\\s." "\\_>\\s-+\\_<" "zz\\w*"))
+          (let ((outcome (lambda (whole)
+                      (with-temp-buffer
+                        (lazy-search-setup text)
+                        (syntax-propertize edit)
+                        (when whole (syntax-propertize (point-max)))
+                        (goto-char start)
+                        (set-match-data '(7 9))
+                        (list (re-search-forward pattern bound t) (point) (butlast (match-data t)))))))
+            (let ((lazy (funcall outcome nil)) (eager (funcall outcome t)))
+              (when (car eager) (setq hits (1+ hits)))
+              (unless (equal lazy eager) (push (list pattern start edit bound lazy eager) mismatches)))))))
+    (list mismatches (> hits 150)
+          (with-temp-buffer
+            (lazy-search-setup (concat "a b" (make-string 90000 ?\s) "x\n"))
+            (let ((read nil))
+              (dolist (search '(("\\`[[:space:]\n]*<\\?xml" nil) ("\\(a\\) *\\sw" nil) ("b\\s-*x" nil)))
+                (syntax-ppss-flush-cache 3) (setq syntax-propertize--done 3)
+                (goto-char 1)
+                (push (list (re-search-forward (car search) (cadr search) t) syntax-propertize--done) read))
+              (nreverse read))))))"#,
+    );
+    assert_eq!(observed, "OK (nil t ((nil 3) (4 10000) (90005 90006)))");
+}
+
+#[test]
 fn sparse_fastmap_search_agrees_with_exhaustive_candidates() {
     crate::test_utils::init_test_tracing();
     let syntax = DefaultSyntaxLookup;
@@ -1642,28 +1689,6 @@ fn prefilter_multibyte_needles_char_boundary() {
     // Multibyte literal keywords; candidate positions inside a multibyte char
     // must be rejected (char-boundary skip), and matches stay byte-exact.
     assert_prefilter_equiv("\\(中文\\|éxx\\)", false, "a中文b éxx 中éxx中文".as_bytes());
-}
-
-#[test]
-fn test_pattern_max_match_chars() {
-    crate::test_utils::init_test_tracing();
-    let max = |pat: &str| pattern_max_match_chars(&regex_compile(pat, false, false).unwrap());
-    // Loop-free patterns get a finite conservative bound at least as
-    // large as any real match.
-    assert_eq!(max("hello"), Some(5));
-    assert_eq!(max("\\_<byte-compile\\_>"), Some(12));
-    assert_eq!(max("^foo$"), Some(3));
-    assert!(max("a\\|bb").unwrap() >= 2);
-    assert!(max("\\(ab\\)c").unwrap() >= 3);
-    assert!(max("[abc]x").unwrap() >= 2);
-    assert!(max("\\sw\\s-").unwrap() >= 2);
-    // Unbounded or counter-driven repetition, and backreferences,
-    // report no finite bound.
-    assert_eq!(max("a*"), None);
-    assert_eq!(max("a+b"), None);
-    assert_eq!(max("a\\{2,5\\}"), None);
-    assert_eq!(max("\\(x\\)\\1"), None);
-    assert_eq!(max(".*foo"), None);
 }
 
 /// The literal prefilter is built by the first forward search long enough to

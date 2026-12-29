@@ -3483,43 +3483,6 @@ pub fn buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
     Ok((dependency, compiled))
 }
 
-#[doc(hidden)]
-pub fn buffer_regexp_syntax_dependency_and_span(
-    buf: &Buffer,
-    pattern: &LispString,
-    case_fold: bool,
-    posix: bool,
-) -> Result<(BufferRegexpSyntaxDependency, Option<usize>), String> {
-    buffer_regexp_syntax_dependency_and_span_with_whitespace(buf, pattern, case_fold, posix, None)
-}
-
-#[doc(hidden)]
-pub fn buffer_regexp_syntax_dependency_and_span_with_whitespace(
-    buf: &Buffer,
-    pattern: &LispString,
-    case_fold: bool,
-    posix: bool,
-    whitespace_regexp: Option<&[u8]>,
-) -> Result<(BufferRegexpSyntaxDependency, Option<usize>), String> {
-    let syntax = buffer_syntax_lookup(buf);
-    let compiled = compile_lisp_pattern_with_posix_translation_and_whitespace(
-        pattern,
-        case_fold,
-        posix,
-        buf.get_multibyte(),
-        buffer_search_translation_table(buf, case_fold),
-        whitespace_regexp,
-        &syntax,
-    )?;
-    let dependency = if compiled.uses_syntax {
-        BufferRegexpSyntaxDependency::BufferSyntaxDependent
-    } else {
-        BufferRegexpSyntaxDependency::SyntaxIndependent
-    };
-    let span = regex_emacs::pattern_max_match_chars(&compiled);
-    Ok((dependency, span))
-}
-
 #[cfg(test)]
 fn string_char_match_data(searched_string: SearchedString, byte_md: EngineMatchData) -> MatchData {
     byte_md.publish_string(searched_string)
