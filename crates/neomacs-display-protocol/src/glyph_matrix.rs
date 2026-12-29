@@ -687,7 +687,7 @@ impl GlyphProvenance {
 }
 
 fn shifted_buffer_position(value: usize, from: usize, delta: i64) -> usize {
-    if value < from {
+    if value < from || value == NO_BUFFER_POSITION_CHARPOS {
         return value;
     }
     (value as i64).saturating_add(delta).max(0) as usize
