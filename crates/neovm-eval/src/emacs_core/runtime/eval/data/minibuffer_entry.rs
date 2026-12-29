@@ -945,7 +945,10 @@ pub fn completion_display_string_from_value(value: &Value) -> Option<String> {
     )
 }
 
-fn completion_candidates_from_list_value(collection: &Value) -> Vec<CompletionCandidate> {
+fn completion_candidates_from_list_value(
+    collection: &Value,
+    filter: &CandidateFilter,
+) -> Vec<CompletionCandidate> {
     let items = match neovm_value::value::list_to_vec(collection) {
         Some(items) => items,
         None => return Vec::new(),
@@ -957,11 +960,13 @@ fn completion_candidates_from_list_value(collection: &Value) -> Vec<CompletionCa
                 ValueKind::Cons => item.cons_car(),
                 _other => item,
             };
-            completion_text_from_value(&key).map(|completion| CompletionCandidate {
-                completion,
-                predicate_arg: item,
-                predicate_extra_arg: None,
-            })
+            completion_text_from_value(&key)
+                .filter(|completion| filter.accepts(completion))
+                .map(|completion| CompletionCandidate {
+                    completion,
+                    predicate_arg: item,
+                    predicate_extra_arg: None,
+                })
         })
         .collect()
 }
@@ -1003,6 +1008,34 @@ impl CompletionPrefix {
                 completion_text_matches_nonempty_prefix(characters, completion, ignore_case)
             }
         }
+    }
+}
+
+/// Leaves candidates that cannot match out of the set collected for a scan, so
+/// that a scan of the whole obarray neither stores nor roots all of them.
+#[derive(Default)]
+struct CandidateFilter {
+    prefix: Option<CompletionPrefix>,
+    ignore_case: bool,
+}
+
+impl CandidateFilter {
+    fn for_prefix(string: &Value, ignore_case: bool) -> Self {
+        // The case table of the buffer decides in the scan itself.
+        let by_case_table = ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled();
+        Self {
+            prefix: string
+                .as_lisp_string()
+                .filter(|_| !by_case_table)
+                .map(CompletionPrefix::from_lisp_string),
+            ignore_case,
+        }
+    }
+
+    fn accepts(&self, completion: &CompletionText) -> bool {
+        self.prefix
+            .as_ref()
+            .is_none_or(|prefix| prefix.matches(completion, self.ignore_case))
     }
 }
 
@@ -1183,28 +1216,35 @@ fn is_global_obarray_proxy_in_state(vars: VariableView<'_>, value: &Value) -> bo
 fn completion_candidates_from_global_obarray_in_state(
     obarray: &Obarray,
     lisp_obarray: Value,
+    filter: &CandidateFilter,
 ) -> Vec<CompletionCandidate> {
     let ids = crate::emacs_core::builtins::symbols::global_obarray_symbol_ids_in_bucket_order(
         obarray,
         lisp_obarray,
     );
-    neovm_value::intern::map_lisp_visible_symbol_names(&ids, |id, name| CompletionCandidate {
-        completion: completion_text_from_symbol_name(name),
-        predicate_arg: Value::from_sym_id(id),
-        predicate_extra_arg: None,
+    neovm_value::intern::filter_map_lisp_visible_symbol_names(&ids, |id, name| {
+        let completion = completion_text_from_symbol_name(name);
+        filter.accepts(&completion).then(|| CompletionCandidate {
+            completion,
+            predicate_arg: Value::from_sym_id(id),
+            predicate_extra_arg: None,
+        })
     })
 }
 
-pub(crate) fn completion_candidates_from_collection_in_state(
+fn completion_candidates_from_collection_in_state(
     ctx: &crate::emacs_core::eval::Context,
     collection: &Value,
+    filter: &CandidateFilter,
 ) -> Result<Option<Vec<CompletionCandidate>>, Flow> {
     let obarray = &ctx.obarray();
     let vars = ctx.variables();
     Ok(match collection.kind() {
-        ValueKind::Nil | ValueKind::Cons => Some(completion_candidates_from_list_value(collection)),
+        ValueKind::Nil | ValueKind::Cons => {
+            Some(completion_candidates_from_list_value(collection, filter))
+        }
         ValueKind::Veclike(VecLikeType::HashTable) => {
-            Some(completion_candidates_from_hash_table(*collection))
+            Some(completion_candidates_from_hash_table(*collection, filter))
         }
         ValueKind::Veclike(VecLikeType::Vector)
             if is_global_obarray_proxy_in_state(vars, collection) =>
@@ -1212,15 +1252,16 @@ pub(crate) fn completion_candidates_from_collection_in_state(
             Some(completion_candidates_from_global_obarray_in_state(
                 obarray,
                 *collection,
+                filter,
             ))
         }
         ValueKind::Veclike(VecLikeType::Vector) => {
             let obarray = crate::emacs_core::builtins::symbols::check_obarray_value(*collection)?;
-            Some(completion_candidates_from_custom_obarray(obarray))
+            Some(completion_candidates_from_custom_obarray(obarray, filter))
         }
-        ValueKind::Veclike(VecLikeType::Obarray) => {
-            Some(completion_candidates_from_custom_obarray(*collection))
-        }
+        ValueKind::Veclike(VecLikeType::Obarray) => Some(
+            completion_candidates_from_custom_obarray(*collection, filter),
+        ),
         _ => None,
     })
 }
@@ -1228,8 +1269,9 @@ pub(crate) fn completion_candidates_from_collection_in_state(
 fn completion_candidates_from_collection(
     eval: &crate::emacs_core::eval::Context,
     collection: &Value,
+    filter: &CandidateFilter,
 ) -> Result<Option<Vec<CompletionCandidate>>, Flow> {
-    completion_candidates_from_collection_in_state(eval, collection)
+    completion_candidates_from_collection_in_state(eval, collection, filter)
 }
 
 fn ordinary_completion_predicate_matches_with(
@@ -1578,7 +1620,10 @@ pub(crate) fn builtin_test_completion_with_candidates(
     Ok(Value::NIL)
 }
 
-fn completion_candidates_from_custom_obarray(collection: Value) -> Vec<CompletionCandidate> {
+fn completion_candidates_from_custom_obarray(
+    collection: Value,
+    filter: &CandidateFilter,
+) -> Vec<CompletionCandidate> {
     let slots =
         crate::emacs_core::builtins::symbols::obarray_buckets(collection).unwrap_or_default();
     let mut candidates = Vec::new();
@@ -1590,7 +1635,9 @@ fn completion_candidates_from_custom_obarray(collection: Value) -> Vec<Completio
                 ValueKind::Cons => {
                     let pair_car = current.cons_car();
                     let pair_cdr = current.cons_cdr();
-                    if let Some(completion) = completion_text_from_value(&pair_car) {
+                    if let Some(completion) = completion_text_from_value(&pair_car)
+                        .filter(|completion| filter.accepts(completion))
+                    {
                         candidates.push(CompletionCandidate {
                             completion,
                             predicate_arg: pair_car,
@@ -1734,13 +1781,18 @@ fn direct_hash_completion_candidate(
     })
 }
 
-fn completion_candidates_from_hash_table(collection: Value) -> Vec<CompletionCandidate> {
+fn completion_candidates_from_hash_table(
+    collection: Value,
+    filter: &CandidateFilter,
+) -> Vec<CompletionCandidate> {
     let table = collection.as_hash_table().unwrap();
     let mut candidates = Vec::new();
     for entry in table.data.entries_in_slot_order() {
         let value = entry.value;
         let visible_key = entry.key;
-        if let Some(completion) = completion_text_from_value(&visible_key) {
+        if let Some(completion) =
+            completion_text_from_value(&visible_key).filter(|completion| filter.accepts(completion))
+        {
             candidates.push(CompletionCandidate {
                 completion,
                 predicate_arg: visible_key,
@@ -1883,8 +1935,9 @@ pub fn builtin_try_completion(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
-    let candidates = completion_candidates_from_collection(eval, &args[1])?;
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
+    let filter = CandidateFilter::for_prefix(&args[0], ignore_case);
+    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
@@ -1909,8 +1962,9 @@ pub fn builtin_all_completions(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
-    let candidates = completion_candidates_from_collection(eval, &args[1])?;
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
+    let filter = CandidateFilter::for_prefix(&args[0], ignore_case);
+    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
@@ -1974,7 +2028,8 @@ pub fn builtin_test_completion(
             ObarrayProbe::WalkRequired => {}
         }
     }
-    let candidates = completion_candidates_from_collection(eval, &args[1])?;
+    let candidates =
+        completion_candidates_from_collection(eval, &args[1], &CandidateFilter::default())?;
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =

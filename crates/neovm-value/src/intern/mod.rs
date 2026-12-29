@@ -3058,51 +3058,33 @@ pub fn materialize_symbol_name_value(id: SymId) -> TaggedValue {
     }
     materialized
 }
-
-/// Map a set of Lisp-visible symbol names under one registry read lock.
-///
-/// GNU stores the name directly in each symbol, so an obarray scan performs no
-/// global lock acquisition per candidate. Keeping the lock inside this batch
-/// boundary gives Neomacs the same O(1)-lock scan shape.  The mapper writes
-/// directly into the caller's final collection, so no parallel full-obarray
-/// name collection is required. `LispVisibleSymbolName` carries either a
-/// process-lifetime atom or the exact rooted Lisp value, never a reference into
-/// the registry lock.
-#[doc(hidden)]
-pub fn map_lisp_visible_symbol_names<T>(
+/// The names of `ids` that `map` keeps, in order. `map` runs under the lock of
+/// the symbol registry and must not look up names itself.
+pub fn filter_map_lisp_visible_symbol_names<T>(
     ids: &[SymId],
-    mut map: impl FnMut(SymId, LispVisibleSymbolName) -> T,
+    mut map: impl FnMut(SymId, LispVisibleSymbolName) -> Option<T>,
 ) -> Vec<T> {
-    let mut resolved = Vec::with_capacity(ids.len());
-    let mut missing = Vec::new();
-    {
-        let registry = global_symbol_registry().read();
-        for (idx, &id) in ids.iter().enumerate() {
-            if let Some(name) = registry.try_resolve_lisp_visible_name(id) {
-                resolved.push(Some(name));
-            } else {
-                resolved.push(None);
-                missing.push((idx, id));
-            }
-        }
+    let mut kept = Vec::new();
+    let mut rest = ids.iter();
+    loop {
+        let missing = {
+            let registry = global_symbol_registry().read();
+            rest.find(|id| match registry.try_resolve_lisp_visible_name(**id) {
+                Some(name) => {
+                    kept.extend(map(**id, name));
+                    false
+                }
+                None => true,
+            })
+        };
+        let Some(&id) = missing else {
+            return kept;
+        };
+        let name = global_symbol_registry()
+            .write()
+            .resolve_or_materialize_lisp_visible_name(id);
+        kept.extend(map(id, name));
     }
-    if !missing.is_empty() {
-        let mut registry = global_symbol_registry().write();
-        for (idx, id) in missing {
-            resolved[idx] = Some(registry.resolve_or_materialize_lisp_visible_name(id));
-        }
-    }
-    ids.iter()
-        .zip(resolved)
-        .map(|(&id, name)| {
-            // SAFETY-INVARIANT: every `None` slot was populated in the `missing` loop above.
-            let name = match name {
-                Some(name) => name,
-                None => unreachable!("all symbol names resolved"),
-            };
-            map(id, name)
-        })
-        .collect()
 }
 
 #[doc(hidden)]

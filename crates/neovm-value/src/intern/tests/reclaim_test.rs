@@ -411,14 +411,14 @@ fn contended_condemn_preserves_heap_only_symbol_name_across_sweep() {
 }
 
 #[test]
-fn map_lisp_visible_symbol_names_handles_foreign_heap_only_symbol_without_panic() {
+fn filter_map_lisp_visible_symbol_names_handles_foreign_heap_only_symbol_without_panic() {
     let _heap = TestHeap::new();
     let sym = make_collectable_uninterned_symbol_with_name_value(TaggedValue::string(
         "foreign-batch-heap-only",
     ));
     let names = std::thread::spawn(move || {
         let _other_heap = TestHeap::new();
-        map_lisp_visible_symbol_names(&[sym], |_, vis| vis.text().as_bytes().to_vec())
+        filter_map_lisp_visible_symbol_names(&[sym], |_, vis| Some(vis.text().as_bytes().to_vec()))
     })
     .join()
     .expect("peer heap batch resolve");
