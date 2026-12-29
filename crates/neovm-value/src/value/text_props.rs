@@ -7476,27 +7476,30 @@ impl TextPropertyTable {
         }
         if !range.is_empty() {
             let (put_start, put_end) = (range.start(), range.end());
-            let mut ranges = Vec::with_capacity(guard.1.len() + 2);
-            for &(start, end) in &guard.1 {
-                if end <= put_start || start >= put_end {
-                    ranges.push((start, end));
-                    continue;
-                }
-                // The parts of an overlapped entry outside the put still
-                // carry their own properties: keep covering them. Dropping the
-                // whole entry left those intervals out of the list, so
-                // `syntax_prop_free_run_end` called them prop-free and scans
-                // ignored their `syntax-table` property.
-                if start < put_start {
-                    ranges.push((start, put_start));
-                }
-                if end > put_end {
-                    ranges.push((put_end, end));
-                }
-            }
-            let idx = ranges.partition_point(|&(s, _)| s < put_start);
-            ranges.insert(idx, (put_start, put_end));
-            guard.1 = ranges;
+            let ranges = &mut guard.1;
+            let first = ranges.partition_point(|&(_, end)| end <= put_start);
+            let after = first + ranges[first..].partition_point(|&(start, _)| start < put_end);
+            // The parts of an overlapped entry outside the put still carry
+            // their own properties: keep covering them. Dropping the whole
+            // entry left those intervals out of the list, so
+            // `syntax_prop_free_run_end` called them prop-free and scans
+            // ignored their `syntax-table` property.
+            let overlapped = &ranges[first..after];
+            let before_put = overlapped
+                .first()
+                .filter(|&&(start, _)| start < put_start)
+                .map(|&(start, _)| (start, put_start));
+            let after_put = overlapped
+                .last()
+                .filter(|&&(_, end)| end > put_end)
+                .map(|&(_, end)| (put_end, end));
+            ranges.splice(
+                first..after,
+                before_put
+                    .into_iter()
+                    .chain([(put_start, put_end)])
+                    .chain(after_put),
+            );
         }
         guard.0 = self.syntax_prop_tick + 1;
         // The any-flag is monotone under put; refresh it too.
