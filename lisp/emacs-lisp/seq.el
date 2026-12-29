@@ -555,13 +555,30 @@ This does not modify SEQUENCE."
 \"Equality\" of elements is defined by the function TESTFN, which
 defaults to `equal'.
 This does not modify SEQUENCE1 or SEQUENCE2."
-  (let* ((accum (lambda (acc elt)
-                  (if (seq-contains-p acc elt testfn)
-                      acc
-                    (cons elt acc))))
-         (result (seq-reduce accum sequence2
-                          (seq-reduce accum sequence1 '()))))
-    (nreverse result)))
+  (if testfn
+      (let* ((accum (lambda (acc elt)
+                      (if (seq-contains-p acc elt testfn)
+                          acc
+                        (cons elt acc))))
+             (result (seq-reduce accum sequence2
+                                 (seq-reduce accum sequence1 '()))))
+        (nreverse result))
+    (seq-uniq (append (seq-into sequence1 'list)
+                      (seq-into sequence2 'list)))))
+
+(defun seq--contains-function (sequence testfn)
+  "Return a function that tells whether SEQUENCE contains its argument.
+TESTFN is as in `seq-contains-p'."
+  (cond
+   ((or testfn (not (listp sequence)))
+    (lambda (elt) (seq-contains-p sequence elt testfn)))
+   ;; Building the table only pays off for long lists.
+   ((length> sequence 100)
+    (let ((hash (make-hash-table :test #'equal :size (length sequence))))
+      (dolist (elt sequence)
+        (puthash elt t hash))
+      (lambda (elt) (gethash elt hash))))
+   (t (lambda (elt) (member elt sequence)))))
 
 ;;;###autoload
 (cl-defgeneric seq-intersection (sequence1 sequence2 &optional testfn)
@@ -569,24 +586,26 @@ This does not modify SEQUENCE1 or SEQUENCE2."
 \"Equality\" of elements is defined by the function TESTFN, which
 defaults to `equal'.
 This does not modify SEQUENCE1 or SEQUENCE2."
-  (seq-reduce (lambda (acc elt)
-                (if (seq-contains-p sequence2 elt testfn)
-                    (cons elt acc)
-                  acc))
-              (seq-reverse sequence1)
-              '()))
+  (let ((contains (seq--contains-function sequence2 testfn)))
+    (seq-reduce (lambda (acc elt)
+                  (if (funcall contains elt)
+                      (cons elt acc)
+                    acc))
+                (seq-reverse sequence1)
+                '())))
 
 (cl-defgeneric seq-difference (sequence1 sequence2 &optional testfn)
   "Return copy of SEQUENCE1 with elements that appear in SEQUENCE2 removed.
 \"Equality\" of elements is defined by the function TESTFN, which
 defaults to `equal'.
 This does not modify SEQUENCE1 or SEQUENCE2."
-  (seq-reduce (lambda (acc elt)
-                (if (seq-contains-p sequence2 elt testfn)
-                    acc
-                  (cons elt acc)))
-              (seq-reverse sequence1)
-              '()))
+  (let ((contains (seq--contains-function sequence2 testfn)))
+    (seq-reduce (lambda (acc elt)
+                  (if (funcall contains elt)
+                      acc
+                    (cons elt acc)))
+                (seq-reverse sequence1)
+                '())))
 
 ;;;###autoload
 (cl-defgeneric seq-group-by (function sequence)
