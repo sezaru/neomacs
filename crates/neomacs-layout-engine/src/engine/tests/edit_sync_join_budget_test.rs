@@ -192,7 +192,7 @@ fn source_budget_string_owned_row_end_keeps_unknown_retry_and_fresh_output() {
 }
 
 #[test]
-fn source_budget_wrapped_row_delete_keeps_full_layout_and_no_horizon() {
+fn source_budget_wrapped_row_delete_needs_no_second_walk() {
     let _sync = SyncGuard::set(EditSyncMode::Sync);
     let _budget = SourceBudgetGuard::set(true);
     let text = format!("{}\n{}", "w".repeat(150), tabbed_source(80));
@@ -208,16 +208,11 @@ fn source_budget_wrapped_row_delete_keeps_full_layout_and_no_horizon() {
             .any(|entry| entry.matrix.rows.iter().any(|row| row.continued)),
         "fixture must include a genuine wrapped body row"
     );
-    crate::buffer_source::window_source::reset_sync_source_budget_horizon_reads_for_test();
     crate::buffer_source::window_source::reset_sync_source_budget_retries_for_test();
     let stats = frame.step("(delete-region (1- (point)) (point))");
     assert_eq!(
-        stats.edit_windows, 0,
-        "wrapped rows retain original refusal"
-    );
-    assert_eq!(
-        crate::buffer_source::window_source::sync_source_budget_horizon_reads_for_test(),
-        0
+        stats.edit_windows, 1,
+        "the rows around a wrapped line are reused"
     );
     assert_eq!(
         crate::buffer_source::window_source::sync_source_budget_retries_for_test(),

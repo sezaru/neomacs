@@ -2624,34 +2624,15 @@ impl RetainedWindowMatrix {
         if !eligible {
             return None;
         }
+        let body = self.reusable_body_rows()?;
         // A complete prepared join at the same source origin can translate
-        // wrapped rows and their fringes without restarting line layout. Other
-        // shifts still require the ordinary conservative decoration guards.
-        let same_origin_projection =
-            projected_y.is_some() && curr.window_start == self.key.window_start;
-        let mut body: Vec<(usize, &MatrixRow)> = Vec::new();
-        for (idx, row) in self.matrix.rows.iter().enumerate() {
-            if !row.enabled || Self::is_chrome_role(row.role) {
-                continue;
-            }
-            if !row.glyphs[GlyphArea::LeftMargin.index()].is_empty()
-                || (row.continued && !same_origin_projection)
-                || row.truncated_left
-            {
-                return None;
-            }
-            // Fringe bitmaps on TEXT rows are buffer-dependent decorations the
-            // replay cannot re-derive. The indicate-empty-lines fillers past
-            // EOB (!displays_text, left OR right side) are position-independent
-            // and carry real ZV bounds, so they reuse like the placeholder.
-            if (row.left_fringe_bitmap.is_some() || row.right_fringe_bitmap.is_some())
-                && row.displays_text
-                && !same_origin_projection
-                && !self.row_has_only_invariant_right_truncation_fringe(idx, row)
-            {
-                return None;
-            }
-            body.push((idx, row));
+        // wrapped rows without restarting line layout. Another origin may not
+        // be where one of the prepared lines starts.
+        if projected_y.is_some()
+            && curr.window_start != self.key.window_start
+            && body.iter().any(|(_, row)| row.continued)
+        {
+            return None;
         }
         if body.len() < 2 {
             return None;
@@ -2678,7 +2659,7 @@ impl RetainedWindowMatrix {
                 // the reused tail; let full layout rebuild cleanly.
                 return None;
             }
-            let clean_start = if let Some((_, end)) = face_damage {
+            let first_clean = if let Some((_, end)) = face_damage {
                 // A suffix row and its preceding source character must both
                 // be outside the old and new overlay spans (box boundaries).
                 body.iter()
@@ -2686,6 +2667,11 @@ impl RetainedWindowMatrix {
             } else {
                 0
             };
+            let clean_start =
+                (first_clean..body.len()).find(|&index| match index.checked_sub(1) {
+                    Some(above) => !body[above].1.continued,
+                    None => Self::top_row_starts_a_line(curr, body[0].1, live_buffer),
+                })?;
             let preparation = edit_sync::prepare_backward_scroll(self, &body[clean_start..])?;
             let (first_index, first_row) = body[0];
             return Some(ScrollReplay {
@@ -2722,6 +2708,9 @@ impl RetainedWindowMatrix {
             row.displays_text && row.start_charpos as i64 == curr.window_start
         })?;
         if s == 0 && vscroll_shift.is_none() && projected_y.is_none() {
+            return None;
+        }
+        if Self::line_first_row(&body, s) != s {
             return None;
         }
         // Overlay strings with newlines give one buffer position several rows.
@@ -2784,6 +2773,10 @@ impl RetainedWindowMatrix {
                     reuse_end -= 1;
                 }
             }
+        }
+        // The walk continues after the kept rows, so they end where a line does.
+        while projected_y.is_none() && reuse_end > s && body[reuse_end - 1].1.continued {
+            reuse_end -= 1;
         }
         if reuse_end <= s {
             return None;
@@ -3012,21 +3005,56 @@ impl RetainedWindowMatrix {
             .and_then(|snap| snap.truncated_end_buffer_pos)
     }
 
-    /// True when `row` carries only a right-truncation fringe arrow on a
-    /// non-continued, non-left-truncated, LTR text row (`truncate-lines = t`).
-    /// That bitmap depends solely on the row's own text and window width, so
-    /// vertical scroll shifts and edits strictly below the row leave it
-    /// invariant (GNU `draw_window_fringes`, `src/fringe.c:1220-1308`).
-    fn row_has_only_invariant_right_truncation_fringe(
-        &self,
-        matrix_row_idx: usize,
+    /// The body rows in matrix order, `None` when one of them cannot be reused
+    /// at all.
+    ///
+    /// The fringe marks of a text row are no obstacle: they come from its own
+    /// text (a `left-fringe` display) or from how its line wraps, so a row
+    /// keeps them as long as its whole line is kept (see
+    /// [`Self::line_first_row`]).
+    fn reusable_body_rows(&self) -> Option<Vec<(usize, &MatrixRow)>> {
+        let mut body = Vec::with_capacity(self.matrix.rows.len());
+        for (idx, row) in self.matrix.rows.iter().enumerate() {
+            if !row.enabled || Self::is_chrome_role(row.role) {
+                continue;
+            }
+            if !row.glyphs[GlyphArea::LeftMargin.index()].is_empty() || row.truncated_left {
+                return None;
+            }
+            body.push((idx, row));
+        }
+        Some(body)
+    }
+
+    /// First row of the logical line `body[index]` shows. Where a line wraps
+    /// depends on all of it, so rows are reused or walked in whole lines. The
+    /// top row counts as a first row: a full layout starts there too.
+    fn line_first_row(body: &[(usize, &MatrixRow)], mut index: usize) -> usize {
+        while index > 0 && body[index - 1].1.continued {
+            index -= 1;
+        }
+        index
+    }
+
+    /// Whether the window's top row starts its line. The rows cannot tell: a
+    /// window may start in the middle of a wrapped line.
+    fn top_row_starts_a_line(
+        curr: &RetainedWindowKey,
         row: &GlyphRow,
+        live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> bool {
-        row.left_fringe_bitmap.is_none()
-            && !row.continued
-            && !row.truncated_left
-            && !row.reversed_p
-            && self.truncated_end_for_row(matrix_row_idx).is_some()
+        let Some(before) = row
+            .start_charpos
+            .checked_sub(1)
+            .filter(|_| row.start_charpos as i64 > curr.buffer_begv)
+        else {
+            return true;
+        };
+        live_buffer.is_none_or(|buffer| {
+            let byte = buffer
+                .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(before));
+            buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+        })
     }
 
     fn next_buffer_row_start_for_matrix_row(
@@ -3186,25 +3214,7 @@ impl RetainedWindowMatrix {
         if curr.window_start >= dirty_start {
             return None;
         }
-        let mut body: Vec<(usize, &MatrixRow)> = Vec::new();
-        for (idx, row) in self.matrix.rows.iter().enumerate() {
-            if !row.enabled || Self::is_chrome_role(row.role) {
-                continue;
-            }
-            if !row.glyphs[GlyphArea::LeftMargin.index()].is_empty()
-                || row.continued
-                || row.truncated_left
-            {
-                return None;
-            }
-            if (row.left_fringe_bitmap.is_some() || row.right_fringe_bitmap.is_some())
-                && row.displays_text
-                && !self.row_has_only_invariant_right_truncation_fringe(idx, row)
-            {
-                return None;
-            }
-            body.push((idx, row));
-        }
+        let body = self.reusable_body_rows()?;
         if body.len() < 2 {
             return None;
         }
@@ -3304,6 +3314,9 @@ impl RetainedWindowMatrix {
             while reuse_end > s && body[reuse_end - 1].1.pixel_y + dvpos >= visible_bottom - 0.001 {
                 reuse_end -= 1;
             }
+        }
+        while reuse_end > s && body[reuse_end - 1].1.continued {
+            reuse_end -= 1;
         }
         if reuse_end <= s {
             return None;
@@ -3429,29 +3442,7 @@ impl RetainedWindowMatrix {
             // where full layout must scroll, which localized replay never does.
             return None;
         }
-        let mut body: Vec<(usize, &MatrixRow)> = Vec::new();
-        for (idx, row) in self.matrix.rows.iter().enumerate() {
-            if !row.enabled || Self::is_chrome_role(row.role) {
-                continue;
-            }
-            if !row.glyphs[GlyphArea::LeftMargin.index()].is_empty()
-                || row.continued
-                || row.truncated_left
-            {
-                return None;
-            }
-            // Fringe bitmaps on TEXT rows are buffer-dependent decorations the
-            // replay cannot re-derive. The indicate-empty-lines fillers past
-            // EOB (!displays_text, left OR right side) are position-independent
-            // and carry real ZV bounds, so they reuse like the placeholder.
-            if (row.left_fringe_bitmap.is_some() || row.right_fringe_bitmap.is_some())
-                && row.displays_text
-                && !self.row_has_only_invariant_right_truncation_fringe(idx, row)
-            {
-                return None;
-            }
-            body.push((idx, row));
-        }
+        let body = self.reusable_body_rows()?;
         if body.is_empty() {
             return None;
         }
@@ -3507,6 +3498,7 @@ impl RetainedWindowMatrix {
         {
             first_dirty_by_charpos = damage_first_by_charpos;
         }
+        first_dirty_by_charpos = Self::line_first_row(&body, first_dirty_by_charpos);
         // A row's CHARPOS is unchanged above the edit, but its pointer
         // identities (mouse-face source ranges, display-replacement anchors)
         // carry the RANGE's positions, and a range reaching the edit point is
@@ -3533,7 +3525,7 @@ impl RetainedWindowMatrix {
             .iter()
             .take_while(|(_, row)| row_pointers_stable(row))
             .count();
-        let first_dirty = first_dirty_by_charpos.min(stable_prefix);
+        let first_dirty = Self::line_first_row(&body, first_dirty_by_charpos.min(stable_prefix));
         let pointer_shrunk_prefix = first_dirty < first_dirty_by_charpos;
         let mut reused_rows = Vec::with_capacity(first_dirty);
         let mut above_indices: rustc_hash::FxHashSet<i64> =
@@ -3650,7 +3642,8 @@ impl RetainedWindowMatrix {
             });
         }
 
-        if allow_below_reuse {
+        // Every row of this proof is a whole line.
+        if allow_below_reuse && !body.iter().any(|(_, row)| row.continued) {
             let delta = damage.delta();
             debug_assert_eq!(
                 delta,

@@ -170,6 +170,8 @@ mod face_overlay_replay_test;
 mod issue_1141_min_width_test;
 #[path = "issue_828_mode_line_pixel_test.rs"]
 mod issue_828_mode_line_pixel_test;
+#[path = "wrapped_row_replay_test.rs"]
+mod wrapped_row_replay_test;
 
 #[path = "display_line_numbers_scroll_perf_test.rs"]
 mod display_line_numbers_scroll_perf_test;

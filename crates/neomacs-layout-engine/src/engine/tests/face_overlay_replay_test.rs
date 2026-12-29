@@ -70,11 +70,95 @@ fn exercise(setup: &str, forms: &[(&str, usize)]) {
     }
 }
 
+/// The rows, row records and points that differ, one per line, without the
+/// thousands that agree.
+fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayoutTrace) -> String {
+    fn diff<T: PartialEq + std::fmt::Debug>(
+        kind: &str,
+        actual: &[T],
+        expected: &[T],
+        out: &mut Vec<String>,
+    ) {
+        for index in 0..actual.len().max(expected.len()) {
+            let (left, right) = (actual.get(index), expected.get(index));
+            if left != right {
+                out.push(format!("{kind} {index}: {left:?}\n   expected {right:?}"));
+            }
+        }
+    }
+    let geometry = |row: &RowTrace| {
+        let mut row = row.clone();
+        let text: String = row.glyph_areas[1]
+            .iter()
+            .map(|glyph| {
+                format!("{:?}", glyph.kind)
+                    .replace("Char(", "")
+                    .replace(')', "")
+            })
+            .collect();
+        row.glyph_areas = Default::default();
+        format!("{row:?} {text}")
+    };
+    let mut out = Vec::new();
+    diff(
+        "row",
+        &actual.matrix_rows.iter().map(geometry).collect::<Vec<_>>(),
+        &expected
+            .matrix_rows
+            .iter()
+            .map(geometry)
+            .collect::<Vec<_>>(),
+        &mut out,
+    );
+    diff(
+        "record",
+        &actual.output_rows,
+        &expected.output_rows,
+        &mut out,
+    );
+    diff("point", &actual.points, &expected.points, &mut out);
+    diff(
+        "display string",
+        &actual.display_string_glyphs,
+        &expected.display_string_glyphs,
+        &mut out,
+    );
+    for (index, (row, reference)) in actual
+        .matrix_rows
+        .iter()
+        .zip(&expected.matrix_rows)
+        .enumerate()
+    {
+        let glyph = std::iter::zip(&row.glyph_areas, &reference.glyph_areas)
+            .flat_map(|(area, reference)| area.iter().zip(reference).enumerate())
+            .find(|(_, (glyph, reference))| glyph != reference);
+        if let Some((column, (glyph, reference))) = glyph {
+            out.push(format!(
+                "row {index} glyph {column}: {glyph:?}\n   expected {reference:?}"
+            ));
+        }
+    }
+    let ends = |trace: &BackendLayoutTrace| {
+        format!(
+            "{:?} {:?} start {:?} point {:?} end {} {}",
+            trace.phys_cursor,
+            trace.visible_span,
+            trace.window_start,
+            trace.window_point,
+            trace.window_end_pos,
+            trace.window_end_bytepos
+        )
+    };
+    diff("window", &[ends(actual)], &[ends(expected)], &mut out);
+    out.truncate(12);
+    out.join("\n")
+}
+
 /// Compare the incremental frame against a fresh full layout of the same
 /// inputs: every glyph, its resolved face, row geometry, window end and the
 /// physical cursor. A replay that reuses a row the new inputs invalidated shows
 /// up here.
-fn assert_matches_full_layout(
+pub(super) fn assert_matches_full_layout(
     eval: &mut Context,
     engine: &mut LayoutEngine,
     frame: neovm_core::window::FrameId,
@@ -95,9 +179,14 @@ fn assert_matches_full_layout(
         expected_paint.len(),
         "{label}: glyph count"
     );
+    let reference_trace = selected_window_layout_trace(eval, &full, frame);
     assert_eq!(
-        trace,
-        selected_window_layout_trace(eval, &full, frame),
+        differing_rows(&trace, &reference_trace),
+        "",
+        "{label}: rows laid out from the retained ones, and by a full layout"
+    );
+    assert_eq!(
+        trace, reference_trace,
         "{label}: row geometry, point mapping and window end"
     );
     assert_eq!(
@@ -335,7 +424,6 @@ fn face_overlay_replay_retries_when_fontification_installs_a_face() {
 fn face_overlay_replay_declines_under_structural_configurations() {
     let move_form = "(progn (forward-line 1) (move-overlay moving-highlight (point) (line-beginning-position 2)))";
     for setup in [
-        "(setq truncate-lines nil word-wrap t)",
         "(setq show-trailing-whitespace t)",
         "(setq display-line-numbers t)",
         "(setq scroll-margin 2)",

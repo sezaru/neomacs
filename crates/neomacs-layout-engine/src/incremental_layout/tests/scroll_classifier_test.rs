@@ -1059,9 +1059,15 @@ fn wrapped_projection_requires_the_same_source_origin_and_a_complete_join() {
             .is_some()
     );
     assert!(retained.scroll_replay(&same_origin).is_none());
-    let moved = synthetic_key(20, 25);
-    assert!(retained.prepared_projection_prefix(&moved, -4.0).is_none());
-    assert!(retained.scroll_replay(&moved).is_none());
+    let to_next_line = synthetic_key(20, 25);
+    assert!(
+        retained
+            .prepared_projection_prefix(&to_next_line, -4.0)
+            .is_none()
+    );
+    assert!(retained.scroll_replay(&to_next_line).is_some());
+    let into_the_wrapped_line = synthetic_key(10, 15);
+    assert!(retained.scroll_replay(&into_the_wrapped_line).is_none());
 }
 
 #[cfg(test)]

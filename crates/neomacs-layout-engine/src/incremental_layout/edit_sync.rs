@@ -378,10 +378,11 @@ pub(crate) fn prepare_backward_scroll(
     // (which may be partially visible or leaves no suffix worth shifting) and
     // skip EOB/non-text rows or non-increasing positions.
     if body.len() > 2 {
-        for &(index, row) in &body[1..body.len() - 1] {
+        for pair in body[..body.len() - 1].windows(2) {
+            let (index, row) = pair[1];
             if !row.displays_text
                 || row.ends_at_zv
-                || row.continued
+                || pair[0].1.continued
                 || row.truncated_left
                 || row.start_charpos <= last_source
             {
@@ -868,10 +869,11 @@ pub(crate) fn row_has_boxed_glyph(row: &GlyphRow) -> bool {
 }
 
 /// GNU's `try_window_id` give-ups that concern the rows BELOW an edit
-/// (xdisp.c:22630-22700): `word-wrap` (21), bidi reordering with an
-/// automatic paragraph direction (22) -- an edit can flip the direction of
-/// the rest of its paragraph --, `line-spacing` (23), `show-trailing-whitespace`
-/// (11) and a horizontal scroll (7). Numbered gutters (24) are declined too:
+/// (xdisp.c:22630-22700): bidi reordering with an automatic paragraph
+/// direction (22) -- an edit can flip the direction of the rest of its
+/// paragraph --, `line-spacing` (23), `show-trailing-whitespace` (11) and a
+/// horizontal scroll (7). `word-wrap` (21) is no reason to give up here: a
+/// replay starts and ends at whole lines, never inside one. Numbered gutters (24) are declined too:
 /// the retained key has no proof that normal/current-line faces are equal,
 /// and a position shift cannot regenerate absolute, relative or visual
 /// prefixes. The existing Prove path remains available where its newline-
@@ -892,16 +894,14 @@ pub(crate) fn sync_allowed(
 }
 
 /// Structural refusals shared by every synchronized replay, whatever moved:
-/// wrapped rows need a full rewalk, numbered gutters carry point-dependent
-/// prefixes, trailing whitespace adds buffer-dependent glyphs, and a
+/// numbered gutters carry point-dependent prefixes, trailing whitespace adds buffer-dependent glyphs, and a
 /// horizontal scroll or scroll margin would make the full layout shift rows
 /// that a replay leaves in place.
 pub(crate) fn sync_layout_conditions(
     curr: &super::RetainedWindowKey,
     scroll_margin: ScrollMargin,
 ) -> bool {
-    !curr.word_wrap
-        && !curr.display_line_numbers.enabled()
+    !curr.display_line_numbers.enabled()
         && !curr.show_trailing_whitespace
         && curr.hscroll == 0
         && scroll_margin.is_zero()
