@@ -1391,6 +1391,20 @@ impl CursorCaptureState {
         }
     }
 
+    /// Move a position that no glyph backs behind the strings that were drawn
+    /// there, where GNU shows the cursor.
+    pub(crate) fn advance_approximation(&mut self, row: usize, x: f32, col: usize) {
+        if let Some(BufferCursorCandidate {
+            info,
+            kind: BufferCursorCandidateKind::Approximation,
+        }) = self.captured.as_mut()
+            && info.display_row_offset == row
+        {
+            info.x = x;
+            info.col = col;
+        }
+    }
+
     pub(crate) fn defer_zero_width_to_next_glyph(&mut self, fallback: CapturedCursorInfo) {
         if self.captured.is_none() {
             self.deferred_zero_width = Some(fallback);

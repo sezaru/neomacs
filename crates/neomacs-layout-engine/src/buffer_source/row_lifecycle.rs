@@ -583,6 +583,7 @@ impl<'a> BufferSourceEndOfBufferTailRenderContext<'a> {
             self.point_charpos,
         );
         let point_is_visible_eob = tail.point_is_visible_eob();
+        let cursor_is_missing = cursor_info.is_missing();
         tail.capture_cursor_if_point(
             cursor_info,
             self.active_face_state,
@@ -667,6 +668,13 @@ impl<'a> BufferSourceEndOfBufferTailRenderContext<'a> {
         // (point-max))` and `pos-visible-in-window-p` even after trailing `\n`.
         if is_at_walk_end && eob_overlay_continuation == DisplayRowTransitionContinuation::Continue
         {
+            if cursor_is_missing && row_geometry.row() == row_before_eob_overlay {
+                cursor_info.advance_approximation(
+                    row_geometry.row(),
+                    row_progress.x().get(),
+                    row_progress.col().get(),
+                );
+            }
             let face_metrics = self.active_face_state.metrics();
             if row_geometry.row() > row_before_eob_overlay {
                 source_render

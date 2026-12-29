@@ -357,3 +357,79 @@ fn a_highlight_to_the_edge_leaves_the_same_colors_on_other_lines_alone() {
         );
     }
 }
+
+/// A row that starts inside of a string keeps the space of the line numbers.
+#[test]
+fn rows_that_continue_a_string_are_indented_by_the_line_numbers() {
+    let string = "0123456789".repeat(12);
+    for word_wrap in ["nil", "t"] {
+        for property in [
+            "(put-text-property 6 8 'display",
+            "(overlay-put (make-overlay 6 8) 'display",
+            "(overlay-put (make-overlay 6 8) 'before-string",
+            "(overlay-put (make-overlay 6 8) 'after-string",
+        ] {
+            let (mut eval, frame, _, _) =
+                incr_editing_frame(&"some words on a line\n".repeat(8), 800, 600);
+            realize_test_gui_frame(&mut eval, frame);
+            eval.eval_str(&format!(
+                "(progn (setq word-wrap {word_wrap} display-line-numbers t) \
+                   {property} \"{string}\"))"
+            ))
+            .expect("setup");
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            engine.layout_frame_rust(&mut eval, frame);
+            let trace = selected_window_layout_trace(&eval, &engine, frame);
+            let text: String = trace.matrix_rows[1].glyph_areas[1]
+                .iter()
+                .take(5)
+                .map(|glyph| {
+                    format!("{:?}", glyph.kind)
+                        .replace("Char('", "")
+                        .replace("')", "")
+                })
+                .collect();
+            let (space, digit) = text.split_at(4);
+            assert!(
+                space == "    " && digit.starts_with(|ch: char| ch.is_ascii_digit()),
+                "{property}, word-wrap {word_wrap}: {text:?}"
+            );
+            assert_eq!(trace.output_rows[1].start_col, 4, "{property}");
+        }
+    }
+}
+
+/// GNU shows the cursor behind a string at the end of the buffer.
+#[test]
+fn the_cursor_at_the_end_of_the_buffer_is_behind_the_strings_there() {
+    let mut wrong = Vec::new();
+    for (text, end) in [("abc\n", 2), ("abc\n\n", 2), ("\n", 2), ("abc\ndef", 5)] {
+        for property in ["before-string", "after-string"] {
+            for start in ["(point-max)", "(line-beginning-position)"] {
+                for numbers in ["nil", "t"] {
+                    let (mut eval, frame, _, window) = incr_editing_frame(text, 800, 600);
+                    realize_test_gui_frame(&mut eval, frame);
+                    eval.eval_str(&format!(
+                        "(progn (goto-char (point-max)) (setq display-line-numbers {numbers}) \
+                           (overlay-put (make-overlay {start} (point-max)) '{property} \"<>\"))"
+                    ))
+                    .expect("setup");
+                    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+                    engine.layout_frame_rust(&mut eval, frame);
+                    let cursor = eval
+                        .frame_manager()
+                        .get(frame)
+                        .and_then(|frame| frame.redisplay_snapshot(window))
+                        .and_then(|snapshot| snapshot.phys_cursor.as_ref())
+                        .map(|cursor| (cursor.x / 8, cursor.row));
+                    let gutter = if numbers == "t" { 4 } else { 0 };
+                    let row = text.matches('\n').count() as i64;
+                    if cursor != Some((end + gutter, row)) {
+                        wrong.push(format!("{text:?} {property} {start} {numbers}: {cursor:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

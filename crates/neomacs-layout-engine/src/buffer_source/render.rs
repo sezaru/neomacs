@@ -103,6 +103,7 @@ pub(crate) fn emit_nested_source_visual_wrap_with_break<FS: crate::neovm_bridge:
         row_carryover.render_state(loop_context.has_prefix()),
         progress.row_progress_mut().col_mut(),
     );
+    row_carryover.line_numbers.mark_continuation_row();
     if row_transition.is_exhausted() {
         return DisplayRowTransitionContinuation::Exhausted;
     }

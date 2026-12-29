@@ -8197,13 +8197,12 @@ fn buffer_end_of_buffer_tail_render_request_captures_cursor_and_renders_overlay(
 
     assert!(outcome.point_is_visible_eob());
     let captured = cursor_info.captured().expect("EOB cursor captured");
-    assert_eq!(captured.x, 24.0);
-    assert_eq!(captured.col, 3);
+    assert_eq!(captured.x, 32.0);
+    assert_eq!(captured.col, 4);
     assert_eq!(x, 32.0);
     assert_eq!(col, 4);
     // EOB insertion boundary lands AFTER the EOB before-string "Z" (GNU
-    // `IT_EOB` after `load_overlay_strings`), while the visual cursor stays at
-    // col 3 before "Z".
+    // `IT_EOB` after `load_overlay_strings`), like the visual cursor.
     let eob = context
         .output_emitter
         .point_for_lisp_buffer_pos(LispCharPos1::new(4))
