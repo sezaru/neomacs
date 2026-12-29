@@ -2856,6 +2856,14 @@ mod unit_runtime {
         assert_eq!(char_table_default(&table), Value::fixnum(42));
         assert_ne!(char_table_write_tick(), before_tick);
         assert_ne!(current_char_table_layout_revision(), before_layout);
+        let syntax = make_char_table_value(Value::symbol("syntax-table"), Value::NIL);
+        let before_syntax = current_char_table_layout_revision();
+        actual_fn(context, syntax, Value::T, Value::fixnum(1)).unwrap();
+        assert_eq!(
+            current_char_table_layout_revision(),
+            before_syntax,
+            "no character is drawn by its syntax"
+        );
         assert_eq!(
             actual_fn(context, table, Value::T, Value::fixnum(7)).unwrap(),
             Value::fixnum(7)

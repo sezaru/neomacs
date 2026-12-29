@@ -404,6 +404,29 @@ fn char_code_property_table_sym_id() -> SymId {
     static ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new();
     *ID.get_or_init(|| intern("char-code-property-table"))
 }
+/// Whether display layout can read TABLE.
+///
+/// Syntax and case tables steer motion and matching, a keymap's table holds
+/// bindings, and `regexp-opt` fills a scratch table for itself: writing to
+/// them never changes how a character is drawn. Any other purpose may.
+#[doc(hidden)]
+pub fn layout_reads_char_table(table: &Value) -> bool {
+    static NEVER_DRAWN: std::sync::OnceLock<[SymId; 4]> = std::sync::OnceLock::new();
+    let never_drawn = NEVER_DRAWN.get_or_init(|| {
+        [
+            intern("syntax-table"),
+            intern("case-table"),
+            intern("keymap"),
+            intern("regexp-opt-charset"),
+        ]
+    });
+    table.as_char_table_obj().is_none_or(|obj| {
+        obj.purpose
+            .get()
+            .as_symbol_id(SymbolMode::Bare)
+            .is_none_or(|purpose| !never_drawn.contains(&purpose))
+    })
+}
 /// The retired in-band tags (P3.2 L0.8) as the JIT's inline `aref` used to
 /// compare them: the `--char-table--` and `--bool-vector--` symbols' bits,
 /// and the length from which a tagged vector was a char-table. Only the

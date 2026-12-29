@@ -68,6 +68,12 @@ pub use neovm_value::boolvec::{bool_vector_length, is_bool_vector};
 pub use neovm_value::value::{
     bump_char_table_write_tick, char_table_write_tick, syntax_cons_write_tick,
 };
+/// Invalidate display layout after a write to TABLE, if layout can read it.
+fn note_layout_mutation(table: &Value) {
+    if neovm_value::chartab::layout_reads_char_table(table) {
+        crate::emacs_core::substrate_hooks::note_char_table_layout_mutation();
+    }
+}
 /// Extract an integer (Int or Char), signal otherwise.
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
 fn expect_int(value: &Value) -> Result<i64, Flow> {
@@ -190,7 +196,7 @@ pub fn fill_char_table_from_fillarray(table: &Value, item: Value) -> Result<(), 
         obj.set_default(item);
         obj.fill_contents(item);
     });
-    crate::emacs_core::substrate_hooks::note_char_table_layout_mutation();
+    note_layout_mutation(table);
     Ok(())
 }
 /// `(char-table-p OBJ)` -- return t if OBJ is a char-table.
@@ -311,7 +317,7 @@ fn set_char_table_range_3<E: Fn(&str) -> Flow>(
         _ => return Err(invalid_range("set-char-table-range")),
     }
 
-    crate::emacs_core::substrate_hooks::note_char_table_layout_mutation();
+    note_layout_mutation(&table);
     Ok(value)
 }
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -469,7 +475,7 @@ pub fn builtin_set_char_table_parent(args: &[Value]) -> EvalResult {
     }
 
     let _ = table.with_char_table_mut(|obj| obj.set_parent(*parent));
-    crate::emacs_core::substrate_hooks::note_char_table_layout_mutation();
+    note_layout_mutation(table);
     Ok(*parent)
 }
 /// `(map-char-table FUNCTION CHAR-TABLE)` -- call FUNCTION for each
@@ -549,7 +555,7 @@ pub fn builtin_set_char_table_extra_slot(args: &[Value]) -> EvalResult {
     }
     let _ = table.with_char_table_mut(|obj| obj.set_extra(n as usize, *value));
     super::casetab::invalidate_standard_case_table_cache_if_eq(*table);
-    crate::emacs_core::substrate_hooks::note_char_table_layout_mutation();
+    note_layout_mutation(table);
     Ok(*value)
 }
 fn expect_character(value: &Value) -> Result<i64, Flow> {
