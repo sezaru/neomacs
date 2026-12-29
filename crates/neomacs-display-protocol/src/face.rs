@@ -51,6 +51,9 @@ bitflags! {
         const STRIKE_THROUGH = 1 << 4;
         const INVERSE = 1 << 5;
         const BOX = 1 << 6;
+        /// The background fills the rest of the line. Layout draws the fill;
+        /// the bit only keeps this face apart from one that looks the same.
+        const EXTEND = 1 << 7;
     }
 }
 

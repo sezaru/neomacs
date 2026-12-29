@@ -330,6 +330,9 @@ impl DisplayRowFace {
         if self.terminal_inverse_video {
             attrs |= FaceAttributes::INVERSE;
         }
+        if self.extend {
+            attrs |= FaceAttributes::EXTEND;
+        }
         Face {
             id: self.face_id,
             tty_space_identity: self.tty_space_identity,

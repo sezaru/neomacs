@@ -321,7 +321,9 @@ pub fn glyph_font_identity(face: Option<&Face>) -> u64 {
     face.font_file_path.hash(&mut hasher);
     face.font_weight.hash(&mut hasher);
     face.font_size.to_bits().hash(&mut hasher);
-    face.attributes.bits().hash(&mut hasher);
+    (face.attributes - neomacs_display_protocol::face::FaceAttributes::EXTEND)
+        .bits()
+        .hash(&mut hasher);
     // Layout-resolved font identity: two faces with identical request
     // fields but different realized fonts must not share cached glyphs.
     face.default_resolved_font_id.hash(&mut hasher);
