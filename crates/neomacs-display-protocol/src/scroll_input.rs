@@ -16,6 +16,15 @@ const fn default_delta_factor() -> f64 {
     1.0
 }
 
+/// Lisp pixels per Wayland surface pixel of touchpad motion.
+///
+/// GTK reports one scroll unit per 10 surface pixels
+/// (`gdk/wayland/gdkdevice-wayland.c`, `pointer_handle_axis`) and GNU turns a
+/// unit into 100 pixels (`src/pgtkterm.c`, `scroll_event`).
+const WAYLAND_PIXEL_FACTOR: f64 = 10.0;
+
+const WAYLAND_DETENT_PIXELS: f64 = 15.0;
+
 const fn default_use_mwheel_momentum() -> bool {
     true
 }
@@ -29,7 +38,8 @@ pub enum PlatformScrollPolicy {
     #[default]
     Generic,
     /// X11/XI2 backend (`src/xterm.c:22802`): `x-scroll-event-delta-factor`
-    /// scales normalized XI2 continuous scroll increments.
+    /// scales normalized XI2 continuous scroll increments. Linux evaluators
+    /// publish this policy on Wayland too, where it scales touchpad pixels.
     X11 {
         #[serde(default = "default_delta_factor")]
         delta_factor: f64,
@@ -92,13 +102,22 @@ impl ScrollInputPolicy {
         }
     }
 
-    /// Scale factor for NS pixel scroll deltas (`1.0` on non-NS).
+    /// Scale factor for native pixel deltas. XI2 reports no pixels, so under
+    /// the X11 policy they always come from a Wayland compositor.
     #[must_use]
-    pub const fn ns_pixel_delta_factor(self) -> f64 {
+    pub const fn pixel_delta_factor(self) -> f64 {
         match self.platform {
             PlatformScrollPolicy::Ns { delta_factor, .. } => delta_factor,
-            PlatformScrollPolicy::Generic | PlatformScrollPolicy::X11 { .. } => 1.0,
+            PlatformScrollPolicy::X11 { delta_factor } => WAYLAND_PIXEL_FACTOR * delta_factor,
+            PlatformScrollPolicy::Generic => 1.0,
         }
+    }
+
+    /// Lisp pixels one wheel detent travels on Wayland: compositors report 15
+    /// surface pixels for it, which GTK turns into distance like touchpad motion.
+    #[must_use]
+    pub const fn wayland_detent_distance(self) -> f64 {
+        WAYLAND_DETENT_PIXELS * self.pixel_delta_factor()
     }
 
     /// Whether OS momentum-phase wheel events should be suppressed and replaced

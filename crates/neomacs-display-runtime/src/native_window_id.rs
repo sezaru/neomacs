@@ -60,3 +60,18 @@ pub fn x11_window_ids(window: &dyn Window) -> Option<(u64, u64)> {
 pub fn x11_window_ids(_window: &dyn Window) -> Option<(u64, u64)> {
     None
 }
+
+/// Whether winit realized `window` on a Wayland compositor.
+#[cfg(target_os = "linux")]
+pub fn is_wayland(window: &dyn Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    matches!(
+        window.window_handle().map(|handle| handle.as_raw()),
+        Ok(RawWindowHandle::Wayland(_))
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_wayland(_window: &dyn Window) -> bool {
+    false
+}

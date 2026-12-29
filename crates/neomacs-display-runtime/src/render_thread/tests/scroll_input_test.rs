@@ -8,6 +8,7 @@ fn target() -> ScrollTarget {
         buffer: Some(3),
         height: 64.0,
         scale: 2.0,
+        wayland: false,
         policy: ScrollInputPolicy::generic(),
         modifiers: 0,
         device: Some(DeviceId::from_raw(4)),
@@ -34,7 +35,7 @@ fn native_pixels_are_scaled_once_and_tiny_motion_is_conserved() {
 }
 
 #[test]
-fn xi2_units_use_logical_viewport_and_only_x11_factor() {
+fn xi2_units_use_logical_viewport_and_x11_factor() {
     let mut input = ScrollInput::default();
     let mut t = target();
     t.policy = ScrollInputPolicy::x11(0.5);
@@ -47,7 +48,7 @@ fn xi2_units_use_logical_viewport_and_only_x11_factor() {
         ),
         ScrollOutcome::Emit(ScrollDelta::Pixels { x: 1.0, y: -16.0 })
     );
-    // A native pixel distance is independent of the X11 wheel-distance policy.
+    // Wayland touchpad pixels travel as far as they do under GTK, times the factor.
     assert_eq!(
         input.convert(
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(2.0, -4.0)),
@@ -55,7 +56,7 @@ fn xi2_units_use_logical_viewport_and_only_x11_factor() {
             TouchPhase::Moved,
             ScrollSource::Finger,
         ),
-        ScrollOutcome::Emit(ScrollDelta::Pixels { x: 1.0, y: -2.0 })
+        ScrollOutcome::Emit(ScrollDelta::Pixels { x: 5.0, y: -10.0 })
     );
 }
 
@@ -91,6 +92,28 @@ fn wheel_fractions_preserve_detents_and_horizontal_magnitude() {
         ),
         ScrollOutcome::Emit(ScrollDelta::Lines { x: -3.0, y: 0.0 })
     );
+}
+
+#[test]
+fn wayland_detents_travel_as_far_as_under_gtk() {
+    let mut input = ScrollInput::default();
+    let mut t = target();
+    t.wayland = true;
+    t.policy = ScrollInputPolicy::x11(1.0);
+    for (detents, distance) in [(-1.0, -150.0), (2.0, 300.0), (0.125, 19.0)] {
+        assert_eq!(
+            input.convert(
+                MouseScrollDelta::LineDelta(0.0, detents),
+                t,
+                TouchPhase::Moved,
+                ScrollSource::Wheel,
+            ),
+            ScrollOutcome::Emit(ScrollDelta::Pixels {
+                x: 0.0,
+                y: distance
+            })
+        );
+    }
 }
 
 #[test]

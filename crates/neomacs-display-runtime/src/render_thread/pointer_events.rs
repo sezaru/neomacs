@@ -1656,6 +1656,9 @@ impl RenderApp {
             .get_by_winit_mut(window_id)
             .and_then(|window_state| {
                 let scale = window_state.scale_factor();
+                let wayland = window_state
+                    .window()
+                    .is_some_and(|window| crate::native_window_id::is_wayland(window.as_ref()));
                 let pointer_owner = Self::pointer_owner(
                     window_state,
                     window_state.render.mouse_pos.0,
@@ -1736,6 +1739,7 @@ impl RenderApp {
                         .or_else(|| frame.map(|frame| frame.height))
                         .unwrap_or(1.0),
                     scale,
+                    wayland,
                     policy,
                     modifiers,
                     device,

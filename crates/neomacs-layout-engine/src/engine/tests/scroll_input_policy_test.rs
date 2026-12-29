@@ -23,7 +23,10 @@ fn x11_scroll_factor_is_published_only_on_x11_surface() {
                 panic!("viewport must prepare")
             };
             assert_eq!(output.scroll_input_policy, ScrollInputPolicy::x11(expected));
-            assert_eq!(output.scroll_input_policy.ns_pixel_delta_factor(), 1.0);
+            assert_eq!(
+                output.scroll_input_policy.pixel_delta_factor(),
+                10.0 * expected
+            );
             assert!(
                 !output
                     .scroll_input_policy
@@ -121,7 +124,7 @@ fn w32_surface_publishes_generic_scroll_policy_ignoring_x11_and_ns_vars() {
         };
         assert_eq!(output.scroll_input_policy, ScrollInputPolicy::generic());
         assert_eq!(output.scroll_input_policy.x11_delta_factor(), 1.0);
-        assert_eq!(output.scroll_input_policy.ns_pixel_delta_factor(), 1.0);
+        assert_eq!(output.scroll_input_policy.pixel_delta_factor(), 1.0);
         assert!(
             !output
                 .scroll_input_policy

@@ -22,6 +22,7 @@ pub(super) struct ScrollTarget {
     pub buffer: Option<u64>,
     pub height: f32,
     pub scale: f64,
+    pub wayland: bool,
     pub policy: ScrollInputPolicy,
     pub modifiers: u32,
     pub device: Option<DeviceId>,
@@ -30,6 +31,7 @@ pub(super) struct ScrollTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Units {
     Lines,
+    Detents,
     Pixels,
     Continuous,
 }
@@ -104,6 +106,10 @@ impl ScrollInput {
             self.reset_accumulator();
         }
         let (units, mut x, mut y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) if target.wayland => {
+                let distance = target.policy.wayland_detent_distance();
+                (Units::Detents, x as f64 * distance, y as f64 * distance)
+            }
             MouseScrollDelta::LineDelta(x, y) => (Units::Lines, x as f64, y as f64),
             MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, x as f64, y as f64),
             MouseScrollDelta::PixelDelta(p) => {
@@ -120,13 +126,13 @@ impl ScrollInput {
         }
         match units {
             Units::Pixels => {
-                let ns_factor = target.policy.ns_pixel_delta_factor();
-                if !ns_factor.is_finite() {
+                let factor = target.policy.pixel_delta_factor();
+                if !factor.is_finite() {
                     self.reset_accumulator();
                     return ScrollOutcome::Suppress;
                 }
-                x *= ns_factor;
-                y *= ns_factor;
+                x *= factor;
+                y *= factor;
             }
             Units::Continuous => {
                 let x11_factor = target.policy.x11_delta_factor();
@@ -140,7 +146,7 @@ impl ScrollInput {
                 x *= distance;
                 y *= distance;
             }
-            Units::Lines => {}
+            Units::Lines | Units::Detents => {}
         }
         if self.context != Some((target, units)) {
             self.reset_accumulator();
