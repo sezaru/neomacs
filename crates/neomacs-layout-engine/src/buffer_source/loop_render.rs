@@ -268,14 +268,15 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             .source_render
             .output_emitter()
             .measurement_stop_reached()
-            || self
-                .source_render
-                .output_render()
-                .with_output_target_parts(|mut output, _, _| {
-                    output.builder().has_edit_sync_reached()
-                })
         {
             return BufferSourceVisibleLoopOutcome::Complete;
+        }
+        if self
+            .source_render
+            .output_render()
+            .with_output_target_parts(|mut output, _, _| output.builder().has_edit_sync_reached())
+        {
+            return BufferSourceVisibleLoopOutcome::EarlyBoundaryReached;
         }
 
         // A row-count limit can stop the loop exactly before the next desired

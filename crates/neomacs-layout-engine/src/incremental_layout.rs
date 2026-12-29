@@ -2669,7 +2669,7 @@ impl RetainedWindowMatrix {
             };
             let clean_start =
                 (first_clean..body.len()).find(|&index| match index.checked_sub(1) {
-                    Some(above) => !body[above].1.continued,
+                    Some(above) => !Self::next_row_continues(body[above].1),
                     None => Self::top_row_starts_a_line(curr, body[0].1, live_buffer),
                 })?;
             let preparation = edit_sync::prepare_backward_scroll(self, &body[clean_start..])?;
@@ -2774,8 +2774,18 @@ impl RetainedWindowMatrix {
                 }
             }
         }
+        if projected_y.is_none() && vscroll_shift.is_none() {
+            // The walk ends the buffer, with its overlay strings, wherever it
+            // starts: leave it the row that already does.
+            while reuse_end > s && body[reuse_end - 1].1.ends_at_zv {
+                reuse_end -= 1;
+            }
+        }
         // The walk continues after the kept rows, so they end where a line does.
-        while projected_y.is_none() && reuse_end > s && body[reuse_end - 1].1.continued {
+        while projected_y.is_none()
+            && reuse_end > s
+            && Self::next_row_continues(body[reuse_end - 1].1)
+        {
             reuse_end -= 1;
         }
         if reuse_end <= s {
@@ -3026,11 +3036,17 @@ impl RetainedWindowMatrix {
         Some(body)
     }
 
+    /// Whether the next row is not one where a walk could start: it continues
+    /// this row's line, or the string whose newline ended this row.
+    fn next_row_continues(row: &GlyphRow) -> bool {
+        row.continued || row.ends_in_newline_from_string
+    }
+
     /// First row of the logical line `body[index]` shows. Where a line wraps
     /// depends on all of it, so rows are reused or walked in whole lines. The
     /// top row counts as a first row: a full layout starts there too.
     fn line_first_row(body: &[(usize, &MatrixRow)], mut index: usize) -> usize {
-        while index > 0 && body[index - 1].1.continued {
+        while index > 0 && Self::next_row_continues(body[index - 1].1) {
             index -= 1;
         }
         index
@@ -3315,7 +3331,7 @@ impl RetainedWindowMatrix {
                 reuse_end -= 1;
             }
         }
-        while reuse_end > s && body[reuse_end - 1].1.continued {
+        while reuse_end > s && Self::next_row_continues(body[reuse_end - 1].1) {
             reuse_end -= 1;
         }
         if reuse_end <= s {
@@ -3643,7 +3659,7 @@ impl RetainedWindowMatrix {
         }
 
         // Every row of this proof is a whole line.
-        if allow_below_reuse && !body.iter().any(|(_, row)| row.continued) {
+        if allow_below_reuse && !body.iter().any(|(_, row)| Self::next_row_continues(row)) {
             let delta = damage.delta();
             debug_assert_eq!(
                 delta,
@@ -3724,7 +3740,13 @@ impl RetainedWindowMatrix {
             let old_span_newlines = (damage_first_by_charpos..=damage_span_last)
                 .filter(|&index| row_extent_end(index) < dirty_end_old)
                 .count();
+            // Below the buffer's last line there are only filler rows, which
+            // depend on how that line ends.
+            let reaches_last_line = body[first_dirty..=span_last]
+                .iter()
+                .any(|(_, row)| row.ends_at_zv);
             if !pointer_shrunk_prefix
+                && !reaches_last_line
                 && span_last + 1 < body.len()
                 && monospace
                 && stays_one_row

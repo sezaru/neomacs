@@ -382,7 +382,7 @@ pub(crate) fn prepare_backward_scroll(
             let (index, row) = pair[1];
             if !row.displays_text
                 || row.ends_at_zv
-                || pair[0].1.continued
+                || RetainedWindowMatrix::next_row_continues(pair[0].1)
                 || row.truncated_left
                 || row.start_charpos <= last_source
             {
@@ -984,7 +984,9 @@ fn conservative_frontier(
         .find(|&index| body[index].1.start_charpos as i64 >= min_start)?;
     // A continuation row depends on the row before it: move forward to the
     // next line start (xdisp.c:22944-22950).
-    while first_unchanged < body.len() && body[first_unchanged - 1].1.continued {
+    while first_unchanged < body.len()
+        && RetainedWindowMatrix::next_row_continues(body[first_unchanged - 1].1)
+    {
         first_unchanged += 1;
     }
     if first_unchanged >= body.len() {
@@ -1060,7 +1062,7 @@ fn independent_frontier(
     if row.ends_at_zv || !row.displays_text {
         return Err(Refusal::EndOfBuffer);
     }
-    if previous.continued
+    if RetainedWindowMatrix::next_row_continues(previous)
         || row.continued
         || row.truncated_left
         || row.reversed_p
