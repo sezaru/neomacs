@@ -185,6 +185,8 @@ mod fontset_context_test;
 mod forward_jump_test;
 #[path = "ghostel_perf_bench_test.rs"]
 mod ghostel_perf_bench_test;
+#[path = "header_line_change_test.rs"]
+mod header_line_change_test;
 #[path = "../../tests/engine_layout_validity_test.rs"]
 mod layout_validity;
 #[path = "lazy_text_hit_test.rs"]
