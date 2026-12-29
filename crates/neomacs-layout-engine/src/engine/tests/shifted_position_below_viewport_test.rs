@@ -456,10 +456,13 @@ fn shifted_position_fails_closed_for_wrapped_final_published_row_with_unfontifie
         .as_fixnum()
         .expect("fixnum");
     assert_eq!(warm_calls, cold_calls);
-    assert_eq!(
-        warm_q.geometry().expect("warm geom").rows,
-        cold_q.geometry().expect("cold geom").rows
-    );
+    // Rows of the last frame may also carry the mode line.
+    let text_rows = |query: &neovm_core::window::WindowLayoutQuery| {
+        let mut rows = query.geometry().expect("geometry").rows.clone();
+        rows.retain(|row| row.start_buffer_pos.is_some());
+        rows
+    };
+    assert_eq!(text_rows(&warm_q), text_rows(&cold_q));
 }
 
 #[test]

@@ -1467,7 +1467,8 @@ fn copy_mode_position_and_viewport_queries_reuse_published_snapshot_with_vscroll
         "reused Viewport query body rows must match canonical exactly"
     );
     assert_eq!(
-        cursor_ov_rows, ref_cursor_ov_rows,
+        cursor_ov_rows.get(..ref_cursor_ov_rows.len()),
+        Some(&ref_cursor_ov_rows[..]),
         "cursor-property overlay Position query must match canonical"
     );
 }

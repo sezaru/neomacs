@@ -342,7 +342,7 @@ impl FramePresentationMode {
         matches!(self, Self::LiveFrame)
     }
 
-    const fn needs_pre_fontify_dirty_spans(self) -> bool {
+    const fn is_live_frame(self) -> bool {
         matches!(self, Self::LiveFrame)
     }
 
@@ -1650,6 +1650,9 @@ pub struct LayoutEngine {
     /// `find_composition_internal`.
     #[cfg(test)]
     composition_resolve_misses: usize,
+    /// Window queries that finished with rows of the last frame.
+    #[cfg(test)]
+    query_replays: usize,
     /// Count of window layout attempts that ran automatic-composition advance
     /// resolution.
     #[cfg(test)]
@@ -2446,6 +2449,23 @@ impl RedisplayLispLedger {
 }
 
 impl IncrementalWindowPlan {
+    const fn full_walk() -> Self {
+        Self {
+            prepared_faces: None,
+            gnu_skip: None,
+            cursor_only: None,
+            scroll: None,
+            is_edit: false,
+            tall_point_row_temp_scroll_step: false,
+            retry_admitted_faces: None,
+            scroll_continuation_faces: None,
+        }
+    }
+
+    const fn replays_rows(&self) -> bool {
+        self.gnu_skip.is_some() || self.cursor_only.is_some() || self.scroll.is_some()
+    }
+
     fn retained_face_generation(&self) -> Option<FrameFaceGeneration> {
         self.gnu_skip
             .as_ref()
@@ -3615,6 +3635,8 @@ impl LayoutEngine {
             #[cfg(test)]
             composition_resolve_misses: 0,
             #[cfg(test)]
+            query_replays: 0,
+            #[cfg(test)]
             composition_resolve_calls: 0,
             #[cfg(test)]
             last_frame_window_layout_attempts: rustc_hash::FxHashMap::default(),
@@ -3727,6 +3749,8 @@ impl LayoutEngine {
             retained_composition_advances: rustc_hash::FxHashMap::default(),
             #[cfg(test)]
             composition_resolve_misses: 0,
+            #[cfg(test)]
+            query_replays: 0,
             #[cfg(test)]
             composition_resolve_calls: 0,
             #[cfg(test)]
@@ -5157,32 +5181,29 @@ impl LayoutEngine {
             // mark_window_display_accurate; a contextual face change beyond
             // the span repaints via jit-lock's deferred contextual pass
             // (jit-lock-context-timer), same as GNU.
-            if presentation_mode.needs_pre_fontify_dirty_spans() {
-                self.pre_fontify_dirty_spans.clear();
-                self.pre_fontify_gnu_beg_unchanged.clear();
-                for params in &window_params_list {
-                    let buf_id = neovm_core::buffer::BufferId(params.buffer_id);
-                    if let Some(buffer) = evaluator.buffer_manager().get(buf_id) {
-                        self.pre_fontify_dirty_spans
-                            .entry(params.buffer_id)
-                            .or_insert_with(|| buffer.changed_char_range());
-                        if let Some(beg) = buffer.gnu_beg_unchanged() {
-                            self.pre_fontify_gnu_beg_unchanged
-                                .insert(params.buffer_id, beg);
-                        }
+            self.pre_fontify_dirty_spans.clear();
+            self.pre_fontify_gnu_beg_unchanged.clear();
+            for params in &window_params_list {
+                let buf_id = neovm_core::buffer::BufferId(params.buffer_id);
+                if let Some(buffer) = evaluator.buffer_manager().get(buf_id) {
+                    self.pre_fontify_dirty_spans
+                        .entry(params.buffer_id)
+                        .or_insert_with(|| buffer.changed_char_range());
+                    if let Some(beg) = buffer.gnu_beg_unchanged() {
+                        self.pre_fontify_gnu_beg_unchanged
+                            .insert(params.buffer_id, beg);
                     }
                 }
-                // `bset_redisplay` (xdisp.c:886-898) turns any change to a buffer
-                // shown in a non-selected window, or in two windows, into
-                // `windows_or_buffers_changed`, which disables GNU's one-line
-                // optimization for the whole redisplay. The mini-window is left
-                // out: echo-area text reaches it through `echo_area_display`.
-                self.frame_other_windows_changed = evaluator
+            }
+            // `bset_redisplay` (xdisp.c:886-898) turns any change to a buffer
+            // shown in a non-selected window, or in two windows, into
+            // `windows_or_buffers_changed`, which disables GNU's one-line
+            // optimization for the whole redisplay. The mini-window is left
+            // out: echo-area text reaches it through `echo_area_display`.
+            self.frame_other_windows_changed = presentation_mode.is_live_frame()
+                && evaluator
                     .frame_manager()
                     .other_window_buffer_changed(evaluator.buffer_manager());
-            } else {
-                self.frame_other_windows_changed = false;
-            }
 
             self.reset_frame_attempt_state();
             // A relayout pass must not inherit `when` records settled by the
@@ -5308,8 +5329,7 @@ impl LayoutEngine {
             // Snapshot the exact accepted partition along with the other
             // incremental-layout inputs. A retry discards this vector, so only
             // signatures derived from a converged WindowLayoutBox are retained.
-            // Inert queries never retain matrices or run incremental reuse, so
-            // they skip `RetainedWindowKey::from_params` by construction.
+            // Inert queries never retain matrices, so they have no key here.
             let mut retained_keys: Vec<(
                 DisplayWindowId,
                 crate::buffer_source::render_attempt::WindowRetentionKey,
@@ -5348,17 +5368,17 @@ impl LayoutEngine {
             {
                 let crate::buffer_source::render_attempt::WindowRetentionKey::Retained(key) = key
                 else {
-                    // Inert queries always rebuild cleanly without fast-path reuse.
-                    window_plans.push(IncrementalWindowPlan {
-                        prepared_faces: None,
-                        gnu_skip: None,
-                        cursor_only: None,
-                        scroll: None,
-                        is_edit: false,
-                        tall_point_row_temp_scroll_step: false,
-                        retry_admitted_faces: None,
-                        scroll_continuation_faces: None,
-                    });
+                    window_plans.push(
+                        self.plan_query_replay(
+                            frame_id,
+                            params,
+                            *layout_box,
+                            layout_walk_purpose,
+                            attempt_mode,
+                            evaluator,
+                        )
+                        .unwrap_or_else(IncrementalWindowPlan::full_walk),
+                    );
                     continue;
                 };
                 if layout_walk_purpose == WindowLayoutWalkPurpose::Snapshot
@@ -5957,6 +5977,12 @@ impl LayoutEngine {
                     main_area_bottom,
                     divider_corner: window_layout_inputs[window_index].0.divider_corner,
                 };
+                if query_window.is_some() && plan.replays_rows() {
+                    // The kept rows answer for every position they show.
+                    live_inputs.window.query_target = None;
+                    live_inputs.window.snapshot_content_kind =
+                        neovm_core::window::SnapshotContentKind::FullPresentation;
+                }
 
                 // Earlier leaves may have evaluated arbitrary mode/header-line
                 // Lisp. Recollect before this leaf and retain the Phase-A plan
@@ -9940,6 +9966,68 @@ impl LayoutEngine {
             && prev.key.overlay_modified_tick == buffer.overlay_modified_tick()
     }
 
+    /// The rows of the last frame that still answer a window query, so that
+    /// only those that changed since are laid out.
+    fn plan_query_replay(
+        &self,
+        frame_id: neovm_core::window::FrameId,
+        params: &WindowParams,
+        layout_box: WindowLayoutBox,
+        purpose: WindowLayoutWalkPurpose,
+        attempt_mode: FrameAttemptMode,
+        evaluator: &neovm_core::emacs_core::Context,
+    ) -> Option<IncrementalWindowPlan> {
+        use neovm_core::window::WindowLayoutQueryScope as Scope;
+        if !matches!(
+            purpose,
+            WindowLayoutWalkPurpose::SynchronousQuery(
+                Scope::Position { .. } | Scope::Viewport | Scope::CoordinateY { .. }
+            )
+        ) || attempt_mode == FrameAttemptMode::ExhaustionSnapshot
+            || self.retained_frame != Some(frame_id)
+            || params.is_minibuffer()
+            || params.hscroll != 0
+        {
+            return None;
+        }
+        let window_id = DisplayWindowId::new(params.window_id);
+        let prev = self.retained_window_matrices.get(&window_id)?;
+        if prev.display_snapshot.content_kind
+            != neovm_core::window::SnapshotContentKind::FullPresentation
+            || self
+                .frame_visual_histories
+                .get(frame_id)?
+                .display_when_for(window_id)?
+                .record
+                != crate::display_when::DisplayWhenRecord::NoSites
+        {
+            return None;
+        }
+        let key = RetainedWindowKey::from_params(params, layout_box, evaluator);
+        let look = self.settle_look(params, &key, evaluator)?;
+        let settled = look.key.as_ref().unwrap_or(&key);
+        let unchanged_rows_key = if look.damage.is_some() { &key } else { settled };
+        let mut plan = IncrementalWindowPlan::full_walk();
+        plan.cursor_only = self
+            .build_cursor_only_replay(frame_id, params, unchanged_rows_key, evaluator)
+            .or_else(|| {
+                self.build_offscreen_below_edit_replay(
+                    frame_id,
+                    params,
+                    unchanged_rows_key,
+                    evaluator,
+                )
+            });
+        if plan.cursor_only.is_none() {
+            plan.scroll = self.build_scroll_replay(params, settled, look.damage, evaluator);
+        }
+        if !plan.replays_rows() {
+            plan.scroll = self.build_edit_replay(frame_id, params, settled, look.damage, evaluator);
+            plan.is_edit = plan.scroll.is_some();
+        }
+        plan.replays_rows().then_some(plan)
+    }
+
     fn build_cursor_only_replay(
         &self,
         frame_id: neovm_core::window::FrameId,
@@ -12522,6 +12610,17 @@ impl LayoutEngine {
                 ..
             }
         );
+
+        #[cfg(test)]
+        if position_publication.is_synchronous_query()
+            && matches!(
+                &render_outcome,
+                BufferSourceRenderAttemptOutcome::Finished { cursor_only, reused_matrix_rows, .. }
+                    if *cursor_only || reused_matrix_rows.is_some()
+            )
+        {
+            self.query_replays += 1;
+        }
 
         // GNU's composition width comes from the shaped gstring, never from
         // measuring the raw text. The visible-range resolution pass above is

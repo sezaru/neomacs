@@ -52,6 +52,8 @@ struct Session {
     engine: LayoutEngine,
     rng: Lcg,
     scroll_margin: usize,
+    /// Also ask about the window between a change and its frame.
+    queries: bool,
     /// Frames laid out with some retained row, out of all frames.
     replayed: usize,
     frames: usize,
@@ -81,6 +83,7 @@ impl Session {
             engine,
             rng,
             scroll_margin: 0,
+            queries: false,
             replayed: 0,
             frames: 0,
         }
@@ -114,6 +117,9 @@ impl Session {
         self.eval
             .eval_str(form)
             .unwrap_or_else(|error| panic!("{label}: {form}: {error:?}"));
+        if self.queries {
+            self.query(&format!("{label}: {form}"));
+        }
         let start = self.number("(window-start)");
         self.engine.layout_frame_rust(&mut self.eval, self.frame);
         let stats = self.engine.last_layout_stats();
@@ -161,6 +167,112 @@ impl Session {
                 && (text.iter().any(|row| row.ends_at_zv) || row + self.scroll_margin < text.len()),
             "{label}: point is in row {row} of {}",
             text.len()
+        );
+    }
+
+    /// Ask about the window as Lisp left it, before a frame shows it.
+    fn query(&mut self, label: &str) {
+        use neovm_core::window::WindowLayoutQueryScope as Scope;
+        let window = self
+            .eval
+            .frame_manager()
+            .get(self.frame)
+            .expect("frame")
+            .selected_window;
+        let start = self.number("(window-start)");
+        let last = self.number("(point-max)");
+        let target = neovm_core::buffer::LispCharPos1::new(match self.rng.below(5) {
+            0 => last,
+            1 => self.number("(point)"),
+            _ => (start + self.rng.below(2000)).min(last),
+        } as i64);
+        let scope = match self.rng.below(4) {
+            0 => Scope::Viewport,
+            1 => Scope::CoordinateY {
+                y: self.rng.below(600) as i64,
+            },
+            _ => Scope::Position { target },
+        };
+        let answer = |engine: &mut LayoutEngine, eval: &mut Context, frame| {
+            engine
+                .query_window_layout(eval, frame, window, scope)
+                .unwrap_or_else(|error| panic!("{label}: {scope:?}: {error:?}"))
+        };
+        let actual = answer(&mut self.engine, &mut self.eval, self.frame);
+        let mut fresh = crate::font::metrics::test_catalog::layout_engine();
+        let expected = answer(&mut fresh, &mut self.eval, self.frame);
+        let (actual_rows, expected_rows) = (
+            actual.geometry().expect("rows"),
+            expected.geometry().expect("rows"),
+        );
+        if matches!(scope, Scope::Position { .. }) {
+            // A full walk stops at the target, and may leave its row unfinished.
+            let place = |snapshot: &neovm_core::window::WindowDisplaySnapshot| {
+                snapshot.point_for_buffer_pos(target).map(|point| {
+                    let row = snapshot.rows.iter().find(|row| row.row == point.row);
+                    (point, row.map(|row| row.y))
+                })
+            };
+            assert_eq!(
+                place(actual_rows),
+                place(expected_rows),
+                "{label}: {scope:?}"
+            );
+            return;
+        }
+        // A query walk draws no mode line and leaves out the marks of wrapped
+        // and truncated rows. A blank last row may be left out where the window
+        // cuts it off.
+        let height = self.number("(window-body-height nil t)") as i64;
+        let text_rows = |snapshot: &neovm_core::window::WindowDisplaySnapshot| {
+            snapshot
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.start_buffer_pos.is_some()
+                        && (row.start_buffer_pos != row.end_buffer_pos
+                            || row.y + row.height <= height)
+                })
+                .map(|row| {
+                    let mut row = row.clone();
+                    row.fringe = Default::default();
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
+        let (rows, expected_text_rows) = (text_rows(actual_rows), text_rows(expected_rows));
+        for (row, expected) in rows.iter().zip(&expected_text_rows) {
+            assert_eq!(row, expected, "{label}: {scope:?}: row");
+            assert_eq!(
+                actual_rows.iter_row_points(row.row).collect::<Vec<_>>(),
+                expected_rows.iter_row_points(row.row).collect::<Vec<_>>(),
+                "{label}: {scope:?}: points of row {}",
+                row.row
+            );
+        }
+        if let Scope::CoordinateY { y } = scope {
+            // Such a walk ends below the row at Y, sooner or later.
+            let bottom = rows.last().map_or(0, |row| row.y + row.height);
+            assert!(
+                bottom > y || rows.len() >= expected_text_rows.len(),
+                "{label}: {scope:?}: rows end at {bottom}"
+            );
+            return;
+        }
+        assert_eq!(actual.end(), expected.end(), "{label}: {scope:?}: end");
+        assert_eq!(
+            rows.len(),
+            expected_text_rows.len(),
+            "{label}: {scope:?}: rows"
+        );
+        // A window has room for more blank rows once a smaller font is open.
+        assert!(
+            actual_rows
+                .body_rows
+                .iter()
+                .zip(&expected_rows.body_rows)
+                .all(|(row, expected)| row == expected),
+            "{label}: {scope:?}: body rows"
         );
     }
 
@@ -323,9 +435,27 @@ const MOVES: &[Step] = &{
 };
 
 fn random_session(setup: &str, steps: &[Step], minimum_replayed_percent: usize) {
-    let (mut replayed, mut frames) = (0, 0);
+    let (replayed, _, frames) = random_sessions(setup, steps, false);
+    assert!(
+        replayed * 100 >= frames * minimum_replayed_percent,
+        "{setup}: only {replayed} of {frames} frames reused rows"
+    );
+}
+
+fn random_queries(setup: &str, steps: &[Step], minimum_replayed_percent: usize) {
+    let (_, replayed, frames) = random_sessions(setup, steps, true);
+    assert!(
+        replayed * 100 >= frames * minimum_replayed_percent,
+        "{setup}: only {replayed} of {frames} queries reused rows"
+    );
+}
+
+/// The frames and the queries that reused rows, and the number of either.
+fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize, usize) {
+    let (mut replayed, mut replayed_queries, mut frames) = (0, 0, 0);
     for seed in [3u64, 26, 48, 64, 77, 1042] {
         let mut session = Session::new(seed, setup);
+        session.queries = queries;
         for step in 0..40 {
             let form = match steps[session.rng.below(steps.len())] {
                 Step::Edit => session.edit(),
@@ -343,12 +473,10 @@ fn random_session(setup: &str, steps: &[Step], minimum_replayed_percent: usize) 
             session.step(&format!("{setup} seed {seed} step {step}"), &form);
         }
         replayed += session.replayed;
+        replayed_queries += session.engine.query_replays;
         frames += session.frames;
     }
-    assert!(
-        replayed * 100 >= frames * minimum_replayed_percent,
-        "{setup}: only {replayed} of {frames} frames reused rows"
-    );
+    (replayed, replayed_queries, frames)
 }
 
 #[test]
@@ -478,6 +606,34 @@ fn random_changes_with_a_scroll_margin_at_the_end_of_the_buffer_match_a_full_lay
         OVERLAYS,
         10,
     );
+}
+
+#[test]
+fn queries_after_changes_in_wrapped_lines_match_a_full_layout() {
+    random_queries("(setq word-wrap nil)", OVERLAYS, 25);
+}
+
+#[test]
+fn queries_after_changes_in_truncated_lines_match_a_full_layout() {
+    random_queries(
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        OVERLAYS,
+        25,
+    );
+}
+
+#[test]
+fn queries_after_changes_with_line_numbers_match_a_full_layout() {
+    random_queries(
+        "(setq word-wrap t display-line-numbers 'relative)",
+        MOVES,
+        25,
+    );
+}
+
+#[test]
+fn queries_after_changes_with_a_scroll_margin_match_a_full_layout() {
+    random_queries("(setq word-wrap t scroll-margin 2)", MOVES, 25);
 }
 
 #[test]

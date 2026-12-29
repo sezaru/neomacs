@@ -310,7 +310,8 @@ where
         pass_records: &mut crate::pass_records::PassRecords,
     ) -> BufferSourceRenderAttemptOutcome {
         if cursor_only.is_none()
-            && let Some(mode) = self.viewport_source_read_mode(scroll.is_none())
+            && scroll.is_none()
+            && let Some(mode) = self.viewport_source_read_mode()
         {
             // A live visibility/point retry re-enters the producer without
             // finishing the discarded attempt's window; its open grid was
@@ -496,10 +497,7 @@ where
     ///   `RowsWithinChars`.
     /// - `SynchronousQueryTextExtent` (`window-text-pixel-size`) and
     ///   mini-window `AccessibleEnd` walks return `None` (unbounded).
-    fn viewport_source_read_mode(
-        &self,
-        plain_viewport_walk: bool,
-    ) -> Option<ViewportSourceReadMode> {
+    fn viewport_source_read_mode(&self) -> Option<ViewportSourceReadMode> {
         if self.params.source_extent != crate::types::WindowSourceExtent::Viewport
             // Selective indentation classification needs a complete indent.
             // Its current scanner has no incomplete-acquisition witness.
@@ -520,10 +518,8 @@ where
                 }
                 _ => Some(ViewportSourceReadMode::CharHorizon),
             }
-        } else if plain_viewport_walk {
-            Some(ViewportSourceReadMode::RowsWithinChars)
         } else {
-            None
+            Some(ViewportSourceReadMode::RowsWithinChars)
         }
     }
 

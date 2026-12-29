@@ -1787,7 +1787,9 @@ impl BufferSourceOutputSetup {
             // `force_start` active) or onto a partly visible last row, and a
             // full layout is what places it -- GNU's try_window_id likewise
             // gives up when it cannot find the cursor (xdisp.c:23077-23110).
-            {
+            // A query asks about the window as it is, wherever point may be.
+            let places_point = !self.position_publication.is_synchronous_query();
+            if places_point {
                 use crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus;
                 let point = scroll.new_point.max(0) as usize;
                 let viewport_rows = i64::try_from(geometry.max_rows).unwrap_or(i64::MAX);
@@ -2067,6 +2069,7 @@ impl BufferSourceOutputSetup {
                     .builder()
                     .find_current_window_cursor_row(scroll.new_point as usize),
             };
+            let cursor_row = cursor_row.filter(|_| places_point);
             if let Some(cursor_row) = cursor_row
                 && canonical_buffer_cursor
                 && !output_emitter.has_logical_cursor()
@@ -2117,7 +2120,10 @@ impl BufferSourceOutputSetup {
 
             // Partial walks may find semantic authority freshly. Reused rows
             // alone do not certify hidden explicit string-cursor overrides.
-            if cursor_style_for_window(params).is_none() && !output_emitter.has_logical_cursor() {
+            if places_point
+                && cursor_style_for_window(params).is_none()
+                && !output_emitter.has_logical_cursor()
+            {
                 crate::window_output::restore_text_window_retry_checkpoint(
                     output.reborrow(),
                     retry_checkpoint,
@@ -2148,7 +2154,8 @@ impl BufferSourceOutputSetup {
             // point's (the `C-l` after an isearch case).  Reject the replay
             // instead: the retried layout carries no fast-path plan, so it
             // cannot mispredict, and a full walk always places the cursor.
-            if params.cursor_role.is_active()
+            if places_point
+                && params.cursor_role.is_active()
                 && cursor_style_for_window(params).is_some()
                 && output.builder().phys_cursor().is_none()
             {
