@@ -872,6 +872,16 @@ impl WordWrapRenderState {
         self.may_wrap = false;
     }
 
+    pub(crate) fn set_break_after_current_char(&mut self, allowed: bool) {
+        self.may_wrap = allowed;
+    }
+
+    /// Whether the row has a place to break, or gets one before the next
+    /// character.
+    pub(crate) fn is_break_open(&self) -> bool {
+        self.may_wrap || self.has_candidate()
+    }
+
     pub(crate) fn reset_after_row_transition(&mut self) {
         self.may_wrap = false;
         self.candidate.clear();

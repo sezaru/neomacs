@@ -128,6 +128,74 @@ pub(super) struct RoutedLineScan {
     pub(super) line_end: RoutedRowLineEnd,
 }
 
+/// Where the last word of an overflowing row's fitting prefix starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RoutedWordStart {
+    /// Offsets of the word, with at least one more character of it (or of the
+    /// space after it) in the prefix.
+    At {
+        byte_len: usize,
+        char_len: usize,
+    },
+    /// The prefix ends in a character that allows a break after it.
+    AtRowEnd,
+    Nowhere,
+}
+
+impl RoutedLineScan {
+    /// Whether the display table replaces a character of the planned text.
+    pub(super) fn maps_any_char(
+        &self,
+        text: EmacsTextSlice<'_>,
+        byte_idx: usize,
+        table: neovm_core::emacs_core::chartable::DisplayTable,
+    ) -> bool {
+        let mut offset = 0;
+        while offset < self.byte_len {
+            let Some((ch, consumed)) = text.decode_routable_char_at(byte_idx + offset) else {
+                return true;
+            };
+            if table.char_vector(ch as i64).is_some() {
+                return true;
+            }
+            offset += consumed;
+        }
+        false
+    }
+
+    /// GNU `display_line` saves `wrap_it` before a character that allows a
+    /// break before it and follows one that allows a break after it.
+    pub(super) fn last_word_start(
+        &self,
+        text: EmacsTextSlice<'_>,
+        byte_idx: usize,
+        policy: &neovm_core::window::WordWrapPolicy,
+    ) -> RoutedWordStart {
+        let mut last = None;
+        let mut may_wrap = false;
+        let mut byte_len = 0;
+        let mut composed = self.composed.iter().peekable();
+        for char_len in 0..self.char_len {
+            let Some((ch, consumed)) = text.decode_routable_char_at(byte_idx + byte_len) else {
+                return RoutedWordStart::AtRowEnd;
+            };
+            let extender = composed.next_if_eq(&&char_len).is_some();
+            let opportunity =
+                policy.opportunity(ch as u32, neovm_core::window::WordWrapDirection::Forward);
+            if may_wrap && opportunity.before() && !extender {
+                last = Some((byte_len, char_len));
+            }
+            may_wrap = opportunity.after();
+            byte_len += consumed;
+        }
+        match last {
+            Some((byte_len, char_len)) => RoutedWordStart::At { byte_len, char_len },
+            None if may_wrap => RoutedWordStart::AtRowEnd,
+            None => RoutedWordStart::Nowhere,
+        }
+    }
+}
+
 /// Mutually exclusive inline decorations accepted by [`routed_line_scan`].
 ///
 /// A routed row carries EITHER display replacements OR overlay-string anchors,

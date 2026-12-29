@@ -205,11 +205,11 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
     /// The bookkeeping the buffer pipeline performs per item is either
     /// replicated (per-segment face checkpoint via `resolve_at_checkpoint`,
     /// active-face row-extend scope, resolved-face memo) or provably idle
-    /// for a classified row: cursor capture (point excluded),
-    /// trailing-whitespace tracking and word-wrap candidates (both disabled
-    /// by the classifier), overlay-string splits (no intersecting overlay
-    /// carries a before/after-string — the classifier's overlay allow-list
-    /// admits only face-affecting properties).
+    /// for a classified row: cursor capture (point excluded), word-wrap
+    /// candidates (none before the end of the planned text is ever used),
+    /// overlay-string splits (no intersecting overlay carries a
+    /// before/after-string — the classifier's overlay allow-list admits only
+    /// face-affecting properties).
     pub(crate) fn try_render_plain_row_via_item_renderer<B: LayoutBufferView>(
         &mut self,
         request: PlainRowRouteRequest<'_, B>,
@@ -230,6 +230,11 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             tty_glyphless,
         } = request;
         let buffer = face_resolution_context.buffer();
+
+        #[cfg(test)]
+        if RowRouteOff::is_active() {
+            return PlainRowRouteOutcome::NotRouted;
+        }
 
         // The whole-row route cannot certify a stop inside an ordinary
         // glyph. Let the canonical element arm capture a truncated query's
@@ -270,9 +275,14 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             point_charpos: loop_context.point_charpos(),
             hscroll_active: params.hscroll != 0 || self.row_carryover.hscroll_skip.should_skip(),
             selective_display: loop_context.selective_display(),
-            word_wrap: params.word_wrap || self.row_carryover.word_wrap.is_enabled(),
-            show_trailing_whitespace: params.show_trailing_whitespace
-                || self.row_carryover.trailing_whitespace.is_enabled(),
+            word_wrap: if self.surface.append_surface.line_wrap().is_word_wrap() {
+                RowRouteWordWrap::On {
+                    policy: &params.word_wrap_policy,
+                    break_open: self.row_carryover.word_wrap.is_break_open(),
+                }
+            } else {
+                RowRouteWordWrap::Off
+            },
             wrap_mode: params.wrap_mode,
             overlay_string_window: self.surface.overlay_context.string_window_id(),
             scan_window_chars: params.narrowed_width_chars(),
@@ -1042,11 +1052,15 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             // the right edge (an exact fill belongs to the pipeline's
             // continuation/truncation policy), while an overflow-prefix or
             // end-of-source plan may end exactly at it.
-            let fits = if plan.is_overflow_handoff() || plan.is_end_of_source() {
-                render_position.x_px() <= self.surface.append_surface.right_edge()
+            // An exact fill also makes GNU go back to an earlier break.
+            let may_fill_row = if plan.is_overflow_handoff() {
+                !plan.ends_at_word_break()
             } else {
-                render_position.x_px() < self.surface.append_surface.right_edge()
+                plan.is_end_of_source() && !policy.word_wrap.is_on()
             };
+            let right_edge = self.surface.append_surface.right_edge();
+            let fits = render_position.x_px() < right_edge
+                || (may_fill_row && render_position.x_px() == right_edge);
             if fits { Ok(()) } else { Err(()) }
         })();
         if rendered.is_err() {
@@ -1055,6 +1069,11 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
             ROUTE_REWIND_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             note_route_refusal(RouteRefusal::CommitRefused);
             return PlainRowRouteOutcome::NotRouted;
+        }
+        if plan.is_overflow_handoff() {
+            self.row_carryover
+                .word_wrap
+                .set_break_after_current_char(plan.ends_at_word_break());
         }
         // The row routed: its cache entries were earned and stay.
         checkpoint.accept(self);

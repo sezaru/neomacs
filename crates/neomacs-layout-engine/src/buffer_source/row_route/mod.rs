@@ -15,7 +15,7 @@
 //!   accents route while contextual-shaping scripts, regional indicators and
 //!   nobreak chars refuse (see [`classify_routed_row_char`], which states the
 //!   full ladder). Also required: no display/mouse-face/line-height
-//!   properties in range and no display table. Direction is NOT a condition:
+//!   properties in range and no text that a display table replaces. Direction is NOT a condition:
 //!   RTL and mixed rows route, because bidi reordering is a row-level install
 //!   step below this seam (`GlyphRowFinalizer::finalize` ->
 //!   `reorder_row_bidi`), so both producers emit the same logical-order row
@@ -27,7 +27,9 @@
 //!   prefix, handing the walk back to the pipeline at the first char that
 //!   does not fit so the pipeline's own overflow machinery (truncation skip
 //!   / continuation transition, row flags, carry-over bookkeeping) decides
-//!   wrap-vs-truncate unchanged. Since P4.8 the route attempts EVERY walk
+//!   wrap-vs-truncate unchanged. Under word wrap the prefix ends after the
+//!   last place to break in the row, where the pipeline records its break
+//!   candidate. Since P4.8 the route attempts EVERY walk
 //!   position, line start or mid-line alike: a candidate classifies from
 //!   its own charpos and the loop's live pen, so the continuation rows of a
 //!   visually wrapped line, and the resumes after a display element, all
@@ -176,17 +178,15 @@ impl RowAcquisitionRoute {
 
 /// Per-window facts that disqualify the item-renderer route regardless of row
 /// content. Each active feature has buffer-pipeline bookkeeping (hscroll skip,
-/// selective display, word-wrap candidates, trailing-whitespace tracking) that
-/// the routed render deliberately does not replicate.
+/// selective display) that the routed render deliberately does not replicate.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RowRouteWindowPolicy {
+pub(crate) struct RowRouteWindowPolicy<'a> {
     pub(crate) point_charpos: i64,
     pub(crate) hscroll_active: bool,
     pub(crate) selective_display: i32,
-    pub(crate) word_wrap: bool,
-    pub(crate) show_trailing_whitespace: bool,
+    pub(crate) word_wrap: RowRouteWordWrap<'a>,
     /// The window's effective wrap mode (GNU `it->line_wrap`, minus
-    /// WORD_WRAP which the `word_wrap` flag above refuses outright). It does
+    /// WORD_WRAP, which `word_wrap` above carries). It does
     /// not change WHAT the route renders — an over-wide line always routes
     /// only its fitting prefix and hands the walk back BEFORE the first char
     /// that does not fit, so the pipeline's own truncation/continuation
@@ -211,6 +211,25 @@ pub(crate) struct RowRouteWindowPolicy {
     pub(crate) scan_window_chars: usize,
     /// Whether the end of the visible text slice is a real line end.
     pub(crate) source_end: RowRouteSourceEnd,
+}
+
+/// GNU `it->line_wrap == WORD_WRAP`, as seen from one walk position.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RowRouteWordWrap<'a> {
+    /// Lines are truncated or continue at any character.
+    Off,
+    On {
+        policy: &'a neovm_core::window::WordWrapPolicy,
+        /// The row already has a place to break, or the character before this
+        /// position allows a break after it.
+        break_open: bool,
+    },
+}
+
+impl RowRouteWordWrap<'_> {
+    pub(super) fn is_on(self) -> bool {
+        matches!(self, Self::On { .. })
+    }
 }
 
 /// What the end of the visible text slice witnesses.
@@ -241,10 +260,9 @@ pub(crate) enum RouteRefusal {
     PolicyHscroll,
     /// Window policy: selective display active.
     PolicySelectiveDisplay,
-    /// Window policy: word wrap enabled.
-    PolicyWordWrap,
-    /// Window policy: trailing-whitespace highlight enabled.
-    PolicyTrailingWhitespace,
+    /// The row overflows under word wrap and the scan cannot tell where the
+    /// pipeline breaks it.
+    WordWrap,
     /// The line's FIRST char already crosses the right edge (no routable
     /// fitting prefix exists).
     ScanNoFitFirstChar,
@@ -275,7 +293,7 @@ pub(crate) enum RouteRefusal {
     /// An intersecting overlay carries a property outside the face-only
     /// allow-list (or its plist/boundaries are unmappable).
     Overlay,
-    /// The buffer has an active display table.
+    /// The buffer's display table replaces a character of the row.
     DisplayTable,
     /// Invisible text outside the plain-elision class (ellipsis,
     /// newline-spanning, row-start, non-advancing).
@@ -417,6 +435,9 @@ pub(crate) struct PlainRowPlan {
     /// [`PlainRowPlan::segment_ranges`] the way a replacement is.
     overlay_strings: Vec<RoutedRowOverlayStrings>,
     line_end: RoutedRowLineEnd,
+    /// The plan ends where a word begins after a place to break, so the
+    /// pipeline must record that place before it appends anything.
+    ends_at_word_break: bool,
 }
 
 /// A routed `display` replacement (increment 2i rung 2): the covered CHAR
@@ -563,6 +584,10 @@ impl PlainRowPlan {
     /// and hands the walk back to the pipeline at the first non-fitting char.
     pub(crate) fn is_overflow_handoff(&self) -> bool {
         self.line_end == RoutedRowLineEnd::OverflowHandoff
+    }
+
+    pub(crate) fn ends_at_word_break(&self) -> bool {
+        self.ends_at_word_break
     }
 
     /// Phase 2h rung 1: a bare-newline empty line — zero covered chars, the

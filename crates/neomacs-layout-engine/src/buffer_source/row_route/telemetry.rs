@@ -75,8 +75,7 @@ impl RouteRefusal {
             RouteRefusal::HazardProp => RouteRefusalClass::HazardProp,
             RouteRefusal::PolicyHscroll
             | RouteRefusal::PolicySelectiveDisplay
-            | RouteRefusal::PolicyWordWrap
-            | RouteRefusal::PolicyTrailingWhitespace
+            | RouteRefusal::WordWrap
             | RouteRefusal::ScanNoFitFirstChar
             | RouteRefusal::ScanExactFill
             | RouteRefusal::ScanChar
@@ -258,10 +257,42 @@ pub(crate) fn take_forced_commit_refusal() -> bool {
     true
 }
 
+/// Keeps rows off the route while it lives, to compare both ways of drawing.
+#[cfg(test)]
+#[must_use = "dropping the guard turns the route on again"]
+pub(crate) struct RowRouteOff(());
+
+#[cfg(test)]
+static ROUTE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+impl RowRouteOff {
+    pub(crate) fn new() -> Self {
+        ROUTE_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+
+    pub(super) fn is_active() -> bool {
+        ROUTE_OFF.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+impl Drop for RowRouteOff {
+    fn drop(&mut self) {
+        ROUTE_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Test-only engagement proof for the multi-face extension: routed rows that
 /// rendered as MORE than one face segment.
 #[cfg(test)]
 pub(crate) static ROUTED_SEGMENTED_ROW_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Routed rows that end where the row may break under word wrap.
+#[cfg(test)]
+pub(crate) static ROUTED_WORD_BREAK_ROW_COUNT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// Test-only engagement proof for the tab extension: routed rows containing
@@ -354,6 +385,9 @@ pub(super) fn note_routed_row(plan: &PlainRowPlan, wrap_mode: LineWrapMode, mid_
         ROUTED_ROW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if mid_line_start {
             ROUTED_MID_LINE_START_ROW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if plan.ends_at_word_break() {
+            ROUTED_WORD_BREAK_ROW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if plan.is_segmented() {
             ROUTED_SEGMENTED_ROW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

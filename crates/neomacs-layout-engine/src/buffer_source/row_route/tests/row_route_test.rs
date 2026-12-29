@@ -14,14 +14,13 @@ fn buffer_with_text(eval: &mut Context, text: &str) -> BufferId {
     buf_id
 }
 
-fn plain_policy() -> RowRouteWindowPolicy {
+fn plain_policy() -> RowRouteWindowPolicy<'static> {
     RowRouteWindowPolicy {
         // Far outside any test row.
         point_charpos: 1_000,
         hscroll_active: false,
         selective_display: 0,
-        word_wrap: false,
-        show_trailing_whitespace: false,
+        word_wrap: RowRouteWordWrap::Off,
         wrap_mode: LineWrapMode::Truncate,
         overlay_string_window: Some(0),
         // Far above every test line, so the extent scan still sees whole
@@ -31,7 +30,7 @@ fn plain_policy() -> RowRouteWindowPolicy {
     }
 }
 
-fn wrap_policy() -> RowRouteWindowPolicy {
+fn wrap_policy() -> RowRouteWindowPolicy<'static> {
     RowRouteWindowPolicy {
         wrap_mode: LineWrapMode::Wrap,
         ..plain_policy()
@@ -585,14 +584,6 @@ fn classifier_rejects_window_policy_features() {
             selective_display: 2,
             ..plain_policy()
         },
-        RowRouteWindowPolicy {
-            word_wrap: true,
-            ..plain_policy()
-        },
-        RowRouteWindowPolicy {
-            show_trailing_whitespace: true,
-            ..plain_policy()
-        },
     ];
     for policy in policies {
         assert_eq!(
@@ -1142,7 +1133,7 @@ fn classifier_rejects_overlay_string_anchors_in_an_overflow_prefix() {
 }
 
 #[test]
-fn classifier_rejects_active_display_table() {
+fn classifier_rejects_text_that_a_display_table_replaces() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let buf_id = buffer_with_text(&mut eval, "abc\n");
     {
@@ -1151,19 +1142,26 @@ fn classifier_rejects_active_display_table() {
             Value::NIL,
             neovm_core::emacs_core::chartable::DISP_TABLE_EXTRA_SLOTS,
         );
+        neovm_core::emacs_core::chartable::ct_set_single(
+            &table,
+            'b' as i64,
+            Value::vector(vec![Value::fixnum('Z' as i64)]),
+        );
         let buf = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
         buf.set_buffer_local("buffer-display-table", table);
     }
-    assert_eq!(
+    let route = |start| {
         classify_in_buffer(
             &eval,
             buf_id,
-            row_start(b"abc\n", 0, 0),
+            row_start(b"abc\n", start, start as i64),
             wide_fit(),
-            plain_policy()
-        ),
-        RowAcquisitionRoute::BufferPipeline
-    );
+            plain_policy(),
+        )
+    };
+    assert_eq!(route(0), RowAcquisitionRoute::BufferPipeline);
+    // The table does not replace the rest of the row.
+    assert_eq!(route(2), RowAcquisitionRoute::ItemRenderer);
 }
 
 #[test]
@@ -1194,15 +1192,10 @@ fn classifier_routes_glyphless_char_display_entries_through_the_buffer_pipeline(
     );
 }
 
-/// P4.8(b): an active display table is a property of the BUFFER, not of the
-/// row, so it must refuse BEFORE any per-position row scan runs. The pin is
-/// the REASON on a row that also carries a content refusal: the display table
-/// has to win, which it can only do by being decided first. Production
-/// route-stats after (a) put 14718 of 75490 attempts here, each having paid a
-/// full classifier walk (display-property scan, overlay scans, fit walk,
-/// elision scan) before reaching a verdict that never depended on any of it.
+/// The walk stands at every character of a row with replaced text, so a table
+/// that replaces the most common one is refused before the row is scanned.
 #[test]
-fn classifier_refuses_a_display_table_buffer_before_scanning_the_row() {
+fn classifier_refuses_a_table_that_maps_the_space_before_scanning_the_row() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     // A C0 control char: the char scan refuses this row on content alone.
     let text = "a\x01b\n";
@@ -1212,6 +1205,11 @@ fn classifier_refuses_a_display_table_buffer_before_scanning_the_row() {
             Value::symbol("display-table"),
             Value::NIL,
             neovm_core::emacs_core::chartable::DISP_TABLE_EXTRA_SLOTS,
+        );
+        neovm_core::emacs_core::chartable::ct_set_single(
+            &table,
+            ' ' as i64,
+            Value::vector(vec![Value::fixnum('Z' as i64)]),
         );
         let buf = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
         buf.set_buffer_local("buffer-display-table", table);
@@ -1226,7 +1224,7 @@ fn classifier_refuses_a_display_table_buffer_before_scanning_the_row() {
         )
         .unwrap_err(),
         RouteRefusal::DisplayTable,
-        "the buffer-global refusal must be taken before the row is scanned"
+        "the refusal must be taken before the row is scanned"
     );
 }
 
@@ -2606,42 +2604,71 @@ fn classifier_refuses_directional_formatting_chars() {
     }
 }
 
-#[test]
-fn classifier_refuses_overwide_line_under_word_wrap() {
-    // Phase 2f rung 3 pin: WORD wrap stays refused whole. The pipeline's
-    // word-wrap machinery records a break candidate PER RENDERED CHAR while
-    // the row is still filling (WordWrapRenderState::record_candidate: byte
-    // and char position, the row's display-point count, the row's first/last
-    // display positions, and a glyph checkpoint — GNU SAVE_IT of wrap_it
-    // plus the wrap_row_* metric snapshot, xdisp.c:26071-26105), so the
-    // overflow action can roll the row BACK to the candidate
-    // (restore_glyph_checkpoint + truncate_display_points, GNU
-    // back_to_wrap's unproduce_glyphs + RESTORE_IT). A routed run appends
-    // whole TextRuns without recording those per-char snapshots, so the
-    // rollback state would be missing at the overflow point. Gap analysis
-    // for phase 4: the item flow would need the writer to expose a
-    // per-appended-char candidate hook (char, glyph checkpoint,
-    // display-point count) so WordWrapRenderState can be fed during run
-    // appends — or the word-wrap candidate search must move behind the
-    // append seam entirely.
+/// The plan of the row at the start of `text` under word wrap.
+fn word_wrap_plan(
+    text: &str,
+    right_edge_px: f32,
+    break_open: bool,
+) -> Result<(usize, bool), RouteRefusal> {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
-    let text = "aaa bbb ccc\n";
     let buf_id = buffer_with_text(&mut eval, text);
+    let word_wrap = neovm_core::window::WordWrapPolicy::whitespace();
     let policy = RowRouteWindowPolicy {
-        word_wrap: true,
+        word_wrap: RowRouteWordWrap::On {
+            policy: &word_wrap,
+            break_open,
+        },
         wrap_mode: LineWrapMode::Wrap,
         ..plain_policy()
     };
+    let buffer = eval.buffer_manager().get(buf_id).expect("buffer");
+    plan_plain_row_classified(
+        buffer,
+        row_start(text.as_bytes(), 0, 0),
+        fit_to(right_edge_px),
+        policy,
+    )
+    .map(|plan| (plan.line_char_len(), plan.ends_at_word_break()))
+}
+
+#[test]
+fn word_wrap_routes_a_line_that_fits() {
     assert_eq!(
-        classify_in_buffer(
-            &eval,
-            buf_id,
-            row_start(text.as_bytes(), 0, 0),
-            fit_to(40.0),
-            policy
-        ),
-        RowAcquisitionRoute::BufferPipeline,
-        "word wrap keeps the whole row on the buffer pipeline"
+        word_wrap_plan("aaa bbb ccc\n", 96.0, false),
+        Ok((11, false))
+    );
+    assert_eq!(word_wrap_plan("aaa bbb ccc\n", 96.0, true), Ok((11, false)));
+    assert_eq!(word_wrap_plan("aaa bbb ccc", 96.0, false), Ok((11, false)));
+}
+
+/// The pipeline goes back to the last place to break, so it must see that
+/// place itself. Everything before it can route.
+#[test]
+fn word_wrap_ends_the_routed_prefix_at_the_last_word() {
+    // Ten columns: "aaa bbb cc" fits, and the row breaks before "ccc".
+    assert_eq!(word_wrap_plan("aaa bbb ccc\n", 80.0, false), Ok((8, true)));
+    assert_eq!(word_wrap_plan("aaa bbb ccc\n", 80.0, true), Ok((8, true)));
+    assert_eq!(word_wrap_plan("aaa\tb cccc\n", 100.0, false), Ok((6, true)));
+    assert_eq!(word_wrap_plan("中文 中文 a\n", 80.0, false), Ok((3, true)));
+    // The space that fills the row may hang over its edge.
+    assert_eq!(word_wrap_plan("aaa bbb ccc\n", 64.0, false), Ok((4, true)));
+}
+
+#[test]
+fn word_wrap_routes_a_row_without_any_place_to_break() {
+    assert_eq!(
+        word_wrap_plan("abcdefghijkl\n", 80.0, false),
+        Ok((10, false))
+    );
+    // The row already has one, so the pipeline goes back to it.
+    assert_eq!(
+        word_wrap_plan("abcdefghijkl\n", 80.0, true),
+        Err(RouteRefusal::WordWrap)
+    );
+    // Whether the row breaks after the space depends on the next character.
+    assert_eq!(
+        word_wrap_plan("abcdefghi jkl\n", 80.0, false),
+        Err(RouteRefusal::WordWrap)
     );
 }
 

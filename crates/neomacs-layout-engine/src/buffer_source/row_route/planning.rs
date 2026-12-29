@@ -13,7 +13,7 @@ pub(crate) fn plan_plain_row_classified<B: LayoutBufferView>(
     buffer: &B,
     row: RowRouteRowStart<'_>,
     fit: RowRouteFit<'_>,
-    policy: RowRouteWindowPolicy,
+    policy: RowRouteWindowPolicy<'_>,
 ) -> Result<PlainRowPlan, RouteRefusal> {
     plan_plain_row_classified_with_glyphless(
         buffer,
@@ -29,7 +29,7 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
     buffer: &B,
     row: RowRouteRowStart<'_>,
     fit: RowRouteFit<'_>,
-    policy: RowRouteWindowPolicy,
+    policy: RowRouteWindowPolicy<'_>,
     tty_glyphless: crate::neovm_bridge::TtyGlyphlessCharDisplay,
     viewport_overlays: Option<&mut ViewportOverlayCache>,
 ) -> Result<PlainRowPlan, RouteRefusal> {
@@ -38,12 +38,6 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
     }
     if policy.selective_display != 0 {
         return Err(RouteRefusal::PolicySelectiveDisplay);
-    }
-    if policy.word_wrap {
-        return Err(RouteRefusal::PolicyWordWrap);
-    }
-    if policy.show_trailing_whitespace {
-        return Err(RouteRefusal::PolicyTrailingWhitespace);
     }
     // P4.8(a): there is no entry taxonomy left. A candidate is just "the
     // walk standing at a position", and everything position-relative the
@@ -110,15 +104,10 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
     {
         return Err(RouteRefusal::ScanCompose);
     }
-    // P4.8(b): an active display table can remap any char (including the
-    // newline), and it is a property of the BUFFER, not of this row — so it
-    // is decided HERE, ahead of every row scan, alongside the window-policy
-    // gates and the line-scoped point gate. It used to sit past the display,
-    // overlay, fit and elision scans, which meant a display-table buffer paid
-    // a full classifier walk at every walk position to reach a verdict that
-    // never consulted any of it: 14718 of 75490 production attempts after
-    // P4.8(a), the largest capability refusal in the corpus.
-    if crate::neovm_bridge::buffer_has_active_display_table(buffer) {
+    // The walk stands at every character of a row with mapped text, so a table
+    // that maps the space is refused ahead of every row scan.
+    let display_table = crate::neovm_bridge::active_buffer_display_table(buffer);
+    if display_table.is_some_and(|table| table.char_vector(i64::from(b' ')).is_some()) {
         return Err(RouteRefusal::DisplayTable);
     }
 
@@ -167,7 +156,7 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
     // compose) AND applies the strict logical-cell fit: a line exactly
     // filling the row keeps the buffer pipeline (continuation/truncation
     // policy owns that edge).
-    let scan = routed_line_scan(
+    let mut scan = routed_line_scan(
         tty_glyphless,
         text,
         row.byte_idx,
@@ -175,6 +164,42 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
         decorations,
         policy.source_end,
     )?;
+    let mut ends_at_word_break = false;
+    if let RowRouteWordWrap::On {
+        policy: word_wrap,
+        break_open,
+    } = policy.word_wrap
+        && scan.line_end == RoutedRowLineEnd::OverflowHandoff
+    {
+        // Covered text decides nothing about where the row breaks.
+        if display_scan
+            .replacements
+            .iter()
+            .any(|replacement| replacement.start < scan.char_len)
+        {
+            return Err(RouteRefusal::Replacement);
+        }
+        match scan.last_word_start(text, row.byte_idx, word_wrap) {
+            RoutedWordStart::At { byte_len, char_len } => {
+                scan.byte_len = byte_len;
+                scan.char_len = char_len;
+                scan.composed.retain(|&offset| offset < char_len);
+                ends_at_word_break = true;
+            }
+            // Nothing in this row to break at: the pipeline continues the
+            // row at the first character that does not fit.
+            RoutedWordStart::Nowhere if !break_open => {}
+            RoutedWordStart::Nowhere | RoutedWordStart::AtRowEnd => {
+                return Err(RouteRefusal::WordWrap);
+            }
+        }
+    }
+
+    if let Some(table) = display_table
+        && scan.maps_any_char(text, row.byte_idx, table)
+    {
+        return Err(RouteRefusal::DisplayTable);
+    }
 
     // An anchor whose strings are not routable refuses only when the routed
     // coverage reaches it (inclusive of the end position, like the display
@@ -416,6 +441,7 @@ pub(super) fn plan_plain_row_classified_with_glyphless<B: LayoutBufferView>(
         replacements,
         overlay_strings,
         line_end: scan.line_end,
+        ends_at_word_break,
     })
 }
 

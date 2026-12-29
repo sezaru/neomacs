@@ -204,6 +204,8 @@ mod query_chrome_remeasure_test;
 mod query_source_horizon_test;
 #[path = "replay_cursor_on_tab_test.rs"]
 mod replay_cursor_on_tab_test;
+#[path = "routed_rows_test.rs"]
+mod routed_rows_test;
 #[path = "row_route_rewind_engine_test.rs"]
 mod row_route_rewind_engine_test;
 #[path = "scroll_back_engine_test.rs"]
@@ -25970,8 +25972,7 @@ fn plain_route_classification<B: crate::neovm_bridge::LayoutBufferView>(
                 point_charpos,
                 hscroll_active: false,
                 selective_display: 0,
-                word_wrap: false,
-                show_trailing_whitespace: false,
+                word_wrap: crate::buffer_source::row_route::RowRouteWordWrap::Off,
                 wrap_mode: crate::types::LineWrapMode::Truncate,
                 overlay_string_window: Some(0),
                 scan_window_chars: 1_000_000,
@@ -27237,8 +27238,7 @@ fn assert_segmented_plain_shadow_row(
             point_charpos: point,
             hscroll_active: false,
             selective_display: 0,
-            word_wrap: false,
-            show_trailing_whitespace: false,
+            word_wrap: crate::buffer_source::row_route::RowRouteWordWrap::Off,
             wrap_mode: crate::types::LineWrapMode::Truncate,
             overlay_string_window: Some(0),
             scan_window_chars: 1_000_000,
