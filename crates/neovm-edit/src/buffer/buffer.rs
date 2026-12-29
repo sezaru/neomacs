@@ -3765,18 +3765,27 @@ impl Buffer {
         let limit = self.point_max_emacs_byte_pos();
         let mut byte = self.point_min_emacs_byte_pos();
         let mut found = false;
+        // From a line start, the last newline within THRESHOLD bytes ends the
+        // last line that is certainly short, and every line before it is short
+        // too. So the scan reads about one line per THRESHOLD bytes instead of
+        // the whole text, which matters to Lisp that measures after each edit.
         while byte < limit {
+            let reach = byte
+                .add_len(EmacsByteLen::new(threshold as usize))
+                .min(limit);
+            if let Some(newline) = self.prev_newline_emacs_byte(reach, byte) {
+                byte = newline.add_len(EmacsByteLen::new(1));
+                continue;
+            }
+            if reach == limit {
+                break;
+            }
             let (past, crossed) = self.nth_newline_emacs_byte(byte, limit, 1);
             let next = if crossed == 0 { limit } else { past };
-            if (next.get() - byte.get()) as i64 > threshold {
-                let start_chars = self.emacs_byte_pos_to_lisp_char_pos(byte).as_i64();
-                let next_chars = self.emacs_byte_pos_to_lisp_char_pos(next).as_i64();
-                if next_chars.saturating_sub(start_chars) > threshold {
-                    found = true;
-                    break;
-                }
-            }
-            if crossed == 0 {
+            let start_chars = self.emacs_byte_pos_to_lisp_char_pos(byte).as_i64();
+            let next_chars = self.emacs_byte_pos_to_lisp_char_pos(next).as_i64();
+            if next_chars.saturating_sub(start_chars) > threshold {
+                found = true;
                 break;
             }
             byte = next;

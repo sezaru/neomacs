@@ -219,6 +219,43 @@ fn long_line_refresh_skips_multibyte_byte_to_char_conversion_on_short_lines() {
 }
 
 #[test]
+fn long_line_refresh_finds_a_long_line_wherever_it_is() {
+    crate::test_utils::init_test_tracing();
+    let mut state = 0x10e9_u64;
+    let mut random = |below: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % below
+    };
+    for case in 0..400 {
+        let threshold = 1 + random(24);
+        let text: String = (0..random(160))
+            .map(|_| match random(12) {
+                0 => '\n',
+                1 => 'é',
+                2 => '漢',
+                _ => 'x',
+            })
+            .collect();
+        // GNU counts a line together with its newline.
+        let expected = text
+            .split_inclusive('\n')
+            .any(|line| line.chars().count() > threshold);
+        let mut buf = buf_with_text(&text);
+        // The refresh leaves a buffer alone until enough has been inserted.
+        for _ in 0..9 {
+            buf.insert("\n");
+        }
+        assert_eq!(
+            buf.refresh_long_line_optimizations(threshold as i64),
+            expected,
+            "case {case}: threshold {threshold}, text {text:?}"
+        );
+    }
+}
+
+#[test]
 fn long_line_refresh_rearms_on_real_character_insert_and_widen() {
     crate::test_utils::init_test_tracing();
     // Case A: after redisplay ack + text-property writes, a real character insertion
