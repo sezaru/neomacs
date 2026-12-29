@@ -5,7 +5,7 @@ frame scheduler drives interactive animation up to the display rate while allowi
 effects to declare a lower cadence; cursor color cycling defaults to 24 Hz when enabled.
 Everything is configurable from Elisp — see [Configuration](#configuration).
 
-By default cursor motion, cursor blink, and the cursor color cycle run.
+By default cursor motion and cursor blink run.
 A layout change is instant until `neomacs-window-animations-mode` is on.
 The motion then is one spring: the boxes move, a window that stays keeps
 its picture clipped and opaque, and a window that opens scales on both
@@ -18,8 +18,8 @@ reached.  A border and shadow show only while it is not yet full
 size.  A buffer switch is instant until `neomacs-buffer-transition-mode`
 is on; the effect then turns a page.
 Window-layout animations, child-frame animations, buffer transitions,
-scroll transitions, cursor-size transitions, and the decorative gallery
-start off.
+scroll transitions, cursor-size transitions, the cursor color cycle, and the
+decorative gallery start off.
 
 `neomacs-visual-effects-mode` is a global minor mode and defaults to on, so
 each effect keeps its own option. Turn it off and no Neomacs-only animation
@@ -181,8 +181,9 @@ does not signal.
         neomacs-cursor-motion-duration 0.15
         neomacs-cursor-motion-trail-size 0.7)
 
-;; Cursor color cycling is on by default; turn it off with:
-(customize-set-variable 'neomacs-effect-cursor-color-cycle '(:enabled nil))
+;; Cursor color cycling redraws the frame 24 times a second for as long as it
+;; has the focus, so it is off by default.  This opts in.
+(customize-set-variable 'neomacs-effect-cursor-color-cycle '(:enabled t))
 
 ;; Buffer switches ship off.  This opts in and changes the effect to a
 ;; slide.  Scroll transitions stay off; opt in here.

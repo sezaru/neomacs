@@ -23,8 +23,8 @@ returns the complete `VisualConfig` registry.  `neomacs-effect-get` and
 
 Animation behavior has one option per property.  Window layout animation
 and buffer switches ship off.  The example opts into those families and
-tunes the window spring.  Cursor motion and the cursor color cycle are
-already on and are tuned in place:
+tunes the window spring.  Cursor motion is already on and is tuned in
+place:
 
 ```elisp
 (setopt neomacs-window-animations-enabled t
@@ -69,7 +69,7 @@ sampled values to 0.05–20.
 
 ## Defaults
 
-Cursor motion, cursor blink, and the cursor color cycle run by default.
+Cursor motion and cursor blink run by default.
 A layout change is instant until `neomacs-window-animations-enabled` is on.
 The motion then is one spring (`neomacs-window-animations-stiffness` 800,
 `neomacs-window-animations-damping-ratio` 1.0): the boxes move, a window
@@ -105,17 +105,18 @@ blink is not part of that switch.
 
 ## Cursor color cycling
 
-Cursor color cycling is enabled by default. A focused, visible cursor keeps a
-standing compositor-only animation demand at 24 Hz (capped to the display
-cadence). It pauses while the frame is unfocused, during the blink-off phase
-and for hollow cursors. On battery-sensitive machines, opt out through Custom:
+Cursor color cycling is off by default: with it on, a focused, visible cursor
+keeps a standing compositor-only animation demand at 24 Hz (capped to the
+display cadence), so an idle editor never sleeps. It pauses while the frame is
+unfocused, during the blink-off phase and for hollow cursors. Opt in through
+Custom:
 
 ```elisp
 (customize-set-variable 'neomacs-effect-cursor-color-cycle
-                        '(:enabled nil))
+                        '(:enabled t))
 ```
 
-Use `:enabled t` to turn it back on, and `:fps` to change the animation rate.
+Use `:fps` to change the animation rate.
 
 ### Default cursor motion
 

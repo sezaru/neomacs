@@ -741,12 +741,12 @@ effect_config!(
 effect_config!(
     /// Configuration for the cursor color cycle effect.
     ///
-    /// Enabled as a product default. Its standing compositor-only demand
-    /// defaults to 24 Hz and stays capped to the display cadence, and it
-    /// pauses whenever the cycle cannot change pixels (unfocused frame,
-    /// blink-off phase, hollow cursor). Set `:enabled nil` to opt out.
+    /// Off by default: its standing compositor-only demand presents the window
+    /// 24 times a second for as long as the frame has the focus. The rate stays
+    /// capped to the display cadence, and it pauses whenever the cycle cannot
+    /// change pixels (unfocused frame, blink-off phase, hollow cursor).
     CursorColorCycleConfig {
-        enabled: bool = true,
+        enabled: bool = false,
         fps: FrameRate = FrameRate::new(24).expect("24 Hz is non-zero"),
         speed: f32 = 0.5,
         saturation: f32 = 0.8,

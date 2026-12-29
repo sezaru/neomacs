@@ -51,16 +51,16 @@ fn cursor_color_cycle_rate_round_trips_through_the_effect_registry() {
 }
 
 #[test]
-fn cursor_color_cycle_opt_out_survives_updates_and_reset_restores_default_on() {
+fn cursor_color_cycle_opt_in_survives_updates_and_reset_restores_default_off() {
     let defaults = VisualConfig::default();
-    assert!(defaults.effects.cursor_color_cycle.enabled);
-    let disabled = defaults
+    assert!(!defaults.effects.cursor_color_cycle.enabled);
+    let enabled = defaults
         .apply_effects(&[EffectOperation::set(
             "cursor-color-cycle",
-            [("enabled", EffectValue::Bool(false))],
+            [("enabled", EffectValue::Bool(true))],
         )])
         .unwrap();
-    let updated = disabled
+    let updated = enabled
         .apply_effects(&[EffectOperation::set(
             "cursor-color-cycle",
             [("fps", EffectValue::Integer(12))],
@@ -68,18 +68,18 @@ fn cursor_color_cycle_opt_out_survives_updates_and_reset_restores_default_on() {
         .unwrap();
     let restored: VisualConfig =
         serde_json::from_value(serde_json::to_value(&updated).unwrap()).unwrap();
-    assert!(!restored.effects.cursor_color_cycle.enabled);
+    assert!(restored.effects.cursor_color_cycle.enabled);
     assert_eq!(restored.effects.cursor_color_cycle.fps.get(), 12);
     assert!(
         restored
             .effect_values("cursor-color-cycle")
             .unwrap()
-            .contains(&("enabled".to_owned(), EffectValue::Bool(false)))
+            .contains(&("enabled".to_owned(), EffectValue::Bool(true)))
     );
     let reset = restored
         .apply_effects(&[EffectOperation::reset("cursor-color-cycle")])
         .unwrap();
-    assert!(reset.effects.cursor_color_cycle.enabled);
+    assert!(!reset.effects.cursor_color_cycle.enabled);
     assert_eq!(reset.effects.cursor_color_cycle.fps.get(), 24);
 }
 
@@ -620,8 +620,8 @@ fn cursor_candle_flame_defaults() {
 #[test]
 fn cursor_color_cycle_defaults() {
     let c = CursorColorCycleConfig::default();
-    assert!(c.enabled);
-    // The product default keeps the 24 Hz cap rather than display-rate updates.
+    assert!(!c.enabled);
+    // Enabling it keeps a 24 Hz cap rather than display-rate updates.
     assert_eq!(c.fps.get(), 24);
     assert_eq!(c.speed, 0.5);
     assert_eq!(c.saturation, 0.8);
@@ -2461,11 +2461,11 @@ fn all_opacity_defaults_are_in_zero_to_one() {
 /// 5. 2026-11-22: the owner turned it back ON as a product default, with
 ///    the same bounds as item 3 (24 Hz cap, compositor-only, withdrawn while
 ///    unfocused, blinked off, or hollow). `:enabled nil` opts out.
+/// 6. 2026-12-29: off again. The capped cycle still used 5% of a CPU core,
+///    and the GPU, for as long as an idle frame had the focus.
 ///
-/// So default-on here is a decision, not a leaked default, and it is the
-/// only decorative effect enabled by default. Flipping it in either
-/// direction is a product change: change this assertion deliberately or
-/// not at all. The generated Custom option reads this Rust default;
+/// So no decorative effect is enabled by default. Flipping one is a product
+/// change: change this assertion deliberately or not at all. The generated Custom option reads this Rust default;
 /// avoid adding a separate literal Lisp default that can drift from it.
 #[test]
 fn default_enabled_fields_match_product_defaults() {
@@ -2491,6 +2491,7 @@ fn default_enabled_fields_match_product_defaults() {
         ec.crosshatch_pattern.enabled,
         ec.cursor_aurora_borealis.enabled,
         ec.cursor_bubble.enabled,
+        ec.cursor_color_cycle.enabled,
         ec.cursor_candle_flame.enabled,
         ec.cursor_comet.enabled,
         ec.cursor_compass.enabled,
@@ -2622,8 +2623,6 @@ fn default_enabled_fields_match_product_defaults() {
     for (i, &e) in enabled_flags.iter().enumerate() {
         assert!(!e, "enabled flag at index {} was true", i);
     }
-    // The one decorative effect that is on by default (item 5 above).
-    assert!(ec.cursor_color_cycle.enabled);
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -2774,10 +2773,10 @@ fn default_visual_config_animates_the_cursor() {
 
     let config = VisualConfig::default();
 
-    // Cursor motion, the cursor color cycle, and GNU's own cursor blink
-    // (which follows `blink-cursor-mode') stay on. Window layout animation,
-    // buffer switches, child frames, scroll, cursor-size, and the decorative
-    // gallery stay off.
+    // Cursor motion and GNU's own cursor blink (which follows
+    // `blink-cursor-mode') stay on. Window layout animation, buffer switches,
+    // child frames, scroll, cursor-size, the cursor color cycle, and the
+    // decorative gallery stay off.
     assert!(
         config.visual_effects.enabled,
         "neomacs-visual-effects-mode ships on"
@@ -2788,8 +2787,8 @@ fn default_visual_config_animates_the_cursor() {
         "cursor blink keeps GNU's blink-cursor-mode default"
     );
     assert!(
-        config.effects.cursor_color_cycle.enabled,
-        "the cursor color cycle stays on"
+        !config.effects.cursor_color_cycle.enabled,
+        "the cursor color cycle would keep an idle frame redrawing"
     );
     assert!(
         !config.window_animations.enabled,

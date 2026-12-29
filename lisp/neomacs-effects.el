@@ -22,8 +22,8 @@
 ;; A buffer switch is instant until `neomacs-buffer-transition-mode' is on.
 ;; The effect then is `page-curl': the outgoing buffer peels from a corner
 ;; and the new one is already underneath.  Child-frame animations, scroll
-;; and cursor-size transitions, and the decorative gallery are off.  Cursor
-;; motion and the cursor color cycle stay on, and cursor blink follows GNU's
+;; and cursor-size transitions, the cursor color cycle and the decorative
+;; gallery are off.  Cursor motion stays on, and cursor blink follows GNU's
 ;; `blink-cursor-mode'.
 ;; `neomacs-visual-effects-mode' is the global minor mode that allows every
 ;; Neomacs-only animation and decorative effect.  It ships on.  Turn it off
@@ -110,9 +110,9 @@ loading a configuration file cannot fail for want of a display."
 (define-minor-mode neomacs-visual-effects-mode
   "Allow Neomacs-only animations and decorative effects.
 
-When on, the default, each effect uses its own option.  Cursor motion and
-the cursor color cycle are on.  Window and child-frame animations, buffer
-and scroll transitions, cursor-size transitions, and the decorative gallery
+When on, the default, each effect uses its own option.  Cursor motion is
+on.  Window and child-frame animations, buffer and scroll transitions,
+cursor-size transitions, the cursor color cycle and the decorative gallery
 stay at their own defaults.
 
 When off, none of those are allowed, including a buffer-local
