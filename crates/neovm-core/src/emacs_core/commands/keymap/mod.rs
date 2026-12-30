@@ -31,8 +31,8 @@ pub(crate) use menu_bar_items::{builtin_menu_bar_menu_at_x_y, menu_bar_top_level
 // Core command modules keep the historical paths through this re-export.
 pub use crate::emacs_core::eval::keymap_lookup::{
     ActiveKeyBindingResolution, CommandRemappingProbe, DefaultBindingMode, KeyEvent,
-    KeymapBufferVariable, KeymapElement, KeymapLookupEvent, KeymapMarker, KeymapMutationEpoch,
-    KeymapResolution, LocalMapProperty, MenuItemProperty, OverridingMapPolicy,
+    KeymapBufferVariable, KeymapElement, KeymapLookupEnv, KeymapLookupEvent, KeymapMarker,
+    KeymapMutationEpoch, KeymapResolution, LocalMapProperty, MenuItemProperty, OverridingMapPolicy,
     collect_map_entries_from_alist_in_state, collect_minor_mode_maps_in_state,
     command_remapping_command_name, command_remapping_in_active_maps,
     command_remapping_lookup_in_keymaps, command_remapping_lookup_in_keymaps_autoload,
@@ -55,7 +55,7 @@ pub use crate::emacs_core::eval::keymap_lookup::{
     list_keymap_lookup_one_unresolved, list_keymap_lookup_one_unresolved_in_obarray,
     list_keymap_lookup_seq, list_keymap_parent, list_keymap_parent_in_obarray,
     list_keymap_parent_in_runtime, list_keymap_remove, list_keymap_set_parent,
-    list_keymap_sibling_keymaps, list_keymap_sibling_keymaps_in_obarray,
+    list_keymap_sibling_keymaps, list_keymap_sibling_keymaps_in_obarray, loaded_accessible_keymaps,
     local_map_property_at_buffer_point, lookup_key_in_keymaps_in_obarray,
     lookup_key_in_keymaps_in_obarray_runtime, lookup_key_in_obarray, lookup_key_in_obarray_runtime,
     lookup_keymap_with_partial, make_list_keymap, make_sparse_list_keymap, maybe_keymap_in_obarray,

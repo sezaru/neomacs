@@ -5441,6 +5441,38 @@ pub fn list_keymap_accessible(
     out: &mut Vec<Value>,
     symbol_mode: SymbolMode,
 ) -> Result<(), Flow> {
+    for (sequence, map) in accessible_keymaps(keymap, prefix, env, true, symbol_mode)? {
+        out.push(Value::cons(Value::vector(sequence), map.as_value()));
+    }
+    Ok(())
+}
+
+/// The loaded keymaps reachable from KEYMAP with the keys that reach each, in
+/// the order of [`list_keymap_accessible`]: short sequences come first.
+pub fn loaded_accessible_keymaps(
+    keymap: Value,
+    env: KeymapLookupEnv<'_>,
+    symbol_mode: SymbolMode,
+) -> Vec<(Vec<Value>, Value)> {
+    accessible_keymaps(keymap, &[], Some(env), false, symbol_mode)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(sequence, map)| match map {
+            KeymapResolution::Loaded(map) => Some((sequence, map)),
+            KeymapResolution::UnloadedAutoload(_) => None,
+        })
+        .collect()
+}
+
+/// With SIGNAL_UNLOADED, a member keymap that is not loaded yet is an error;
+/// otherwise it is passed over.
+fn accessible_keymaps(
+    keymap: Value,
+    prefix: &[Value],
+    env: Option<KeymapLookupEnv<'_>>,
+    signal_unloaded: bool,
+    symbol_mode: SymbolMode,
+) -> Result<Vec<(Vec<Value>, KeymapResolution)>, Flow> {
     let meta_prefix_char = env
         .and_then(|e| KeymapBufferVariable::MetaPrefixChar.value_in_buffer(e.vars, e.buffer))
         .and_then(|v| v.as_fixnum())
@@ -5458,7 +5490,7 @@ pub fn list_keymap_accessible(
         // autoloaded `tem' is not a cons-cell, but we still want to return it."
         match resolve_keymap_or_autoload(reached, obarray.map(|vars| vars.obarray()), symbol_mode) {
             Some(resolution) => resolution,
-            None => return Ok(()),
+            None => return Ok(Vec::new()),
         }
     };
 
@@ -5485,35 +5517,39 @@ pub fn list_keymap_accessible(
             && thisseq.last().and_then(|event| event.as_fixnum()) == Some(meta_prefix_char);
 
         let mut found: Vec<(Vec<Value>, KeymapResolution, bool)> = Vec::new();
-        try_list_keymap_for_each_binding_recursive(
-            &thismap,
-            obarray.map(|vars| vars.obarray()),
-            |key, def| {
-                let Some(submap) = resolve_keymap_or_autoload(
-                    get_keyelt(def, symbol_mode),
-                    obarray.map(|vars| vars.obarray()),
-                    symbol_mode,
-                ) else {
-                    return;
-                };
-                let mut newseq = thisseq.clone();
-                let metized = match (seq_ends_in_meta_prefix, key.as_fixnum()) {
-                    (true, Some(code)) => {
-                        *newseq
-                            .last_mut()
-                            .expect("non-empty by seq_ends_in_meta_prefix") =
-                            Value::fixnum(code | KEY_CHAR_META);
-                        true
-                    }
-                    _ => {
-                        newseq.push(key);
-                        false
-                    }
-                };
-                found.push((newseq, submap, metized));
-            },
-            symbol_mode,
-        )?;
+        let functions = obarray.map(|vars| vars.obarray());
+        let mut visit = |key: Value, def: Value| {
+            let Some(submap) =
+                resolve_keymap_or_autoload(get_keyelt(def, symbol_mode), functions, symbol_mode)
+            else {
+                return;
+            };
+            let mut newseq = thisseq.clone();
+            let metized = match (seq_ends_in_meta_prefix, key.as_fixnum()) {
+                (true, Some(code)) => {
+                    *newseq
+                        .last_mut()
+                        .expect("non-empty by seq_ends_in_meta_prefix") =
+                        Value::fixnum(code | KEY_CHAR_META);
+                    true
+                }
+                _ => {
+                    newseq.push(key);
+                    false
+                }
+            };
+            found.push((newseq, submap, metized));
+        };
+        if signal_unloaded {
+            try_list_keymap_for_each_binding_recursive(
+                &thismap,
+                functions,
+                &mut visit,
+                symbol_mode,
+            )?;
+        } else {
+            list_keymap_for_each_binding_recursive(&thismap, functions, &mut visit, symbol_mode);
+        }
 
         for (newseq, submap, metized) in found {
             let is_cycle = maps.iter().any(|(seen_seq, seen_map)| {
@@ -5540,10 +5576,7 @@ pub fn list_keymap_accessible(
         }
     }
 
-    for (sequence, map) in &maps {
-        out.push(Value::cons(Value::vector(sequence.clone()), map.as_value()));
-    }
-    Ok(())
+    Ok(maps)
 }
 
 /// Extension trait over the eval-owned [`MenuButtonKind`], kept next to the

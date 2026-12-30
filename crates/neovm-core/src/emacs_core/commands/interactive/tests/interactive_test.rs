@@ -6610,6 +6610,42 @@ fn command_remapping_nil_and_keymap_type_checks() {
 }
 
 #[test]
+fn where_is_internal_lists_short_keys_before_long_ones() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((a (make-sparse-keymap)) (b (make-sparse-keymap)) (parent (make-sparse-keymap)))
+                 (define-key a [return ?q] 'foo)
+                 (define-key a [3 24 3] 'foo)
+                 (define-key a "\M-x" 'foo)
+                 (define-key a "\C-xba" 'foo)
+                 (define-key a "\C-xa" 'foo)
+                 (define-key a [f1] 'foo)
+                 (define-key b "y" 'foo)
+                 (define-key b "\C-xc" 'foo)
+                 (define-key b "\M-gy" 'foo)
+                 (define-key parent "z" 'foo)
+                 (define-key parent "\C-xb" 'low)
+                 (define-key parent [menu-bar m] 'foo)
+                 (define-key parent "\C-xd" 'foo)
+                 (let ((c (make-composed-keymap (list a b) parent)))
+                   (list (where-is-internal 'foo (list a))
+                         (where-is-internal 'foo (list c))
+                         (where-is-internal 'foo (list b a) t)
+                         (where-is-internal 'foo (list a b))
+                         (where-is-internal 'foo (list c) t)
+                         (where-is-internal 'foo (list c) 'non-ascii t))))"#
+        ),
+        "OK (([f1] [24 97] [134217848] [return 113] [24 98 97] [3 24 3]) \
+         ([f1] [121] [122] [24 97] [134217848] [return 113] [134217831 121] [24 99] \
+         [menu-bar m] [24 100] [24 98 97] [3 24 3]) \
+         [121] \
+         ([f1] [24 97] [134217848] [return 113] [24 98 97] [3 24 3] [121] [134217831 121] [24 99]) \
+         [121] [f1])"
+    );
+}
+
+#[test]
 fn command_remapping_applies_the_filter_of_a_menu_item() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

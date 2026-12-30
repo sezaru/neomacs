@@ -27,7 +27,7 @@ use super::keyboard::pure::{
     KEY_CHAR_SUPER, make_event_array_value,
 };
 use super::keymap::{
-    CommandRemappingProbe, DefaultBindingMode, KeymapMarker, OverridingMapPolicy,
+    CommandRemappingProbe, DefaultBindingMode, KeymapLookupEnv, KeymapMarker, OverridingMapPolicy,
     command_remapping_command_name as keymap_command_remapping_command_name,
     command_remapping_lookup_in_keymaps_autoload,
     command_remapping_lookup_in_keymaps_in_obarray as keymap_command_remapping_lookup_in_keymaps_in_obarray,
@@ -35,7 +35,8 @@ use super::keymap::{
     command_remapping_normalize_target as keymap_command_remapping_normalize_target,
     current_active_maps_for_position, current_active_maps_for_position_read_only, get_keyelt,
     get_keymap_in_obarray, is_list_keymap, key_binding_apply_remap_in_active_maps,
-    keymap_mutation_epoch, keymaps_have_unloaded_autoload_member, list_keymap_for_each_binding,
+    keymap_mutation_epoch, keymaps_have_unloaded_autoload_member,
+    list_keymap_for_each_binding_recursive, loaded_accessible_keymaps,
     lookup_key_in_keymaps_in_obarray_runtime, minor_mode_key_binding_in_context_runtime,
     probe_command_remapping_in_keymaps_in_obarray, resolve_active_key_binding,
     where_is_keymaps_in_context,
@@ -3621,75 +3622,6 @@ fn event_symbol_base_for_mouse_event_filter(mut name: &str) -> String {
     name.to_string()
 }
 
-fn collect_where_is_accessible_maps(
-    obarray: &Obarray,
-    keymap: &Value,
-    prefix: &mut Vec<Value>,
-    out: &mut Vec<(Vec<Value>, Value)>,
-    seen: &mut Vec<Value>,
-    depth: usize,
-    symbol_mode: SymbolMode,
-) {
-    if depth > 50 {
-        return;
-    }
-    for seen_map in seen.iter() {
-        if where_is_keymap_value_eq(seen_map, keymap) {
-            return;
-        }
-    }
-
-    seen.push(*keymap);
-    out.push((prefix.clone(), *keymap));
-
-    let mut bindings = Vec::new();
-    list_keymap_for_each_binding(
-        keymap,
-        Some(obarray),
-        |event, binding| bindings.push((event, binding)),
-        symbol_mode,
-    );
-    for (event, binding) in &bindings {
-        let Some(prefix_keymap) = where_is_binding_prefix_keymap(obarray, binding, symbol_mode)
-        else {
-            continue;
-        };
-        prefix.push(*event);
-        collect_where_is_accessible_maps(
-            obarray,
-            &prefix_keymap,
-            prefix,
-            out,
-            seen,
-            depth + 1,
-            symbol_mode,
-        );
-        prefix.pop();
-    }
-
-    // Composed keymaps `(keymap SUBMAP... . PARENT)` embed sibling keymaps that
-    // share this prefix, and plain keymaps carry their parent as the spine tail.
-    // GNU's `map_keymap` / `Faccessible_keymaps` descend into all of them, so a
-    // binding reachable only through a composed submap (e.g. evil/general active
-    // state maps, whose leader `SPC` lives in a `make-composed-keymap` submap)
-    // is still found by the reverse where-is scan. Scan each at the SAME prefix.
-    for sibling in
-        super::keymap::list_keymap_sibling_keymaps_in_obarray(Some(obarray), keymap, symbol_mode)
-    {
-        collect_where_is_accessible_maps(
-            obarray,
-            &sibling,
-            prefix,
-            out,
-            seen,
-            depth + 1,
-            symbol_mode,
-        );
-    }
-
-    seen.pop();
-}
-
 /// Return raw reverse-lookup candidates, selecting GNU's complete lazy index
 /// only for the mode in which GNU enables it (`nomenus && !noindirect`).
 fn where_is_raw_sequences(
@@ -3714,13 +3646,12 @@ fn where_is_raw_sequences(
     let mut sequences = Vec::new();
     for keymap in keymaps {
         collect_where_is_sequences_value(
-            eval.obarray(),
+            KeymapLookupEnv::for_context(eval),
             keymap,
             &definition,
             &mut sequences,
             no_menu_bindings,
             noindirect,
-            0,
             symbol_mode,
         );
     }
@@ -3736,7 +3667,7 @@ fn ensure_where_is_reverse_index(eval: &mut Context, keymaps: &[Value]) {
         return;
     }
 
-    let index = build_where_is_reverse_index(eval.obarray(), keymaps);
+    let index = build_where_is_reverse_index(KeymapLookupEnv::for_context(eval), keymaps);
     eval.interactive_mut().install_where_is_reverse_index(index);
 }
 
@@ -3768,7 +3699,11 @@ fn where_is_indexed_command_remapping(
 /// Scan every accessible binding once and group its key sequences by command.
 /// In contrast, calling `collect_where_is_sequences_value` for every M-x
 /// candidate scans the same map graph thousands of times.
-fn build_where_is_reverse_index(obarray: &Obarray, keymaps: &[Value]) -> WhereIsReverseIndex {
+fn build_where_is_reverse_index(
+    env: KeymapLookupEnv<'_>,
+    keymaps: &[Value],
+) -> WhereIsReverseIndex {
+    let obarray = env.vars.obarray();
     // Snapshot the mutation epoch BEFORE scanning so any concurrent thread's
     // `define-key` or keymap-autoload mutation during the walk invalidates the
     // resulting index rather than being stamped as already observed.
@@ -3778,25 +3713,12 @@ fn build_where_is_reverse_index(obarray: &Obarray, keymaps: &[Value]) -> WhereIs
     let mut remapping_by_command = HashMap::new();
 
     for keymap in keymaps {
-        let mut maps = Vec::new();
-        let mut prefix = Vec::new();
-        let mut seen = Vec::new();
-        collect_where_is_accessible_maps(
-            obarray,
-            keymap,
-            &mut prefix,
-            &mut maps,
-            &mut seen,
-            0,
-            SymbolMode::Bare,
-        );
-
-        for (map_prefix, map) in maps {
+        for (map_prefix, map) in loaded_accessible_keymaps(*keymap, env, SymbolMode::Bare) {
             if where_is_prefix_starts_with_mouse_event(&map_prefix, SymbolMode::Bare) {
                 continue;
             }
 
-            list_keymap_for_each_binding(
+            list_keymap_for_each_binding_recursive(
                 &map,
                 Some(obarray),
                 |event, binding| {
@@ -3832,37 +3754,23 @@ fn build_where_is_reverse_index(obarray: &Obarray, keymaps: &[Value]) -> WhereIs
 }
 
 fn collect_where_is_sequences_value(
-    obarray: &Obarray,
+    env: KeymapLookupEnv<'_>,
     keymap: &Value,
     definition: &Value,
     out: &mut Vec<Vec<Value>>,
     no_menu_bindings: bool,
     noindirect: bool,
-    depth: usize,
     symbol_mode: SymbolMode,
-) -> bool {
-    let mut maps = Vec::new();
-    let mut prefix = Vec::new();
-    let mut seen = Vec::new();
-    collect_where_is_accessible_maps(
-        obarray,
-        keymap,
-        &mut prefix,
-        &mut maps,
-        &mut seen,
-        depth,
-        symbol_mode,
-    );
-
-    for (map_prefix, map) in maps {
+) {
+    for (map_prefix, map) in loaded_accessible_keymaps(*keymap, env, symbol_mode) {
         if no_menu_bindings && where_is_prefix_starts_with_mouse_event(&map_prefix, symbol_mode) {
             continue;
         }
 
         let mut bindings: Vec<(Value, Value)> = Vec::new();
-        list_keymap_for_each_binding(
+        list_keymap_for_each_binding_recursive(
             &map,
-            Some(obarray),
+            Some(env.vars.obarray()),
             |event, binding| bindings.push((event, binding)),
             symbol_mode,
         );
@@ -3887,38 +3795,6 @@ fn collect_where_is_sequences_value(
                 out.push(sequence);
             }
         }
-    }
-
-    false
-}
-
-fn where_is_keymap_value_eq(a: &Value, b: &Value) -> bool {
-    matches!((a.kind(), b.kind()), (ValueKind::Cons, ValueKind::Cons)) && a == b
-}
-
-fn where_is_binding_prefix_keymap(
-    obarray: &Obarray,
-    binding: &Value,
-    symbol_mode: SymbolMode,
-) -> Option<Value> {
-    // Mirror GNU `accessible_keymaps_1`: reduce the stored binding through
-    // `get_keyelt` (stripping a `(menu-item NAME DEFN ...)` wrapper or an
-    // old-style `(STRING . DEFN)` menu label), THEN resolve the result to a
-    // keymap. This is what lets a string-labelled symbol prefix such as Doom's
-    // evil-state leader entry `(?\s "<leader>" . doom/leader)` — whose value is
-    // `("<leader>" . doom/leader)` — descend into `doom/leader`'s keymap. A bare
-    // keymap, a symbol whose function cell is a keymap, and both wrapper forms
-    // all collapse to the same path here.
-    let reduced = get_keyelt(*binding, symbol_mode);
-    if is_list_keymap(&reduced, symbol_mode) {
-        return Some(reduced);
-    }
-    let sym_name = reduced.as_symbol_name(symbol_mode)?;
-    let func = obarray.indirect_function(sym_name)?;
-    if is_list_keymap(&func, symbol_mode) {
-        Some(func)
-    } else {
-        None
     }
 }
 
