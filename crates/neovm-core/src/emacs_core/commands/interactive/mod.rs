@@ -2227,16 +2227,12 @@ pub(crate) fn builtin_self_insert_command_2(
             if let Some(ch) = u32::try_from(code).ok().and_then(char::from_u32) {
                 ch
             } else {
-                // bitch_at_user — beep/ding
-                tracing::warn!("self-insert-command: not a valid character: {}", code);
+                eval.ding(false)?;
                 return Ok(Value::NIL);
             }
         }
         _ => {
-            tracing::warn!(
-                "self-insert-command: last-command-event is not a character: {}",
-                c
-            );
+            eval.ding(false)?;
             return Ok(Value::NIL);
         }
     };

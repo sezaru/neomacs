@@ -214,8 +214,12 @@ pub fn builtin_open_termscript(args: &[Value]) -> EvalResult {
 
 /// (ding &optional ARG) -> nil
 #[doc(hidden)]
-pub fn builtin_ding(args: &[Value]) -> EvalResult {
+pub fn builtin_ding(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    args: &[Value],
+) -> EvalResult {
     expect_args_range("ding", &args, 0, 1)?;
+    eval.ding(args.first().is_some_and(|arg| arg.is_truthy()))?;
     Ok(Value::NIL)
 }
 

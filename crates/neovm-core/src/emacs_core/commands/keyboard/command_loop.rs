@@ -1221,7 +1221,7 @@ impl CommandLoopHost for Context {
                     vec![],
                 );
             }
-            let _ = super::super::builtins::dispatch_builtin(self, "ding", vec![]);
+            self.ding(false)?;
             return Ok(Value::NIL);
         }
         self.apply(

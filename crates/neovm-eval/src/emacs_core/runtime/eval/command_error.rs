@@ -7,8 +7,8 @@
 //! therefore live with the evaluator; the bottom `error` module keeps only
 //! the typed payloads.
 
-use neovm_value::error::{EvalResult, Flow, SignalData, expect_args};
-use neovm_value::intern::intern;
+use neovm_value::error::{EvalResult, Flow, SignalData, expect_args, signal};
+use neovm_value::intern::{WellKnown, intern};
 use neovm_value::value::Value;
 
 /// Non-copyable, lifetime-scoped capability token proving that the caller is
@@ -219,9 +219,64 @@ impl super::Context {
                 })
                 .map(|_| ());
         }
+        self.ding(true)?;
         let text = format!("{context_text}{rendered}");
         crate::emacs_core::builtins::misc_pure::builtin_message(self, &[Value::string(text)])?;
         Ok(())
+    }
+
+    /// GNU `Fding` / `bitch_at_user` (src/dispnew.c). A command that rings the
+    /// bell ends the keyboard macro it runs in, unless `macro_goes_on`.
+    #[doc(hidden)]
+    pub fn ding(&mut self, macro_goes_on: bool) -> Result<(), Flow> {
+        if self.noninteractive() {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"\x07").and_then(|()| out.flush());
+            return Ok(());
+        }
+        let in_macro = self
+            .eval_symbol_by_id(WellKnown::ExecutingKbdMacro.id())
+            .is_ok_and(|events| events.is_truthy());
+        if in_macro && !macro_goes_on {
+            return Err(signal(
+                "user-error",
+                vec![Value::string(
+                    "Keyboard macro terminated by a command ringing the bell",
+                )],
+            ));
+        }
+        self.ring_bell()
+    }
+
+    /// GNU `ring_bell` (src/terminal.c:56-79).
+    ///
+    /// A non-nil `ring-bell-function` is called with no arguments while the
+    /// variable is set to nil: GNU assigns the C variable WITHOUT specbind, so
+    /// a failing function leaves it nil and cannot loop through itself; the
+    /// value is restored only when the call returns normally, and an error
+    /// from the function propagates to the caller. With no function, GNU calls
+    /// the selected terminal's `ring_bell_hook`, which Neomacs doesn't have.
+    #[doc(hidden)]
+    pub fn ring_bell(&mut self) -> Result<(), Flow> {
+        use neovm_value::symbol::SetInternalBind;
+        let symbol = intern("ring-bell-function");
+        let function = self
+            .visible_runtime_variable_value_by_id(symbol)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::NIL);
+        if function.is_nil() {
+            return Ok(());
+        }
+        let roots = self.save_specpdl_roots();
+        self.push_specpdl_root(function);
+        let result = self
+            .set_internal_after_watchers(symbol, Value::NIL, SetInternalBind::Set)
+            .and_then(|_| self.funcall_general(function, Vec::new()))
+            .and_then(|_| self.set_internal_after_watchers(symbol, function, SetInternalBind::Set));
+        self.restore_specpdl_roots(roots);
+        result.map(|_| ())
     }
 
     /// GNU `print_error_message`'s message half: `error-message-string` of the

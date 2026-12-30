@@ -36,15 +36,42 @@ fn redraw_display_returns_nil() {
 #[test]
 fn ding_returns_nil() {
     crate::test_utils::init_test_tracing();
-    let result = builtin_ding(&[]).unwrap();
+    let mut ctx = crate::test_utils::new_context();
+    let result = builtin_ding(&mut ctx, &[]).unwrap();
     assert!(result.is_nil());
 }
 
 #[test]
 fn ding_with_arg_returns_nil() {
     crate::test_utils::init_test_tracing();
-    let result = builtin_ding(&[Value::T]).unwrap();
+    let mut ctx = crate::test_utils::new_context();
+    let result = builtin_ding(&mut ctx, &[Value::T]).unwrap();
     assert!(result.is_nil());
+}
+
+#[test]
+fn ding_rings_the_bell_and_ends_a_keyboard_macro() {
+    crate::test_utils::init_test_tracing();
+    let mut ctx = crate::test_utils::new_context();
+    neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ctx, false);
+    let rung = ctx
+        .eval_str(
+            "(progn
+               (setq ding-count 0)
+               (setq ring-bell-function (lambda () (setq ding-count (1+ ding-count))))
+               (ding)
+               (list ding-count
+                     (functionp ring-bell-function)
+                     (let ((executing-kbd-macro [?a]))
+                       (condition-case err (ding) (user-error (car (cdr err)))))
+                     (let ((executing-kbd-macro [?a])) (ding t))
+                     ding-count))",
+        )
+        .unwrap();
+    assert_eq!(
+        crate::emacs_core::print::print_value(&rung),
+        "(1 t \"Keyboard macro terminated by a command ringing the bell\" nil 2)"
+    );
 }
 
 #[test]
