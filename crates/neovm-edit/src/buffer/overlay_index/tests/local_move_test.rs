@@ -430,3 +430,63 @@ fn cl2_local_moves_preserve_gnu_topology_after_deletion_collapses_distinct_start
         index.assert_invariants();
     }
 }
+
+#[test]
+fn new_overlays_find_their_place_without_a_position_lookup_per_level() {
+    crate::test_utils::init_test_tracing();
+    let mut index = OverlayIndex::new();
+    let mut reference = GnuOverlayOrder::new();
+    let mut identities = Vec::new();
+    let mut resolutions = 0;
+    let count = 600;
+    for entry in 0..count {
+        let start = 10 + (entry * 73 % 97) * 4;
+        let new_range = range(start, start + 3 + entry % 7);
+        let value = overlay(new_range.start().get(), new_range.end().get());
+        index
+            .intervals
+            .read()
+            .records()
+            .reset_identity_position_resolution_count();
+        assert!(index.attach(value, new_range));
+        resolutions += index
+            .intervals
+            .read()
+            .records()
+            .identity_position_resolution_count();
+        let identity = OverlayIdentity::of(value);
+        assert!(
+            reference
+                .insert_by(identity, |existing| {
+                    new_range.start().cmp(
+                        &index
+                            .intervals
+                            .read()
+                            .range_by_identity(existing)
+                            .unwrap()
+                            .start(),
+                    )
+                })
+                .is_ok()
+        );
+        identities.push(identity);
+        if entry % 50 == 49 {
+            assert_eq!(
+                index.gnu_order.subset_in_preorder(&identities),
+                reference.subset_in_preorder(&identities),
+            );
+        }
+        if entry == count / 2 {
+            index.adjust_for_text_edit(OverlayTextEdit::Insert {
+                position: EmacsBytePos::new(200),
+                length: EmacsByteLen::new(5),
+                before_markers: false,
+            });
+        }
+    }
+    assert!(
+        resolutions <= count,
+        "one structural predecessor guard per overlay: {resolutions} for {count}"
+    );
+    index.assert_invariants();
+}

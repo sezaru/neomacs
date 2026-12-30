@@ -22,7 +22,7 @@ use super::overlay_bplus::{
     OrderedFilterMask, OrderedFilteredRecord, OrderedShiftRecord, OrderedShiftTree,
     OrderedTreeMatches, OrderedTreeQuery,
 };
-use super::overlay_order::GnuOverlayOrder;
+use super::overlay_order::{GnuOverlayOrder, GnuOverlayOrderError};
 pub(crate) use neovm_value::heap_types::overlay_storage::{
     EndpointKind, OverlayBatchOrder, OverlayIdentity, OverlayPositionHandle,
 };
@@ -41,6 +41,37 @@ use super::position::{EmacsByteDelta, EmacsByteLen, EmacsBytePos, EmacsByteRange
 fn local_overlay_moves_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("NEOVM_OVERLAY_LOCAL_MOVE").as_deref() == Ok("on"))
+}
+
+/// Put `identity`, already in `intervals` at `start`, into the GNU order.
+///
+/// Its successor in the full key order starts at `start` or later, and
+/// without one every other start is smaller. A deletion can leave equal
+/// starts in another structural order, so the place before the successor
+/// counts only when the structural predecessor starts earlier. That is the
+/// one gap GNU's coordinate descent reaches, found without comparing against
+/// a position at every level of the tree.
+fn insert_in_gnu_order(
+    gnu_order: &mut GnuOverlayOrder<OverlayIdentity>,
+    intervals: &IntervalBPlusTree,
+    identity: OverlayIdentity,
+    start: EmacsBytePos,
+) -> Result<(), GnuOverlayOrderError> {
+    let start_of = |existing| {
+        intervals
+            .range_by_identity(existing)
+            .expect("GNU order mirror contains an unindexed overlay")
+            .start()
+    };
+    let successor = intervals.records().successor_identity(identity);
+    let is_gap = successor
+        .and_then(|successor| gnu_order.predecessor_identity(successor))
+        .is_none_or(|predecessor| start_of(predecessor) < start);
+    if is_gap {
+        gnu_order.insert_before(identity, successor)
+    } else {
+        gnu_order.insert_by(identity, |existing| start.cmp(&start_of(existing)))
+    }
 }
 
 /// A text mutation expressed in the coordinate space owned by the overlay
@@ -1923,14 +1954,8 @@ impl OverlayIndex {
             return false;
         }
         let identity = OverlayIdentity::of(overlay);
-        let inserted = self.gnu_order.insert_by(identity, |existing| {
-            range.start().cmp(
-                &intervals
-                    .range_by_identity(existing)
-                    .expect("GNU order mirror contains an unindexed overlay")
-                    .start(),
-            )
-        });
+        let inserted =
+            insert_in_gnu_order(&mut self.gnu_order, &intervals, identity, range.start());
         assert!(
             inserted.is_ok(),
             "new interval already existed in GNU order mirror"
@@ -2171,47 +2196,12 @@ impl OverlayIndex {
                     let inserted = intervals.insert(overlay, new_range);
                     debug_assert!(inserted, "removed overlay retained an interval node");
                 }
-                // Fresh full-key order guarantees this successor's start is
-                // at least the new start; None means a strictly greatest
-                // start. GNU deletion can preserve another order within an
-                // equal-start cluster, so check the structural predecessor
-                // once before accepting the B+ insertion gap. A mismatched
-                // gap retains GNU's ordinary coordinate descent, without a
-                // linear scan of the collapsed cluster.
-                let successor = if local_moves {
-                    intervals
-                        .records()
-                        .successor_identity(OverlayIdentity::of(overlay))
-                } else {
-                    None
-                };
-                let valid_local_gap = local_moves
-                    && successor
-                        .and_then(|successor| self.gnu_order.predecessor_identity(successor))
-                        .is_none_or(|predecessor| {
-                            intervals
-                                .range_by_identity(predecessor)
-                                .expect("GNU order predecessor is not indexed")
-                                .start()
-                                < new_range.start()
-                        });
-                let order_inserted = if valid_local_gap {
-                    // Both indexes remain under this buffer owner's exclusive
-                    // mutation and write guard. The validated gap preserves
-                    // GNU topology without per-descent position resolution.
-                    self.gnu_order
-                        .insert_before(OverlayIdentity::of(overlay), successor)
-                } else {
-                    self.gnu_order
-                        .insert_by(OverlayIdentity::of(overlay), |existing| {
-                            new_range.start().cmp(
-                                &intervals
-                                    .range_by_identity(existing)
-                                    .expect("GNU order mirror contains an unindexed overlay")
-                                    .start(),
-                            )
-                        })
-                };
+                let order_inserted = insert_in_gnu_order(
+                    &mut self.gnu_order,
+                    &intervals,
+                    OverlayIdentity::of(overlay),
+                    new_range.start(),
+                );
                 assert!(
                     order_inserted.is_ok(),
                     "relocated overlay retained a GNU order node"
