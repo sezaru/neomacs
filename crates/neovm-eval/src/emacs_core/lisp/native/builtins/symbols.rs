@@ -3857,31 +3857,6 @@ pub fn builtin_transpose_regions(
         buf.text_transposition_for_char_ranges(first, second)
     };
     let changed_byte_span = transposition.byte_span();
-    let changed_start_byte = changed_byte_span.start().get();
-    let changed_end_byte = changed_byte_span.end().get();
-
-    let read_only = eval.edit.buffers.get(current_id).is_some_and(|buf| {
-        neovm_edit::emacs_core::editfns::buffer_read_only_active_in_state(
-            eval.variables(),
-            &[],
-            buf,
-            changed_byte_span.start(),
-        )
-    });
-    if read_only {
-        return Err(signal(
-            LispCondition::BufferReadOnly,
-            vec![Value::make_buffer(current_id)],
-        ));
-    }
-    neovm_edit::emacs_core::textprop::verify_text_read_only_in_state(
-        eval.variables(),
-        &eval.edit.buffers,
-        current_id,
-        changed_start_byte,
-        changed_end_byte,
-    )?;
-
     let change = neovm_edit::emacs_core::editfns::text_change_for_unchanged_extent_in_manager(
         &eval.edit.buffers,
         current_id,

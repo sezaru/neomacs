@@ -548,3 +548,41 @@ fn inhibit_read_only_text_property_allows_a_change_of_a_read_only_buffer() {
         r#"OK ("x123456789" (buffer-read-only t) "1456789" (buffer-read-only t) (buffer-read-only t) (buffer-read-only t) "   123456789" (buffer-read-only t) (buffer-read-only t) "y123456789" (buffer-read-only t) (buffer-read-only t) (buffer-read-only t))"#
     );
 }
+
+#[test]
+fn edits_refuse_read_only_text_after_the_undo_hook() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (edit)
+          (cons (car edit) (mapcar (lambda (how)
+          (with-temp-buffer
+            (insert "one two three")
+            (buffer-enable-undo)
+            (goto-char 6)
+            (set-match-data '(6 7))
+            (if (eq how 'text)
+                (put-text-property 5 8 'read-only 'no)
+              (setq buffer-read-only t))
+            (let* ((calls 0)
+                   (old (symbol-function 'undo-auto--undoable-change)))
+              (unwind-protect
+                  (progn
+                    (fset 'undo-auto--undoable-change
+                          (lambda () (setq calls (1+ calls))))
+                    (condition-case e
+                        (apply edit)
+                      (error (list (car e) (if (bufferp (cadr e)) 'buffer (cadr e)) (cddr e) calls))))
+                (fset 'undo-auto--undoable-change old)))))
+           '(text buffer))))
+        '((delete-region 6 7) (delete-and-extract-region 6 7) (delete-char 1) (delete-char -1)
+          (insert "x") (upcase-region 5 8) (upcase-word 1) (capitalize-region 5 8) (erase-buffer)
+          (replace-match "x") (transpose-regions 1 2 6 7) (indent-to 20)
+          (put-text-property 6 7 face bold) (delete-region 7 7) (upcase-region 6 6)
+          (move-to-column 40 t) (barf-if-buffer-read-only)
+          (call-interactively (lambda () (interactive "*") nil))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((delete-region (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (delete-and-extract-region (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (delete-char (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (delete-char (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (insert (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (upcase-region (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (upcase-word (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (capitalize-region (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (erase-buffer (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (replace-match (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (transpose-regions (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (indent-to (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (put-text-property (text-read-only nil nil 1) (buffer-read-only buffer nil 0)) (delete-region nil nil) (upcase-region nil nil) (move-to-column 40 (buffer-read-only buffer nil 0)) (barf-if-buffer-read-only nil (buffer-read-only buffer nil 0)) (call-interactively nil (buffer-read-only buffer nil 0)))"
+    );
+}

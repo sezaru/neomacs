@@ -2930,23 +2930,11 @@ pub fn builtin_delete_char<H: crate::emacs_core::edit_host::EditHost>(
         }) else {
             return Ok(Value::NIL);
         };
-        let start = byte_range.start().get();
-        let end = byte_range.end().get();
         let delete_range = buffer_edit_range_for_byte_range_in_manager(
             &host.edit_and_vars().0.buffers,
             current_id,
             byte_range,
         )?;
-        {
-            let (edit, vars) = host.edit_and_vars();
-            crate::emacs_core::textprop::verify_text_read_only_in_state(
-                vars,
-                &edit.buffers,
-                current_id,
-                start,
-                end,
-            )?;
-        }
         // GNU `Fdelete_char` -> `del_range (PT, pos)` -> `del_range_1`.
         delete_text_range(host, delete_range, DeletedText::Discard)?;
     }
@@ -2971,38 +2959,13 @@ pub fn builtin_delete_region_2<H: crate::emacs_core::edit_host::EditHost>(
     else {
         return Ok(Value::NIL);
     };
-    let start_byte = byte_range.start().get();
-    let end_byte = byte_range.end().get();
-    if start_byte == end_byte {
+    if byte_range.is_empty() {
         return Ok(Value::NIL);
     }
 
     let Some(current_id) = host.edit_and_vars().0.buffers.current_buffer_id() else {
         return Ok(Value::NIL);
     };
-    let read_only = {
-        let (edit, vars) = host.edit_and_vars();
-        edit.buffers
-            .get(current_id)
-            .is_some_and(|buf| buffer_read_only_active_in_state(vars, &[], buf, byte_range.start()))
-    };
-    if read_only {
-        return Err(signal(
-            LispCondition::BufferReadOnly,
-            vec![Value::make_buffer(current_id)],
-        ));
-    }
-    {
-        let (edit, vars) = host.edit_and_vars();
-        crate::emacs_core::textprop::verify_text_read_only_in_state(
-            vars,
-            &edit.buffers,
-            current_id,
-            start_byte,
-            end_byte,
-        )?;
-    }
-
     let delete_range = buffer_edit_range_for_byte_range_in_manager(
         &host.edit_and_vars().0.buffers,
         current_id,
@@ -3028,38 +2991,13 @@ pub fn builtin_delete_and_extract_region<H: crate::emacs_core::edit_host::EditHo
     else {
         return Ok(Value::string(""));
     };
-    let start_byte = byte_range.start().get();
-    let end_byte = byte_range.end().get();
-    if start_byte == end_byte {
+    if byte_range.is_empty() {
         return Ok(Value::string(""));
     }
 
     let Some(current_id) = host.edit_and_vars().0.buffers.current_buffer_id() else {
         return Ok(Value::string(""));
     };
-    {
-        let (edit, vars) = host.edit_and_vars();
-        let Some(buf) = edit.buffers.get(current_id) else {
-            return Ok(Value::string(""));
-        };
-        if buffer_read_only_active_in_state(vars, &[], buf, byte_range.start()) {
-            return Err(signal(
-                LispCondition::BufferReadOnly,
-                vec![Value::make_buffer(current_id)],
-            ));
-        }
-    }
-    {
-        let (edit, vars) = host.edit_and_vars();
-        crate::emacs_core::textprop::verify_text_read_only_in_state(
-            vars,
-            &edit.buffers,
-            current_id,
-            start_byte,
-            end_byte,
-        )?;
-    }
-
     let delete_range = buffer_edit_range_for_byte_range_in_manager(
         &host.edit_and_vars().0.buffers,
         current_id,
