@@ -554,7 +554,7 @@ fn test_execute_kbd_macro_restores_outer_execution_state() {
     let mut eval = crate::test_utils::new_context();
     let outer = vec![Value::char('o'), Value::char('u')];
     eval.begin_executing_kbd_macro_runtime(outer.clone());
-    eval.command_loop_mut().keyboard.kboard.kbd_macro_index = 1;
+    eval.set_executing_kbd_macro_runtime_index(1);
 
     builtin_execute_kbd_macro(&mut eval, &[Value::vector(vec![])]).expect("execute nested macro");
 
@@ -1384,4 +1384,48 @@ fn test_insert_kbd_macro_loaded_arity_matches_gnu() {
              (error (list 'err (car err))))"#,
     );
     assert_eq!(result[0], r#"OK (err wrong-number-of-arguments)"#);
+}
+
+#[test]
+fn commands_steer_the_macro_that_runs_them_through_its_variables() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((map (make-sparse-keymap))
+       (state (lambda (key command)
+                (define-key map key (lambda () (interactive) (funcall command)
+                                      (define-key map key 'ignore)))))
+       (run (lambda (macro &optional count)
+              (dolist (char '(?a ?b ?c ?x)) (define-key map (vector char) 'self-insert-command))
+              (funcall state "z" (lambda () (setq executing-kbd-macro-index
+                                                  (- executing-kbd-macro-index 2))))
+              (funcall state "y" (lambda () (setq executing-kbd-macro
+                                                  (vconcat executing-kbd-macro "cc"))))
+              (funcall state "s" (lambda () (setq executing-kbd-macro "\341xb"
+                                                  executing-kbd-macro-index 1)))
+              (funcall state "t" (lambda () (setq executing-kbd-macro t)))
+              (funcall state "n" (lambda ()
+                                   (let ((executing-kbd-macro nil)
+                                         (unread-command-events nil))
+                                     (insert (if (input-pending-p) "p" "-")))))
+              (funcall state "m" (lambda ()
+                                   (setq executing-kbd-macro-index
+                                         (1+ executing-kbd-macro-index))
+                                   (execute-kbd-macro "xx")
+                                   (insert (format "%d" executing-kbd-macro-index))))
+              (let ((keys num-input-keys))
+                (with-temp-buffer
+                  (switch-to-buffer (current-buffer))
+                  (use-local-map map)
+                  (execute-kbd-macro macro count)
+                  (list (buffer-string) (- num-input-keys keys)
+                        executing-kbd-macro))))))
+  (mapcar (lambda (args) (apply run args))
+          '(("abc") ("abzc") ("aybc") ("asbc") ("atbc") ("atbc" 3) ("ab" 3)
+            ("anbc") ("ambac") ([?a ?b ?z ?c]))))"#
+        ),
+        "OK ((\"abc\" 4 nil) (\"abbc\" 7 nil) (\"abccc\" 7 nil) (\"axb\" 5 nil) \
+         (\"a\" 3 nil) (\"a\" 3 nil) (\"ababab\" 9 nil) (\"a-bc\" 5 nil) \
+         (\"axx3ac\" 8 nil) (\"abbc\" 7 nil))"
+    );
 }

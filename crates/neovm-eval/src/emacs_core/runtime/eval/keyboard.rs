@@ -72,7 +72,7 @@ pub(crate) use crate::emacs_core::eval::data::command_loop::{
     PREFIX_HELP_COMMAND, PresentedMouseObservation, SPECIAL_EVENT_MAP, SuspendedKeyReaderState,
     THIS_COMMAND_KEYS_SHIFT_TRANSLATED, TRANSLATE_UPPER_CASE_KEY_BINDINGS, UNDEFINED_SYMBOL,
     UNREAD_INPUT_METHOD_EVENTS, UNREAD_POST_INPUT_METHOD_EVENTS, help_event_echo_suffix,
-    num_nonmacro_input_events_symbol,
+    num_input_keys_symbol, num_nonmacro_input_events_symbol,
 };
 pub use crate::emacs_core::eval::data::command_loop::{
     CommandLoop, KBoard, PrefixArg, PresentedMouseArea, PresentedMouseTarget,
@@ -5498,26 +5498,62 @@ impl crate::emacs_core::eval::Context {
         }
     }
 
+    /// The macro that the current keyboard executes and the place of its next
+    /// event.  Lisp can replace the macro, hide it behind a nil binding or move
+    /// the place, so the variables decide.
+    pub(crate) fn visible_executing_kbd_macro(&self) -> Option<(Value, usize)> {
+        if !self.command_loop.keyboard.kboard.is_executing_kbd_macro() {
+            return None;
+        }
+        let events = self.visible_variable_value_or_nil_by_id(EXECUTING_KBD_MACRO.id());
+        if !events.is_vector() && !events.is_string() {
+            return None;
+        }
+        let index = self
+            .visible_variable_value_or_nil("executing-kbd-macro-index")
+            .as_fixnum()
+            .and_then(|index| usize::try_from(index).ok())
+            .unwrap_or(0);
+        Some((events, index))
+    }
+
+    fn next_visible_kbd_macro_event(&self) -> Option<(Value, usize)> {
+        let (events, index) = self.visible_executing_kbd_macro()?;
+        if let Some(events) = events.as_vector_data() {
+            return Some((events.get(index)?, index));
+        }
+        let event = match crate::emacs_core::builtins::lisp_string_value_char_at(events, index)? {
+            code @ 0x80..=0xff => KEY_CHAR_META | i64::from(code & 0x7f),
+            code => i64::from(code),
+        };
+        Some((Value::fixnum(event), index))
+    }
+
+    fn has_pending_keyboard_read_input(&self) -> bool {
+        self.command_loop
+            .keyboard
+            .has_pending_input_beside_current_kbd_macro()
+            || self.next_visible_kbd_macro_event().is_some()
+    }
+
     #[doc(hidden)]
     pub fn stage_pending_command_input_for_wait_request(
         &mut self,
         query: super::frontend_events::FrontendInputQuery,
     ) -> Result<bool, neovm_value::error::Flow> {
         self.try_service_leading_internal_frontend_events()?;
-        if self.command_loop.keyboard.has_pending_kboard_input() || self.has_frontend_input(query) {
+        if self.has_pending_keyboard_read_input() || self.has_frontend_input(query) {
             return Ok(true);
         }
 
         while self.stage_next_host_input_event_if_available()? {
             self.try_service_leading_internal_frontend_events()?;
-            if self.command_loop.keyboard.has_pending_kboard_input()
-                || self.has_frontend_input(query)
-            {
+            if self.has_pending_keyboard_read_input() || self.has_frontend_input(query) {
                 return Ok(true);
             }
         }
 
-        if self.command_loop.keyboard.has_pending_kboard_input() {
+        if self.has_pending_keyboard_read_input() {
             return Ok(true);
         }
 
@@ -6149,10 +6185,8 @@ impl crate::emacs_core::eval::Context {
         let visible_macro_forces_end = self
             .visible_variable_value_or_nil_by_id(EXECUTING_KBD_MACRO.id())
             .is_t();
-        let runtime_macro_at_end = matches!(
-            self.command_loop.keyboard.kboard.executing_kbd_macro.as_ref(),
-            Some(events) if self.command_loop.keyboard.kboard.kbd_macro_index >= events.len()
-        );
+        let runtime_macro_at_end = self.visible_executing_kbd_macro().is_some()
+            && self.next_visible_kbd_macro_event().is_none();
         let macro_at_end = visible_macro_forces_end || runtime_macro_at_end;
         macro_at_end && !self.has_pending_requeued_events()
     }
@@ -7263,7 +7297,17 @@ impl crate::emacs_core::eval::Context {
             }
         }
 
-        if let Some(event) = self.command_loop.keyboard.next_executing_kbd_macro_event() {
+        let event = match self.next_visible_kbd_macro_event() {
+            Some((event, index)) => {
+                self.command_loop
+                    .keyboard
+                    .kboard
+                    .set_executing_kbd_macro_index(index + 1);
+                Some(event)
+            }
+            None => self.command_loop.keyboard.next_parked_kbd_macro_event(),
+        };
+        if let Some(event) = event {
             self.assign(
                 "executing-kbd-macro-index",
                 Value::fixnum(self.command_loop.keyboard.kboard.kbd_macro_index as i64),
@@ -11440,6 +11484,16 @@ impl crate::emacs_core::eval::Context {
             .int_forwarder(num_nonmacro_input_events_symbol())
         {
             fwd.set(neovm_value::forward::LispInteger::from_i64(next));
+        }
+    }
+
+    /// GNU `command_loop_1`'s `++num_input_keys` (`src/keyboard.c:1432`).
+    #[doc(hidden)]
+    pub fn advance_num_input_keys(&mut self) {
+        if let Some(fwd) = self.obarray.int_forwarder(num_input_keys_symbol()) {
+            fwd.set(neovm_value::forward::LispInteger::from_i64(
+                fwd.get_i64().saturating_add(1),
+            ));
         }
     }
 

@@ -100,7 +100,12 @@ fn execute_kbd_macro_events_with_runtime_state(
 
             execute_kbd_macro_iteration(eval)?;
             success_count += 1;
+            // Commands end all repetitions by storing t in the variable.
+            let current = eval.visible_variable_value_or_nil("executing-kbd-macro");
             eval.note_executing_kbd_macro_iteration(success_count);
+            if !current.is_vector() && !current.is_string() {
+                break;
+            }
 
             if repeat == 0 {
                 continue;

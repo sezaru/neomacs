@@ -2429,8 +2429,7 @@ fn read_char_returns_macro_playback_event_value_without_reencoding() {
     )
     .to_emacs_event_value();
 
-    ev.command_loop_mut().keyboard.kboard.executing_kbd_macro = Some(vec![return_event]);
-    ev.command_loop_mut().keyboard.kboard.kbd_macro_index = 0;
+    ev.begin_executing_kbd_macro_runtime(vec![return_event]);
 
     let event = ev
         .read_char()

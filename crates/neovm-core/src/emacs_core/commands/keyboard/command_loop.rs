@@ -731,8 +731,10 @@ impl CommandLoopHost for Context {
             };
             self.restore_vm_roots(read_root_scope);
             unwind_result?;
+            let read_result = read_result?;
+            self.advance_num_input_keys();
 
-            let (keys, binding) = match read_result? {
+            let (keys, binding) = match read_result {
                 crate::keyboard::CommandKeySequenceRead::Command { keys, binding } => {
                     (keys, Some(binding))
                 }

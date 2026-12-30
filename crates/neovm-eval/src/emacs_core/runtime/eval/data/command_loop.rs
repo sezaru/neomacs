@@ -1156,6 +1156,12 @@ pub enum KboardInputLock {
     SingleKboard,
 }
 
+/// The `DEFVAR_INT` slot of `num-input-keys`.
+pub(crate) fn num_input_keys_symbol() -> neovm_value::intern::SymId {
+    static SYMBOL: std::sync::OnceLock<neovm_value::intern::SymId> = std::sync::OnceLock::new();
+    *SYMBOL.get_or_init(|| intern("num-input-keys"))
+}
+
 /// GNU's `num_nonmacro_input_events` slot, reached by its Lisp name because
 /// in GNU the Lisp name *is* the slot (`src/keyboard.c:13903`).
 pub(crate) fn num_nonmacro_input_events_symbol() -> neovm_value::intern::SymId {
@@ -1594,6 +1600,7 @@ impl KeyboardRuntime {
             })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn next_executing_kbd_macro_event(&mut self) -> Option<Value> {
         if let Some(ref macro_events) = self.kboard.executing_kbd_macro
             && self.kboard.kbd_macro_index < macro_events.len()
@@ -1602,6 +1609,12 @@ impl KeyboardRuntime {
             self.kboard.kbd_macro_index += 1;
             return Some(event);
         }
+        self.next_parked_kbd_macro_event()
+    }
+
+    /// The next event of a macro that another keyboard than the current one
+    /// executes.
+    pub(crate) fn next_parked_kbd_macro_event(&mut self) -> Option<Value> {
         self.poll_parked_kboard(|kboard| {
             let macro_events = kboard.executing_kbd_macro.as_ref()?;
             if kboard.kbd_macro_index >= macro_events.len() {
@@ -1685,10 +1698,22 @@ impl KeyboardRuntime {
     /// Return whether the next keyboard read can complete without waiting.
     /// Unlike `input-pending-p`, a keyboard read can consume the remaining
     /// events of an executing keyboard macro.
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn has_pending_kboard_input(&self) -> bool {
+        self.has_pending_input_beside_current_kbd_macro()
+            || self
+                .kboard
+                .executing_kbd_macro
+                .as_ref()
+                .is_some_and(|events| self.kboard.kbd_macro_index < events.len())
+    }
+
+    /// Whether a keyboard read can complete without waiting and without the
+    /// macro of the current keyboard.
+    pub(crate) fn has_pending_input_beside_current_kbd_macro(&self) -> bool {
         self.has_pending_low_level_input()
-            || self.kboards().any(|kboard| {
+            || self.parked_kboards.values().any(|kboard| {
                 kboard
                     .executing_kbd_macro
                     .as_ref()

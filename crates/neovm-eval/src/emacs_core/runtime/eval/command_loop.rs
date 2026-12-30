@@ -973,15 +973,28 @@ impl Context {
     where
         F: FnOnce(&mut Self) -> EvalResult,
     {
+        let mut snapshot = self.snapshot_executing_kbd_macro_runtime();
+        if let Some((_, index)) = self.visible_executing_kbd_macro() {
+            snapshot.index = index;
+        }
         let scope = ExecutingKbdMacroRuntimeScope {
-            snapshot: self.snapshot_executing_kbd_macro_runtime(),
+            snapshot,
+            executing_kbd_macro: self.visible_variable_value_or_nil_by_id(
+                super::data::command_loop::EXECUTING_KBD_MACRO.id(),
+            ),
             real_this_command: self
                 .eval_symbol_by_id(CommandLoopSymbol::RealThisCommand.id())
                 .unwrap_or(Value::NIL),
         };
+        let roots = self.save_specpdl_roots();
+        self.push_specpdl_root(scope.executing_kbd_macro);
+        for event in scope.snapshot.events.iter().flatten() {
+            self.push_specpdl_root(*event);
+        }
         self.begin_executing_kbd_macro_runtime(macro_events);
         let result = run(self);
         let cleanup = self.finish_executing_kbd_macro_runtime_scope(scope);
+        self.restore_specpdl_roots(roots);
         match cleanup {
             Ok(v) if v.is_nil() => result,
             Ok(other) => Ok(other),
@@ -1000,6 +1013,10 @@ impl Context {
         scope: ExecutingKbdMacroRuntimeScope,
     ) -> EvalResult {
         self.restore_executing_kbd_macro_runtime(scope.snapshot);
+        self.assign_by_id(
+            super::data::command_loop::EXECUTING_KBD_MACRO.id(),
+            scope.executing_kbd_macro,
+        );
         self.assign_by_id(
             CommandLoopSymbol::RealThisCommand.id(),
             scope.real_this_command,

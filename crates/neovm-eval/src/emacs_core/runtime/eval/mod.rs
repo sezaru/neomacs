@@ -1326,6 +1326,7 @@ pub(crate) fn compiler_function_override_in_obarray(
 #[derive(Clone, Debug)]
 struct ExecutingKbdMacroRuntimeScope {
     snapshot: neovm_value::system_vocab::input::ExecutingKbdMacroRuntimeSnapshot,
+    executing_kbd_macro: Value,
     real_this_command: Value,
 }
 
