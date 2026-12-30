@@ -1614,8 +1614,9 @@ Otherwise, return a new string."
                    (= (following-char) ?\`))
               (insert "'")
               (delete-char 1))
-             ;; 3. Nothing to do -- next character.
-             (t (forward-char 1)))))
+             ;; 3. Nothing to do -- next character of interest.
+             (t (forward-char 1)
+                (skip-chars-forward "^\\\\`'")))))
         (buffer-string)))))
 
 (defun substitute-quotes (string)

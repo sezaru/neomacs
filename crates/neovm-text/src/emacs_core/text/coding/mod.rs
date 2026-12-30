@@ -831,6 +831,8 @@ impl NilQuotingStyleInputs {
 
 /// `DISP_TABLE_P` plus `DISP_CHAR_VECTOR` for U+2018 (`src/disptab.h:26-63`).
 fn left_single_quote_display(table: Value, mode: SymbolMode) -> LeftSingleQuoteDisplay {
+    static DISPLAY_TABLE: std::sync::OnceLock<neovm_value::intern::SymId> =
+        std::sync::OnceLock::new();
     // DISP_TABLE_P (`src/disptab.h:26-29`): a char-table, its purpose is the
     // interned symbol `display-table` (EQ, so an uninterned lookalike is not
     // one), and it has exactly DISP_TABLE_EXTRA_SLOTS extra slots.
@@ -843,7 +845,7 @@ fn left_single_quote_display(table: Value, mode: SymbolMode) -> LeftSingleQuoteD
     let purpose = obj.purpose();
     if !eq_value_swp(
         &purpose,
-        &Value::symbol("display-table"),
+        &Value::from_sym_id(*DISPLAY_TABLE.get_or_init(|| intern("display-table"))),
         mode == SymbolMode::Positioned,
     ) {
         return LeftSingleQuoteDisplay::NotAsciiBacktick;
@@ -940,12 +942,21 @@ pub(crate) fn context_text_quoting_style<H: TextHost>(eval: &H, args: &[Value]) 
     // GNU's fixed `Qtext_quoting_style`; the function is called for every
     // message that quotes text and previously interned the spelling per call.
     static TEXT_QUOTING_STYLE: WellKnown = WellKnown::TextQuotingStyle;
-    let lookup = |name: &str| eval.eval_symbol_by_id(intern(name)).unwrap_or(Value::NIL);
+    // It is also called for every character of a docstring.
+    static FLAG_AND_TABLE: std::sync::OnceLock<[neovm_value::intern::SymId; 2]> =
+        std::sync::OnceLock::new();
+    let [flag, table] = *FLAG_AND_TABLE.get_or_init(|| {
+        [
+            intern("internal--text-quoting-flag"),
+            intern("standard-display-table"),
+        ]
+    });
+    let lookup = |symbol| eval.eval_symbol_by_id(symbol).unwrap_or(Value::NIL);
     let var = eval
         .eval_symbol_by_id(TEXT_QUOTING_STYLE.id())
         .unwrap_or(Value::NIL);
-    let flag = lookup("internal--text-quoting-flag");
-    let table = lookup("standard-display-table");
+    let flag = lookup(flag);
+    let table = lookup(table);
     let style = resolve_text_quoting_style(
         var,
         TextQuotingFlag::from_value(flag),
