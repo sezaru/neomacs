@@ -2430,6 +2430,34 @@ fn graphical_center_recenter_honors_gnu_two_thirds_line_height_threshold() {
     }
 }
 
+/// Rows of 18 px and a goal 494 px above point, as in a window of 988 px. With
+/// one row per line GNU stops at 27 rows (486 px); a wrapped line in between
+/// makes it land further back and come forward to the row that holds the goal.
+#[test]
+fn moving_back_by_pixels_counts_lines_not_rows() {
+    let rows: Vec<crate::window::DisplayRowSnapshot> = (0..60)
+        .map(|row| crate::window::DisplayRowSnapshot {
+            row,
+            y: row * 18,
+            height: 18,
+            ..Default::default()
+        })
+        .collect();
+    let back = |starts_line: &dyn Fn(usize) -> bool| {
+        50 - crate::window::geometry::move_it_vertically_backward_row_index(
+            &rows,
+            50,
+            494,
+            988,
+            18,
+            starts_line,
+        )
+    };
+    assert_eq!(back(&|_| true), 27);
+    assert_eq!(back(&|row| row != 40), 28);
+    assert_eq!(back(&|row| row == 0), 28);
+}
+
 /// GNU `select_window` makes the window's buffer current with `Fset_buffer`
 /// (window.c:536), and the host mirrors follow that buffer. The row reads
 /// the depth-limit mirror the bytecode VM compares against; the tree-walk

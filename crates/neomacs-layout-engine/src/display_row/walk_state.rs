@@ -1837,6 +1837,7 @@ pub(crate) fn next_window_start_for_tall_partially_visible_point_row(
         centering_position,
         text_area_height,
         line_h,
+        |_| true,
     );
     let recenter_idx = first_body_idx + rel_recenter_idx;
     let moved_px = point_row.y.saturating_sub(rows[recenter_idx].y);

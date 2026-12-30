@@ -970,8 +970,9 @@ impl DisplayGeometryExt for PresentationGeometry {
 ///
 /// Shared by both interactive `(recenter)` (`Frecenter`, `src/window.c:7309`)
 /// and redisplay's `recenter:` fallback (`src/xdisp.c:21128-21245`). Steps
-/// backward `max(1, dy / default_line_height)` rows at a time, steps further
-/// backward only when the remaining shortfall strictly exceeds
+/// backward `max(1, dy / default_line_height)` text lines at a time (a wrapped
+/// line is one, whatever its rows; `starts_line` tells where one begins), steps
+/// further backward only when the remaining shortfall strictly exceeds
 /// `min(body_height, cur_row_height * 2 / 3)` (`src/xdisp.c:11386-11398`),
 /// and steps forward if the jump overshot by at least `cur_row_height`
 /// (`src/xdisp.c:11400-11432`).
@@ -981,6 +982,7 @@ pub fn move_it_vertically_backward_row_index<R>(
     distance_px: i64,
     body_height: i64,
     default_line_height: i64,
+    starts_line: impl Fn(usize) -> bool,
 ) -> usize
 where
     R: std::borrow::Borrow<super::DisplayRowSnapshot>,
@@ -994,7 +996,15 @@ where
     loop {
         let start_y = rows[idx].borrow().y;
         let nlines = usize::try_from((dy / step_unit).max(1)).unwrap_or(usize::MAX);
-        idx = idx.saturating_sub(nlines);
+        for _ in 0..nlines {
+            if idx == 0 {
+                break;
+            }
+            idx -= 1;
+            while idx > 0 && !starts_line(idx) {
+                idx -= 1;
+            }
+        }
         let cur = rows[idx].borrow();
         let cur_y = cur.y;
         let moved = start_y.saturating_sub(cur_y);
