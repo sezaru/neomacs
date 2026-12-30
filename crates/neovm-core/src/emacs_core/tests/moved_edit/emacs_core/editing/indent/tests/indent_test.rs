@@ -1770,3 +1770,27 @@ fn current_column_simple_scan_matches_general_scan_on_ascii() {
         "simple and general scans disagree as (tab-width ctl-arrow positions)"
     );
 }
+
+#[test]
+fn columns_past_a_far_property_change_match_gnu() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defun far-prop (prop value from to)
+          (with-temp-buffer
+            (insert (make-string 700 ?\s) "x\nlast")
+            (dotimes (i 70)
+              (put-text-property (1+ (* i 10)) (+ 11 (* i 10)) 'face (if (= 0 (% i 2)) 'bold 'italic)))
+            (put-text-property from to prop value)
+            (goto-char 702)
+            (list (current-indentation) (current-column) (progn (move-to-column 650) (point)))))
+        (list (far-prop 'invisible t 290 300) (far-prop 'invisible t 256 258)
+              (far-prop 'invisible t 258 260) (far-prop 'invisible t 600 610)
+              (far-prop 'display "abc" 290 300) (far-prop 'display '(space :width 4) 600 610))
+        "##,
+    );
+    assert_eq!(
+        results[1],
+        "OK ((690 691 661) (698 699 653) (698 699 653) (690 691 661) (700 694 658) (700 695 657))"
+    );
+}

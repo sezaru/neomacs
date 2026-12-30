@@ -3645,6 +3645,10 @@ fn current_buffer_line_bounds(
 /// (`skip_invisible`, indent.c); neomacs extends the same memo to the
 /// `display` and `composition` probes, so a property-free line costs one
 /// boundary lookup per property instead of three full lookups per character.
+///
+/// A property that does not change close by gives a boundary a short way on
+/// (GNU's `TEXT_PROP_DISTANCE_LIMIT`): scans of one line pass the end of the
+/// buffer as `limit`, and must not walk every interval up to it.
 fn next_char_property_boundary_byte(
     buffers: &BufferManager,
     buffer_id: crate::buffer::BufferId,
@@ -3659,6 +3663,8 @@ fn next_char_property_boundary_byte(
     // property's next change and the next overlay boundary; both stores are
     // byte-keyed, so no char<->byte round trips (they dominated the first
     // cut of this memo).
+    const DISTANCE_LIMIT: usize = 256;
+    let limit = limit.min(byte + DISTANCE_LIMIT);
     let limit_pos = EmacsBytePos::new(limit);
     let pos = EmacsBytePos::new(byte);
     let text_next = buf
