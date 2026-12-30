@@ -1175,8 +1175,15 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 })
             });
         let point_row = point_row_index.map(|idx| &self.rows[idx]);
-        let point_row_fully_visible = point_row.is_some_and(|row| {
-            row.y >= self.text_area_top && row.y.saturating_add(row.height) <= self.text_area_bottom
+        // With `make-cursor-line-fully-visible` nil a last row that is cut off
+        // shows point well enough.
+        let point_row_shown = point_row.is_some_and(|row| {
+            row.y >= self.text_area_top
+                && if make_cursor_line_fully_visible {
+                    row.y.saturating_add(row.height) <= self.text_area_bottom
+                } else {
+                    row.y < self.text_area_bottom
+                }
         });
         // GNU `redisplay_window` `force_start` branch (src/xdisp.c:20837-20842):
         // when point IS visible on screen under a forced start, entering the top
@@ -1218,7 +1225,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         } else {
             scroll_down
         };
-        let point_line_window_start = if point_row_fully_visible {
+        let point_line_window_start = if point_row_shown {
             None
         } else {
             next_window_start_for_point_line_continuation(
