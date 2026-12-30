@@ -1,5 +1,7 @@
 use super::*;
-use crate::emacs_core::eval::{CheckedNativeCallback, LispArgVec, native_callback_cache_enabled};
+use crate::emacs_core::eval::{
+    CheckedNativeCallback, LispArgVec, SpecBinding, native_callback_cache_enabled,
+};
 #[doc(hidden)]
 pub use neovm_value::error::{expect_args, expect_args_range, expect_min_args};
 use neovm_value::tagged::SymbolMode;
@@ -484,15 +486,73 @@ pub fn builtin_funcall_interactively_slice(
     eval.unbind_to_with_result(count, result)
 }
 
+const DELAYED_MESSAGE: &str = "funcall-with-delayed-message";
+
 #[doc(hidden)]
 pub fn builtin_funcall_with_delayed_message(
     eval: &mut super::eval::Context,
     args: &[Value],
 ) -> EvalResult {
+    use crate::emacs_core::eval::{ASYNC_ATTENTION, AsyncSource};
+
     expect_args("funcall-with-delayed-message", &args, 3)?;
-    let _delay = expect_number(&args[0])?;
+    let timeout = expect_number(&args[0])?.max(0.0);
     let _message = expect_lisp_string(&args[1])?;
-    apply0(eval, args[2])
+    let count = eval.specpdl().len();
+    let deadline = monotonic_seconds() + timeout;
+    // The binding stack is the list of messages that wait: an entry goes away
+    // with the call, however that ends.
+    eval.push_specpdl_root(Value::cons(
+        Value::symbol(DELAYED_MESSAGE),
+        Value::cons(Value::make_float(deadline), args[1]),
+    ));
+    let (_running, ended) = std::sync::mpsc::channel::<()>();
+    if let Ok(timeout) = std::time::Duration::try_from_secs_f64(timeout) {
+        let _ = std::thread::Builder::new()
+            .name("neovm-delayed-message".into())
+            .spawn(move || {
+                if ended.recv_timeout(timeout) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    ASYNC_ATTENTION.raise(AsyncSource::ProfilerTick);
+                }
+            });
+    }
+    let result = apply0(eval, args[2]);
+    eval.unbind_to_with_result(count, result)
+}
+
+/// GNU `with_delayed_message_display`, which an atimer calls from a quit poll.
+#[doc(hidden)]
+pub fn show_due_delayed_messages(eval: &mut super::eval::Context) {
+    let symbol = Value::symbol(DELAYED_MESSAGE);
+    let now = monotonic_seconds();
+    let mut due: SmallVec<[(f64, Value); 2]> = eval
+        .specpdl()
+        .iter()
+        .filter_map(|entry| match entry {
+            SpecBinding::GcRoot { value } if value.is_cons() && value.cons_car() == symbol => {
+                let pending = value.cons_cdr();
+                let deadline = pending.is_cons().then(|| pending.cons_car())?;
+                (deadline.is_float() && pending.cons_cdr().is_string())
+                    .then(|| (deadline.xfloat(), *value))
+            }
+            _ => None,
+        })
+        .filter(|(deadline, _)| *deadline <= now)
+        .collect();
+    due.sort_by(|left, right| left.0.total_cmp(&right.0));
+    for (_, entry) in due {
+        let pending = entry.cons_cdr();
+        pending.set_car(Value::make_float(f64::INFINITY));
+        let _ = super::misc_pure::display_message(eval, pending.cons_cdr());
+    }
+}
+
+fn monotonic_seconds() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 // ===========================================================================

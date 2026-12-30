@@ -724,20 +724,26 @@ pub fn builtin_message(ctx: &mut super::eval::Context, args: &[Value]) -> EvalRe
     // side effects. Keep that object rooted while those side effects allocate.
     let root_scope = ctx.save_vm_roots();
     ctx.push_vm_frame_root(formatted);
-    let msg = match ctx.lisp_string(formatted) {
-        Some(string) => string.clone(),
-        None => neovm_value::heap_types::LispString::from_emacs_bytes(Vec::new()),
-    };
-    let side_effects = (|| {
-        // GNU xdisp.c `message3` logs to *Messages* (`log_message`) FIRST and
-        // unconditionally (independent of `inhibit-message`).
-        message_dolog(ctx, &msg, MessageLogTermination::Line)?;
-        tracing::info!(msg = %neovm_value::emacs_char::to_utf8_lossy(msg.as_bytes()));
-        display_message_nolog(ctx, formatted)
-    })();
+    let side_effects = display_message(ctx, formatted);
     ctx.restore_vm_roots(root_scope);
     side_effects?;
     Ok(formatted)
+}
+
+/// GNU `message3`: log MESSAGE, then show it. The caller keeps it rooted.
+pub(super) fn display_message(
+    ctx: &mut super::eval::Context,
+    message: Value,
+) -> Result<(), neovm_value::error::Flow> {
+    let msg = match ctx.lisp_string(message) {
+        Some(string) => string.clone(),
+        None => neovm_value::heap_types::LispString::from_emacs_bytes(Vec::new()),
+    };
+    // GNU xdisp.c `message3` logs to *Messages* (`log_message`) FIRST and
+    // unconditionally (independent of `inhibit-message`).
+    message_dolog(ctx, &msg, MessageLogTermination::Line)?;
+    tracing::info!(msg = %neovm_value::emacs_char::to_utf8_lossy(msg.as_bytes()));
+    display_message_nolog(ctx, message)
 }
 
 /// GNU `message3 (Qnil)` for the echo-area-clearing case: log, then unless

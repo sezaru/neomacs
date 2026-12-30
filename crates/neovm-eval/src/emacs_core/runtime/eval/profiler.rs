@@ -359,6 +359,7 @@ impl Context {
             && ASYNC_ATTENTION.take(AsyncSource::ProfilerTick)
         {
             self.profiler_poll();
+            crate::emacs_core::builtins::higher_order::show_due_delayed_messages(self);
         }
     }
 

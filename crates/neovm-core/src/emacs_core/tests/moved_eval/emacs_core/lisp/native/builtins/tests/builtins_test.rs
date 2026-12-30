@@ -21309,3 +21309,47 @@ fn only_set_buffer_multibyte_changes_enable_multibyte_characters() {
          (enable-multibyte-characters)) t t nil nil t)"
     );
 }
+
+/// Expected values from GNU Emacs 31.2.
+#[cfg(unix)]
+#[test]
+fn funcall_with_delayed_message_shows_its_message_after_the_timeout() {
+    crate::test_utils::init_test_tracing();
+    let form = r#"(let* ((busy (lambda (s) (let ((e (+ (float-time) s))) (while (< (float-time) e)))))
+       (seen (lambda (f)
+               (with-current-buffer (messages-buffer)
+                 (let ((inhibit-read-only t)) (erase-buffer)))
+               (let ((value (condition-case err (funcall f) (error (car err)))))
+                 (funcall busy 0.15)
+                 (list value (with-current-buffer (messages-buffer)
+                               (split-string (buffer-string) "\n" t)))))))
+  (mapcar seen
+    (list
+      (lambda () (funcall-with-delayed-message 0.1 "soon enough" (lambda () 1)))
+      (lambda () (funcall-with-delayed-message 0.05 "50%s é" (lambda () (funcall busy 0.2) 2)))
+      (lambda () (funcall-with-delayed-message 0.05 "sleep" (lambda () (sleep-for 0.2) 3)))
+      (lambda ()
+        (funcall-with-delayed-message 0.05 "process"
+          (lambda () (with-temp-buffer (call-process "sleep" nil t nil "0.4")))))
+      (lambda ()
+        (funcall-with-delayed-message 0.05 "outer"
+          (lambda () (funcall-with-delayed-message 0.2 "inner" (lambda () (funcall busy 0.4) 5)))))
+      (lambda ()
+        (funcall-with-delayed-message 0.2 "outer"
+          (lambda () (funcall-with-delayed-message 0.05 "inner" (lambda () (funcall busy 0.4) 6)))))
+      (lambda ()
+        (funcall-with-delayed-message 0.1 "outer"
+          (lambda () (funcall-with-delayed-message 9 "inner" #'ignore) (funcall busy 0.3) 7)))
+      (lambda () (funcall-with-delayed-message 0.1 "error" (lambda () (error "x"))))
+      (lambda () (funcall-with-delayed-message 0 "at once" (lambda () (funcall busy 0.1) 9)))
+      (lambda () (funcall-with-delayed-message 'a "x" #'ignore))
+      (lambda () (funcall-with-delayed-message 1 'x #'ignore)))))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(form),
+        concat!(
+            r#"OK ((1 nil) (2 ("50%s é")) (3 ("sleep")) (0 ("process")) "#,
+            r#"(5 ("outer" "inner")) (6 ("inner" "outer")) (7 ("outer")) (error nil) "#,
+            r#"(9 ("at once")) (wrong-type-argument nil) (wrong-type-argument nil))"#
+        )
+    );
+}
