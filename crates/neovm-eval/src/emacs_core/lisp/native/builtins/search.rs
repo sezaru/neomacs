@@ -4621,12 +4621,9 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
     };
     // C-level `error()' messages are requoted via `text-quoting-style' by
     // GNU's doprnt (e.g. "Invalid use of `\\' ..." -> curly quotes).
-    let quoting_style = neovm_text::emacs_core::coding::effective_text_quoting_style(
-        vars,
-        buffers.current_buffer(),
-        mode,
-    );
-    let c_error = |msg: String| {
+    let c_error = |msg: String, buffer: Option<&neovm_edit::buffer::Buffer>| {
+        let quoting_style =
+            neovm_text::emacs_core::coding::effective_text_quoting_style(vars, buffer, mode);
         signal(
             "error",
             vec![Value::string(
@@ -4682,7 +4679,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
         ) {
             Ok(result) => Ok(Value::heap_string(result)),
             Err(msg) if msg == missing_subexp_error => Err(missing_subexp_signal(raw_subexp)),
-            Err(msg) => Err(c_error(msg)),
+            Err(msg) => Err(c_error(msg, buffers.current_buffer())),
         };
     }
 
@@ -4734,7 +4731,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
             if msg == missing_subexp_error {
                 missing_subexp_signal(raw_subexp)
             } else {
-                c_error(msg)
+                c_error(msg, Some(buf))
             }
         })?;
         let case_action = if fixedcase {
