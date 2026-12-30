@@ -57,6 +57,10 @@ use super::position::{
     TextPositionAnchor, TextPositionBounds,
 };
 
+/// How far a search for the next newline looks byte by byte before it takes
+/// `memchr`, whose setup costs more than an ordinary line.
+const NEAR_NEWLINE_BYTES: usize = 96;
+
 /// Witness that every character in a buffer occupies exactly one Emacs byte
 /// (`Z == Z_BYTE` in GNU `src/search.c`), carrying the buffer's end byte
 /// position.
@@ -1970,13 +1974,12 @@ impl BufferText {
         let mut found = None;
         let _ =
             self.for_each_emacs_byte_range_chunk::<()>(EmacsByteRange::new(from, limit), |chunk| {
-                // A plain scan, deliberately. `memchr` was tried here and cost
-                // indentation +0.61% instructions: this call stops at the first
-                // newline, so it reads about one line, and the SIMD prologue is
-                // more than the handful of bytes it saves. `memchr` earns its
-                // setup in `nth_newline_emacs_byte`, which scans across many
-                // lines in one go.
-                match chunk.iter().position(|&b| b == b'\n') {
+                let (near, far) = chunk.split_at(chunk.len().min(NEAR_NEWLINE_BYTES));
+                let hit = near
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .or_else(|| memchr::memchr(b'\n', far).map(|offset| near.len() + offset));
+                match hit {
                     Some(off) => {
                         found = Some(base.add_len(EmacsByteLen::new(off)));
                         Err(())

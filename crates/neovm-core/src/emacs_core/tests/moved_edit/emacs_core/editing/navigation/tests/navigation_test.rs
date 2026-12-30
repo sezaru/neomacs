@@ -1200,6 +1200,31 @@ fn character_classes_of_skip_chars_and_regexps_follow_gnu() {
 }
 
 #[test]
+fn line_ends_are_found_at_any_distance() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let (r)
+  (dolist (length '(0 1 94 95 96 97 98 191 192 193 500))
+    (dolist (gap '(1 2 97 400))
+      (with-temp-buffer
+        (insert (make-string length ?é) "\n" (make-string 300 ?x) "\nend")
+        (goto-char (min gap (point-max)))
+        (insert "y")
+        (delete-char -1)
+        (goto-char 1)
+        (push (list (line-end-position) (progn (end-of-line) (point))
+                    (progn (forward-line 1) (point)) (line-end-position)
+                    (line-end-position 2) (progn (end-of-line 3) (point)))
+              r))))
+  (seq-uniq (nreverse r)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((1 1 2 302 306 306) (2 2 3 303 307 307) (95 95 96 396 400 400) (96 96 97 397 401 401) (97 97 98 398 402 402) (98 98 99 399 403 403) (99 99 100 400 404 404) (192 192 193 493 497 497) (193 193 194 494 498 498) (194 194 195 495 499 499) (501 501 502 802 806 806))"
+    );
+}
+
+#[test]
 fn line_beginning_position_leaves_the_field_when_there_is_no_other_line() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(
