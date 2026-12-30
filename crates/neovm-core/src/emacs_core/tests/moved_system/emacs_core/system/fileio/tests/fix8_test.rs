@@ -387,3 +387,32 @@ fn make_temp_name_decodes_file_name_matches_gnu() {
         "delta should be 5 (6 X's minus the 1-byte é collapse)"
     );
 }
+
+#[test]
+fn insert_file_contents_replace_scales_point_with_multibyte_tail_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let ((f (make-temp-file "x")))
+  (unwind-protect
+      (mapcar
+       (lambda (c)
+         (let ((coding-system-for-write 'utf-8-unix))
+           (write-region (nth 1 c) nil f nil 0))
+         (with-temp-buffer
+           (insert (nth 0 c))
+           (narrow-to-region (nth 3 c) (point-max))
+           (goto-char (nth 2 c))
+           (let ((coding-system-for-read 'utf-8-unix))
+             (insert-file-contents f nil nil nil t))
+           (point)))
+       '(("aaXYZWaéééé" "aapqaéééé" 6 1)
+         ("ééXYZWaaaaé" "éépqaaaaé" 6 1)
+         ("a日bcdefg日日日日\n" "a日bXYZXYZXYZg日日日日\n" 7 1)
+         ("aaXYZWaéééé" "aapqaéééé" 9 1)
+         ("日日aaXYZWaéééé" "aapqaéééé" 8 3)
+         ("aéb" "aéb" 3 1)))
+    (delete-file f)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_all(src),
+        vec!["OK (4 4 10 7 6 3)"]
+    );
+}

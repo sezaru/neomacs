@@ -4433,14 +4433,7 @@ fn replace_accessible_portion_for_insert_file_contents(
     hide_visited_file_name_during_replace: bool,
     replace_window_points: &ReplaceWindowPoints,
 ) -> Result<FileReplaceResult, Flow> {
-    let (
-        accessible_range,
-        accessible_start_char,
-        accessible_end_char,
-        old_point_char,
-        old_multibyte,
-        old_text,
-    ) = {
+    let (accessible_range, accessible_start_char, old_point_char, old_multibyte, old_text) = {
         let buf = eval
             .edit
             .buffers
@@ -4452,7 +4445,6 @@ fn replace_accessible_portion_for_insert_file_contents(
         (
             range,
             edit_range.char_start().get(),
-            edit_range.char_end().get(),
             buf.point_char_pos().get(),
             buf.get_multibyte(),
             buf.buffer_substring_lisp_string_range(range),
@@ -4499,8 +4491,8 @@ fn replace_accessible_portion_for_insert_file_contents(
     })?;
     let same_at_start_char =
         accessible_start_char + char_count_for_lisp_string_byte_prefix(&old_text, prefix);
-    let same_at_end_char =
-        accessible_end_char - char_count_for_lisp_string_byte_prefix(&old_text, suffix);
+    let same_at_end_char = accessible_start_char
+        + char_count_for_lisp_string_byte_prefix(&old_text, old_bytes.len() - suffix);
     let inserted_chars = insert_text.schars();
 
     // GNU `Finsert_file_contents' temporarily binds `buffer-file-name' to nil
