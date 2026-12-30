@@ -48,11 +48,15 @@ fn lisp_bar_width_accepts_gnu_nonnegative_int_range() {
 }
 
 #[test]
-fn renderer_clamps_zero_width_without_changing_lisp_value() {
+fn a_bar_of_width_zero_draws_nothing() {
     let width = CursorBarWidth::new(0);
 
-    assert_eq!(width.raw(), 0);
-    assert_eq!(width.render_px(), 1.0);
+    assert_eq!(
+        CursorStyle::from_spec(CursorSpec::bar(width)),
+        Some(CursorStyle::Bar(0.0))
+    );
+    assert_eq!(CursorStyle::bar_paint_width(width.render_px(), 8.0), 0.0);
+    assert_eq!(CursorStyle::bar_paint_width(20.0, 8.0), 8.0);
 }
 
 #[test]

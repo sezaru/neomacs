@@ -49,9 +49,7 @@ impl CursorKind {
 /// Lisp-level bar/hbar cursor width.
 ///
 /// GNU accepts `(bar . WIDTH)` and `(hbar . WIDTH)` when WIDTH is a fixnum in
-/// the nonnegative C `int` range.  Width zero is therefore a valid Lisp
-/// semantic value even though render backends clamp to one visible pixel when
-/// drawing.
+/// the nonnegative C `int` range, and draws nothing for width zero.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -79,7 +77,7 @@ impl CursorBarWidth {
 
     /// Pixel dimension used by renderers for bar/hbar drawing.
     pub fn render_px(self) -> f32 {
-        self.0.max(1) as f32
+        self.0 as f32
     }
 
     /// GNU narrows bar cursors in non-selected windows by one pixel when the
@@ -172,7 +170,7 @@ impl CursorStyle {
     /// (cursor_glyph->pixel_width, width)` (src/xterm.c, BAR branch): a bar
     /// never paints past its glyph.
     pub fn bar_paint_width(bar_width: f32, slot_width: f32) -> f32 {
-        bar_width.max(1.0).min(slot_width.max(1.0))
+        bar_width.min(slot_width.max(1.0))
     }
 
     /// Convert a resolved semantic cursor spec into a renderable style.
