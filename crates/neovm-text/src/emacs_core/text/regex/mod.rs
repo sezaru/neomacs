@@ -69,12 +69,13 @@ pub const GNU_SEARCH_REGS_BASE_CAPACITY: usize = 7;
 // more expensive to build, so an eviction re-pays a much higher cost. font-lock
 // searches with *every* regexp in `font-lock-keywords` per fontified region — a
 // typical major mode has well over 20 — so a 20-entry cache thrashes and rebuilds
-// prefilters on every redisplay. Size these to comfortably hold a few modes'
-// worth of keyword patterns; a lookup is a hash probe (`pattern_cache`), so
-// the size does not lengthen it. Each cache has its own constant so they can
-// be tuned independently.
-const SEARCH_PATTERN_CACHE_SIZE: usize = 128;
-const LISP_REGEX_PATTERN_CACHE_SIZE: usize = 128;
+// prefilters on every redisplay. `auto-mode-alist` alone has 270 entries before
+// any package adds its own, and visiting a file walks it in order: with fewer
+// slots than entries every one of them is compiled again for every file. A
+// lookup is a hash probe (`pattern_cache`), so the size does not lengthen it.
+// Each cache has its own constant so they can be tuned independently.
+const SEARCH_PATTERN_CACHE_SIZE: usize = 1024;
+const LISP_REGEX_PATTERN_CACHE_SIZE: usize = 1024;
 // GNU's `\=` assertion compares against the current buffer's PT_BYTE even
 // during `string-match` (`regex-emacs.c:5201`). A standalone string has no
 // matching buffer byte address, so pass an unreachable point to the translated

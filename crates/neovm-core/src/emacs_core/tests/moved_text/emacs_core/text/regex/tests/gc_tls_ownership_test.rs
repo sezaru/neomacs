@@ -153,3 +153,21 @@ fn assert_cached_syntax_table_lives(owner: SyntaxCacheOwner) {
         "compiled syntax cache kept table identity bits while exact GC freed that table"
     );
 }
+
+#[test]
+fn a_walk_over_a_long_list_of_patterns_keeps_them_all_compiled() {
+    let mut ctx = crate::test_utils::new_context();
+    let count = 600;
+    ctx.eval_str(&format!(
+        r#"(let ((i 0))
+  (while (< i {count})
+    (string-match (concat "a" (number-to-string i) "\\'") "/tmp/file")
+    (setq i (1+ i))))"#
+    ))
+    .unwrap();
+    let kept = LISP_REGEX_PATTERN_CACHE.with(|cache| cache.borrow().len());
+    assert!(
+        kept >= count,
+        "{kept} of {count} patterns are still compiled"
+    );
+}

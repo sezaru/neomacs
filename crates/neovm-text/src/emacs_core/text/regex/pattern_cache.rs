@@ -1,7 +1,7 @@
 //! Bounded least-recently-used caches of compiled regexps.
 //!
 //! GNU's `compile_pattern` (`src/search.c`) walks its 20-entry `searchbufs`
-//! list on every search and relinks a hit to the head. Neomacs keeps 128
+//! list on every search and relinks a hit to the head. Neomacs keeps far more
 //! entries per cache (see `SEARCH_PATTERN_CACHE_SIZE`), and at that size a
 //! walk per lookup is no longer free: a caller that cycles through many
 //! patterns, such as font-lock's keywords or `set-fontset-font`'s walk of
