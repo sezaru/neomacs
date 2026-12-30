@@ -484,6 +484,26 @@ fn read_view_fixed_seed_generated_layouts_match_all_table_queries() {
 }
 
 #[test]
+fn a_run_without_intervals_starts_where_the_intervals_end() {
+    let key = Value::symbol("gap-key");
+    let run = |table: &TextPropertyTable, pos| {
+        let (value, start, end) = table.get_property_run_at_char_pos(CharPos0::new(pos), key, 10);
+        let (plist, plist_start, plist_end) =
+            table.interval_plist_run_at_char_pos(CharPos0::new(pos), 10);
+        assert_eq!((start, end), (plist_start, plist_end));
+        assert_eq!(value.is_none(), plist.is_none());
+        (start.get(), end.get())
+    };
+    let table = make_table(&[(0, 2, Value::list(vec![key, Value::T]))]);
+    assert_eq!(
+        [1, 2, 7, 9].map(|pos| run(&table, pos)),
+        [(0, 2), (2, 10), (2, 10), (2, 10)]
+    );
+    let empty = TextPropertyTable::new();
+    assert_eq!([0, 7].map(|pos| run(&empty, pos)), [(0, 10), (0, 10)]);
+}
+
+#[test]
 fn native_point_run_and_walk_borrow_the_same_unexposed_plist() {
     let key = Value::symbol("borrowed-native-key");
     let plist = Value::list(vec![key, Value::T]);

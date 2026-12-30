@@ -7005,9 +7005,18 @@ impl TextPropertyTable {
         }
     }
 
+    /// The text without intervals around `pos`, which no interval covers.
+    fn gap_around(&self, pos: CharPos0, total: usize) -> (CharPos0, CharPos0) {
+        let intervals_end = CharPos0::ZERO.add_len(self.intervals.subtree_len(self.intervals.root));
+        let end = self
+            .next_property_change_raw(pos, None)
+            .unwrap_or_else(|| CharPos0::new(total));
+        (intervals_end.min(pos), end)
+    }
+
     /// Returns property `name` at `pos` together with the `[start, end)` char
     /// run over which it stays constant (the interval containing `pos`, or the
-    /// gap up to the next property boundary when no interval covers it).
+    /// gap around `pos` when no interval covers it).
     ///
     /// Mirrors GNU `syntax.c` `update_syntax_table`, which loads
     /// `gl_state.b_property` / `gl_state.e_property` from the interval at the
@@ -7028,17 +7037,15 @@ impl TextPropertyTable {
                 (plist_value_get_node(node, name, key_flag, ctx), start, end)
             }
             None => {
-                let end = self
-                    .next_property_change_raw(pos, None)
-                    .unwrap_or_else(|| CharPos0::new(total));
-                (None, pos, end)
+                let (start, end) = self.gap_around(pos, total);
+                (None, start, end)
             }
         }
     }
 
     /// Returns the plist of the interval covering `pos` together with its
     /// `[start, end)` char run, or `None` for the plist when no interval covers
-    /// `pos` (the run then spans up to the next property boundary).
+    /// `pos` (the run is then the gap around `pos`).
     ///
     /// This is the shape GNU's `update_syntax_table` (src/syntax.c) works in:
     /// it takes `interval_of (charpos)`, keeps `i->position` /
@@ -7067,10 +7074,8 @@ impl TextPropertyTable {
                 )
             }
             None => {
-                let end = self
-                    .next_property_change_raw(pos, None)
-                    .unwrap_or_else(|| CharPos0::new(total));
-                (None, pos, end)
+                let (start, end) = self.gap_around(pos, total);
+                (None, start, end)
             }
         }
     }
