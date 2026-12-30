@@ -36,6 +36,9 @@ use crate::tagged::gc::{
     mark_exposed_plist_pair, mark_exposed_plist_prefix, mark_exposed_plist_spine,
 };
 
+mod syntax_ranges;
+use syntax_ranges::SyntaxRanges;
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static INTERVAL_BALANCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -5502,11 +5505,11 @@ pub struct TextPropertyTable {
     /// backed a shared empty static; the table is thread-confined, so it is
     /// uncontended — and a failed try_lock just falls back to the cursor walk.
     #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) syntax_prop_ranges: std::sync::Mutex<(u64, Vec<(CharPos0, CharPos0)>)>,
+    pub(crate) syntax_prop_ranges: std::sync::Mutex<(u64, SyntaxRanges)>,
     /// Test-support spelling: same field, `pub` only in the test-support build
     /// (attribute macros cannot decorate struct fields; see B3 V1 note).
     #[cfg(any(test, feature = "test-support"))]
-    syntax_prop_ranges: std::sync::Mutex<(u64, Vec<(CharPos0, CharPos0)>)>,
+    syntax_prop_ranges: std::sync::Mutex<(u64, SyntaxRanges)>,
     /// Last partition used by an admitted neutral scan. Recheck either side
     /// against the index before using it, including after range edits.
     syntax_prop_range_hint: Cell<usize>,
@@ -5705,7 +5708,7 @@ impl Clone for TextPropertyTable {
                 self.syntax_prop_ranges
                     .lock()
                     .map(|g| g.clone())
-                    .unwrap_or((0, Vec::new())),
+                    .unwrap_or((0, SyntaxRanges::default())),
             ),
             syntax_prop_range_hint: Cell::new(0),
         }
@@ -5816,7 +5819,7 @@ impl TextPropertyTable {
             exposed_mutation_tick: Cell::new(0),
             observed_exposed_mutation_epoch: Cell::new(None),
             syntax_prop_any: std::sync::atomic::AtomicU64::new(0),
-            syntax_prop_ranges: std::sync::Mutex::new((0, Vec::new())),
+            syntax_prop_ranges: std::sync::Mutex::new((0, SyntaxRanges::default())),
             syntax_prop_range_hint: Cell::new(0),
         }
     }
@@ -6414,7 +6417,7 @@ impl TextPropertyTable {
             exposed_mutation_tick: Cell::new(0),
             observed_exposed_mutation_epoch: Cell::new(None),
             syntax_prop_any: std::sync::atomic::AtomicU64::new(0),
-            syntax_prop_ranges: std::sync::Mutex::new((0, Vec::new())),
+            syntax_prop_ranges: std::sync::Mutex::new((0, SyntaxRanges::default())),
             syntax_prop_range_hint: Cell::new(0),
         }
     }
@@ -6443,7 +6446,7 @@ impl TextPropertyTable {
             exposed_mutation_tick: Cell::new(0),
             observed_exposed_mutation_epoch: Cell::new(None),
             syntax_prop_any: std::sync::atomic::AtomicU64::new(0),
-            syntax_prop_ranges: std::sync::Mutex::new((0, Vec::new())),
+            syntax_prop_ranges: std::sync::Mutex::new((0, SyntaxRanges::default())),
             syntax_prop_range_hint: Cell::new(0),
         }
     }
@@ -7387,7 +7390,7 @@ impl TextPropertyTable {
                     ranges.push((start, end));
                 }
             }
-            *guard = (self.syntax_prop_tick + 1, ranges);
+            *guard = (self.syntax_prop_tick + 1, SyntaxRanges::new(ranges));
         }
         let ranges = &guard.1;
         let idx = hint
@@ -7398,17 +7401,20 @@ impl TextPropertyTable {
                     .test_counts
                     .syntax_range_searches
                     .set(self.intervals.test_counts.syntax_range_searches.get() + 1);
-                ranges.partition_point(|&(_, end)| end <= pos)
+                ranges.partition_point(|(_, end)| end <= pos)
             });
         if let Some(hint) = hint {
             hint.set(idx);
         }
         let end = match ranges.get(idx) {
-            Some(&(start, _)) if start > pos => start.min(cap),
+            Some((start, _)) if start > pos => start.min(cap),
             Some(_) => return None,
             None => cap,
         };
-        let start = idx.checked_sub(1).map_or(CharPos0::ZERO, |i| ranges[i].1);
+        let start = idx
+            .checked_sub(1)
+            .and_then(|previous| ranges.get(previous))
+            .map_or(CharPos0::ZERO, |(_, end)| end);
         Some(project(start, end))
     }
 
@@ -7416,21 +7422,22 @@ impl TextPropertyTable {
     /// from the hint. The two surrounding ends prove the partition regardless
     /// of any shifts or changes to the ranges since the previous lookup.
     fn nearby_syntax_range_index(
-        ranges: &[(CharPos0, CharPos0)],
+        ranges: &SyntaxRanges,
         pos: CharPos0,
         hint: usize,
     ) -> Option<usize> {
+        let ends_after = |index| ranges.get(index).is_none_or(|(_, end)| pos < end);
         let hint = hint.min(ranges.len());
         if let Some(previous) = hint.checked_sub(1)
-            && pos < ranges[previous].1
+            && ends_after(previous)
         {
-            return (previous == 0 || ranges[previous - 1].1 <= pos).then_some(previous);
+            return (previous == 0 || !ends_after(previous - 1)).then_some(previous);
         }
-        if hint == ranges.len() || pos < ranges[hint].1 {
+        if ends_after(hint) {
             return Some(hint);
         }
         let next = hint + 1;
-        (next == ranges.len() || pos < ranges[next].1).then_some(next)
+        ends_after(next).then_some(next)
     }
 
     fn interval_syntax_prop_run_end(&self, pos: CharPos0, cap: CharPos0) -> CharPos0 {
@@ -7582,13 +7589,15 @@ impl TextPropertyTable {
                         ranges.push((start, end));
                     }
                 }
-                *guard = (self.syntax_prop_tick + 1, ranges);
+                *guard = (self.syntax_prop_tick + 1, SyntaxRanges::new(ranges));
             }
             let ranges = &guard.1;
-            let mut index = ranges.partition_point(|&(range_start, _)| range_start < pos);
-            while index > 0 {
+            let mut index = ranges.partition_point(|(range_start, _)| range_start < pos);
+            while let Some((range_start, range_end)) = index
+                .checked_sub(1)
+                .and_then(|previous| ranges.get(previous))
+            {
                 index -= 1;
-                let (range_start, range_end) = ranges[index];
                 let window_end = range_end.min(pos);
                 if window_end <= range_start {
                     continue;
@@ -7644,35 +7653,11 @@ impl TextPropertyTable {
         };
         // Valid for the PRE-bump tick (we just incremented)?
         if guard.0 != self.syntax_prop_tick {
-            *guard = (0, Vec::new());
+            *guard = (0, SyntaxRanges::default());
             return;
         }
         if !range.is_empty() {
-            let (put_start, put_end) = (range.start(), range.end());
-            let ranges = &mut guard.1;
-            let first = ranges.partition_point(|&(_, end)| end <= put_start);
-            let after = first + ranges[first..].partition_point(|&(start, _)| start < put_end);
-            // The parts of an overlapped entry outside the put still carry
-            // their own properties: keep covering them. Dropping the whole
-            // entry left those intervals out of the list, so
-            // `syntax_prop_free_run_end` called them prop-free and scans
-            // ignored their `syntax-table` property.
-            let overlapped = &ranges[first..after];
-            let before_put = overlapped
-                .first()
-                .filter(|&&(start, _)| start < put_start)
-                .map(|&(start, _)| (start, put_start));
-            let after_put = overlapped
-                .last()
-                .filter(|&&(_, end)| end > put_end)
-                .map(|&(_, end)| (put_end, end));
-            ranges.splice(
-                first..after,
-                before_put
-                    .into_iter()
-                    .chain([(put_start, put_end)])
-                    .chain(after_put),
-            );
+            guard.1.cover(range);
         }
         guard.0 = self.syntax_prop_tick + 1;
         // The any-flag is monotone under put; refresh it too.
@@ -7700,7 +7685,7 @@ impl TextPropertyTable {
                 );
             }
         } else {
-            *guard = (0, Vec::new());
+            *guard = (0, SyntaxRanges::default());
         }
     }
 
@@ -7726,7 +7711,7 @@ impl TextPropertyTable {
                 let covered = guard
                     .1
                     .iter()
-                    .any(|&(rs, re)| rs.get() <= s && e <= re.get());
+                    .any(|(rs, re)| rs.get() <= s && e <= re.get());
                 if !covered {
                     return Err(format!(
                         "interval [{s}, {e}) not covered by ranges {:?} (tick {})",
@@ -8733,14 +8718,7 @@ impl TextPropertyTable {
         if let Ok(mut guard) = self.syntax_prop_ranges.lock()
             && guard.0 == self.syntax_prop_tick + 1
         {
-            for (start, end) in guard.1.iter_mut() {
-                if *start >= pos {
-                    *start = start.add_len(len);
-                    *end = end.add_len(len);
-                } else if *end > pos {
-                    *end = end.add_len(len);
-                }
-            }
+            guard.1.insert(pos, len);
         }
 
         self.intervals.insert_default_at(pos, len);
@@ -8764,12 +8742,7 @@ impl TextPropertyTable {
         if let Ok(mut guard) = self.syntax_prop_ranges.lock()
             && guard.0 == self.syntax_prop_tick + 1
         {
-            let del_len = range.len();
-            for (start, end) in guard.1.iter_mut() {
-                *start = clip_char_pos_for_delete(*start, range, del_len);
-                *end = clip_char_pos_for_delete(*end, range, del_len);
-            }
-            guard.1.retain(|(start, end)| end > start);
+            guard.1.delete(range);
         }
 
         self.intervals.delete_range(range);
@@ -9304,7 +9277,7 @@ impl TextPropertyTable {
         self.syntax_prop_tick += 1;
         if runs.iter().any(IntervalRun::has_syntax_prop) {
             if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, Vec::new());
+                *guard = (0, SyntaxRanges::default());
             }
         } else {
             self.syntax_ranges_revalidate();
@@ -9351,7 +9324,7 @@ impl TextPropertyTable {
         self.syntax_prop_tick += 1;
         if other.has_any_syntax_prop_interval() {
             if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, Vec::new());
+                *guard = (0, SyntaxRanges::default());
             }
         } else {
             self.syntax_ranges_revalidate();
@@ -9424,7 +9397,7 @@ impl TextPropertyTable {
         self.syntax_prop_tick += 1;
         if other.has_any_syntax_prop_interval() {
             if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, Vec::new());
+                *guard = (0, SyntaxRanges::default());
             }
         } else {
             self.syntax_ranges_revalidate();
@@ -9641,7 +9614,7 @@ impl TextPropertyTable {
             .syntax_prop_ranges
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *ranges = (0, Vec::new());
+        *ranges = (0, SyntaxRanges::default());
         self.syntax_prop_any
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -9691,14 +9664,7 @@ impl TextPropertyTable {
                 if let Ok(mut guard) = self.syntax_prop_ranges.lock()
                     && guard.0 == self.syntax_prop_tick + 1
                 {
-                    for (start, end) in guard.1.iter_mut() {
-                        if *start >= pos {
-                            *start = start.add_len(len);
-                            *end = end.add_len(len);
-                        } else if *end > pos {
-                            *end = end.add_len(len);
-                        }
-                    }
+                    guard.1.insert(pos, len);
                 }
                 self.intervals.add_length_to_ancestors(
                     Some(interval),
