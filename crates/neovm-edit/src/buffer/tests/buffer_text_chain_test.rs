@@ -253,3 +253,39 @@ fn markers_follow_random_edits_like_a_full_walk() {
         }
     }
 }
+
+/// The markers an edit has passed are not walked by all the edits after it,
+/// wherever they were when the first edit collected them.
+#[test]
+fn edits_moving_forward_leave_the_markers_behind() {
+    use crate::buffer::{CharLen, EmacsByteLen, InsertionType, TextPositionAnchor};
+
+    let mut heap = TaggedHeap::new();
+    set_tagged_heap(&mut heap);
+    let bt = BufferText::new();
+    let extent = TextExtent::new(CharLen::new(1), EmacsByteLen::new(1));
+    for at in [0, 500, 5_000] {
+        for _ in 0..100 {
+            let marker = alloc_marker_for_test(&mut heap);
+            let anchor = TextPositionAnchor::from_usize(at, at);
+            unsafe { bt.register_marker(marker, BufferId(1), anchor, InsertionType::Before) };
+        }
+    }
+    let walked = |at: usize| {
+        let at = EmacsBytePos::new(at);
+        bt.adjust_markers_for_insert_extent(at, extent);
+        let storage = bt.storage.borrow();
+        let tail = storage.marker_tail.borrow();
+        tail.covering(at).map(<[_]>::len)
+    };
+    assert_eq!(walked(0), Some(300));
+    assert_eq!(walked(0), Some(300));
+    for at in 1..=20 {
+        walked(at);
+    }
+    assert_eq!(walked(21), Some(200));
+    for at in 600..=620 {
+        walked(at);
+    }
+    assert_eq!(walked(621), Some(100));
+}

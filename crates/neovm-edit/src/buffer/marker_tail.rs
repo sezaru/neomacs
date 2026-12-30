@@ -11,7 +11,11 @@ use neovm_value::tagged::header::MarkerObj;
 use super::position::EmacsBytePos;
 
 /// The fewest markers worth dropping when an edit moves forward.
-const TRIM_FLOOR: usize = 64;
+const TRIM_FLOOR: usize = 8;
+
+/// How many edits may walk markers that lie before them. Each trim reads the
+/// whole set, so it must stay rare next to the edits.
+const EDITS_PER_TRIM: u8 = 16;
 
 /// Exactly the chained markers whose byte position is at least `from`.
 ///
@@ -21,8 +25,8 @@ const TRIM_FLOOR: usize = 64;
 pub(super) struct MarkerTail {
     from: EmacsBytePos,
     markers: Vec<*mut MarkerObj>,
-    /// How large the set may grow before `from` follows the edits.
-    trim_at: usize,
+    /// Edits since the set was last filled or trimmed.
+    edits: u8,
     sweeps: Option<u64>,
 }
 
@@ -50,27 +54,28 @@ impl MarkerTail {
     pub(super) fn restart(&mut self, start: EmacsBytePos) -> &mut Vec<*mut MarkerObj> {
         self.markers.clear();
         self.from = start;
-        self.trim_at = TRIM_FLOOR;
+        self.edits = 0;
         self.sweeps = Some(marker_chain_sweeps());
         &mut self.markers
     }
 
-    /// Drop the markers before `start` once the set has grown.
+    /// Count an edit at `start`, and now and then drop the markers before it.
     ///
     /// # Safety
     /// The set is known, so its markers are live.
     pub(super) unsafe fn follow(&mut self, start: EmacsBytePos) {
         debug_assert!(self.holds(start));
-        if self.markers.len() < self.trim_at {
+        if self.markers.len() < TRIM_FLOOR || start == self.from {
             return;
         }
-        if start > self.from {
+        self.edits += 1;
+        if self.edits == EDITS_PER_TRIM {
+            self.edits = 0;
             self.markers
                 // SAFETY: the caller's contract; one position is read.
                 .retain(|&marker| unsafe { (*marker).data.bytepos } >= start);
             self.from = start;
         }
-        self.trim_at = TRIM_FLOOR.max(self.markers.len() * 2);
     }
 
     pub(super) fn added(&mut self, marker: *mut MarkerObj, data: &LispMarker) {
