@@ -61,31 +61,6 @@ fn is_leap_year(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
-/// Days in each month for a given year.
-fn days_in_month(y: i64, m: u32) -> u32 {
-    match m {
-        1 => 31,
-        2 => {
-            if is_leap_year(y) {
-                29
-            } else {
-                28
-            }
-        }
-        3 => 31,
-        4 => 30,
-        5 => 31,
-        6 => 30,
-        7 => 31,
-        8 => 31,
-        9 => 30,
-        10 => 31,
-        11 => 30,
-        12 => 31,
-        _ => 30,
-    }
-}
-
 fn days_in_year(y: i64) -> i32 {
     if is_leap_year(y) { 366 } else { 365 }
 }
@@ -125,79 +100,50 @@ fn iso_week_year_and_number(tm: &BrokenDownTime) -> (i64, i32) {
 /// broken-down UTC time fields.  No external crate needed.
 #[doc(hidden)]
 pub fn unix_to_broken_down(timestamp: i64) -> BrokenDownTime {
-    // Handle negative timestamps (before epoch).
-    let remaining = timestamp;
-    let second_of_day;
-    let mut day_count; // days since epoch (can be negative)
+    let days = timestamp.div_euclid(86_400);
+    let second_of_day = timestamp.rem_euclid(86_400) as u32;
+    // 1970-01-01 was a Thursday (4).
+    let weekday = (days + 4).rem_euclid(7) as u32;
 
-    if remaining >= 0 {
-        day_count = remaining / 86400;
-        second_of_day = (remaining % 86400) as u32;
+    // Howard Hinnant's `civil_from_days`: years start in March, so the leap
+    // day is the last day of a year and 400 of them are one era.
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * march_month + 2) / 5 + 1) as u32;
+    let (month, next_year) = if march_month < 10 {
+        (march_month as u32 + 3, 0)
     } else {
-        // For negative timestamps, adjust so second_of_day is non-negative.
-        day_count = (remaining - 86399) / 86400; // floor division
-        let rem = remaining - day_count * 86400;
-        second_of_day = rem as u32;
-    }
-
-    let hour = second_of_day / 3600;
-    let minute = (second_of_day % 3600) / 60;
-    let second = second_of_day % 60;
-
-    // Weekday: 1970-01-01 was a Thursday (4).
-    let weekday = ((day_count % 7 + 4 + 7) % 7) as u32; // 0=Sunday
-
-    // Convert day_count to year/month/day.
-    // day_count is days since 1970-01-01.
-    let mut year: i64 = 1970;
-
-    if day_count >= 0 {
-        loop {
-            let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-            if day_count < days_in_year {
-                break;
-            }
-            day_count -= days_in_year;
-            year += 1;
-        }
+        (march_month as u32 - 9, 1)
+    };
+    let year = era * 400 + year_of_era + next_year;
+    let yearday = if month > 2 {
+        day_of_year + 59 + i64::from(is_leap_year(year))
     } else {
-        loop {
-            year -= 1;
-            let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-            day_count += days_in_year;
-            if day_count >= 0 {
-                break;
-            }
-        }
-    }
-
-    let yearday = day_count as u32;
-
-    // Now day_count is the 0-based day within `year`.
-    let mut month = 1u32;
-    let mut remaining_days = day_count as u32;
-    loop {
-        let dim = days_in_month(year, month);
-        if remaining_days < dim {
-            break;
-        }
-        remaining_days -= dim;
-        month += 1;
-        if month > 12 {
-            break;
-        }
-    }
-    let day = remaining_days + 1;
+        day_of_year - 306
+    } as u32;
 
     BrokenDownTime {
         year,
         month,
         day,
-        hour,
-        minute,
-        second,
+        hour: second_of_day / 3600,
+        minute: second_of_day % 3600 / 60,
+        second: second_of_day % 60,
         weekday,
         yearday,
+    }
+}
+
+impl BrokenDownTime {
+    /// Whether the year fits the `int` that a C `struct tm` counts from 1900.
+    #[doc(hidden)]
+    pub fn fits_c_time(&self) -> bool {
+        i32::try_from(self.year - 1900).is_ok()
     }
 }
 
@@ -870,5 +816,9 @@ impl BrokenDownTime {
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn weekday(&self) -> u32 {
         self.weekday
+    }
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn yearday(&self) -> u32 {
+        self.yearday
     }
 }

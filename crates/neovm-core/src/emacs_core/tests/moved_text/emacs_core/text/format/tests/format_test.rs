@@ -480,6 +480,38 @@ fn broken_down_2024() {
 }
 
 #[test]
+fn broken_down_days_follow_each_other() {
+    crate::test_utils::init_test_tracing();
+    let leap = |year: i64| (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let first = -900 * 366;
+    let mut previous = unix_to_broken_down(first * 86_400);
+    for day in first + 1..900 * 366 {
+        let tm = unix_to_broken_down(day * 86_400 + 1);
+        assert_eq!(tm.weekday(), (previous.weekday() + 1) % 7);
+        if tm.day() == 1 {
+            let last = match previous.month() {
+                2 => 28 + u32::from(leap(previous.year())),
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            assert_eq!(previous.day(), last);
+        } else {
+            assert_eq!(tm.day(), previous.day() + 1);
+            assert_eq!(tm.month(), previous.month());
+        }
+        if (tm.month(), tm.day()) == (1, 1) {
+            assert_eq!((previous.month(), previous.day()), (12, 31));
+            assert_eq!(tm.year(), previous.year() + 1);
+            assert_eq!(tm.yearday(), 0);
+        } else {
+            assert_eq!(tm.year(), previous.year());
+            assert_eq!(tm.yearday(), previous.yearday() + 1);
+        }
+        previous = tm;
+    }
+}
+
+#[test]
 fn format_time_string_r_directive_matches_gnu() {
     crate::test_utils::init_test_tracing();
     // %r expands to the 12-hour clock with AM/PM (C-locale "%I:%M:%S %p").

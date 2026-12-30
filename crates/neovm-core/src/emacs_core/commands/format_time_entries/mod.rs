@@ -59,6 +59,12 @@ pub(crate) fn builtin_format_time_string_in_context(
         .map(|name| neovm_value::emacs_char::to_utf8_lossy(name.as_bytes()))
         .unwrap_or_default();
     let tm = unix_to_broken_down(timestamp.saturating_add(offset_secs));
+    if !tm.fits_c_time() {
+        return Err(signal(
+            LispCondition::Error,
+            vec![Value::string("Specified time is not representable")],
+        ));
+    }
     let formatted = format_time(&format_str, &tm, timestamp, offset_secs, &zone_name, nanos);
     Ok(Value::string(formatted))
 }

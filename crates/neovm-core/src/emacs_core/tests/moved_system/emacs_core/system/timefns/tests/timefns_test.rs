@@ -2305,6 +2305,23 @@ fn format_time_string_keeps_nanoseconds_for_every_time_form() {
 }
 
 #[test]
+fn format_time_string_of_a_far_year_answers_at_once() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(mapcar (lambda (time)
+                       (condition-case err
+                           (format-time-string "%Y-%m-%d %H:%M:%S %j %a" time t)
+                         (error err)))
+                     (list 67768036191676799 67768036191676800
+                           -67768040609740800 -67768040609740801
+                           most-positive-fixnum 32503680000))"#
+        ),
+        r#"OK ("2147485547-12-31 23:59:59 365 Wed" (error "Specified time is not representable") "-2147481748-01-01 00:00:00 001 Thu" (error "Specified time is not representable") (error "Specified time is not representable") "3000-01-01 00:00:00 001 Wed")"#
+    );
+}
+
+#[test]
 fn format_time_string_pads_numbers_like_gnu() {
     crate::test_utils::init_test_tracing();
     assert_eq!(
