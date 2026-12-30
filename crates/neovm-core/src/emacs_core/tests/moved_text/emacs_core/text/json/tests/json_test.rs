@@ -400,3 +400,17 @@ fn json_serialize_cons_objects_report_list_errors_like_gnu() {
     );
     assert_eq!(signal_of("(list :a 1)"), "OK circular-list");
 }
+
+#[test]
+fn an_unfinished_number_signals_the_place_that_was_read() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(mapcar (lambda (s) (condition-case e (json-parse-string s) (error e)))
+                       '("-" "-x" "1." "1.x" "1e" "1e+" "1e+]" "[-\n1]" "[1.5,-,2]" "-0" "1.25e+2"))"#
+        ),
+        "OK ((json-end-of-file 1 nil 1) (json-parse-error 1 nil 2) (json-end-of-file 1 nil 2) \
+         (json-parse-error 1 nil 3) (json-end-of-file 1 nil 2) (json-end-of-file 1 nil 3) \
+         (json-parse-error 1 nil 4) (json-parse-error 2 nil 3) (json-parse-error 1 nil 7) 0 125.0)"
+    );
+}

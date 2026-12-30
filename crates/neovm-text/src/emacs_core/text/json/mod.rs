@@ -777,6 +777,16 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    /// Read a byte that has to be a digit.
+    fn consume_digit(&mut self) -> Result<u8, Flow> {
+        let digit = self.consume()?;
+        if digit.is_ascii_digit() {
+            Ok(digit)
+        } else {
+            Err(self.signal_at_pos(JsonError::Parse))
+        }
+    }
+
     /// Read the next byte if one is available, advancing the cursor, mirroring
     /// GNU `json_input_get_if_possible`.  Returns `None` at end of input.
     fn consume_if_possible(&mut self) -> Option<u8> {
@@ -1104,17 +1114,7 @@ impl<'a> JsonParser<'a> {
         let mut is_float = false;
 
         // After an optional leading minus, an integer part is required.
-        let first_digit = if c == b'-' {
-            match self.peek() {
-                Some(b) if b.is_ascii_digit() => {
-                    self.advance();
-                    b
-                }
-                _ => return Err(self.signal_at_pos(JsonError::Parse)),
-            }
-        } else {
-            c
-        };
+        let first_digit = if c == b'-' { self.consume_digit()? } else { c };
 
         // Integer part: a single 0, or 1-9 followed by more digits.
         if first_digit != b'0' {
@@ -1131,16 +1131,13 @@ impl<'a> JsonParser<'a> {
         if self.peek() == Some(b'.') {
             is_float = true;
             self.advance();
-            let frac_start = self.pos;
+            self.consume_digit()?;
             while let Some(b) = self.peek() {
                 if b.is_ascii_digit() {
                     self.advance();
                 } else {
                     break;
                 }
-            }
-            if self.pos == frac_start {
-                return Err(self.signal_at_pos(JsonError::Parse));
             }
         }
 
@@ -1151,16 +1148,13 @@ impl<'a> JsonParser<'a> {
             if let Some(b'+') | Some(b'-') = self.peek() {
                 self.advance();
             }
-            let exp_start = self.pos;
+            self.consume_digit()?;
             while let Some(b) = self.peek() {
                 if b.is_ascii_digit() {
                     self.advance();
                 } else {
                     break;
                 }
-            }
-            if self.pos == exp_start {
-                return Err(self.signal_at_pos(JsonError::Parse));
             }
         }
 
