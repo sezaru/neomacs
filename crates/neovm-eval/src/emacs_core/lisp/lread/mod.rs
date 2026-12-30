@@ -1252,19 +1252,20 @@ fn locate_file_with_path_and_suffixes(
 
     let absolute =
         neovm_value::system_vocab::file_names::file_name_absolute_bytes_p(filename.as_bytes());
-    if absolute || path.is_empty() {
-        let expanded = locate_file_expand_name(eval, filename, None)?;
-        for suffix in &effective_suffixes {
-            let candidate_lisp = append_lisp_file_name_suffix(&expanded, suffix);
-            if candidate_matches_openp(eval, predicate, &candidate_lisp)? {
-                return Ok(Some(candidate_lisp));
-            }
-        }
-        return Ok(None);
-    }
+    let directories: Vec<Option<&LispString>> = if absolute || path.is_empty() {
+        vec![None]
+    } else {
+        path.iter().map(Some).collect()
+    };
+    let verbatim = path.is_empty() && absolute && !filename.as_bytes().starts_with(b"~");
 
-    for dir in path {
-        let base = locate_file_expand_name(eval, filename, Some(dir))?;
+    for dir in directories {
+        let base = if verbatim {
+            filename.clone()
+        } else {
+            locate_file_expand_name(eval, filename, dir)?
+        };
+        let base = without_file_name_quote(base);
         for suffix in &effective_suffixes {
             let candidate_lisp = append_lisp_file_name_suffix(&base, suffix);
             if candidate_matches_openp(eval, predicate, &candidate_lisp)? {
@@ -1274,6 +1275,16 @@ fn locate_file_with_path_and_suffixes(
     }
 
     Ok(None)
+}
+
+fn without_file_name_quote(name: LispString) -> LispString {
+    match name.as_bytes().strip_prefix(b"/:") {
+        Some(rest) if !rest.is_empty() && name.is_multibyte() => {
+            LispString::from_emacs_bytes(rest.to_vec())
+        }
+        Some(rest) if !rest.is_empty() => LispString::from_unibyte(rest.to_vec()),
+        _ => name,
+    }
 }
 
 fn locate_file_expand_name(
@@ -1310,30 +1321,38 @@ fn candidate_matches_openp(
     predicate: Option<&Value>,
     candidate: &LispString,
 ) -> Result<bool, Flow> {
-    // GNU `openp' encodes the candidate before it opens or tests it.
-    let path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, candidate)?;
-    let Some(predicate) = predicate else {
-        return Ok(readable_non_directory_candidate(&path));
-    };
-    if predicate.is_nil() {
-        return Ok(readable_non_directory_candidate(&path));
-    }
-    if predicate.is_t() {
-        return Ok(readable_non_directory_candidate(&path));
-    }
-
-    if let Some(mask) = predicate.as_fixnum() {
+    if let Some(mask) = predicate.and_then(|value| value.as_fixnum()) {
+        let path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, candidate)?;
         return Ok(integer_access_predicate_matches(&path, mask));
     }
 
-    let result = eval.funcall_general(*predicate, vec![Value::heap_string(candidate.clone())])?;
+    let ask = |eval: &mut super::eval::Context, function: Value| {
+        eval.funcall_general(function, vec![Value::heap_string(candidate.clone())])
+    };
+    let Some(predicate) = predicate.filter(|value| !value.is_nil() && !value.is_t()) else {
+        let handler = eval.funcall_general(
+            Value::symbol("find-file-name-handler"),
+            vec![
+                Value::heap_string(candidate.clone()),
+                Value::symbol("file-exists-p"),
+            ],
+        )?;
+        if !handler.is_nil() {
+            return Ok(ask(eval, Value::symbol("file-readable-p"))?.is_truthy());
+        }
+        // GNU `openp' encodes the candidate before it opens or tests it.
+        let path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, candidate)?;
+        return Ok(readable_non_directory_candidate(&path));
+    };
+
+    let result = ask(eval, *predicate)?;
     if result.is_nil() {
         return Ok(false);
     }
     if eq_value(&result, &Value::symbol("dir-ok")) {
         return Ok(true);
     }
-    Ok(!candidate_is_directory(&path))
+    Ok(ask(eval, Value::symbol("file-directory-p"))?.is_nil())
 }
 
 fn readable_non_directory_candidate(path: &std::path::Path) -> bool {
@@ -1341,10 +1360,6 @@ fn readable_non_directory_candidate(path: &std::path::Path) -> bool {
         Ok(meta) => !meta.is_dir(),
         Err(_) => false,
     }
-}
-
-fn candidate_is_directory(path: &std::path::Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 fn integer_access_predicate_matches(path: &std::path::Path, mask: i64) -> bool {

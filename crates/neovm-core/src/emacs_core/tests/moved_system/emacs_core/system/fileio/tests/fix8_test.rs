@@ -598,3 +598,53 @@ fn verify_visited_file_modtime_hands_its_argument_to_the_handler_like_gnu() {
         "OK \"((nil) (#<buffer io-visiting>))\""
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn locate_file_internal_unquotes_names_and_asks_handlers_like_gnu() {
+    let src = r#"(let* ((d (file-name-as-directory (file-truename (make-temp-file "x" t))))
+       (quoted (concat "/:" d))
+       (file-name-handler-alist
+        (cons (cons "\\`/far:"
+                    (lambda (operation &rest args)
+                      (let* ((file-name-handler-alist nil)
+                             (near (lambda (a)
+                                     (if (and (stringp a) (string-prefix-p "/far:" a))
+                                         (substring a 5)
+                                       a)))
+                             (r (apply operation (mapcar near args))))
+                        (if (eq operation 'expand-file-name) (concat "/far:" r) r))))
+              file-name-handler-alist))
+       (strip (lambda (r) (and r (string-replace d "D/" r)))))
+  (unwind-protect
+      (progn
+        (write-region "" nil (concat d "a.el") nil 0)
+        (list
+         (mapcar
+          (lambda (predicate)
+            (let ((default-directory quoted))
+              (list
+               (funcall strip (locate-file-internal "a" nil '("" ".el") predicate))
+               (funcall strip (locate-file-internal "a" '(nil) '("" ".el") predicate))
+               (funcall strip (locate-file-internal "a" (list d) '("" ".el") predicate))
+               (funcall strip (locate-file-internal "a" (list quoted) '("" ".el") predicate))
+               (funcall strip (locate-file-internal (concat quoted "a") nil '(".el") predicate))
+               (funcall strip (locate-file-internal "a" (list (concat "/far:" d)) '(".el")
+                                                    predicate)))))
+          '(nil t 4 1 file-readable-p))
+         (funcall strip (locate-file-internal (concat d "../" (file-name-nondirectory
+                                                               (directory-file-name d))
+                                                      "/a.el")
+                                              (list d)))
+         (string= (locate-file-internal (concat d "./a.el") nil) (concat d "./a.el"))))
+    (delete-directory d t)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        concat!(
+            "OK (((\"D/a.el\" \"D/a.el\" \"D/a.el\" \"D/a.el\" \"D/a.el\" \"/far:D/a.el\") (\"D/a.el\"",
+            " \"D/a.el\" \"D/a.el\" \"D/a.el\" \"D/a.el\" \"/far:D/a.el\") (\"D/a.el\" \"D/a.el\"",
+            " \"D/a.el\" \"D/a.el\" \"D/a.el\" nil) (nil nil nil nil nil nil) (\"D/a.el\" \"D/a.el\"",
+            " \"D/a.el\" \"D/a.el\" \"D/a.el\" \"/far:D/a.el\")) \"D/a.el\" t)"
+        )
+    );
+}
