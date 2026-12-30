@@ -2195,6 +2195,11 @@ impl<'a> Reader<'a> {
     #[doc(hidden)]
     pub fn read_form(&mut self) -> Result<Value, ReadError> {
         self.skip_ws_and_comments();
+        self.read_form_here()
+    }
+
+    /// Read the form whose first character is at the cursor.
+    fn read_form_here(&mut self) -> Result<Value, ReadError> {
         // Record the byte position before reading — used by symbol positioning
         // to tag symbols with their source offset (mirrors GNU read0).
         let form_start = self.pos;
@@ -2483,7 +2488,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 Some(_) => {
-                    let item = reader.read_form()?;
+                    let item = reader.read_form_here()?;
                     push_scratch_gc_root(item);
                     items.push(item);
                 }
@@ -2573,7 +2578,7 @@ impl<'a> Reader<'a> {
                     return Ok(items);
                 }
                 Some(_) => {
-                    let item = reader.read_form()?;
+                    let item = reader.read_form_here()?;
                     push_scratch_gc_root(item);
                     items.push(item);
                 }
@@ -2623,6 +2628,10 @@ impl<'a> Reader<'a> {
                         break;
                     }
                     p += 1;
+                }
+                if buf.is_empty() {
+                    // Room for the terminator the string gets.
+                    buf.reserve_exact(p + 1);
                 }
                 buf.extend_from_slice(&run[..p]);
                 p
