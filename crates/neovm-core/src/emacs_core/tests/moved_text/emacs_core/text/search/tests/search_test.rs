@@ -1485,16 +1485,18 @@ fn backward_regexp_search_propertizes_no_further_than_it_reads() {
                     (re-search-backward "x\\b" nil t)
                     (re-search-backward "^\\s-*$" nil t)
                     (re-search-backward "x\\_>" nil t 2)
+                    (re-search-backward "\\sw\\_>" nil t 3)
+                    (re-search-forward "\\sw\\_>" nil t -2)
                     (posix-search-backward "\\sw\\_>" nil t)))
       (dolist (at '(3000 3008))
         (goto-char at) (insert "x") (syntax-propertize (point)) (delete-char -1)
-        (setq log nil)
+        (setq log nil) (set-match-data '(1 1))
         (let ((value (eval form t)))
           (push (list value (point) (match-beginning 0) (< syntax-propertize--done 3010) (length log)) out))))
     (nreverse out)))"#,
     );
     assert_eq!(
         result,
-        "OK ((nil 3000 9 t 0) (t 3008 3006 t 0) (2999 2999 2999 t 0) (3005 3005 3005 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0) (nil 3000 3005 t 0) (nil 3008 3005 t 0) (2988 2988 2988 t 0) (2988 2988 2988 t 0) (2990 2990 2990 t 0) (2990 2990 2990 t 0) (2968 2968 2968 t 0) (2968 2968 2968 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0))"
+        "OK ((nil 3000 1 t 0) (t 3008 3006 t 0) (2999 2999 2999 t 0) (3005 3005 3005 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0) (nil 3000 1 t 0) (nil 3008 1 t 0) (2988 2988 2988 t 0) (2988 2988 2988 t 0) (2990 2990 2990 t 0) (2990 2990 2990 t 0) (2968 2968 2968 t 0) (2968 2968 2968 t 0) (2985 2985 2985 nil 1) (2988 2988 2988 t 0) (2988 2988 2988 nil 1) (2997 2997 2997 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0))"
     );
 }

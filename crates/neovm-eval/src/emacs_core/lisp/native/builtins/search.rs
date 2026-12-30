@@ -1569,7 +1569,9 @@ fn prepare_buffer_regexp_search(
                 .map_err(regex_error_signal)?
             };
             let reads_after_point = regexp_reads_after_match(&compiled);
-            if dependency.is_buffer_syntax_dependent() && reads_after_point && opts.steps == 1 {
+            // A further match lies before the start of the first one, so the
+            // first is the only one that can read what is behind point.
+            if dependency.is_buffer_syntax_dependent() && reads_after_point {
                 let point = start_char.max(1) as usize;
                 drop(compiled);
                 neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(eval, point)?;
