@@ -8043,6 +8043,18 @@ fn kill_all_local_variables_tells_the_watchers_before_the_bindings_go() {
 }
 
 #[test]
+fn cl_type_of_names_special_forms() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(mapcar (lambda (symbol) (cl-type-of (symbol-function symbol)))
+                     '(if let car setq apply))"
+        ),
+        "OK (special-form special-form primitive-function special-form primitive-function)"
+    );
+}
+
+#[test]
 fn message_log_keeps_the_lines_of_message_log_max() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

@@ -379,6 +379,12 @@ pub fn builtin_cl_type_of(args: &[Value]) -> EvalResult {
         ValueKind::Veclike(VecLikeType::TsNode) => "treesit-node",
         ValueKind::Veclike(VecLikeType::HashTable) => "hash-table",
         ValueKind::Veclike(VecLikeType::Obarray) => "obarray",
+        ValueKind::Subr(_) | ValueKind::Veclike(VecLikeType::Subr)
+            if super::subr_info::subr_dispatch_kind_from_value(&args[0])
+                == Some(neovm_value::tagged::header::SubrDispatchKind::SpecialForm) =>
+        {
+            "special-form"
+        }
         ValueKind::Subr(_) | ValueKind::Veclike(VecLikeType::Subr) => "primitive-function",
         ValueKind::Veclike(VecLikeType::Lambda) | ValueKind::Veclike(VecLikeType::Macro) => {
             "interpreted-function"
