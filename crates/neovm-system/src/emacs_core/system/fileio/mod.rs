@@ -459,8 +459,9 @@ enum FileWriteMode {
     Seek(u64),
     /// `O_WRONLY | O_CREAT | O_EXCL` — used by `write-region` when MUSTBENEW is
     /// `excl`.  Fails with `ErrorKind::AlreadyExists` (EEXIST) if the file
-    /// already exists, matching GNU's `open_flags |= O_EXCL`.
-    Excl,
+    /// already exists, matching GNU's `open_flags |= O_EXCL`.  The contents
+    /// start at this offset.
+    Excl(u64),
 }
 
 /// The three meanings GNU assigns to `write-region`'s VISIT argument.
@@ -575,7 +576,7 @@ fn write_bytes_to_file_with_mode(
         FileWriteMode::Seek(_) => {
             options.create(true);
         }
-        FileWriteMode::Excl => {
+        FileWriteMode::Excl(_) => {
             // `create_new` maps to O_CREAT | O_EXCL.
             options.create_new(true);
         }
@@ -585,7 +586,7 @@ fn write_bytes_to_file_with_mode(
         reason = "GNU file or process primitive: writes, copies, or moves the user-named destination with GNU semantics; not the artifact seam."
     )]
     let mut file = options.open(filename)?;
-    if let FileWriteMode::Seek(offset) = mode {
+    if let FileWriteMode::Seek(offset) | FileWriteMode::Excl(offset @ 1..) = mode {
         file.seek(SeekFrom::Start(offset))?;
     }
     file.write_all(content)?;
@@ -2402,7 +2403,7 @@ pub fn delete_file_compat(filename: &str) -> Result<(), Flow> {
     match delete_file(filename) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(signal_file_io_path(err, "Deleting", filename)),
+        Err(err) => Err(signal_file_io_path(err, "Removing old name", filename)),
     }
 }
 
@@ -2410,7 +2411,11 @@ fn delete_file_compat_path(path: &Path, path_value: Value) -> Result<(), Flow> {
     match unlink_file_path(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(signal_file_action_error_value(err, "Deleting", path_value)),
+        Err(err) => Err(signal_file_action_error_value(
+            err,
+            "Removing old name",
+            path_value,
+        )),
     }
 }
 
@@ -7471,16 +7476,17 @@ fn write_region_without_handler(
     //               : !NILP (append) ? 0 : O_TRUNC;
     // `excl` forces an exclusive create (O_EXCL) that takes precedence over
     // APPEND; a pre-existing file then yields EEXIST -> `file-already-exists`.
-    let append_mode = if mustbenew_is_excl {
-        FileWriteMode::Excl
-    } else {
-        match args.get(3) {
-            Some(value) if value.is_fixnum() || value.is_char() => {
-                FileWriteMode::Seek(expect_file_offset(value)? as u64)
-            }
-            Some(value) if value.is_truthy() => FileWriteMode::Append,
-            _ => FileWriteMode::Truncate,
+    let offset = match args.get(3) {
+        Some(value) if value.is_fixnum() || value.is_char() => {
+            Some(expect_file_offset(value)? as u64)
         }
+        _ => None,
+    };
+    let append_mode = match offset {
+        _ if mustbenew_is_excl => FileWriteMode::Excl(offset.unwrap_or(0)),
+        Some(offset) => FileWriteMode::Seek(offset),
+        None if args.get(3).is_some_and(|value| value.is_truthy()) => FileWriteMode::Append,
+        None => FileWriteMode::Truncate,
     };
     let current_id = current_buffer_id_or_error(&eval.edit.buffers)?;
 

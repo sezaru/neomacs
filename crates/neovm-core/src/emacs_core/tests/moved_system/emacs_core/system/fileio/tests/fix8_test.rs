@@ -678,3 +678,38 @@ fn insert_file_contents_refuses_to_visit_or_replace_with_a_device() {
          \"abc\" \"\" \"not a regular file\" nil \"not a regular file\")"
     );
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn write_region_starts_a_new_file_at_the_given_offset() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((file (make-temp-name (expand-file-name "excl" temporary-file-directory))))
+          (unwind-protect
+              (list
+               (progn
+                 (write-region "ZZ" nil file 1 'quiet nil 'excl)
+                 (with-temp-buffer
+                   (insert-file-contents-literally file)
+                   (append (buffer-string) nil)))
+               (condition-case err
+                   (write-region "YY" nil file 1 'quiet nil 'excl)
+                 (error (car err))))
+            (delete-file file)))"#,
+    );
+    assert_eq!(result, "OK ((0 90 90) file-already-exists)");
+}
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn delete_file_internal_says_that_it_removes_the_name() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((dir (make-temp-file "dir" t)))
+          (unwind-protect
+              (condition-case err (delete-file-internal dir)
+                (error (list (nth 0 err) (nth 1 err) (equal (nth 3 err) dir))))
+            (delete-directory dir)))"#,
+    );
+    assert_eq!(result, "OK (file-error \"Removing old name\" t)");
+}
