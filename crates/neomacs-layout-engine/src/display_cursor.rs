@@ -13,7 +13,7 @@ use crate::window_output::{
 use neomacs_display_protocol::frame_glyphs::{CursorStyle, DisplaySlotId};
 use neomacs_display_protocol::glyph_matrix::{
     CursorAnchor, CursorDisplayCol, CursorOutputCol, Glyph, GlyphArea, GlyphProvenance, GlyphRow,
-    RowIndex, RowSlotPlan, VisualCol,
+    GlyphStringCursor, RowIndex, RowSlotPlan, VisualCol,
 };
 use neomacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use neovm_core::buffer::CharPos0;
@@ -678,7 +678,7 @@ impl CursorVisualColumnResolutionRequest {
             }
         }
 
-        let mut exact_buffer_match: Option<(u16, usize)> = None;
+        let mut exact_match: Option<ResolvedCursorSlot> = None;
         let mut nearest_after: Option<NearestAfterCandidate> = None;
         let mut replacement_candidate: Option<((bool, usize), u16, usize)> = None;
         let text_start_col = col_acc;
@@ -699,13 +699,13 @@ impl CursorVisualColumnResolutionRequest {
                     // scans right-to-left (last/rightmost visual glyph — first in
                     // logical RTL order — wins ties such as split ellipsis dots).
                     if charpos == point {
+                        exact_match = Some(ResolvedCursorSlot::BufferGlyph {
+                            col: col_acc,
+                            text_glyph,
+                        });
                         if !row.reversed_p {
-                            return Some(ResolvedCursorSlot::BufferGlyph {
-                                col: col_acc,
-                                text_glyph,
-                            });
+                            return exact_match;
                         }
-                        exact_buffer_match = Some((col_acc, text_glyph));
                     }
                     if charpos > point {
                         let is_better = match nearest_after {
@@ -727,12 +727,26 @@ impl CursorVisualColumnResolutionRequest {
                     }
                 }
                 GlyphProvenance::Str { source, index } => {
-                    if let Some((covered, takes_cursor)) =
-                        row.string_source(source).and_then(|entry| {
-                            Some((entry.covered_buffer_range()?, entry.takes_cursor()))
-                        })
+                    if let Some((covered, cursor)) = row
+                        .string_source(source)
+                        .and_then(|entry| Some((entry.covered_buffer_range()?, entry.cursor())))
                     {
                         let start = covered.start();
+                        // An integer `cursor` property is as good as a glyph
+                        // of its own for the positions it covers.
+                        if let GlyphStringCursor::Covers(positions) = cursor
+                            && start <= point
+                            && point - start <= positions as usize
+                        {
+                            exact_match = Some(ResolvedCursorSlot::ReplacementString {
+                                col: col_acc,
+                                text_glyph,
+                            });
+                            if !row.reversed_p {
+                                return exact_match;
+                            }
+                        }
+                        let takes_cursor = !cursor.is_none();
                         // Glyphs with a `cursor` property come first.
                         let rank = (!takes_cursor, index);
                         has_buffer_before_point |= start < point;
@@ -799,8 +813,8 @@ impl CursorVisualColumnResolutionRequest {
         // rather than None keeps a blank/EOL cursor out of the line-number
         // gutter (where the captured Text-index 0 would land it), matching GNU
         // set_cursor_from_row placing the cursor in the empty area after a row.
-        Some(if let Some((col, text_glyph)) = exact_buffer_match {
-            ResolvedCursorSlot::BufferGlyph { col, text_glyph }
+        Some(if let Some(slot) = exact_match {
+            slot
         } else if let Some((_, col, text_glyph)) = replacement_candidate {
             ResolvedCursorSlot::ReplacementString { col, text_glyph }
         } else if let Some(after) = nearest_after {

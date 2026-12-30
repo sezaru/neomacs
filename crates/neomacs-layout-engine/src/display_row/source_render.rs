@@ -65,7 +65,7 @@ use crate::window_output::{
     transition_text_window_row_with_limit,
 };
 use neomacs_display_protocol::glyph_matrix::{
-    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphType,
+    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphStringCursor, GlyphType,
 };
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::types::FaceId;
@@ -531,9 +531,15 @@ impl DisplayCurrentRowMutation for CursorStringSourcesMutation<'_> {
     fn apply(self, row: &mut GlyphRow) -> Self::Output {
         let cursor = Value::symbol(&crate::fixed_symbols::CURSOR_PROPERTY);
         row.mark_cursor_string_sources(self.first, |index| {
-            self.properties
+            let value = self
+                .properties
                 .get_property_at_char_pos(neovm_core::buffer::CharPos0::new(index), cursor)
-                .is_some_and(|value| !value.is_nil())
+                .filter(|value| !value.is_nil());
+            match value.map(|value| value.as_fixnum().map(u32::try_from)) {
+                None => GlyphStringCursor::None,
+                Some(Some(Ok(positions))) => GlyphStringCursor::Covers(positions),
+                Some(_) => GlyphStringCursor::AtString,
+            }
         });
     }
 }

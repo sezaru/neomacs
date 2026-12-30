@@ -985,6 +985,9 @@ fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
         // On the replaced text, and behind the text of a line with a string.
         (tag, 4, true),
         (integer, 4, true),
+        (tag, 5, true),
+        (integer, 5, true),
+        (integer, 6, true),
         (tag, 10, true),
         (before, 10, false),
         // The string follows on rows of its own.
@@ -1031,12 +1034,17 @@ fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
 fn a_scroll_keeps_the_cursor_on_strings_with_a_cursor_property() {
     let tag =
         "(put-text-property 44 47 'display (concat \"<\" (propertize \"t\" 'cursor t) \">\"))";
+    let integer =
+        "(put-text-property 44 47 'display (concat \"<\" (propertize \"t\" 'cursor 1) \">\"))";
     let before = "(overlay-put (make-overlay 48 48) 'before-string (propertize \"XY\" 'cursor t))";
     let before_integer =
         "(overlay-put (make-overlay 48 48) 'before-string (propertize \"XY\" 'cursor 1))";
     let at_end = "(overlay-put (make-overlay 50 50) 'before-string (propertize \"XY\" 'cursor t))";
     for (setup, point, reuses) in [
         (tag, 44, true),
+        (tag, 45, true),
+        (integer, 45, true),
+        (integer, 46, true),
         (tag, 48, true),
         (tag, 50, true),
         (before, 48, true),
@@ -1090,6 +1098,13 @@ fn a_cursor_property_picks_the_glyph_of_a_display_string() {
         ("(concat \"<tag\" (propertize \">\" 'cursor t))", 4, 4),
         ("(concat \"<t\" (propertize \"a\" 'cursor 1) \"g>\")", 4, 2),
         ("(concat \"<t\" (propertize \"a\" 'cursor 0) \"g>\")", 4, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 0) \"g>\")", 5, 5),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 1) \"g>\")", 5, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 1) \"g>\")", 6, 5),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 3) \"g>\")", 7, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 3) \"g>\")", 8, 6),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 6) \"g>\")", 10, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 6) \"g>\")", 3, -1),
         (
             "(concat \"<t\" (propertize \"a\" 'cursor nil) \"g>\")",
             4,
@@ -1322,6 +1337,8 @@ fn hidden_default_property_cursor_is_not_canonical() {
             .as_ref()
             .map(|cursor| (cursor.x, cursor.y, cursor.row, cursor.col))
     };
+    // GNU 31.2 shows it on the Y.
+    assert_eq!(position(&actual), Some((8, 0, 0, 1)));
     assert_eq!(position(&actual), position(expected));
     assert_eq!(
         actual.logical_cursor_dimensions,
