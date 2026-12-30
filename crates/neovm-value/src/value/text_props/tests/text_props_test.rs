@@ -717,7 +717,7 @@ fn disjoint_property_name_bucket_skips_the_exact_probe() {
     let colliding = Value::fixnum(130);
     let mut names = ConservativePropertyNames::default();
     names.observe(present);
-    for other in [1, 3, 4] {
+    for other in [4, 6, 8] {
         names.observe(Value::fixnum(other));
     }
 
