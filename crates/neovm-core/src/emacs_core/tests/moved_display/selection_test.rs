@@ -1,4 +1,4 @@
-use crate::window::DisplayFrameManagerExt;
+use crate::window::{DisplayFrameExt, DisplayFrameManagerExt};
 use neovm_eval::emacs_core::print::format_eval_result;
 use neovm_value::value::Value;
 
@@ -177,4 +177,53 @@ fn cross_frame_select_window_does_not_steal_the_next_physical_key() {
         ])
     );
     assert_eq!(eval.read_char().unwrap(), Value::fixnum('b' as i64));
+}
+
+/// GNU `do_switch_frame` calls `resize_mini_window` on the frame it leaves.
+#[test]
+fn leaving_a_frame_shrinks_a_mini_window_that_a_message_has_grown() {
+    for (setup, expected) in [
+        ("(setq resize-mini-windows 'grow-only)", 16.0),
+        ("(setq resize-mini-windows nil)", 48.0),
+        ("(setq resize-mini-windows t inhibit-redisplay t)", 48.0),
+        (
+            "(progn (setq resize-mini-windows t)
+                    (save-current-buffer
+                      (set-buffer (window-buffer (minibuffer-window)))
+                      (insert \" \")))",
+            16.0,
+        ),
+        (
+            "(progn (setq resize-mini-windows t)
+                    (save-current-buffer
+                      (set-buffer (window-buffer (minibuffer-window)))
+                      (insert \"one\\ntwo\")))",
+            48.0,
+        ),
+    ] {
+        let mut eval = crate::test_utils::new_context();
+        let buffer = eval.buffer_manager_mut().create_buffer("*scratch*");
+        eval.buffer_manager_mut().set_current(buffer);
+        let first = eval
+            .frame_manager_mut()
+            .create_frame("F1", 800, 600, buffer);
+        crate::emacs_core::terminal::pure::mark_selected_terminal_usable_for_test(&eval);
+        eval.eval_str(setup).expect(setup);
+        let frame = eval.frame_manager_mut().get_mut(first).unwrap();
+        frame.char_height = 16.0;
+        let mini = frame.minibuffer_leaf.as_mut().unwrap();
+        let mut bounds = *mini.bounds();
+        bounds.height = 48.0;
+        mini.set_bounds(bounds);
+        frame.sync_window_area_bounds();
+
+        eval.eval_str("(select-frame (make-terminal-frame '((name . \"second\"))))")
+            .expect("select the second frame");
+
+        let frame = eval.frame_manager().get(first).unwrap();
+        let mini = frame.minibuffer_leaf.as_ref().unwrap().bounds();
+        assert_eq!(mini.height, expected, "{setup}");
+        let root = frame.root_window().bounds();
+        assert_eq!(root.y + root.height, mini.y, "{setup}");
+    }
 }

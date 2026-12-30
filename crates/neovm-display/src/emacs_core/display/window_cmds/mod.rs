@@ -5829,6 +5829,47 @@ pub fn builtin_select_window(
     )
 }
 
+/// GNU `do_switch_frame` calls `resize_mini_window` on the frame it leaves,
+/// which no longer shows the message its mini-window may have grown for. A
+/// mini-window whose own text may need more than one line stays as it is.
+fn shrink_left_mini_window(eval: &mut neovm_eval::emacs_core::eval::Context, frame_id: FrameId) {
+    let grown_for_a_message = eval.frame_manager().get(frame_id).is_some_and(|frame| {
+        frame.minibuffer_leaf.as_ref().is_some_and(|mini| {
+            mini.bounds().height > frame.char_height.max(1.0)
+                && eval.active_minibuffer_window_id() != Some(mini.id())
+                && mini
+                    .buffer_id()
+                    .and_then(|buffer| eval.buffer_manager().get(buffer))
+                    .is_some_and(|buffer| {
+                        let columns = frame.width as f32 / frame.char_width.max(1.0);
+                        let chars = buffer.accessible_char_len().get();
+                        chars == 0
+                            || (chars as f32 * 2.0 < columns
+                                && buffer.text_props_is_empty()
+                                && buffer.overlays_are_face_only()
+                                && buffer
+                                    .buffer_string()
+                                    .chars()
+                                    .all(|c| c == ' ' || c.is_alphanumeric()))
+                    })
+        })
+    });
+    if !grown_for_a_message
+        || eval.is_redisplay_pass_active()
+        || eval
+            .special_variable_value_by_id(intern("inhibit-redisplay"))
+            .is_some_and(|value| value.is_truthy())
+        || eval
+            .special_variable_value_by_id(intern("resize-mini-windows"))
+            .is_none_or(|value| value.is_nil())
+    {
+        return;
+    }
+    eval.frame_manager_mut()
+        .force_resize_mini_window_to_one_line(frame_id);
+    eval.gnu_publish_mini_geometry_changed(frame_id);
+}
+
 /// Commit window/frame/buffer selection together before running Lisp hooks.
 /// Frame selection and input-driven frame switches share this transaction.
 pub(crate) fn select_window(
@@ -5865,7 +5906,7 @@ pub(crate) fn select_window(
             norecord.is_nil() || norecord.is_symbol_named("mark-for-redisplay", symbol_mode),
         );
     }
-    let (fid, record_selection, run_buffer_list_hook, frame_changed, reset_input_frame) = {
+    let (fid, record_selection, run_buffer_list_hook, left_frame, reset_input_frame) = {
         let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
         let selected_fid = ensure_selected_frame_id_in_state(frames, &mut buffers);
         // GNU `select_window' derives WINDOW_FRAME and selects that frame when
@@ -5932,7 +5973,8 @@ pub(crate) fn select_window(
     // Neither the selected-window note nor record_buffer above reads the
     // current buffer, and no Lisp runs between them and this switch.
     select_selected_window_buffer(eval, fid);
-    if frame_changed {
+    if let Some(left_frame) = left_frame {
+        shrink_left_mini_window(eval, left_frame);
         super::frame::sync_gui_frame_focus_redirects(eval)?;
         eval.sync_keyboard_terminal_owner();
     }
