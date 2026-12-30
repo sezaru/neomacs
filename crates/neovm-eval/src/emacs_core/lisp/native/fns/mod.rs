@@ -440,11 +440,10 @@ pub(crate) fn replace_buffer_region_lisp_string_in_manager(
     permit: &neovm_edit::buffer::ModificationPermit,
     range: TextEditRange,
     replacement: &neovm_value::heap_types::LispString,
-) -> Result<(), Flow> {
+) -> Result<neovm_edit::buffer::TextExtent, Flow> {
     buffers
         .replace_measured(permit, range, replacement)
-        .ok_or_else(|| signal("error", vec![Value::string("Selecting deleted buffer")]))?;
-    Ok(())
+        .ok_or_else(|| signal("error", vec![Value::string("Selecting deleted buffer")]))
 }
 
 /// (base64-encode-region START END &optional NO-LINE-BREAK)

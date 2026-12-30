@@ -122,8 +122,7 @@ impl TextExtent {
         self.chars
     }
 
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) const fn emacs_bytes(self) -> EmacsByteLen {
+    pub const fn emacs_bytes(self) -> EmacsByteLen {
         self.emacs_bytes
     }
 

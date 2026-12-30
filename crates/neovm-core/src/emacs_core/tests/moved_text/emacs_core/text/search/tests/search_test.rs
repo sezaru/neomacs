@@ -1392,3 +1392,18 @@ fn replace_match_in_a_multibyte_string_changes_case_in_a_plain_copy() {
         r#"OK (#("É1-X Ab-X cd-x" 4 5 (p 1) 9 10 (p 1) 10 12 (p 1)) #("AB-X Ab-X cd-x" 0 2 (p 1) 4 5 (p 1) 5 7 (p 1) 9 10 (p 1) 10 12 (p 1)) #("XÉ xé" 2 3 (p 1) 3 5 (q 2)) #("XÉ Xé xé" 0 2 (q 2) 2 3 (p 1) 3 5 (q 2) 5 6 (p 1) 6 8 (q 2)))"#
     );
 }
+
+#[test]
+fn replace_match_leaves_point_behind_text_of_another_representation() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (multi) (mapcar (lambda (new)
+  (with-temp-buffer (set-buffer-multibyte multi) (insert "abc def abc") (goto-char 1) (search-forward "c") (replace-match new)
+    (list (point) (append (buffer-string) nil) (match-end 0))))
+  '("é" "日" "xé" "\351\200" "y"))) '(nil t))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((4 (97 98 233 32 100 101 102 32 97 98 99) 4) (4 (97 98 229 32 100 101 102 32 97 98 99) 4) (5 (97 98 120 233 32 100 101 102 32 97 98 99) 5) (5 (97 98 233 128 32 100 101 102 32 97 98 99) 5) (4 (97 98 121 32 100 101 102 32 97 98 99) 4)) ((4 (97 98 233 32 100 101 102 32 97 98 99) 4) (4 (97 98 26085 32 100 101 102 32 97 98 99) 4) (5 (97 98 120 233 32 100 101 102 32 97 98 99) 5) (5 (97 98 4194281 4194176 32 100 101 102 32 97 98 99) 5) (4 (97 98 121 32 100 101 102 32 97 98 99) 4)))"
+    );
+}
