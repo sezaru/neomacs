@@ -424,6 +424,64 @@ fn treesit_search_subtree_string_predicate_returns_a_live_node() {
     );
 }
 
+/// The two missing braces are empty nodes that the parser made up. The results
+/// are those of Emacs 31.2.
+#[test]
+fn treesit_searches_visit_missing_nodes() {
+    let (mut eval, parser) = eval_with_json_parser(r#"{"a": [1, 2, {"b": 3]"#);
+    eval.set_variable("neomacs--parser", parser);
+    let result = eval
+        .eval_str(
+            "(let* ((root (treesit-parser-root-node neomacs--parser))
+                    (missing (lambda (node) (treesit-node-check node 'missing)))
+                    (inner (treesit-search-subtree root missing nil t))
+                    (outer (treesit-search-forward inner missing nil t))
+                    (last (treesit-search-subtree root missing t t))
+                    (number (treesit-search-subtree root \"number\" t)))
+               (list (treesit-node-type inner)
+                     (treesit-node-start inner)
+                     (treesit-node-type (treesit-node-parent inner))
+                     (treesit-node-eq outer last)
+                     (treesit-node-eq inner outer)
+                     (treesit-node-eq (treesit-search-forward number missing nil t) inner)
+                     (treesit-node-eq (treesit-search-forward outer missing t t) inner)
+                     (length (cdr (treesit-induce-sparse-tree root missing)))
+                     (treesit-subtree-stat root)))",
+        )
+        .expect("searches");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "(\"}\" 21 \"object\" t nil t t 2 (7 7 27))"
+    );
+}
+
+#[test]
+fn treesit_search_takes_a_thing_that_names_another_thing() {
+    let (mut eval, parser) = eval_with_json_parser(r#"{"a": [1, "b"]}"#);
+    eval.set_variable("neomacs--parser", parser);
+    let result = eval
+        .eval_str(
+            "(let ((treesit-thing-settings
+                    '((json (value (or scalar \"array\"))
+                            (scalar (or \"number\" (and \"string\" (not \"_content\"))))
+                            (loop loop))))
+                   (root (treesit-parser-root-node neomacs--parser)))
+               (list (treesit-node-type (treesit-search-subtree root 'value))
+                     (treesit-node-type (treesit-search-subtree root 'value t))
+                     (treesit-node-type
+                      (treesit-search-forward
+                       (treesit-search-subtree root \"number\") 'value))
+                     (treesit-search-subtree root 'undefined)
+                     (condition-case nil (treesit-search-subtree root 'loop)
+                       (error 'error))))",
+        )
+        .expect("searches");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "(\"string\" \"array\" \"string\" nil error)"
+    );
+}
+
 fn edit_only_nil_predicate(eval: &mut super::super::eval::Context) -> Value {
     eval.eval_str("(defalias 'neomacs--treesit-edit-only-p (lambda (_n) (insert \"x\") nil))")
         .expect("edit-only predicate");
@@ -2270,7 +2328,7 @@ fn treesit_pure_predicate_parser_rejects_lisp_and_cyclic_shapes() {
     for expr in pure_cases {
         let val = eval.eval_str(expr).expect("eval pure pred");
         assert!(
-            PurePredicate::try_parse(&eval, val).is_some(),
+            PurePredicate::try_parse(&eval, Value::symbol("json"), val).is_some(),
             "expected PurePredicate::try_parse to accept {expr}"
         );
     }
@@ -2288,7 +2346,7 @@ fn treesit_pure_predicate_parser_rejects_lisp_and_cyclic_shapes() {
     for expr in impure_cases {
         let val = eval.eval_str(expr).expect("eval impure pred");
         assert!(
-            PurePredicate::try_parse(&eval, val).is_none(),
+            PurePredicate::try_parse(&eval, Value::symbol("json"), val).is_none(),
             "expected PurePredicate::try_parse to reject {expr} so it takes the rooted &mut Context path"
         );
     }

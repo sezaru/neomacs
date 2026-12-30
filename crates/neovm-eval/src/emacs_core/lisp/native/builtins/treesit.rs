@@ -1492,24 +1492,63 @@ unsafe fn make_node_value_from_raw(
 /// the full predicate up front before matching any node, matching GNU
 /// `treesit_traverse_validate_predicate`, `src/treesit.c:4492-4587`).
 enum PurePredicate {
-    Regexp(Value),
+    Regexp(TypeRegexp),
     Builtin(TreesitBuiltinPredicate),
     Not(Box<PurePredicate>),
     Or(Vec<PurePredicate>),
     And(Vec<PurePredicate>),
 }
 
+/// A regexp over node types. A tree has a few hundred types and many thousand
+/// nodes, so the answer is kept per type, by the address of its static name.
+struct TypeRegexp {
+    pattern: Value,
+    seen: std::cell::RefCell<rustc_hash::FxHashMap<usize, bool>>,
+}
+
+impl TypeRegexp {
+    fn new(pattern: Value) -> Self {
+        Self {
+            pattern,
+            seen: std::cell::RefCell::default(),
+        }
+    }
+
+    fn matches(
+        &self,
+        eval: &super::eval::Context,
+        node: tree_sitter::Node<'_>,
+    ) -> Result<bool, Flow> {
+        let kind = node.kind();
+        let key = kind.as_ptr() as usize;
+        if let Some(&matched) = self.seen.borrow().get(&key) {
+            return Ok(matched);
+        }
+        let Some(pattern) = eval.lisp_string(self.pattern) else {
+            return Err(treesit_invalid_predicate(
+                "Unsupported tree-sitter predicate",
+                self.pattern,
+            ));
+        };
+        let matched = neovm_text::emacs_core::regex::predicate_match(pattern, kind)
+            .map_err(|err| treesit_invalid_predicate(err.to_string(), self.pattern))?;
+        self.seen.borrow_mut().insert(key, matched);
+        Ok(matched)
+    }
+}
+
 impl PurePredicate {
     const MAX_DEPTH: usize = 16;
     const MAX_NODES: usize = 256;
 
-    fn try_parse(eval: &super::eval::Context, predicate: Value) -> Option<Self> {
+    fn try_parse(eval: &super::eval::Context, language: Value, predicate: Value) -> Option<Self> {
         let mut budget = Self::MAX_NODES;
-        Self::try_parse_inner(eval, predicate, Self::MAX_DEPTH, &mut budget)
+        Self::try_parse_inner(eval, language, predicate, Self::MAX_DEPTH, &mut budget)
     }
 
     fn try_parse_inner(
         eval: &super::eval::Context,
+        language: Value,
         predicate: Value,
         max_depth: usize,
         budget: &mut usize,
@@ -1520,7 +1559,7 @@ impl PurePredicate {
         *budget -= 1;
 
         if eval.lisp_string(predicate).is_some() {
-            return Some(Self::Regexp(predicate));
+            return Some(Self::Regexp(TypeRegexp::new(predicate)));
         }
         // `TreesitBuiltinPredicate` is checked before `lookup_thing_definition`
         // in `predicate_matches_node`, so `named` and `anonymous` never consult
@@ -1530,7 +1569,13 @@ impl PurePredicate {
         {
             return Some(Self::Builtin(builtin));
         }
-        if max_depth == 0 || !predicate.is_cons() {
+        if max_depth == 0 {
+            return None;
+        }
+        if let Some(definition) = lookup_thing_definition(eval, language, predicate) {
+            return Self::try_parse_inner(eval, language, definition, max_depth - 1, budget);
+        }
+        if !predicate.is_cons() {
             return None;
         }
         let head = predicate.cons_car();
@@ -1547,6 +1592,7 @@ impl PurePredicate {
         while tail.is_cons() {
             items.push(Self::try_parse_inner(
                 eval,
+                language,
                 tail.cons_car(),
                 max_depth - 1,
                 budget,
@@ -1593,16 +1639,7 @@ impl PurePredicate {
             return Ok(false);
         }
         match self {
-            Self::Regexp(predicate) => {
-                let Some(pattern) = eval.lisp_string(*predicate) else {
-                    return Err(treesit_invalid_predicate(
-                        "Unsupported tree-sitter predicate",
-                        *predicate,
-                    ));
-                };
-                neovm_text::emacs_core::regex::predicate_match(pattern, node.kind())
-                    .map_err(|err| treesit_invalid_predicate(err.to_string(), *predicate))
-            }
+            Self::Regexp(regexp) => regexp.matches(eval, node),
             Self::Builtin(builtin) => Ok(builtin.matches_node(node)),
             Self::Not(inner) => Ok(!inner.matches(eval, node, named_only)?),
             Self::Or(items) => {
@@ -1721,27 +1758,23 @@ impl SparseWalkDriver<'_> {
         eval: &mut super::eval::Context,
         parser_id: u64,
         parser_value: Value,
-        node: tree_sitter::Node<'_>,
+        cursor: &mut tree_sitter::TreeCursor<'_>,
         depth: i64,
         share: WalkShare,
         payload: Value,
     ) -> Result<Value, Flow> {
-        let walk_children = |eval: &mut super::eval::Context,
-                             child_driver: &mut SparseWalkDriver<'_>|
+        let mut walk_children = |eval: &mut super::eval::Context,
+                                 child_driver: &mut SparseWalkDriver<'_>|
          -> Result<Value, Flow> {
-            for idx in 0..node.child_count() {
-                if let Some(child) = node.child(idx) {
-                    build_sparse_tree(
-                        eval,
-                        parser_id,
-                        parser_value,
-                        child,
-                        depth.saturating_sub(1),
-                        share,
-                        child_driver,
-                    )?;
-                }
-            }
+            build_sparse_children(
+                eval,
+                parser_id,
+                parser_value,
+                cursor,
+                depth,
+                share,
+                child_driver,
+            )?;
             Ok(Value::cons(payload, child_driver.take_reversed()))
         };
 
@@ -2037,14 +2070,11 @@ fn predicate_matches_node(
         return Ok(builtin.matches_node(node));
     }
 
-    if let Some(definition) = lookup_thing_definition(
-        eval,
-        parser_record_slot(parser_value, PARSER_SLOT_LANGUAGE)?,
-        predicate,
-    ) {
+    let language = parser_record_slot(parser_value, PARSER_SLOT_LANGUAGE)?;
+    if let Some(definition) = lookup_thing_definition(eval, language, predicate) {
         // Pure-Rust thing definitions evaluate via `&Context` (compile-time
         // impossible to call Lisp or GC), skipping per-node specpdl roots.
-        if let Some(pure) = PurePredicate::try_parse(eval, definition) {
+        if let Some(pure) = PurePredicate::try_parse(eval, language, definition) {
             return pure.matches(eval, node, named_only);
         }
         let root_scope = eval.save_specpdl_roots();
@@ -2094,7 +2124,7 @@ fn predicate_matches_node(
         // Pure-Rust boolean predicates evaluate via `&Context` without
         // touching `specpdl`. Cyclic, malformed, or Lisp-calling forms return
         // `None` from `PurePredicate::try_parse` and fall through below.
-        if let Some(pure) = PurePredicate::try_parse(eval, predicate) {
+        if let Some(pure) = PurePredicate::try_parse(eval, language, predicate) {
             return pure.matches(eval, node, named_only);
         }
         return match boolean_predicate {
@@ -2221,179 +2251,243 @@ fn predicate_matches_node(
     ))
 }
 
-fn first_child_for_search(
-    node: tree_sitter::Node<'_>,
-    forward: bool,
-    named_only: bool,
-) -> Option<tree_sitter::Node<'_>> {
-    if named_only {
-        let count = node.named_child_count();
-        if count == 0 {
-            None
-        } else if forward {
-            node.named_child(0)
-        } else {
-            node.named_child((count - 1) as u32)
-        }
-    } else {
-        let count = node.child_count();
-        if count == 0 {
-            None
-        } else if forward {
-            node.child(0)
-        } else {
-            node.child(count - 1)
-        }
-    }
+/// The predicate of a search: compiled when it can't call Lisp.
+enum SearchPredicate {
+    Pure(PurePredicate),
+    Lisp(Value),
 }
 
-fn sibling_for_search(
-    node: tree_sitter::Node<'_>,
-    forward: bool,
-    named_only: bool,
-) -> Option<tree_sitter::Node<'_>> {
-    match (forward, named_only) {
-        (true, true) => node.next_named_sibling(),
-        (true, false) => node.next_sibling(),
-        (false, true) => node.prev_named_sibling(),
-        (false, false) => node.prev_sibling(),
-    }
-}
-
-fn descend_to_leaf(mut node: tree_sitter::Node<'_>, forward: bool) -> tree_sitter::Node<'_> {
-    while let Some(child) = first_child_for_search(node, forward, false) {
-        node = child;
-    }
-    node
-}
-
-#[allow(clippy::too_many_arguments)] // tree-sitter traversal state is explicit and allocation-free
-fn search_subtree_impl<'tree>(
-    eval: &mut super::eval::Context,
+/// What stays the same during one tree search.
+struct TreeSearch {
     parser_id: u64,
     parser_value: Value,
-    node: tree_sitter::Node<'tree>,
-    predicate: Value,
-    forward: bool,
-    named_only: bool,
-    depth: i64,
-    skip_root: bool,
-    share: WalkShare,
-) -> Result<Option<tree_sitter::Node<'tree>>, Flow> {
-    if !skip_root
-        && predicate_matches_node(
-            eval,
-            parser_id,
-            parser_value,
-            node,
-            predicate,
-            named_only,
-            false,
-            share,
-        )?
-    {
-        return Ok(Some(node));
-    }
-    if depth == 0 {
-        return Ok(None);
-    }
-    let Some(mut child) = first_child_for_search(node, forward, named_only) else {
-        return Ok(None);
-    };
-    loop {
-        if let Some(found) = search_subtree_impl(
-            eval,
-            parser_id,
-            parser_value,
-            child,
-            predicate,
-            forward,
-            named_only,
-            depth - 1,
-            false,
-            share,
-        )? {
-            return Ok(Some(found));
-        }
-        let Some(next) = sibling_for_search(child, forward, false) else {
-            break;
-        };
-        child = next;
-    }
-    Ok(None)
-}
-
-fn search_forward_impl<'tree>(
-    eval: &mut super::eval::Context,
-    parser_id: u64,
-    parser_value: Value,
-    start: tree_sitter::Node<'tree>,
-    predicate: Value,
+    predicate: SearchPredicate,
     forward: bool,
     named_only: bool,
     share: WalkShare,
-) -> Result<Option<tree_sitter::Node<'tree>>, Flow> {
-    let mut current = start;
-    loop {
-        if let Some(sibling) = sibling_for_search(current, forward, named_only) {
-            let candidate = descend_to_leaf(sibling, forward);
-            if predicate_matches_node(
+}
+
+impl TreeSearch {
+    fn matches(
+        &self,
+        eval: &mut super::eval::Context,
+        node: tree_sitter::Node<'_>,
+    ) -> Result<bool, Flow> {
+        match &self.predicate {
+            SearchPredicate::Pure(pure) => pure.matches(eval, node, self.named_only),
+            SearchPredicate::Lisp(predicate) => predicate_matches_node(
                 eval,
-                parser_id,
-                parser_value,
-                candidate,
-                predicate,
-                named_only,
+                self.parser_id,
+                self.parser_value,
+                node,
+                *predicate,
+                self.named_only,
                 false,
-                share,
-            )? {
-                return Ok(Some(candidate));
+                self.share,
+            ),
+        }
+    }
+
+    fn goto_sibling(&self, cursor: &mut tree_sitter::TreeCursor<'_>, named_only: bool) -> bool {
+        loop {
+            let moved = if self.forward {
+                cursor.goto_next_sibling()
+            } else {
+                cursor.goto_previous_sibling()
+            };
+            if !moved || !named_only || cursor.node().is_named() {
+                return moved;
             }
-            current = candidate;
         }
-        if sibling_for_search(current, forward, named_only).is_some() {
-            continue;
-        }
-        let Some(parent) = current.parent() else {
-            return Ok(None);
+    }
+
+    /// Without such a child CURSOR stays where it is.
+    fn goto_child(&self, cursor: &mut tree_sitter::TreeCursor<'_>, named_only: bool) -> bool {
+        let moved = if self.forward {
+            cursor.goto_first_child()
+        } else {
+            cursor.goto_last_child()
         };
-        current = parent;
-        if predicate_matches_node(
-            eval,
-            parser_id,
-            parser_value,
-            current,
-            predicate,
-            named_only,
-            false,
-            share,
-        )? {
-            return Ok(Some(current));
+        if !moved {
+            return false;
+        }
+        if !named_only || cursor.node().is_named() || self.goto_sibling(cursor, true) {
+            return true;
+        }
+        cursor.goto_parent();
+        false
+    }
+
+    /// Leaves CURSOR on the match, or where it was when there is none.
+    fn subtree(
+        &self,
+        eval: &mut super::eval::Context,
+        cursor: &mut tree_sitter::TreeCursor<'_>,
+        depth: i64,
+    ) -> Result<bool, Flow> {
+        if self.matches(eval, cursor.node())? {
+            return Ok(true);
+        }
+        if depth == 0 || !self.goto_child(cursor, self.named_only) {
+            return Ok(false);
+        }
+        loop {
+            if self.subtree(eval, cursor, depth - 1)? {
+                return Ok(true);
+            }
+            if !self.goto_sibling(cursor, false) {
+                break;
+            }
+        }
+        cursor.goto_parent();
+        Ok(false)
+    }
+
+    /// Leaves CURSOR on the match, or anywhere when there is none.
+    fn onward(
+        &self,
+        eval: &mut super::eval::Context,
+        cursor: &mut tree_sitter::TreeCursor<'_>,
+    ) -> Result<bool, Flow> {
+        loop {
+            while !self.goto_sibling(cursor, self.named_only) {
+                if !cursor.goto_parent() {
+                    return Ok(false);
+                }
+                if self.matches(eval, cursor.node())? {
+                    return Ok(true);
+                }
+            }
+            while self.goto_child(cursor, false) {}
+            if self.matches(eval, cursor.node())? {
+                return Ok(true);
+            }
         }
     }
 }
 
+const TREESIT_RECURSION_LIMIT: usize = 1000;
+
+/// `None` when the predicate names a thing that isn't defined.
+fn search_predicate(
+    eval: &mut super::eval::Context,
+    parser_value: Value,
+    predicate: Value,
+) -> Result<Option<SearchPredicate>, Flow> {
+    let language = parser_record_slot(parser_value, PARSER_SLOT_LANGUAGE)?;
+    if let Some(pure) = PurePredicate::try_parse(eval, language, predicate) {
+        return Ok(Some(SearchPredicate::Pure(pure)));
+    }
+    let valid = validate_predicate_or_ignore_missing(eval, parser_value, predicate, true)?;
+    Ok(valid.then_some(SearchPredicate::Lisp(predicate)))
+}
+
+/// A cursor on NODE that knows NODE's parents, which one made by `Node::walk`
+/// doesn't.
+fn cursor_below_root<'tree>(
+    root: tree_sitter::Node<'tree>,
+    node: tree_sitter::Node<'tree>,
+) -> Option<tree_sitter::TreeCursor<'tree>> {
+    let mut cursor = root.walk();
+    move_cursor_down_to(&mut cursor, node, TREESIT_RECURSION_LIMIT).then_some(cursor)
+}
+
+fn move_cursor_down_to(
+    cursor: &mut tree_sitter::TreeCursor<'_>,
+    target: tree_sitter::Node<'_>,
+    limit: usize,
+) -> bool {
+    if limit == 0 {
+        return false;
+    }
+    let mut node = cursor.node();
+    if node == target {
+        return true;
+    }
+    let (start, end) = (target.start_byte(), target.end_byte());
+    // Going to a byte skips empty nodes.
+    let moved = (start != end && cursor.goto_first_child_for_byte(start).is_some())
+        || cursor.goto_first_child();
+    if !moved {
+        return false;
+    }
+    // Several siblings can hold TARGET's range when some of them are empty.
+    while node.start_byte() <= end {
+        if node.end_byte() >= end && move_cursor_down_to(cursor, target, limit - 1) {
+            return true;
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+        node = cursor.node();
+    }
+    cursor.goto_parent();
+    false
+}
+
+/// Depth, largest child count and number of nodes of NODE's subtree. A node
+/// without children has depth 1, as has one that only has leaves.
 fn subtree_stats(node: tree_sitter::Node<'_>) -> (i64, i64, i64) {
-    let child_count = node.child_count() as i64;
-    let mut max_depth = 1;
-    let mut max_width = child_count;
-    let mut count = 1;
-    for idx in 0..node.child_count() {
-        if let Some(child) = node.child(idx) {
-            let (child_depth, child_width, child_count) = subtree_stats(child);
-            max_depth = max_depth.max(child_depth + 1);
-            max_width = max_width.max(child_width);
-            count += child_count;
+    let mut cursor = node.walk();
+    let mut widths: Vec<i64> = Vec::new();
+    let (mut max_depth, mut max_width, mut count) = (1, 0, 1);
+    loop {
+        if cursor.goto_first_child() {
+            widths.push(1);
+            max_depth = max_depth.max(widths.len() as i64);
+        } else {
+            while !cursor.goto_next_sibling() {
+                let Some(width) = widths.pop() else {
+                    return (max_depth, max_width, count);
+                };
+                max_width = max_width.max(width);
+                cursor.goto_parent();
+            }
+            if let Some(width) = widths.last_mut() {
+                *width += 1;
+            }
+        }
+        count += 1;
+    }
+}
+
+/// Build the sparse trees of the children of CURSOR's node, and leave CURSOR
+/// where it was.
+fn build_sparse_children(
+    eval: &mut super::eval::Context,
+    parser_id: u64,
+    parser_value: Value,
+    cursor: &mut tree_sitter::TreeCursor<'_>,
+    depth: i64,
+    share: WalkShare,
+    driver: &mut SparseWalkDriver<'_>,
+) -> Result<(), Flow> {
+    if !cursor.goto_first_child() {
+        return Ok(());
+    }
+    loop {
+        build_sparse_tree(
+            eval,
+            parser_id,
+            parser_value,
+            cursor,
+            depth.saturating_sub(1),
+            share,
+            driver,
+        )?;
+        if !cursor.goto_next_sibling() {
+            break;
         }
     }
-    (max_depth, max_width, count)
+    cursor.goto_parent();
+    Ok(())
 }
 
 fn build_sparse_tree(
     eval: &mut super::eval::Context,
     parser_id: u64,
     parser_value: Value,
-    node: tree_sitter::Node<'_>,
+    cursor: &mut tree_sitter::TreeCursor<'_>,
     depth: i64,
     share: WalkShare,
     driver: &mut SparseWalkDriver<'_>,
@@ -2413,25 +2507,14 @@ fn build_sparse_tree(
     //   `out_slot` in O(1) on every `push_entry`.
     #[cfg(test)]
     record_sparse_tree_peak_specpdl(eval);
+    let node = cursor.node();
     let matched = driver.matches_node(eval, parser_id, parser_value, node, share)?;
 
     if !matched {
         // GNU visits children only when `limit > 0` (`src/treesit.c:4957`).
         // Zero and negative DEPTH match this node and do not walk downward.
         if depth > 0 {
-            for idx in 0..node.child_count() {
-                if let Some(child) = node.child(idx) {
-                    build_sparse_tree(
-                        eval,
-                        parser_id,
-                        parser_value,
-                        child,
-                        depth.saturating_sub(1),
-                        share,
-                        driver,
-                    )?;
-                }
-            }
+            build_sparse_children(eval, parser_id, parser_value, cursor, depth, share, driver)?;
         }
         return Ok(());
     }
@@ -2447,7 +2530,15 @@ fn build_sparse_tree(
     let payload = driver.apply_process_fn(eval, parser_id, node_value, epoch)?;
 
     let entry = if depth > 0 && node.child_count() > 0 {
-        driver.walk_matching_children(eval, parser_id, parser_value, node, depth, share, payload)?
+        driver.walk_matching_children(
+            eval,
+            parser_id,
+            parser_value,
+            cursor,
+            depth,
+            share,
+            payload,
+        )?
     } else {
         Value::cons(payload, Value::NIL)
     };
@@ -2489,7 +2580,8 @@ pub fn builtin_treesit_induce_sparse_tree(
         .ok_or_else(|| node_outdated_error(args[0]))?
         .value();
     let process_fn = args.get(2).copied().unwrap_or(Value::NIL);
-    let parsed_pure = PurePredicate::try_parse(eval, args[1]);
+    let language = parser_record_slot(parser_value, PARSER_SLOT_LANGUAGE)?;
+    let parsed_pure = PurePredicate::try_parse(eval, language, args[1]);
     if parsed_pure.is_none()
         && !validate_predicate_or_ignore_missing(eval, parser_value, args[1], true)?
     {
@@ -2513,7 +2605,7 @@ pub fn builtin_treesit_induce_sparse_tree(
             eval,
             handle.parser_id,
             parser_value,
-            root,
+            &mut root.walk(),
             depth,
             share,
             driver,
@@ -2888,7 +2980,8 @@ pub fn builtin_treesit_node_match_p(eval: &mut super::eval::Context, args: &[Val
         .parser(handle.parser_id)
         .ok_or_else(|| node_outdated_error(args[0]))?
         .value();
-    if PurePredicate::try_parse(eval, args[1]).is_none()
+    let language = parser_record_slot(parser_value, PARSER_SLOT_LANGUAGE)?;
+    if PurePredicate::try_parse(eval, language, args[1]).is_none()
         && !validate_predicate_or_ignore_missing(eval, parser_value, args[1], ignore_missing)?
     {
         return Ok(Value::NIL);
@@ -4090,11 +4183,9 @@ pub fn builtin_treesit_search_forward(
         .value();
     let forward = args.get(2).is_none_or(|value| value.is_nil());
     let named_only = args.get(3).is_none_or(|value| value.is_nil());
-    if PurePredicate::try_parse(eval, args[1]).is_none()
-        && !validate_predicate_or_ignore_missing(eval, parser_value, args[1], true)?
-    {
+    let Some(predicate) = search_predicate(eval, parser_value, args[1])? else {
         return Ok(Value::NIL);
-    }
+    };
     let mut share = walk_share(eval, handle.parser_id);
     let walk = parser_tree_clone(eval, handle.parser_id, args[0])?;
     // SAFETY: every `NodeEntry.raw` names the parser's current tree
@@ -4107,18 +4198,21 @@ pub fn builtin_treesit_search_forward(
             eval.push_specpdl_root(value);
         }
     }
-    let outcome = match search_forward_impl(
-        eval,
-        handle.parser_id,
+    let search = TreeSearch {
+        parser_id: handle.parser_id,
         parser_value,
-        start,
-        args[1],
+        predicate,
         forward,
         named_only,
         share,
-    )
-    .kinded()
-    {
+    };
+    let found = match cursor_below_root(walk.root_node(), start) {
+        Some(mut cursor) => search
+            .onward(eval, &mut cursor)
+            .map(|found| found.then(|| cursor.node())),
+        None => Ok(None),
+    };
+    let outcome = match found.kinded() {
         Ok(Some(node)) => match project_node_to_parser(eval, handle.parser_id, node, share) {
             Some(raw) => {
                 // Neomacs choice, not GNU. After an unguarded dotted reparse, GNU
@@ -4157,11 +4251,9 @@ pub fn builtin_treesit_search_subtree(
         value if value.is_nil() => 1000,
         value => expect_fixnum(&value)?,
     };
-    if PurePredicate::try_parse(eval, args[1]).is_none()
-        && !validate_predicate_or_ignore_missing(eval, parser_value, args[1], true)?
-    {
+    let Some(predicate) = search_predicate(eval, parser_value, args[1])? else {
         return Ok(Value::NIL);
-    }
+    };
     let mut share = walk_share(eval, handle.parser_id);
     let walk = parser_tree_clone(eval, handle.parser_id, args[0])?;
     // SAFETY: every `NodeEntry.raw` names the parser's current tree
@@ -4174,20 +4266,19 @@ pub fn builtin_treesit_search_subtree(
             eval.push_specpdl_root(value);
         }
     }
-    let outcome = match search_subtree_impl(
-        eval,
-        handle.parser_id,
+    let search = TreeSearch {
+        parser_id: handle.parser_id,
         parser_value,
-        start,
-        args[1],
+        predicate,
         forward,
         named_only,
-        depth,
-        false,
         share,
-    )
-    .kinded()
-    {
+    };
+    let mut cursor = start.walk();
+    let found = search
+        .subtree(eval, &mut cursor, depth)
+        .map(|found| found.then(|| cursor.node()));
+    let outcome = match found.kinded() {
         Ok(Some(node)) => match project_node_to_parser(eval, handle.parser_id, node, share) {
             Some(raw) => {
                 // Neomacs choice, not GNU. After an unguarded dotted reparse, GNU
