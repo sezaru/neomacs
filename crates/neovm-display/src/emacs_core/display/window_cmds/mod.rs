@@ -3430,9 +3430,9 @@ pub fn builtin_set_window_start(
             WindowDomain::Live,
         )?;
         let pos = parse_integer_or_marker_arg(&args[1])?;
-        // GNU Fset_window_start: w->force_start = !NILP (noforce) ? 0 : 1 —
-        // an explicit start is honored by the next redisplay (point moves
-        // into the window if needed) unless NOFORCE asks for the soft mode.
+        // An explicit start is honored by the next redisplay (point moves into
+        // the window if needed) unless NOFORCE asks for the soft mode, which
+        // leaves a start forced earlier forced.
         let force_start_p = args.get(2).is_none_or(|noforce| noforce.is_nil());
         // GNU `Fset_window_start` calls `wset_update_mode_line (w)`
         // (window.c:1969): a moved window start changes `%p`/`%l`, and it is
@@ -3487,7 +3487,7 @@ pub fn builtin_set_window_start(
 }
 fn set_window_force_start(window: &mut Window, force: bool) {
     if let Window::Leaf { force_start, .. } = window {
-        *force_start = force;
+        *force_start |= force;
     }
     // GNU `Fset_window_start` clears `w->window_end_valid` for every call,
     // NOFORCE or not (src/window.c:1970, "Bug#15957"): the recorded end

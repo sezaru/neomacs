@@ -12695,6 +12695,9 @@ impl LayoutEngine {
                             | ViewportResolutionPhase::ContinuationSnap(_)
                     ),
                 initial_extra_scroll_margin_lines: tall_point_row_initial_extra,
+                start_moved: tall_point_row_settled
+                    || tall_point_row_initial_extra != 0
+                    || resolved_window_start.get() != orig_params.window_start,
             },
         )
         .with_full_walk_retained_chrome(full_walk_retained_chrome);

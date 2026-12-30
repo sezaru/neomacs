@@ -339,22 +339,30 @@ const _: () = assert!(std::mem::size_of::<OrdinaryEobRowAdmission>() == 1);
 
 /// Join the point-proven capture's absolute matrix row to its actual enabled
 /// ZV row and insertion geometry. No physical cursor style is required.
+/// With CUT_OFF_ROWS the row may go on below the window, as on a graphical
+/// frame.
 #[inline]
 pub(crate) fn ordinary_eob_row_admission(
     row_index: neovm_core::window::MatrixRow0,
     row: &neomacs_display_protocol::glyph_matrix::GlyphRow,
     insertion: Option<neovm_core::window::DisplayPointSnapshot>,
     viewport: crate::buffer_source::tail_render::BufferSourceRetryBounds,
+    cut_off_rows: bool,
 ) -> OrdinaryEobRowAdmission {
-    let visible = row.enabled
-        && row.role == neomacs_display_protocol::frame_glyphs::GlyphRowRole::Text
-        && row.ends_at_zv
-        && insertion.is_some_and(|point| {
+    let on_screen = if cut_off_rows {
+        (row.pixel_y.round() as i64) < viewport.text_area_bottom()
+    } else {
+        insertion.is_some_and(|point| {
             i64::try_from(row_index.get()).ok() == Some(point.row)
                 && point.height > 0
                 && point.y >= viewport.text_area_top()
                 && point.y.saturating_add(point.height) <= viewport.text_area_bottom()
-        });
+        })
+    };
+    let visible = row.enabled
+        && row.role == neomacs_display_protocol::frame_glyphs::GlyphRowRole::Text
+        && row.ends_at_zv
+        && on_screen;
     if visible {
         OrdinaryEobRowAdmission::Visible
     } else {
@@ -373,6 +381,8 @@ pub(crate) struct TallPointRowScrollMode {
     pub(crate) temp_scroll_step: bool,
     pub(crate) already_scrolled: bool,
     pub(crate) initial_extra_scroll_margin_lines: i64,
+    /// Whether this redisplay has moved the window start.
+    pub(crate) start_moved: bool,
 }
 
 pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView> {
@@ -435,6 +445,7 @@ pub(crate) struct TextWindowVisibilityRetryOutcome {
     visible_progress: i64,
     point_beyond_visible_span: bool,
     forced_start_point_target: Option<ForcedStartPointTarget>,
+    forced_start_whole_row_target: Option<ForcedStartPointTarget>,
     scroll_down: ViewportDecision,
     point_row_window_start: Option<i64>,
     point_line_window_start: Option<i64>,
@@ -1087,10 +1098,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         } else {
             ViewportDecision::Keep
         };
-        let make_cursor_line_fully_visible = self
+        let point_row_may_be_cut_off = self
             .tall_point_row_context
-            .is_none_or(|ctx| ctx.make_cursor_line_fully_visible);
-        let point_row_window_start = if !make_cursor_line_fully_visible {
+            .is_some_and(|ctx| ctx.point_row_may_be_cut_off);
+        let point_row_window_start = if point_row_may_be_cut_off {
             None
         } else {
             next_window_start_for_partially_visible_point_row(
@@ -1175,14 +1186,12 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 })
             });
         let point_row = point_row_index.map(|idx| &self.rows[idx]);
-        // With `make-cursor-line-fully-visible` nil a last row that is cut off
-        // shows point well enough.
         let point_row_shown = point_row.is_some_and(|row| {
             row.y >= self.text_area_top
-                && if make_cursor_line_fully_visible {
-                    row.y.saturating_add(row.height) <= self.text_area_bottom
-                } else {
+                && if point_row_may_be_cut_off {
                     row.y < self.text_area_bottom
+                } else {
+                    row.y.saturating_add(row.height) <= self.text_area_bottom
                 }
         });
         // GNU `redisplay_window` `force_start` branch (src/xdisp.c:20837-20842):
@@ -1238,6 +1247,12 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         };
 
         let forced_start_point_target = self.forced_start_middle_row_start();
+        let forced_start_whole_row_target = point_row
+            .filter(|_| {
+                self.tall_point_row_context
+                    .is_some_and(|ctx| ctx.force_start && !ctx.point_row_may_be_cut_off)
+            })
+            .and_then(|row| self.forced_start_last_whole_row(row));
 
         TextWindowVisibilityRetryOutcome {
             start,
@@ -1245,6 +1260,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             visible_progress,
             point_beyond_visible_span,
             forced_start_point_target,
+            forced_start_whole_row_target,
             scroll_down,
             point_row_window_start,
             point_line_window_start,
@@ -1258,6 +1274,24 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             self.text_area_bottom,
             None,
         )
+    }
+
+    /// Where point goes from POINT_ROW, which is cut off below a start that a
+    /// command chose. GNU moves it to the last whole line, but compares that
+    /// line's place from the top of the text with POINT_ROW's from the top of
+    /// the window, so it does so only below a header or tab line, and scrolls
+    /// otherwise.
+    fn forced_start_last_whole_row(
+        &self,
+        point_row: &DisplayRowSnapshot,
+    ) -> Option<ForcedStartPointTarget> {
+        let text_height = self.text_area_bottom.saturating_sub(self.text_area_top);
+        (point_row.y > text_height
+            && point_row.y < self.text_area_bottom
+            && point_row.y.saturating_add(point_row.height) > self.text_area_bottom
+            && point_row.height < text_height)
+            .then(|| forced_start_point_target_at(self.rows, self.text_area_bottom, text_height))
+            .flatten()
     }
 
     /// New window start when point laid out below the bottom scroll margin —
@@ -1284,8 +1318,12 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             // missing EOB row. Default recenter uses canonical display motion;
             // conservative/step policies measure rows through the same existing
             // bounded continuation, rather than inventing an endpoint offset.
+            // The rows may hold an EOB row that is entirely below the window.
+            let shown = self
+                .rows
+                .partition_point(|row| row.y < self.text_area_bottom);
             return ForwardViewportMeasurement::begin(
-                self.rows,
+                &self.rows[..shown],
                 crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                     self.window_start,
                 ),
@@ -1627,6 +1665,10 @@ impl TextWindowVisibilityRetryOutcome {
         self.forced_start_point_target
     }
 
+    pub(crate) fn forced_start_whole_row_target(&self) -> Option<ForcedStartPointTarget> {
+        self.forced_start_whole_row_target
+    }
+
     pub(crate) fn scroll_down_window_start(&self) -> Option<i64> {
         match self.scroll_down {
             ViewportDecision::Commit { window_start } => Some(window_start.get()),
@@ -1715,14 +1757,23 @@ pub(crate) fn forced_start_point_target_from_rows(
     text_area_bottom: i64,
     invisible_alt_pt: Option<LispCharPos1>,
 ) -> Option<ForcedStartPointTarget> {
-    if rows.is_empty() {
-        return None;
-    }
     let text_area_height = text_area_bottom.saturating_sub(text_area_top);
     let new_vpos = invisible_alt_pt
         .and_then(|alt_pt| row_containing_pos_for_force_start(rows, text_area_bottom, alt_pt))
         .map(|row| row.y.saturating_add(row.height))
         .unwrap_or(text_area_height / 2);
+    forced_start_point_target_at(rows, text_area_bottom, new_vpos)
+}
+
+/// The first row that ends at NEW_VPOS or below.
+fn forced_start_point_target_at(
+    rows: &[DisplayRowSnapshot],
+    text_area_bottom: i64,
+    new_vpos: i64,
+) -> Option<ForcedStartPointTarget> {
+    if rows.is_empty() {
+        return None;
+    }
     let mut idx = 0usize;
     while idx + 1 < rows.len() && rows[idx].y.saturating_add(rows[idx].height) < new_vpos {
         idx += 1;

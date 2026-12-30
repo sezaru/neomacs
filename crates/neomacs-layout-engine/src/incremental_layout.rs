@@ -2446,11 +2446,9 @@ impl RetainedWindowMatrix {
                     Some(new_cursor_row_index) == last_body_index || cut_off_at_bottom;
                 if !cursor_row_exact_body_height
                     && on_last_row
-                    && !cursor_row.ends_at_zv
-                    && (cursor_top < body.y
-                        || cut_off_at_bottom
-                        || cursor_row.continued
-                        || has_scroll_margin)
+                    && (cut_off_at_bottom
+                        || !cursor_row.ends_at_zv
+                            && (cursor_top < body.y || cursor_row.continued || has_scroll_margin))
                 {
                     // A point move onto a clipped, continued, or scroll-margin-guarded
                     // last row may scroll into view (GNU `try_cursor_movement`,

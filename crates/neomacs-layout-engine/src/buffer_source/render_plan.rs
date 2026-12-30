@@ -1809,9 +1809,10 @@ impl BufferSourceOutputSetup {
                     };
                 let text_top = layout_box.body().y - params.bounds.y;
                 // `make-cursor-line-fully-visible` nil keeps point on a last
-                // row that is cut off.
+                // row that is cut off only below a start that a command chose.
+                let whole_point_row = params.make_cursor_line_fully_visible || !params.force_start;
                 let row_clears_bottom = |top: f32, bottom: f32| {
-                    if params.make_cursor_line_fully_visible {
+                    if whole_point_row {
                         bottom <= visible_bottom + 0.5
                     } else {
                         top < visible_bottom - 0.5
@@ -1947,6 +1948,10 @@ impl BufferSourceOutputSetup {
                                 scroll_step: params.scroll_step,
                                 make_cursor_line_fully_visible: params
                                     .make_cursor_line_fully_visible,
+                                point_row_may_be_cut_off: !params.make_cursor_line_fully_visible
+                                    && (params.force_start
+                                        || point_row_ends_at_eob_without_newline
+                                            && !tall_point_row_scroll_mode.start_moved),
                                 is_minibuffer: params.is_minibuffer(),
                                 has_vscroll: params.vscroll != 0,
                                 force_start: params.force_start,
@@ -2389,7 +2394,10 @@ impl BufferSourceOutputSetup {
         let mut forced_start_in_place_clamp: Option<
             crate::display_text_window_row_lifecycle::ForcedStartPointTarget,
         > = None;
-        if params.force_start && retry_plan.point_outside_visible_rows() {
+        let whole_row_target = retry_plan.forced_start_whole_row_target();
+        if params.force_start
+            && (retry_plan.point_outside_visible_rows() || whole_row_target.is_some())
+        {
             // GNU `w->force_start` (`redisplay_window` force_start branch,
             // src/xdisp.c:20774-20904): when point did not appear in the
             // laid-out rows, first check whether point is in invisible text and
@@ -2409,7 +2417,9 @@ impl BufferSourceOutputSetup {
                 let invisible_alt_pt = output
                     .evaluator_mut()
                     .gnu_force_start_invisible_skip_alt_pt(buffer_id, current_point_lisp);
-                let target = if invisible_alt_pt.is_some() {
+                let target = if whole_row_target.is_some() {
+                    whole_row_target
+                } else if invisible_alt_pt.is_some() {
                     crate::display_text_window_row_lifecycle::forced_start_point_target_from_rows(
                         output_emitter.rows(),
                         self.retry_bounds.text_area_top(),

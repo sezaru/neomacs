@@ -1526,6 +1526,12 @@ pub(crate) struct TallPointRowScrollContext {
     pub(crate) default_line_height: i64,
     pub(crate) scroll_step: i64,
     pub(crate) make_cursor_line_fully_visible: bool,
+    /// Point may stay on a last row that is cut off. With
+    /// `make-cursor-line-fully-visible` nil that is so when a command chose
+    /// this start. Otherwise GNU's `try_window` takes the row for one below the
+    /// window (`TRY_WINDOW_CHECK_MARGINS`), except the end of a buffer without
+    /// a final newline, where `partial_line_height` is 0.
+    pub(crate) point_row_may_be_cut_off: bool,
     pub(crate) is_minibuffer: bool,
     pub(crate) has_vscroll: bool,
     pub(crate) force_start: bool,
@@ -1581,6 +1587,16 @@ pub(crate) fn point_row_ends_at_eob_without_newline<B: LayoutBufferView>(
         return false;
     };
     if end_lisp < accessible_end {
+        return false;
+    }
+    // The empty line after a final newline.
+    if point_row.start_buffer_pos == point_row.end_buffer_pos
+        && end_lisp > 1
+        && matches!(
+            buf_access.byte_at(buf_access.lisp_charpos_to_bytepos(end_lisp - 1)),
+            Some(b'\n')
+        )
+    {
         return false;
     }
     let end_byte = buf_access.lisp_charpos_to_bytepos(end_lisp);

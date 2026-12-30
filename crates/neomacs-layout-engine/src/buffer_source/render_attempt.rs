@@ -849,6 +849,10 @@ impl BufferSourceRetryPlan {
         self.retry.forced_start_point_target()
     }
 
+    pub(crate) fn forced_start_whole_row_target(&self) -> Option<ForcedStartPointTarget> {
+        self.retry.forced_start_whole_row_target()
+    }
+
     pub(crate) fn should_retry(&self, remaining_visibility_retries: usize) -> Option<i64> {
         self.retry_window_start().filter(|new_window_start| {
             remaining_visibility_retries > 0

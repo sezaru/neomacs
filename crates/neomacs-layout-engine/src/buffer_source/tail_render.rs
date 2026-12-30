@@ -280,6 +280,10 @@ impl<'a> BufferSourceTailRequestContext<'a> {
             default_line_height: self.char_height.round().max(1.0) as i64,
             scroll_step: self.params.scroll_step,
             make_cursor_line_fully_visible: self.params.make_cursor_line_fully_visible,
+            point_row_may_be_cut_off: !self.params.make_cursor_line_fully_visible
+                && (self.params.force_start
+                    || point_row_ends_at_eob_without_newline
+                        && !self.tall_point_row_scroll_mode.start_moved),
             is_minibuffer: self.params.is_minibuffer(),
             has_vscroll: self.params.vscroll != 0,
             force_start: self.params.force_start,
@@ -581,8 +585,7 @@ where
     // their existing paths above.
     let ordinary_eob_row_admission = if point_is_visible_eob
         && !tail_context.params.is_minibuffer()
-        && !tail_context.params.window_system
-        && !tail_context.params.force_start
+        && (tail_context.params.window_system || !tail_context.params.force_start)
         && tail_context.retry_bounds.text_area_bottom() > tail_context.retry_bounds.text_area_top()
         && !cursor_info.eob_row_candidates().any(|(_, kind)| {
             kind == crate::display_cursor::EobCursorCandidateKind::ExplicitStringProperty
@@ -610,6 +613,7 @@ where
                                 row,
                                 insertion,
                                 tail_context.retry_bounds,
+                                tail_context.params.window_system,
                             )
                         })
                     })

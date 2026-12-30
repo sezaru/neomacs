@@ -173,6 +173,8 @@ mod issue_828_mode_line_pixel_test;
 #[path = "wrapped_row_replay_test.rs"]
 mod wrapped_row_replay_test;
 
+#[path = "cut_off_last_row_test.rs"]
+mod cut_off_last_row_test;
 #[path = "display_line_numbers_scroll_perf_test.rs"]
 mod display_line_numbers_scroll_perf_test;
 #[path = "far_position_test.rs"]
