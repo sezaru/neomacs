@@ -333,30 +333,6 @@ fn expand_with_lisp_home(
     super::fileio::expand_file_name_lisp_with_home(directory, None, home.as_deref())
 }
 
-pub(super) fn subprocess_default_directory(
-    eval: &mut neovm_eval::emacs_core::eval::Context,
-) -> Result<Option<PathBuf>, Flow> {
-    let Some(default_dir) =
-        super::fileio::default_directory_lisp_in_state(eval.variables(), &[], &eval.edit.buffers)
-    else {
-        return Ok(None);
-    };
-    // GNU's encode_current_directory (callproc.c) runs default-directory through
-    // Fexpand_file_name before the subprocess chdir. A buffer visiting a file under
-    // $HOME has an abbreviated default-directory like "~/foo/" (GNU abbreviates it
-    // identically); the OS chdir cannot resolve a literal "~", so without expanding
-    // it here every subprocess (git/grep/lsp/compile) silently runs in the wrong
-    // directory -- is_dir() fails on the literal "~/foo", falling back to $HOME, and
-    // e.g. `git ls-files` then fails with "not a git repository".
-    let expanded = expand_with_lisp_home(eval, &default_dir);
-    let path = super::fileio::encode_file_path(eval, &expanded)?;
-    Ok(if path.is_dir() {
-        Some(path)
-    } else {
-        fallback_subprocess_directory()
-    })
-}
-
 /// The `default-directory` value GNU's `get_current_directory` reads from
 /// `BVAR (current_buffer, directory)`.  A `(let ((default-directory ...)) ...)`
 /// dynamically rebinds the buffer-local slot, so prefer the dynamically-visible
@@ -381,7 +357,7 @@ fn subprocess_curdir_lisp(eval: &neovm_eval::emacs_core::eval::Context) -> Optio
 /// handled location that cannot be made the OS cwd, so GNU substitutes `~` and
 /// performs no accessibility check (we keep neomacs's `$HOME` fallback).  Only a
 /// *local* directory is expanded and validated, and only that case can signal.
-fn validate_subprocess_current_directory(
+pub(super) fn validate_subprocess_current_directory(
     eval: &mut neovm_eval::emacs_core::eval::Context,
 ) -> Result<Option<PathBuf>, Flow> {
     let Some(curdir) = subprocess_curdir_lisp(eval) else {

@@ -4455,7 +4455,7 @@ pub(crate) fn builtin_make_process(
         process_connection_type_is_pty(eval.variables(), eval.edit.buffers.current_buffer());
     // Encoding the directory can run Lisp, so it comes before the search
     // captures unrooted values.
-    let subprocess_cwd = super::super::callproc::subprocess_default_directory(eval)?;
+    let subprocess_cwd = super::super::callproc::validate_subprocess_current_directory(eval)?;
     let child_environment = Some(super::super::environment::ChildEnvironment::materialize(
         eval,
         subprocess_cwd.as_deref(),

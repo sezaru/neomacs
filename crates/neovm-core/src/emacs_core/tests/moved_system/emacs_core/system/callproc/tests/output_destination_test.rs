@@ -229,3 +229,15 @@ fn input_and_output_can_have_different_connection_types_like_gnu() {
         )
     );
 }
+
+#[test]
+fn make_process_signals_for_a_missing_directory_like_gnu() {
+    let src = r#"(let ((default-directory "/no/such/folder/"))
+  (condition-case err
+      (make-process :name "p" :command '("true"))
+    (error err)))"#;
+    assert_eq!(
+        eval(src),
+        r#"OK (file-missing "Setting current directory" "No such file or directory" "/no/such/folder/")"#
+    );
+}
