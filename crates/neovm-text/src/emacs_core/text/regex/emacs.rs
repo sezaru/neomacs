@@ -4729,13 +4729,10 @@ fn apply_posix_class(
             .chain(b'a'..=b'f')
             .collect(),
         "ascii" => (0x00u8..=0x7F).collect(),
-        // GNU ISWORD(c) = BUFFER_SYNTAX(c) == Sword. Default standard
-        // syntax table has ASCII letters and digits as word
-        // constituents. Per-buffer syntax tables are audit #8.
-        "word" => (b'A'..=b'Z')
-            .chain(b'a'..=b'z')
-            .chain(b'0'..=b'9')
-            .collect(),
+        // GNU ISWORD(c) = BUFFER_SYNTAX(c) == Sword: like "space", decided
+        // at match time from the active syntax table, which can make a
+        // letter something else than a word constituent.
+        "word" => Vec::new(),
         // `re_iswctype(c, RECC_NONASCII)` = `!IS_REAL_ASCII(c)` is FALSE for
         // every ASCII byte, so nonascii sets NO bitmap bits; non-ASCII chars
         // match via the `BIT_MULTIBYTE` range-table bit (the multibyte path).
@@ -6145,7 +6142,16 @@ fn posix_class_matches(
             && is_real_ascii
             && (code as u8).is_ascii_hexdigit())
         || (bits & CHARSET_CLASS_BIT_ASCII != 0 && is_real_ascii)
-        || (bits & CHARSET_CLASS_BIT_WORD != 0 && char_syntax() == SyntaxClass::Word)
+        || (bits & CHARSET_CLASS_BIT_WORD != 0
+            && (char_syntax() == SyntaxClass::Word
+                // GNU sets the list bit of TRANSLATE (c) for every word
+                // constituent c, so either case of a letter is enough.
+                || (case_mode == PosixClassCaseMode::Folded
+                    && is_real_ascii
+                    && (code as u8).is_ascii_alphabetic()
+                    && syntax
+                        .emacs_char_syntax(emacs_char::EmacsChar::from_code_unchecked(code ^ 0x20))
+                        == SyntaxClass::Word)))
         || (bits & CHARSET_CLASS_BIT_NONASCII != 0 && !is_real_ascii)
         || (bits & CHARSET_CLASS_BIT_UNIBYTE != 0 && byte.is_some())
         || (bits & CHARSET_CLASS_BIT_MULTIBYTE != 0 && byte.is_none())
@@ -10429,6 +10435,12 @@ fn compile_fastmap_walk(
                     if pc >= bytecode.len() {
                         break;
                     }
+                    let syntax_class_bits =
+                        pattern.charset_class_bits.get(&(pc - 1)).map_or(0, |bits| {
+                            bits & (CHARSET_CLASS_BIT_WORD | CHARSET_CLASS_BIT_SPACE)
+                        });
+                    let class_case_mode =
+                        PosixClassCaseMode::from_translation(pattern.translate.as_ref());
                     let bitmap_len = bytecode[pc] as usize & 0x7F;
                     pc += 1;
                     for c in 0..256usize {
@@ -10436,7 +10448,14 @@ fn compile_fastmap_walk(
                             (bytecode[pc + c / 8] >> (c % 8)) & 1 != 0
                         } else {
                             false
-                        };
+                        } || (syntax_class_bits != 0
+                            && c < 0x80
+                            && posix_class_matches(
+                                c as u32,
+                                syntax_class_bits,
+                                syntax,
+                                class_case_mode,
+                            ));
                         if !in_set {
                             fastmap[c] = true;
                         }

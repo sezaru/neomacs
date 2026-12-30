@@ -75,3 +75,23 @@ fn raw_bytes_have_no_category_of_a_latin_letter() {
         r#"OK (("\\cl" 1 2 5) ("\\cj" 2 3) ("\\cL" 1 2 3 4 5) ("\\Cl" 3 4) ("\\Cj" 1 4 5) ("\\c|" 3) ("\\cl\\cL" 1))"#
     );
 }
+
+#[test]
+fn word_class_follows_a_syntax_table_that_takes_letters_away() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((case-fold-search nil) (s "b-_\t'x") out)
+ (with-temp-buffer (insert s) (set-syntax-table (copy-syntax-table)) 
+  (dolist (change '(nil (?b . "_") (?- . "w") (?b . "w") (?x . ".")))
+   (when change (modify-syntax-entry (car change) (cdr change)))
+   (dolist (cf '(nil t)) (setq case-fold-search cf)
+    (dolist (re '("[[:word:]]+" "[^[:word:]]+" "[^x[:word:][:space:]]" "[b[:word:]]-"))
+     (goto-char 1)
+     (push (list (re-search-forward re nil t) (match-beginning 0) (looking-at re) (string-match re s)) out)))))
+ (nreverse out))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((2 1 nil 0) (6 2 nil 1) (3 2 t 1) (3 1 nil 0) (2 1 nil 0) (6 2 nil 1) (3 2 t 1) (3 1 nil 0) (7 6 nil 5) (6 1 nil 0) (2 1 t 0) (3 1 nil 0) (2 1 nil 0) (6 2 nil 1) (3 2 t 1) (3 1 nil 0) (3 2 nil 1) (2 1 nil 0) (2 1 nil 0) (3 1 nil 0) (3 1 nil 0) (6 3 nil 2) (4 3 nil 2) (3 1 nil 0) (3 1 nil 0) (6 3 nil 2) (4 3 nil 2) (3 1 nil 0) (3 1 nil 0) (6 3 nil 2) (4 3 nil 2) (3 1 nil 0) (3 1 nil 0) (7 3 nil 2) (4 3 nil 2) (3 1 nil 0) (3 1 nil 0) (6 3 nil 2) (4 3 nil 2) (3 1 nil 0))"
+    );
+}
