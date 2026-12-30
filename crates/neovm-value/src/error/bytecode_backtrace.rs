@@ -3,7 +3,6 @@
 //! shared Lisp state or additional thread-local state is introduced.
 
 use super::{Flow, FlowKind, InFlightRoots, SignalData};
-use crate::intern::intern;
 use crate::value::Value;
 
 /// The inline opcodes whose operand errors GNU records as a deferred
@@ -42,35 +41,42 @@ impl BytecodeErrorBacktrace {
         if signal.search_complete {
             return None;
         }
-        let wrong_type = signal.symbol == intern("wrong-type-argument");
+        let wrong_type = signal.symbol == crate::symbol_id!("wrong-type-argument");
         let list_error = wrong_type
             && signal
                 .data
                 .first()
-                .is_some_and(|value| *value == Value::symbol("listp"));
+                .is_some_and(|value| *value == Value::from_sym_id(crate::symbol_id!("listp")));
         let small_count = |value: Value| value.as_fixnum().is_some_and(|n| (0..=127).contains(&n));
         let (name, record) = match (op, args) {
-            (InlineErrorOp::Car, [_]) => ("car", list_error),
-            (InlineErrorOp::Cdr, [_]) => ("cdr", list_error),
-            (InlineErrorOp::Nth, [n, _]) => ("nth", list_error && small_count(*n)),
-            (InlineErrorOp::Elt, [seq, n]) => {
-                ("elt", list_error && seq.is_cons() && small_count(*n))
+            (InlineErrorOp::Car, [_]) => (crate::symbol_id!("car"), list_error),
+            (InlineErrorOp::Cdr, [_]) => (crate::symbol_id!("cdr"), list_error),
+            (InlineErrorOp::Nth, [n, _]) => {
+                (crate::symbol_id!("nth"), list_error && small_count(*n))
             }
+            (InlineErrorOp::Elt, [seq, n]) => (
+                crate::symbol_id!("elt"),
+                list_error && seq.is_cons() && small_count(*n),
+            ),
             (InlineErrorOp::Aref, [array, index]) | (InlineErrorOp::Aset, [array, index, _]) => {
                 let record = (wrong_type && index.as_fixnum().is_none())
-                    || (signal.symbol == intern("args-out-of-range")
+                    || (signal.symbol == crate::symbol_id!("args-out-of-range")
                         && (array.is_vector() || array.is_record()));
                 (
                     if matches!(op, InlineErrorOp::Aref) {
-                        "aref"
+                        crate::symbol_id!("aref")
                     } else {
-                        "aset"
+                        crate::symbol_id!("aset")
                     },
                     record,
                 )
             }
-            (InlineErrorOp::Setcar, [cell, _]) => ("setcar", wrong_type && !cell.is_cons()),
-            (InlineErrorOp::Setcdr, [cell, _]) => ("setcdr", wrong_type && !cell.is_cons()),
+            (InlineErrorOp::Setcar, [cell, _]) => {
+                (crate::symbol_id!("setcar"), wrong_type && !cell.is_cons())
+            }
+            (InlineErrorOp::Setcdr, [cell, _]) => {
+                (crate::symbol_id!("setcdr"), wrong_type && !cell.is_cons())
+            }
             // GNU records no error frame for the other inline opcodes, or for
             // calls to fallback primitives outside these specific guards.
             _ => return None,
@@ -78,7 +84,7 @@ impl BytecodeErrorBacktrace {
         if !record {
             return None;
         }
-        let function = Value::symbol(name);
+        let function = Value::from_sym_id(name);
         let pin = InFlightRoots::pin(std::iter::once(function).chain(args.iter().copied()));
         Some(Self {
             function,

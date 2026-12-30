@@ -9199,7 +9199,7 @@ impl<'a> Vm<'a> {
                             let val = *top;
                             vm_try!(Err::<(), Flow>(signal(
                                 LispCondition::WrongTypeArgument,
-                                vec![Value::symbol("listp"), val]
+                                vec![Value::from_sym_id(neovm_value::symbol_id!("listp")), val]
                             )));
                         }
                         // nil → nil: no change needed
@@ -9221,7 +9221,7 @@ impl<'a> Vm<'a> {
                             let val = *top;
                             vm_try!(Err::<(), Flow>(signal(
                                 LispCondition::WrongTypeArgument,
-                                vec![Value::symbol("listp"), val]
+                                vec![Value::from_sym_id(neovm_value::symbol_id!("listp")), val]
                             )));
                         }
                     }
