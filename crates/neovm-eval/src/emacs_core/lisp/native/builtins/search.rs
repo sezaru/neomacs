@@ -24,7 +24,6 @@ use strum::IntoStaticStr;
 enum SearchStateVariable {
     CaseFoldSearch,
     InhibitChangingMatchData,
-    CaseSymbolsAsWords,
     SearchSpacesRegexp,
 }
 
@@ -36,7 +35,6 @@ impl SearchStateVariable {
 
         static CASE_FOLD_SEARCH: OnceLock<SymId> = OnceLock::new();
         static INHIBIT_CHANGING_MATCH_DATA: OnceLock<SymId> = OnceLock::new();
-        static CASE_SYMBOLS_AS_WORDS: OnceLock<SymId> = OnceLock::new();
         static SEARCH_SPACES_REGEXP: OnceLock<SymId> = OnceLock::new();
 
         let name: &'static str = self.into();
@@ -45,7 +43,6 @@ impl SearchStateVariable {
             Self::InhibitChangingMatchData => {
                 *INHIBIT_CHANGING_MATCH_DATA.get_or_init(|| intern(name))
             }
-            Self::CaseSymbolsAsWords => *CASE_SYMBOLS_AS_WORDS.get_or_init(|| intern(name)),
             Self::SearchSpacesRegexp => *SEARCH_SPACES_REGEXP.get_or_init(|| intern(name)),
         }
     }
@@ -4343,6 +4340,7 @@ fn replace_match_declared_string(
     subexp: usize,
     vars: crate::emacs_core::eval::VariableView<'_>,
     buf: Option<&neovm_edit::buffer::Buffer>,
+    is_word: &dyn Fn(u32) -> bool,
     mode: SymbolMode,
 ) -> EvalResult {
     let _obarray = vars.obarray();
@@ -4553,28 +4551,38 @@ fn replace_match_declared_string(
     }
     if let Some(matched) = matched.as_ref() {
         let middle_string = expect_lisp_string(&middle)?;
-        middle = Value::heap_string(
-            neovm_text::emacs_core::casefiddle::apply_replace_match_case_lisp_for_buffer(
-                middle_string,
-                matched,
-                buf,
-                mode,
-            ),
-        );
+        let casetab = replacement_case_table(buf, mode);
+        if let Some(cased) = neovm_text::emacs_core::casefiddle::replacement_in_case_of_match(
+            middle_string,
+            matched,
+            is_word,
+            &casetab,
+        ) {
+            middle = Value::heap_string(cased);
+        }
     }
     super::strings::builtin_concat(&[before, middle, after])
 }
 
-/// Variant that also carries the current value of
-/// `case-symbols-as-words` into the case-preservation decision for
-/// `replace-match` with FIXEDCASE=nil. Audit findings #14/#20 in
-/// `drafts/regex-search-audit.md`.
+fn replacement_case_table(
+    buf: Option<&neovm_edit::buffer::Buffer>,
+    mode: neovm_value::tagged::value::SymbolMode,
+) -> neovm_text::emacs_core::casetab::CaseTableOverride {
+    use neovm_text::emacs_core::casetab::CaseTableOverride;
+    buf.map_or_else(
+        || CaseTableOverride::standard_with_symbols(mode),
+        |buf| CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode),
+    )
+}
+
+/// `is_word` tells the word constituents of the current buffer apart, for the
+/// case of the replacement when FIXEDCASE is nil.
 pub(crate) fn builtin_replace_match_with_state_and_flags(
     vars: VariableView<'_>,
     buffers: &mut neovm_edit::buffer::BufferManager,
     match_data: &mut Option<super::regex::MatchData>,
     args: &[Value],
-    _case_symbols_as_words: bool,
+    is_word: &dyn Fn(u32) -> bool,
     mode: neovm_value::tagged::value::SymbolMode,
     prepared_permit: Option<&neovm_edit::buffer::ModificationPermit>,
 ) -> EvalResult {
@@ -4673,6 +4681,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
                     subexp,
                     vars,
                     buffers.current_buffer(),
+                    is_word,
                     mode,
                 );
             }
@@ -4686,6 +4695,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
             subexp,
             &string_md_snapshot,
             buffers.current_buffer(),
+            is_word,
             mode,
         ) {
             Ok(result) => Ok(Value::heap_string(result)),
@@ -4736,6 +4746,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
             literal,
             subexp,
             &md_snapshot,
+            is_word,
             mode,
         )
         .map_err(|msg| {
@@ -4753,7 +4764,11 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
                 EmacsBytePos::new(replacement.1),
             );
             let matched = buf.buffer_substring_lisp_string_range(matched_range);
-            neovm_text::emacs_core::casefiddle::replace_match_case_action_lisp_default(&matched)
+            neovm_text::emacs_core::casefiddle::replace_match_case_action_in_tables(
+                &matched,
+                is_word,
+                &replacement_case_table(Some(buf), mode),
+            )
         };
         (
             EmacsByteRange::new(
@@ -4863,14 +4878,7 @@ fn rebase_match_data_onto_prepared_range(
 #[doc(hidden)]
 pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     let symbol_mode = eval.symbol_mode();
-    // GNU `src/search.c:2485-2505` consults `case-symbols-as-words`
-    // when classifying the matched text for FIXEDCASE=nil. Read it
-    // from the current dynamic environment once and thread it down.
-    // See audit finding #20 in `drafts/regex-search-audit.md`.
-    let case_symbols_as_words =
-        dynamic_or_global_symbol_value(eval, SearchStateVariable::CaseSymbolsAsWords)
-            .map(|v| !v.is_nil())
-            .unwrap_or(false);
+    let is_word = neovm_text::emacs_core::syntax::casing_word_predicate(eval);
 
     // Determine whether this is a buffer replacement (4th arg nil/absent) so we
     // can fire modification hooks.  String replacements don't touch the buffer.
@@ -4887,7 +4895,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
                         &mut eval.edit.buffers,
                         &mut eval.match_data,
                         &args,
-                        case_symbols_as_words,
+                        &is_word,
                         symbol_mode,
                         None,
                     );
@@ -4922,6 +4930,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
                             literal,
                             subexp,
                             &eval.match_data,
+                            &is_word,
                             eval.symbol_mode(),
                         )
                         .map_err(|msg| {
@@ -4990,7 +4999,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
                 &mut eval.edit.buffers,
                 &mut eval.match_data,
                 &args,
-                case_symbols_as_words,
+                &is_word,
                 symbol_mode,
                 Some(prepared.permit()),
             )?;
@@ -5028,7 +5037,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
         &mut eval.edit.buffers,
         &mut eval.match_data,
         &args,
-        case_symbols_as_words,
+        &is_word,
         symbol_mode,
         None,
     )

@@ -536,8 +536,8 @@ pub fn replace_match_lisp_string_with_syntax(
 }
 
 /// Like [`replace_match_lisp_string_with_syntax`], using `current_buffer`'s
-/// case and syntax tables for GNU `Freplace_match` case analysis
-/// (`src/search.c:2430-2508`).
+/// case table and the word test `is_word` for GNU `Freplace_match` case
+/// analysis (`src/search.c:2430-2508`).
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn replace_match_lisp_string_with_buffer_context(
@@ -548,17 +548,17 @@ pub fn replace_match_lisp_string_with_buffer_context(
     subexp: usize,
     match_data: &Option<super::regex::MatchData>,
     current_buffer: Option<&neovm_edit::buffer::Buffer>,
+    is_word: &dyn Fn(u32) -> bool,
     mode: neovm_value::tagged::SymbolMode,
 ) -> Result<neovm_value::heap_types::LispString, String> {
-    let buffer_ctx = current_buffer.map(|buf| {
-        (
-            crate::emacs_core::syntax::SyntaxTable::for_buffer(buf),
+    let casetab = current_buffer.map_or_else(
+        || crate::emacs_core::casetab::CaseTableOverride::standard_with_symbols(mode),
+        |buf| {
             crate::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(
                 buf, mode,
-            ),
-            mode,
-        )
-    });
+            )
+        },
+    );
     replace_match_lisp_string_with_syntax_and_properties(
         source,
         newtext,
@@ -568,9 +568,7 @@ pub fn replace_match_lisp_string_with_buffer_context(
         match_data,
         true,
         true,
-        buffer_ctx
-            .as_ref()
-            .map(|(syn, casetab, mode)| (syn, casetab, *mode)),
+        Some((is_word, &casetab)),
     )
 }
 
@@ -585,9 +583,8 @@ fn replace_match_lisp_string_with_syntax_and_properties(
     preserve_substitution_properties: bool,
     string_replacement: bool,
     buffer_case_context: Option<(
-        &crate::emacs_core::syntax::SyntaxTable,
+        &dyn Fn(u32) -> bool,
         &crate::emacs_core::casetab::CaseTableOverride,
-        neovm_value::tagged::SymbolMode,
     )>,
 ) -> Result<neovm_value::heap_types::LispString, String> {
     let md = match match_data {
@@ -627,29 +624,31 @@ fn replace_match_lisp_string_with_syntax_and_properties(
         // matched/replacement LispStrings instead of round-tripping through the
         // PUA-sentinel storage form, so eight-bit bytes and PUA glyphs are not
         // confused.
-        let cased = if let Some((syntax_table, casetab, mode)) = buffer_case_context {
-            // GNU `Freplace_match` case analysis uses the buffer's case table
-            // (UPPERCASEP/LOWERCASEP) and syntax table (word boundaries), so a
-            // custom case table (set-case-syntax-pair) capitalizes accordingly.
-            crate::emacs_core::casefiddle::apply_replace_match_case_lisp_cased(
+        let cased = if let Some((is_word, casetab)) = buffer_case_context {
+            crate::emacs_core::casefiddle::replacement_in_case_of_match(
                 &replacement,
                 &matched,
-                |ch| {
-                    syntax_table.char_syntax_with_symbols(ch, mode)
-                        == crate::emacs_core::syntax::SyntaxClass::Word
-                },
-                |ch| casetab.is_upper(ch),
-                |ch| casetab.is_lower(ch),
+                is_word,
                 casetab,
             )
         } else {
-            crate::emacs_core::casefiddle::apply_replace_match_case_lisp(&replacement, &matched)
+            let cased = crate::emacs_core::casefiddle::apply_replace_match_case_lisp(
+                &replacement,
+                &matched,
+            );
+            (cased.as_bytes() != replacement.as_bytes()).then_some(cased)
         };
-        replacement = if cased.schars() == replacement.schars() {
-            cased.with_text_properties(replacement.intervals().to_owned_table())
-        } else {
-            cased
-        };
+        if let Some(cased) = cased {
+            // GNU changes the case of a buffer's text in place, but of a
+            // multibyte string in a copy that has no text properties.
+            let keeps_properties = cased.schars() == replacement.schars()
+                && (!string_replacement || !replacement.is_multibyte());
+            replacement = if keeps_properties {
+                cased.with_text_properties(replacement.intervals().to_owned_table())
+            } else {
+                cased
+            };
+        }
     }
 
     Ok(concat_lisp_string_pieces(vec![before, replacement, after]))
@@ -663,6 +662,7 @@ pub fn compute_buffer_replacement_lisp_string(
     literal: bool,
     subexp: usize,
     match_data: &Option<super::regex::MatchData>,
+    is_word: &dyn Fn(u32) -> bool,
     mode: neovm_value::tagged::SymbolMode,
 ) -> Result<(usize, usize, neovm_value::heap_types::LispString), String> {
     let md = match match_data {
@@ -705,9 +705,6 @@ pub fn compute_buffer_replacement_lisp_string(
     );
 
     let replacement_match_option = Some(replacement_match_data.clone());
-    // The buffer's case + syntax tables drive GNU's case analysis, so pass them
-    // down (e.g. set-case-syntax-pair makes a char an uppercase word constituent).
-    let buffer_syntax_table = crate::emacs_core::syntax::SyntaxTable::for_buffer(buf);
     let buffer_case_override =
         crate::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode);
     // Replacing into a BUFFER: `\?' is an invalid escape (search.c:2694).
@@ -720,7 +717,7 @@ pub fn compute_buffer_replacement_lisp_string(
         &replacement_match_option,
         false,
         false,
-        Some((&buffer_syntax_table, &buffer_case_override, mode)),
+        Some((is_word, &buffer_case_override)),
     )?;
     let subexp_range = replacement_match_data.group_zero_based_char_range(subexp);
     let replace_start = super::regex::char_pos_to_byte_lisp_string(

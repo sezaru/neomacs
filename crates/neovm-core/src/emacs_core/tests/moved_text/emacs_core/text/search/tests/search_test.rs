@@ -1345,3 +1345,50 @@ fn dynamic_or_global_symbol_value(
     let id = neovm_value::intern::intern(name);
     eval.eval_symbol_by_id(id).ok()
 }
+
+#[test]
+fn replace_match_takes_words_from_the_buffer_for_its_case() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let (r)
+  (dolist (mode '(text-mode emacs-lisp-mode))
+    (dolist (symbols '(nil t))
+      (dolist (case '(("Hello" "don't foo_bar") ("Hello_World" "foo-bar") ("Hello_world" "foo bar")
+                      ("It's" "ab\\&") ("X_y" "one two") ("Straße" "don't") ("É" "élan vital")))
+        (with-temp-buffer
+          (funcall mode)
+          (setq-local case-symbols-as-words symbols)
+          (insert "<" (car case) ">")
+          (let* ((text (buffer-string))
+                 (in-string (progn (string-match (regexp-quote (car case)) text)
+                                   (replace-match (cadr case) nil nil text))))
+            (goto-char 1)
+            (re-search-forward (regexp-quote (car case)))
+            (replace-match (cadr case))
+            (push (if (equal in-string (buffer-string)) in-string (list in-string (buffer-string))) r))))))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ("<Don't Foo_Bar>" "<Foo-Bar>" "<foo bar>" "<AbIt's>" "<one two>" "<Don't>" "<ÉLAN VITAL>" "<Don't Foo_bar>" "<Foo-bar>" "<Foo Bar>" "<AbIt's>" "<One Two>" "<Don't>" "<ÉLAN VITAL>" "<Don'T Foo_Bar>" "<Foo-Bar>" "<foo bar>" "<abIt's>" "<one two>" "<Don'T>" "<ÉLAN VITAL>" "<Don'T Foo_bar>" "<Foo-bar>" "<Foo Bar>" "<abIt's>" "<One Two>" "<Don'T>" "<ÉLAN VITAL>")"#
+    );
+}
+
+#[test]
+fn replace_match_in_a_multibyte_string_changes_case_in_a_plain_copy() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(list (replace-regexp-in-string "\\w+" "\\&-x" (propertize "É1 Ab cd" 'p 1))
+      (replace-regexp-in-string "\\w+" "\\&-x" (propertize "AB Ab cd" 'p 1))
+      (replace-regexp-in-string "\\w+" (propertize "xé" 'q 2) (propertize "AB cd" 'p 1))
+      (with-temp-buffer
+        (insert (propertize "É1 Ab cd" 'p 1))
+        (goto-char 1)
+        (while (re-search-forward "\\w+" nil t) (replace-match (propertize "xé" 'q 2)))
+        (buffer-string)))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (#("É1-X Ab-X cd-x" 4 5 (p 1) 9 10 (p 1) 10 12 (p 1)) #("AB-X Ab-X cd-x" 0 2 (p 1) 4 5 (p 1) 5 7 (p 1) 9 10 (p 1) 10 12 (p 1)) #("XÉ xé" 2 3 (p 1) 3 5 (q 2)) #("XÉ Xé xé" 0 2 (q 2) 2 3 (p 1) 3 5 (q 2) 5 6 (p 1) 6 8 (q 2)))"#
+    );
+}

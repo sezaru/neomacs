@@ -1125,13 +1125,6 @@ pub enum ReplaceMatchCaseAction {
     CapInitial,
 }
 
-/// Faithful (Emacs-byte) classification of the matched text's casing, read
-/// directly from its `LispString` bytes with no storage-String round-trip.
-#[doc(hidden)]
-pub fn replace_match_case_action_lisp_default(matched: &LispString) -> ReplaceMatchCaseAction {
-    replace_match_case_action_lisp(matched, default_is_word_char)
-}
-
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
 pub(crate) fn replace_match_case_action_with<F>(
     matched: &str,
@@ -1249,69 +1242,46 @@ where
     }
 }
 
-/// Like [`apply_replace_match_case_lisp_with`] but with caller-supplied
-/// uppercase/lowercase predicates and case table, so a buffer's case table +
-/// syntax table drive GNU's `Freplace_match` decisions (`UPPERCASEP` /
-/// `LOWERCASEP` + `SYNTAX`). Used by the buffer replace-match path, which has
-/// both tables in scope.
-/// Apply `replace-match` case transfer using `buf`'s syntax table and active
-/// case table (falling back to the standard tables when `buf` is `None`).
+/// REPLACEMENT with the case of MATCHED, or `None` when it stays as it is.
+///
+/// GNU `Freplace_match` looks at MATCHED through the buffer's case table and
+/// calls `Fupcase` or `Fupcase_initials`; `is_word` is the word test of both.
 #[doc(hidden)]
-pub fn apply_replace_match_case_lisp_for_buffer(
+pub fn replacement_in_case_of_match(
     replacement: &LispString,
     matched: &LispString,
-    buf: Option<&neovm_edit::buffer::Buffer>,
-    mode: neovm_value::tagged::SymbolMode,
-) -> LispString {
-    let syntax_table = buf.map(crate::emacs_core::syntax::SyntaxTable::for_buffer);
-    let casetab = buf.map_or_else(
-        || CaseTableOverride::standard_with_symbols(mode),
-        |b| CaseTableOverride::for_buffer_readonly_with_symbols(b, mode),
-    );
-    apply_replace_match_case_lisp_cased(
-        replacement,
-        matched,
-        |ch| {
-            syntax_table.as_ref().map_or_else(
-                || crate::emacs_core::syntax::standard_syntax_class_for_char(ch),
-                |st| st.char_syntax(ch),
-            ) == crate::emacs_core::syntax::SyntaxClass::Word
-        },
-        |ch| casetab.is_upper(ch),
-        |ch| casetab.is_lower(ch),
-        &casetab,
-    )
+    is_word: impl Fn(u32) -> bool,
+    casetab: &CaseTableOverride,
+) -> Option<LispString> {
+    match replace_match_case_action_in_tables(matched, &is_word, casetab) {
+        ReplaceMatchCaseAction::NoChange => None,
+        ReplaceMatchCaseAction::AllCaps => {
+            Some(upcase_lisp_string_emacs_compat(replacement, casetab))
+        }
+        ReplaceMatchCaseAction::CapInitial => {
+            Some(upcase_initials_lisp_string(replacement, is_word, casetab))
+        }
+    }
 }
 
-pub(crate) fn apply_replace_match_case_lisp_cased<W, U, L>(
-    replacement: &LispString,
+#[doc(hidden)]
+pub fn replace_match_case_action_in_tables(
     matched: &LispString,
-    is_word_char: W,
-    is_upper: U,
-    is_lower: L,
+    is_word: impl Fn(u32) -> bool,
     casetab: &CaseTableOverride,
-) -> LispString
-where
-    W: FnMut(char) -> bool,
-    U: FnMut(char) -> bool,
-    L: FnMut(char) -> bool,
-{
-    match replace_match_case_action_lisp_cased(matched, is_word_char, is_upper, is_lower) {
-        ReplaceMatchCaseAction::NoChange => replacement.clone(),
-        ReplaceMatchCaseAction::AllCaps => upcase_lisp_string_emacs_compat(replacement, casetab),
-        ReplaceMatchCaseAction::CapInitial => upcase_initials_lisp_string(
-            replacement,
-            |code| char::from_u32(code).is_some_and(char::is_alphanumeric),
-            casetab,
-        ),
-    }
+) -> ReplaceMatchCaseAction {
+    replace_match_case_action_lisp_cased(
+        matched,
+        is_word,
+        |ch| casetab.is_upper(ch),
+        |ch| casetab.is_lower(ch),
+    )
 }
 
 /// Emacs-byte-aware counterpart of [`replace_match_case_action_with`]. Mirrors
 /// the same GNU `src/search.c` decision logic, but iterates the matched text's
 /// Emacs char codes; codes outside the Unicode scalar range (eight-bit raw
-/// bytes, extended codes) are caseless, non-word constituents — matching GNU,
-/// where raw bytes have no case and are not `Sword`.
+/// bytes, extended codes) are caseless.
 pub(crate) fn replace_match_case_action_lisp<F>(
     matched: &LispString,
     is_word_char: F,
@@ -1319,11 +1289,12 @@ pub(crate) fn replace_match_case_action_lisp<F>(
 where
     F: FnMut(char) -> bool,
 {
+    let mut is_word_char = is_word_char;
     // Default (no buffer case table) path: follow GNU's standard case-table
     // predicates (`uppercasep` / `lowercasep`, `src/buffer.h:1666-1677`).
     replace_match_case_action_lisp_cased(
         matched,
-        is_word_char,
+        |code| char::from_u32(code).is_some_and(&mut is_word_char),
         |ch| {
             crate::emacs_core::casetab::standard_case_table_is_upper(
                 ch,
@@ -1344,12 +1315,12 @@ where
 /// `LOWERCASEP` decisions (`src/search.c` `Freplace_match`).
 pub(crate) fn replace_match_case_action_lisp_cased<W, U, L>(
     matched: &LispString,
-    mut is_word_char: W,
+    mut is_word: W,
     mut is_upper: U,
     mut is_lower: L,
 ) -> ReplaceMatchCaseAction
 where
-    W: FnMut(char) -> bool,
+    W: FnMut(u32) -> bool,
     U: FnMut(char) -> bool,
     L: FnMut(char) -> bool,
 {
@@ -1362,9 +1333,14 @@ where
     let bytes = matched.as_bytes();
     let mut pos = 0;
     while pos < bytes.len() {
-        let (code, len) = neovm_value::emacs_char::string_char(&bytes[pos..]);
+        let (code, len) = if matched.is_multibyte() {
+            let (code, len) = neovm_value::emacs_char::string_char(&bytes[pos..]);
+            (code.code(), len)
+        } else {
+            (neovm_value::emacs_char::unibyte_to_char(bytes[pos]), 1)
+        };
         pos += len.max(1);
-        let ch = char::from_u32(code.code());
+        let ch = char::from_u32(code);
         if ch.is_some_and(&mut is_lower) {
             some_lowercase = true;
             if prev_is_word {
@@ -1381,7 +1357,7 @@ where
             some_nonuppercase_initial = true;
         }
 
-        prev_is_word = ch.is_some_and(&mut is_word_char);
+        prev_is_word = is_word(code);
     }
 
     if !some_lowercase && some_multiletter_word {
