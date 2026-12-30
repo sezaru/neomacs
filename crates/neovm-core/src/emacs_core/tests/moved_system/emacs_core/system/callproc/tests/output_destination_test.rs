@@ -155,3 +155,31 @@ fn process_arguments_end_at_the_first_nul_byte_like_gnu() {
     (buffer-string)))"#;
     assert_eq!(eval(src), r#"OK ("a|c|" "a|c|")"#);
 }
+
+#[test]
+fn unconverted_process_output_is_a_unibyte_string_like_gnu() {
+    let src = r#"(list
+   (mapcar (lambda (coding)
+             (let* ((seen "")
+                    (process (make-process :name "p" :command '("printf" "a\\351\\n")
+                                           :connection-type 'pipe
+                                           :sentinel #'ignore :coding coding
+                                           :filter (lambda (_ text)
+                                                     (setq seen (concat seen text))))))
+               (while (accept-process-output process 1))
+               (list (multibyte-string-p seen) (string-to-list seen))))
+           '(raw-text raw-text-unix no-conversion latin-1 utf-8))
+   (with-temp-buffer
+     (let ((process (make-process :name "p" :command '("printf" "a\\351\\n")
+                                  :connection-type 'pipe :sentinel #'ignore
+                                  :coding 'raw-text :buffer (current-buffer))))
+       (while (accept-process-output process 1)))
+     (string-to-list (buffer-string))))"#;
+    assert_eq!(
+        eval(src),
+        concat!(
+            "OK (((nil (97 233 10)) (nil (97 233 10)) (nil (97 233 10))",
+            " (t (97 233 10)) (t (97 4194281 10))) (97 4194281 10))"
+        )
+    );
+}

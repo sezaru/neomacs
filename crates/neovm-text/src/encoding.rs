@@ -9020,7 +9020,13 @@ pub fn decode_process_run_in_context<H: TextHost>(
         }
     }
     let coding = selection.coding();
-    let mut run = CodingRun::process_read(state, block);
+    // GNU makes a unibyte string of output that is not converted
+    // (`CODING_FOR_UNIBYTE`, src/coding.c:8137), which a filter can see.
+    let unibyte = ctx
+        .coding_systems()
+        .registered_coding(coding)
+        .is_some_and(|view| view.for_unibyte());
+    let mut run = CodingRun::process_read(state, block).with_dst_multibyte(!unibyte);
     let (text, used) =
         decode_raw_bytes_in_context(ctx, bytes, coding, CodingEntry::ProcessRun, &mut run)?;
     let carryover_bytes = run.carryover_bytes(bytes.len());
