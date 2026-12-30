@@ -56,6 +56,8 @@ use neovm_eval::emacs_core::eval::data::file_name_expand::{
 #[cfg(unix)]
 pub(crate) mod directory_stream;
 mod expanded_name;
+#[cfg(unix)]
+pub mod interruptible;
 mod local_copy;
 mod overwrite;
 mod sys;
@@ -6459,7 +6461,11 @@ pub(crate) fn builtin_insert_file_contents(
     let mut early_decision = None;
     let mut contents_bytes = Vec::new();
     let mut replace_window_points = ReplaceWindowPoints::default();
-    let (read_source, current_buffer_was_empty, mut multibyte) = match fs::File::open(native_path) {
+    #[cfg(unix)]
+    let opened = interruptible::open_for_reading(eval, &native_path)?;
+    #[cfg(not(unix))]
+    let opened = fs::File::open(native_path);
+    let (read_source, current_buffer_was_empty, mut multibyte) = match opened {
         Ok(mut file) => {
             if replace_requested {
                 // GNU `Finsert_file_contents` (`src/fileio.c:4215-4220`) calls
@@ -6580,18 +6586,32 @@ pub(crate) fn builtin_insert_file_contents(
                 // Finsert_file_contents follows the live current buffer after prepare.
                 current_id = current_buffer_id_or_error(&eval.edit.buffers)?;
             }
-            let read_result = eval.with_reclaim_suspended_for_os_wait(
-                "fileio::insert_file_contents::read_to_end",
-                |_token| {
-                    if ordinary_insert {
-                        (&mut file)
-                            .take((read_end - begin) as u64)
-                            .read_to_end(&mut contents_bytes)
-                    } else {
-                        file.read_to_end(&mut contents_bytes)
-                    }
-                },
-            );
+            let limit = ordinary_insert.then_some((read_end - begin) as u64);
+            #[cfg(unix)]
+            let blocking_read = if regular {
+                None
+            } else {
+                Some(interruptible::read_to_end(
+                    eval,
+                    &file,
+                    limit,
+                    &mut contents_bytes,
+                )?)
+            };
+            #[cfg(not(unix))]
+            let blocking_read = None;
+            let read_result = blocking_read.unwrap_or_else(|| {
+                eval.with_reclaim_suspended_for_os_wait(
+                    "fileio::insert_file_contents::read_to_end",
+                    |_token| {
+                        match limit {
+                            Some(limit) => (&mut file).take(limit).read_to_end(&mut contents_bytes),
+                            None => file.read_to_end(&mut contents_bytes),
+                        }
+                        .map(drop)
+                    },
+                )
+            });
             if ordinary_insert && contents_bytes.is_empty() {
                 // GNU fileio.c:5001-5005 does this before closing the descriptor or
                 // reporting an I/O error. A preparation error never reaches here,
@@ -7573,22 +7593,29 @@ fn write_region_without_handler(
 
     // --- Write encoded bytes and handle fsync ---
     let write_result = (|| {
-        let file = write_bytes_to_file_with_mode(
-            bytes,
-            &resolved_path,
-            append_mode,
-            native_write_creation_mode(eval),
-        )
-        .map_err(|err| {
-            // GNU `Fwrite_region` reports *any* open failure via
-            // `report_file_errno ("Opening output file", filename, open_errno)`
-            // (fileio.c:5656) — the action is always "Opening output file",
-            // never "Writing to" (which GNU reserves for `a_write` errors).
-            // `get_file_errno_data` then handles errno specially: a MUSTBENEW
-            // =`excl` collision is EEXIST -> `(file-already-exists "File exists"
-            // FILENAME)` (action omitted), ENOENT -> `file-missing`, etc.
-            signal_file_action_error_value(err, "Opening output file", filename)
-        })?;
+        #[cfg(unix)]
+        let to_fifo = interruptible::write_fifo(eval, &resolved_path, bytes)?;
+        #[cfg(not(unix))]
+        let to_fifo = None;
+        let file = to_fifo
+            .unwrap_or_else(|| {
+                write_bytes_to_file_with_mode(
+                    bytes,
+                    &resolved_path,
+                    append_mode,
+                    native_write_creation_mode(eval),
+                )
+            })
+            .map_err(|err| {
+                // GNU `Fwrite_region` reports *any* open failure via
+                // `report_file_errno ("Opening output file", filename, open_errno)`
+                // (fileio.c:5656) — the action is always "Opening output file",
+                // never "Writing to" (which GNU reserves for `a_write` errors).
+                // `get_file_errno_data` then handles errno specially: a MUSTBENEW
+                // =`excl` collision is EEXIST -> `(file-already-exists "File exists"
+                // FILENAME)` (action omitted), ENOENT -> `file-missing`, etc.
+                signal_file_action_error_value(err, "Opening output file", filename)
+            })?;
 
         // fsync after write unless write-region-inhibit-fsync is non-nil.
         let inhibit_fsync = eval

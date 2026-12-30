@@ -713,3 +713,64 @@ fn delete_file_internal_says_that_it_removes_the_name() {
     );
     assert_eq!(result, "OK (file-error \"Removing old name\" t)");
 }
+
+/// Values of GNU Emacs 31.2.
+#[cfg(unix)]
+#[test]
+fn reading_and_writing_a_fifo_waits_for_the_other_end() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let* ((dir (make-temp-file "fifo" t))
+               (fifo (expand-file-name "f" dir))
+               (out (expand-file-name "out" dir)))
+          (unwind-protect
+              (progn
+                (call-process "mkfifo" nil nil nil fifo)
+                (list
+                 (with-temp-buffer
+                   (call-process "sh" nil 0 nil "-c"
+                                 (format "sleep 0.2; exec > %s; printf ab; sleep 0.2; printf cd"
+                                         fifo))
+                   (insert "x")
+                   (list (cdr (insert-file-contents fifo)) (buffer-string)))
+                 (progn
+                   (call-process "sh" nil 0 nil "-c"
+                                 (format "sleep 0.2; (sleep 0.2; cat) < %s > %s; mv %s %s2"
+                                         fifo out out out))
+                   (write-region (make-string 200000 ?a) nil fifo nil 'quiet)
+                   (while (not (file-exists-p (concat out "2")))
+                     (sleep-for 0.02))
+                   (file-attribute-size (file-attributes (concat out "2"))))))
+            (delete-directory dir t)))"#,
+    );
+    assert_eq!(result, "OK (((4) \"xabcd\") 200000)");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_quit_ends_the_wait_for_the_other_end_of_a_fifo() {
+    crate::test_utils::init_test_tracing();
+    let dir = scratch_dir();
+    let fifo = dir.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success())
+    );
+    let mut ev = crate::emacs_core::eval_hook_installers::new_context();
+    for form in [
+        "(condition-case nil (insert-file-contents FIFO) (quit 'quit))",
+        "(condition-case nil (write-region \"a\" nil FIFO nil 'quiet) (quit 'quit))",
+    ] {
+        let quit = ev.quit_requested.clone();
+        let typist = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            quit.request();
+        });
+        let form = form.replace("FIFO", &format!("{:?}", fifo.display().to_string()));
+        let value = ev.eval_str(&form).expect("the quit is handled");
+        typist.join().expect("the quit was requested");
+        assert_eq!(value, Value::symbol("quit"));
+    }
+}

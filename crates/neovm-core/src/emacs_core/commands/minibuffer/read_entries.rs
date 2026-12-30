@@ -35,6 +35,8 @@ use crate::emacs_core::reader::{
 };
 use crate::emacs_core::value::{Value, ValueKind, VecLikeType};
 use crate::emacs_core::value_reader::SymbolPositionMode;
+#[cfg(unix)]
+use neovm_system::emacs_core::fileio::interruptible;
 
 use super::{MinibufferEntryRejection, RecursiveMinibufferPolicy};
 
@@ -571,26 +573,54 @@ pub(crate) fn barf_if_interaction_inhibited(eval: &Context) -> Result<(), Flow> 
 }
 
 fn read_from_stdin_noninteractive(eval: &mut Context, prompt: &str) -> EvalResult {
-    // Only the blocking OS stdout flush + stdin read runs while Main's QSBR
-    // participant is suspended; Lisp Value allocation and error construction
-    // run after re-pinning (G6 F6).
-    let read_result = eval.with_reclaim_suspended_for_os_wait(
-        "minibuffer::read_from_stdin_noninteractive",
-        |_token| {
-            print!("{prompt}");
-            let _ = std::io::stdout().flush();
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line).map(|n| (n, line))
-        },
-    );
-    match read_result {
-        Ok((0, _)) => Err(stdin_end_of_file_error()),
-        Ok((_, line)) => {
-            let input = line.trim_end_matches(['\n', '\r']);
-            Ok(Value::string(input))
-        }
-        Err(_) => Err(stdin_end_of_file_error()),
+    let hide_char = eval
+        .visible_variable_value_or_nil("read-hide-char")
+        .as_fixnum()
+        .and_then(|code| u32::try_from(code).ok())
+        .and_then(char::from_u32);
+    #[cfg(unix)]
+    let hidden = hide_char.and_then(|_| interruptible::HiddenTyping::start());
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let line = next_stdin_line(eval);
+    #[cfg(unix)]
+    drop(hidden);
+    let line = line?;
+    if let Some(hide_char) = hide_char {
+        let typed = line.as_ref().map_or(0, Vec::len);
+        println!("{}", String::from(hide_char).repeat(typed));
     }
+    let mut line = line.ok_or_else(stdin_end_of_file_error)?;
+    while line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(match String::from_utf8(line) {
+        Ok(text) => Value::string(text),
+        Err(error) => Value::heap_string(crate::heap_types::LispString::from_unibyte(
+            error.into_bytes(),
+        )),
+    })
+}
+
+/// `None` at the end of standard input.
+#[cfg(unix)]
+fn next_stdin_line(eval: &mut Context) -> Result<Option<Vec<u8>>, Flow> {
+    Ok(interruptible::read_stdin_line(eval)?.unwrap_or(None))
+}
+
+/// `None` at the end of standard input.
+#[cfg(not(unix))]
+fn next_stdin_line(eval: &mut Context) -> Result<Option<Vec<u8>>, Flow> {
+    use std::io::BufRead;
+
+    let mut line = Vec::new();
+    let count = eval.with_reclaim_suspended_for_os_wait("minibuffer::next_stdin_line", |_token| {
+        std::io::stdin().lock().read_until(b'\n', &mut line)
+    });
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    Ok(count.is_ok_and(|count| count > 0).then_some(line))
 }
 
 /// GNU's `read-minibuffer-restore-windows` policy, made exhaustive at the

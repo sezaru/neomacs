@@ -93,9 +93,9 @@ const REQUIRED_F6_GUARDED_SITES: [(&str, &str, &str); 15] = [
         "channel.recv",
     ),
     (
-        "emacs_core/commands/minibuffer/read_entries.rs",
-        "read_from_stdin_noninteractive",
-        "io.read_line",
+        "emacs_core/system/fileio/interruptible.rs",
+        "attempt",
+        "libc::poll",
     ),
     (
         "emacs_core/runtime/eval/keyboard.rs",
