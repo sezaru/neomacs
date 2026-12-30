@@ -91,6 +91,8 @@ pub(crate) struct BufferSourcePostLoopRenderOutcome {
     pub(crate) rendered_rows_len: usize,
     pub(crate) cursor_publish_status: TextWindowCursorPublishStatus,
     pub(crate) eob_cursor_row: BufferSourceEobCursorRow,
+    pub(crate) point_is_visible_eob: bool,
+    pub(crate) ordinary_eob_row_admission: OrdinaryEobRowAdmission,
 }
 
 impl BufferSourceBodyInstallContext {
@@ -451,6 +453,8 @@ where
             rendered_rows_len: source_render.output_rows_len(),
             cursor_publish_status: finalized.cursor_publish_status(),
             eob_cursor_row: BufferSourceEobCursorRow::Unchanged,
+            point_is_visible_eob: false,
+            ordinary_eob_row_admission: OrdinaryEobRowAdmission::ExistingPolicy,
         };
     }
     let boundary = if text.last() == Some(&b'\n')
@@ -664,5 +668,7 @@ where
         rendered_rows_len: source_render.output_rows_len(),
         cursor_publish_status: finalized.cursor_publish_status(),
         eob_cursor_row,
+        point_is_visible_eob,
+        ordinary_eob_row_admission,
     }
 }

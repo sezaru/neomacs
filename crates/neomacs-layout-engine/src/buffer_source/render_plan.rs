@@ -1885,12 +1885,13 @@ impl BufferSourceOutputSetup {
                 if !point_row_on_screen {
                     // When the walk ran to the bottom of the window, its rows
                     // and the unchanged ones above it are those a full walk
-                    // would use to choose the next start. Synchronized tails,
-                    // EOB insertion and forced starts keep the full fallback.
+                    // would use to choose the next start. Synchronized tails
+                    // and forced starts keep the full fallback, and so does a
+                    // minibuffer with point at its end.
                     let outcome = if !below_reused
                         && point_in_walk
                         && !params.force_start
-                        && scroll.new_point < source.accessible_end()
+                        && (scroll.new_point < source.accessible_end() || !params.is_minibuffer())
                         && scroll.new_window_start == params.window_start
                     {
                         let rows =
@@ -1925,6 +1926,14 @@ impl BufferSourceOutputSetup {
                                 source.accessible_end(),
                                 buf_access,
                             );
+                        let ordinary_eob_row_admission = if rows
+                            .iter()
+                            .all(|row| row.end_source.is_buffer())
+                        {
+                            post_loop.ordinary_eob_row_admission
+                        } else {
+                            crate::display_text_window_row_lifecycle::OrdinaryEobRowAdmission::ExistingPolicy
+                        };
                         let retry =
                             crate::display_text_window_row_lifecycle::TextWindowVisibilityRetryRequest::new(
                                 &rows,
@@ -1933,7 +1942,7 @@ impl BufferSourceOutputSetup {
                                 source.accessible_end(),
                                 scroll.new_point,
                                 walk_setup.charpos,
-                                false,
+                                post_loop.point_is_visible_eob,
                                 text_top,
                                 text_bottom,
                                 crate::scroll_policy::ScrollPolicy::from_window_params(params),
@@ -1941,6 +1950,7 @@ impl BufferSourceOutputSetup {
                                 None,
                                 buf_access,
                             )
+                            .with_ordinary_eob_row_admission(ordinary_eob_row_admission)
                             .with_wrap_mode(params.wrap_mode)
                             .with_max_row_chars(params.display_line_scan_budget_chars())
                             .with_recentered_start(tall_point_row_scroll_mode.start_recentered)

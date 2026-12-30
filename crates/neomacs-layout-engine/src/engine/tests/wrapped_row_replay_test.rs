@@ -1068,6 +1068,96 @@ fn the_cursor_at_the_end_of_the_buffer_is_behind_the_strings_there() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Text that a process adds to the end of a buffer that shows its end.
+fn appended_text(rng: &mut Lcg) -> String {
+    let count = 1 + rng.below(3);
+    (0..count)
+        .map(|_| {
+            let words = [0, 1, 4, 30, 90][rng.below(5)];
+            let line = (0..words)
+                .map(|_| WORDS[rng.below(WORDS.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            line + ["\n", "\n", ""][rng.below(3)]
+        })
+        .collect::<String>()
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
+/// Every appended text moves the window as a full layout of it does.
+fn appended_text_scrolls_like_a_full_layout(setup: &str) {
+    for seed in [5u64, 91, 407] {
+        let end = format!("{setup} (goto-char (point-max))");
+        let (mut kept, mut full) = (Session::new(seed, &end), Session::new(seed, &end));
+        for step in 0..40 {
+            let text = appended_text(&mut kept.rng);
+            let form = format!("(progn (goto-char (point-max)) (insert \"{text}\") 0)");
+            kept.number(&form);
+            full.number(&form);
+            full.engine = crate::font::metrics::test_catalog::layout_engine();
+            kept.engine.layout_frame_rust(&mut kept.eval, kept.frame);
+            full.engine.layout_frame_rust(&mut full.eval, full.frame);
+            let label = format!(
+                "{setup} seed {seed} step {step}: {form}: {:?}",
+                kept.engine.last_layout_stats()
+            );
+            for place in ["(window-start)", "(point)", "(window-vscroll nil t)"] {
+                assert_eq!(kept.number(place), full.number(place), "{label}: {place}");
+            }
+            assert_matches_full_layout_from(
+                &mut kept.eval,
+                &mut kept.engine,
+                kept.frame,
+                &label,
+                true,
+            );
+        }
+    }
+}
+
+#[test]
+fn text_appended_at_point_scrolls_like_a_full_layout() {
+    for setup in [
+        "(setq word-wrap nil)",
+        "(setq word-wrap t)",
+        "(setq word-wrap t scroll-conservatively 101)",
+        "(setq word-wrap t scroll-step 1)",
+        "(setq word-wrap t scroll-margin 2 scroll-conservatively 101)",
+        "(setq word-wrap t make-cursor-line-fully-visible nil)",
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        "(setq truncate-lines t auto-hscroll-mode nil scroll-conservatively 101)",
+    ] {
+        appended_text_scrolls_like_a_full_layout(setup);
+    }
+}
+
+#[test]
+fn appending_a_line_below_the_window_keeps_the_rows_that_stay() {
+    for policy in [
+        "scroll-conservatively 101",
+        "scroll-conservatively 101 scroll-margin 1",
+    ] {
+        let mut session = Session::new(
+            5,
+            &format!(
+                "(setq truncate-lines t auto-hscroll-mode nil {policy})
+                 (erase-buffer)
+                 (let ((i 0)) (while (< (setq i (1+ i)) 200) (insert (format \"line %d\\n\" i))))"
+            ),
+        );
+        let rows = session.engine.last_layout_stats().relaid_body_rows;
+        for line in 0..rows {
+            session.number("(progn (insert \"one more\\n\") 0)");
+            session
+                .engine
+                .layout_frame_rust(&mut session.eval, session.frame);
+            let stats = session.engine.last_layout_stats().clone();
+            assert_eq!(stats.full_windows, 0, "{policy} line {line}: {stats:?}");
+        }
+    }
+}
+
 /// Emacs 31.1 with lines of 18 pixels lets point reach row 53, 52 and 49 of a
 /// text area of 992 pixels with margins of 1, 2 and 5 lines, and row 51, 50 and
 /// 47 of 970 pixels: a row that is cut off does not count.
