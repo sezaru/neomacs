@@ -51,8 +51,6 @@ pub(in crate::buffer) enum SkipBeforeChange {
     /// Process status text in the process buffer. Process output still runs
     /// before-change at its own call site.
     ProcessStatus,
-    /// `call-process-region` DELETE after the region has already been copied out.
-    CallProcess,
     /// Scratch buffer created with hook inhibition (`treesit-parse-string`).
     HookInhibited,
     /// `replace-match` arm that did not come from `PendingTextEdit::prepare`
@@ -123,7 +121,6 @@ mod raw_mint {
                 | super::SkipBeforeChange::EchoArea
                 | super::SkipBeforeChange::Minibuffer
                 | super::SkipBeforeChange::ProcessStatus
-                | super::SkipBeforeChange::CallProcess
                 | super::SkipBeforeChange::HookInhibited
                 | super::SkipBeforeChange::ReplaceMatch
                 | super::SkipBeforeChange::PrintOutput

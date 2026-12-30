@@ -1345,24 +1345,9 @@ fn builtin_call_process_region_impl(
     // Everything that can signal about the program, the working directory, the
     // destination, or the argument vector therefore happens AFTER the region is
     // gone, and this function keeps that order.
-    //
-    // Bug 10 (GNU `Fcall_process_region`): when DELETE is set GNU removes the
-    // region with `Fdelete_region`/`del_range`, whose `prepare_to_modify_buffer`
-    // runs `barf_if_buffer_read_only` first — so a read-only buffer signals
-    // `(buffer-read-only BUFFER)` *before* the region is touched. Mirror that by
-    // checking now (only the integer/marker + whole-buffer delete cases reach
-    // `Fdelete_region`; a string START with DELETE errors with `wrong-type` like
-    // GNU below and never deletes).
     let delete = args.len() > 3 && args[3].is_truthy();
-    if delete && !args[0].is_string() {
-        neovm_edit::emacs_core::editfns::ensure_current_buffer_writable_in_state(
-            eval.variables(),
-            &[],
-            &eval.edit.buffers,
-        )?;
-    }
 
-    let (text, delete_range) = match args[0].kind() {
+    let (text, delete_end) = match args[0].kind() {
         ValueKind::String => {
             if delete {
                 return Err(signal(
@@ -1395,18 +1380,22 @@ fn builtin_call_process_region_impl(
             };
             (
                 Value::heap_string(buffer.buffer_substring_lisp_string_range(range)),
-                delete.then_some(range),
+                delete.then(|| buffer.emacs_byte_pos_to_lisp_char_pos(range.end()).as_i64()),
             )
         }
     };
     let region_text = encode_call_process_region_text(eval, args, text)?;
-    if let Some(range) = delete_range
-        && let Some(current_id) = eval.edit.buffers.current_buffer_id()
-    {
-        let _ = eval
-            .edit
-            .buffers
-            .delete_call_process_region(current_id, range);
+    if let Some(end) = delete_end {
+        if args[0].is_nil() {
+            neovm_edit::emacs_core::buffer::builtin_widen_0(eval)?;
+            neovm_edit::emacs_core::editfns::builtin_delete_region_2(
+                eval,
+                Value::fixnum(1),
+                Value::fixnum(end),
+            )?;
+        } else {
+            neovm_edit::emacs_core::editfns::builtin_delete_region_2(eval, args[0], args[1])?;
+        }
     }
 
     // From here on we are inside GNU's `call_process`: PROGRAM is type-checked,

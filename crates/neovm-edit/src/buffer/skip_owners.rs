@@ -267,22 +267,6 @@ pub(in crate::buffer) mod process_status {
     }
 }
 
-pub(in crate::buffer) mod call_process {
-    use super::*;
-
-    impl BufferManager {
-        /// `call-process-region` DELETE. The region was already copied out.
-        pub fn delete_call_process_region(
-            &mut self,
-            id: BufferId,
-            range: EmacsByteRange,
-        ) -> Option<()> {
-            let permit = ModificationPermit::for_skip(id, SkipBeforeChange::CallProcess);
-            self.delete_emacs_bytes(&permit, range)
-        }
-    }
-}
-
 pub(in crate::buffer) mod hook_inhibited {
     use super::*;
 

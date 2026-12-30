@@ -377,3 +377,25 @@ fn call_process_output_honours_inhibit_eol_conversion() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn call_process_region_runs_the_change_hooks_for_the_text_it_deletes() {
+    let form = r#"(mapcar
+      (lambda (region)
+        (with-temp-buffer
+          (insert "hello world\n")
+          (let (seen)
+            (add-hook 'before-change-functions
+                      (lambda (beg end) (push (list 'before beg end) seen)) nil t)
+            (add-hook 'after-change-functions
+                      (lambda (beg end len) (push (list 'after beg end len) seen)) nil t)
+            (narrow-to-region 1 8)
+            (call-process-region (car region) (cdr region) "true" t t)
+            (list (buffer-string) (nreverse seen)))))
+      '((1 . 6) (nil)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(form),
+        r#"OK ((" w" ((before 1 6) (after 1 1 5))) ("" ((before 1 13) (after 1 1 12))))"#
+    );
+}
