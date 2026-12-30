@@ -4164,34 +4164,17 @@ fn bootstrap_runtime_rejected_nested_mx_leaves_outer_mx_usable() {
     )
     .expect("install nested M-x recovery probe");
 
-    let tx = HostInputPublisher::install(&mut eval);
-    let send = |event| {
-        tx.send(crate::keyboard::InputEvent::key_press(event))
-            .map_err(Box::new)
-    };
-    send(crate::keyboard::KeyEvent::char_with_mods(
-        'x',
-        crate::keyboard::Modifiers::meta(),
-    ))
-    .expect("queue outer M-x");
-    send(crate::keyboard::KeyEvent::char_with_mods(
-        'x',
-        crate::keyboard::Modifiers::meta(),
-    ))
-    .expect("queue rejected nested M-x");
-    for ch in "forward-char".chars() {
-        send(crate::keyboard::KeyEvent::char(ch)).expect("queue outer M-x command text");
+    // The rejected M-x drops typed keys, but not the events of this queue.
+    let meta_x = 'x' as i64 | (1 << 27);
+    let ctrl_c = 3;
+    let events = [meta_x, meta_x]
+        .into_iter()
+        .chain("forward-char\r".chars().map(|ch| ch as i64))
+        .chain([ctrl_c, 'q' as i64]);
+    for event in events {
+        eval.command_loop_mut().unread_event(Value::fixnum(event));
     }
-    send(crate::keyboard::KeyEvent::named(
-        crate::keyboard::NamedKey::Return,
-    ))
-    .expect("queue outer M-x RET");
-    send(crate::keyboard::KeyEvent::char_with_mods(
-        'c',
-        crate::keyboard::Modifiers::ctrl(),
-    ))
-    .expect("queue command-loop exit prefix");
-    send(crate::keyboard::KeyEvent::char('q')).expect("queue command-loop exit key");
+    let tx = HostInputPublisher::install(&mut eval);
     drop(tx);
 
     eval.command_loop_mut().running = true;
@@ -6508,13 +6491,9 @@ fn bootstrap_runtime_command_loop_meta_p_recalls_calendar_after_quit() {
     ))
     .expect("queue second RET");
     tx.send(crate::keyboard::InputEvent::key_press(
-        crate::keyboard::KeyEvent::char_with_mods('g', crate::keyboard::Modifiers::ctrl()),
-    ))
-    .expect("queue fallback C-g");
-    tx.send(crate::keyboard::InputEvent::key_press(
         crate::keyboard::KeyEvent::char_with_mods('\'', crate::keyboard::Modifiers::meta()),
     ))
-    .expect("queue fallback stop command");
+    .expect("queue stop command");
     drop(tx);
 
     simulate_active_top_level_command_loop(&mut eval);

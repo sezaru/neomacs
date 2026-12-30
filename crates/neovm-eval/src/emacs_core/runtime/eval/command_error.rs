@@ -219,6 +219,9 @@ impl super::Context {
                 })
                 .map(|_| ());
         }
+        if !is_minibuffer_quit {
+            self.discard_input()?;
+        }
         self.ding(true)?;
         let text = format!("{context_text}{rendered}");
         crate::emacs_core::builtins::misc_pure::builtin_message(self, &[Value::string(text)])?;

@@ -7173,21 +7173,7 @@ impl crate::emacs_core::eval::Context {
         let replaces_queue = event.is_quit_input(quit_char);
         // The event leaves the main queue here, as GNU's leaves `kbd_buffer`:
         // its delivery receipts are settled now, and replay routes it afresh.
-        let mut event = event;
-        let event = loop {
-            event = match event {
-                InputEvent::Tracked { receipt, event } => {
-                    self.input_progress.consumed(receipt);
-                    *event
-                }
-                InputEvent::Observed { token, event } => {
-                    neomacs_display_protocol::input_latency::consumed(token);
-                    *event
-                }
-                InputEvent::FrameSwitchDeferred(event) => *event,
-                other => break other,
-            };
-        };
+        let event = self.settle_input_delivery(event);
         let event = if replaces_queue {
             event.from_last_quit_char(quit_char)
         } else {
@@ -8603,6 +8589,47 @@ impl crate::emacs_core::eval::Context {
             .keyboard
             .pending_input_events
             .push_host_event(&self.frames, event);
+    }
+
+    /// The innermost event of EVENT, with the delivery receipts settled.
+    fn settle_input_delivery(&mut self, mut event: InputEvent) -> InputEvent {
+        loop {
+            event = match event {
+                InputEvent::Tracked { receipt, event } => {
+                    self.input_progress.consumed(receipt);
+                    *event
+                }
+                InputEvent::Observed { token, event } => {
+                    neomacs_display_protocol::input_latency::consumed(token);
+                    *event
+                }
+                InputEvent::FrameSwitchDeferred(event) => *event,
+                other => return other,
+            };
+        }
+    }
+
+    /// GNU `Fdiscard_input` (`src/keyboard.c`): the keys and buttons typed
+    /// ahead are dropped, and the keyboard macro being defined ends without
+    /// its last command.  Resizes, closed frames and selection requests stay
+    /// queued.
+    #[doc(hidden)]
+    pub fn discard_input(&mut self) -> Result<(), neovm_value::error::Flow> {
+        if self.defining_kbd_macro() {
+            self.cancel_kbd_macro_runtime_events();
+            self.end_kbd_macro_runtime()?;
+        }
+        self.set_runtime_binding_by_sym_id(WellKnown::UnreadCommandEvents.id(), Value::NIL)?;
+        self.stage_ready_host_input_events_nonblocking();
+        let typed = self
+            .command_loop
+            .keyboard
+            .pending_input_events
+            .extract_matching(|event| event.lockable_input().is_some());
+        for event in typed {
+            self.settle_input_delivery(event);
+        }
+        Ok(())
     }
 
     /// Move any immediately ready transport events from the host channel into

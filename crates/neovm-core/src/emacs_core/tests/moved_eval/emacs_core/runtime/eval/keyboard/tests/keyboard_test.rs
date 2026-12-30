@@ -5157,17 +5157,12 @@ fn top_level_command_loop_resets_inhibit_quit_after_user_error_and_keyboard_quit
     )
     .expect("setup 1271 commands");
 
-    // Queue real key events through the host input channel so `cmd_error`
-    // clearing `unread-command-events` does not drop the follow-up commands.
-    let tx = HostInputPublisher::install(&mut eval);
-    for fnum in [6u8, 7, 8, 9] {
-        tx.send(InputEvent::KeyPress {
-            key: KeyEvent::named(NamedKey::F(fnum)),
-            emacs_frame_id: 0,
-        })
-        .expect("queue test key");
+    // `cmd_error` drops typed keys, but not the events of this queue.
+    for key in ["f6", "f7", "f8", "f9"] {
+        eval.command_loop_mut().unread_event(Value::symbol(key));
     }
-    drop(tx);
+    // Closed input ends the loop: the outermost one has no catch for `exit`.
+    drop(HostInputPublisher::install(&mut eval));
     // Run one recursive-edit command loop (calls `command_loop_2` directly).
     eval.recursive_edit_inner()
         .expect("recursive-edit exits cleanly");
@@ -5337,4 +5332,77 @@ fn pointer_hide_retries_after_host_refusal_and_syncs_child_frame_mouse_moves() {
             (root_id, true),
         ]
     );
+}
+
+/// GNU `Fdiscard_input`, which `command-error-default-function` calls for
+/// everything but `minibuffer-quit`.
+#[test]
+fn discard_input_drops_typed_keys_and_ends_the_macro_definition() {
+    crate::test_utils::init_test_tracing();
+    for (form, discards) in [
+        ("(discard-input)", true),
+        (
+            r#"(command-error-default-function '(error "boom") "" nil)"#,
+            true,
+        ),
+        (r#"(command-error-default-function '(quit) "" nil)"#, true),
+        (
+            r#"(command-error-default-function '(minibuffer-quit) "" nil)"#,
+            false,
+        ),
+    ] {
+        let mut eval = crate::test_utils::runtime_startup_context();
+        eval.set_variable("noninteractive", Value::NIL);
+        eval.start_kbd_macro_runtime(&[]).expect("start recording");
+        eval.store_kbd_macro_runtime_event(Value::fixnum('h' as i64));
+        eval.finalize_kbd_macro_runtime_chars();
+        eval.store_kbd_macro_runtime_event(Value::fixnum('q' as i64));
+        eval.set_variable(
+            "unread-command-events",
+            Value::list(vec![Value::fixnum('u' as i64)]),
+        );
+        let tx = HostInputPublisher::install(&mut eval);
+        for event in [
+            InputEvent::key_press(KeyEvent::char('a')),
+            InputEvent::WindowClose { emacs_frame_id: 7 },
+            InputEvent::key_press(KeyEvent::char('b')),
+        ] {
+            tx.send(event).expect("type ahead");
+        }
+
+        eval.eval_str(form).expect(form);
+
+        assert_eq!(
+            eval.eval_symbol("unread-command-events").unwrap().is_nil(),
+            discards,
+            "{form}"
+        );
+        let mut queued: Vec<InputEvent> = eval
+            .command_loop_mut()
+            .keyboard
+            .pending_input_events
+            .iter()
+            .cloned()
+            .collect();
+        queued.extend(eval.host_input_receiver().expect("input").try_iter());
+        let closed_frames = queued
+            .iter()
+            .filter(|event| matches!(event, InputEvent::WindowClose { .. }))
+            .count();
+        assert_eq!(
+            (closed_frames, queued.len()),
+            (1, if discards { 1 } else { 3 }),
+            "{form}"
+        );
+        assert_eq!(eval.defining_kbd_macro(), !discards, "{form}");
+        if discards {
+            assert_eq!(
+                eval.last_kbd_macro()
+                    .as_vector_data()
+                    .map(|events| events.to_vec()),
+                Some(vec![Value::fixnum('h' as i64)]),
+                "{form}"
+            );
+        }
+    }
 }
