@@ -4794,7 +4794,7 @@ impl crate::emacs_core::eval::Context {
     #[doc(hidden)]
     fn finalize_shift_translated_key_sequence(
         &mut self,
-        sequence_is_undefined: bool,
+        has_no_binding: bool,
         options: ReadKeySequenceOptions,
         shift_translation: Option<KeySequenceShiftTranslation>,
     ) {
@@ -4808,7 +4808,7 @@ impl crate::emacs_core::eval::Context {
                 .current_key_sequence
                 .translated_events()
                 .len();
-            let restore_original = (options.dont_downcase_last || sequence_is_undefined)
+            let restore_original = (options.dont_downcase_last || has_no_binding)
                 && shift_translation.index + 1 == current_len;
             if restore_original {
                 let mut translated = self
@@ -6825,14 +6825,19 @@ impl crate::emacs_core::eval::Context {
                     // lookup fails.  This matters for `C-h C-h`: the
                     // second `C-h` is a real `help-map` binding for
                     // `help-for-help`, not generic prefix help.
-                    if self
-                        .command_loop
-                        .keyboard
-                        .kboard
-                        .current_key_sequence
-                        .raw_events()
-                        .len()
-                        > 1
+                    // A key bound to `undefined` has a binding (`NILP
+                    // (current_binding)`): it rings the bell and stands for
+                    // no other key.
+                    let has_no_binding = resolved.lookup.is_nil();
+                    if has_no_binding
+                        && self
+                            .command_loop
+                            .keyboard
+                            .kboard
+                            .current_key_sequence
+                            .raw_events()
+                            .len()
+                            > 1
                         && let Some(last_raw) = self
                             .command_loop
                             .keyboard
@@ -6860,7 +6865,7 @@ impl crate::emacs_core::eval::Context {
                         )?;
                         binding = ReadCommandBinding::remapped(help_command, help_remap);
                         self.finalize_shift_translated_key_sequence(
-                            sequence_is_undefined,
+                            has_no_binding,
                             options,
                             shift_translation.take(),
                         );
@@ -6869,7 +6874,8 @@ impl crate::emacs_core::eval::Context {
                         let (translated, _) = self.command_loop.keyboard.key_sequence_snapshot();
                         return Ok((translated, binding));
                     }
-                    if self.translate_upper_case_key_bindings_enabled()
+                    if has_no_binding
+                        && self.translate_upper_case_key_bindings_enabled()
                         && let Some(applied_shift_translation) =
                             self.apply_shift_translation_to_current_key_sequence()
                     {
@@ -6881,7 +6887,7 @@ impl crate::emacs_core::eval::Context {
                         continue;
                     }
                     self.finalize_shift_translated_key_sequence(
-                        sequence_is_undefined,
+                        has_no_binding,
                         options,
                         shift_translation.take(),
                     );
@@ -6975,7 +6981,7 @@ impl crate::emacs_core::eval::Context {
             }
 
             self.finalize_shift_translated_key_sequence(
-                sequence_is_undefined,
+                resolved.lookup.is_nil(),
                 options,
                 shift_translation.take(),
             );

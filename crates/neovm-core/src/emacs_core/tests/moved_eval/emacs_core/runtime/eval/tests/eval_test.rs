@@ -4790,6 +4790,38 @@ fn read_key_sequence_shift_translates_uppercase_binding() {
 }
 
 #[test]
+fn read_key_sequence_keeps_an_uppercase_key_bound_to_undefined() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let global_map = crate::emacs_core::keymap::make_sparse_list_keymap();
+    install_global_map_for_test(&mut ev, global_map);
+    for (key, command) in [('a', "ignore"), ('A', "undefined")] {
+        crate::emacs_core::keymap::list_keymap_define_seq(
+            global_map,
+            &[Value::fixnum(key as i64)],
+            Value::symbol(command),
+            neovm_value::tagged::SymbolMode::Bare,
+        )
+        .expect("define key");
+    }
+    ev.command_loop_mut()
+        .keyboard
+        .kboard
+        .unread_events
+        .push_back(Value::fixnum('A' as i64));
+
+    let (keys, binding) = ev.read_key_sequence().expect("read key");
+
+    assert_eq!(keys, vec![Value::fixnum('A' as i64)]);
+    assert_eq!(binding, Value::symbol("undefined"));
+    assert_eq!(
+        ev.eval_symbol("this-command-keys-shift-translated")
+            .expect("shift translation flag"),
+        Value::NIL
+    );
+}
+
+#[test]
 fn read_key_sequence_dont_downcase_last_restores_original_event() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();
