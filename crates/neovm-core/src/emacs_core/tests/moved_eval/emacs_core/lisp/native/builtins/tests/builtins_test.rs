@@ -4701,6 +4701,19 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
     );
     eval.obarray_mut()
         .set_symbol_value("case-fold-search", Value::T);
+    for (left, right, equal) in [
+        ('@', '`', false),
+        ('[', '{', false),
+        ('1', '2', false),
+        ('\u{c9}', '\u{e9}', true),
+        ('\u{df}', '\u{1e9e}', true),
+        ('K', '\u{212a}', true),
+        ('\u{3a3}', '\u{3c2}', false),
+    ] {
+        let args = [Value::fixnum(left as i64), Value::fixnum(right as i64)];
+        let found = builtin_char_equal(&mut eval, &args).unwrap();
+        assert_eq!(found.is_truthy(), equal, "{left} {right}");
+    }
 
     let char_type = builtin_char_equal(&mut eval, &[Value::fixnum(1), Value::string("a")])
         .expect_err("char-equal should reject non-character args");

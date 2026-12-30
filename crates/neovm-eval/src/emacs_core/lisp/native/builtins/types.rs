@@ -584,8 +584,5 @@ pub fn builtin_char_equal_2(eval: &mut super::eval::Context, c1: Value, c2: Valu
             .unwrap_or_else(|| downcase_char_code_emacs_compat(right));
         return Ok(Value::bool_val(down_left == down_right));
     }
-    match (char_equal_folded(left), char_equal_folded(right)) {
-        (Some(a), Some(b)) => Ok(Value::bool_val(a == b)),
-        _ => Ok(Value::bool_val(left == right)),
-    }
+    Ok(Value::bool_val(chars_equal_folded(left, right)))
 }

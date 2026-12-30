@@ -178,8 +178,12 @@ fn maybe_trace_characterp_nil(value: &Value, source: &str) {
     );
 }
 
-pub(super) fn char_equal_folded(code: i64) -> Option<String> {
-    char::from_u32(code as u32).map(|ch| ch.to_lowercase().collect())
+pub(super) fn chars_equal_folded(left: i64, right: i64) -> bool {
+    match (char::from_u32(left as u32), char::from_u32(right as u32)) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(&b),
+        (Some(a), Some(b)) => a.to_lowercase().eq(b.to_lowercase()),
+        _ => left == right,
+    }
 }
 
 /// Extract an integer/marker-ish position value.
