@@ -1224,15 +1224,28 @@ fn plan_scroll(
                 start_x: None,
                 column_width_px: super::frame_column_width(eval, window_id),
             };
-            let settled_from_snapshot = if row_delta >= 0 {
+            // The window can start with a string of several rows. A scroll
+            // counts them all, a motion from there starts at the last one.
+            let past_opening_string = usize::try_from(row_delta).ok().and_then(|row_delta| {
+                let starts_window =
+                    |row: &DisplayRowSnapshot| row.start_buffer_pos == Some(viewport_start);
+                (start == viewport_start
+                    && rows.first().is_some_and(starts_window)
+                    && rows.get(1).is_some_and(starts_window))
+                .then(|| rows.get(row_delta)?.start_buffer_pos)
+                .flatten()
+            });
+            let settled_from_snapshot = if row_delta >= 0 && past_opening_string.is_none() {
                 motion_parameters(eval, request).and_then(|(params_accessible, wrap)| {
-                    vertical_motion_on_rows(&snapshot, request, params_accessible, wrap).settled()
+                    vertical_motion_on_rows(&snapshot, request, params_accessible, wrap)
+                        .settled()
+                        .map(|motion| motion.target)
                 })
             } else {
-                None
+                past_opening_string
             };
             let target = match settled_from_snapshot {
-                Some(motion) => motion.target,
+                Some(target) => target,
                 None => {
                     let (motion, prefix) =
                         measurement::resolve_with_snapshot(eval, frame_id, window_id, request)?
@@ -1290,6 +1303,25 @@ fn plan_scroll(
         return Err(signal(LispCondition::BeginningOfBuffer, vec![]));
     }
     let margin = policy.margin_pixels(height, line_height);
+    // GNU looks for point with `move_it_to`, which goes past text that is
+    // hidden or shown as something else and stops behind it. Only at a line
+    // start that it reaches from above does it stop in front of that text.
+    let behind_point = if policy.preserve == PreservePoint::KeepVisible {
+        None
+    } else {
+        first_shown_pos_behind(eval, frame_id, buffer_id, point, accessible)?
+    };
+    let point_starts_line = point <= accessible.start_lisp()
+        || eval.edit.buffers.get(buffer_id).is_some_and(|buffer| {
+            buffer.char_before_emacs_byte_pos(buffer.lisp_pos_to_emacs_byte_pos(point))
+                == Some('\n')
+        });
+    let preserve =
+        if behind_point.is_some() && !(delta > 0 && (point_starts_line || point == new_start)) {
+            PreservePoint::Always
+        } else {
+            policy.preserve
+        };
     let goal = if policy.preserve != PreservePoint::KeepVisible {
         let reused = eval.scroll_goal.filter(|goal| {
             policy.continues_scroll
@@ -1301,7 +1333,18 @@ fn plan_scroll(
             Some(goal) => Some(goal),
             None => {
                 let first_y = rows.first().map_or(0, |r| r.y);
-                let point_row = point_index.and_then(|idx| {
+                let behind_point = behind_point
+                    .filter(|_| point <= viewport_start || !point_starts_line)
+                    .and_then(|pos| {
+                        snapshot_row_index_for_pos_or_truncated_line(
+                            &rows,
+                            pos,
+                            accessible.end_lisp(),
+                        )
+                        .map(|index| (pos, index))
+                    });
+                let goal_index = behind_point.map_or(point_index, |(_, index)| Some(index));
+                let point_row = goal_index.and_then(|idx| {
                     let row = rows.at(idx);
                     row.start_buffer_pos
                         .map(|start| TargetRowIdentity::from_row(row, start, row.y - first_y))
@@ -1314,6 +1357,7 @@ fn plan_scroll(
                     &snapshot,
                     viewport_start,
                     point,
+                    behind_point.map(|(pos, _)| pos),
                     point_row,
                     height.saturating_add(hidden_top),
                     accessible,
@@ -1322,7 +1366,7 @@ fn plan_scroll(
                     frame: frame_id,
                     window: window_id,
                     buffer: buffer_id,
-                    y: point_geometry.map_or(0, |(_, top, _)| top),
+                    y: goal_index.map_or(0, |index| rows.at(index).y - first_y - hidden_top),
                     x: goal_x,
                 })
             }
@@ -1347,7 +1391,7 @@ fn plan_scroll(
             delta,
             point,
             accessible,
-            policy.preserve,
+            preserve,
             goal,
         ) {
             Some((resolution, carried)) => (resolution, carried),
@@ -1386,7 +1430,7 @@ fn plan_scroll(
                     delta,
                     point,
                     accessible.end_lisp(),
-                    policy.preserve,
+                    preserve,
                     goal,
                 );
                 (resolution, Some(candidate))
@@ -2308,6 +2352,66 @@ fn resolve_candidate_point_from_spliced_snapshots(
     ))
 }
 
+/// The first position after POINT that shows its own text, when POINT's text
+/// is hidden or shown as something else.
+fn first_shown_pos_behind(
+    eval: &mut Context,
+    frame_id: FrameId,
+    buffer_id: BufferId,
+    point: LispCharPos1,
+    accessible: AccessibleCharRange,
+) -> Result<Option<LispCharPos1>, Flow> {
+    let invisibility_spec = super::super::read_invisibility_spec(eval, Some(buffer_id))?;
+    let mut pos = point;
+    while pos < accessible.end_lisp() {
+        let Some(buffer) = eval.edit.buffers.get(buffer_id) else {
+            break;
+        };
+        let byte = buffer.lisp_pos_to_emacs_byte_pos(pos).get();
+        let next = if let Some(end) = super::super::invisible_source_run_end_byte_for_spec(
+            eval,
+            buffer_id,
+            byte,
+            neovm_edit::emacs_core::display_metrics::InvisibleRunContext::DisplayMotion,
+            invisibility_spec,
+        )? {
+            eval.edit.buffers.get(buffer_id).map(|buffer| {
+                buffer.emacs_byte_pos_to_lisp_char_pos(neovm_edit::buffer::EmacsBytePos::new(end))
+            })
+        } else if super::super::text_measurement::position_has_replacing_display(
+            eval, frame_id, buffer_id, pos, byte,
+        ) {
+            display_run_end(eval, buffer_id, pos)?
+        } else {
+            None
+        };
+        match next {
+            Some(next) if next > pos => pos = next.min(accessible.end_lisp()),
+            _ => break,
+        }
+    }
+    Ok((pos > point).then_some(pos))
+}
+
+fn display_run_end(
+    eval: &Context,
+    buffer_id: BufferId,
+    pos: LispCharPos1,
+) -> Result<Option<LispCharPos1>, Flow> {
+    let end = neovm_edit::emacs_core::textprop::builtin_next_single_char_property_change_in_buffers_with_symbols(
+        eval.variables(),
+        |_| neovm_edit::emacs_core::textprop::WindowBufferLookup::NotAvailable,
+        &eval.edit.buffers,
+        &[
+            Value::fixnum(pos.as_i64()),
+            Value::symbol("display"),
+            Value::make_buffer(buffer_id),
+        ],
+        neovm_value::tagged::SymbolMode::Bare,
+    )?;
+    Ok(end.as_fixnum().map(LispCharPos1::new))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scroll_preserve_goal_x(
     eval: &mut Context,
@@ -2317,6 +2421,7 @@ fn scroll_preserve_goal_x(
     snapshot: &WindowDisplaySnapshot,
     viewport_start: LispCharPos1,
     point: LispCharPos1,
+    behind_point: Option<LispCharPos1>,
     point_row: Option<TargetRowIdentity>,
     viewport_height: i64,
     accessible: AccessibleCharRange,
@@ -2360,6 +2465,12 @@ fn scroll_preserve_goal_x(
     } else {
         return Ok(0);
     };
+    if let Some(stop) = behind_point
+        .and_then(|pos| source_snapshot.point_for_buffer_pos(pos))
+        .filter(|stop| stop.role.is_position())
+    {
+        return Ok(stop.x);
+    }
     Ok(scroll_preserve_goal_x_from_snapshot(
         eval,
         frame_id,
