@@ -6795,7 +6795,9 @@ fn match_categoryspec_at<H: Haystack + ?Sized>(
         return None;
     }
     let (c, len) = re_text_char(text, d, target_multibyte)?;
-    let has = syntax.char_has_category(regex_scalar_char(c.code()), cat);
+    let has = c
+        .as_rust_char()
+        .is_some_and(|c| syntax.char_has_category(c, cat));
     if has != negate { Some(len) } else { None }
 }
 

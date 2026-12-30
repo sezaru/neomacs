@@ -56,3 +56,22 @@ fn regexp_raw_byte_syntax_property_table_preserves_full_key_in_both_encodings() 
         "OK ((t t) (nil nil) (t t) (nil nil) (nil nil) (nil nil) (t t) (nil nil) (t t) (nil nil) (nil nil) (nil nil))"
     );
 }
+
+#[test]
+fn raw_bytes_have_no_category_of_a_latin_letter() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (insert "aÈカ" (unibyte-char-to-multibyte 200) "z")
+  (mapcar (lambda (regexp)
+            (goto-char 1)
+            (let (found)
+              (while (re-search-forward regexp nil t) (push (match-beginning 0) found))
+              (cons regexp (nreverse found))))
+          '("\\cl" "\\cj" "\\cL" "\\Cl" "\\Cj" "\\c|" "\\cl\\cL")))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("\\cl" 1 2 5) ("\\cj" 2 3) ("\\cL" 1 2 3 4 5) ("\\Cl" 3 4) ("\\Cj" 1 4 5) ("\\c|" 3) ("\\cl\\cL" 1))"#
+    );
+}
