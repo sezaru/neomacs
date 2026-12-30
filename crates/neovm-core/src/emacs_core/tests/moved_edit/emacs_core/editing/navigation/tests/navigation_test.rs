@@ -1172,6 +1172,34 @@ mod selective_display_gnu;
 mod tsb_boundary_numbers;
 
 #[test]
+fn character_classes_of_skip_chars_and_regexps_follow_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((chars '(?a ?Z ?5 ?\s ?\C-a #x7f #x85 #xa0 #xaa #xad #xb2 #xdf #x130 #x149 #x1c5 #x300 #x378 #x663 #x1d2c #x2003 #x200b #x2028 #x2160 #x24d0 #x3042 #xe000 #xfb01 #x1d400 #x3fffe9))
+      (case-fold-search nil) (n 0) r)
+  (with-temp-buffer
+    (dolist (class '("alpha" "alnum" "upper" "lower" "graph" "print" "blank" "cntrl" "punct" "unibyte"))
+      (let ((set (format "[:%s:]" class)) (regexp (format "[[:%s:]]" class)) skipped back matched)
+        (dolist (c chars)
+          (erase-buffer) (insert c)
+          (when (= -1 (skip-chars-backward set)) (push (format "%x" c) back))
+          (goto-char 1)
+          (when (looking-at-p regexp) (push (format "%x" c) matched))
+          (when (= 1 (skip-chars-forward set)) (push (format "%x" c) skipped)))
+        (push (list class (string-join (reverse skipped) " ")
+                    (equal skipped back)
+                    (string-join (reverse (seq-difference matched skipped)) " ")
+                    (string-join (reverse (seq-difference skipped matched)) " "))
+              r))))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("alpha" "61 5a aa df 130 149 1c5 300 1d2c 2160 3042 fb01 1d400" t "" "") ("alnum" "61 5a 35 aa df 130 149 1c5 300 663 1d2c 2160 3042 fb01 1d400" t "" "") ("upper" "5a 1c5 2160" t "" "") ("lower" "61 df 24d0" t "" "") ("graph" "61 5a 35 aa ad b2 df 130 149 1c5 300 663 1d2c 200b 2160 24d0 3042 e000 fb01 1d400" t "" "") ("print" "61 5a 35 20 a0 aa ad b2 df 130 149 1c5 300 663 1d2c 2003 200b 2028 2160 24d0 3042 e000 fb01 1d400" t "" "") ("blank" "20 a0 2003" t "" "") ("cntrl" "1" t "" "") ("punct" "a0 aa ad 2003 200b" t "" "") ("unibyte" "61 5a 35 20 1 7f 85 a0 aa ad b2 df" t "" "85 a0 aa ad b2 df"))"#
+    );
+}
+
+#[test]
 fn line_beginning_position_leaves_the_field_when_there_is_no_other_line() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(

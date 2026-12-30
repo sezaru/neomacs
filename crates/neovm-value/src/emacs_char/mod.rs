@@ -1064,6 +1064,25 @@ pub fn printablep(cat: i64) -> bool {
     !(cat_eq(cat, Control) || cat_eq(cat, Surrogate) || cat_eq(cat, Unassigned))
 }
 
+/// True if `cat` denotes a graphic character.
+///
+/// Mirrors GNU `graphicp` (character.c:1003): excludes the separators and
+/// Cc, Cs, Cn.
+pub fn graphicp(cat: i64) -> bool {
+    use UnicodeCategory::*;
+    printablep(cat)
+        && !(cat_eq(cat, SpaceSeparator)
+            || cat_eq(cat, LineSeparator)
+            || cat_eq(cat, ParagraphSeparator))
+}
+
+/// True if `cat` denotes a horizontal space.
+///
+/// Mirrors GNU `blankp` (character.c:1057).
+pub fn blankp(cat: i64) -> bool {
+    cat_eq(cat, UnicodeCategory::SpaceSeparator)
+}
+
 /// True if `cat` denotes a graphic base (printable, non-mark).
 ///
 /// Mirrors GNU `graphic_base_p` (character.c:1034): excludes marks,

@@ -9,8 +9,8 @@ use super::textprop::{
 };
 use crate::buffer::syntax_class::{SyntaxClass, SyntaxTableView};
 use crate::buffer::{
-    AccessibleEmacsByteRange, BufferLispPos, BufferManager, CharPos0, EmacsByteLen, EmacsBytePos,
-    EmacsByteRange, LispCharPos1,
+    AccessibleEmacsByteRange, Buffer, BufferLispPos, BufferManager, CharPos0, EmacsByteLen,
+    EmacsBytePos, EmacsByteRange, LispCharPos1,
 };
 use crate::emacs_core::edit_host::{EditHost, EditVariableRead};
 use malachite::integer::Integer;
@@ -1190,68 +1190,78 @@ fn skip_char_in_explicit_ranges(set: &SkipCharsSet, code: u32) -> bool {
         .any(|(start, end)| code >= *start && code <= *end)
 }
 
-fn skip_char_class_matches(class: SkipCharClass, code: u32, syntax_table: SyntaxTableView) -> bool {
-    match class {
-        SkipCharClass::Alnum => {
-            is_ascii_alpha_code(code) || is_ascii_digit_code(code) || non_ascii_alnum(code)
-        }
-        SkipCharClass::Alpha => is_ascii_alpha_code(code) || non_ascii_alpha(code),
-        SkipCharClass::Blank => {
-            code == b' ' as u32 || code == b'\t' as u32 || non_ascii_blank(code)
-        }
-        SkipCharClass::Cntrl => code < 0x20 || code == 0x7f,
-        SkipCharClass::Digit => is_ascii_digit_code(code),
-        SkipCharClass::Graph => {
-            if code <= 0xff {
-                code > b' ' as u32 && !(0x7f..=0xa0).contains(&code)
-            } else {
-                char::from_u32(code).is_some_and(|ch| !ch.is_control() && !ch.is_whitespace())
-            }
-        }
-        SkipCharClass::Lower => char::from_u32(code).is_some_and(char::is_lowercase),
-        SkipCharClass::Print => {
-            if code <= 0xff {
-                code >= b' ' as u32 && !(0x7f..=0x9f).contains(&code)
-            } else {
-                char::from_u32(code).is_some_and(|ch| !ch.is_control())
-            }
-        }
-        SkipCharClass::Punct => {
-            if code < 0x80 {
-                code > b' ' as u32
-                    && code < 0x7f
-                    && !is_ascii_alpha_code(code)
-                    && !is_ascii_digit_code(code)
-            } else {
-                syntax_table.char_syntax_code(code) != SyntaxClass::Word
-            }
-        }
-        SkipCharClass::Space => syntax_table.char_syntax_code(code) == SyntaxClass::Whitespace,
-        SkipCharClass::Upper => char::from_u32(code).is_some_and(char::is_uppercase),
-        SkipCharClass::Xdigit => (code as u8).is_ascii_hexdigit() && code <= 0x7f,
-        SkipCharClass::Ascii => code < 0x80,
-        SkipCharClass::Word => syntax_table.char_syntax_code(code) == SyntaxClass::Word,
-        SkipCharClass::Nonascii => code >= 0x80,
-        // Neomacs stores raw byte characters as Emacs character codes in the
-        // 0x3FFF80..0x3FFFFF range, matching GNU's BYTE8_TO_CHAR space.
-        SkipCharClass::Unibyte => code <= 0xff || (0x3f_ff80..=0x3f_ffff).contains(&code),
-        SkipCharClass::Multibyte => {
-            !skip_char_class_matches(SkipCharClass::Unibyte, code, syntax_table)
-        }
+/// What a buffer's case table makes of a character: GNU `uppercasep` and
+/// `lowercasep`.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LetterCase {
+    Upper,
+    Lower,
+    Caseless,
+}
+
+/// The current buffer's tables, as the character classes of a `skip-chars-*`
+/// set read them.
+#[derive(Clone, Copy)]
+struct SkipClassTables<'a> {
+    syntax: SyntaxTableView,
+    letter_case: &'a dyn Fn(char) -> LetterCase,
+}
+
+impl SkipClassTables<'_> {
+    fn has_case(self, code: u32, case: LetterCase) -> bool {
+        char::from_u32(code).is_some_and(|ch| (self.letter_case)(ch) == case)
     }
 }
 
-fn skip_char_matches(set: &SkipCharsSet, code: u32, syntax_table: SyntaxTableView) -> bool {
+/// GNU `re_iswctype`.
+fn skip_char_class_matches(class: SkipCharClass, code: u32, tables: SkipClassTables<'_>) -> bool {
+    use neovm_value::emacs_char as chars;
+    let category = |test: fn(i64) -> bool| chars::char_general_category(code).is_some_and(test);
+    let ascii = code < 0x80;
+    match class {
+        SkipCharClass::Alnum if ascii => is_ascii_alpha_code(code) || is_ascii_digit_code(code),
+        SkipCharClass::Alnum => category(chars::alphanumericp),
+        SkipCharClass::Alpha if ascii => is_ascii_alpha_code(code),
+        SkipCharClass::Alpha => category(chars::alphabeticp),
+        SkipCharClass::Blank if ascii => code == b' ' as u32 || code == b'\t' as u32,
+        SkipCharClass::Blank => category(chars::blankp),
+        SkipCharClass::Cntrl => code < 0x20,
+        SkipCharClass::Digit => is_ascii_digit_code(code),
+        SkipCharClass::Graph if code <= 0xff => {
+            code > b' ' as u32 && !(0x7f..=0xa0).contains(&code)
+        }
+        SkipCharClass::Graph => category(chars::graphicp),
+        SkipCharClass::Lower => tables.has_case(code, LetterCase::Lower),
+        SkipCharClass::Print if code <= 0xff => {
+            code >= b' ' as u32 && !(0x7f..=0x9f).contains(&code)
+        }
+        SkipCharClass::Print => category(chars::printablep),
+        SkipCharClass::Punct if ascii => {
+            code > b' ' as u32
+                && code < 0x7f
+                && !is_ascii_alpha_code(code)
+                && !is_ascii_digit_code(code)
+        }
+        SkipCharClass::Punct => tables.syntax.char_syntax_code(code) != SyntaxClass::Word,
+        SkipCharClass::Space => tables.syntax.char_syntax_code(code) == SyntaxClass::Whitespace,
+        SkipCharClass::Upper => tables.has_case(code, LetterCase::Upper),
+        SkipCharClass::Xdigit => ascii && (code as u8).is_ascii_hexdigit(),
+        SkipCharClass::Ascii => ascii,
+        SkipCharClass::Word => tables.syntax.char_syntax_code(code) == SyntaxClass::Word,
+        SkipCharClass::Nonascii => !ascii,
+        SkipCharClass::Unibyte => code <= 0xff,
+        SkipCharClass::Multibyte => code > 0xff,
+    }
+}
+
+fn skip_char_matches(set: &SkipCharsSet, code: u32, tables: SkipClassTables<'_>) -> bool {
     let in_set = set
         .classes
         .iter()
-        .any(|class| skip_char_class_matches(*class, code, syntax_table))
+        .any(|class| skip_char_class_matches(*class, code, tables))
         || skip_char_in_explicit_ranges(set, code);
     if set.negate { !in_set } else { in_set }
-}
-
-fn non_ascii_alpha(code: u32) -> bool {
-    code >= 0x80 && char::from_u32(code).is_some_and(char::is_alphabetic)
 }
 
 fn is_ascii_alpha_code(code: u32) -> bool {
@@ -1260,15 +1270,6 @@ fn is_ascii_alpha_code(code: u32) -> bool {
 
 fn is_ascii_digit_code(code: u32) -> bool {
     code <= 0x7f && (code as u8).is_ascii_digit()
-}
-
-fn non_ascii_alnum(code: u32) -> bool {
-    code >= 0x80 && char::from_u32(code).is_some_and(char::is_alphanumeric)
-}
-
-fn non_ascii_blank(code: u32) -> bool {
-    code >= 0x80
-        && char::from_u32(code).is_some_and(|ch| ch.is_whitespace() && ch != '\n' && ch != '\r')
 }
 
 /// Relationship between a `skip-chars-*` pattern string's multibyteness and
@@ -1491,7 +1492,7 @@ impl SkipCharsMatcher {
     }
 
     #[inline]
-    fn matches_code(&self, code: u32, syntax_table: Option<SyntaxTableView>) -> bool {
+    fn matches_code(&self, code: u32, tables: Option<SkipClassTables<'_>>) -> bool {
         match self {
             Self::SingleAscii(target) => code == u32::from(*target),
             Self::TwoAscii(a, b) => code == u32::from(*a) || code == u32::from(*b),
@@ -1507,7 +1508,7 @@ impl SkipCharsMatcher {
                 }
             }
             Self::General(set) => {
-                skip_char_matches(set, code, syntax_table.expect("general set has syntax"))
+                skip_char_matches(set, code, tables.expect("general set has tables"))
             }
         }
     }
@@ -1516,6 +1517,7 @@ impl SkipCharsMatcher {
 #[doc(hidden)]
 pub fn builtin_skip_chars_forward_2(
     buffers: &mut BufferManager,
+    letter_case: impl Fn(&Buffer, char) -> LetterCase,
     string: Value,
     lim: Value,
 ) -> EvalResult {
@@ -1525,8 +1527,11 @@ pub fn builtin_skip_chars_forward_2(
     let current_id = buffers.current_buffer_id().ok_or_else(no_buffer)?;
     let (start_pos, pos, limit, moved_chars) = {
         let buf = buffers.get(current_id).ok_or_else(no_buffer)?;
-        let syntax_table = matches!(matcher, SkipCharsMatcher::General(_))
-            .then(|| SyntaxTableView::for_buffer(buf));
+        let letter_case = |ch| letter_case(buf, ch);
+        let tables = matches!(matcher, SkipCharsMatcher::General(_)).then(|| SkipClassTables {
+            syntax: SyntaxTableView::for_buffer(buf),
+            letter_case: &letter_case,
+        });
         let accessible = buf.accessible_emacs_byte_region();
         let lim_byte = skip_chars_limit_byte(buffers, buf, args.get(1), accessible.end())?;
         let start_pos = buf.point_emacs_byte_pos();
@@ -1548,7 +1553,7 @@ pub fn builtin_skip_chars_forward_2(
                 let Some(code) = buf.char_code_after_emacs_byte_pos(pos) else {
                     break;
                 };
-                if !matcher.matches_code(code, syntax_table) {
+                if !matcher.matches_code(code, tables) {
                     break;
                 }
                 pos = pos.add_len(
@@ -1645,7 +1650,7 @@ pub fn builtin_skip_chars_forward_2(
                     }
                 }
                 SkipCharsMatcher::General(char_set) => {
-                    let st = syntax_table.expect("general set has syntax");
+                    let tables = tables.expect("general set has tables");
                     while off < end {
                         let (code, len) = if !multibyte || window[off] < 0x80 {
                             (window[off] as u32, 1)
@@ -1653,7 +1658,7 @@ pub fn builtin_skip_chars_forward_2(
                             let (c, n) = neovm_value::emacs_char::string_char(&window[off..]);
                             (c.code(), n)
                         };
-                        if !skip_char_matches(char_set, code, st) {
+                        if !skip_char_matches(char_set, code, tables) {
                             stopped = true;
                             break;
                         }
@@ -1683,6 +1688,7 @@ pub fn builtin_skip_chars_forward_2(
 #[doc(hidden)]
 pub fn builtin_skip_chars_backward_2(
     buffers: &mut BufferManager,
+    letter_case: impl Fn(&Buffer, char) -> LetterCase,
     string: Value,
     lim: Value,
 ) -> EvalResult {
@@ -1692,8 +1698,11 @@ pub fn builtin_skip_chars_backward_2(
     let current_id = buffers.current_buffer_id().ok_or_else(no_buffer)?;
     let (pos, moved_chars) = {
         let buf = buffers.get(current_id).ok_or_else(no_buffer)?;
-        let syntax_table = matches!(matcher, SkipCharsMatcher::General(_))
-            .then(|| SyntaxTableView::for_buffer(buf));
+        let letter_case = |ch| letter_case(buf, ch);
+        let tables = matches!(matcher, SkipCharsMatcher::General(_)).then(|| SkipClassTables {
+            syntax: SyntaxTableView::for_buffer(buf),
+            letter_case: &letter_case,
+        });
         let accessible = buf.accessible_emacs_byte_region();
         let limit = skip_chars_limit_byte(buffers, buf, args.get(1), accessible.start())?;
         let start_pos = buf.point_emacs_byte_pos();
@@ -1710,7 +1719,7 @@ pub fn builtin_skip_chars_backward_2(
                 let Some(code) = buf.char_code_before_emacs_byte_pos(pos) else {
                     break;
                 };
-                if !matcher.matches_code(code, syntax_table) {
+                if !matcher.matches_code(code, tables) {
                     break;
                 }
                 pos = pos.saturating_sub_len(
@@ -1812,7 +1821,7 @@ pub fn builtin_skip_chars_backward_2(
                     }
                 }
                 SkipCharsMatcher::General(char_set) => {
-                    let st = syntax_table.expect("general set has syntax");
+                    let tables = tables.expect("general set has tables");
                     while off > floor {
                         let mut start = off - 1;
                         if multibyte {
@@ -1827,7 +1836,7 @@ pub fn builtin_skip_chars_backward_2(
                                 .0
                                 .code()
                         };
-                        if !skip_char_matches(char_set, code, st) {
+                        if !skip_char_matches(char_set, code, tables) {
                             stopped = true;
                             break;
                         }

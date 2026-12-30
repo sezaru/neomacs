@@ -495,6 +495,18 @@ impl CaseTableOverride {
         }
     }
 
+    #[doc(hidden)]
+    pub fn letter_case(&self, ch: char) -> neovm_edit::emacs_core::navigation::LetterCase {
+        use neovm_edit::emacs_core::navigation::LetterCase;
+        if self.is_upper(ch) {
+            LetterCase::Upper
+        } else if self.is_lower(ch) {
+            LetterCase::Lower
+        } else {
+            LetterCase::Caseless
+        }
+    }
+
     /// Standard tables defer to the built-in Unicode mapping; installed tables
     /// return their natnum entry or the original character for every lookup.
     #[doc(hidden)]

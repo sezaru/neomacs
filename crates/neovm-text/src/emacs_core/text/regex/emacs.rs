@@ -5989,25 +5989,6 @@ fn default_char_has_category(c: char, cat: u8) -> bool {
     }
 }
 
-fn unicode_blank_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
-    )
-}
-
-fn unicode_line_or_paragraph_separator(c: char) -> bool {
-    matches!(c, '\u{2028}' | '\u{2029}')
-}
-
-fn unicode_graphic_char(c: char) -> bool {
-    !unicode_blank_char(c) && !unicode_line_or_paragraph_separator(c) && !c.is_control()
-}
-
-fn unicode_printable_char(c: char) -> bool {
-    !c.is_control()
-}
-
 /// Emacs character code for a unibyte byte (raw bytes 0x80..=0xFF map to
 /// the byte8 range). Mirrors GNU `RE_CHAR_TO_MULTIBYTE`.
 fn regex_unibyte_to_char(byte: u8) -> u32 {
@@ -6045,6 +6026,18 @@ fn gnu_alphabetic_char(code: u32) -> bool {
 
 fn gnu_alphanumeric_char(code: u32) -> bool {
     emacs_char::char_general_category(code).is_some_and(emacs_char::alphanumericp)
+}
+
+fn gnu_blank_char(code: u32) -> bool {
+    emacs_char::char_general_category(code).is_some_and(emacs_char::blankp)
+}
+
+fn gnu_graphic_char(code: u32) -> bool {
+    emacs_char::char_general_category(code).is_some_and(emacs_char::graphicp)
+}
+
+fn gnu_printable_char(code: u32) -> bool {
+    emacs_char::char_general_category(code).is_some_and(emacs_char::printablep)
 }
 
 /// Runtime POSIX character-class membership for charset `class_bits`.
@@ -6124,19 +6117,19 @@ fn posix_class_matches(
             && if is_real_ascii {
                 matches!(code, 0x20 | 0x09)
             } else {
-                unicode_blank_char(ch)
+                gnu_blank_char(code)
             })
         || (bits & CHARSET_CLASS_BIT_CNTRL != 0 && code < 0x20)
         || (bits & CHARSET_CLASS_BIT_DIGIT != 0 && is_real_ascii && (code as u8).is_ascii_digit())
         || (bits & CHARSET_CLASS_BIT_GRAPH != 0
             && byte.map_or_else(
-                || unicode_graphic_char(ch),
+                || gnu_graphic_char(code),
                 |b| b > b' ' && !(0x7f..=0xa0).contains(&b),
             ))
         || (bits & CHARSET_CLASS_BIT_LOWER != 0 && case_mode.matches_lower(ch, syntax))
         || (bits & CHARSET_CLASS_BIT_PRINT != 0
             && byte.map_or_else(
-                || unicode_printable_char(ch),
+                || gnu_printable_char(code),
                 |b| b >= b' ' && !(0x7f..=0x9f).contains(&b),
             ))
         || (bits & CHARSET_CLASS_BIT_PUNCT != 0

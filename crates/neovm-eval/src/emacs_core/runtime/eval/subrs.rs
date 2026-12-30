@@ -3646,8 +3646,13 @@ crate::emacs_core::subr::define_subrs! {
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed2(
         "skip-chars-forward",
         |ctx: &mut crate::emacs_core::eval::Context, string, lim| {
+            let mode = ctx.symbol_mode();
             neovm_edit::emacs_core::navigation::builtin_skip_chars_forward_2(
                 &mut ctx.edit.buffers,
+                |buf, ch| {
+                    neovm_text::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode)
+                        .letter_case(ch)
+                },
                 string,
                 lim,
             )
@@ -3657,8 +3662,13 @@ crate::emacs_core::subr::define_subrs! {
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed2(
         "skip-chars-backward",
         |ctx: &mut crate::emacs_core::eval::Context, string, lim| {
+            let mode = ctx.symbol_mode();
             neovm_edit::emacs_core::navigation::builtin_skip_chars_backward_2(
                 &mut ctx.edit.buffers,
+                |buf, ch| {
+                    neovm_text::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode)
+                        .letter_case(ch)
+                },
                 string,
                 lim,
             )
