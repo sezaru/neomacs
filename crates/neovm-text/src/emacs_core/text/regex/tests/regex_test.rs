@@ -3043,3 +3043,77 @@ fn a_search_goes_on_where_it_read_syntax_that_is_not_propertized() {
     let entries = regex_emacs::matcher_entry_count() - entries;
     assert!(entries < 6100, "{entries} attempts for 6005 positions");
 }
+
+#[test]
+fn folded_literal_search_finds_the_first_and_the_last_match() {
+    let translation = CaseTranslation::standard();
+    let mut seed = 5u32;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+        (seed >> 8) as usize % below
+    };
+    let mut matches = 0;
+    for round in 0..4000 {
+        let letters: &[u8] = [&b"aAb"[..], b"ab B-", b"kKsS1", b"xyzXYZ .()"][round % 4];
+        let mut text: Vec<u8> = (0..random(90))
+            .map(|_| letters[random(letters.len())])
+            .collect();
+        if round % 5 == 0 {
+            text.extend("éK\u{212a}ſ".bytes());
+        }
+        let needle: Vec<u8> = (0..random(7))
+            .map(|_| letters[random(letters.len())])
+            .collect();
+        let starts: Vec<usize> = (0..=text.len())
+            .filter(|start| {
+                text.get(*start..start + needle.len())
+                    .is_some_and(|part| part.eq_ignore_ascii_case(&needle))
+            })
+            .collect();
+        matches += starts.len();
+        let case = (
+            String::from_utf8_lossy(&text),
+            String::from_utf8_lossy(&needle),
+        );
+        assert_eq!(
+            ascii_fold_find_bytes(&text, &needle, &translation),
+            starts.first().copied(),
+            "{case:?}"
+        );
+        assert_eq!(
+            ascii_fold_rfind_bytes(&text, &needle, &translation),
+            starts.last().copied(),
+            "{case:?}"
+        );
+    }
+    assert!(matches > 4000, "{matches}");
+}
+
+#[test]
+fn folded_literal_search_stays_linear_on_repetitive_text() {
+    let translation = CaseTranslation::standard();
+    let half = "aA".repeat(2000);
+    let mut text = half.repeat(20);
+    let needle = format!("{half}ba{half}");
+    assert_eq!(
+        ascii_fold_find_bytes(text.as_bytes(), needle.as_bytes(), &translation),
+        None
+    );
+    let needle = "a".repeat(4000) + "A";
+    let unlike = format!("{}b", "a".repeat(3999));
+    let dense = unlike.repeat(40) + &needle + &unlike.repeat(40);
+    let at = unlike.len() * 40;
+    assert_eq!(
+        ascii_fold_find_bytes(dense.as_bytes(), needle.as_bytes(), &translation),
+        Some(at)
+    );
+    assert_eq!(
+        ascii_fold_rfind_bytes(dense.as_bytes(), needle.as_bytes(), &translation),
+        Some(at + 3999)
+    );
+    text.push_str("bA");
+    assert_eq!(
+        ascii_fold_rfind_bytes(text.as_bytes(), b"ABA", &translation),
+        Some(text.len() - 3)
+    );
+}

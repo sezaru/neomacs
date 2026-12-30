@@ -3569,12 +3569,64 @@ fn single_group_match_data(range: SliceByteRange) -> EngineMatchData {
     EngineMatchData::single(range.to_string_byte_range())
 }
 
-/// Leftmost ASCII-case-insensitive occurrence of `needle` in `haystack`,
-/// in guaranteed O(n+m) via KMP over ASCII-folded bytes (the sliding
-/// `windows()` scan this replaces was O(n*m) on adversarial repetitive
-/// inputs). An ASCII needle byte can never fold-match a UTF-8
-/// continuation byte (>= 0x80), so on valid UTF-8 haystacks every match
-/// offset is a char boundary.
+/// The byte of an ASCII needle to look for in a text: probably the rarest, at
+/// `offset` in the needle, in its one or two cases.
+struct RareFoldedByte {
+    offset: usize,
+    cases: [u8; 2],
+}
+
+impl RareFoldedByte {
+    /// `None` when more than two bytes fold to it.
+    fn of(needle: &[u8], translation: &CaseTranslation) -> Option<Self> {
+        let offset = memchr::arch::all::packedpair::Pair::new(needle)
+            .map_or(0, |pair| usize::from(pair.index1()));
+        let canonical = translation.translate(needle[offset] as u32);
+        let (count, [one, other]) = ascii_canon_anchors(translation, canonical)?;
+        Some(Self {
+            offset,
+            cases: [one, if count == 2 { other } else { one }],
+        })
+    }
+
+    fn find(&self, text: &[u8]) -> Option<usize> {
+        let [one, other] = self.cases;
+        if one == other {
+            memchr::memchr(one, text)
+        } else {
+            memchr::memchr2(one, other, text)
+        }
+    }
+
+    fn rfind(&self, text: &[u8]) -> Option<usize> {
+        let [one, other] = self.cases;
+        if one == other {
+            memchr::memrchr(one, text)
+        } else {
+            memchr::memrchr2(one, other, text)
+        }
+    }
+}
+
+/// How many bytes at the start of `text` fold to those of `needle`.
+fn ascii_fold_common_prefix(text: &[u8], needle: &[u8], translation: &CaseTranslation) -> usize {
+    text.iter()
+        .zip(needle)
+        .take_while(|(a, b)| {
+            a == b || translation.translate(**a as u32) == translation.translate(**b as u32)
+        })
+        .count()
+}
+
+/// Leftmost ASCII-case-insensitive occurrence of `needle` in `haystack`. An
+/// ASCII needle byte can never fold-match a UTF-8 continuation byte
+/// (>= 0x80), so on valid UTF-8 haystacks every match offset is a char
+/// boundary.
+///
+/// Every place of the needle's rarest byte is a candidate. On repetitive
+/// inputs where candidates are dense and fail late, the spent-work budget
+/// drops to the guaranteed-linear KMP (no match starts before the first
+/// unresolved candidate, so resuming there is exact).
 fn ascii_fold_find_bytes(
     haystack: &[u8],
     needle: &[u8],
@@ -3583,59 +3635,24 @@ fn ascii_fold_find_bytes(
     if needle.is_empty() {
         return Some(0);
     }
-    if needle.len() > haystack.len() {
-        return None;
-    }
-    // SIMD scan for the first byte's two case variants, then verify the
-    // remainder at each candidate. On repetitive inputs where candidates
-    // are dense and verification keeps failing late, the spent-work budget
-    // drops to the guaranteed-linear KMP instead (no match starts before
-    // the first unresolved candidate, so resuming there is exact).
-    let fold = |b: u8| translation.translate(b as u32);
-    // Callers prove ASCII-only preimages. Derive candidates through the
-    // translator too; larger equivalence classes use the linear backstop.
-    let Some((count, anchors)) = ascii_canon_anchors(translation, fold(needle[0])) else {
+    let last_start = haystack.len().checked_sub(needle.len())?;
+    let Some(rare) = RareFoldedByte::of(needle, translation) else {
         return ascii_fold_find_bytes_kmp(haystack, needle, translation);
     };
-    if count == 0 {
-        return None;
-    }
-    let lo = anchors[0];
-    let up = if count == 2 { anchors[1] } else { lo };
-    let tail = &needle[1..];
     let mut budget = haystack.len().saturating_mul(2).saturating_add(256);
-    let mut at = 0usize;
-    while at + needle.len() <= haystack.len() {
-        let rel = if lo == up {
-            memchr::memchr(lo, &haystack[at..])
-        } else {
-            memchr::memchr2(lo, up, &haystack[at..])
-        };
-        let start = match rel {
-            Some(rel) => at + rel,
-            None => return None,
-        };
-        if start + needle.len() > haystack.len() {
-            return None;
-        }
-        let mut used = 1usize;
-        let mut ok = true;
-        for (i, &nb) in tail.iter().enumerate() {
-            used += 1;
-            if fold(haystack[start + 1 + i]) != fold(nb) {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
+    let mut start = 0usize;
+    while start <= last_start {
+        start += rare.find(&haystack[start + rare.offset..=last_start + rare.offset])?;
+        let same = ascii_fold_common_prefix(&haystack[start..], needle, translation);
+        if same == needle.len() {
             return Some(start);
         }
-        budget = budget.saturating_sub(used);
+        budget = budget.saturating_sub(same + 1);
         if budget == 0 {
             return ascii_fold_find_bytes_kmp(&haystack[start..], needle, translation)
                 .map(|found| start + found);
         }
-        at = start + 1;
+        start += 1;
     }
     None
 }
@@ -3684,9 +3701,40 @@ fn ascii_fold_find_bytes_kmp(
     None
 }
 
-/// Rightmost ASCII-case-insensitive occurrence: KMP over the reversed
-/// folded sequences, mapping the reversed hit back to the original start.
+/// Rightmost ASCII-case-insensitive occurrence; see [`ascii_fold_find_bytes`].
 fn ascii_fold_rfind_bytes(
+    haystack: &[u8],
+    needle: &[u8],
+    translation: &CaseTranslation,
+) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(haystack.len());
+    }
+    let last_start = haystack.len().checked_sub(needle.len())?;
+    let Some(rare) = RareFoldedByte::of(needle, translation) else {
+        return ascii_fold_rfind_bytes_kmp(haystack, needle, translation);
+    };
+    let mut budget = haystack.len().saturating_mul(2).saturating_add(256);
+    let mut starts = last_start + 1;
+    while starts > 0 {
+        let start = rare.rfind(&haystack[rare.offset..starts + rare.offset])?;
+        let same = ascii_fold_common_prefix(&haystack[start..], needle, translation);
+        if same == needle.len() {
+            return Some(start);
+        }
+        budget = budget.saturating_sub(same + 1);
+        if budget == 0 {
+            let unresolved = &haystack[..start + needle.len()];
+            return ascii_fold_rfind_bytes_kmp(unresolved, needle, translation);
+        }
+        starts = start;
+    }
+    None
+}
+
+/// Rightmost ASCII-case-insensitive occurrence in O(n+m): KMP over the reversed
+/// folded sequences, mapping the reversed hit back to the original start.
+fn ascii_fold_rfind_bytes_kmp(
     haystack: &[u8],
     needle: &[u8],
     translation: &CaseTranslation,
