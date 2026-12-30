@@ -266,7 +266,10 @@ impl EditHost for Context {
         Context::eval_symbol_by_id(self, id)
     }
 
-    fn reset_buffer_locals(&mut self, buffer: BufferId, kill_permanent: bool) {
+    fn reset_buffer_locals(&mut self, buffer: BufferId, kill_permanent: bool) -> Result<(), Flow> {
+        if !kill_permanent {
+            self.watch_buffer_locals_going(buffer)?;
+        }
         // GNU buffer.c reset_buffer_local_variables:
         // - preserves most always-local slots
         // - resets only a small fixed reset-on-kill-all subset
@@ -295,6 +298,7 @@ impl EditHost for Context {
         if self.edit.buffers.current_buffer_id() == Some(buffer) {
             self.republish_owner_mirrors();
         }
+        Ok(())
     }
 
     fn inhibit_modification_hooks(&self) -> bool {
@@ -786,6 +790,44 @@ impl EditHost for Context {
 
     fn gnu_mark_buffer_mode_line(&mut self, buffer: BufferId) {
         Context::gnu_mark_buffer_mode_line(self, buffer)
+    }
+}
+
+impl Context {
+    /// Tell the watchers of BUFFER's local variables that the bindings go,
+    /// permanent ones included, as GNU's loop over them does.
+    fn watch_buffer_locals_going(&mut self, buffer: BufferId) -> Result<(), Flow> {
+        if self.watchers.is_empty() {
+            return Ok(());
+        }
+        let Some(mut locals) = self
+            .edit
+            .buffers
+            .get(buffer)
+            .map(|buffer| buffer.local_var_alist_value())
+        else {
+            return Ok(());
+        };
+        let symbol_mode = self.symbol_mode();
+        let mut watched = Vec::new();
+        while locals.is_cons() {
+            if let Some(symbol) = locals.cons_car().cons_car().as_symbol_id(symbol_mode)
+                && self.watchers.has_watchers(symbol)
+            {
+                watched.push(symbol);
+            }
+            locals = locals.cons_cdr();
+        }
+        for symbol in watched {
+            self.run_variable_watchers_by_id_with_where(
+                symbol,
+                &Value::NIL,
+                &Value::NIL,
+                "makunbound",
+                &Value::make_buffer(buffer),
+            )?;
+        }
+        Ok(())
     }
 }
 

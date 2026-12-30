@@ -1411,7 +1411,7 @@ pub fn builtin_kill_all_local_variables<H: EditHost>(host: &mut H, args: &[Value
     // - resets only a small fixed reset-on-kill-all subset
     // - clears conditional slot locals unless they are permanent-local
     // - walks local_var_alist for LOCALIZED entries (Phase 10E)
-    host.reset_buffer_locals(current_id, kill_permanent);
+    host.reset_buffer_locals(current_id, kill_permanent)?;
     // GNU performs this after the hook and local reset. `bset_update_mode_line`
     // raises global `update_mode_lines` even for an offscreen buffer, ensuring
     // the menu and mode line are rebuilt if this major-mode transition is

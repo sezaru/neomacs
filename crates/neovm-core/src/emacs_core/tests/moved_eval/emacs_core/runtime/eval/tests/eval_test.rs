@@ -8015,6 +8015,33 @@ fn set_buffer_to_the_current_buffer_keeps_its_buffer_local_tables() {
     );
 }
 
+#[test]
+fn kill_all_local_variables_tells_the_watchers_before_the_bindings_go() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(with-temp-buffer
+              (defvar vm-watched 1)
+              (defvar vm-watched-permanent 1)
+              (put 'vm-watched-permanent 'permanent-local t)
+              (setq-local vm-watched 2)
+              (setq-local vm-watched-permanent 3)
+              (let (log)
+                (dolist (symbol '(vm-watched vm-watched-permanent))
+                  (add-variable-watcher
+                   symbol
+                   (lambda (symbol newval operation where)
+                     (push (list symbol newval operation
+                                 (eq where (current-buffer))
+                                 (symbol-value symbol))
+                           log))))
+                (kill-all-local-variables)
+                (list (nreverse log) vm-watched vm-watched-permanent)))"
+        ),
+        "OK (((vm-watched-permanent nil makunbound t 3) (vm-watched nil makunbound t 2)) 1 3)"
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

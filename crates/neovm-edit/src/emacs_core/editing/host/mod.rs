@@ -242,7 +242,7 @@ pub trait EditHost {
     /// and clears them. Includes the one audited legacy obarray write.
     /// The `kill-all-local-variables` Lisp entry drives this through
     /// the host after `change-major-mode-hook` runs. M3a.
-    fn reset_buffer_locals(&mut self, buffer: BufferId, kill_permanent: bool);
+    fn reset_buffer_locals(&mut self, buffer: BufferId, kill_permanent: bool) -> Result<(), Flow>;
 
     /// The epoch-checked string borrow (the `as_lisp_string` safety
     /// discipline, DIVERGENCES.md 161): `Some(&LispString)` only while the

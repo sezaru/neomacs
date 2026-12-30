@@ -85,6 +85,11 @@ impl VariableWatcherList {
         self.watchers.remove(&var_id);
     }
 
+    /// Whether no variable has a watcher.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.watchers.is_empty()
+    }
+
     /// Check if a variable has any watchers.
     pub fn has_watchers(&self, var_id: SymId) -> bool {
         // Fast path: when nothing has called add-variable-watcher (the common
