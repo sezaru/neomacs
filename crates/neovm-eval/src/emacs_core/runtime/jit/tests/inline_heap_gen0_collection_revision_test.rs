@@ -73,7 +73,7 @@ fn check_cons_store(op: Op) {
     );
 
     let (_, projected) = capture(|| native(&mut context, &leaf, &[owner, Value::make_int(4)]));
-    owner.set_cdr(Value::NIL);
+    owner.set_cdr(Value::T);
     assert!(
         !projected
             .expect("the native setter observes its owner")

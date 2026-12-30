@@ -61,7 +61,7 @@ fn generational_inline_cons_stores_invalidate_collection_read_certificates() {
         // dependency even when this capture had not previously read it.
         let (_, writes) = capture(|| native(&mut context, &leaf, &[owner, Value::make_int(9)]));
         let writes = writes.expect("the setter projection observes its new revision");
-        owner.set_car(Value::T);
+        owner.set_car(if car { Value::T } else { Value::NIL });
         assert!(
             !writes.unchanged(),
             "the native setter's projection is retained"
