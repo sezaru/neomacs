@@ -1523,91 +1523,67 @@ pub(crate) fn builtin_yes_or_no_p(eval: &mut Context, args: &[Value]) -> EvalRes
     if yes_or_no_p_use_short_answers(eval) {
         return eval.apply(Value::symbol("y-or-n-p"), args);
     }
-    if let Some(result) = builtin_yes_or_no_p_in_runtime(eval, &args)? {
-        return Ok(result);
-    }
-    finish_yes_or_no_p_in_eval(eval, &args)
+    let count = eval.specpdl().len();
+    let result = ask_yes_or_no(eval, args[0]);
+    eval.unbind_to_with_result(count, result)
 }
 
-pub(crate) fn finish_yes_or_no_p_in_eval(eval: &mut Context, args: &[Value]) -> EvalResult {
-    // GNU `Fyes_or_no_p` dynamically binds `real-this-command` around the
-    // recursive minibuffer (src/fns.c).  The minibuffer command loop is
-    // allowed to assign this variable while it dispatches self-insert and
-    // `exit-minibuffer`, but those assignments belong to the nested command
-    // context.  Keeping the boundary in the specpdl means every return path --
-    // success, quit, signal, or future retry error -- restores the caller.
-    let specpdl_count = eval.specpdl().len();
+/// Read answers until one is "yes" or "no".  The caller undoes the bindings.
+fn ask_yes_or_no(eval: &mut Context, prompt: Value) -> EvalResult {
+    let count = eval.specpdl().len();
+    eval.try_specbind_or_unwind_to(count, intern("enable-recursive-minibuffers"), Value::T)?;
+    // `repeat` must see the command that asks, not `exit-minibuffer`.
     let caller = eval.eval_symbol("real-this-command").unwrap_or(Value::NIL);
-    eval.try_specbind_or_unwind_to(specpdl_count, intern("real-this-command"), caller)?;
-    let result = finish_yes_or_no_p_with_minibuffer(args, |minibuffer_args| {
-        finish_read_from_minibuffer_in_eval(eval, minibuffer_args)
+    eval.try_specbind_or_unwind_to(count, intern("real-this-command"), caller)?;
+
+    let ends_in_blank = prompt.as_lisp_string().is_none_or(|prompt| {
+        neovm_value::strings_core::lisp_string_char_codes(prompt)
+            .last()
+            .is_none_or(|code| is_space_separator(*code))
     });
-    eval.unbind_to_with_result(specpdl_count, result)
-}
-
-pub(crate) fn finish_yes_or_no_p_with_minibuffer(
-    args: &[Value],
-    mut read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    let prompt_ls = if args[0].is_string() {
-        args[0].as_lisp_string().expect("checked string").clone()
-    } else {
-        crate::heap_types::LispString::from_unibyte(Vec::new())
-    };
-    // Build the prompt exactly like GNU `Fyes_or_no_p` (fns.c): append
-    // `yes-or-no-prompt` ("(yes or no) "), preceded by a single space only when
-    // the prompt does not already end in whitespace.
-    let ends_in_blank = prompt_ls
-        .as_bytes()
-        .last()
-        .is_some_and(|&b| b == b' ' || b == b'\t');
-    let suffix: &[u8] = if ends_in_blank {
-        b"(yes or no) "
-    } else {
-        b" (yes or no) "
-    };
-    let full_prompt = prompt_ls.concat(&crate::heap_types::LispString::from_unibyte(
-        suffix.to_vec(),
-    ));
+    let choices = eval.visible_variable_value_or_nil("yes-or-no-prompt");
+    let prompt = eval.apply(
+        Value::symbol("concat"),
+        vec![
+            prompt,
+            Value::string(if ends_in_blank { "" } else { " " }),
+            choices,
+        ],
+    )?;
+    eval.push_specpdl_root(prompt);
     loop {
-        let result = read_from_minibuffer(&[Value::heap_string(full_prompt.clone())])?;
-        if result.is_string() {
-            let answer = result.as_lisp_string().expect("checked string");
-            // The valid answers are ASCII ("yes"/"no"); decode lossily to compare.
-            match crate::emacs_core::emacs_char::to_utf8_lossy(answer.as_bytes()).trim() {
-                "yes" => return Ok(Value::T),
-                "no" => return Ok(Value::NIL),
-                _ => continue,
-            }
+        let answer = builtin_read_from_minibuffer(
+            eval,
+            &[
+                prompt,
+                Value::NIL,
+                Value::NIL,
+                Value::NIL,
+                Value::symbol("yes-or-no-p-history"),
+            ],
+        )?;
+        let answer = eval.apply(Value::symbol("downcase"), vec![answer])?;
+        match answer.as_lisp_string().map(|answer| answer.as_bytes()) {
+            Some(b"yes") => return Ok(Value::T),
+            Some(b"no") => return Ok(Value::NIL),
+            _ => {}
         }
+        eval.apply(Value::symbol("ding"), vec![Value::NIL])?;
+        eval.apply(Value::symbol("discard-input"), vec![])?;
+        eval.apply(
+            Value::symbol("message"),
+            vec![Value::string("Please answer yes or no.")],
+        )?;
+        eval.apply(Value::symbol("sleep-for"), vec![Value::fixnum(2)])?;
     }
 }
 
-pub(crate) fn builtin_yes_or_no_p_in_runtime(
-    runtime: &mut Context,
-    args: &[Value],
-) -> Result<Option<Value>, Flow> {
-    validate_yes_or_no_p_args(args)?;
-
-    match runtime.minibuffer_input_source() {
-        MinibufferInputSource::CommandLoop => Ok(None),
-        MinibufferInputSource::StandardInput => {
-            barf_if_interaction_inhibited(runtime)?;
-            // Batch/noninteractive: GNU's `read_minibuf_noninteractive` (minibuf.c)
-            // writes the prompt to stdout and reads the answer from stdin. Mirror
-            // that — including the yes/no re-prompt loop — instead of failing before
-            // the prompt is ever shown, so batch `yes-or-no-p` emits the prompt
-            // exactly like GNU (and still signals end-of-file on empty stdin).
-            finish_yes_or_no_p_with_minibuffer(args, |minibuffer_args| {
-                let prompt = minibuffer_args[0]
-                    .as_lisp_string()
-                    .expect("yes-or-no-p minibuffer prompt is a string");
-                let prompt_utf8 = crate::emacs_core::emacs_char::to_utf8_lossy(prompt.as_bytes());
-                read_from_stdin_noninteractive(runtime, &prompt_utf8)
-            })
-            .map(Some)
-        }
-    }
+/// Unicode general category Zs.
+fn is_space_separator(code: u32) -> bool {
+    matches!(
+        code,
+        0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f | 0x3000
+    )
 }
 
 fn validate_yes_or_no_p_args(args: &[Value]) -> Result<(), Flow> {
@@ -1669,14 +1645,12 @@ pub(crate) fn builtin_read_coding_system(eval: &mut Context, args: &[Value]) -> 
             vec![Value::symbol("stringp"), args[0]],
         ));
     }
-    read_coding_system_via_completing_read(eval, &args, false)
+    read_coding_system_via_completing_read(eval, &args, NullCodingSystem::Accept)
 }
 
 /// `(read-non-nil-coding-system PROMPT)`
 ///
-/// Like `read-coding-system' but rejects null input.  GNU loops in Lisp until a
-/// non-empty coding system is read; in batch mode the underlying
-/// `completing-read' signals `end-of-file' before any such check.
+/// Like `read-coding-system' but asks again after null input.
 pub(crate) fn builtin_read_non_nil_coding_system(eval: &mut Context, args: &[Value]) -> EvalResult {
     if args.len() != 1 {
         return Err(signal(
@@ -1693,14 +1667,20 @@ pub(crate) fn builtin_read_non_nil_coding_system(eval: &mut Context, args: &[Val
             vec![Value::symbol("stringp"), args[0]],
         ));
     }
-    read_coding_system_via_completing_read(eval, &args, true)
+    read_coding_system_via_completing_read(eval, &args, NullCodingSystem::AskAgain)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NullCodingSystem {
+    Accept,
+    AskAgain,
 }
 
 /// Shared body for `read-coding-system` / `read-non-nil-coding-system`.
 fn read_coding_system_via_completing_read(
     eval: &mut Context,
     args: &[Value],
-    require_match: bool,
+    null_input: NullCodingSystem,
 ) -> EvalResult {
     let symbol_mode = eval.symbol_mode();
     // GNU passes the symbol-name string of a symbolic DEFAULT-CODING-SYSTEM.
@@ -1714,8 +1694,6 @@ fn read_coding_system_via_completing_read(
     let collection = eval
         .eval_symbol("coding-system-alist")
         .unwrap_or(Value::NIL);
-    // GNU's `Fread_coding_system` always passes REQUIRE-MATCH = t.
-    let _ = require_match;
     let completing_args = vec![
         args[0],
         collection,
@@ -1729,8 +1707,19 @@ fn read_coding_system_via_completing_read(
     // specpdl so the binding is unwound even when `completing-read' signals
     // (e.g. end-of-file on empty stdin in batch mode).
     let count = eval.specpdl().len();
-    eval.try_specbind_or_unwind_to(count, intern("completion-ignore-case"), Value::T)?;
-    let val = builtin_completing_read(eval, &completing_args);
+    eval.push_specpdl_root(default);
+    if null_input == NullCodingSystem::Accept {
+        eval.try_specbind_or_unwind_to(count, intern("completion-ignore-case"), Value::T)?;
+    }
+    let val = loop {
+        let val = builtin_completing_read(eval, &completing_args);
+        let read_nothing = val
+            .as_ref()
+            .is_ok_and(|val| val.as_lisp_string().is_some_and(|name| name.schars() == 0));
+        if !read_nothing || null_input == NullCodingSystem::Accept {
+            break val;
+        }
+    };
     let val = eval.unbind_to_with_result(count, val)?;
     let Some(name) = eval.lisp_string(val) else {
         return Ok(Value::NIL);

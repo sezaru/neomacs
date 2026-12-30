@@ -3412,22 +3412,43 @@ fn yes_or_no_p_rejects_nil_prompt() {
 }
 
 #[test]
-fn finish_yes_or_no_p_with_minibuffer_retries_until_valid_answer() {
+fn yes_or_no_p_reads_like_gnu_and_works_inside_a_minibuffer() {
     crate::test_utils::init_test_tracing();
-    let mut prompts = Vec::new();
-    let mut answers = [Value::string("maybe"), Value::string(" no ")].into_iter();
-    let result = finish_yes_or_no_p_with_minibuffer(&[Value::string("Confirm?")], |args| {
-        prompts.push(args[0].as_utf8_str().unwrap().to_owned());
-        Ok(answers.next().expect("enough answers"))
-    })
-    .unwrap();
-    assert_eq!(result, Value::NIL);
     assert_eq!(
-        prompts,
-        vec![
-            "Confirm? (yes or no) ".to_string(),
-            "Confirm? (yes or no) ".to_string()
-        ]
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((minibuffer-history nil)
+       (executing-kbd-macro t)
+       (ask (lambda (prompt keys &optional choices)
+              (let ((enable-recursive-minibuffers nil)
+                    (yes-or-no-prompt (or choices yes-or-no-prompt))
+                    (unread-command-events (listify-key-sequence keys))
+                    seen)
+                (list (condition-case err
+                          (minibuffer-with-setup-hook
+                              (lambda ()
+                                (setq seen (list (minibuffer-prompt)
+                                                 minibuffer-history-variable
+                                                 enable-recursive-minibuffers)))
+                            (yes-or-no-p prompt))
+                        (error (car err)))
+                      seen)))))
+  (set 'yes-or-no-p-history nil)
+  (list (funcall ask "Sure? " "YES\r")
+        (funcall ask "Sure?" "No\r")
+        (funcall ask "" "no\r" "[y/n]")
+        (funcall ask "Tab\t" "yes\r")
+        (funcall ask "Wide\u3000" "yes\r")
+        (let ((enable-recursive-minibuffers nil)
+              (unread-command-events (listify-key-sequence "yes\router\r"))
+              inner)
+          (list (minibuffer-with-setup-hook
+                    (lambda () (setq inner (yes-or-no-p "Inner? ")))
+                  (read-string "Outer: "))
+                inner))
+        (symbol-value 'yes-or-no-p-history)
+        minibuffer-history))"#
+        ),
+        r#"OK ((t ("Sure? (yes or no) " yes-or-no-p-history t)) (nil ("Sure? (yes or no) " yes-or-no-p-history t)) (nil ("[y/n]" yes-or-no-p-history t)) (t ("Tab	 (yes or no) " yes-or-no-p-history t)) (t ("Wide　(yes or no) " yes-or-no-p-history t)) ("outer" t) ("yes" "no" "No" "YES") ("outer"))"#
     );
 }
 
