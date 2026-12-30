@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 
 use neovm_value::tagged::SymbolMode;
-use neovm_value::value::Value;
+use neovm_value::value::{Value, borrow_string_text_properties_table_for_value};
 
 use super::{Buffer, BufferManager, CharPos0, CharRange};
 
@@ -94,9 +94,59 @@ pub mod fast_path {
     }
 }
 
+/// The columns of a composition that a `composition` text property makes of
+/// the characters `start..end` of a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StringComposition {
+    pub start: usize,
+    pub end: usize,
+    pub columns: usize,
+}
+
+/// The compositions of a string, for a walk over its characters.
+pub struct StringCompositionWalk {
+    compositions: std::vec::IntoIter<StringComposition>,
+    current: Option<StringComposition>,
+}
+
+impl StringCompositionWalk {
+    /// The compositions of the characters `from..to` of `string`.
+    pub fn new(string: Value, from: usize, to: usize) -> Self {
+        let mut compositions = match borrow_string_text_properties_table_for_value(string) {
+            Some(_) => (seams().string_compositions)(string, from, to),
+            None => Vec::new(),
+        }
+        .into_iter();
+        let current = compositions.next();
+        Self {
+            compositions,
+            current,
+        }
+    }
+
+    /// The columns of the character at `index` as part of a composition: all
+    /// of them on its first character. `None` for a character on its own.
+    /// The indices have to grow from call to call.
+    #[inline]
+    pub fn columns_at(&mut self, index: usize) -> Option<usize> {
+        let composition = self.current?;
+        if index < composition.start {
+            return None;
+        }
+        if index + 1 >= composition.end {
+            self.current = self.compositions.next();
+        }
+        Some(if index == composition.start {
+            composition.columns
+        } else {
+            0
+        })
+    }
+}
+
 /// Text-layer composition queries used by the substrate.
 ///
-/// Both functions are installed once by `emacs_core::composite`; they read the
+/// The functions are installed once by `emacs_core::composite`; they read the
 /// live Lisp rule table and stay above the substrate.  Plain fn pointers keep
 /// the call sites static and one indirection deep.
 #[doc(hidden)]
@@ -109,6 +159,7 @@ pub struct CompositionSeams {
     /// PROP at 1-based position CHARPOS1 (GNU `get_composition_id`); the
     /// caller resolves the property itself.
     pub(crate) width: fn(Value, &BufferManager, i64) -> Option<(i64, i64)>,
+    pub(crate) string_compositions: fn(Value, usize, usize) -> Vec<StringComposition>,
 }
 
 impl CompositionSeams {
@@ -172,12 +223,14 @@ impl CompositionSeams {
         ascii_no_rules: fn(Value, SymbolMode) -> bool,
         composition_symbol: fn() -> Value,
         width: fn(Value, &BufferManager, i64) -> Option<(i64, i64)>,
+        string_compositions: fn(Value, usize, usize) -> Vec<StringComposition>,
     ) -> Self {
         Self {
             spans,
             ascii_no_rules,
             composition_symbol,
             width,
+            string_compositions,
         }
     }
 }

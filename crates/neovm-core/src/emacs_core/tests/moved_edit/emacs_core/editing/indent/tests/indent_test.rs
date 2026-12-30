@@ -835,6 +835,70 @@ fn save_restriction_restores_full_buffer_after_widen_insert() {
 }
 
 #[test]
+fn string_width_counts_a_composition_as_one() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (let ((composed (lambda (text start end composition)
+                          (let ((s (copy-sequence text)))
+                            (put-text-property start end 'composition composition s)
+                            s))))
+          (list
+           (mapcar (lambda (args)
+                     (list (string-width (apply composed args))
+                           (string-width (apply composed args) 0 1)
+                           (string-width (apply composed args) 1)
+                           (let ((s (apply composed args)))
+                             (string-width s)
+                             (list (string-width s 1) (string-width s 1 2)))))
+                   (list (list "□–" 0 2 (list (list 2)))
+                         (list "a漢b" 0 2 (list (list 2)))
+                         (list "abc" 0 3 (list (cons 3 "xy漢")))
+                         (list "abc" 1 3 (list (cons 2 ?x)))
+                         (list "abcd" 0 3 (list (list 2)))
+                         (list "abc" 0 3 t)
+                         (list "\tb" 0 2 (list (list 2)))
+                         (list "a\tb" 1 3 (list (list 2)))))
+           (let ((s (funcall composed "x□–y□–" 1 3 (list (list 2)))))
+             (put-text-property 4 6 'composition (list (list 2)) s)
+             (put-text-property 2 5 'face 'bold s)
+             (list (string-width s) (string-width s 1) (string-width s 0 4) (string-width s 3)))
+           (string-width (concat (funcall composed "□–" 0 2 (list (list 2)))
+                                 (funcall composed "□–" 0 2 (list (list 2)))))))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK (((1 1 1 (1 1)) (3 2 3 (3 2)) (2 2 2 (2 2)) (2 1 1 (1 1)) (3 1 2 (2 1)) \
+         (3 1 2 (2 1)) (1 1 1 (1 1)) (2 1 1 (1 1))) (4 3 3 2) 2)"
+    );
+}
+
+#[test]
+fn columns_count_a_composition_in_a_display_string_as_one() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (with-temp-buffer
+          (insert "abcdef\n")
+          (let ((columns (lambda (display)
+                           (put-text-property 2 5 'display display)
+                           (list (mapcar (lambda (pos) (goto-char pos) (current-column)) '(1 2 5 6))
+                                 (mapcar (lambda (column) (goto-char 1) (list (move-to-column column) (point)))
+                                         '(1 2 3))))))
+            (list (funcall columns (propertize "□–" 'composition (list (list 2))))
+                  (funcall columns (propertize "\tx" 'composition (list (cons 2 "yz"))))
+                  (funcall columns (concat "<" (propertize "ab" 'composition (list (list 2))) ">")))))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK (((0 1 2 3) ((1 2) (2 5) (3 6))) ((0 1 2 3) ((1 2) (2 5) (3 6))) \
+         ((0 1 4 5) ((1 2) (4 5) (4 5))))"
+    );
+}
+
+#[test]
 fn current_column_counts_display_space_width() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::runtime_startup_context();

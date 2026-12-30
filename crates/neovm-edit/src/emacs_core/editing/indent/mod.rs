@@ -3427,6 +3427,7 @@ fn display_run_at<'a, Vars: EditVariableRead<'a>>(
     let mut width = if let Some(disp_str) = display.as_lisp_string() {
         // `display` STRING -> its display columns.
         lisp_string_display_columns(
+            display,
             disp_str,
             TabWidth::from(buf.slots[crate::buffer::buffer::BUFFER_SLOT_TAB_WIDTH.index()]),
         )
@@ -3574,31 +3575,40 @@ fn composition_run_at<'a, Vars: EditVariableRead<'a>>(
     Some((width.max(0) as usize, end_byte))
 }
 
-/// Total display columns of a Lisp string (sum of per-character display widths).
-/// GNU `Fstring_width` without a display table.
-fn lisp_string_display_columns(text: &LispString, tab_width: TabWidth) -> usize {
+/// Total display columns of a Lisp string (sum of per-character display widths,
+/// and of the widths of its compositions). GNU `Fstring_width` without a display
+/// table. `text` is the text of `string`.
+fn lisp_string_display_columns(string: Value, text: &LispString, tab_width: TabWidth) -> usize {
     let width = |code: u32, other: fn(u32) -> usize| match code {
         9 => tab_width.get(),
         10 => 0,
         0..=0x1f | 0x7f => 2,
         _ => other(code),
     };
+    let mut composed =
+        crate::buffer::composition::StringCompositionWalk::new(string, 0, text.schars());
     let mut total = 0usize;
     if text.is_multibyte() {
         let bytes = text.as_bytes();
         let mut pos = 0usize;
+        let mut index = 0usize;
         while pos < bytes.len() {
             let (code, len) = neovm_value::emacs_char::string_char(&bytes[pos..]);
-            total += width(code.code(), |code| {
-                char::from_u32(code)
-                    .map(neovm_value::emacs_char::char_width)
-                    .unwrap_or(1)
+            total += composed.columns_at(index).unwrap_or_else(|| {
+                width(code.code(), |code| {
+                    char::from_u32(code)
+                        .map(neovm_value::emacs_char::char_width)
+                        .unwrap_or(1)
+                })
             });
             pos += len;
+            index += 1;
         }
     } else {
-        for &b in text.as_bytes() {
-            total += width(u32::from(b), |code| raw_unibyte_display_width(code as u8));
+        for (index, &b) in text.as_bytes().iter().enumerate() {
+            total += composed.columns_at(index).unwrap_or_else(|| {
+                width(u32::from(b), |code| raw_unibyte_display_width(code as u8))
+            });
         }
     }
     total

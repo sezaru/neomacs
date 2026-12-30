@@ -11,6 +11,7 @@ use native_regex::Regex as NativeRegex;
 use neovm_edit::buffer::CharLen;
 use neovm_edit::buffer::text_props::PropertyPlistApplication;
 use neovm_text::emacs_core::coding::TextQuotingStyle;
+use neovm_text::emacs_core::composite::StringCompositionWalk;
 use neovm_value::error::{expect_args, expect_fixnum, expect_max_args, expect_min_args};
 use neovm_value::strings_core::string_char_range;
 use neovm_value::value::{
@@ -3689,13 +3690,18 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
         FormatStringEncoding::Unibyte
     };
     let policy = neovm_text::encoding::CharacterWidthPolicy::from_context(ctx);
-    let string_width = |data: &[u8]| {
+    let string_width = |data: &[u8], from: usize, to: usize| {
+        let mut composed = StringCompositionWalk::new(args[0], from, to);
         let mut width = 0usize;
         let mut position = 0usize;
+        let mut index = from;
         while position < data.len() {
             let (code, bytes) = next_format_unit(data, position, encoding);
-            width += policy.width(code);
+            width += composed
+                .columns_at(index)
+                .unwrap_or_else(|| policy.width(code));
             position += bytes;
+            index += 1;
         }
         width
     };
@@ -3736,8 +3742,9 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
             neovm_value::string_pos_cache::string_char_to_byte(args[0], ls, from)
         };
         let decode_multibyte = ls.schars() < ls.sbytes();
+        let mut composed = StringCompositionWalk::new(args[0], from, to);
         let mut width = 0usize;
-        for _ in from..to {
+        for index in from..to {
             let (code, step) = if byte < data.len() {
                 if decode_multibyte {
                     let (c, n) =
@@ -3759,7 +3766,11 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
             // then applies live CHARACTER_WIDTH/display-table policy, including
             // raw byte codes when the supplied count suppresses decoding.
             width = width
-                .checked_add(policy.width(code))
+                .checked_add(
+                    composed
+                        .columns_at(index)
+                        .unwrap_or_else(|| policy.width(code)),
+                )
                 .filter(|sum| *sum <= isize::MAX as usize)
                 .ok_or_else(|| {
                     signal(
@@ -3778,7 +3789,7 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
             && (args.len() < 3 || args[2] == Value::NIL))
     {
         // Fast path: full string width
-        let width = string_width(data);
+        let width = string_width(data, 0, ls.schars());
         return Ok(Value::fixnum(width as i64));
     }
     // Substring range specified: sum the widths of [from, to) only.  GNU
@@ -3825,6 +3836,6 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
         ));
     }
     let range = &data[ls.char_to_byte_pos(from)..ls.char_to_byte_pos(to)];
-    let width = string_width(range);
+    let width = string_width(range, from, to);
     Ok(Value::fixnum(width as i64))
 }

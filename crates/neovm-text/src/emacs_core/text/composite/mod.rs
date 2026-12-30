@@ -19,7 +19,8 @@ use neovm_value::value::*;
 use unicode_general_category::GeneralCategory;
 
 pub use neovm_edit::buffer::composition::{
-    AutomaticCompositionSpan, BYTES_SCANNED, MAX_AUTO_COMPOSITION_LOOKBACK, fast_path,
+    AutomaticCompositionSpan, BYTES_SCANNED, MAX_AUTO_COMPOSITION_LOOKBACK, StringComposition,
+    StringCompositionWalk, fast_path,
 };
 
 /// Install the substrate's static composition seams (stage-3 C7).  Idempotent;
@@ -40,6 +41,7 @@ pub fn install_substrate_seams() {
             ascii_has_no_composition_rules_with_symbols,
             composition_prop_symbol,
             composition_width_for_property,
+            string_compositions,
         ),
     );
     INSTALLED.store(true, std::sync::atomic::Ordering::Release);
@@ -487,7 +489,19 @@ pub(crate) fn composition_width_for_property(
     charpos1: i64,
 ) -> Option<(i64, i64)> {
     install_substrate_seams();
-    let (length, components, mod_func, registered) = composition_parts_any(prop)?;
+    let parts = composition_parts_any(prop)?;
+    composition_parts_width(prop, parts, |components, length| {
+        composition_components_key(buffers, components, Value::NIL, charpos1, length)
+    })
+}
+
+/// Width and length of the composition of PROP, whose decoded form is PARTS.
+/// `key` makes the vector of its components when it is seen for the first time.
+fn composition_parts_width(
+    prop: Value,
+    (length, components, mod_func, registered): (i64, Value, Value, Option<i64>),
+    key: impl FnOnce(Value, i64) -> Value,
+) -> Option<(i64, i64)> {
     if length <= 0 {
         return None;
     }
@@ -503,11 +517,63 @@ pub(crate) fn composition_width_for_property(
     // Form-A: compute the width via `get_composition_id`, then register
     // (rewrite in place to Form-B). An invalid composition yields id=-1 and is
     // not treated as a composition here.
-    let key = composition_components_key(buffers, components, Value::NIL, charpos1, length);
+    let key = key(components, length);
     let width = composition_get_id_width(components, &key)?;
     let relative_p = composition_relative_p(components);
     composition_register_prop(prop, key, length, mod_func, relative_p);
     Some((width, length))
+}
+
+/// The compositions GNU `lisp_string_width` counts as one in the characters
+/// `from..to` of `string`: the property has to cover the character the walk
+/// arrives at, and unless it is registered already, as many characters from
+/// there on as it says.
+fn string_compositions(string: Value, from: usize, to: usize) -> Vec<StringComposition> {
+    let Some(table) = borrow_string_text_properties_table_for_value(string) else {
+        return Vec::new();
+    };
+    let Some(total) = string.as_lisp_string().map(|text| text.schars()) else {
+        return Vec::new();
+    };
+    let name = composition_prop_symbol();
+    let property_at =
+        |at: usize| table.get_property_run_at_char_pos(CharPos0::new(at), name, total);
+    let mut runs = Vec::new();
+    let mut at = from;
+    while at < to {
+        let (prop, _, end) = property_at(at);
+        let mut end = end.get();
+        if let Some(prop) = prop.filter(|prop| !prop.is_nil()) {
+            while end < total {
+                let (next, _, next_end) = property_at(end);
+                if !next.is_some_and(|next| next.bits() == prop.bits()) {
+                    break;
+                }
+                end = next_end.get();
+            }
+            runs.push((at, end, prop));
+        }
+        at = end;
+    }
+    runs.into_iter()
+        .filter_map(|(at, end, prop)| {
+            let parts = composition_parts_any(prop)?;
+            let start = if parts.3.is_some() {
+                at
+            } else {
+                end.checked_sub(usize::try_from(parts.0).ok()?)
+                    .filter(|start| (at..to).contains(start))?
+            };
+            let (width, _) = composition_parts_width(prop, parts, |components, length| {
+                composition_string_components_key(components, string, start, length)
+            })?;
+            Some(StringComposition {
+                start,
+                end,
+                columns: usize::try_from(width).unwrap_or(0),
+            })
+        })
+        .collect()
 }
 
 /// GNU `composition_valid_p` restricted to the unregistered form: PROP is a
@@ -549,37 +615,64 @@ fn composition_components_key(
     start: i64,
     nchars: i64,
 ) -> Value {
+    if string.is_string() {
+        return composition_string_components_key(
+            components,
+            string,
+            start.max(0) as usize,
+            nchars,
+        );
+    }
+    composition_key(components, || {
+        let Some(buf) = buffers.current_buffer() else {
+            return Vec::new();
+        };
+        let byte_start =
+            buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new((start - 1).max(0) as usize));
+        let byte_end = buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(
+            (start - 1 + nchars).max(0) as usize,
+        ));
+        let sub = buf.buffer_substring_lisp_string_range(EmacsByteRange::new(byte_start, byte_end));
+        neovm_value::strings_core::lisp_string_char_codes(&sub)
+    })
+}
+
+/// [`composition_components_key`] for the characters of STRING from START on.
+fn composition_string_components_key(
+    components: Value,
+    string: Value,
+    start: usize,
+    nchars: i64,
+) -> Value {
+    composition_key(components, || {
+        let Some(text) = string.as_lisp_string() else {
+            return Vec::new();
+        };
+        let codes = neovm_value::strings_core::lisp_string_char_codes(text);
+        let end = start
+            .saturating_add(usize::try_from(nchars).unwrap_or(0))
+            .min(codes.len());
+        codes
+            .get(start..end)
+            .map(<[u32]>::to_vec)
+            .unwrap_or_default()
+    })
+}
+
+/// The component vector of COMPONENTS; `composed` gives the characters of the
+/// composed text, which nil COMPONENTS stand for.
+fn composition_key(components: Value, composed: impl FnOnce() -> Vec<u32>) -> Value {
+    let characters = |codes: Vec<u32>| {
+        Value::vector(codes.into_iter().map(|c| Value::fixnum(c as i64)).collect())
+    };
     match components.kind() {
         ValueKind::Fixnum(code) => Value::vector(vec![Value::fixnum(code)]),
-        ValueKind::String => {
-            let codes = neovm_value::strings_core::lisp_string_char_codes(
-                components.as_lisp_string().expect("string"),
-            );
-            Value::vector(codes.into_iter().map(|c| Value::fixnum(c as i64)).collect())
-        }
+        ValueKind::String => characters(neovm_value::strings_core::lisp_string_char_codes(
+            components.as_lisp_string().expect("string"),
+        )),
         ValueKind::Cons => Value::vector(list_to_vec(&components).unwrap_or_default()),
         _ if components.is_vector() => components,
-        _ => {
-            // nil components: take the chars of the composed range.
-            let codes: Vec<u32> = if let Some(text) = string.as_lisp_string() {
-                let all = neovm_value::strings_core::lisp_string_char_codes(text);
-                let from = start.max(0) as usize;
-                let to = ((start + nchars).max(0) as usize).min(all.len());
-                all.get(from..to).map(|s| s.to_vec()).unwrap_or_default()
-            } else if let Some(buf) = buffers.current_buffer() {
-                let byte_start = buf
-                    .char_pos_to_emacs_byte_pos_clamped(CharPos0::new((start - 1).max(0) as usize));
-                let byte_end = buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(
-                    (start - 1 + nchars).max(0) as usize,
-                ));
-                let sub = buf
-                    .buffer_substring_lisp_string_range(EmacsByteRange::new(byte_start, byte_end));
-                neovm_value::strings_core::lisp_string_char_codes(&sub)
-            } else {
-                Vec::new()
-            };
-            Value::vector(codes.into_iter().map(|c| Value::fixnum(c as i64)).collect())
-        }
+        _ => characters(composed()),
     }
 }
 
