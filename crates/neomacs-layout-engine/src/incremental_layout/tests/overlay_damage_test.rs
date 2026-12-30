@@ -31,11 +31,7 @@ fn change(setup: &str, change: &str, edit: Option<(i64, i64, i64)>) -> OverlayCh
 }
 
 fn colors(start: i64, end: i64) -> OverlayChange {
-    OverlayChange::Shown(LookDamage {
-        start,
-        end,
-        moves_text: false,
-    })
+    OverlayChange::Shown(LookDamage::new(start, end, false))
 }
 
 #[test]
@@ -60,7 +56,7 @@ fn a_change_covers_the_characters_that_look_different() {
     );
     assert_eq!(
         change("nil", "(move-overlay o 51 56)", None),
-        colors(30, 55)
+        OverlayChange::Shown(LookDamage::new(30, 40, false).union(LookDamage::new(50, 55, false)))
     );
     assert_eq!(
         change("nil", "(move-overlay o 31 46)", None),
@@ -75,14 +71,22 @@ fn a_change_covers_the_characters_that_look_different() {
 }
 
 #[test]
+fn changes_apart_from_each_other_keep_the_longest_gap() {
+    let part = |start, end| LookDamage::new(start, end, false);
+    let parts = |damage: LookDamage| damage.parts().collect::<Vec<_>>();
+    let two = part(50, 55).union(part(10, 20));
+    assert_eq!(parts(two), [(10, 20), (50, 55)]);
+    assert_eq!(parts(two.union(part(15, 30))), [(10, 30), (50, 55)]);
+    assert_eq!(parts(two.union(part(70, 75))), [(10, 20), (50, 75)]);
+    assert_eq!(parts(two.union(part(100, 105))), [(10, 55), (100, 105)]);
+    assert_eq!(parts(two.union(part(15, 50))), [(10, 55)]);
+}
+
+#[test]
 fn a_string_moves_the_text_and_belongs_to_the_character_after_it() {
     assert_eq!(
         change("nil", "(overlay-put o 'after-string \"x\")", None),
-        OverlayChange::Shown(LookDamage {
-            start: 30,
-            end: 41,
-            moves_text: true
-        })
+        OverlayChange::Shown(LookDamage::new(30, 41, true))
     );
 }
 

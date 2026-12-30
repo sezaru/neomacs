@@ -109,11 +109,23 @@ pub(super) struct SuffixOrigin {
     source: CharPos0,
     row: EditSyncRowIndex,
     y: EditSyncWindowY,
+    /// How far down the rows from here on have to move to be kept.
+    least_shift: f32,
 }
 
 impl SuffixOrigin {
-    pub(super) fn new(source: CharPos0, row: EditSyncRowIndex, y: EditSyncWindowY) -> Self {
-        Self { source, row, y }
+    pub(super) fn new(
+        source: CharPos0,
+        row: EditSyncRowIndex,
+        y: EditSyncWindowY,
+        least_shift: f32,
+    ) -> Self {
+        Self {
+            source,
+            row,
+            y,
+            least_shift,
+        }
     }
     pub(super) fn from_row(
         index: EditSyncRowIndex,
@@ -127,12 +139,14 @@ impl SuffixOrigin {
             source: CharPos0::new(usize::try_from(source).ok()?),
             row: index,
             y: EditSyncWindowY::new(row.pixel_y)?,
+            least_shift: 0.0,
         })
     }
     fn stop(self) -> EditSyncStop {
         EditSyncStop {
             stop_charpos: self.source.get(),
             first_unchanged_y: self.y.get(),
+            least_shift: self.least_shift,
         }
     }
 }
@@ -279,20 +293,25 @@ impl PreparedEditSuffix {
                 while *active < origins.len() && origins[*active].source.get() < start_pos {
                     *active += 1;
                 }
-                let Some(&origin) = origins.get(*active) else {
-                    return BackwardScrollSyncCheck::Exhausted;
-                };
-                let stop = origin.stop();
-                if origin.source.get() == start_pos {
-                    match stop.reached_at(start, window_y, display_row_index) {
-                        Some(reached) => BackwardScrollSyncCheck::Reached(reached),
-                        // Matched in buffer position, but moved UP vertically:
-                        // reusing the suffix would leave space at the bottom.
-                        None => BackwardScrollSyncCheck::Exhausted,
+                if let Some(origin) = origins.get(*active)
+                    && origin.source.get() == start_pos
+                {
+                    let stop = origin.stop();
+                    if let Some(reached) = stop.reached_at(start, window_y, display_row_index) {
+                        return BackwardScrollSyncCheck::Reached(reached);
                     }
-                } else {
-                    BackwardScrollSyncCheck::ArmNext(stop)
+                    // Matched in buffer position, but moved UP vertically:
+                    // reusing the suffix would leave space at the bottom.
+                    if stop.moves_up(window_y) {
+                        return BackwardScrollSyncCheck::Exhausted;
+                    }
+                    *active += 1;
                 }
+                origins
+                    .get(*active)
+                    .map_or(BackwardScrollSyncCheck::Exhausted, |origin| {
+                        BackwardScrollSyncCheck::ArmNext(origin.stop())
+                    })
             }
         }
     }
@@ -413,7 +432,7 @@ static_assertions::const_assert_eq!(
 );
 static_assertions::const_assert_eq!(
     std::mem::size_of::<Option<EditSyncStop>>(),
-    std::mem::size_of::<Option<(usize, f32)>>()
+    std::mem::size_of::<Option<(usize, f32, f32)>>()
 );
 static_assertions::const_assert_eq!(
     std::mem::size_of::<Option<EditSyncReached>>(),

@@ -206,11 +206,7 @@ impl ShownLineNumbers {
         let rows = [(was_start, moved(was.end)), (now.start, now.end)]
             .into_iter()
             .filter(|(start, end)| end >= shown.start() && start <= shown.end())
-            .map(|(start, end)| LookDamage {
-                start,
-                end,
-                moves_text: false,
-            })
+            .map(|(start, end)| LookDamage::new(start, end, false))
             .reduce(LookDamage::union);
         PointLineChange::Rows(rows)
     }

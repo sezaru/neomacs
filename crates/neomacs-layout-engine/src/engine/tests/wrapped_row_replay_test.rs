@@ -415,6 +415,12 @@ impl Session {
         format!("(progn (set-window-start nil {to}) (goto-char {to}) (vertical-motion 3))")
     }
 
+    /// Move the window, point and the highlighted line by some lines.
+    fn page(&mut self) -> String {
+        let lines = [3, 9, 17][self.rng.below(3)];
+        page(&format!("{}{lines}", ["", "-"][self.rng.below(2)]))
+    }
+
     /// Fontify some text in or near the window.
     fn properties(&mut self) -> String {
         let reach = [0, 400, 3000][self.rng.below(3)];
@@ -464,8 +470,18 @@ impl Session {
     }
 }
 
+fn page(lines: &str) -> String {
+    format!(
+        "(let ((at (point)))
+           (goto-char (window-start)) (forward-line {lines}) (set-window-start nil (point))
+           (goto-char at) (forward-line {lines})
+           (move-overlay highlight (line-beginning-position) (line-beginning-position 2)))"
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Step {
+    Page,
     ScrollRows,
     Properties,
     PropertiesAndScroll,
@@ -540,6 +556,13 @@ const SCROLLS: &[Step] = &{
     ]
 };
 
+const PAGES: &[Step] = &{
+    use Step::*;
+    [
+        Page, Page, Page, Page, Page, Highlight, Move, Overlays, Properties,
+    ]
+};
+
 fn random_session(setup: &str, steps: &[Step], minimum_replayed_percent: usize) {
     let (replayed, _, frames) = random_sessions(setup, steps, false);
     assert!(
@@ -575,6 +598,7 @@ fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize,
                     format!("(progn {} {})", session.edit(), session.highlight())
                 }
                 Step::Move => session.move_point(),
+                Step::Page => session.page(),
                 Step::ScrollRows => session.scroll_rows(),
                 Step::Properties => session.properties(),
                 Step::Conditions => session.conditions(),
@@ -722,6 +746,66 @@ fn random_changes_with_relative_line_numbers_in_other_faces_match_a_full_layout(
 #[test]
 fn random_changes_with_absolute_line_numbers_match_a_full_layout() {
     random_session("(setq word-wrap t display-line-numbers t)", MOVES, 25);
+}
+
+#[test]
+fn random_pages_with_a_highlighted_line_match_a_full_layout() {
+    for setup in [
+        "(setq word-wrap nil)",
+        "(setq word-wrap t make-cursor-line-fully-visible nil)",
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        "(setq truncate-lines t auto-hscroll-mode nil scroll-margin 3)",
+    ] {
+        random_session(setup, PAGES, 20);
+    }
+}
+
+#[test]
+fn a_page_with_a_highlighted_line_keeps_the_rows_between_its_two_places() {
+    let mut session = Session::new(
+        5,
+        "(setq truncate-lines t auto-hscroll-mode nil)
+         (erase-buffer) (let ((i 0)) (while (< (setq i (1+ i)) 200) (insert (format \"line %d\\n\" i))))
+         (goto-char (point-min)) (forward-line 40) (set-window-start nil (point))",
+    );
+    session.step(
+        "highlight",
+        "(progn (forward-line 8) (move-overlay highlight (point) (line-beginning-position 2)))",
+    );
+    for (lines, kept) in [("12", 6), ("-12", 6)] {
+        let form = page(lines);
+        session.eval.eval_str(&form).unwrap();
+        session
+            .engine
+            .layout_frame_rust(&mut session.eval, session.frame);
+        let stats = session.engine.last_layout_stats().clone();
+        assert!(
+            stats.scroll_windows == 1 && stats.reused_rows + stats.reused_shifted_rows >= kept,
+            "{lines}: {stats:?}"
+        );
+        assert_matches_full_layout(&mut session.eval, &mut session.engine, session.frame, &form);
+    }
+}
+
+/// Point may stay on a last row that is cut off, or be scrolled fully into view.
+fn random_changes_around_a_cut_off_last_row(wrap: &str) {
+    for visible in ["t", "nil"] {
+        for policy in ["", "scroll-conservatively 101"] {
+            let setup = format!("(setq {wrap} make-cursor-line-fully-visible {visible} {policy})");
+            random_session(&setup, MOVES, 8);
+            random_session(&setup, SCROLLS, 8);
+        }
+    }
+}
+
+#[test]
+fn random_changes_around_a_cut_off_last_row_match_a_full_layout() {
+    random_changes_around_a_cut_off_last_row("word-wrap t");
+}
+
+#[test]
+fn random_changes_in_truncated_lines_around_a_cut_off_last_row_match_a_full_layout() {
+    random_changes_around_a_cut_off_last_row("truncate-lines t auto-hscroll-mode nil");
 }
 
 /// Edits and point motion can put point in a margin, where the window scrolls.

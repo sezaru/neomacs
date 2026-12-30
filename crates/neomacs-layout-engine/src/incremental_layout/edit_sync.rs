@@ -363,6 +363,7 @@ pub(crate) fn backward_scroll_plan(
 pub(crate) fn prepare_backward_scroll(
     prev: &RetainedWindowMatrix,
     body: &[(usize, &MatrixRow)],
+    least_shift: impl Fn(usize) -> Option<f32>,
 ) -> Option<PreparedEditSuffix> {
     let plan = backward_scroll_plan(prev, body)?;
     let &(first_index, first_row) = body.first()?;
@@ -373,13 +374,17 @@ pub(crate) fn prepare_backward_scroll(
         neovm_core::buffer::CharPos0::new(last_source),
         EditSyncRowIndex::new(first_index),
         first_y,
+        least_shift(0)?,
     ));
     // Mirror GNU `xdisp.c:21878-21880`: stop advancing before the final row
     // (which may be partially visible or leaves no suffix worth shifting) and
     // skip EOB/non-text rows or non-increasing positions.
     if body.len() > 2 {
-        for pair in body[..body.len() - 1].windows(2) {
+        for (above, pair) in body[..body.len() - 1].windows(2).enumerate() {
             let (index, row) = pair[1];
+            let Some(least_shift) = least_shift(above + 1) else {
+                continue;
+            };
             if !row.displays_text
                 || row.ends_at_zv
                 || RetainedWindowMatrix::next_row_continues(pair[0].1)
@@ -396,6 +401,7 @@ pub(crate) fn prepare_backward_scroll(
                 neovm_core::buffer::CharPos0::new(last_source),
                 EditSyncRowIndex::new(index),
                 y,
+                least_shift,
             ));
         }
     }
@@ -457,6 +463,8 @@ pub struct EditSyncPlan {
 pub(crate) struct EditSyncStop {
     stop_charpos: usize,
     first_unchanged_y: f32,
+    /// How far down the rows have to move at least.
+    least_shift: f32,
 }
 
 /// Where the walk synchronized: the matrix index and window-relative y at
@@ -493,6 +501,7 @@ impl EditSyncPlan {
         EditSyncStop {
             stop_charpos: self.stop_charpos,
             first_unchanged_y: self.first_unchanged_y,
+            least_shift: 0.0,
         }
     }
 }
@@ -525,13 +534,18 @@ impl EditSyncStop {
         if usize::try_from(start.get()).ok() != Some(self.stop_charpos) {
             return None;
         }
-        if y - self.first_unchanged_y < -0.5 {
+        if y - self.first_unchanged_y < self.least_shift - 0.5 {
             return None;
         }
         Some(EditSyncReached {
             display_row_index,
             y,
         })
+    }
+
+    /// Whether the rows would move up from where they were.
+    fn moves_up(&self, y: f32) -> bool {
+        y - self.first_unchanged_y < -0.5
     }
 }
 

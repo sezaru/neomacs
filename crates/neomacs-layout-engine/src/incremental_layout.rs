@@ -2309,19 +2309,18 @@ impl RetainedWindowMatrix {
         // Replay combines the point face's metrics with the retained row
         // through the canonical cursor rule. Unmeasured raised glyphs cannot
         // establish that geometry and still require a fresh walk.
-        if (retained_cursor.is_none()
-            && cursor_row
+        if retained_cursor.is_none()
+            && (cursor_row
                 .glyphs
                 .iter()
                 .flatten()
-                .any(|glyph| glyph.vertical_offset_px != 0.0 && glyph.pixel_height <= 0.0))
-            || cursor_row.truncated_left
-            || (retained_cursor.is_none()
-                && (cursor_row.continued || cursor_row.left_fringe_bitmap.is_some())
-                && !self.display_snapshot.iter_points().any(|point| {
-                    point.row == new_cursor_row_index as i64
-                        && point.buffer_pos.as_i64() == new_point + 1
-                }))
+                .any(|glyph| glyph.vertical_offset_px != 0.0 && glyph.pixel_height <= 0.0)
+                || cursor_row.truncated_left
+                || (cursor_row.continued || cursor_row.left_fringe_bitmap.is_some())
+                    && !self.display_snapshot.iter_points().any(|point| {
+                        point.row == new_cursor_row_index as i64
+                            && point.buffer_pos.as_i64() == new_point + 1
+                    }))
         {
             return Err(CursorOnlyDecline::CursorRowNotReDecoratable);
         }
@@ -2434,12 +2433,18 @@ impl RetainedWindowMatrix {
                     }
                 }
             } else {
-                let cursor_row_partially_visible =
-                    cursor_top < body.y || cursor_bottom > body.y + body.height;
+                let cut_off_at_bottom = cursor_bottom > body.y + body.height;
+                // Below a row that is cut off there may be one that the mode
+                // line covers.
+                let on_last_row =
+                    Some(new_cursor_row_index) == last_body_index || cut_off_at_bottom;
                 if !cursor_row_exact_body_height
-                    && Some(new_cursor_row_index) == last_body_index
+                    && on_last_row
                     && !cursor_row.ends_at_zv
-                    && (cursor_row_partially_visible || cursor_row.continued || has_scroll_margin)
+                    && (cursor_top < body.y
+                        || cut_off_at_bottom
+                        || cursor_row.continued
+                        || has_scroll_margin)
                 {
                     // A point move onto a clipped, continued, or scroll-margin-guarded
                     // last row may scroll into view (GNU `try_cursor_movement`,
@@ -2544,7 +2549,7 @@ impl RetainedWindowMatrix {
         damage: LookDamage,
         live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> Option<ScrollReplay> {
-        self.scroll_replay_for_placement(curr, None, Some(damage.span()), live_buffer)
+        self.scroll_replay_for_placement(curr, None, Some(damage), live_buffer)
     }
 
     /// A shifted prefix for joining with prepared coverage. It is not a
@@ -2561,7 +2566,7 @@ impl RetainedWindowMatrix {
         &self,
         curr: &RetainedWindowKey,
         projected_y: Option<f32>,
-        overlay_damage: Option<(i64, i64)>,
+        overlay_damage: Option<LookDamage>,
         live_buffer: Option<&neovm_core::buffer::Buffer>,
     ) -> Option<ScrollReplay> {
         if self.validity != MatrixValidity::Valid {
@@ -2614,13 +2619,6 @@ impl RetainedWindowMatrix {
         if projected_y.is_some() && curr.window_start < body[0].1.start_charpos as i64 {
             return None;
         }
-        // Whole-row scroll distance: the body row whose start matches the new
-        // window_start. `None` (no match) → partial-row scroll or scroll-up → bail.
-        // Match only rows that DISPLAY buffer text: an empty line or the EOB
-        // placeholder now also carries a real buffer position, but window_start
-        // is always the position of a line that shows text, so gating on
-        // `displays_text` keeps a positionless-but-real empty row from being
-        // taken as the new top (GNU only starts a window at a text row).
         // P3.5 G3: the start moved BACK. Walk the newly exposed rows from the
         // new start and synchronize with the old first row below them.
         // GNU `w->vscroll` is stored non-positive (`-N` shifts row 0 up by N px),
@@ -2633,16 +2631,45 @@ impl RetainedWindowMatrix {
                 // the reused tail; let full layout rebuild cleanly.
                 return None;
             }
-            let first_clean = if let Some((_, end)) = overlay_damage {
-                // A suffix row and its preceding source character must both
-                // be outside the old and new overlay spans (box boundaries).
-                body.iter()
-                    .position(|(_, row)| row.start_charpos as i64 > end)?
-            } else {
-                0
+            // Rows that show some of the damage, with the rows above them that
+            // belong to the same line. A row and the character before it must
+            // both be outside (box boundaries).
+            let damaged: Vec<_> = overlay_damage
+                .into_iter()
+                .flat_map(LookDamage::parts)
+                .filter_map(|(start, end)| {
+                    let from = Self::first_row_reaching(&body, 0, start.saturating_sub(1));
+                    let to = body
+                        .iter()
+                        .position(|(_, row)| row.start_charpos as i64 > end)
+                        .unwrap_or(body.len());
+                    (from < to).then(|| Self::line_first_row(&body, from)..to)
+                })
+                .collect();
+            let visible_bottom = self.display_snapshot.regions.text_body.bottom()
+                - self.display_snapshot.regions.outer.y;
+            // How far the rows have to move down for those from `index` on to
+            // be kept: past the bottom with the next damaged one.
+            let least_shift = |index: usize| {
+                if damaged.iter().any(|rows| rows.contains(&index)) {
+                    return None;
+                }
+                let next = damaged
+                    .iter()
+                    .map(|rows| rows.start)
+                    .filter(|&start| start > index)
+                    .min();
+                Some(match next {
+                    None => 0.0,
+                    Some(next) if self.display_snapshot.regions_materialized => {
+                        (visible_bottom - body[next].1.pixel_y).max(0.0)
+                    }
+                    Some(_) => f32::INFINITY,
+                })
             };
-            let clean_start =
-                (first_clean..body.len()).find(|&index| match index.checked_sub(1) {
+            let clean_start = (0..body.len())
+                .filter(|&index| least_shift(index).is_some())
+                .find(|&index| match index.checked_sub(1) {
                     Some(above) => {
                         let above = body[above].1;
                         !Self::next_row_continues(above)
@@ -2654,7 +2681,10 @@ impl RetainedWindowMatrix {
                                 || Self::row_restarts_inside_line(body[0].1, live_buffer))
                     }
                 })?;
-            let preparation = edit_sync::prepare_backward_scroll(self, &body[clean_start..])?;
+            let preparation =
+                edit_sync::prepare_backward_scroll(self, &body[clean_start..], |index| {
+                    least_shift(clean_start + index)
+                })?;
             let (first_index, first_row) = body[0];
             return Some(ScrollReplay {
                 // The real shift is what the walk produces; the install
@@ -2687,8 +2717,12 @@ impl RetainedWindowMatrix {
                 line_numbers: None,
             });
         }
+        // The row the window starts at now, if it starts at one. An empty line
+        // can be that row; the row that stands for the end of the buffer and
+        // those below it cannot.
         let s = body.iter().position(|(_, row)| {
-            row.displays_text && row.start_charpos as i64 == curr.window_start
+            row.start_charpos as i64 == curr.window_start
+                && (row.displays_text || !row.ends_at_zv && curr.window_start < curr.buffer_size)
         })?;
         if s == 0 && vscroll_shift.is_none() && projected_y.is_none() {
             return None;
@@ -2713,23 +2747,17 @@ impl RetainedWindowMatrix {
         let dvpos = projected_y.unwrap_or(new_first_y) - body[s].1.pixel_y;
         // Rows that are scrolled away take the damage with them, unless the first
         // one kept or the character before it shows some of it.
-        let damage = overlay_damage.filter(|(_, end)| *end >= body[s].1.start_charpos as i64);
-        let mut reuse_end = if let Some((start, _)) = damage {
-            // The next row's source start bounds even a row ending in a
-            // display replacement. Include the predecessor for box-run end
-            // ownership, which depends on the following character's face.
-            let start = start.saturating_sub(1);
-            (s..body.len())
-                .find(|&index| {
-                    let row_end = body[index].1.end_charpos as i64;
-                    let extent = body.get(index + 1).map_or(row_end, |(_, next)| {
-                        row_end.max(next.start_charpos as i64 - 1)
-                    });
-                    extent >= start
-                })
-                .unwrap_or(body.len())
-        } else {
-            body.len()
+        let damage_start = overlay_damage.and_then(|damage| {
+            damage
+                .parts()
+                .find(|(_, end)| *end >= body[s].1.start_charpos as i64)
+                .map(|(start, _)| start)
+        });
+        let mut reuse_end = match damage_start {
+            // Include the predecessor for box-run end ownership, which depends
+            // on the following character's face.
+            Some(start) => Self::first_row_reaching(&body, s, start.saturating_sub(1)),
+            None => body.len(),
         };
         let visible_bottom = self.display_snapshot.regions.text_body.bottom()
             - self.display_snapshot.regions.outer.y;
@@ -3103,6 +3131,19 @@ impl RetainedWindowMatrix {
     /// this row's line, or the string whose newline ended this row.
     fn next_row_continues(row: &GlyphRow) -> bool {
         row.continued || row.ends_in_newline_from_string
+    }
+
+    /// The first row from `from` on that shows text up to `position` or beyond.
+    /// The next row's start bounds even a row ending in a display replacement.
+    fn first_row_reaching(body: &[(usize, &MatrixRow)], from: usize, position: i64) -> usize {
+        (from..body.len())
+            .find(|&index| {
+                let row_end = body[index].1.end_charpos as i64;
+                body.get(index + 1).map_or(row_end, |(_, next)| {
+                    row_end.max(next.start_charpos as i64 - 1)
+                }) >= position
+            })
+            .unwrap_or(body.len())
     }
 
     /// First row of the logical line `body[index]` shows. Where a line wraps

@@ -96,6 +96,16 @@ impl<'chrome> WindowChromeRowSource<'chrome> {
 #[derive(Debug)]
 struct LogicalInputsChanged;
 
+/// The rows kept from the last frame turn out not to fit.
+#[track_caller]
+fn replay_mispredicted() -> BufferSourceRenderAttemptOutcome {
+    tracing::debug!(
+        line = std::panic::Location::caller().line(),
+        "retained rows do not fit, laying out the whole window"
+    );
+    BufferSourceRenderAttemptOutcome::ReplayMispredicted
+}
+
 impl From<LogicalInputsChanged> for BufferSourceRenderAttemptOutcome {
     fn from(_: LogicalInputsChanged) -> Self {
         Self::LogicalInputsChanged
@@ -1108,7 +1118,7 @@ impl BufferSourceOutputSetup {
             // of paint visibility. Moved authority needs a fresh source walk.
             if replay.retained_logical_cursor.is_none() && !canonical_buffer_cursor {
                 output.restore_retry_checkpoint(retry_checkpoint);
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
             // Taken before the replay's rows are moved into the grid below.
             let retained_chrome = replay.chrome.take();
@@ -1171,7 +1181,7 @@ impl BufferSourceOutputSetup {
                             default_face.measurement_policy(),
                         ) else {
                             output.restore_retry_checkpoint(retry_checkpoint);
-                            return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                            return replay_mispredicted();
                         };
                         let (y, height, ascent) =
                             crate::display_cursor::resolve_cursor_vertical_metrics(
@@ -1282,7 +1292,7 @@ impl BufferSourceOutputSetup {
                     output.reborrow(),
                     retry_checkpoint,
                 );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
             if let Some(style) = cursor_style_for_window(params) {
                 let cursor = if let Some(retained) = replay.retained_cursor.as_ref() {
@@ -1456,7 +1466,7 @@ impl BufferSourceOutputSetup {
                 .is_some_and(|kept| !kept.fit(line_number_field))
             {
                 output.restore_retry_checkpoint(retry_checkpoint);
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
             let retained_chrome = scroll.chrome.take();
             let chrome_memo = scroll.chrome_memo.take();
@@ -1508,7 +1518,7 @@ impl BufferSourceOutputSetup {
                 crate::buffer_source::body_render::BufferSourceBodyRenderOutcome::SyncStateInvalid => {
                     output.output_target().builder().finish_edit_sync();
                     output.restore_retry_checkpoint(retry_checkpoint);
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 }
                 crate::buffer_source::body_render::BufferSourceBodyRenderOutcome::Complete(outcome) => outcome,
                 crate::buffer_source::body_render::BufferSourceBodyRenderOutcome::SyncHorizonExhausted => {
@@ -1522,7 +1532,7 @@ impl BufferSourceOutputSetup {
                             | crate::window_output::SyncStateError::ConflictingReach,
                         ) => {
                             output.restore_retry_checkpoint(retry_checkpoint);
-                            return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                            return replay_mispredicted();
                         }
                     };
                     output.restore_retry_checkpoint(retry_checkpoint);
@@ -1554,20 +1564,9 @@ impl BufferSourceOutputSetup {
                             output.reborrow(),
                             retry_checkpoint,
                         );
-                        return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                        return replay_mispredicted();
                     }
                 };
-            // A backward scroll that never met its old first row (the start
-            // moved back by more than the window, or into a line the rows do
-            // not align with) walked the whole window without the viewport
-            // checks a full layout makes: lay it out properly instead.
-            if !scroll.edit && conservative_stop.is_some() && selected_sync.is_none() {
-                crate::window_output::restore_text_window_retry_checkpoint(
-                    output.reborrow(),
-                    retry_checkpoint,
-                );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
-            }
             let mut edit_sync_shift = None;
             // Where the walked rows end when the walk synchronized: the first
             // synchronized row starts here.
@@ -1582,7 +1581,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 };
                 let row_limit = crate::incremental_layout::edit_sync::EditSyncRowLimit::new(
                     geometry.allocated_mode_line_row(),
@@ -1626,7 +1625,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 };
                 renumbered = changed;
             }
@@ -1675,7 +1674,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 }
             }
 
@@ -1717,7 +1716,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 }
             }
             let scroll_positions =
@@ -1755,7 +1754,7 @@ impl BufferSourceOutputSetup {
                     output.reborrow(),
                     retry_checkpoint,
                 );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
             let cursor_status = {
                 use crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus;
@@ -1783,11 +1782,11 @@ impl BufferSourceOutputSetup {
             }
             // Both scroll and edit replays keep `scroll.new_window_start`: they
             // never recompute the viewport or move point into the window. Point
-            // must end up on a row wholly on screen (and when the walk did not
+            // must end up on a row on screen (and when the walk did not
             // place the cursor itself, on a reused row the cursor can be put
             // back on). Otherwise point moved below/above the window (e.g.
             // `scroll-down` + `next-line` landing on `window-end` with
-            // `force_start` active) or onto a partly visible last row, and a
+            // `force_start` active) or onto a last row that is cut off, and a
             // full layout is what places it -- GNU's try_window_id likewise
             // gives up when it cannot find the cursor (xdisp.c:23077-23110).
             // A query asks about the window as it is, wherever point may be.
@@ -1809,6 +1808,15 @@ impl BufferSourceOutputSetup {
                         rows
                     };
                 let text_top = layout_box.body().y - params.bounds.y;
+                // `make-cursor-line-fully-visible` nil keeps point on a last
+                // row that is cut off.
+                let row_clears_bottom = |top: f32, bottom: f32| {
+                    if params.make_cursor_line_fully_visible {
+                        bottom <= visible_bottom + 0.5
+                    } else {
+                        top < visible_bottom - 0.5
+                    }
+                };
                 let point_row_on_screen = match cursor_status {
                     // `output_emitter.phys_cursor().y` is window-top relative
                     // (including any header/tab line height `text_top`), so the
@@ -1824,7 +1832,10 @@ impl BufferSourceOutputSetup {
                         output_emitter.phys_cursor().is_some_and(|cursor| {
                             let rel_y = (cursor.y as f32) - text_top;
                             ((cursor.y as f32) >= text_top - 0.5
-                                && (cursor.y + cursor.height) as f32 <= visible_bottom + 0.5)
+                                && row_clears_bottom(
+                                    cursor.y as f32,
+                                    (cursor.y + cursor.height) as f32,
+                                ))
                                 || (cursor.row == 0
                                     && cursor.y >= 0
                                     && rel_y < geometry.text_height
@@ -1846,7 +1857,7 @@ impl BufferSourceOutputSetup {
                         .and_then(|row| output.builder().current_window_row(row))
                         .is_some_and(|row| {
                             row.pixel_y >= text_top - 0.5
-                                && row.pixel_y + row.height_px <= visible_bottom + 0.5
+                                && row_clears_bottom(row.pixel_y, row.pixel_y + row.height_px)
                         }),
                 };
                 // A full layout counts the scroll margins in rows.
@@ -1871,14 +1882,12 @@ impl BufferSourceOutputSetup {
                             geometry.char_height.round().max(1.0) as i64,
                         ));
                 if !point_row_on_screen {
-                    // An above-only edit walk has already measured point and
-                    // the viewport tail. Together with its unchanged prefix it
-                    // supplies the same rows a full walk would use to choose
-                    // the next start. Pure scroll replays, synchronized tails,
+                    // When the walk ran to the bottom of the window, its rows
+                    // and the unchanged ones above it are those a full walk
+                    // would use to choose the next start. Synchronized tails,
                     // EOB insertion and forced starts keep the full fallback.
-                    let outcome = if scroll.edit
+                    let outcome = if !below_reused
                         && point_in_walk
-                        && !below_reused
                         && !params.force_start
                         && scroll.new_point < source.accessible_end()
                         && scroll.new_window_start == params.window_start
@@ -1932,6 +1941,7 @@ impl BufferSourceOutputSetup {
                                 buf_access,
                             )
                             .with_wrap_mode(params.wrap_mode)
+                            .with_max_row_chars(params.display_line_scan_budget_chars())
                             .with_tall_point_row_context(TallPointRowScrollContext {
                                 default_line_height: geometry.char_height.round().max(1.0) as i64,
                                 scroll_step: params.scroll_step,
@@ -1988,7 +1998,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return outcome.unwrap_or(BufferSourceRenderAttemptOutcome::ReplayMispredicted);
+                    return outcome.unwrap_or_else(|| replay_mispredicted());
                 }
             }
             output_emitter.note_window_line_number_cols(i64::from(line_number_field.columns()));
@@ -2090,7 +2100,7 @@ impl BufferSourceOutputSetup {
                     output.reborrow(),
                     retry_checkpoint,
                 );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
             if let Some(cursor_row) = cursor_row
                 && let Some(style) = cursor_style_for_window(params)
@@ -2117,7 +2127,7 @@ impl BufferSourceOutputSetup {
                         output.reborrow(),
                         retry_checkpoint,
                     );
-                    return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                    return replay_mispredicted();
                 }
             }
 
@@ -2131,7 +2141,7 @@ impl BufferSourceOutputSetup {
                     output.reborrow(),
                     retry_checkpoint,
                 );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
 
             // A replay may not be SEALED without the frame's physical cursor.
@@ -2166,7 +2176,7 @@ impl BufferSourceOutputSetup {
                     output.reborrow(),
                     retry_checkpoint,
                 );
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
 
             // As on the cursor-only path: an EDIT replay confined to the cursor's
@@ -2325,7 +2335,7 @@ impl BufferSourceOutputSetup {
             crate::buffer_source::body_render::BufferSourceBodyRenderOutcome::SyncStateInvalid => {
                 output.output_target().builder().finish_edit_sync();
                 output.restore_retry_checkpoint(retry_checkpoint);
-                return BufferSourceRenderAttemptOutcome::ReplayMispredicted;
+                return replay_mispredicted();
             }
                 crate::buffer_source::body_render::BufferSourceBodyRenderOutcome::QueryHorizonExhausted => {
                     output.output_target().builder().finish_edit_sync();

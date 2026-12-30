@@ -10228,12 +10228,19 @@ impl LayoutEngine {
         // The row key cannot see interval mutations on an existing string.
         // A missing/expired producer certificate must never retain selection.
         // Validate only after the cheap matrix/key check accepts replay.
-        if !self
+        let sources = self
             .retained_frame
             .and_then(|frame| self.frame_visual_histories.get(frame))
-            .and_then(|history| history.cursor_sources_for(window_id))
+            .and_then(|history| history.cursor_sources_for(window_id));
+        if !sources
+            .as_ref()
             .is_some_and(|sources| sources.can_replay() && sources.unchanged())
         {
+            tracing::debug!(
+                window = params.window_id,
+                sources = ?sources.map(|sources| (sources.can_replay(), sources.unchanged())),
+                "cursor-only declined: the strings and faces it shows are not known to be the same"
+            );
             return None;
         }
         if prev.chrome_reusable_after_cursor_move(

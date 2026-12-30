@@ -762,12 +762,7 @@ where
         // window_start to point — which then PERSISTS and corrupts the real (tall)
         // window. Pairs with the forward-scroll guard in
         // `BufferWindowSourceRequest::should_forward_scroll_without_layout`.
-        let remaining_visibility_retries = if scroll.as_ref().is_some_and(|replay| !replay.edit)
-            || (geometry.max_rows <= 1 && !params.is_minibuffer())
-        {
-            // A genuine scroll consumes an authoritative window_start.
-            // An edit can still discover that point needs a new viewport;
-            // preserve its retry budget for the measured-row decision.
+        let remaining_visibility_retries = if geometry.max_rows <= 1 && !params.is_minibuffer() {
             0
         } else {
             remaining_visibility_retries

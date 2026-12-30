@@ -146,12 +146,15 @@ pub(crate) struct ShownOverlays {
 }
 
 /// The rows from `start` to `end` look different than before, apart from any
-/// change of their text. Positions before `start` are the same in the old and
-/// the new text.
+/// change of their text and those in `gap`. Positions before `start` are the
+/// same in the old and the new text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LookDamage {
     pub(crate) start: i64,
     pub(crate) end: i64,
+    /// The longest part in between that looks the same: the end of the change
+    /// before it and the start of the one after it.
+    gap: Option<(i64, i64)>,
     /// Text was added, hidden or replaced, not only colored.
     pub(crate) moves_text: bool,
 }
@@ -164,30 +167,38 @@ pub(crate) enum OverlayChange {
 }
 
 impl LookDamage {
-    fn add(this: &mut Option<Self>, start: i64, end: i64, moves_text: bool) {
-        let added = Self {
+    pub(crate) fn new(start: i64, end: i64, moves_text: bool) -> Self {
+        Self {
             start,
             end,
+            gap: None,
             moves_text,
-        };
+        }
+    }
+
+    fn add(this: &mut Option<Self>, start: i64, end: i64, moves_text: bool) {
+        let added = Self::new(start, end, moves_text);
         *this = Some(this.map_or(added, |damage| damage.union(added)));
     }
 
     /// Changed properties of a text that stayed the same.
     pub(crate) fn of_properties(edit: EditReplayPositions) -> Option<Self> {
-        (edit.delta() == 0).then(|| Self {
-            start: edit.start(),
-            end: edit.end_new(),
-            moves_text: true,
-        })
+        (edit.delta() == 0).then(|| Self::new(edit.start(), edit.end_new(), true))
     }
 
     pub(crate) fn touches(self, (first, last): (i64, i64)) -> bool {
         self.start <= last && self.end >= first
     }
 
-    pub(crate) fn span(self) -> (i64, i64) {
-        (self.start, self.end)
+    /// The changed parts on both sides of the gap, in order.
+    pub(crate) fn parts(self) -> impl Iterator<Item = (i64, i64)> {
+        let (first, second) = match self.gap {
+            Some((first_end, second_start)) => {
+                ((self.start, first_end), Some((second_start, self.end)))
+            }
+            None => ((self.start, self.end), None),
+        };
+        std::iter::once(first).chain(second)
     }
 
     pub(crate) fn positions(self) -> EditReplayPositions {
@@ -195,10 +206,41 @@ impl LookDamage {
     }
 
     pub(crate) fn union(self, other: Self) -> Self {
+        let mut parts = [(0, 0); 4];
+        let mut count = 0;
+        for part in self.parts().chain(other.parts()) {
+            parts[count] = part;
+            count += 1;
+        }
+        let parts = &mut parts[..count];
+        parts.sort_unstable();
+        let (start, mut end) = parts[0];
+        let mut gap: Option<(i64, i64)> = None;
+        for &(next, next_end) in &parts[1..] {
+            if next > end && gap.is_none_or(|(before, after)| next - end > after - before) {
+                gap = Some((end, next));
+            }
+            end = end.max(next_end);
+        }
         Self {
-            start: self.start.min(other.start),
-            end: self.end.max(other.end),
+            start,
+            end,
+            gap,
             moves_text: self.moves_text | other.moves_text,
+        }
+    }
+
+    /// The same change as far as it lies from `first` to `last`.
+    fn clamp(self, first: i64, last: i64) -> Self {
+        let within = |position: i64| position.clamp(first, last);
+        Self {
+            start: within(self.start),
+            end: within(self.end),
+            gap: self
+                .gap
+                .map(|(before, after)| (within(before), within(after)))
+                .filter(|(before, after)| before < after),
+            ..self
         }
     }
 
@@ -442,11 +484,7 @@ impl ShownOverlays {
             None => OverlayChange::NotShown,
             Some(damage) => {
                 let start = damage.start.clamp(live.first, live.last);
-                OverlayChange::Shown(LookDamage {
-                    start,
-                    end: damage.end.clamp(start, live.last + 1),
-                    moves_text: damage.moves_text,
-                })
+                OverlayChange::Shown(damage.clamp(start, live.last + 1))
             }
         }
     }
