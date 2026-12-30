@@ -627,3 +627,7 @@ zune-core = { git = "https://github.com/neomacs-deps/zune-image", rev = "39dd805
 # that issued `SetSelectionOwner` (zero race, zero extra socket).
 # v3.7.0 stays on x11rb 0.13, so the winit-x11 x11rb 0.14 copy remains.
 arboard = { git = "https://github.com/neomacs-deps/arboard", rev = "488ee7bb9d546f1e4d20eff8b3509115a742acaa" }
+# `tree-sitter-0.27.3` branch (the crate as published, one commit on top).
+# Leaves room for a scanner state that ends past the size limit. A broken YAML
+# file made tree-sitter-yaml 0.7.2 write one, which aborted the editor.
+tree-sitter = { git = "https://github.com/sezaru/neomacs", rev = "e682eb871c8682f8825035dee352bbda975c9326" }
