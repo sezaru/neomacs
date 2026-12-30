@@ -497,6 +497,20 @@ pub(crate) fn store_cons_slot_from<'a>(
         return reject_non_cons_store(store, cell);
     }
     let owner = (cell.bits() & !TAG_MASK) as *const ConsCell;
+    // Lisp that runs before each redisplay often stores the value that is
+    // already there. Counting that as a change would lay out every window that
+    // shows something from the list again. An active capture still depends on
+    // the cell, because using its result again does not repeat the store.
+    // SAFETY: `cell.is_cons()` was verified above on this mutator thread.
+    let changes = store.observes_reads()
+        || value.bits()
+            != unsafe {
+                match slot {
+                    ConsSlot::Car => (*owner).car.get(),
+                    ConsSlot::Cdr => (*owner).cdr_or_next.get(),
+                }
+            }
+            .bits();
     // SAFETY: `cell.is_cons()` was verified above on this mutator thread.
     // A syntax-table entry is `(FIXNUM . FIXNUM_OR_NIL)`, so:
     // - `setcar` can alter a syntax class/flags only when old or new `car` is a fixnum.
@@ -511,15 +525,16 @@ pub(crate) fn store_cons_slot_from<'a>(
             }
         }
     };
-    let _syntax_bump = SyntaxConsBumpGuard(touches_syntax_cons);
+    let _syntax_bump = SyntaxConsBumpGuard(changes && touches_syntax_cons);
     let touches_exposed_plist = match origin {
         ConsWriteOrigin::External => {
-            crate::tagged::gc::external_cons_write_touches_exposed_plist(cell)
+            changes && crate::tagged::gc::external_cons_write_touches_exposed_plist(cell)
         }
         ConsWriteOrigin::TextPropertyTable => false,
     };
     let _exposed_plist_bump = ExposedPlistWriteGuard(touches_exposed_plist);
     match journal {
+        _ if !changes => {}
         ConsJournalPolicy::Record => {
             let _ = record_projected_write_in_store(store, cell, WriteProjection::Cons);
         }
