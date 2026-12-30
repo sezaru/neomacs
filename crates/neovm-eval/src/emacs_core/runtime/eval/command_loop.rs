@@ -3370,6 +3370,31 @@ impl Context {
         }
     }
 
+    /// Whether a started collection still has marking or sweeping left, and may
+    /// go on with it here.
+    #[doc(hidden)]
+    pub fn collection_can_continue(&self) -> bool {
+        (self.tagged_heap.mark_in_progress() || self.tagged_heap.sweep_in_progress())
+            && self.gc_inhibit_depth == 0
+            && !quit_dispatch_gc_inhibited()
+    }
+
+    /// Carry an unfinished collection on for about BUDGET.
+    ///
+    /// Its steps otherwise run at the safe points of whatever Lisp comes next,
+    /// so one left behind when the editor goes idle would be paid for by the
+    /// next key.
+    #[doc(hidden)]
+    pub fn continue_collection_while_idle(&mut self, budget: std::time::Duration) {
+        let start = std::time::Instant::now();
+        while self.collection_can_continue()
+            && self.gc_safe_point_exact_should_collect()
+            && start.elapsed() < budget
+        {
+            self.gc_collect_from_current_roots();
+        }
+    }
+
     /// The concurrent mark is running, has not drained, and has not blown its
     /// allocation cap -- so this safe point has no collector work to do.
     ///

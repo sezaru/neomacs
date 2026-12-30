@@ -1402,6 +1402,17 @@ file in `temporary-file-directory'.  Returns the written file path."
                 :help "Write live display and cursor debug snapshot to a JSON file")
     'send-emacs-bug-report))
 
+;; `gcmh' runs a full `garbage-collect' whenever Emacs has been idle for about
+;; a second.  That stops the editor for as long as the heap takes to mark.  The
+;; collector marks beside the running editor when it starts by itself, and the
+;; lower threshold is enough for that.
+(defvar gcmh-low-cons-threshold)
+(defun neomacs--gcmh-idle-collect ()
+  "Let the next collection start by itself instead of forcing a full one."
+  (setq gc-cons-threshold gcmh-low-cons-threshold))
+(with-eval-after-load 'gcmh
+  (advice-add 'gcmh-idle-garbage-collect :override #'neomacs--gcmh-idle-collect))
+
 ;; Provide the feature
 ;; The customization surface: one option per property for the slots people
 ;; tune, one per effect for the decorative gallery.  Loaded here so the options

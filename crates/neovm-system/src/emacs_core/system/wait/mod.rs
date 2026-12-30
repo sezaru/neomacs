@@ -1289,6 +1289,11 @@ impl WaitBlockActivity {
     }
 }
 
+/// While a key is awaited, an unfinished collection gets a turn this often...
+const IDLE_COLLECTION_WAIT: Duration = Duration::from_millis(4);
+/// ...and keeps it for about this long.
+const IDLE_COLLECTION_BUDGET: Duration = Duration::from_millis(1);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct WaitTimeoutChoice {
@@ -2194,6 +2199,10 @@ impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
             timeout = timeout.min(next);
         }
 
+        if request.sets_waiting_for_user_input() && self.collection_can_continue() {
+            timeout = timeout.min(IDLE_COLLECTION_WAIT);
+        }
+
         WaitTimeoutChoice {
             duration: timeout,
             finite_deadline_timeout: request.deadline_is_finite() && timeout == base_timeout,
@@ -2798,6 +2807,14 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
             // diagnostics profiler ops today (safe at any wait point); a general
             // task must stay non-reentrant here.
             self.drain_eval_tasks();
+            if request.sets_waiting_for_user_input()
+                && self.collection_can_continue()
+                && !activity.has_external_activity()
+            {
+                self.run_main_lisp_in_read_char(|ctx| {
+                    ctx.continue_collection_while_idle(IDLE_COLLECTION_BUDGET);
+                });
+            }
             let deadline_elapsed = request.deadline_elapsed(Instant::now());
             let run_timers = wait_timeout.run_timers_after_block(&activity, deadline_elapsed);
             let notified = if matches!(request.quit, WaitQuitPolicy::PreserveForReadChar) {

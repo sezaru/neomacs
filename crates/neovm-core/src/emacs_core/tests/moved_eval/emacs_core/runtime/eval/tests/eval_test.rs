@@ -24396,6 +24396,36 @@ fn gc_safe_point_runs_concurrent_cycles_without_a_dump() {
     assert_eq!(format_eval_result(&results[0]), "OK 7");
 }
 
+/// The wait for a key finishes a started collection, so that the key does not.
+#[test]
+fn waiting_for_a_key_finishes_a_started_collection() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    ev.eval_str_each("(setq kept (make-list 40000 1))");
+    // SAFETY: test-only owner-thread heap policy setup through the non-swappable mutable accessor contract; the view is used in place and never swapped or moved across Worlds.
+    unsafe { ev.tagged_heap_mut() }.set_gc_threshold(1024);
+    for _ in 0..50_000 {
+        if ev.gc_count_for_test() > 0 && ev.collection_can_continue() {
+            break;
+        }
+        ev.eval_str_each("(make-list 64 0)");
+        ev.gc_safe_point();
+    }
+    assert!(
+        ev.collection_can_continue(),
+        "no collection was left unfinished"
+    );
+    // SAFETY: as above.
+    unsafe { ev.tagged_heap_mut() }.set_gc_threshold(1 << 30);
+    let count = ev.gc_count_for_test();
+
+    ev.wait_for_command_input(Some(std::time::Instant::now() + Duration::from_secs(2)))
+        .expect("the wait ends at its deadline");
+
+    assert!(!ev.collection_can_continue());
+    assert_eq!(ev.gc_count_for_test(), count + 1);
+}
+
 /// Handshake instrumentation (root-scan floor probe): a full concurrent cycle
 /// driven through the evaluator must populate `HandshakeStats` end to end —
 /// both handshake counters, the whole-pause start total, the per-GROUP
