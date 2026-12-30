@@ -759,6 +759,11 @@ struct PendingBufferEdit {
     point_tracking: ParserPointTracking,
     start_byte: EmacsBytePos,
     old_end_byte: EmacsBytePos,
+    /// Bytes of the buffer behind `old_end_byte`. They are what the change
+    /// leaves alone, so they say where it ends afterwards. The range reported
+    /// to `after-change-functions` does not: `upcase-region` and
+    /// `subst-char-in-region` leave the unchanged end of theirs out.
+    bytes_behind: usize,
     /// Pre-edit tree coordinates of the clipped endpoints, one entry per
     /// parser that holds a tree, because each parser clips into its own
     /// window.  GNU derives the same points from per-parser
@@ -821,8 +826,17 @@ impl PendingBufferEdit {
             point_tracking,
             start_byte: byte_range.start(),
             old_end_byte: byte_range.end(),
+            bytes_behind: buffer
+                .total_emacs_byte_len()
+                .get()
+                .saturating_sub(byte_range.end().get()),
             points,
         }
+    }
+
+    fn new_end_byte(&self, buffer: &Buffer) -> EmacsBytePos {
+        let end = buffer.total_emacs_byte_len().get();
+        EmacsBytePos::new(end.saturating_sub(self.bytes_behind)).max(self.start_byte)
     }
 
     /// Express this change in one parser's tree coordinates, GNU
@@ -1519,12 +1533,7 @@ impl TreeSitterManager {
     }
 
     #[doc(hidden)]
-    pub fn finish_buffer_edit(
-        &mut self,
-        buffer_id: BufferId,
-        buffer: &Buffer,
-        new_end_byte: EmacsBytePos,
-    ) {
+    pub fn finish_buffer_edit(&mut self, buffer_id: BufferId, buffer: &Buffer) {
         let Some(edit) = self.pending_edits.remove(&buffer_id) else {
             return;
         };
@@ -1534,6 +1543,7 @@ impl TreeSitterManager {
         if new_revision == edit.content_revision {
             return;
         }
+        let new_end_byte = edit.new_end_byte(buffer);
         for (&parser_id, parser) in &mut self.parsers {
             if parser.orig_buffer_id != buffer_id {
                 continue;

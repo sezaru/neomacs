@@ -5754,19 +5754,6 @@ fn insert_prepared_file_contents(
         .buffers
         .insert_prepared_file_storage(buffer, text)
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    // Logical file after-change may be suppressed even after physical output.
-    // Capture storage's byte endpoint before restoring the file insertion point.
-    let physical_end = if produced_chars == 0 && !text.is_empty() {
-        Some(
-            eval.edit
-                .buffers
-                .get(buffer)
-                .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
-                .point_emacs_byte_pos(),
-        )
-    } else {
-        None
-    };
     // File gap insertion leaves point at its live origin before notifying Lisp.
     eval.edit
         .buffers
@@ -5781,9 +5768,10 @@ fn insert_prepared_file_contents(
             neovm_edit::buffer::CharLen::ZERO,
             neovm_edit::buffer::CharLen::new(produced_chars as usize),
         )?;
-    } else if let Some(end) = physical_end {
+    } else if !text.is_empty() {
+        // The file after-change is left out, the parser still has to know.
         eval.treesit_note_buffer_change(buffer, at.emacs_byte_pos());
-        eval.treesit_finish_buffer_edit(buffer, end);
+        eval.treesit_finish_buffer_edit(buffer);
     }
     Ok(())
 }

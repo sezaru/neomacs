@@ -1984,17 +1984,14 @@ fn treesit_reparse_parser_clears_stale_nodes_before_walk_clone_edit() {
             .expect("parser buffer mut");
         buffer.insert(" ");
     }
-    let new_end = {
+    {
         let buffer = eval
             .edit
             .buffers
             .get(orig_buffer_id)
             .expect("parser buffer");
-        let end = buffer.accessible_emacs_byte_range().end();
-        eval.treesit.finish_buffer_edit(orig_buffer_id, buffer, end);
-        end
-    };
-    let _ = new_end;
+        eval.treesit.finish_buffer_edit(orig_buffer_id, buffer);
+    }
     drop(walk_clone);
 
     assert!(
@@ -2410,11 +2407,7 @@ fn treesit_outdated_predicate_uses_epoch_after_raw_invalidation_without_reparse(
         .insert(" ");
     {
         let buffer = eval.edit.buffers.get(buffer_id).expect("buffer");
-        eval.treesit.finish_buffer_edit(
-            buffer_id,
-            buffer,
-            buffer.accessible_emacs_byte_range().end(),
-        );
+        eval.treesit.finish_buffer_edit(buffer_id, buffer);
     }
     {
         let entry = eval.treesit.parser(parser_id).expect("invalidated parser");
@@ -2495,11 +2488,7 @@ fn treesit_unchanged_edit_clean_keeps_nodes_current() {
     assert!(eval.treesit.has_pending_edit(buffer_id));
     {
         let buffer = eval.edit.buffers.get(buffer_id).expect("unchanged buffer");
-        eval.treesit.finish_buffer_edit(
-            buffer_id,
-            buffer,
-            buffer.accessible_emacs_byte_range().end(),
-        );
+        eval.treesit.finish_buffer_edit(buffer_id, buffer);
     }
     assert!(
         !eval.treesit.has_pending_edit(buffer_id),
@@ -2586,11 +2575,7 @@ fn treesit_unchanged_edit_keeps_prior_reparse_pending() {
     assert!(eval.treesit.has_pending_edit(buffer_id));
     {
         let buffer = eval.edit.buffers.get(buffer_id).expect("unchanged buffer");
-        eval.treesit.finish_buffer_edit(
-            buffer_id,
-            buffer,
-            buffer.accessible_emacs_byte_range().end(),
-        );
+        eval.treesit.finish_buffer_edit(buffer_id, buffer);
     }
     assert!(!eval.treesit.has_pending_edit(buffer_id));
     {

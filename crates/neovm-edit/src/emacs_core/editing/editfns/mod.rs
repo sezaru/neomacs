@@ -1162,12 +1162,7 @@ fn signal_after_change_with_reported_chars<H: crate::emacs_core::edit_host::Edit
                 evaporate_emptied_overlays_at(host, current_id, byte_range.start());
             }
             if treesit == AfterChangeTreeSitter::FinishPending {
-                finish_treesit_after_buffer_change(
-                    host,
-                    current_id,
-                    byte_range.start(),
-                    byte_range.end(),
-                );
+                finish_treesit_after_buffer_change(host, current_id, byte_range.start());
             }
         }
         BufferChangeKind::PropertiesOnly => {}
@@ -2288,13 +2283,12 @@ fn finish_treesit_after_buffer_change<H: crate::emacs_core::edit_host::EditHost>
     host: &mut H,
     buffer_id: crate::buffer::BufferId,
     beg: EmacsBytePos,
-    end: EmacsBytePos,
 ) {
     host.treesit_note_buffer_change(buffer_id, beg);
     // The liveness guard lives inside the host method: the pending edit is
     // dropped exactly when the buffer is gone, as before.
     if host.treesit_has_pending_edit(buffer_id) {
-        host.treesit_finish_buffer_edit(buffer_id, end);
+        host.treesit_finish_buffer_edit(buffer_id);
     }
 }
 

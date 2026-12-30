@@ -328,6 +328,75 @@ fn an_edit_inside_a_temporary_narrowing_keeps_the_tree_and_its_changed_region_sm
     );
 }
 
+/// A reparse starts from the previous tree and the edits made since, and must
+/// arrive at the tree the text alone gives.
+#[test]
+fn a_reparse_after_edits_is_what_a_fresh_parse_gives() {
+    crate::test_utils::init_test_tracing();
+    let text = (0..60).fold(String::from("["), |text, i| {
+        format!("{text}{{\"key {i}\": [{i}, 1, null], \"b\": {{}}}},\n")
+    }) + "0]";
+    let (mut eval, parser) = eval_with_json_parser(&text);
+    let shape = |eval: &mut crate::emacs_core::eval::Context, parser: Value| {
+        let root = builtin_treesit_parser_root_node(eval, &[parser]).expect("root");
+        let string = builtin_treesit_node_string(eval, &[root]).expect("s-expression");
+        string.as_runtime_string_owned().expect("string")
+    };
+    shape(&mut eval, parser);
+
+    let mut state = 11u64;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % bound
+    };
+    for round in 0..300 {
+        let len = eval
+            .edit
+            .buffers
+            .current_buffer()
+            .expect("buffer")
+            .total_emacs_byte_len()
+            .get();
+        let from = next(len - 8) as i64 + 1;
+        neovm_edit::emacs_core::buffer::builtin_goto_char_1(&mut eval, Value::fixnum(from))
+            .expect("goto");
+        let kind = next(4);
+        if kind == 0 {
+            // The end of the region is usually left as it is.
+            let args = [
+                Value::fixnum(from),
+                Value::fixnum((from + 40).min(len as i64 + 1)),
+                Value::fixnum(i64::from(b",:\"[{"[next(5)])),
+                Value::fixnum(i64::from(b' ')),
+            ];
+            neovm_edit::emacs_core::buffer::builtin_subst_char_in_region(&mut eval, &args)
+                .expect("subst");
+        } else if kind == 1 {
+            let end = Value::fixnum(from + 1 + next(6) as i64);
+            neovm_edit::emacs_core::editfns::builtin_delete_region_2(
+                &mut eval,
+                Value::fixnum(from),
+                end,
+            )
+            .expect("delete");
+        } else {
+            let piece = ["7", "\n", ", 3", "]", "{", "\"", "END", "}", "["][next(9)];
+            neovm_edit::emacs_core::buffer::builtin_insert(&mut eval, &[Value::string(piece)])
+                .expect("insert");
+        }
+        let shown = shape(&mut eval, parser);
+        let fresh = builtin_treesit_parser_create(
+            &mut eval,
+            &[Value::symbol("json"), Value::NIL, Value::T, Value::NIL],
+        )
+        .expect("fresh parser");
+        assert_eq!(shown, shape(&mut eval, fresh), "round {round}");
+        builtin_treesit_parser_delete(&mut eval, &[fresh]).expect("delete");
+    }
+}
+
 /// A tree set aside by a narrowing follows the edits made meanwhile, inside
 /// and outside of the window, and is what the parser goes back to.
 #[test]

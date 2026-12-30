@@ -356,7 +356,7 @@ impl Written {
                 // GNU insert_from_gap_1 records physical production before
                 // post-read may move point, edit text, or parse the buffer.
                 ctx.treesit_note_buffer_change(self.buffer, self.before.byte_start());
-                ctx.treesit_finish_buffer_edit(self.buffer, self.end);
+                ctx.treesit_finish_buffer_edit(self.buffer);
             }
         }
         Ok(())

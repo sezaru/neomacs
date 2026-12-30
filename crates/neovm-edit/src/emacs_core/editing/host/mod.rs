@@ -333,7 +333,7 @@ pub trait EditHost {
     /// Apply the pending parser edit and mark its trees for reparse (GNU
     /// `treesit_notify_after_change`). No-op when BUFFER is not live,
     /// exactly like the caller-side liveness guard it replaces.
-    fn treesit_finish_buffer_edit(&mut self, buffer: BufferId, new_end_byte: EmacsBytePos);
+    fn treesit_finish_buffer_edit(&mut self, buffer: BufferId);
 
     /// GNU `apply`: call a function value on already-evaluated
     /// arguments. C3.
