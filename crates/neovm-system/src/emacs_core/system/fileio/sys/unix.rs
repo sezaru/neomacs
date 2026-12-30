@@ -186,6 +186,10 @@ pub(in super::super) fn file_writable(path: &Path) -> bool {
     if io::Error::last_os_error().kind() != ErrorKind::NotFound {
         return false;
     }
+    // The directory part of a name with a trailing slash is the name itself.
+    if path.as_os_str().as_bytes().ends_with(b"/") {
+        return false;
+    }
     let Some(parent) = path.parent() else {
         return false;
     };

@@ -437,3 +437,57 @@ fn write_region_of_nothing_writes_no_byte_order_mark_like_gnu() {
         vec!["OK ((0 4) (0 4) (0 4) (0 1))"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn file_attribute_functions_signal_when_a_directory_cannot_be_searched_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    // Root can search every directory.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let src = r#"(let* ((d (file-name-as-directory (make-temp-file "x" t)))
+       (closed (concat d "closed/"))
+       (inner (concat closed "a")))
+  (make-directory closed)
+  (set-file-modes closed 0)
+  (unwind-protect
+      (mapcar (lambda (form)
+                (condition-case e (eval form t)
+                  (error (mapcar (lambda (x) (if (stringp x) (string-replace d "D/" x) x)) e))))
+              (list (list 'file-modes inner)
+                    (list 'file-newer-than-file-p inner d)
+                    (list 'file-newer-than-file-p d inner)
+                    (list 'file-newer-than-file-p (concat d "none") inner)
+                    (list 'file-newer-than-file-p d (concat d "none"))
+                    (list 'file-modes (concat d "none"))
+                    (list 'file-system-info (concat d "none"))
+                    (list 'file-system-info inner)
+                    (list 'file-writable-p (concat d "new/"))
+                    (list 'file-writable-p (concat d "new"))
+                    (list 'directory-files (concat d "none/"))
+                    (list 'directory-files-and-attributes (concat d "none/"))
+                    (list 'file-name-all-completions "a" (concat d "none/"))
+                    (list 'stringp (list 'make-temp-name (concat d "none/a")))
+                    (list 'make-temp-name (concat closed "a"))
+                    (list 'make-temp-file (concat d "none/a"))))
+    (set-file-modes closed #o700)
+    (delete-directory d t)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_all(src),
+        vec![concat!(
+            "OK ((permission-denied \"Getting attributes\" \"Permission denied\" \"D/closed/a\")",
+            " (permission-denied \"Getting attributes\" \"Permission denied\" \"D/closed/a\")",
+            " (permission-denied \"Getting attributes\" \"Permission denied\" \"D/closed/a\")",
+            " nil t nil nil",
+            " (permission-denied \"Getting attributes\" \"Permission denied\" \"D/closed/a\")",
+            " nil t",
+            " (file-missing \"Opening directory\" \"No such file or directory\" \"D/none\")",
+            " (file-missing \"Opening directory\" \"No such file or directory\" \"D/none\")",
+            " (file-missing \"Opening directory\" \"No such file or directory\" \"D/none/\")",
+            " t",
+            " (permission-denied \"Creating file name with prefix\" \"Permission denied\" \"D/closed/a\")",
+            " (file-missing \"Creating file with prefix\" \"No such file or directory\" \"D/none/a\"))"
+        )]
+    );
+}

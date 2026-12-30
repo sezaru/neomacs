@@ -396,25 +396,33 @@ pub fn decode_file_name_path(
     decode_file_name_lisp(eval, path_to_lisp_file_name(path).as_bytes())
 }
 
-fn file_newer_than_file_path(file1: &Path, file2: &Path) -> bool {
-    let meta1 = match fs::metadata(file1) {
-        Ok(meta) => meta,
-        Err(_) => return false,
-    };
-    let meta2 = match fs::metadata(file2) {
-        Ok(meta) => meta,
-        Err(_) => return true,
-    };
+fn file_modification_time(
+    path: &Path,
+    name: &neovm_value::heap_types::LispString,
+) -> Result<Option<std::time::SystemTime>, Flow> {
+    match fs::metadata(path).and_then(|meta| meta.modified()) {
+        Ok(time) => Ok(Some(time)),
+        Err(err) => file_attribute_error(err, name).map(|()| None),
+    }
+}
 
-    let mtime1 = match meta1.modified() {
-        Ok(time) => time,
-        Err(_) => return false,
-    };
-    let mtime2 = match meta2.modified() {
-        Ok(time) => time,
-        Err(_) => return true,
-    };
-    mtime1 > mtime2
+/// GNU `file_attribute_errno` (src/fileio.c:337): a file that isn't there has
+/// no attributes, and every other failure is an error.
+fn file_attribute_error(
+    err: std::io::Error,
+    file: &neovm_value::heap_types::LispString,
+) -> Result<(), Flow> {
+    if matches!(
+        crate::emacs_core::errno::Errno::from_io(&err).get(),
+        0 | libc::ENOENT | libc::ENOTDIR
+    ) {
+        return Ok(());
+    }
+    Err(signal_file_action_error_value(
+        err,
+        "Getting attributes",
+        Value::heap_string(file.clone()),
+    ))
 }
 
 // ===========================================================================
@@ -1485,10 +1493,10 @@ fn make_temp_file_internal_impl(
                 Ok(()) => return decode_file_name_lisp(eval, candidate.as_bytes()),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => {
-                    return Err(signal_file_io_path(
+                    return Err(signal_file_action_error_value(
                         err,
                         kind.error_action(),
-                        &candidate_display,
+                        Value::heap_string(prefix.clone()),
                     ));
                 }
             },
@@ -1504,10 +1512,10 @@ fn make_temp_file_internal_impl(
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => {
-                    return Err(signal_file_io_path(
+                    return Err(signal_file_action_error_value(
                         err,
                         kind.error_action(),
-                        &candidate_display,
+                        Value::heap_string(prefix.clone()),
                     ));
                 }
             },
@@ -1523,10 +1531,10 @@ fn make_temp_file_internal_impl(
                     return decode_file_name_lisp(eval, candidate.as_bytes());
                 }
                 Err(err) => {
-                    return Err(signal_file_io_path(
+                    return Err(signal_file_action_error_value(
                         err,
                         kind.error_action(),
-                        &candidate_display,
+                        Value::heap_string(prefix.clone()),
                     ));
                 }
             },
@@ -2333,12 +2341,6 @@ fn file_name_case_insensitive_path(path: &Path) -> bool {
     sys::file_name_case_insensitive(path)
 }
 
-fn file_modes_path(path: &Path, nofollow: bool) -> Option<u32> {
-    stat_file_modes(path, nofollow).ok()
-}
-
-/// The mode bits `file_modes_path` reports, keeping the error of a failed
-/// stat for callers that, like GNU, tell its errno values apart.
 fn stat_file_modes(path: &Path, nofollow: bool) -> std::io::Result<u32> {
     let meta = if nofollow {
         fs::symlink_metadata(path)?
@@ -2605,14 +2607,10 @@ pub(crate) fn builtin_file_system_info(eval: &mut Context, args: &[Value]) -> Ev
     expect_args("file-system-info", &args, 1)?;
     let filename = expect_lisp_string_strict(&args[0])?;
     let filename = resolve_filename_lisp_for_eval(eval, &filename);
-    let (total, free, avail) =
-        file_system_info_path(&encode_file_path(eval, &filename)?).map_err(|err| {
-            signal_file_action_error_value(
-                err,
-                "Getting file system info",
-                Value::heap_string(filename),
-            )
-        })?;
+    let (total, free, avail) = match file_system_info_path(&encode_file_path(eval, &filename)?) {
+        Ok(info) => info,
+        Err(err) => return file_attribute_error(err, &filename).map(|()| Value::NIL),
+    };
     Ok(Value::list(vec![
         Value::fixnum(total),
         Value::fixnum(free),
@@ -2718,10 +2716,11 @@ pub(crate) fn builtin_file_newer_than_file_p(eval: &mut Context, args: &[Value])
     )? {
         return Ok(result);
     }
-    Ok(Value::bool_val(file_newer_than_file_path(
-        &encode_file_path(eval, &file1)?,
-        &encode_file_path(eval, &file2)?,
-    )))
+    let Some(time1) = file_modification_time(&encode_file_path(eval, &file1)?, &file1)? else {
+        return Ok(Value::NIL);
+    };
+    let time2 = file_modification_time(&encode_file_path(eval, &file2)?, &file2)?;
+    Ok(Value::bool_val(time2.is_none_or(|time2| time2 < time1)))
 }
 
 /// `(file-modes FILENAME &optional FLAG)` — returns the file's
@@ -2748,9 +2747,9 @@ pub(crate) fn builtin_file_modes(eval: &mut Context, args: &[Value]) -> EvalResu
     if !handler.is_nil() {
         return eval.funcall_general(handler, vec![operation, Value::heap_string(absname), flag]);
     }
-    match file_modes_path(&encode_file_path(eval, &absname)?, nofollow) {
-        Some(mode) => Ok(Value::fixnum(mode as i64)),
-        None => Ok(Value::NIL),
+    match stat_file_modes(&encode_file_path(eval, &absname)?, nofollow) {
+        Ok(mode) => Ok(Value::fixnum(i64::from(mode))),
+        Err(err) => file_attribute_error(err, &absname).map(|()| Value::NIL),
     }
 }
 
@@ -7800,19 +7799,7 @@ fn auto_save_file_modes(
     }
     match stat_file_modes(&encode_file_path(eval, &absname)?, false) {
         Ok(modes) => Ok(Some(i64::from(modes))),
-        Err(err)
-            if matches!(
-                crate::emacs_core::errno::Errno::from_io(&err).get(),
-                0 | libc::ENOENT | libc::ENOTDIR
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(err) => Err(signal_file_action_error_value(
-            err,
-            "Getting attributes",
-            Value::heap_string(absname),
-        )),
+        Err(err) => file_attribute_error(err, &absname).map(|()| None),
     }
 }
 
