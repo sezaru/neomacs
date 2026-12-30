@@ -327,6 +327,9 @@ pub fn time_value_seconds_and_nanos(val: &Value) -> Result<(i64, i64), Flow> {
     // nanosecond count is floor((ticks * 10**9) / hz) reduced mod 10**9. Doing
     // this on the exact pair (rather than a microsecond-rounded intermediate)
     // keeps `%N`/`%3N`/`%6N` byte-exact for arbitrary HZ.
+    if let Some(time) = fixnum_time_seconds_and_nanos(val) {
+        return Ok(time);
+    }
     let th = decode_lisp_time(val)?.th;
     let timespec_hz = Integer::from(1_000_000_000i64);
     let total_nanos = integer_div_floor(&(&th.ticks * &timespec_hz), &th.hz);
@@ -334,6 +337,37 @@ pub fn time_value_seconds_and_nanos(val: &Value) -> Result<(i64, i64), Flow> {
     let secs = i64::try_from(&secs).map_err(|_| time_error_overflow())?;
     let nanos = i64::try_from(&nanos).unwrap_or(0);
     Ok((secs, nanos))
+}
+/// [`time_value_seconds_and_nanos`] in machine integers, for a time value made
+/// of fixnums. `None` leaves the value, valid or not, to the exact decoder.
+fn fixnum_time_seconds_and_nanos(val: &Value) -> Option<(i64, i64)> {
+    if let Some(seconds) = val.as_fixnum() {
+        return Some((seconds, 0));
+    }
+    if !val.is_cons() {
+        return None;
+    }
+    let high = i128::from(val.cons_car().as_fixnum()?);
+    let low = val.cons_cdr();
+    let (picos, hz) = if low.is_cons() {
+        let mut picos =
+            (high * (1 << 16) + i128::from(low.cons_car().as_fixnum()?)) * 1_000_000_000_000;
+        let usec = low.cons_cdr();
+        if usec.is_cons() {
+            picos += i128::from(usec.cons_car().as_fixnum()?) * 1_000_000;
+            let psec = usec.cons_cdr();
+            if psec.is_cons() {
+                picos += i128::from(psec.cons_car().as_fixnum()?);
+            }
+        } else if !usec.is_nil() {
+            return None;
+        }
+        (picos, 1_000_000_000_000)
+    } else {
+        (high, i128::from(low.as_fixnum().filter(|hz| *hz > 0)?))
+    };
+    let seconds = i64::try_from(picos.div_euclid(hz)).ok()?;
+    Some((seconds, (picos.rem_euclid(hz) * 1_000_000_000 / hz) as i64))
 }
 #[doc(hidden)]
 pub fn parse_time_detailed(val: &Value) -> Result<ParsedTime, Flow> {
@@ -681,6 +715,22 @@ pub fn decode_lisp_time(val: &Value) -> Result<DecodedLispTime, Flow> {
         _ => Err(time_spec_invalid()),
     }
 }
+/// The nearest double to `numerator / denominator`, when 64 fraction bits are
+/// enough to tell which one that is.
+fn small_frac_to_double(numerator: u64, denominator: u64) -> Option<f64> {
+    if denominator == 0 {
+        return None;
+    }
+    let (scaled, denominator) = (u128::from(numerator) << 64, u128::from(denominator));
+    let quotient = scaled / denominator;
+    // One bit more than a double holds decides the rounding, and one below it
+    // stands for everything that was cut off.
+    if quotient >> (f64::MANTISSA_DIGITS + 1) == 0 {
+        return (numerator == 0).then_some(0.0);
+    }
+    let inexact = u128::from(!scaled.is_multiple_of(denominator));
+    Some((quotient | inexact) as f64 / 2f64.powi(64))
+}
 /// GNU `frac_to_double` (`src/timefns.c:408`): convert the exact rational
 /// `numerator / denominator` to the nearest double (round to even). malachite's
 /// `Rational` -> `f64` rounding-from gives the correctly-rounded result.
@@ -688,6 +738,11 @@ pub fn decode_lisp_time(val: &Value) -> Result<DecodedLispTime, Flow> {
 pub fn frac_to_double(numerator: &Integer, denominator: &Integer) -> f64 {
     use malachite::base::num::conversion::traits::RoundingFrom;
     use malachite::rational::Rational;
+    if let (Ok(numerator), Ok(denominator)) = (u64::try_from(numerator), u64::try_from(denominator))
+        && let Some(quotient) = small_frac_to_double(numerator, denominator)
+    {
+        return quotient;
+    }
     let q = Rational::from_integers(numerator.clone(), denominator.clone());
     f64::rounding_from(&q, RoundingMode::Nearest).0
 }

@@ -354,6 +354,36 @@ fn builtin_float_time_no_args() {
 }
 
 #[test]
+fn float_time_rounds_to_the_nearest_double() {
+    crate::test_utils::init_test_tracing();
+    let eval = |form: &str| crate::test_utils::runtime_startup_eval_one(form);
+    assert_eq!(
+        eval(
+            "(mapcar #'float-time
+                     '((1234567890123456789 . 1000000000) (9007199254740993 . 1000)
+                       (9007199254740993 . 1) (9007199254740995 . 1) (0 . 5) (1 . 3)
+                       (1 . 1000000000000) (18446744073709551615 . 7) (-7 . 3)))"
+        ),
+        "OK (1234567890.1234567 9007199254740.992 9007199254740992.0 9007199254740996.0 0.0 0.3333333333333333 1e-12 2.6352491533870787e+18 -2.3333333333333335)"
+    );
+    // The same quotient from numbers too large for a machine word.
+    assert_eq!(
+        eval(
+            "(let ((state 1) bad)
+               (dotimes (_ 3000)
+                 (setq state (% (+ (* state 6364136223846793005) 1442695040888963407) (ash 1 64)))
+                 (let* ((ticks (ash state (- (% (ash state -7) 60))))
+                        (hz (1+ (ash (logxor state (ash state -9)) (- (+ 4 (% state 59)))))))
+                   (unless (= (float-time (cons ticks hz))
+                              (float-time (cons (ash ticks 70) (ash hz 70))))
+                     (push (cons ticks hz) bad))))
+               bad)"
+        ),
+        "OK nil"
+    );
+}
+
+#[test]
 fn builtin_float_time_from_list() {
     crate::test_utils::init_test_tracing();
     let high = 1_700_000_000i64 >> 16;

@@ -261,16 +261,6 @@ fn modifier_accepted_by(modifier: char, conversion: char) -> bool {
     }
 }
 
-/// Get current Unix timestamp using `std::time::SystemTime`.
-#[doc(hidden)]
-pub fn current_unix_timestamp() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Padding style for a strftime numeric field. Mirrors GNU `enum pad_style`
 /// (`lib/strftime.c`): the flag characters `_`/`-`/`+`/`0` select these, and
 /// `ZERO_PAD` is the default that each directive may override.
@@ -311,24 +301,27 @@ fn do_number(
     mut tz_colon_mask: u32,
 ) {
     // Build the digit string (with embedded colons) right-to-left.
-    let mut uval = (value as i128).unsigned_abs();
-    let mut buf: Vec<char> = Vec::new();
+    let mut uval = value.unsigned_abs();
+    // A u64 has at most 20 digits, and the mask at most 32 colons.
+    let mut buf = [0u8; 56];
+    let mut start = buf.len();
     loop {
         if tz_colon_mask & 1 != 0 {
-            buf.push(':');
+            start -= 1;
+            buf[start] = b':';
         }
         tz_colon_mask >>= 1;
-        buf.push((b'0' + (uval % 10) as u8) as char);
+        start -= 1;
+        buf[start] = b'0' + (uval % 10) as u8;
         uval /= 10;
         if uval == 0 && tz_colon_mask == 0 {
             break;
         }
     }
-    buf.reverse();
-    let number: String = buf.into_iter().collect();
+    let number = &buf[start..];
     // GNU sets `number_digits = number_bytes`, i.e. it counts the embedded
     // ':' separators toward the field width (see `do_number_sign_and_padding`).
-    let number_digits = number.chars().count() as i64;
+    let number_digits = number.len() as i64;
 
     // GNU: `if (pad == ZERO_PAD) pad = ALWAYS_ZERO_PAD;` then default width.
     let pad = if flags.pad == Pad::Zero {
@@ -375,7 +368,7 @@ fn do_number(
             result.push(pad_char);
         }
     }
-    result.push_str(&number);
+    result.extend(number.iter().map(|&byte| char::from(byte)));
 }
 
 /// Emit a text field, applying the GNU `cpy`/`width_add` rules: pad on the left
@@ -412,8 +405,9 @@ pub fn format_time(
     zone_name: &str,
     nanos: i64,
 ) -> String {
-    let mut result = String::new();
-    let chars: Vec<char> = fmt.chars().collect();
+    let mut result = String::with_capacity(fmt.len() * 2 + 16);
+    let mut chars: Vec<char> = Vec::with_capacity(fmt.len());
+    chars.extend(fmt.chars());
     let mut i = 0;
 
     // 12-hour clock value used by %I/%l/%r.
