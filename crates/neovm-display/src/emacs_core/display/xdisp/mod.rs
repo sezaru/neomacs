@@ -11521,6 +11521,37 @@ impl DisplayVectorRewalk {
     }
 }
 
+/// Whether POS is the first character of hidden text that shows an ellipsis.
+/// Point can rest there, and GNU `pos_visible_p` answers with the start of the
+/// ellipsis, not with the character behind it as for the rest of the text.
+fn position_starts_ellipsis(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    buffer_id: neovm_edit::buffer::BufferId,
+    pos: LispCharPos1,
+) -> Result<bool, Flow> {
+    let spec = read_invisibility_spec(eval, Some(buffer_id))?;
+    let Some(buffer) = eval.edit.buffers.get(buffer_id) else {
+        return Ok(false);
+    };
+    if !spec.is_cons()
+        || pos <= buffer.point_min_lisp_char_pos()
+        || pos >= buffer.point_max_lisp_char_pos()
+    {
+        return Ok(false);
+    }
+    let invisibility = |pos: i64| {
+        char_property_in_buffer_object(
+            eval,
+            Value::fixnum(pos),
+            invisible_prop_symbol(),
+            Value::make_buffer(buffer_id),
+        )
+        .map(|property| text_prop_means_invisible(property, spec))
+    };
+    Ok(invisibility(pos.as_i64())?.shows_ellipsis()
+        && !invisibility(pos.as_i64() - 1)?.hides_source())
+}
+
 /// The x where ROW's text starts after the line-number gutter: the first
 /// drawn glyph's x less the columns before it.  Cells before the first
 /// drawn glyph -- the left-truncation mark and the visible part of a
@@ -11821,6 +11852,10 @@ fn live_position_visibility_with_snapshot(
     let rewalk =
         pos.and_then(|pos| DisplayVectorRewalk::for_position(eval, wid, buffer_id, start, pos));
     let column_width = frame.char_width.round().max(1.0) as i64;
+    let ellipsis_start = match pos {
+        Some(pos) if position_starts_ellipsis(eval, buffer_id, pos)? => Some(pos),
+        _ => None,
+    };
     let measure = |snapshot: &WindowDisplaySnapshot,
                    publication: Option<&crate::window::geometry::PresentationGeometry>|
      -> Result<PositionVisibility, Flow> {
@@ -11953,6 +11988,15 @@ fn live_position_visibility_with_snapshot(
                     },
                 )
             });
+            let x = ellipsis_start
+                .filter(|start| point.buffer_pos > *start)
+                .and_then(|start| {
+                    snapshot
+                        .iter_row_points(point.row)
+                        .filter(|glyph| glyph.buffer_pos < start && glyph.role.is_position())
+                        .last()
+                })
+                .map_or(x, |glyph| glyph.x + glyph.width);
             let (row, body_y) = snapshot.text_body_position(point.row, point.y);
             let row_height = snapshot
                 .row_metrics(point.row)

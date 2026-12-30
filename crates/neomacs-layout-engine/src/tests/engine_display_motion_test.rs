@@ -2948,6 +2948,51 @@ fn vertical_motion_reaches_the_end_of_a_truncated_line() {
     );
 }
 
+/// Positions of a fold, from GNU 31.2 with 8 pixel columns: only the first
+/// hidden one is where the ellipsis starts.
+#[test]
+fn posn_at_the_start_of_a_fold_is_the_start_of_its_ellipsis() {
+    for (from, to, invisible, expected) in [
+        (5, 17, "outline", "(24 32 17)"),
+        (5, 18, "outline", "(24 32 18)"),
+        (8, 14, "outline", "(8 16 14)"),
+        (5, 17, "gone", "(24 32 17)"),
+        (8, 14, "gone", "(8 16 14)"),
+    ] {
+        let (mut eval, frame, _, _) =
+            incr_editing_frame("head\nbody1\nbody2\nnext\nplain\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn (setq buffer-invisibility-spec '((outline . t) gone)) \
+               (overlay-put (make-overlay {from} {to}) 'invisible '{invisible}))"
+        ))
+        .unwrap();
+        let mut display = LayoutEngine::new_without_font_metrics();
+        display.layout_frame_rust(&mut eval, frame);
+        activate_last_engine_presentation(&mut eval, &display, frame);
+        let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+        eval.install_window_layout_query(move |eval, frame, window, scope| {
+            match query.query_window_layout(eval, frame, window, scope) {
+                Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+                Err(error) => WindowLayoutQueryOutcome::Failed(error),
+            }
+        })
+        .expect("install the layout-query handler");
+        let positions = eval
+            .eval_str(&format!(
+                "(let* ((noninteractive nil) (start (posn-at-point {from}))) \
+                   (list (car (nth 2 (posn-at-point {}))) (car (nth 2 start)) (nth 5 start)))",
+                from - 1
+            ))
+            .unwrap();
+        assert_eq!(
+            neovm_core::emacs_core::print::print_value(&positions),
+            expected,
+            "{invisible} {from} {to}"
+        );
+    }
+}
+
 #[test]
 fn graphical_posn_queries_follow_live_scroll_before_presentation() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
