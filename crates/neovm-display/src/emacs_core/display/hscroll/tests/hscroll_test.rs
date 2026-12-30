@@ -301,6 +301,7 @@ fn larger_margin_triggers_earlier() {
 // The post-layout decision reads the produced rows in pixels.
 // -------------------------------------------------------------------------
 
+use crate::window::display::WindowDisplayContextExt;
 use crate::window::{
     DisplayFrameTestExt, DisplayPointRole, DisplayPointSnapshot, DisplayRowLeadingSkip,
 };
@@ -601,6 +602,98 @@ fn post_layout_decision_leaves_the_line_number_out_of_a_hidden_point() {
             expected,
             "point at column {column}"
         );
+    }
+}
+
+/// Whether a window scrolled by hand keeps its hscroll after an edit, in GNU
+/// 31.2 with point beyond the right edge.
+#[test]
+fn a_text_change_at_point_ends_a_manual_hscroll() {
+    use neovm_edit::buffer::{Buffer, EmacsBytePos, EmacsByteRange};
+    fn insert_at(buffer: &mut Buffer, at: usize, point: usize) {
+        buffer.goto_emacs_byte_pos(EmacsBytePos::new(at));
+        buffer.insert("x");
+        buffer.goto_emacs_byte_pos(EmacsBytePos::new(point));
+    }
+    fn delete(buffer: &mut Buffer, from: usize) {
+        buffer.delete_emacs_byte_range(EmacsByteRange::new(
+            EmacsBytePos::new(from),
+            EmacsBytePos::new(from + 1),
+        ));
+    }
+    type Edit = fn(&mut Buffer, usize);
+    let edits: [(&str, Edit, bool); 9] = [
+        ("nothing", |_, _| {}, true),
+        (
+            "(delete-char -1)",
+            |buffer, point| delete(buffer, point - 1),
+            false,
+        ),
+        ("(delete-char 1)", delete, false),
+        (
+            "(save-excursion (insert \"x\"))",
+            |buffer, point| insert_at(buffer, point, point),
+            false,
+        ),
+        (
+            "(insert \"x\")",
+            |buffer, point| insert_at(buffer, point, point + 1),
+            false,
+        ),
+        (
+            "insert on the first line",
+            |buffer, point| insert_at(buffer, 1, point + 1),
+            true,
+        ),
+        (
+            "insert three characters before point",
+            |buffer, point| insert_at(buffer, point - 3, point + 1),
+            true,
+        ),
+        (
+            "delete three characters before point",
+            |buffer, point| delete(buffer, point - 3),
+            true,
+        ),
+        (
+            "a face around point",
+            |buffer, point| {
+                assert!(buffer.text_props_put_property_in_emacs_byte_range(
+                    EmacsByteRange::new(EmacsBytePos::new(point - 3), EmacsBytePos::new(point + 3)),
+                    Value::symbol("face"),
+                    Value::symbol("bold"),
+                ));
+            },
+            true,
+        ),
+    ];
+    for (label, edit, kept) in edits {
+        let (mut ctx, frame_id, window_id) = post_layout_context();
+        let buffer_id = ctx.edit.buffers.current_buffer_id().unwrap();
+        ctx.create_window_markers_for_root(frame_id, buffer_id);
+        let point = {
+            let buffer = ctx.edit.buffers.current_buffer_mut().unwrap();
+            let end = buffer.point_max_emacs_byte_pos();
+            buffer.goto_emacs_byte_pos(end);
+            buffer.insert(&"a".repeat(300));
+            let point = end.get() + 220;
+            buffer.goto_emacs_byte_pos(EmacsBytePos::new(point));
+            point
+        };
+        update_auto_hscroll_before_redisplay(&mut ctx);
+        ctx.eval_str("(set-window-hscroll nil 3)").unwrap();
+        let buffer = ctx.edit.buffers.current_buffer_mut().unwrap();
+        buffer.reset_unchanged_region();
+        edit(buffer, point);
+        ctx.sync_window_positions(buffer_id);
+        update_auto_hscroll_before_redisplay(&mut ctx);
+        let window = ctx
+            .frame_manager()
+            .get(frame_id)
+            .unwrap()
+            .find_window(window_id)
+            .unwrap();
+        assert_eq!(window.suspend_auto_hscroll(), kept, "{label}");
     }
 }
 

@@ -334,8 +334,21 @@ struct LeafPointStep {
     frame_id: FrameId,
     window_id: WindowId,
     point_lisp: neovm_edit::buffer::LispCharPos1,
-    old_point_lisp: neovm_edit::buffer::LispCharPos1,
     suspend_auto_hscroll: bool,
+}
+
+/// Whether text was inserted, deleted or replaced at POS since the last
+/// redisplay. In GNU the edit itself ends the suspension of auto hscroll in
+/// that case (src/insdel.c, `adjust_suspend_auto_hscroll`).
+fn text_changed_at(
+    buffer: &neovm_edit::buffer::Buffer,
+    pos: neovm_edit::buffer::LispCharPos1,
+) -> bool {
+    let pos = pos.to_char_pos().get() as i64;
+    buffer.chars_modified_tick() > buffer.unchanged_modified_tick()
+        && buffer
+            .changed_char_range()
+            .is_some_and(|(start, end)| start <= pos && pos <= end)
 }
 
 /// GNU `hscroll_window_tree` STEP 4, which reads the freshly built matrix's
@@ -387,25 +400,30 @@ pub(crate) fn update_auto_hscroll_before_redisplay(ctx: &mut Context) {
             } else {
                 window_point_lisp(window)
             };
+            let old_point_lisp = leaf_old_point_lisp(window);
+            let suspend_auto_hscroll = window.suspend_auto_hscroll()
+                && point_lisp == old_point_lisp
+                && !(selected_frame_id == Some(frame_id)
+                    && selected_window_id == win_id
+                    && ctx
+                        .edit
+                        .buffers
+                        .current_buffer()
+                        .is_some_and(|buffer| text_changed_at(buffer, old_point_lisp)));
+            if suspend_auto_hscroll == window.suspend_auto_hscroll() && old_point_lisp == point_lisp
+            {
+                continue;
+            }
             steps.push(LeafPointStep {
                 frame_id,
                 window_id: win_id,
                 point_lisp,
-                old_point_lisp: leaf_old_point_lisp(window),
-                suspend_auto_hscroll: window.suspend_auto_hscroll(),
+                suspend_auto_hscroll,
             });
         }
     }
 
     for step in steps {
-        // STEP 4: if auto hscroll is suspended and window point has explicitly
-        // moved since the last pass, un-suspend. Record the new old point
-        // unconditionally (GNU's `Fset_marker (w->old_pointm, ...)`).
-        let effective_suspend = step.suspend_auto_hscroll && step.point_lisp == step.old_point_lisp;
-        if step.suspend_auto_hscroll == effective_suspend && step.old_point_lisp == step.point_lisp
-        {
-            continue;
-        }
         let (frames, mut buffers) = ctx.frame_manager_and_buffer_view_mut();
         let Some(frame) = frames.get_mut(step.frame_id) else {
             continue;
@@ -418,7 +436,7 @@ pub(crate) fn update_auto_hscroll_before_redisplay(ctx: &mut Context) {
             ..
         } = window
         {
-            *suspend_auto_hscroll = effective_suspend;
+            *suspend_auto_hscroll = step.suspend_auto_hscroll;
         }
         // The MARKER, as GNU sets it: writing only the cached position let the
         // next marker sync (every redisplay starts with one) put the stale
@@ -742,18 +760,14 @@ fn infinite_line_x(
         )
         .ok()?;
     match outcome {
-        WindowLayoutQueryOutcome::Ready(query) => query
-            .geometry()?
-            .rows
-            .first()
-            .map(|row| {
-                let text_x = row.end_x.saturating_sub(gutter_px);
-                LineX::new(if hidden_px > 0 && text_x <= hidden_px {
-                    text_x
-                } else {
-                    row.end_x
-                })
-            }),
+        WindowLayoutQueryOutcome::Ready(query) => query.geometry()?.rows.first().map(|row| {
+            let text_x = row.end_x.saturating_sub(gutter_px);
+            LineX::new(if hidden_px > 0 && text_x <= hidden_px {
+                text_x
+            } else {
+                row.end_x
+            })
+        }),
         WindowLayoutQueryOutcome::Unavailable
         | WindowLayoutQueryOutcome::LayoutBusy
         | WindowLayoutQueryOutcome::Failed(_) => None,
