@@ -2094,6 +2094,72 @@ fn motion_by_lines_passes_the_rows_of_overlay_strings() {
     }
 }
 
+/// `move-to-window-line` in a window of 20 lines, with some lines three times as
+/// high. The answers are GNU's.
+#[test]
+fn window_lines_are_counted_by_their_height() {
+    let body = |(eval, frame, window): &(Context, _, _)| {
+        let frame = eval.frame_manager().get(*frame).unwrap();
+        let body = frame.find_window(*window).unwrap().bounds().height;
+        (body, 20.0 * frame.char_height)
+    };
+    let (shown, wanted) = body(&position_query_fixture("", 400, 320));
+    let fixture = position_query_fixture("", 400, (320.0 + wanted - shown) as u32);
+    let (shown, wanted) = body(&fixture);
+    assert_eq!(shown, wanted);
+    let (mut eval, _, _) = fixture;
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    for (lines, tall, newline, last, middle, third_last) in [
+        (60, &[3, 5][..], true, (15, 111), (8, 57), (13, 95)),
+        (8, &[2], true, (8, 57), (8, 57), (8, 57)),
+        (60, &[20], true, (18, 135), (9, 64), (16, 119)),
+        (60, &[], true, (19, 143), (10, 71), (17, 127)),
+        (18, &[3], false, (17, 127), (9, 64), (15, 111)),
+        (18, &[3], true, (17, 127), (9, 64), (15, 111)),
+        (17, &[3], true, (17, 127), (9, 64), (15, 111)),
+        (19, &[3], true, (17, 127), (9, 64), (15, 111)),
+    ] {
+        let mut text = (0..lines)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if newline {
+            text.push('\n');
+        }
+        eval.eval_str(&format!("(progn (erase-buffer) (insert {text:?}))"))
+            .expect("text");
+        for line in tall {
+            eval.eval_str(&format!(
+                "(progn (goto-char 1) (forward-line {}) \
+                   (put-text-property (line-end-position) (1+ (line-end-position)) \
+                                      'line-height 3.0))",
+                line - 1
+            ))
+            .expect("tall line");
+        }
+        for (arg, (moved, point)) in [("-1", last), ("nil", middle), ("-3", third_last)] {
+            let form = format!(
+                "(let ((noninteractive nil)) \
+                   (goto-char 1) (set-window-start nil 1 t) \
+                   (list (move-to-window-line {arg}) (point)))"
+            );
+            let result = eval.eval_str(&form).expect("move");
+            assert_eq!(
+                neovm_core::emacs_core::print::print_value(&result),
+                format!("({moved} {point})"),
+                "{lines} lines, {tall:?} tall, newline {newline}: {arg}"
+            );
+        }
+    }
+}
+
 #[test]
 fn measured_motion_reaches_an_invisible_accessible_beginning() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();

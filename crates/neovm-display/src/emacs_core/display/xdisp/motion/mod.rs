@@ -9,6 +9,7 @@ pub(crate) mod paging;
 pub(crate) mod pixels;
 pub(crate) mod policy;
 pub(crate) mod recenter;
+pub(crate) mod window_lines;
 pub(crate) use policy::ScrollGoal;
 
 use crate::window::display::WindowDisplayContextExt;

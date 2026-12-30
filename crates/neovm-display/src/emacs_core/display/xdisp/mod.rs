@@ -10356,10 +10356,9 @@ pub fn builtin_bidi_find_overridden_directionality(args: &[Value]) -> EvalResult
 /// `(move-to-window-line 100)` answers 100 and lands on line 101, while over a
 /// three-line buffer `(move-to-window-line 5)` answers 3 and stops at ZV.
 ///
-/// `displayed_window_lines` (src/window.c:7166-7211) pads the rows it walks
-/// with the empty lines below them, so for a window with a uniform line height
-/// it is the window's body height in lines; that is what is used here.  A
-/// partially visible last line is not modelled.
+/// `displayed_window_lines` (src/window.c:7166-7211) walks the rows of a
+/// graphical window, whose heights may differ. Elsewhere it is the height of
+/// the window's body in lines.
 #[doc(hidden)]
 pub fn builtin_move_to_window_line(
     eval: &mut neovm_eval::emacs_core::eval::Context,
@@ -10375,6 +10374,7 @@ pub fn builtin_move_to_window_line(
             )],
         ));
     };
+    let fid = frame.id;
     let wid = frame.selected_window;
     let (window_start, buf_id, vscroll_nonzero) = match frame.find_window(wid) {
         Some(Window::Leaf {
@@ -10404,18 +10404,39 @@ pub fn builtin_move_to_window_line(
         ));
     }
 
-    // GNU `displayed_window_lines (w)`.
-    let window_value = Value::make_window(wid.0);
-    let lines = super::window_cmds::builtin_window_body_height(eval, &[window_value, Value::NIL])
-        .ok()
-        .and_then(|value| value.as_fixnum())
-        .unwrap_or(1)
-        .max(1);
-
-    let accessible = match eval.edit.buffers.get(buf_id) {
-        Some(buf) => buf.accessible_emacs_byte_region(),
+    let (accessible, first_pos, last_pos) = match eval.edit.buffers.get(buf_id) {
+        Some(buf) => {
+            let chars = buf.accessible_char_region();
+            (
+                buf.accessible_emacs_byte_region(),
+                chars.start_lisp(),
+                chars.end_lisp(),
+            )
+        }
         None => return Err(signal("error", vec![Value::string("No buffer")])),
     };
+    // GNU `displayed_window_lines (w)`.
+    let window_value = Value::make_window(wid.0);
+    let measured = if args[0].as_fixnum().is_some_and(|lines| lines >= 0) {
+        None
+    } else {
+        motion::window_lines::displayed(
+            eval,
+            fid,
+            wid,
+            buf_id,
+            window_start.clamp(first_pos, last_pos),
+        )?
+    };
+    let lines = match measured {
+        Some(lines) => lines,
+        None => super::window_cmds::builtin_window_body_height(eval, &[window_value, Value::NIL])
+            .ok()
+            .and_then(|value| value.as_fixnum())
+            .unwrap_or(1),
+    }
+    .max(1);
+
     let start_byte = eval
         .edit
         .buffers
