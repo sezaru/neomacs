@@ -417,6 +417,25 @@ pub(crate) fn acquire_minibuffer_in_state(
             super::redisplay::publish_expired_buffer(eval, existing);
             let _ = eval.edit.buffers.delete_all_buffer_overlays(existing);
             let _ = eval.edit.buffers.clear_minibuffer_contents(existing);
+            // `minibuffer-mode` kills the other locals.
+            for (name, value) in [
+                ("buffer-read-only", Value::NIL),
+                ("mark-active", Value::NIL),
+                ("buffer-file-name", Value::NIL),
+                ("buffer-file-truename", Value::NIL),
+                ("buffer-saved-size", Value::fixnum(0)),
+                ("buffer-backed-up", Value::NIL),
+                ("buffer-auto-save-file-name", Value::NIL),
+                ("buffer-auto-save-file-format", Value::T),
+                ("buffer-file-format", Value::NIL),
+                ("point-before-scroll", Value::NIL),
+            ] {
+                let _ = eval
+                    .edit
+                    .buffers
+                    .set_buffer_local_property(existing, name, value);
+            }
+            let _ = eval.edit.buffers.set_buffer_multibyte_flag(existing, true);
             minibuffer
         }
         // A buffer the slot did not hold: created, or adopted by name through

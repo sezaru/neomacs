@@ -6750,3 +6750,35 @@ fn leaving_a_minibuffer_that_is_not_reading_yet_signals_no_catch() {
         r#"OK ((no-catch exit nil) (no-catch exit t) (no-catch exit "text") "ab")"#
     );
 }
+
+#[test]
+fn a_reused_minibuffer_starts_writable_and_without_a_file() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((executing-kbd-macro t)
+      (state (lambda ()
+               (mapcar #'symbol-value
+                       '(buffer-read-only mark-active buffer-file-name
+                         buffer-file-truename buffer-saved-size buffer-backed-up
+                         buffer-auto-save-file-name buffer-auto-save-file-format
+                         buffer-file-format point-before-scroll
+                         enable-multibyte-characters))))
+      seen)
+  (dotimes (_ 2)
+    (let ((unread-command-events (listify-key-sequence "é\r"))
+          (minibuffer-setup-hook (list (lambda () (push (funcall state) seen)))))
+      (push (read-string "s: ") seen))
+    (with-current-buffer " *Minibuf-1*"
+      (let ((inhibit-read-only t)) (erase-buffer))
+      (set-buffer-multibyte nil)
+      (set-mark 1)
+      (setq buffer-read-only t mark-active t buffer-file-name "/f"
+            buffer-file-truename "/f" buffer-saved-size 7 buffer-backed-up t
+            buffer-auto-save-file-name "/s" buffer-auto-save-file-format nil
+            buffer-file-format '(x) point-before-scroll 1)))
+  (nreverse seen))"#
+        ),
+        r#"OK ((nil nil nil nil 0 nil nil t nil nil t) "é" (nil nil nil nil 0 nil nil t nil nil t) "é")"#
+    );
+}
