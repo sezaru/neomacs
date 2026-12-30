@@ -6456,14 +6456,17 @@ pub fn try_equal_value_inner(
             }
             let left_car = left_tail.cons_car();
             let right_car = right_tail.cons_car();
-            if !try_equal_value_inner(
-                &left_car,
-                &right_car,
-                depth + 1,
-                seen,
-                symbols_with_pos_enabled,
-                kind,
-            )? {
+            let decided = depth < 200 && left_car.bits() == right_car.bits();
+            if !decided
+                && !try_equal_value_inner(
+                    &left_car,
+                    &right_car,
+                    depth + 1,
+                    seen,
+                    symbols_with_pos_enabled,
+                    kind,
+                )?
+            {
                 return Ok(false);
             }
             let left_cdr = left_tail.cons_cdr();

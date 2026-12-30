@@ -580,7 +580,7 @@ impl Context {
     /// `lisp_eval_depth` against the cached limit. A localized
     /// `max-lisp-eval-depth` is never this arm (`src/eval.c:2604`).
     #[inline(always)]
-    fn cached_lisp_depth_allows(&self, depth: usize) -> bool {
+    pub(super) fn cached_lisp_depth_allows(&self, depth: usize) -> bool {
         depth <= self.max_depth && !self.obarray.max_lisp_eval_depth_localized()
     }
 

@@ -1233,14 +1233,22 @@ pub(crate) fn builtin_assoc_slice(eval: &mut super::eval::Context, args: &[Value
             // locals).
             let entry_slot = eval.push_specpdl_root_slot(Value::NIL);
             let tortoise_slot = eval.push_specpdl_root_slot(Value::NIL);
+            let mut verified = false;
             let assoc_result =
                 for_each_proper_list_tail_rooting_tortoise(list, list, |tail, tortoise| {
-                    eval.set_specpdl_root_slot(&cursor_slot, tail);
-                    eval.set_specpdl_root_slot(&tortoise_slot, tortoise);
                     let pair_car = tail.cons_car();
                     if let ValueKind::Cons = pair_car.kind() {
-                        eval.set_specpdl_root_slot(&entry_slot, pair_car);
                         let entry_key = pair_car.cons_car();
+                        if let Some(predicate) = &predicate
+                            && let Some(matches) =
+                                eval.compare_without_call(predicate, &mut verified, entry_key, *key)
+                        {
+                            return Ok(matches.then_some(pair_car));
+                        }
+                        verified = false;
+                        eval.set_specpdl_root_slot(&cursor_slot, tail);
+                        eval.set_specpdl_root_slot(&tortoise_slot, tortoise);
+                        eval.set_specpdl_root_slot(&entry_slot, pair_car);
                         let matches = match &predicate {
                             Some(predicate) => {
                                 eval.apply2_assoc_predicate(test_fn, predicate, entry_key, *key)?

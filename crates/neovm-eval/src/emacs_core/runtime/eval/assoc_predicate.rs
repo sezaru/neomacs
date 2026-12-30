@@ -145,6 +145,49 @@ impl Context {
         None
     }
 
+    /// The answer of a pure comparison whose call could not run anything else:
+    /// no quit, collection, debugger, redefinition or depth error is due at
+    /// it. `None` sends the pair through the whole call, which also reports
+    /// what went wrong in the comparison. VERIFIED says that the captured
+    /// implementation was checked since Lisp last had a chance to run.
+    #[inline]
+    #[doc(hidden)]
+    pub(crate) fn compare_without_call(
+        &mut self,
+        predicate: &ResolvedAssocPredicate,
+        verified: &mut bool,
+        arg0: Value,
+        arg1: Value,
+    ) -> Option<bool> {
+        let pure = predicate.pure?;
+        if !self.maybe_quit_hot_ok()
+            || self.obarray.function_epoch() != predicate.epoch
+            || self.compiler_function_overrides_active()
+            || !self.cached_lisp_depth_allows(self.depth + 1)
+            || self.debug_on_next_call_cell()?.get()
+            || self.gc_safe_point_exact_should_collect()
+        {
+            return None;
+        }
+        if !*verified {
+            let (_, entry) = subr_call_entry_from_value(predicate.callable)?;
+            let Some(SubrFn::A2(body)) = entry.function else {
+                return None;
+            };
+            if entry.dispatch_kind != SubrDispatchKind::Builtin
+                || entry.min_args != 2
+                || entry.max_args != Some(2)
+                || !std::ptr::fn_addr_eq(body, pure.body())
+            {
+                return None;
+            }
+            *verified = true;
+        }
+        pure.compare(self, arg0, arg1)
+            .ok()
+            .map(|value| value.is_truthy())
+    }
+
     /// Two-argument funcall protocol around a verified direct comparison.
     /// The epoch and implementation checks happen AFTER quit/depth/backtrace,
     /// GC and debugger entry, exactly where GNU resolves the function cell.
