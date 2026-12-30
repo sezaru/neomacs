@@ -3953,6 +3953,9 @@ fn eval_with_frame_window() -> Context {
 mod string_property_removal;
 
 #[cfg(test)]
+mod gnu_inherited_properties;
+
+#[cfg(test)]
 mod gnu_overlay_seams;
 
 #[cfg(test)]

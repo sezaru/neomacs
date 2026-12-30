@@ -5004,7 +5004,7 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
     }
     let obarray = vars.obarray();
     let insert_start_char = buf.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(insert_start));
-    let left_props = if insert_start_char > buf.point_min_char_pos() {
+    let left_props = if insert_start_char.get() > 0 {
         // GNU intervals are indexed by character positions (`PT`), not raw
         // bytes. Step to the previous character boundary before consulting
         // the left neighbor; `insert_start - 1` can land inside an Emacs
@@ -5020,7 +5020,7 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
     let right_char = buf
         .emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(right_pos))
         .get();
-    let right_props = if right_char < buf.point_max_char_pos().get() {
+    let right_props = if right_char < buf.total_char_end_pos().get() {
         let right_byte = buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(right_char));
         buf.text_props_get_properties_ordered_at_emacs_byte_pos(right_byte)
     } else {
@@ -5063,11 +5063,11 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
     // text inherits its full plist verbatim -- including the front-sticky /
     // rear-nonsticky meta entries -- rather than the between-intervals sticky
     // merge below. This only applies strictly interior (both neighbors present,
-    // never at point-min/point-max) and when the two neighbors carry the same
+    // never at either end of the text) and when the two neighbors carry the same
     // property set (our proxy for "one interval", since neomacs coalesces equal
-    // adjacent intervals). A real property that is rear-nonsticky (by value or
-    // by `text-property-default-nonsticky`) forces a split, so fall through to
-    // the merge in that case.
+    // adjacent intervals). A property that is rear-nonsticky, or that has any
+    // entry in `text-property-default-nonsticky`, forces a split, so fall
+    // through to the merge in that case.
     if !left_props.is_empty()
         && !right_props.is_empty()
         && left_map.len() == right_map.len()
@@ -5077,24 +5077,20 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
             })
         })
     {
-        let forces_split = left_props.iter().any(|(name, _)| {
-            if eq_value_swp(
-                name,
-                &StickinessProperty::FrontSticky.value(),
-                matches!(mode, SymbolMode::Positioned),
-            ) || eq_value_swp(
-                name,
-                &StickinessProperty::RearNonsticky.value(),
-                matches!(mode, SymbolMode::Positioned),
-            ) {
-                return false;
-            }
-            let default_rear_nonsticky = default_nonsticky
-                .as_ref()
-                .and_then(|value| assq_cdr(value, *name, mode))
-                .is_some_and(|v| v.is_truthy());
-            matches_rear_nonsticky(left_rear, *name, mode) || default_rear_nonsticky
-        });
+        let forces_split = if !left_rear.is_nil() && !left_rear.is_cons() {
+            true
+        } else if !left_front.is_nil() && !left_front.is_cons() {
+            false
+        } else {
+            left_props.iter().any(|(name, _)| {
+                !sticky_member(left_front, *name, mode)
+                    && (sticky_member(left_rear, *name, mode)
+                        || default_nonsticky
+                            .as_ref()
+                            .and_then(|value| assq_cdr(value, *name, mode))
+                            .is_some())
+            })
+        };
         if !forces_split {
             return left_props.clone();
         }
@@ -5130,9 +5126,9 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
         let default_rear_nonsticky = default_entry.as_ref().is_some_and(|v| v.is_truthy());
         let default_front_sticky = default_entry.is_some_and(|v| v.is_nil());
 
-        let mut use_left = left_present
-            && !(matches_rear_nonsticky(left_rear, *name, mode) || default_rear_nonsticky);
-        let mut use_right = matches_front_sticky(right_front, *name, mode) || default_front_sticky;
+        let mut use_left =
+            left_present && !(sticky_member(left_rear, *name, mode) || default_rear_nonsticky);
+        let mut use_right = sticky_member(right_front, *name, mode) || default_front_sticky;
         if use_left && use_right {
             if left_value.is_nil() {
                 use_left = false;
@@ -5143,18 +5139,18 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
 
         if use_left {
             merged_props.push((*name, left_value));
-            if matches_front_sticky(left_front, *name, mode) {
+            if sticky_member(left_front, *name, mode) {
                 front_sticky.push(*name);
             }
-            if matches_rear_nonsticky(left_rear, *name, mode) {
+            if sticky_member(left_rear, *name, mode) {
                 rear_nonsticky.push(*name);
             }
         } else if use_right {
             merged_props.push((*name, *right_value));
-            if matches_front_sticky(right_front, *name, mode) {
+            if sticky_member(right_front, *name, mode) {
                 front_sticky.push(*name);
             }
-            if matches_rear_nonsticky(right_rear, *name, mode) {
+            if sticky_member(right_rear, *name, mode) {
                 rear_nonsticky.push(*name);
             }
         }
@@ -5179,17 +5175,17 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
             .and_then(|value| assq_cdr(value, *name, mode));
         let default_rear_nonsticky = default_entry.as_ref().is_some_and(|v| v.is_truthy());
         let default_front_sticky = default_entry.is_some_and(|v| v.is_nil());
-        let left_nonsticky = matches_rear_nonsticky(left_rear, *name, mode);
-        let right_sticky = matches_front_sticky(right_front, *name, mode) || default_front_sticky;
+        let left_nonsticky = sticky_member(left_rear, *name, mode);
+        let right_sticky = sticky_member(right_front, *name, mode) || default_front_sticky;
 
         if !(left_nonsticky || default_rear_nonsticky) {
             merged_props.push((*name, *left_value));
-            if matches_front_sticky(left_front, *name, mode) {
+            if sticky_member(left_front, *name, mode) {
                 front_sticky.push(*name);
             }
         } else if right_sticky {
             front_sticky.push(*name);
-            if matches_rear_nonsticky(right_rear, *name, mode) {
+            if sticky_member(right_rear, *name, mode) {
                 rear_nonsticky.push(*name);
             }
         }
@@ -5236,19 +5232,12 @@ pub(crate) fn inherited_text_properties_for_inserted_range_in_state<
     merged_props
 }
 
-fn matches_front_sticky(value: Value, prop: Value, mode: SymbolMode) -> bool {
-    eq_value_swp(&value, &Value::T, matches!(mode, SymbolMode::Positioned))
-        || value_list_contains(&value, prop, mode)
-}
-
-fn matches_rear_nonsticky(value: Value, prop: Value, mode: SymbolMode) -> bool {
-    if value.is_nil() {
-        return false;
-    }
+/// GNU's `TMEM`: a list names its members, any other non-nil value means all.
+fn sticky_member(value: Value, prop: Value, mode: SymbolMode) -> bool {
     if value.is_cons() {
         return value_list_contains(&value, prop, mode);
     }
-    true
+    !value.is_nil()
 }
 
 fn assq_cdr(list: &Value, prop: Value, mode: SymbolMode) -> Option<Value> {
