@@ -1130,3 +1130,33 @@ fn rows_until_and_row_geometry_until_skip_collection_capture_and_next_prop_chang
         "RowsUntil full row geometry must match Rows reference"
     );
 }
+
+/// A window whose text is partly invisible holds more characters than its
+/// geometry has cells. Only its first frame has to find out how many.
+#[test]
+fn a_window_that_hides_text_reads_enough_at_once_after_its_first_frame() {
+    let line = format!("{}shown\n", "hidden ".repeat(30));
+    let (mut eval, frame, _, _) = incr_editing_frame(&line.repeat(400), 640, 400);
+    eval.eval_str(
+        "(let ((at 1))
+           (while (< at (point-max))
+             (put-text-property at (+ at 210) 'invisible t)
+             (setq at (+ at 216)))
+           (goto-char 1))",
+    )
+    .expect("hide text");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    for start in [216 * 3 + 1, 216 * 150 + 1, 216 * 149 + 1] {
+        eval.eval_str(&format!(
+            "(progn (goto-char {start}) (set-window-start nil {start}) (goto-char (+ {start} 210)))"
+        ))
+        .expect("scroll");
+        let mut fresh = crate::font::metrics::test_catalog::layout_engine();
+        fresh.layout_frame_rust(&mut eval, frame);
+        reset_viewport_read_retries_for_test();
+        let mut again = crate::font::metrics::test_catalog::layout_engine();
+        again.layout_frame_rust(&mut eval, frame);
+        assert_eq!(viewport_read_retries_for_test(), 0, "start {start}");
+    }
+}

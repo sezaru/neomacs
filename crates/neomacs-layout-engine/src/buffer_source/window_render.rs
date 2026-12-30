@@ -54,6 +54,10 @@ const TRUNCATED_LINE_BUDGET_FACTOR: usize = 4;
 /// causing unbounded initial copies.
 const MAX_TRUNCATED_INITIAL_BUDGET_CHARS: usize = 65_536;
 
+/// How far the text that a window showed before may widen its first read. The
+/// end of the last frame can be far from a start that moved since.
+const MAX_SHOWN_BUDGET_FACTOR: usize = 8;
+
 /// How a bounded viewport read stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewportSourceReadMode {
@@ -116,6 +120,19 @@ impl WindowTextReadBudget {
         Self {
             chars: CharLen::new(chars),
             mode,
+        }
+    }
+
+    /// Room for as much text as the window SHOWED before, and some more. Text
+    /// that the display hides lets a window hold more characters than fit in it.
+    fn with_room_for(self, shown: usize) -> Self {
+        let base = self.chars.get();
+        let wanted = shown
+            .saturating_add(base / 4)
+            .min(base.saturating_mul(MAX_SHOWN_BUDGET_FACTOR));
+        Self {
+            chars: CharLen::new(base.max(wanted)),
+            ..self
         }
     }
 
@@ -335,6 +352,9 @@ where
                     .discard_unpublished_window_grid(self.params.window_id as u64);
             }
             let mut budget = WindowTextReadBudget::initial(self.params, mode);
+            if let Some(shown) = self.chars_shown_to_last_end(context.output_mut().evaluator()) {
+                budget = budget.with_room_for(shown);
+            }
             #[cfg(test)]
             if let Some(chars) = VIEWPORT_READ_ALLOWANCE_OVERRIDE.with(std::cell::Cell::get) {
                 budget.chars = CharLen::new(chars.max(1));
@@ -480,6 +500,20 @@ where
         } else {
             outcome
         }
+    }
+
+    /// The characters between the window start and the end of the last frame.
+    fn chars_shown_to_last_end(&self, evaluator: &neovm_core::emacs_core::Context) -> Option<usize> {
+        let window = evaluator
+            .frame_manager()
+            .get(self.frame_id)?
+            .find_window(self.window_id)?;
+        let record = window.window_end_state()?.record()?;
+        let z = neovm_core::buffer::LispCharPos1::from_one_based_usize(
+            self.buffer.layout_point_max_char_pos().get().saturating_add(1),
+        );
+        let end = crate::coords::lisp_char_pos_to_layout_i64(record.charpos_from_z(z));
+        usize::try_from(end - self.resolved_window_start.get()).ok()
     }
 
     /// The bounded source mode for this attempt, when its acquisition may be
