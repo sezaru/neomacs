@@ -7996,6 +7996,25 @@ fn setq_watchers_see_the_given_value_before_its_type_is_checked() {
     );
 }
 
+#[test]
+fn set_buffer_to_the_current_buffer_keeps_its_buffer_local_tables() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(with-temp-buffer
+              (let ((syntax (make-syntax-table))
+                    (case-table (copy-case-table (standard-case-table)))
+                    (buffer (current-buffer)))
+                (set-syntax-table syntax)
+                (set-case-table case-table)
+                (list (eq buffer (set-buffer buffer))
+                      (eq syntax (syntax-table))
+                      (eq case-table (current-case-table)))))"
+        ),
+        "OK (t t t)"
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

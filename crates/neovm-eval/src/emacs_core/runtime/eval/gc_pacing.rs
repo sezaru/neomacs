@@ -1125,7 +1125,10 @@ impl Context {
         id: neovm_edit::buffer::BufferId,
         recording: BufferRecording,
     ) -> Result<(), Flow> {
+        let was_current = self.edit.buffers.current_buffer_id() == Some(id);
         match self.select_current_buffer_inline(id, recording) {
+            // The tables were synced when the buffer became current.
+            BufferSelection::Selected if was_current => Ok(()),
             BufferSelection::Selected => self.sync_current_buffer_tables(),
             BufferSelection::Deleted => Err(signal(
                 "error",
