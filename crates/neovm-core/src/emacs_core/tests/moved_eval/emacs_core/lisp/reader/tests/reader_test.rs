@@ -6066,6 +6066,19 @@ fn read_from_string_hash_table_literal_returns_hash_table() {
 }
 
 #[test]
+fn hash_table_literal_with_a_circular_data_list_signals() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(mapcar (lambda (text) (condition-case err (read text) (error (car err))))
+                    '("#s(hash-table data #0=(#0# . #0#))" "#s(hash-table data #0=(a b . #0#))"
+                      "#s(hash-table data #0=(a . #0#))" "#s(hash-table data (a b . c))"))"##,
+    );
+    assert_eq!(
+        result,
+        "OK (circular-list circular-list circular-list wrong-type-argument)"
+    );
+}
+
+#[test]
 fn read_from_string_hash_table_literal_errors_match_gnu() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();

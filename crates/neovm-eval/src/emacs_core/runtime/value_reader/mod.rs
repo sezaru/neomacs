@@ -3826,19 +3826,18 @@ impl<'a> Reader<'a> {
         } else if !data_value.is_cons() {
             return Err(self.ordinary_error("Hash table data is not a list"));
         } else {
-            list_to_vec(&data_value).ok_or_else(|| {
-                self.signal_error(
-                    neovm_value::error::LispCondition::WrongTypeArgument,
-                    vec![Value::symbol("listp"), {
-                        let mut tail = data_value;
-                        while tail.is_cons() {
-                            tail = tail.cons_cdr();
+            use neovm_value::error::FlowKind;
+            match neovm_value::list_scan::collect_proper_list_items(data_value) {
+                Ok(items) => items,
+                Err(flow) => {
+                    return Err(match flow.into_kind() {
+                        FlowKind::Signal(signal) => {
+                            self.signal_error(signal.symbol_name(), signal.data.clone(), "listp")
                         }
-                        tail
-                    }],
-                    "listp",
-                )
-            })?
+                        _ => self.ordinary_error("Hash table data is not a list"),
+                    });
+                }
+            }
         };
         if data.len() & 1 != 0 {
             return Err(self.ordinary_error("Hash table data length is odd"));
