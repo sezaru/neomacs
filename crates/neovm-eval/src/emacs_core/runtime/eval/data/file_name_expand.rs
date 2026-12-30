@@ -38,22 +38,13 @@ fn expand_file_name_with_home_inner(
     let default_dir = inputs.default_dir();
     let home_override = inputs.home_override();
 
-    // Handle ~ expansion
-    let expanded = if name.starts_with("~/") {
-        if let Some(home) = home_override {
-            format!("{}{}", home, &name[1..])
-        } else if let Some(home) = home_env_string() {
-            format!("{}{}", home, &name[1..])
-        } else {
-            name.to_string()
-        }
-    } else if name == "~" {
-        if let Some(home) = home_override {
-            home.to_string()
-        } else if let Some(home) = home_env_string() {
-            home
-        } else {
-            name.to_string()
+    let expanded = if name == "~" || name.starts_with("~/") {
+        match home_override.map(str::to_string).or_else(home_env_string) {
+            Some(mut home) => {
+                trim_trailing_slashes_except_roots(&mut home);
+                format!("{home}{}", &name[1..])
+            }
+            None => name.to_string(),
         }
     } else if let Some((home, rest)) = expand_user_home_prefix(name) {
         format!("{home}{rest}")
@@ -291,25 +282,14 @@ pub fn expand_file_name_bytes_with_home(
     let default_dir = inputs.default_dir();
     let home_override = inputs.home_override();
 
-    // Handle ~ expansion
-    let expanded: Vec<u8> = if name.starts_with(b"~/") {
-        let mut out = Vec::new();
-        if let Some(home) = home_override {
-            out.extend_from_slice(home);
-        } else if let Some(home) = home_env_bytes() {
-            out.extend_from_slice(&home);
-        } else {
-            out.push(b'~');
-        }
-        out.extend_from_slice(&name[1..]);
-        out
-    } else if name == b"~" {
-        if let Some(home) = home_override {
-            home.to_vec()
-        } else if let Some(home) = home_env_bytes() {
-            home
-        } else {
-            name.to_vec()
+    let expanded: Vec<u8> = if name == b"~" || name.starts_with(b"~/") {
+        match home_override.map(<[u8]>::to_vec).or_else(home_env_bytes) {
+            Some(mut home) => {
+                trim_trailing_slashes_except_roots_bytes(&mut home);
+                home.extend_from_slice(&name[1..]);
+                home
+            }
+            None => name.to_vec(),
         }
     } else if let Some((home, rest)) = expand_user_home_prefix_bytes(name) {
         let mut out = home;

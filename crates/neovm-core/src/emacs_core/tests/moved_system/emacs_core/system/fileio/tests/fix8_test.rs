@@ -549,3 +549,23 @@ fn insert_file_contents_signals_for_circular_after_insert_file_functions_like_gn
         "OK circular-list"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn expand_file_name_drops_the_trailing_slash_of_home_like_gnu() {
+    let src = r#"(let ((default-directory "/usr/lib/"))
+  (mapcar
+   (lambda (home)
+     (let ((process-environment (cons (concat "HOME=" home) process-environment)))
+       (mapcar #'expand-file-name '("~" "~/" "~/a" "~/a/" "/:~"))))
+   '("/tmp/x/" "/tmp/x" "/tmp/x//" "/" "/tmp/../y/" "//a/")))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        concat!(
+            "OK ((\"/tmp/x\" \"/tmp/x/\" \"/tmp/x/a\" \"/tmp/x/a/\" \"/tmp/x\") (\"/tmp/x\" \"/tmp/x/\"",
+            " \"/tmp/x/a\" \"/tmp/x/a/\" \"/tmp/x\") (\"/tmp/x\" \"/tmp/x/\" \"/tmp/x/a\" \"/tmp/x/a/\"",
+            " \"/tmp/x\") (\"/\" \"//\" \"//a\" \"//a/\" \"/\") (\"/y\" \"/y/\" \"/y/a\" \"/y/a/\" \"/y\")",
+            " (\"//a\" \"//a/\" \"//a/a\" \"//a/a/\" \"//a\"))"
+        )
+    );
+}
