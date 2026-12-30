@@ -5126,11 +5126,12 @@ pub(crate) fn builtin_overlay_put_in_buffers(
     } else {
         overlay
             .with_overlay_data_mut(|object| {
-                let (plist, changed) = neovm_value::plist::plist_put(object.plist, args[1], val)?;
+                let (plist, changed, _) =
+                    crate::buffer::overlay::overlay_plist_put(object.plist, args[1], val);
                 object.plist = plist;
-                Ok::<bool, neovm_value::error::Flow>(changed)
+                changed
             })
-            .unwrap()?
+            .unwrap_or(false)
     };
     if let Some(buf_id) = resolve_overlay_buffer_id(overlay)
         && changed

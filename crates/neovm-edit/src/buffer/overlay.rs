@@ -3935,7 +3935,11 @@ fn plist_get_by_symbol_id(plist: Value, prop: neovm_value::intern::SymId) -> Opt
     }
 }
 
-fn overlay_plist_put(plist: Value, prop: Value, value: Value) -> (Value, bool, Option<Value>) {
+pub(crate) fn overlay_plist_put(
+    plist: Value,
+    prop: Value,
+    value: Value,
+) -> (Value, bool, Option<Value>) {
     let mut tail = plist;
     while tail.is_cons() {
         let rest = tail.cons_cdr();

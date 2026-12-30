@@ -172,3 +172,23 @@ fn overlays_in_counts_empty_overlays_at_end_only_at_the_real_end_of_buffer() {
     let actual = neovm_eval::emacs_core::print::format_eval_result_with_eval(&eval, &result);
     assert_eq!(actual, "OK ((0 1 2) ((0 1 1) 1))");
 }
+
+#[test]
+fn property_lists_grow_at_the_front_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (insert "abcdefgh")
+  (let ((o (make-overlay 2 4)) out)
+    (overlay-put o 'a 1)
+    (delete-overlay o)
+    (overlay-put o 'b 2)
+    (overlay-put o 'a 3)
+    (overlay-put o 'c 4)
+    (setq out (cons (overlay-properties o) out))
+    (move-overlay o 2 5)
+    (overlay-put o 'd 5)
+    (nreverse (cons (overlay-properties o) out))))"#,
+    );
+    assert_eq!(result, "OK ((c 4 b 2 a 3) (d 5 c 4 b 2 a 3))");
+}
