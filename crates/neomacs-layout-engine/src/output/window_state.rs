@@ -452,7 +452,7 @@ impl OutputWindowBuildState {
                 row.enabled
                     && row.role == GlyphRowRole::Text
                     && row.start_charpos <= charpos
-                    && charpos <= row.end_charpos
+                    && (charpos <= row.end_charpos || ends_at_zv_behind_its_glyphs(row, charpos))
                     && row.pixel_y >= top_y - 0.5
                     && row.pixel_y + row.height_px <= bottom_y + 0.5
             })
@@ -595,12 +595,11 @@ impl CursorRowBufferMatch {
         row_truncated_end: bool,
         charpos: usize,
     ) -> Option<Self> {
-        if !row.enabled
-            || row.role != GlyphRowRole::Text
-            || charpos < row.start_charpos
-            || charpos > row.end_charpos
-        {
+        if !row.enabled || row.role != GlyphRowRole::Text || charpos < row.start_charpos {
             return None;
+        }
+        if charpos > row.end_charpos {
+            return ends_at_zv_behind_its_glyphs(row, charpos).then_some(Self::VisibleBufferEnd);
         }
         if charpos < row.end_charpos {
             return Some(Self::DisplayedInterior);
@@ -640,6 +639,18 @@ impl CursorRowBufferMatch {
         //    all-invisible line without ellipsis, or a trailing `'display ""`).
         Some(Self::DisplayedInterior)
     }
+}
+
+/// Whether CHARPOS is behind the last glyph of the row that ends at ZV. A row
+/// that closes with replaced or hidden text has no glyph up to its end.
+fn ends_at_zv_behind_its_glyphs(row: &GlyphRow, charpos: usize) -> bool {
+    row.ends_at_zv
+        && row.displays_text
+        && charpos > row.end_charpos
+        && !row
+            .string_sources()
+            .iter()
+            .any(|source| source.covers_buffer_charpos(charpos))
 }
 
 /// Whether cursor-row lookup may disambiguate overlapping continued rows using

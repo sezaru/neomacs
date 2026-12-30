@@ -1226,3 +1226,56 @@ fn moving_down_stops_above_a_scroll_margin_of_whole_rows() {
         }
     }
 }
+
+/// Prompts as programs draw them at the end of a buffer, behind the text they
+/// insert.
+const PROMPTS: &[&str] = &[
+    "(overlay-put prompt 'display \" > \")",
+    "(overlay-put prompt 'display \" Me \\n > \")",
+    "(progn (overlay-put prompt 'before-string \" Me \\n\") (overlay-put prompt 'display \" > \"))",
+    "(progn (overlay-put prompt 'display \" > \") (overlay-put prompt 'after-string \"ghost\"))",
+    "(progn (overlay-put prompt 'display \" > \")
+            (overlay-put prompt 'face '(:height 1.4)))",
+    "(put-text-property (- (point-max) 5) (point-max) 'display \" > \")",
+    "(overlay-put prompt 'invisible t)",
+    "(overlay-put prompt 'face 'bold)",
+];
+
+#[test]
+fn text_inserted_above_a_prompt_keeps_its_rows() {
+    for (seed, prompt) in PROMPTS.iter().enumerate() {
+        for policy in ["", "scroll-margin 1", "cursor-type nil"] {
+            let mut session = Session::new(
+                seed as u64 + 3,
+                &format!(
+                    "(setq truncate-lines t auto-hscroll-mode nil scroll-conservatively 101 {policy})
+                     (erase-buffer)
+                     (let ((i 0)) (while (< (setq i (1+ i)) 100) (insert (format \"line %d\\n\" i))))
+                     (insert \"start\\n\\nabcd>\")
+                     (setq prompt (make-overlay (- (point-max) 5) (point-max))
+                           output (copy-marker (- (point-max) 7) t))
+                     {prompt}
+                     (goto-char (point-max))"
+                ),
+            );
+            let mut full = 0;
+            for step in 0..12 {
+                let form = "(save-excursion (goto-char output) (insert \" word\") 0)";
+                session.number(form);
+                session
+                    .engine
+                    .layout_frame_rust(&mut session.eval, session.frame);
+                let stats = session.engine.last_layout_stats().clone();
+                full += stats.full_windows;
+                assert_matches_full_layout_from(
+                    &mut session.eval,
+                    &mut session.engine,
+                    session.frame,
+                    &format!("{prompt} {policy} step {step}: {stats:?}"),
+                    false,
+                );
+            }
+            assert_eq!(full, 0, "{prompt} {policy}");
+        }
+    }
+}
