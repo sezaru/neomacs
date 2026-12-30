@@ -81,7 +81,6 @@ encoding_rs.workspace = true
 flate2.workspace = true
 rusqlite = { workspace = true, optional = true }
 quick-xml.workspace = true
-tl.workspace = true
 htmlize.workspace = true
 # Cranelift JIT backend — optional, enabled by the `jit` feature. The workspace
 # owns this API-coupled release train so its crates can only move together.

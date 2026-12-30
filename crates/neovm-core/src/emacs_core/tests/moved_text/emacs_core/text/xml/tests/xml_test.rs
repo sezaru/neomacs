@@ -230,6 +230,121 @@ fn xml_entity_references_join_the_surrounding_text_node_like_libxml2() {
     }
 }
 
+/// Every expected value is what GNU Emacs returns for the page; where dropping
+/// the comments outside the root element changes it, both values follow.
+#[test]
+fn html_pages_get_the_tree_of_libxml2() {
+    crate::test_utils::init_test_tracing();
+    let _ctx = make_ctx();
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"<ul><li>a<li>b<ul><li>c</ul><li>d</ul>",
+            "(html nil (body nil (ul nil (li nil \"a\") (li nil \"b\" (ul nil (li nil \"c\"))) (li nil \"d\"))))",
+        ),
+        (
+            b"<p>a<p>b<div>c</div>d",
+            "(html nil (body nil (p nil \"a\") (p nil \"b\") (div nil \"c\") \"d\"))",
+        ),
+        (
+            b"<table><tr><td>a<td>b<tr><th>c<tbody><tr><td><table><tr><td>d</table>e</table>",
+            "(html nil (body nil (table nil (tr nil (td nil \"a\") (td nil \"b\")) (tr nil (th nil \"c\")) (tbody nil (tr nil (td nil (table nil (tr nil (td nil \"d\"))) \"e\"))))))",
+        ),
+        (
+            b"<dl><dt>a<dd>b<dt>c</dl><select><option>x<option selected>y</select>",
+            "(html nil (body nil (dl nil (dt nil \"a\") (dd nil \"b\") (dt nil \"c\")) (select nil (option nil \"x\") (option ((selected . \"selected\")) \"y\"))))",
+        ),
+        (
+            b"<b><i>a</b>b</i><div><span>c</div>d</span></foo>",
+            "(html nil (body nil (b nil (i nil \"a\")) \"b\" (div nil (span nil \"c\")) \"d\"))",
+        ),
+        (
+            b"<div><td>a</div></td>b",
+            "(html nil (body nil (div nil (td nil \"a\") \"b\")))",
+        ),
+        (
+            b"<ul>\n <li>\n  a <b>b</b> <i>c</i>\n </li>\n</ul>\n",
+            "(html nil (body nil (ul nil (li nil \"\n  a \" (b nil \"b\") \" \" (i nil \"c\") \"\n \") \"\n\")))",
+        ),
+        (
+            b"<INPUT Checked Value=a data-x value=b foo='' /><br/><p/>a",
+            "(html nil (body nil (input ((checked . \"checked\") (value . \"a\") (foo . \"\"))) (br nil) (p nil) \"a\"))",
+        ),
+        (
+            b"<html lang=en><head><title>a &amp; <b></title><script>if (a<b) \"</b>\"</script></head><body class=x>c</body></html>\n<!-- d -->",
+            "(top nil (html ((lang . \"en\")) (head nil (title nil \"a & <b>\") (script nil \"if (a<b) \\\"</b>\\\"\")) (body ((class . \"x\")) \"c\")) (comment nil \" d \")) (html ((lang . \"en\")) (head nil (title nil \"a & <b>\") (script nil \"if (a<b) \\\"</b>\\\"\")) (body ((class . \"x\")) \"c\"))",
+        ),
+        (
+            b"<!-- a --><!doctype html><?pi x><link href=a>b<body id=x>c</body><body>d",
+            "(top nil (comment nil \" a \") (comment nil \"?pi x\") (html nil (head nil (link ((href . \"a\")))) (body nil \"bcd\"))) (html nil (head nil (link ((href . \"a\")))) (body nil \"bcd\"))",
+        ),
+        (
+            b"a &lt b &ampamp; &notit; &#x41;&#66;&foo; < c <3 &nbsp;",
+            "(html nil (body nil \"a < b &amp; ¬it; AB&foo; < c <3 \u{a0}\"))",
+        ),
+        (
+            b"<a href=\"?a=1&copy=2&lt;&amp\">&copy2</a>",
+            "(html nil (body nil (a ((href . \"?a=1&copy=2<&\")) \"©2\")))",
+        ),
+        (
+            b"<script><!-- <script>a</script> b --></script>c<style></p></STYLE ><textarea>\n<p>&gt;</textarea>",
+            "(html nil (head nil (script nil \"<!-- <script>a</script> b -->\")) (body nil \"c\" (style nil \"</p>\") (textarea nil \"\n<p>>\")))",
+        ),
+        (
+            b"<p>a\xc1\x80\xc0\xafb\r\nc\rd\0e</p>",
+            "(html nil (body nil (p nil \"a����b\nc\nde\")))",
+        ),
+        (
+            b"<!-->a<!--b--!>c<!d>e</ f>g<!--h",
+            "(top nil (comment nil \"\") (html nil (body nil \"a\" (comment nil \"b\") \"c\" (comment nil \"d\") \"e\" (comment nil \" f\") \"g\" (comment nil \"h\")))) (html nil (body nil \"a\" (comment nil \"b\") \"c\" (comment nil \"d\") \"e\" (comment nil \" f\") \"g\" (comment nil \"h\")))",
+        ),
+        (
+            b"a</html>b",
+            "(top nil (html nil (body nil \"a\")) (html nil \"b\")) (html nil (body nil \"a\"))",
+        ),
+        (
+            b"<frameset><frame></frameset>",
+            "(html nil (frameset nil (frame nil)))",
+        ),
+        (
+            b"<!-- a -->",
+            "nil",
+        ),
+        (
+            b"<!--a--><!--b-->",
+            "(top nil (comment nil \"a\") (comment nil \"b\")) nil",
+        ),
+        (
+            b" \n",
+            "nil",
+        ),
+        (
+            b"a <",
+            "(html nil (body nil \"a <\"))",
+        ),
+        (
+            b"a<b",
+            "(html nil (body nil \"a\"))",
+        ),
+    ];
+    for (page, expected) in cases {
+        let print = |discard_comments| {
+            crate::emacs_core::print::print_value(&parse_html_region(page, discard_comments))
+        };
+        let (all, root) = (print(false), print(true));
+        let actual = if all == root {
+            all
+        } else {
+            format!("{all} {root}")
+        };
+        assert_eq!(
+            actual,
+            *expected,
+            "page: {:?}",
+            String::from_utf8_lossy(page)
+        );
+    }
+}
+
 fn make_ctx() -> crate::emacs_core::eval::Context {
     crate::test_utils::new_context()
 }

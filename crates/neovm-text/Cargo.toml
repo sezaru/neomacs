@@ -45,7 +45,6 @@ smallvec.workspace = true
 static_assertions.workspace = true
 strum.workspace = true
 thiserror.workspace = true
-tl.workspace = true
 tracing.workspace = true
 tree-sitter.workspace = true
 unicode-general-category.workspace = true

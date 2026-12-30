@@ -165,7 +165,7 @@ fn libxml_parse_html_region_strips_self_closing_void_tag_slash() {
     // The `tl` crate leaves the trailing `/` in `<hr/>`'s tag name; libxml2
     // never does. With the implicit html/body wrapper this matches GNU exactly.
     // Oracle: (html nil (body nil (div nil (hr nil))))
-    let parsed = parse_html_region(br#"<div><hr/></div>"#, false).unwrap();
+    let parsed = parse_html_region(br#"<div><hr/></div>"#, false);
     let expected = Value::list(vec![
         Value::symbol("html"),
         Value::NIL,
@@ -190,7 +190,7 @@ fn libxml_parse_html_region_decodes_character_references_like_gnu_libxml2() {
         br#"<p title="A &amp; B&nbsp;&#x41;&#65; &bogus; &amp x &copy x &amp=x">T &amp; &nbsp; &#x41; &#65; &copy; &bogus; &amp x &copy x &amp=x</p>"#,
         false,
     )
-    .unwrap();
+    ;
     let paragraph = Value::list(vec![
         Value::symbol("p"),
         Value::list(vec![Value::cons(
@@ -233,7 +233,7 @@ fn libxml_parse_html_region_wraps_fragment_in_html_body() {
     // Bare fragment gets the implicit html/body wrapper.
     // Oracle: (html nil (body nil (p nil "hi")))
     assert_eq!(
-        parse_html_region(br#"<p>hi</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>hi</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -243,13 +243,13 @@ fn libxml_parse_html_region_wraps_fragment_in_html_body() {
 
     // Bare text. Oracle: (html nil (body nil "hello"))
     assert_eq!(
-        parse_html_region(br#"hello"#, false).unwrap(),
+        parse_html_region(br#"hello"#, false),
         html(vec![body(vec![Value::string("hello")])])
     );
 
     // Multiple body nodes. Oracle: (html nil (body nil (p nil "a") (p nil "b")))
     assert_eq!(
-        parse_html_region(br#"<p>a</p><p>b</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>a</p><p>b</p>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("a")]),
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("b")]),
@@ -269,7 +269,7 @@ fn libxml_parse_html_region_routes_head_elements_and_transitions_to_body() {
         Value::list(vec![Value::symbol("title"), Value::NIL, Value::string("T")]),
     ]);
     assert_eq!(
-        parse_html_region(br#"<title>T</title><p>b</p>"#, false).unwrap(),
+        parse_html_region(br#"<title>T</title><p>b</p>"#, false),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -285,7 +285,7 @@ fn libxml_parse_html_region_routes_head_elements_and_transitions_to_body() {
     // An explicit <head> is unwrapped, not double-nested.
     // Oracle (same shape): (html nil (head nil (title nil "T")) (body nil (p nil "b")))
     assert_eq!(
-        parse_html_region(br#"<head><title>T</title></head><p>b</p>"#, false).unwrap(),
+        parse_html_region(br#"<head><title>T</title></head><p>b</p>"#, false),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -301,7 +301,7 @@ fn libxml_parse_html_region_routes_head_elements_and_transitions_to_body() {
     // Once body content (text) appears, a later <title> stays in the body.
     // Oracle: (html nil (body nil "hi" (title nil "T")))
     assert_eq!(
-        parse_html_region(br#"hi<title>T</title>"#, false).unwrap(),
+        parse_html_region(br#"hi<title>T</title>"#, false),
         html(vec![body(vec![
             Value::string("hi"),
             Value::list(vec![Value::symbol("title"), Value::NIL, Value::string("T"),]),
@@ -311,7 +311,7 @@ fn libxml_parse_html_region_routes_head_elements_and_transitions_to_body() {
     // Only head content: libxml2 emits no <body>.
     // Oracle: (html nil (head nil (title nil "T")))
     assert_eq!(
-        parse_html_region(br#"<title>T</title>"#, false).unwrap(),
+        parse_html_region(br#"<title>T</title>"#, false),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -336,7 +336,7 @@ fn libxml_parse_html_region_handles_xml_prolog_and_doctype() {
 <html><body><p>Hello</p></body></html>"#;
 
     // Discard comments: prolog and DOCTYPE are stripped, clean html tree returned.
-    let parsed_discard = parse_html_region(html_with_prolog, true).unwrap();
+    let parsed_discard = parse_html_region(html_with_prolog, true);
     assert_eq!(
         parsed_discard,
         html(vec![body(vec![Value::list(vec![
@@ -347,7 +347,7 @@ fn libxml_parse_html_region_handles_xml_prolog_and_doctype() {
     );
 
     // Keep comments: prolog is preserved as a comment node.
-    let parsed_keep = parse_html_region(html_with_prolog, false).unwrap();
+    let parsed_keep = parse_html_region(html_with_prolog, false);
     let expected_keep = Value::list(vec![
         Value::symbol("top"),
         Value::NIL,
@@ -366,7 +366,7 @@ fn libxml_parse_html_region_handles_xml_prolog_and_doctype() {
 
     // Case insensitivity: lowercase doctype is also stripped
     let html_lowercase = br#"<!doctype html><html><body><p>World</p></body></html>"#;
-    let parsed_lower = parse_html_region(html_lowercase, true).unwrap();
+    let parsed_lower = parse_html_region(html_lowercase, true);
     assert_eq!(
         parsed_lower,
         html(vec![body(vec![Value::list(vec![
@@ -382,7 +382,7 @@ fn libxml_parse_html_region_preserves_raw_content_in_style_and_script() {
     crate::test_utils::init_test_tracing();
 
     let doc = br#"<html><head><style>body > div { color: red; } a < b a&amp;b</style><script data-kind="a>b">var x = 1; if (a < b) { window.alert("&amp;"); }</script></head><body><p>Text</p></body></html>"#;
-    let parsed = parse_html_region(doc, false).unwrap();
+    let parsed = parse_html_region(doc, false);
 
     let expected = html(vec![
         Value::list(vec![
@@ -429,8 +429,8 @@ fn libxml_parse_html_region_protects_raw_text_from_markup_like_content() {
         ]),
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
     ])]);
-    assert_eq!(parse_html_region(doc, false).unwrap(), expected);
-    assert_eq!(parse_html_region(doc, true).unwrap(), expected);
+    assert_eq!(parse_html_region(doc, false), expected);
+    assert_eq!(parse_html_region(doc, true), expected);
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn libxml_parse_html_region_handles_apostrophes_in_unquoted_attributes() {
         )]),
         Value::string("hello"),
     ])])]);
-    assert_eq!(parse_html_region(doc, false).unwrap(), expected);
+    assert_eq!(parse_html_region(doc, false), expected);
 }
 
 #[test]
@@ -465,8 +465,8 @@ fn libxml_parse_html_region_strips_comment_delimiters() {
         Value::NIL,
         comment(" simple comment "),
     ])])]);
-    assert_eq!(parse_html_region(doc, true).unwrap(), expected);
-    assert_eq!(parse_html_region(doc, false).unwrap(), expected);
+    assert_eq!(parse_html_region(doc, true), expected);
+    assert_eq!(parse_html_region(doc, false), expected);
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
         Value::string("Hello"),
     ])])]);
     assert_eq!(
-        parse_html_region(xsl, false).unwrap(),
+        parse_html_region(xsl, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -489,13 +489,13 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(xsl, true).unwrap(), document);
+    assert_eq!(parse_html_region(xsl, true), document);
 
     // Every leading PI is a comment, and a PI need not end in `?>`.
     let multi = br#"<?xml version="1.0"?><?foo bar?><html><body>x</body></html>"#;
     let document = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(multi, false).unwrap(),
+        parse_html_region(multi, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -504,12 +504,12 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(multi, true).unwrap(), document);
+    assert_eq!(parse_html_region(multi, true), document);
 
     let no_qmark = br#"<?foo><body>x</body>"#;
     let document = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(no_qmark, false).unwrap(),
+        parse_html_region(no_qmark, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -517,7 +517,7 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(no_qmark, true).unwrap(), document);
+    assert_eq!(parse_html_region(no_qmark, true), document);
 
     // libxml2 stops a PI at the first `>`, even inside a quoted attribute.
     let embedded = br#"<?foo href="a>b"?><p>x</p>"#;
@@ -526,7 +526,7 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
     ])]);
     assert_eq!(
-        parse_html_region(embedded, false).unwrap(),
+        parse_html_region(embedded, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -534,10 +534,10 @@ fn libxml_parse_html_region_handles_processing_instructions_like_libxml2() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(embedded, true).unwrap(), document);
+    assert_eq!(parse_html_region(embedded, true), document);
 
     // Unterminated prolog tokens leave no root element.
-    assert_eq!(parse_html_region(br#"<?foo"#, false).unwrap(), Value::NIL);
+    assert_eq!(parse_html_region(br#"<?foo"#, false), Value::NIL);
 }
 
 #[test]
@@ -550,17 +550,17 @@ fn libxml_parse_html_region_places_non_leading_pis_as_comments() {
         comment("?foo?"),
         Value::string("y"),
     ])]);
-    assert_eq!(parse_html_region(br#"x<?foo?>y"#, false).unwrap(), expected);
-    assert_eq!(parse_html_region(br#"x<?foo?>y"#, true).unwrap(), expected);
+    assert_eq!(parse_html_region(br#"x<?foo?>y"#, false), expected);
+    assert_eq!(parse_html_region(br#"x<?foo?>y"#, true), expected);
 
     // A PI after content ends at the first `>`, or at end of input.
     // GNU 31.1: (html nil (body nil "x" (comment nil "?foo")))
     let expected = html(vec![body(vec![Value::string("x"), comment("?foo")])]);
-    assert_eq!(parse_html_region(br#"x<?foo"#, false).unwrap(), expected);
+    assert_eq!(parse_html_region(br#"x<?foo"#, false), expected);
 
     // GNU 31.1: (html nil (body nil (p nil "x") (comment nil "?foo?") (p nil "y")))
     assert_eq!(
-        parse_html_region(br#"<p>x</p><?foo?><p>y</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>x</p><?foo?><p>y</p>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             comment("?foo?"),
@@ -571,7 +571,7 @@ fn libxml_parse_html_region_places_non_leading_pis_as_comments() {
     // A PI after an explicit body is a sibling of body.
     // GNU 31.1: (html nil (body nil "x") (comment nil "?foo?"))
     assert_eq!(
-        parse_html_region(br#"<body>x</body><?foo?>"#, false).unwrap(),
+        parse_html_region(br#"<body>x</body><?foo?>"#, false),
         html(vec![body(vec![Value::string("x")]), comment("?foo?")])
     );
 }
@@ -586,7 +586,7 @@ fn libxml_parse_html_region_does_not_rewrite_source_placeholder_comments() {
     //                   (comment nil "neomacs-internal-pi-0")
     //                   (comment nil "?foo?")))
     assert_eq!(
-        parse_html_region(br#"<p>x</p><!--neomacs-internal-pi-0--><?foo?>"#, false).unwrap(),
+        parse_html_region(br#"<p>x</p><!--neomacs-internal-pi-0--><?foo?>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             comment("neomacs-internal-pi-0"),
@@ -605,7 +605,7 @@ fn libxml_parse_html_region_preserves_non_ascii_whitespace_before_prolog() {
     let mut doc = "\u{00A0}".as_bytes().to_vec();
     doc.extend_from_slice(br#"<?foo?><p>x</p>"#);
     assert_eq!(
-        parse_html_region(&doc, false).unwrap(),
+        parse_html_region(&doc, false),
         html(vec![body(vec![
             Value::string("\u{00A0}"),
             comment("?foo?"),
@@ -618,7 +618,7 @@ fn libxml_parse_html_region_preserves_non_ascii_whitespace_before_prolog() {
     let mut doc = "\u{00A0}".as_bytes().to_vec();
     doc.extend_from_slice(br#"<!DOCTYPE html><p>x</p>"#);
     assert_eq!(
-        parse_html_region(&doc, false).unwrap(),
+        parse_html_region(&doc, false),
         html(vec![body(vec![
             Value::string("\u{00A0}"),
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
@@ -627,7 +627,7 @@ fn libxml_parse_html_region_preserves_non_ascii_whitespace_before_prolog() {
 
     // GNU 31.1: (html nil (body nil "x" (p nil "y")))
     assert_eq!(
-        parse_html_region(br#"x<!DOCTYPE html><p>y</p>"#, false).unwrap(),
+        parse_html_region(br#"x<!DOCTYPE html><p>y</p>"#, false),
         html(vec![body(vec![
             Value::string("x"),
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("y")]),
@@ -642,7 +642,7 @@ fn libxml_parse_html_region_preserves_doctype_parse_boundaries() {
     // Removing the DOCTYPE must not join `<` with `b>` into a tag.
     // GNU 31.1: (html nil (body nil (p nil "<b>text")))
     assert_eq!(
-        parse_html_region(br#"<p><<!DOCTYPE html>b>text</p>"#, false).unwrap(),
+        parse_html_region(br#"<p><<!DOCTYPE html>b>text</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -653,7 +653,7 @@ fn libxml_parse_html_region_preserves_doctype_parse_boundaries() {
     // Nor may it join `&am` with `p;` into an entity.
     // GNU 31.1: (html nil (body nil (p nil "&amp;")))
     assert_eq!(
-        parse_html_region(br#"<p>&am<!DOCTYPE html>p;</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>&am<!DOCTYPE html>p;</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -664,7 +664,7 @@ fn libxml_parse_html_region_preserves_doctype_parse_boundaries() {
     // Plain text on both sides still coalesces.
     // GNU 31.1: (html nil (body nil (p nil "ab")))
     assert_eq!(
-        parse_html_region(br#"<p>a<!DOCTYPE html>b</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>a<!DOCTYPE html>b</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -675,7 +675,7 @@ fn libxml_parse_html_region_preserves_doctype_parse_boundaries() {
     // A tag after the dropped DOCTYPE is still parsed as a tag.
     // GNU 31.1: (html nil (body nil (p nil "a" (b nil "c"))))
     assert_eq!(
-        parse_html_region(br#"<p>a<!DOCTYPE html><b>c</b></p>"#, false).unwrap(),
+        parse_html_region(br#"<p>a<!DOCTYPE html><b>c</b></p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -691,7 +691,7 @@ fn libxml_parse_html_region_coalesces_adjacent_text_like_libxml2() {
 
     // GNU 31.1: (html nil (body nil "hellox"))
     assert_eq!(
-        parse_html_region(br#"hello<body>x</body>"#, false).unwrap(),
+        parse_html_region(br#"hello<body>x</body>"#, false),
         html(vec![body(vec![Value::string("hellox")])])
     );
 }
@@ -703,7 +703,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // Inside elements whitespace is content.
     // GNU 31.1: (html nil (body nil (div nil " ")))
     assert_eq!(
-        parse_html_region(br#"<div> </div>"#, false).unwrap(),
+        parse_html_region(br#"<div> </div>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("div"),
             Value::NIL,
@@ -714,7 +714,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // Whitespace between top-level elements is content.
     // GNU 31.1: (html nil (body nil (div nil "a") " " (div nil "b")))
     assert_eq!(
-        parse_html_region(br#"<div>a</div> <div>b</div>"#, false).unwrap(),
+        parse_html_region(br#"<div>a</div> <div>b</div>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("div"), Value::NIL, Value::string("a"),]),
             Value::string(" "),
@@ -725,7 +725,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // Whitespace between inline elements is content.
     // GNU 31.1: (html nil (body nil (p nil (b nil "a") " " (i nil "b"))))
     assert_eq!(
-        parse_html_region(br#"<p><b>a</b> <i>b</i></p>"#, false).unwrap(),
+        parse_html_region(br#"<p><b>a</b> <i>b</i></p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -743,19 +743,19 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
         Value::string("x"),
     ])])]);
     assert_eq!(
-        parse_html_region(br#"   <p>x</p>"#, false).unwrap(),
+        parse_html_region(br#"   <p>x</p>"#, false),
         expected
     );
     assert_eq!(
-        parse_html_region(br#"<p>x</p>   "#, false).unwrap(),
+        parse_html_region(br#"<p>x</p>   "#, false),
         expected
     );
-    assert_eq!(parse_html_region(br#"   "#, false).unwrap(), Value::NIL);
+    assert_eq!(parse_html_region(br#"   "#, false), Value::NIL);
 
     // Whitespace around dropped DOCTYPEs stays one text run.
     // GNU 31.1: (html nil (body nil (p nil "a b")))
     assert_eq!(
-        parse_html_region(br#"<p>a<!DOCTYPE html> <!DOCTYPE html>b</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>a<!DOCTYPE html> <!DOCTYPE html>b</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -766,7 +766,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // Newlines inside body are content.
     // GNU 31.1: (html nil (body nil "\n" (p nil "x") "\n"))
     assert_eq!(
-        parse_html_region(b"<html><body>\n<p>x</p>\n</body></html>", false).unwrap(),
+        parse_html_region(b"<html><body>\n<p>x</p>\n</body></html>", false),
         html(vec![body(vec![
             Value::string("\n"),
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
@@ -778,7 +778,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // GNU 31.1: (top nil (html nil (body nil "x")) (comment nil "c"))
     let root = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(b"<html><body>x</body></html>\n<!--c-->", false).unwrap(),
+        parse_html_region(b"<html><body>x</body></html>\n<!--c-->", false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -787,12 +787,12 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
         ])
     );
     assert_eq!(
-        parse_html_region(b"<html><body>x</body></html>\n<!--c-->", true).unwrap(),
+        parse_html_region(b"<html><body>x</body></html>\n<!--c-->", true),
         root
     );
     // GNU 31.1: (top nil (comment nil "c") (html nil (body nil "x")))
     assert_eq!(
-        parse_html_region(b"<!--c-->\n<html><body>x</body></html>", false).unwrap(),
+        parse_html_region(b"<!--c-->\n<html><body>x</body></html>", false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -805,7 +805,7 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
     // trimmed. GNU 31.1:
     // (html nil (body nil (p nil "x") " " (comment nil "c")))
     assert_eq!(
-        parse_html_region(b"<p>x</p> <!--c--> ", false).unwrap(),
+        parse_html_region(b"<p>x</p> <!--c--> ", false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             Value::string(" "),
@@ -820,7 +820,7 @@ fn libxml_parse_html_region_routes_head_tags_after_body_to_body() {
 
     // GNU 31.1: (html nil (body nil (p nil "x") (title nil "T")))
     assert_eq!(
-        parse_html_region(br#"<p>x</p><head><title>T</title></head>"#, false).unwrap(),
+        parse_html_region(br#"<p>x</p><head><title>T</title></head>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             Value::list(vec![Value::symbol("title"), Value::NIL, Value::string("T")]),
@@ -847,7 +847,7 @@ fn libxml_parse_html_region_routes_head_tags_after_body_to_body() {
             br#"<head><title>T</title></head><p>x</p><head><meta></head>"#,
             false
         )
-        .unwrap(),
+        ,
         expected
     );
 }
@@ -858,7 +858,7 @@ fn libxml_parse_html_region_preserves_literal_less_than() {
 
     // GNU 31.1: (html nil (body nil (p nil "a < b")))
     assert_eq!(
-        parse_html_region(br#"<p>a < b</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>a < b</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -868,13 +868,13 @@ fn libxml_parse_html_region_preserves_literal_less_than() {
 
     // GNU 31.1: (html nil (body nil "a < b"))
     assert_eq!(
-        parse_html_region(br#"a < b"#, false).unwrap(),
+        parse_html_region(br#"a < b"#, false),
         html(vec![body(vec![Value::string("a < b")])])
     );
 
     // GNU 31.1: (html nil (body nil (p nil "<")))
     assert_eq!(
-        parse_html_region(br#"<p><</p>"#, false).unwrap(),
+        parse_html_region(br#"<p><</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -884,7 +884,7 @@ fn libxml_parse_html_region_preserves_literal_less_than() {
 
     // GNU 31.1: (html nil (body nil (p nil "1 <2")))
     assert_eq!(
-        parse_html_region(br#"<p>1 <2</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>1 <2</p>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -909,17 +909,17 @@ fn libxml_parse_html_region_drops_whitespace_in_head_context() {
         ]),
     ]);
     assert_eq!(
-        parse_html_region(b"<title>T</title>\n<meta>", false).unwrap(),
+        parse_html_region(b"<title>T</title>\n<meta>", false),
         expected
     );
     assert_eq!(
-        parse_html_region(b"<title>T</title> <meta>", false).unwrap(),
+        parse_html_region(b"<title>T</title> <meta>", false),
         expected
     );
 
     // GNU 31.1: (html nil (head nil (meta nil)))
     assert_eq!(
-        parse_html_region(b"<head>\n<meta></head>", false).unwrap(),
+        parse_html_region(b"<head>\n<meta></head>", false),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -937,7 +937,7 @@ fn libxml_parse_html_region_drops_whitespace_in_head_context() {
             b"<html>\n<head><title>T</title></head>\n<body>x</body>\n</html>",
             false
         )
-        .unwrap(),
+        ,
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -952,7 +952,7 @@ fn libxml_parse_html_region_drops_whitespace_in_head_context() {
 
     // GNU 31.1: (html nil (body nil "x"))
     assert_eq!(
-        parse_html_region(b"<html> <body>x</body> </html>", false).unwrap(),
+        parse_html_region(b"<html> <body>x</body> </html>", false),
         html(vec![body(vec![Value::string("x")])])
     );
 }
@@ -963,7 +963,7 @@ fn libxml_parse_html_region_routes_html_children_into_body() {
 
     // GNU 31.1: (html nil (body nil (b nil "a") " " (i nil "b")))
     assert_eq!(
-        parse_html_region(br#"<html><b>a</b> <i>b</i></html>"#, false).unwrap(),
+        parse_html_region(br#"<html><b>a</b> <i>b</i></html>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("b"), Value::NIL, Value::string("a")]),
             Value::string(" "),
@@ -973,7 +973,7 @@ fn libxml_parse_html_region_routes_html_children_into_body() {
 
     // GNU 31.1: (html nil (body nil (p nil "x")))
     assert_eq!(
-        parse_html_region(br#"<html><p>x</p></html>"#, false).unwrap(),
+        parse_html_region(br#"<html><p>x</p></html>"#, false),
         html(vec![body(vec![Value::list(vec![
             Value::symbol("p"),
             Value::NIL,
@@ -983,13 +983,13 @@ fn libxml_parse_html_region_routes_html_children_into_body() {
 
     // GNU 31.1: (html nil)
     assert_eq!(
-        parse_html_region(br#"<html></html>"#, false).unwrap(),
+        parse_html_region(br#"<html></html>"#, false),
         Value::list(vec![Value::symbol("html"), Value::NIL])
     );
 
     // GNU 31.1: (html nil (body nil (b nil "a") " "))
     assert_eq!(
-        parse_html_region(br#"<html> <b>a</b> </html>"#, false).unwrap(),
+        parse_html_region(br#"<html> <b>a</b> </html>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("b"), Value::NIL, Value::string("a")]),
             Value::string(" "),
@@ -1013,23 +1013,23 @@ fn libxml_parse_html_region_places_comments_before_head_under_html() {
         ]),
     ]);
     assert_eq!(
-        parse_html_region(b"<html><!--c--><head><title>T</title></head></html>", false).unwrap(),
+        parse_html_region(b"<html><!--c--><head><title>T</title></head></html>", false),
         expected
     );
     assert_eq!(
-        parse_html_region(b"<html><!--c--><head><title>T</title></head></html>", true).unwrap(),
+        parse_html_region(b"<html><!--c--><head><title>T</title></head></html>", true),
         expected
     );
 
     // GNU 31.1: (html nil (comment nil "c"))
     assert_eq!(
-        parse_html_region(b"<html><!--c--></html>", false).unwrap(),
+        parse_html_region(b"<html><!--c--></html>", false),
         Value::list(vec![Value::symbol("html"), Value::NIL, comment("c"),])
     );
 
     // GNU 31.1: (html nil (comment nil "c") (body nil (p nil "x")))
     assert_eq!(
-        parse_html_region(b"<html><!--c--><p>x</p></html>", false).unwrap(),
+        parse_html_region(b"<html><!--c--><p>x</p></html>", false),
         html(vec![
             comment("c"),
             body(vec![Value::list(vec![
@@ -1043,7 +1043,7 @@ fn libxml_parse_html_region_places_comments_before_head_under_html() {
     // A comment after implicit head content stays in head.
     // GNU 31.1: (html nil (head nil (title nil "T") (comment nil "c")))
     assert_eq!(
-        parse_html_region(b"<title>T</title><!--c-->", false).unwrap(),
+        parse_html_region(b"<title>T</title><!--c-->", false),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -1069,7 +1069,7 @@ fn libxml_parse_html_region_places_comments_before_head_under_html() {
         ]),
     ]);
     assert_eq!(
-        parse_html_region(b"<!--c--><head><title>T</title></head>", false).unwrap(),
+        parse_html_region(b"<!--c--><head><title>T</title></head>", false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -1078,7 +1078,7 @@ fn libxml_parse_html_region_places_comments_before_head_under_html() {
         ])
     );
     assert_eq!(
-        parse_html_region(b"<!--c--><head><title>T</title></head>", true).unwrap(),
+        parse_html_region(b"<!--c--><head><title>T</title></head>", true),
         head_only
     );
 }
@@ -1093,7 +1093,7 @@ fn libxml_parse_html_region_strips_a_leading_utf8_bom_like_libxml2() {
     doc.extend_from_slice(br#"<?xml version="1.0"?><html><body>x</body></html>"#);
     let document = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(&doc, false).unwrap(),
+        parse_html_region(&doc, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -1101,7 +1101,7 @@ fn libxml_parse_html_region_strips_a_leading_utf8_bom_like_libxml2() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(&doc, true).unwrap(), document);
+    assert_eq!(parse_html_region(&doc, true), document);
 
     // A second BOM is text, not another encoding signature.
     let mut doc = "\u{FEFF}\u{FEFF}".as_bytes().to_vec();
@@ -1110,11 +1110,11 @@ fn libxml_parse_html_region_strips_a_leading_utf8_bom_like_libxml2() {
         Value::string("\u{FEFF}"),
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
     ])]);
-    assert_eq!(parse_html_region(&doc, false).unwrap(), expected);
+    assert_eq!(parse_html_region(&doc, false), expected);
 
     // A lone BOM has no following content, so libxml2 parses it as text.
     assert_eq!(
-        parse_html_region("\u{FEFF}".as_bytes(), false).unwrap(),
+        parse_html_region("\u{FEFF}".as_bytes(), false),
         html(vec![body(vec![Value::string("\u{FEFF}")])])
     );
 }
@@ -1127,7 +1127,7 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
     let prolog_bare = br#"<?xml version="1.0"?><body>x</body>"#;
     let document = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(prolog_bare, false).unwrap(),
+        parse_html_region(prolog_bare, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -1135,7 +1135,7 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(prolog_bare, true).unwrap(), document);
+    assert_eq!(parse_html_region(prolog_bare, true), document);
 
     // Leading document-level comment.
     let before = br#"<!-- before --><p>x</p>"#;
@@ -1145,7 +1145,7 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
         Value::string("x"),
     ])])]);
     assert_eq!(
-        parse_html_region(before, false).unwrap(),
+        parse_html_region(before, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -1153,7 +1153,7 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
             document.clone(),
         ])
     );
-    assert_eq!(parse_html_region(before, true).unwrap(), document);
+    assert_eq!(parse_html_region(before, true), document);
 
     // A comment after body content stays in <body>, in both modes.
     let after = br#"<p>x</p><!-- after -->"#;
@@ -1161,8 +1161,8 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
         comment(" after "),
     ])]);
-    assert_eq!(parse_html_region(after, false).unwrap(), expected);
-    assert_eq!(parse_html_region(after, true).unwrap(), expected);
+    assert_eq!(parse_html_region(after, false), expected);
+    assert_eq!(parse_html_region(after, true), expected);
 
     // PI comment before the fragment, comment after the body content.
     let pi_after = br#"<?xml?><p>x</p><!-- after -->"#;
@@ -1172,14 +1172,14 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
         comment("?xml?"),
         expected.clone(),
     ]);
-    assert_eq!(parse_html_region(pi_after, false).unwrap(), expected_keep);
-    assert_eq!(parse_html_region(pi_after, true).unwrap(), expected);
+    assert_eq!(parse_html_region(pi_after, false), expected_keep);
+    assert_eq!(parse_html_region(pi_after, true), expected);
 
     // An explicit html root keeps document-level comments around it.
     let html_root = br#"<!-- a --><html><body>x</body></html><!-- b -->"#;
     let root = html(vec![body(vec![Value::string("x")])]);
     assert_eq!(
-        parse_html_region(html_root, false).unwrap(),
+        parse_html_region(html_root, false),
         Value::list(vec![
             Value::symbol("top"),
             Value::NIL,
@@ -1188,14 +1188,14 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
             comment(" b "),
         ])
     );
-    assert_eq!(parse_html_region(html_root, true).unwrap(), root);
+    assert_eq!(parse_html_region(html_root, true), root);
 
     // Comments without a root element produce nil.
     assert_eq!(
-        parse_html_region(br#"<!-- c -->"#, false).unwrap(),
+        parse_html_region(br#"<!-- c -->"#, false),
         Value::NIL
     );
-    assert_eq!(parse_html_region(br#"<?xml?>"#, false).unwrap(), Value::NIL);
+    assert_eq!(parse_html_region(br#"<?xml?>"#, false), Value::NIL);
 }
 
 #[test]
@@ -1214,8 +1214,8 @@ fn libxml_parse_html_region_places_head_comments_like_libxml2() {
             comment(" c "),
         ]),
     ]);
-    assert_eq!(parse_html_region(title_comment, false).unwrap(), expected);
-    assert_eq!(parse_html_region(title_comment, true).unwrap(), expected);
+    assert_eq!(parse_html_region(title_comment, false), expected);
+    assert_eq!(parse_html_region(title_comment, true), expected);
 
     // After an explicit </head>, comments are direct <html> children.
     let closed_head = br#"<head></head><!-- c -->"#;
@@ -1225,8 +1225,8 @@ fn libxml_parse_html_region_places_head_comments_like_libxml2() {
         Value::list(vec![Value::symbol("head"), Value::NIL]),
         comment(" c "),
     ]);
-    assert_eq!(parse_html_region(closed_head, false).unwrap(), expected);
-    assert_eq!(parse_html_region(closed_head, true).unwrap(), expected);
+    assert_eq!(parse_html_region(closed_head, false), expected);
+    assert_eq!(parse_html_region(closed_head, true), expected);
 
     let with_body = br#"<head></head><!-- c --><p>x</p>"#;
     let expected = Value::list(vec![
@@ -1240,8 +1240,8 @@ fn libxml_parse_html_region_places_head_comments_like_libxml2() {
             Value::string("x"),
         ])]),
     ]);
-    assert_eq!(parse_html_region(with_body, false).unwrap(), expected);
-    assert_eq!(parse_html_region(with_body, true).unwrap(), expected);
+    assert_eq!(parse_html_region(with_body, false), expected);
+    assert_eq!(parse_html_region(with_body, true), expected);
 }
 
 #[test]
@@ -1256,13 +1256,13 @@ fn libxml_parse_html_region_keeps_explicit_empty_body_and_after_body_nodes() {
         body(Vec::new()),
     ]);
     assert_eq!(
-        parse_html_region(br#"<head></head><body></body>"#, false).unwrap(),
+        parse_html_region(br#"<head></head><body></body>"#, false),
         expected
     );
 
     // GNU 31.1: (html nil (body nil))
     assert_eq!(
-        parse_html_region(br#"<body></body>"#, false).unwrap(),
+        parse_html_region(br#"<body></body>"#, false),
         html(vec![body(Vec::new())])
     );
 
@@ -1270,17 +1270,17 @@ fn libxml_parse_html_region_keeps_explicit_empty_body_and_after_body_nodes() {
     // GNU 31.1: (html nil (body nil "x") (comment nil " after "))
     let expected = html(vec![body(vec![Value::string("x")]), comment(" after ")]);
     assert_eq!(
-        parse_html_region(br#"<body>x</body><!-- after -->"#, false).unwrap(),
+        parse_html_region(br#"<body>x</body><!-- after -->"#, false),
         expected
     );
     assert_eq!(
-        parse_html_region(br#"<body>x</body><!-- after -->"#, true).unwrap(),
+        parse_html_region(br#"<body>x</body><!-- after -->"#, true),
         expected
     );
 
     // GNU 31.1: (html nil (body nil "x") (p nil "y"))
     assert_eq!(
-        parse_html_region(br#"<body>x</body><p>y</p>"#, false).unwrap(),
+        parse_html_region(br#"<body>x</body><p>y</p>"#, false),
         html(vec![
             body(vec![Value::string("x")]),
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("y")]),
@@ -1290,7 +1290,7 @@ fn libxml_parse_html_region_keeps_explicit_empty_body_and_after_body_nodes() {
     // A comment inside body stays there; one after </body> moves out.
     // GNU 31.1: (html nil (body nil (comment nil " in ")) (comment nil " out "))
     assert_eq!(
-        parse_html_region(br#"<body><!-- in --></body><!-- out -->"#, false).unwrap(),
+        parse_html_region(br#"<body><!-- in --></body><!-- out -->"#, false),
         html(vec![body(vec![comment(" in ")]), comment(" out ")])
     );
 
@@ -1303,14 +1303,14 @@ fn libxml_parse_html_region_keeps_explicit_empty_body_and_after_body_nodes() {
         comment(" after "),
     ]);
     assert_eq!(
-        parse_html_region(br#"<head></head><body></body><!-- after -->"#, false).unwrap(),
+        parse_html_region(br#"<head></head><body></body><!-- after -->"#, false),
         expected
     );
 
     // A second explicit body is a sibling, not merged into the first.
     // GNU 31.1: (html nil (body nil "x") (body nil "y"))
     assert_eq!(
-        parse_html_region(br#"<body>x</body><body>y</body>"#, false).unwrap(),
+        parse_html_region(br#"<body>x</body><body>y</body>"#, false),
         html(vec![
             body(vec![Value::string("x")]),
             body(vec![Value::string("y")]),
@@ -1321,7 +1321,7 @@ fn libxml_parse_html_region_keeps_explicit_empty_body_and_after_body_nodes() {
     // implicit body and after-body mode is not entered.
     // GNU 31.1: (html nil (body nil (p nil "x") "y" (p nil "z")))
     assert_eq!(
-        parse_html_region(br#"<p>x</p><body>y</body><p>z</p>"#, false).unwrap(),
+        parse_html_region(br#"<p>x</p><body>y</body><p>z</p>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             Value::string("y"),
@@ -1340,17 +1340,17 @@ fn libxml_parse_html_region_preserves_explicit_head_and_body_attributes() {
     // GNU 31.1: (html nil (body ((id . "main"))))
     let expected = html(vec![Value::list(vec![Value::symbol("body"), id("main")])]);
     assert_eq!(
-        parse_html_region(br#"<body id="main"></body>"#, false).unwrap(),
+        parse_html_region(br#"<body id="main"></body>"#, false),
         expected
     );
     assert_eq!(
-        parse_html_region(br#"<body id="main"></body>"#, true).unwrap(),
+        parse_html_region(br#"<body id="main"></body>"#, true),
         expected
     );
 
     // GNU 31.1: (html nil (head ((id . "h")) (title nil "T")))
     assert_eq!(
-        parse_html_region(br#"<head id="h"><title>T</title></head>"#, false).unwrap(),
+        parse_html_region(br#"<head id="h"><title>T</title></head>"#, false),
         html(vec![Value::list(vec![
             Value::symbol("head"),
             id("h"),
@@ -1360,7 +1360,7 @@ fn libxml_parse_html_region_preserves_explicit_head_and_body_attributes() {
 
     // GNU 31.1: (html nil (head ((id . "h"))) (body ((id . "main"))))
     assert_eq!(
-        parse_html_region(br#"<head id="h"></head><body id="main"></body>"#, false).unwrap(),
+        parse_html_region(br#"<head id="h"></head><body id="main"></body>"#, false),
         html(vec![
             Value::list(vec![Value::symbol("head"), id("h")]),
             Value::list(vec![Value::symbol("body"), id("main")]),
@@ -1369,7 +1369,7 @@ fn libxml_parse_html_region_preserves_explicit_head_and_body_attributes() {
 
     // GNU 31.1: (html nil (body ((id . "main")) "x") (comment nil " after "))
     assert_eq!(
-        parse_html_region(br#"<body id="main">x</body><!-- after -->"#, false).unwrap(),
+        parse_html_region(br#"<body id="main">x</body><!-- after -->"#, false),
         html(vec![
             Value::list(vec![Value::symbol("body"), id("main"), Value::string("x"),]),
             comment(" after "),
@@ -1379,7 +1379,7 @@ fn libxml_parse_html_region_preserves_explicit_head_and_body_attributes() {
     // A body tag after content merges and its attributes are not used.
     // GNU 31.1: (html nil (body nil (p nil "x") "y"))
     assert_eq!(
-        parse_html_region(br#"<p>x</p><body id="main">y</body>"#, false).unwrap(),
+        parse_html_region(br#"<p>x</p><body id="main">y</body>"#, false),
         html(vec![body(vec![
             Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
             Value::string("y"),
@@ -1398,8 +1398,8 @@ fn libxml_parse_html_region_keeps_nested_comments_when_discarding() {
         comment(" inner "),
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
     ])]);
-    assert_eq!(parse_html_region(nested, false).unwrap(), expected);
-    assert_eq!(parse_html_region(nested, true).unwrap(), expected);
+    assert_eq!(parse_html_region(nested, false), expected);
+    assert_eq!(parse_html_region(nested, true), expected);
 }
 
 #[test]
@@ -1413,8 +1413,8 @@ fn libxml_parse_html_region_stops_doctype_at_first_gt_like_libxml2() {
         Value::string("b\">"),
         Value::list(vec![Value::symbol("p"), Value::NIL, Value::string("x")]),
     ])]);
-    assert_eq!(parse_html_region(quoted, false).unwrap(), expected);
-    assert_eq!(parse_html_region(quoted, true).unwrap(), expected);
+    assert_eq!(parse_html_region(quoted, false), expected);
+    assert_eq!(parse_html_region(quoted, true), expected);
 }
 
 #[test]
@@ -1433,8 +1433,8 @@ fn libxml_parse_html_region_preserves_rcdata_in_title_and_textarea() {
             Value::string("a < b &"),
         ]),
     ])]);
-    assert_eq!(parse_html_region(title, false).unwrap(), expected);
-    assert_eq!(parse_html_region(title, true).unwrap(), expected);
+    assert_eq!(parse_html_region(title, false), expected);
+    assert_eq!(parse_html_region(title, true), expected);
 
     // GNU 31.1 oracle: (html nil (body nil (textarea nil "a < b &")))
     let textarea = br#"<html><body><textarea>a < b &amp;</textarea></body></html>"#;
@@ -1443,8 +1443,8 @@ fn libxml_parse_html_region_preserves_rcdata_in_title_and_textarea() {
         Value::NIL,
         Value::string("a < b &"),
     ])])]);
-    assert_eq!(parse_html_region(textarea, false).unwrap(), expected);
-    assert_eq!(parse_html_region(textarea, true).unwrap(), expected);
+    assert_eq!(parse_html_region(textarea, false), expected);
+    assert_eq!(parse_html_region(textarea, true), expected);
 }
 
 #[test]
