@@ -1069,6 +1069,25 @@ fn resolve_buffer_designator_in_manager(
     }
 }
 
+/// The buffer and the byte range of a checked region; None without a buffer.
+fn checked_char_region_in_manager<'a>(
+    buffers: &'a BufferManager,
+    buffer_id: Option<BufferId>,
+    start: LispCharPos1,
+    end: LispCharPos1,
+    start_arg: Value,
+    end_arg: Value,
+) -> Result<Option<(&'a Buffer, EmacsByteRange)>, Flow> {
+    let Some(buf) = buffer_id.and_then(|id| buffers.get(id)) else {
+        return Ok(None);
+    };
+    validate_accessible_lisp_range(buf, start, end, vec![start_arg, end_arg])?;
+    Ok(Some((
+        buf,
+        accessible_lisp_range_to_byte_range(buf, start, end),
+    )))
+}
+
 fn checked_buffer_slice_for_char_region_in_manager(
     buffers: &BufferManager,
     buffer_id: Option<BufferId>,
@@ -1077,32 +1096,15 @@ fn checked_buffer_slice_for_char_region_in_manager(
     start_arg: Value,
     end_arg: Value,
 ) -> Result<neovm_value::heap_types::LispString, Flow> {
-    let Some(buffer_id) = buffer_id else {
-        return Ok(neovm_value::heap_types::LispString::from_utf8(""));
-    };
-    let Some(buf) = buffers.get(buffer_id) else {
-        return Ok(neovm_value::heap_types::LispString::from_utf8(""));
-    };
-
-    let point_min = buf.point_min_lisp_char_pos().as_i64();
-    let point_max = buf.point_max_lisp_char_pos().as_i64();
-    if start.as_i64() < point_min
-        || start.as_i64() > point_max
-        || end.as_i64() < point_min
-        || end.as_i64() > point_max
-    {
-        return Err(signal(
-            LispCondition::ArgsOutOfRange,
-            vec![start_arg, end_arg],
-        ));
-    }
-
     // Issue #131: return the byte-faithful buffer substring as a `LispString`
-    // so `compare-buffer-substrings` can compare real Emacs characters (eight-bit
-    // and PUA glyphs stay distinct) instead of routing through a lossy/storage
-    // Rust string.
-    let byte_range = accessible_lisp_range_to_byte_range(buf, start, end);
-    Ok(buf.buffer_substring_lisp_string_range(byte_range))
+    // so callers see real Emacs characters (eight-bit and PUA glyphs stay
+    // distinct) instead of routing through a lossy/storage Rust string.
+    let region =
+        checked_char_region_in_manager(buffers, buffer_id, start, end, start_arg, end_arg)?;
+    Ok(region.map_or_else(
+        || neovm_value::heap_types::LispString::from_utf8(""),
+        |(buf, byte_range)| buf.buffer_substring_lisp_string_range(byte_range),
+    ))
 }
 
 fn checked_buffer_substring_for_char_region_in_manager(
@@ -1147,58 +1149,6 @@ fn checked_buffer_substring_for_char_region_in_manager(
     };
     let chars = CharPos0::from_lisp(to).saturating_offset_from(CharPos0::from_lisp(from));
     Ok(buffer_slice_value_range_with_chars(buf, byte_range, chars))
-}
-
-fn compare_buffer_substring_strings(
-    left: &neovm_value::heap_types::LispString,
-    right: &neovm_value::heap_types::LispString,
-    fold: impl Fn(u32) -> u32,
-) -> i64 {
-    // Issue #131: compare the two substrings character-by-character over their
-    // exact Emacs bytes (GNU `Fcompare_buffer_substrings` returns the 1-based
-    // char index of the first difference). Eight-bit raw bytes and Private-Use
-    // glyphs stay distinct because each Emacs char is decoded faithfully.
-    let left_bytes = left.as_bytes();
-    let right_bytes = right.as_bytes();
-    let mut lp = 0usize;
-    let mut rp = 0usize;
-    let mut pos = 1i64;
-
-    loop {
-        match (lp < left_bytes.len(), rp < right_bytes.len()) {
-            (true, true) => {
-                let (a_code, a_len) = if left.is_multibyte() {
-                    let (c, n) = neovm_value::emacs_char::string_char(&left_bytes[lp..]);
-                    (c.code(), n)
-                } else {
-                    (neovm_value::emacs_char::unibyte_to_char(left_bytes[lp]), 1)
-                };
-                let (b_code, b_len) = if right.is_multibyte() {
-                    let (c, n) = neovm_value::emacs_char::string_char(&right_bytes[rp..]);
-                    (c.code(), n)
-                } else {
-                    (neovm_value::emacs_char::unibyte_to_char(right_bytes[rp]), 1)
-                };
-                lp += a_len;
-                rp += b_len;
-                // GNU editfns.c:1860-1867 applies the same current canonical
-                // table to both characters. Equal source codes therefore
-                // remain equal; this callback-free comparison need not look
-                // them up, even when an installed table changes their case.
-                if a_code != b_code {
-                    let a = fold(a_code);
-                    let b = fold(b_code);
-                    if a != b {
-                        return if a < b { -pos } else { pos };
-                    }
-                }
-                pos += 1;
-            }
-            (true, false) => return pos,
-            (false, true) => return -pos,
-            (false, false) => return 0,
-        }
-    }
 }
 
 #[doc(hidden)]
@@ -1562,6 +1512,7 @@ pub fn text_char_codes(bytes: &[u8], multibyte: bool) -> Vec<u32> {
 }
 
 #[doc(hidden)]
+mod compare;
 pub mod replace_diff;
 
 /// GNU diffseq change runs, with linear workspace and MAX-COSTS heuristics.
@@ -1646,7 +1597,7 @@ fn compare_buffer_substrings_with_translation(
     let (right_start, right_end) =
         resolve_lisp_range_with_buffer_defaults(buffers, right_buffer, &args[4], &args[5])?;
 
-    let left = checked_buffer_slice_for_char_region_in_manager(
+    let left = checked_char_region_in_manager(
         buffers,
         left_buffer,
         left_start,
@@ -1654,7 +1605,7 @@ fn compare_buffer_substrings_with_translation(
         args[1],
         args[2],
     )?;
-    let right = checked_buffer_slice_for_char_region_in_manager(
+    let right = checked_char_region_in_manager(
         buffers,
         right_buffer,
         right_start,
@@ -1662,8 +1613,13 @@ fn compare_buffer_substrings_with_translation(
         args[4],
         args[5],
     )?;
-    Ok(Value::fixnum(compare_buffer_substring_strings(
-        &left, &right, fold,
+    let (Some((left, left_range)), Some((right, right_range))) = (left, right) else {
+        return Ok(Value::fixnum(0));
+    };
+    Ok(Value::fixnum(compare::compare_ranges(
+        compare::RangeChars::new(left, left_range),
+        compare::RangeChars::new(right, right_range),
+        fold,
     )))
 }
 

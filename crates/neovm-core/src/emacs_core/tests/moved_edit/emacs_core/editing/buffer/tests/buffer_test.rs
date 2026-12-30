@@ -568,3 +568,42 @@ mod overlay_deletion_bulk_order;
 #[cfg(test)]
 #[path = "tsb_boundary_numbers.rs"]
 mod tsb_boundary_numbers;
+
+#[test]
+fn compare_buffer_substrings_across_the_gap_and_encodings() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((a (generate-new-buffer "a")) (b (generate-new-buffer "b")) (u (generate-new-buffer "u"))
+      (head (apply #'concat (make-list 40 "aé日"))) r)
+  (dolist (buffer (list a b))
+    (with-current-buffer buffer (insert head "Straße X" head "tail")))
+  (with-current-buffer u (set-buffer-multibyte nil) (insert "abc" 200 "def"))
+  (with-current-buffer a (goto-char 30) (insert "q") (delete-char -1))
+  (with-current-buffer b (goto-char 122) (insert "q") (delete-char -1))
+  (cl-flet ((cmp (&rest args) (push (apply #'compare-buffer-substrings args) r)))
+    (cmp a nil nil b nil nil)
+    (cmp a 1 125 b 1 nil)
+    (cmp a 1 nil b 1 125)
+    (cmp a 200 4 b 4 200)
+    (cmp a 1 1 b 1 1)
+    (cmp a 2 nil b 5 nil)
+    (cmp a 1 nil b 2 nil)
+    (with-current-buffer b (goto-char 128) (delete-char 1) (insert "x"))
+    (cmp a nil nil b nil nil)
+    (cmp b nil nil a nil nil)
+    (let ((case-fold-search t)) (cmp a nil nil b nil nil))
+    (with-current-buffer b (goto-char 247) (delete-char 1) (insert "e"))
+    (let ((case-fold-search t)) (cmp a nil nil b nil nil) (cmp b nil nil a nil nil))
+    (with-current-buffer a (erase-buffer) (insert "abc" (unibyte-char-to-multibyte 200) "deg"))
+    (cmp a nil nil u nil nil)
+    (cmp u nil nil a nil nil)
+    (cmp a 1 7 u 1 7)
+    (with-current-buffer a (erase-buffer) (insert "abc\310def"))
+    (cmp a nil nil u nil nil))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (0 -125 125 0 0 -117 -1 0 0 0 247 -247 7 -7 0 0)"
+    );
+}
