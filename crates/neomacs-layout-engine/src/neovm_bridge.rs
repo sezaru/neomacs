@@ -3831,6 +3831,11 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
         }
     }
 
+    pub(crate) fn begins_a_line(&self, charpos: i64) -> bool {
+        let pos = self.charpos_to_bytepos(charpos);
+        pos <= self.begv() || self.byte_at(pos - 1) == Some(b'\n')
+    }
+
     /// Whether `pos` is inside of a line that is shown above it too. Hidden
     /// text before `pos` leaves open whether it is.
     pub(crate) fn continues_shown_line_at(&self, pos: i64) -> bool {

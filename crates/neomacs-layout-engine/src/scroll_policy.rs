@@ -13,7 +13,8 @@
 //! that sets them gets [`ScrollPolicy::Recenter`] here instead of the
 //! fractional placement GNU would use.
 
-use neovm_core::window::ScrollMargin;
+use neovm_core::buffer::LispCharPos1;
+use neovm_core::window::{DisplayRowSnapshot, ScrollMargin};
 
 /// GNU `SCROLL_LIMIT` (src/xdisp.c:19349): a `scroll-conservatively` above this
 /// never recenters — redisplay then always scrolls minimally.
@@ -218,6 +219,88 @@ impl ScrollPolicy {
             // "Set the window start half the height of the window backward
             // from point." (xdisp.c:21186)
             _ => (rows / 2).max(0),
+        }
+    }
+}
+
+/// The part of a window that GNU's `recenter:` leaves above point, as
+/// `move_it_vertically_backward` (src/xdisp.c) measures it. That goes back by
+/// lines of text first. If those do not reach far enough, up to two thirds of a
+/// line may be missing. If they reach too far, because some take several rows,
+/// it comes down again to the row at that height.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HalfWindow {
+    height: i64,
+    window_height: i64,
+    line_height: i64,
+}
+
+impl HalfWindow {
+    /// `None` for a window of less than two lines.
+    pub(crate) fn new(window_height: i64, line_height: i64) -> Option<Self> {
+        let height = window_height / 2;
+        (line_height > 0 && height >= line_height).then_some(Self {
+            height,
+            window_height,
+            line_height,
+        })
+    }
+
+    fn may_be_missing(self, line_height: i64) -> i64 {
+        self.window_height.min(line_height.saturating_mul(2) / 3)
+    }
+
+    /// Rows of the default height above point: when each line takes one, and
+    /// when some take more.
+    pub(crate) fn rows(self) -> (i64, i64) {
+        let rows = self.height / self.line_height;
+        let rest = self.height % self.line_height;
+        (
+            rows + i64::from(rest > self.may_be_missing(self.line_height)),
+            rows + i64::from(rest > 0),
+        )
+    }
+
+    /// The row to put at the top for `point` in `point_row`, which is the first
+    /// one also when it would be above them.
+    pub(crate) fn top_row(
+        self,
+        rows: &[DisplayRowSnapshot],
+        point_row: usize,
+        point: LispCharPos1,
+        begins_a_line: impl Fn(LispCharPos1) -> bool,
+    ) -> usize {
+        let start = |row: usize| rows[row].start_buffer_pos;
+        let first_row_of_line_before = |row: usize, pos: LispCharPos1| {
+            start(row).is_some_and(|start| start < pos && begins_a_line(start))
+                && (row == 0 || start(row - 1) != start(row))
+        };
+        let (mut from, mut pos, mut height) = (point_row, point, self.height);
+        loop {
+            let target = rows[from].y - height;
+            let from_height = rows[from].height;
+            let lines = (height / self.line_height).max(1) as usize;
+            let top = (0..=from)
+                .rev()
+                .filter(|&row| first_row_of_line_before(row, pos))
+                .nth(lines - 1);
+            match top {
+                Some(top) if rows[top].y > target => {
+                    let missing = rows[top].y - target;
+                    let Some(top_pos) = start(top)
+                        .filter(|_| top > 0 && missing > self.may_be_missing(from_height))
+                    else {
+                        return top;
+                    };
+                    (from, pos, height) = (top, top_pos, missing);
+                }
+                Some(top) if target < rows[top].y + from_height => return top,
+                _ => {
+                    return (top.map_or(0, |top| top + 1)..from)
+                        .find(|&row| target < rows[row].y + rows[row].height)
+                        .unwrap_or(from);
+                }
+            }
         }
     }
 }

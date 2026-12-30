@@ -721,66 +721,50 @@ fn measured_recenter_uses_pixel_half_height_on_variable_height_rows() {
     );
 }
 
+/// GNU's `move_it_vertically_backward` lets up to two thirds of a line be
+/// missing above point, but only where lines take one row.
 #[test]
 fn measured_recenter_applies_gnu_two_thirds_row_height_threshold() {
     use neovm_core::window::ScrollMargin;
 
-    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
-    let buf_id = eval.buffer_manager().current_buffer().unwrap().id();
-    let buf_len = {
-        let buf = eval.buffer_manager_mut().get_mut(buf_id).unwrap();
-        buf.insert(&"abcdefghij".repeat(30));
-        buf.point_max_char_pos().get() as i64
-    };
-    let buf = eval.buffer_manager().get(buf_id).unwrap();
-    let access = RustBufferAccess::new(buf);
-    let rows = tall_row_snapshots_with_heights(&[17; 24]);
-
-    // box_height = 400 -> dy = 200. 11 rows = 187px, shortfall 13 > 17*2/3 (11),
-    // so GNU steps back 12 rows (from row 22 -> row 10).
-    let outcome_400 = TextWindowVisibilityRetryRequest::new(
-        &rows,
-        0,
-        0,
-        buf_len,
-        220,
-        240,
-        false,
-        0,
-        400,
-        ScrollPolicy::Recenter,
-        ScrollMargin::from_lisp_values(3, None),
-        None,
-        &access,
-    )
-    .decide();
-    assert_eq!(
-        outcome_400.scroll_down_window_start(),
-        crate::display_row::walk_state::row_next_window_start_charpos(&rows[9])
-    );
-
-    // box_height = 390 -> dy = 195. 11 rows = 187px, shortfall 8 <= 17*2/3 (11),
-    // so GNU stops at 11 rows (from row 22 -> row 11).
-    let outcome_390 = TextWindowVisibilityRetryRequest::new(
-        &rows,
-        0,
-        0,
-        buf_len,
-        220,
-        240,
-        false,
-        0,
-        390,
-        ScrollPolicy::Recenter,
-        ScrollMargin::from_lisp_values(3, None),
-        None,
-        &access,
-    )
-    .decide();
-    assert_eq!(
-        outcome_390.scroll_down_window_start(),
-        crate::display_row::walk_state::row_next_window_start_charpos(&rows[10])
-    );
+    for (text, window_height, last_row_above) in [
+        ("abcdefghi\n", 400, 9),
+        ("abcdefghi\n", 390, 10),
+        ("abcdefghij", 400, 9),
+        ("abcdefghij", 390, 9),
+    ] {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let buf_id = eval.buffer_manager().current_buffer().unwrap().id();
+        let buf_len = {
+            let buf = eval.buffer_manager_mut().get_mut(buf_id).unwrap();
+            buf.insert(&text.repeat(30));
+            buf.point_max_char_pos().get() as i64
+        };
+        let buf = eval.buffer_manager().get(buf_id).unwrap();
+        let access = RustBufferAccess::new(buf);
+        let rows = tall_row_snapshots_with_heights(&[17; 24]);
+        let outcome = TextWindowVisibilityRetryRequest::new(
+            &rows,
+            0,
+            0,
+            buf_len,
+            220,
+            240,
+            false,
+            0,
+            window_height,
+            ScrollPolicy::Recenter,
+            ScrollMargin::from_lisp_values(3, None),
+            None,
+            &access,
+        )
+        .decide();
+        assert_eq!(
+            outcome.scroll_down_window_start(),
+            crate::display_row::walk_state::row_next_window_start_charpos(&rows[last_row_above]),
+            "{text:?} {window_height}"
+        );
+    }
 }
 
 #[test]

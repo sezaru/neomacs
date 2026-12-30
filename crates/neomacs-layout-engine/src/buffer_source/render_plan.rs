@@ -1891,10 +1891,11 @@ impl BufferSourceOutputSetup {
                                 None,
                                 buf_access,
                             )
+                            .with_default_line_height(line_height)
                             .with_recentered_start(start_recentered);
                             (scroll_margin <= 0
                                 || request.point_row_clears_scroll_margins(line_height))
-                                && !request.recentered_point_is_low(line_height)
+                                && !request.recentered_start_moves()
                         });
                 if !point_row_on_screen {
                     // When the walk ran to the bottom of the window, its rows

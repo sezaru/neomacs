@@ -26,8 +26,8 @@ use crate::display_row::walk_state::{
 use crate::display_status_line::ChromeRowRenderServices;
 use crate::neovm_bridge::{ForwardScrollMeasurement, LayoutBufferView, RustBufferAccess};
 use crate::scroll_policy::{
-    ForwardScroll, LineText, PartiallyVisiblePointRow, ScrollPolicy, count_lines_bounded,
-    last_usable_row, line_start_above, line_start_below,
+    ForwardScroll, HalfWindow, LineText, PartiallyVisiblePointRow, ScrollPolicy,
+    count_lines_bounded, last_usable_row, line_start_above, line_start_below,
 };
 use crate::types::{LineWrapMode, WindowParams};
 use crate::viewport_resolution::{
@@ -403,6 +403,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     wrap_mode: LineWrapMode,
     max_row_chars: Option<usize>,
     start_recentered: bool,
+    default_line_height: Option<i64>,
     tall_point_row_context: Option<TallPointRowScrollContext>,
     forward_viewport_measurement: Option<&'a ForwardViewportMeasurement>,
     buf_access: &'a RustBufferAccess<'buf, B>,
@@ -1007,6 +1008,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             wrap_mode: LineWrapMode::Wrap,
             max_row_chars: None,
             start_recentered: false,
+            default_line_height: None,
             tall_point_row_context: None,
             forward_viewport_measurement,
             buf_access,
@@ -1050,7 +1052,14 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         mut self,
         context: TallPointRowScrollContext,
     ) -> Self {
+        self.default_line_height = Some(context.default_line_height);
         self.tall_point_row_context = Some(context);
+        self
+    }
+
+    #[inline]
+    pub(crate) fn with_default_line_height(mut self, line_height: i64) -> Self {
+        self.default_line_height = Some(line_height);
         self
     }
 
@@ -1455,52 +1464,31 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     }
 
     /// Index of the new top row within `self.rows` for a recenter from
-    /// `point_row`, matching GNU `recenter:` (`centering_position =
-    /// window_box_height(w) / 2`, `src/xdisp.c:21208`) and
-    /// `move_it_vertically_backward` (`src/xdisp.c:11386-11433`) when row
-    /// heights are known.
-    ///
-    /// Returns `None` when the target top row is row 0 (no forward advance
-    /// from the current window start).
+    /// `point_row`, by the height of the rows. `None` when that is no later
+    /// start than the current one.
     fn measured_recenter_top_row(&self, point_row: usize, lines_above_point: i64) -> Option<usize> {
-        if matches!(self.scroll_policy, ScrollPolicy::Unlimited) {
+        let line_height = self
+            .default_line_height
+            .unwrap_or(self.rows[point_row].height);
+        let half_window = HalfWindow::new(
+            self.text_area_bottom.saturating_sub(self.text_area_top),
+            line_height,
+        )
+        .filter(|_| !matches!(self.scroll_policy, ScrollPolicy::Unlimited));
+        let Some(half_window) = half_window else {
             let top_row = point_row as i64 - lines_above_point;
             return (top_row > 0).then_some(top_row as usize);
-        }
-        let box_height = self.text_area_bottom.saturating_sub(self.text_area_top);
-        if box_height <= 0 || self.rows[point_row].height <= 0 {
-            let top_row = point_row as i64 - lines_above_point;
-            return (top_row > 0).then_some(top_row as usize);
-        }
-        let dy = box_height / 2;
-        let start_y = self.rows[point_row].y;
-        let mut idx = point_row;
-        while idx > 0 {
-            let moved = start_y.saturating_sub(self.rows[idx].y);
-            let rem = dy - moved;
-            if rem <= 0 {
-                break;
-            }
-            let prev = idx - 1;
-            let prev_h = self.rows[prev].height.max(1);
-            let next_moved = start_y.saturating_sub(self.rows[prev].y);
-            if next_moved <= dy {
-                idx = prev;
-            } else {
-                // GNU `move_it_vertically_backward` (src/xdisp.c:11391-11392):
-                // step back one more row when the remaining shortfall exceeds
-                // min(window_box_height(w), line_height * 2 / 3).
-                if rem > box_height.min(prev_h.saturating_mul(2) / 3) {
-                    idx = prev;
-                }
-                break;
-            }
-        }
-        (idx > 0).then_some(idx)
-    }
-
-    fn middle(&self) -> i64 {
-        self.text_area_top.saturating_add(self.text_area_bottom) / 2
+        };
+        let top_row = half_window.top_row(
+            self.rows,
+            point_row,
+            layout_i64_char_pos_to_lisp_char_pos(self.point_charpos),
+            |start| {
+                self.buf_access
+                    .begins_a_line(crate::coords::lisp_char_pos_to_layout_i64(start))
+            },
+        );
+        (top_row > 0).then_some(top_row)
     }
 
     fn row_of(&self, point: LispCharPos1) -> Option<usize> {
@@ -1511,19 +1499,15 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         })
     }
 
-    fn is_a_line_below_middle(&self, row: usize, line_height: i64) -> bool {
-        self.rows[row].y >= self.middle().saturating_add(line_height)
-    }
-
-    /// Whether taller rows pushed point down from the middle, where the start was
-    /// to put it, so that a layout chooses another one.
-    pub(crate) fn recentered_point_is_low(&self, default_line_height: i64) -> bool {
-        let point = layout_i64_char_pos_to_lisp_char_pos(self.point_charpos);
+    /// Whether the start was to put point in the middle, and a layout moves it
+    /// down because the rows between them are taller or point's lines shorter
+    /// than counted.
+    pub(crate) fn recentered_start_moves(&self) -> bool {
         self.start_recentered
             && !matches!(self.scroll_policy, ScrollPolicy::Unlimited)
             && self
-                .row_of(point)
-                .is_some_and(|row| self.is_a_line_below_middle(row, default_line_height))
+                .row_of(layout_i64_char_pos_to_lisp_char_pos(self.point_charpos))
+                .is_some_and(|row| self.measured_recenter_top_row(row, 0).is_some())
     }
 
     /// A later start when taller rows, such as lines with an image, pushed point
@@ -1537,13 +1521,9 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         if !self.start_recentered || matches!(self.scroll_policy, ScrollPolicy::Unlimited) {
             return None;
         }
-        let line_height = self.tall_point_row_context?.default_line_height;
-        let middle = self.middle();
-        let point_row = self.row_of(point);
-        let top_row = match point_row {
-            Some(row) if self.is_a_line_below_middle(row, line_height) => {
-                self.measured_recenter_top_row(row, 0)?
-            }
+        let middle = self.text_area_top.saturating_add(self.text_area_bottom) / 2;
+        let top_row = match self.row_of(point) {
+            Some(row) => self.measured_recenter_top_row(row, 0)?,
             None if point_beyond_visible_span => self
                 .rows
                 .iter()

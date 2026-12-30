@@ -803,11 +803,90 @@ enum BackwardDisplayScrollOutcome {
     Unavailable,
 }
 
+/// The start that puts `point` `rows` display rows down, or in the middle by the
+/// height of the window when that is what `rows` stand for.
+fn start_above_point(
+    evaluator: &mut neovm_core::emacs_core::Context,
+    buffer_id: neovm_core::buffer::BufferId,
+    window_id: neovm_core::window::WindowId,
+    point: neovm_core::buffer::CharPos0,
+    rows: i64,
+    half_window: Option<crate::scroll_policy::HalfWindow>,
+) -> Option<neovm_core::buffer::CharPos0> {
+    let back = |evaluator: &mut neovm_core::emacs_core::Context, rows| {
+        evaluator.redisplay_start_before_point_by_display_rows(buffer_id, window_id, point, rows)
+    };
+    let half_window = half_window.map(crate::scroll_policy::HalfWindow::rows);
+    let Some((plain, wrapped)) =
+        half_window.filter(|(plain, wrapped)| (*plain - 1..=*wrapped + 1).contains(&rows))
+    else {
+        return back(evaluator, rows);
+    };
+    let start = back(evaluator, plain)?;
+    let takes_a_row_each = || {
+        let buffer = evaluator.buffer_manager().get(buffer_id)?;
+        let line = crate::scroll_policy::line_start_above(
+            point.get() as i64,
+            plain,
+            buffer.point_min_char_pos().get() as i64,
+            &crate::neovm_bridge::RustBufferAccess::new(buffer),
+        );
+        Some(line == start.get() as i64)
+    };
+    if plain == wrapped || takes_a_row_each().unwrap_or(true) {
+        Some(start)
+    } else {
+        back(evaluator, wrapped)
+    }
+}
+
+fn half_window(
+    params: &WindowParams,
+    layout_box: &WindowLayoutBox,
+) -> Option<crate::scroll_policy::HalfWindow> {
+    let policy = crate::scroll_policy::ScrollPolicy::from_window_params(params);
+    crate::scroll_policy::HalfWindow::new(
+        layout_box.body().height.round() as i64,
+        params.char_height.round() as i64,
+    )
+    .filter(|_| !matches!(policy, crate::scroll_policy::ScrollPolicy::Unlimited))
+}
+
+/// Whether a layout of the rows of PAGE, whose start was to put point in the
+/// middle by counting rows, would start further down.
+fn recentered_page_moves(
+    evaluator: &neovm_core::emacs_core::Context,
+    params: &WindowParams,
+    layout_box: &WindowLayoutBox,
+    page: &CursorOnlyReplay,
+) -> bool {
+    let point = crate::coords::layout_i64_char_pos_to_lisp_char_pos(params.point);
+    let rows = &page.body_row_snapshots;
+    let point_row = rows.iter().position(|row| {
+        row.start_buffer_pos
+            .zip(row.end_buffer_pos)
+            .is_some_and(|(start, end)| start <= point && point <= end)
+    });
+    let buffer = evaluator
+        .buffer_manager()
+        .get(neovm_core::buffer::BufferId(params.buffer_id));
+    let (Some(point_row), Some(buffer), Some(half_window)) =
+        (point_row, buffer, half_window(params, layout_box))
+    else {
+        return false;
+    };
+    let access = crate::neovm_bridge::RustBufferAccess::new(buffer);
+    half_window.top_row(rows, point_row, point, |start| {
+        access.begins_a_line(crate::coords::lisp_char_pos_to_layout_i64(start))
+    }) > 0
+}
+
 fn resolve_backward_display_scroll(
     evaluator: &mut neovm_core::emacs_core::Context,
     buffer_id: neovm_core::buffer::BufferId,
     window_id: neovm_core::window::WindowId,
     plan: crate::buffer_source::window_source::BackwardDisplayScrollPlan,
+    half_window: Option<crate::scroll_policy::HalfWindow>,
 ) -> BackwardDisplayScrollOutcome {
     let margin = crate::scroll_policy::top_margin(plan.max_rows, plan.scroll_margin);
     let window_start_pos = neovm_core::buffer::CharPos0::new(plan.window_start.max(0) as usize);
@@ -864,11 +943,13 @@ fn resolve_backward_display_scroll(
 
     // 4. Move backward from `point` by `lines_above_point` visible display
     //    rows (GNU `move_it_vertically_backward`, `src/xdisp.c:19615, 21191-21212`).
-    let Some(resolved) = evaluator.redisplay_start_before_point_by_display_rows(
+    let Some(resolved) = start_above_point(
+        evaluator,
         buffer_id,
         window_id,
         point_pos,
         lines_above_point,
+        half_window,
     ) else {
         return BackwardDisplayScrollOutcome::Unavailable;
     };
@@ -889,6 +970,7 @@ fn resolve_forward_jump(
     buffer_id: neovm_core::buffer::BufferId,
     window_id: neovm_core::window::WindowId,
     jump: crate::buffer_source::window_source::ForwardJumpPlan,
+    half_window: Option<crate::scroll_policy::HalfWindow>,
 ) -> Option<ResolvedWindowStart> {
     let char_pos = |pos: i64| neovm_core::buffer::CharPos0::new(pos.max(0) as usize);
     let distance = evaluator.redisplay_display_rows_between_bounded(
@@ -901,15 +983,16 @@ fn resolve_forward_jump(
     if distance != neovm_core::emacs_core::indent::DisplayRowDistance::ExceedsLimit {
         return None;
     }
-    evaluator
-        .redisplay_start_before_point_by_display_rows(
-            buffer_id,
-            window_id,
-            char_pos(jump.point_charpos),
-            jump.lines_above_point,
-        )
-        .map(|start| ResolvedWindowStart::from_layout_charpos(start.get() as i64))
-        .filter(|start| start.get() > jump.window_start)
+    start_above_point(
+        evaluator,
+        buffer_id,
+        window_id,
+        char_pos(jump.point_charpos),
+        jump.lines_above_point,
+        half_window,
+    )
+    .map(|start| ResolvedWindowStart::from_layout_charpos(start.get() as i64))
+    .filter(|start| start.get() > jump.window_start)
 }
 
 /// The start [`resolve_leaf_window_start`] selected.
@@ -1010,14 +1093,17 @@ fn resolve_leaf_window_start(
     }
 
     let window_id = neovm_core::window::WindowId(params.window_id as u64);
+    let half_window = half_window(params, layout_box);
     if requested_start == RequestedWindowStart::LostItsLine {
         let by_rows = allow_display_motion
             .then(|| {
-                evaluator.redisplay_start_before_point_by_display_rows(
+                start_above_point(
+                    evaluator,
                     buffer_id,
                     window_id,
                     neovm_core::buffer::CharPos0::new(params.point.max(0) as usize),
                     request.recenter_rows_above_point(),
+                    half_window,
                 )
             })
             .flatten();
@@ -1049,9 +1135,9 @@ fn resolve_leaf_window_start(
                     &crate::neovm_bridge::RustBufferAccess::new(buffer),
                 )
             });
-        if let Some(start) =
-            jump.and_then(|jump| resolve_forward_jump(evaluator, buffer_id, window_id, jump))
-        {
+        if let Some(start) = jump.and_then(|jump| {
+            resolve_forward_jump(evaluator, buffer_id, window_id, jump, half_window)
+        }) {
             return LeafWindowStart::measured(start).recentered();
         }
     }
@@ -1072,8 +1158,13 @@ fn resolve_leaf_window_start(
             if !allow_display_motion {
                 return LeafWindowStart::immediate(plan.fallback);
             }
-            let start = match resolve_backward_display_scroll(evaluator, buffer_id, window_id, plan)
-            {
+            let start = match resolve_backward_display_scroll(
+                evaluator,
+                buffer_id,
+                window_id,
+                plan,
+                half_window,
+            ) {
                 BackwardDisplayScrollOutcome::Adjusted(adjusted) => {
                     tracing::debug!(
                         "layout_window_rust: display-row backward-adjusted window_start {} -> {} (point={})",
@@ -5827,7 +5918,9 @@ impl LayoutEngine {
                             DisplayWindowId::new(params.window_id),
                             &prepared_key,
                             params.force_start,
-                        ) {
+                        ) && !(recentered
+                            && recentered_page_moves(evaluator, params, layout_box, &replay))
+                        {
                             if let Some(sources) = sources {
                                 lisp_ledger
                                     .replay_sources
@@ -13831,16 +13924,17 @@ impl LayoutEngine {
                 let resolved_start = if attempt_mode == FrameAttemptMode::ExhaustionSnapshot {
                     fallback_window_start
                 } else {
-                    evaluator
-                        .redisplay_start_before_point_by_display_rows(
-                            buf_id,
-                            window_id,
-                            point,
-                            lines_above_point,
-                        )
-                        .map_or(fallback_window_start, |start| {
-                            ResolvedWindowStart::from_layout_charpos(start.get() as i64)
-                        })
+                    start_above_point(
+                        evaluator,
+                        buf_id,
+                        window_id,
+                        point,
+                        lines_above_point,
+                        half_window(params, layout_box),
+                    )
+                    .map_or(fallback_window_start, |start| {
+                        ResolvedWindowStart::from_layout_charpos(start.get() as i64)
+                    })
                 };
                 tracing::debug!(
                     "layout_window_rust: point-relative placement win={} point={} lines_above={} fallback={} resolved={} remaining={}",

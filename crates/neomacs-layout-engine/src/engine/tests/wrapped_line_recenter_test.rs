@@ -361,6 +361,75 @@ fn recentering_below_tall_lines_puts_point_in_the_middle() {
     }
 }
 
+/// Pixels above point in GNU Emacs 31.2 with lines of 20 pixels, a text area of
+/// 564 by 792 and tall lines of 56, after a jump from the start of the buffer to
+/// each of the lines 150 to 156.
+#[test]
+fn a_jump_leaves_as_much_above_point_as_emacs() {
+    let long = |columns: usize| "x".repeat(columns);
+    let cases: [(&str, String, i64, [i64; 7]); 6] = [
+        ("short", "x\n".repeat(400), 0, [280; 7]),
+        ("two rows", (long(120) + "\n").repeat(300), 0, [300; 7]),
+        ("three rows", (long(220) + "\n").repeat(300), 0, [300; 7]),
+        (
+            "mixed",
+            format!("x\n{}\nx\n", long(120)).repeat(300),
+            0,
+            [300; 7],
+        ),
+        (
+            "tall",
+            "x\n".repeat(400),
+            7,
+            [292, 292, 312, 332, 296, 292, 292],
+        ),
+        (
+            "tall and wrapped",
+            format!("{}\nx\nx\n", long(120)).repeat(100),
+            5,
+            [332, 292, 292, 292, 312, 332, 292],
+        ),
+    ];
+    for (label, text, tall_every, expected) in cases {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 808, 600);
+        realize_test_gui_frame(&mut eval, frame);
+        if tall_every > 0 {
+            eval.eval_str(&format!(
+                "(save-excursion
+                   (goto-char 1)
+                   (let ((line 0))
+                     (while (< (point) (point-max))
+                       (end-of-line)
+                       (if (= 0 (mod line {tall_every}))
+                           (put-text-property (point) (1+ (point)) 'line-height 56))
+                       (forward-line 1)
+                       (setq line (1+ line)))))"
+            ))
+            .expect(label);
+        }
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        let above = (150..157).map(|line| {
+            eval.eval_str("(progn (goto-char 1) (set-window-start nil 1))")
+                .unwrap();
+            engine.layout_frame_rust(&mut eval, frame);
+            let point = eval
+                .eval_str(&format!("(progn (forward-line {line}) (point))"))
+                .unwrap()
+                .as_fixnum()
+                .unwrap();
+            engine.layout_frame_rust(&mut eval, frame);
+            let rows = text_rows(&eval, frame, window);
+            row_starting_at(&rows, point).map(|row| rows[row].y - rows[0].y)
+        });
+        assert_eq!(
+            above.collect::<Vec<_>>(),
+            expected.map(Some),
+            "{label}, columns {}",
+            row_columns(&text_rows(&eval, frame, window))
+        );
+    }
+}
+
 #[test]
 fn forced_start_above_wrapped_lines_moves_point_into_the_window() {
     // GNU `redisplay_window`'s force_start branch keeps a start set with
