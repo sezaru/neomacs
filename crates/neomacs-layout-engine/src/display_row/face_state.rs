@@ -1910,10 +1910,14 @@ impl DisplayRowActiveFaceState {
         let face_metrics = self.metrics();
         // Only the first displayed character sizes this cursor slot. The source
         // renders raw-byte and other non-Unicode characters as octal escapes,
-        // whose first glyph is '\\'.
+        // whose first glyph is '\\', and a newline as the space that ends its row.
         EmacsTextSlice::from_lisp_string(replacement)
             .decode_first()
-            .map(|(character, _)| character.as_rust_char().unwrap_or('\\'))
+            .map(|(character, _)| match character.as_rust_char() {
+                Some('\n') => ' ',
+                Some(ch) => ch,
+                None => '\\',
+            })
             .map(|ch| self.advance_for_char(font_metrics, ch, face_metrics.char_width()))
             .unwrap_or_else(|| face_metrics.char_width().max(1.0))
     }

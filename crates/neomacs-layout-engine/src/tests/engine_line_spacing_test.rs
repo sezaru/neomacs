@@ -1195,6 +1195,58 @@ fn a_composed_display_string_takes_the_place_of_one_character() {
     }
 }
 
+/// Point on a character displayed as a newline: the cursor is as wide as the
+/// space that ends the row.  Column, row and width are from GNU 31.2; widths
+/// below one column are in pixels.
+#[test]
+fn the_cursor_on_a_newline_of_a_display_string_is_as_wide_as_a_space() {
+    let label =
+        "(put-text-property 5 6 'display \"Me \\n\") (put-text-property 6 7 'display \"\\n\")";
+    let newline = "(put-text-property 6 7 'display \"\\n\")";
+    for (setup, point, column, row, width) in [
+        (label, 5, 0, 1, None),
+        (label, 6, 0, 2, None),
+        (label, 7, 0, 3, None),
+        (newline, 6, 1, 1, None),
+        (newline, 7, 0, 2, None),
+        ("(setq cursor-type '(bar . 0))", 6, 1, 1, Some(0)),
+        ("(setq cursor-type '(bar . 1))", 6, 1, 1, Some(1)),
+        ("(setq cursor-type '(bar . 20))", 6, 1, 1, None),
+    ] {
+        let (mut eval, frame, _, window) = incr_editing_frame("one\nClaude\ntwo\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!("(progn {setup} (goto-char 1))"))
+            .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let mut cursor = |eval: &mut neovm_core::emacs_core::Context, point: i64| {
+            eval.eval_str(&format!("(goto-char {point})")).unwrap();
+            engine.layout_frame_rust(eval, frame);
+            let cursor = eval
+                .frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap()
+                .phys_cursor
+                .clone()
+                .unwrap();
+            (cursor.x, cursor.row, cursor.width)
+        };
+        let start = cursor(&mut eval, 1);
+        let char_width = cursor(&mut eval, 2).0 - start.0;
+        assert_eq!(
+            cursor(&mut eval, point),
+            (
+                start.0 + column * char_width,
+                start.1 + row,
+                width.unwrap_or(char_width)
+            ),
+            "{setup} at {point}"
+        );
+    }
+}
+
 /// A `display` property on the first character of hidden text is shown, and
 /// the text behind it stays hidden.  Cursor column and row are from GNU 31.2.
 #[test]
