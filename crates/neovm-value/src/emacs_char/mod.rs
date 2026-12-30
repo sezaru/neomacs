@@ -1237,6 +1237,9 @@ pub(crate) fn position_conversion_scan_steps_for_test() -> usize {
     POSITION_CONVERSION_SCAN_STEPS.with(std::cell::Cell::get)
 }
 
+/// The distance, in characters, that is walked without counting blocks first.
+const NEAR_CHARS: usize = 8;
+
 /// Convert a character index to a byte offset.
 ///
 /// Returns the byte position of the `char_idx`-th character (0-based).
@@ -1254,7 +1257,9 @@ pub fn char_to_byte_pos(bytes: &[u8], char_idx: usize) -> usize {
     let mut remaining = char_idx;
     let mut base = 0usize;
     const BLOCK: usize = 64;
-    while base + BLOCK <= bytes.len() {
+    // A walk along a string asks for the character next to the last one:
+    // counting a block costs more than reaching that one.
+    while remaining > NEAR_CHARS && base + BLOCK <= bytes.len() {
         let leads = count_lead_bytes(&bytes[base..base + BLOCK]);
         if leads >= remaining {
             break;
@@ -1301,7 +1306,7 @@ pub(crate) fn char_to_byte_pos_from_end(bytes: &[u8], chars_before_end: usize) -
     let mut remaining = chars_before_end;
     let mut end = bytes.len();
     const BLOCK: usize = 64;
-    while end >= BLOCK {
+    while remaining > NEAR_CHARS && end >= BLOCK {
         let leads = count_lead_bytes(&bytes[end - BLOCK..end]);
         if leads >= remaining {
             break;

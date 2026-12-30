@@ -913,3 +913,29 @@ fn raw_byte_conversions_match_the_per_character_definition_at_every_length() {
         assert_eq!(str_as_unibyte(&mixed), unibyte);
     }
 }
+
+#[test]
+fn char_positions_near_an_end_match_a_plain_walk() {
+    let text = "a\u{e9}\u{65e5}b\u{1f600}c".repeat(40);
+    let starts: Vec<usize> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([text.len()])
+        .collect();
+    let chars = starts.len() - 1;
+    for from in [0, 1, 7, 100, chars - 3] {
+        for (distance, &start) in starts[from..].iter().enumerate() {
+            let bytes = &text.as_bytes()[starts[from]..];
+            assert_eq!(char_to_byte_pos(bytes, distance), start - starts[from]);
+        }
+        for distance in 0..=from {
+            let bytes = &text.as_bytes()[..starts[from]];
+            assert_eq!(
+                char_to_byte_pos_from_end(bytes, distance),
+                starts[from - distance]
+            );
+        }
+    }
+    assert_eq!(char_to_byte_pos(b"ab", 5), 2);
+    assert_eq!(char_to_byte_pos_from_end(b"ab", 5), 0);
+}
