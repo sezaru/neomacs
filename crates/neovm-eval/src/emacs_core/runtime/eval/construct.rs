@@ -1981,6 +1981,8 @@ impl Context {
                     );
                     obarray.install_buffer_objfwd(id, fwd);
                 }
+                // Only `set-buffer-multibyte' may change it.
+                obarray.set_constant("enable-multibyte-characters");
             }
             // Build the buffer slot schema and publish its value-layer
             // `SlotMeta` registry before any value-layer slot reader runs.

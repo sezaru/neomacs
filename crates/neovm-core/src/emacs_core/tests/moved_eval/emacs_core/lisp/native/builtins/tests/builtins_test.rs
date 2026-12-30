@@ -21268,3 +21268,36 @@ fn get_buffer_create_refuses_an_empty_name() {
          (error \"Empty string for buffer name is not allowed\") nil)"
     );
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn only_set_buffer_multibyte_changes_enable_multibyte_characters() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+          (list
+           (mapcar
+            (lambda (form)
+              (condition-case err (eval form t)
+                (setting-constant (cdr err))))
+            '((set 'enable-multibyte-characters nil)
+              (setq enable-multibyte-characters nil)
+              (set-default 'enable-multibyte-characters nil)
+              (let ((enable-multibyte-characters nil)) enable-multibyte-characters)
+              (funcall (byte-compile '(lambda () (setq enable-multibyte-characters nil))))
+              (make-local-variable 'enable-multibyte-characters)
+              (makunbound 'enable-multibyte-characters)))
+           (default-value 'enable-multibyte-characters)
+           enable-multibyte-characters
+           (progn (set-buffer-multibyte nil) enable-multibyte-characters)
+           (progn (kill-all-local-variables) enable-multibyte-characters)
+           (progn (set-buffer-multibyte t) enable-multibyte-characters)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((enable-multibyte-characters) (enable-multibyte-characters) \
+         (enable-multibyte-characters) (enable-multibyte-characters) \
+         (enable-multibyte-characters) (enable-multibyte-characters) \
+         (enable-multibyte-characters)) t t nil nil t)"
+    );
+}
