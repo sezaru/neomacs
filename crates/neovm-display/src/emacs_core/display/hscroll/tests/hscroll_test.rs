@@ -542,10 +542,9 @@ fn post_layout_decision_leaves_the_line_number_out_of_a_hidden_point() {
         (22, 19),
     ] {
         let (mut ctx, frame_id, window_id) = post_layout_context();
-        ctx.frame_manager_mut()
-            .get_mut(frame_id)
-            .expect("frame")
-            .char_width = 10.0;
+        let frame = ctx.frame_manager_mut().get_mut(frame_id).expect("frame");
+        frame.char_width = 10.0;
+        frame.set_window_system(Some(neovm_value::value::Value::symbol("neo")));
         ctx.set_variable("hscroll-margin", neovm_value::value::Value::fixnum(2));
         ctx.set_variable("hscroll-step", neovm_value::value::Value::fixnum(1));
         let buffer_id = ctx.edit.buffers.current_buffer().expect("buffer").id();
