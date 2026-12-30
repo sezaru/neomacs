@@ -84,3 +84,74 @@ fn call_process_opens_output_files_before_the_program_starts_like_gnu() {
         )
     );
 }
+
+#[test]
+fn child_processes_receive_text_in_the_coding_system_for_sending_like_gnu() {
+    let src = r#"(let* ((coding-system-for-read 'no-conversion)
+       (text "a\u00e9\u65e5\n")
+       (arguments (lambda ()
+                    (with-temp-buffer
+                      (call-process "printf" nil t nil "%s" text)
+                      (buffer-string))))
+       (input (lambda ()
+                (with-temp-buffer
+                  (insert text)
+                  (call-process-region (point-min) (point-max) "cat" t t)
+                  (buffer-string))))
+       (process (lambda (coding)
+                  (with-temp-buffer
+                    (let ((process (make-process :name "p" :buffer (current-buffer)
+                                                 :command (list "printf" "%s" text)
+                                                 :connection-type 'pipe
+                                                 :sentinel #'ignore :coding coding)))
+                      (while (accept-process-output process 1)))
+                    (buffer-string))))
+       (all (lambda (coding)
+              (mapcar (lambda (output) (string-to-list (string-to-unibyte output)))
+                      (list (funcall arguments) (funcall input)
+                            (funcall process coding))))))
+  (list
+   (mapcar (lambda (coding)
+             (let ((coding-system-for-write coding)) (funcall all nil)))
+           '(windows-1252 iso-8859-15-dos gbk utf-16le utf-8-dos nil))
+   (let ((default-process-coding-system '(utf-8 . gbk-dos))) (funcall all nil))
+   (let ((process-coding-system-alist
+          '(("printf" . (nil . gbk)) ("cat" . (nil . euc-jp)))))
+     (funcall all nil))
+   (let ((coding-system-for-write 'latin-1)
+         (last-coding-system-used 'unset))
+     (call-process "true" nil nil nil text)
+     last-coding-system-used)))"#;
+    assert_eq!(
+        eval(src),
+        concat!(
+            "OK ((",
+            "((97 233 32 10) (97 233 32 10) (97 233 32 10))",
+            " ((97 233 32 13 10) (97 233 32 13 10) (97 233 32 13 10))",
+            " ((97 168 166 200 213 10) (97 168 166 200 213 10) (97 168 166 200 213 10))",
+            " ((97 195 169 230 151 165 10) (97 0 233 0 229 101 10 0) (97))",
+            " ((97 195 169 230 151 165 13 10) (97 195 169 230 151 165 13 10)",
+            " (97 195 169 230 151 165 13 10))",
+            " ((97 195 169 230 151 165 10) (97 195 169 230 151 165 10)",
+            " (97 195 169 230 151 165 10)))",
+            " ((97 168 166 200 213 13 10) (97 168 166 200 213 13 10) (97 168 166 200 213 13 10))",
+            " ((97 168 166 200 213 10) (97 143 171 177 198 252 10) (97 168 166 200 213 10))",
+            " unset)"
+        )
+    );
+}
+
+#[test]
+fn process_arguments_end_at_the_first_nul_byte_like_gnu() {
+    let src = r#"(list
+  (with-temp-buffer
+    (call-process "printf" nil t nil "%s|" "a\0b" "c")
+    (buffer-string))
+  (with-temp-buffer
+    (let ((process (make-process :name "p" :buffer (current-buffer)
+                                 :command '("printf" "%s|" "a\0b" "c")
+                                 :sentinel #'ignore)))
+      (while (accept-process-output process 1)))
+    (buffer-string)))"#;
+    assert_eq!(eval(src), r#"OK ("a|c|" "a|c|")"#);
+}

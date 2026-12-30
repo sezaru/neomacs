@@ -621,11 +621,10 @@ pub(super) fn process_command_lisp_argv(command: Value) -> Option<Vec<LispString
 }
 
 pub(super) fn process_spawn_lisp_argv(proc: &Process) -> Option<Vec<LispString>> {
-    let mut argv = process_command_lisp_argv(proc.command)?;
-    if let (Some(executable), Some(program)) = (&proc.executable, argv.first_mut()) {
-        *program = executable.clone();
+    match &proc.exec_argv {
+        Some(argv) => Some(argv.clone()),
+        None => process_command_lisp_argv(proc.command),
     }
-    Some(argv)
 }
 
 pub(super) fn lisp_bytes_to_os_string(bytes: &[u8], _multibyte: bool) -> OsString {
@@ -3843,7 +3842,7 @@ pub trait SystemProcessExt {
         buffer: Value,
         command: LispString,
         args: Vec<LispString>,
-        executable: Option<LispString>,
+        exec_argv: Option<Vec<LispString>>,
         coding: ProcessCodingSystems,
     ) -> ProcessId;
     #[cfg(any(test, feature = "test-support"))]
@@ -3873,7 +3872,7 @@ pub trait SystemProcessExt {
         command: LispString,
         args: Vec<LispString>,
         kind: ProcessKindWithoutDevice,
-        executable: Option<LispString>,
+        exec_argv: Option<Vec<LispString>>,
         coding: ProcessCodingSystems,
     ) -> ProcessId;
     fn create_serial_process(
@@ -4463,7 +4462,7 @@ impl SystemProcessExt for ProcessManager {
         buffer: Value,
         command: LispString,
         args: Vec<LispString>,
-        executable: Option<LispString>,
+        exec_argv: Option<Vec<LispString>>,
         coding: ProcessCodingSystems,
     ) -> ProcessId {
         self.create_process_with_kind_lisp_resolved(
@@ -4472,7 +4471,7 @@ impl SystemProcessExt for ProcessManager {
             command,
             args,
             ProcessKindWithoutDevice::Real,
-            executable,
+            exec_argv,
             coding,
         )
     }
@@ -4520,10 +4519,10 @@ impl SystemProcessExt for ProcessManager {
         command: LispString,
         args: Vec<LispString>,
         kind: ProcessKindWithoutDevice,
-        executable: Option<LispString>,
+        exec_argv: Option<Vec<LispString>>,
         coding: ProcessCodingSystems,
     ) -> ProcessId {
-        self.create_process_record(name, buffer, command, args, kind.into(), executable, coding)
+        self.create_process_record(name, buffer, command, args, kind.into(), exec_argv, coding)
     }
 
     /// GNU `Fmake_serial_process`'s record, which cannot exist without the

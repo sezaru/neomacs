@@ -4488,17 +4488,21 @@ pub(crate) fn builtin_make_process(
         };
         parsed.root_values(&mut roots);
 
-        let executable = if parsed.program.is_empty() {
+        let exec_argv = if parsed.program.is_empty() {
             None
         } else {
-            Some(
-                ExecutableSearch::resolve_in_context(
-                    roots.context(),
-                    &parsed.program,
-                    ExecutableLookupMode::MakeProcess,
-                )?
-                .to_encoded_lisp_bytes(),
-            )
+            let program = ExecutableSearch::resolve_in_context(
+                roots.context(),
+                &parsed.program,
+                ExecutableLookupMode::MakeProcess,
+            )?
+            .to_encoded_lisp_bytes();
+            Some(encode_make_process_argv(
+                roots.context(),
+                program,
+                &parsed,
+                coding_environment,
+            )?)
         };
 
         let (processes, threads, mut buffers, coding_systems) = roots
@@ -4510,7 +4514,7 @@ pub(crate) fn builtin_make_process(
             threads,
             parsed,
             child_environment,
-            executable,
+            exec_argv,
             subprocess_cwd,
             Some(coding_systems),
             coding_environment,
@@ -4769,6 +4773,36 @@ impl ParsedMakeProcessRequest {
     }
 }
 
+/// The program and the arguments as the child receives them: multibyte
+/// arguments go through the coding system for sending to the process.
+fn encode_make_process_argv(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    program: LispString,
+    parsed: &ParsedMakeProcessRequest,
+    coding_environment: MakeProcessCodingEnvironment,
+) -> Result<Vec<LispString>, Flow> {
+    let coding = resolve_make_process_coding_systems(
+        parsed.coding_val.unwrap_or(Value::NIL),
+        coding_environment,
+    )
+    .encode;
+    let coding = super::super::callproc::complement_process_encoding_system(eval, coding);
+    let multibyte = parsed.argv.iter().filter(|arg| arg.is_multibyte());
+    let mut encoded =
+        super::super::callproc::encode_process_args(eval, coding, multibyte)?.into_iter();
+    Ok(std::iter::once(program)
+        .chain(parsed.argv.iter().map(|arg| {
+            if arg.is_multibyte() {
+                encoded
+                    .next()
+                    .expect("one result for each multibyte argument")
+            } else {
+                super::super::callproc::process_arg_from_bytes(arg.as_bytes())
+            }
+        }))
+        .collect())
+}
+
 #[allow(clippy::too_many_arguments)] // process creation keeps host/runtime services independently borrowed
 fn finish_make_process_in_state(
     processes: &mut ProcessManager,
@@ -4776,7 +4810,7 @@ fn finish_make_process_in_state(
     threads: &ThreadManager,
     parsed: ParsedMakeProcessRequest,
     child_environment: Option<super::super::environment::ChildEnvironment>,
-    executable: Option<LispString>,
+    exec_argv: Option<Vec<LispString>>,
     subprocess_cwd: Option<PathBuf>,
     coding_systems: Option<&neovm_text::emacs_core::coding::CodingSystemManager>,
     coding_environment: MakeProcessCodingEnvironment,
@@ -4848,7 +4882,7 @@ fn finish_make_process_in_state(
         buffer.unwrap_or(Value::NIL),
         program,
         argv,
-        executable,
+        exec_argv,
         resolved_coding,
     );
     processes.sync_process_mark(buffers, id)?;

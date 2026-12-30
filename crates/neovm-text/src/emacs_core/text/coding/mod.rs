@@ -3919,6 +3919,50 @@ pub fn coding_inherit_eol_type(
     names[index as usize]
 }
 
+/// GNU `complement_process_encoding_system` (src/coding.c:6018): CODING, with
+/// the text conversion or the end-of-line conversion it leaves open taken from
+/// DEFAULT, then from the preferred coding system.
+#[doc(hidden)]
+pub fn complement_process_encoding_system(
+    mgr: &CodingSystemManager,
+    coding: Value,
+    default: Value,
+) -> SymId {
+    let candidates = [
+        coding.as_bare_symbol_id(),
+        default.as_bare_symbol_id(),
+        mgr.priority.first().copied(),
+    ];
+    let nil = Some(neovm_value::intern::NIL_SYM_ID);
+    let mut base = None;
+    let mut eol = None;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let Some(candidate) = candidate.filter(|_| candidate != nil) else {
+            continue;
+        };
+        let Some(view) =
+            mgr.registered_coding(crate::encoding::RuntimeCodingSystem::from_symbol(candidate))
+        else {
+            continue;
+        };
+        if view.coding_type() != neovm_value::symbol_id!("undecided") {
+            base.get_or_insert(view.attrs().base_name);
+        }
+        if view.subsidiaries().is_none() {
+            eol.get_or_insert(candidate);
+        }
+        if let (Some(base), Some(eol)) = (base, eol) {
+            return if index == 0 {
+                candidate
+            } else {
+                coding_inherit_eol_type(mgr, base, EolParent::Coding(eol))
+            };
+        }
+    }
+    let base = base.unwrap_or_else(|| neovm_value::symbol_id!("raw-text"));
+    coding_inherit_eol_type(mgr, base, EolParent::System)
+}
+
 /// Port of GNU `coding_inherit_eol_type` (src/coding.c) with PARENT == nil.
 ///
 /// If CODING-SYSTEM is nil it becomes `raw-text`.  Then, if its end-of-line

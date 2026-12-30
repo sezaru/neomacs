@@ -709,7 +709,8 @@ pub struct Process {
     pub id: ProcessId,
     pub name: Value,
     pub command: Value,
-    pub executable: Option<LispString>,
+    /// The encoded program and arguments; without them `command` is run.
+    pub exec_argv: Option<Vec<LispString>>,
     pub kind: ProcessKind,
     pub proc_type: Value,
     pub status: Value,
@@ -3181,7 +3182,7 @@ impl ProcessManager {
         command: LispString,
         args: Vec<LispString>,
         kind: ProcessKind,
-        executable: Option<LispString>,
+        exec_argv: Option<Vec<LispString>>,
         coding: ProcessCodingSystems,
     ) -> ProcessId {
         // GNU `make_process` owns process-name allocation for every process
@@ -3210,7 +3211,7 @@ impl ProcessManager {
             id,
             name: process_name_lisp_value(&name),
             command: make_process_command_lisp_value(&kind, &command, &args),
-            executable,
+            exec_argv,
             kind,
             proc_type,
             status: process_status_run_value(),

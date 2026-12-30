@@ -15,7 +15,7 @@ use super::process::ProcessOutputDecoding;
 use neovm_edit::buffer::BufferManager;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::heap_types::LispString;
-use neovm_value::intern::{intern, resolve_sym};
+use neovm_value::intern::{SymId, intern, resolve_sym};
 use neovm_value::value::{Value, ValueKind, VecLikeType};
 
 mod spawn;
@@ -889,41 +889,6 @@ fn configure_call_process_stdin(command: &mut ChildCommand, infile: Option<std::
     }
 }
 
-fn encode_call_process_region_string_input(
-    input: &LispString,
-    coding: &str,
-    eol_conversion: neovm_text::emacs_core::coding::EolConversion,
-) -> Vec<u8> {
-    neovm_text::encoding::encode_lisp_string(input, coding, eol_conversion)
-}
-
-fn encode_call_process_region_buffer_text(
-    text: &LispString,
-    coding: &str,
-    eol_conversion: neovm_text::emacs_core::coding::EolConversion,
-) -> Vec<u8> {
-    neovm_text::encoding::encode_lisp_string(text, coding, eol_conversion)
-}
-
-/// Resolve the coding system that encodes the region text sent to a
-/// `call-process-region` subprocess.  GNU writes the region to a temp file with
-/// `coding-system-for-write` (or, when that is nil, falls back to a byte-faithful
-/// `raw-text` for unibyte/ASCII text), so honor `coding-system-for-write` here —
-/// this is what makes the EOL conversion of `dos`/`mac`/`unix`/`utf-8-dos`
-/// take effect on the region bytes.  When no write coding is requested the data
-/// is left untouched (`raw-text`, a byte pass-through), matching the previous
-/// behavior.
-fn resolve_call_process_region_write_coding(
-    eval: &neovm_eval::emacs_core::eval::Context,
-) -> String {
-    let for_write = eval.visible_variable_value_or_nil("coding-system-for-write");
-    for_write
-        .is_truthy()
-        .then(|| resolve_sym_value_name(&for_write))
-        .flatten()
-        .unwrap_or_else(|| "raw-text".to_string())
-}
-
 fn run_process_command_in_state(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     program: &LispString,
@@ -1119,51 +1084,76 @@ fn shell_command_with_legacy_args(command: &Value, args: &[Value]) -> Result<Lis
     Ok(mapconcat_identity_lisp_strings(&parts, b" "))
 }
 
-/// Resolve the coding system used to encode the string arguments of a
-/// synchronous subprocess, mirroring GNU `callproc.c` `Fcall_process`
-/// (~lines 405-440):
-///   * if `coding-system-for-write` is bound and non-nil, use it;
-///   * else if no argument is multibyte, use `raw-text` (byte-faithful);
-///   * else fall back to the cdr of `default-process-coding-system`
-///     (GNU's `complement_process_encoding_system`, since
-///     `find-operation-coding-system` returns nil for `call-process`);
-///   * finally, if the resolved coding is NOT ASCII-compatible, downgrade to
-///     `raw-text` so we never feed a multibyte-shifting codec into argv.
-fn resolve_call_process_arg_coding(
-    eval: &neovm_eval::emacs_core::eval::Context,
-    cmd_args: &[LispString],
-) -> String {
-    let raw_text = || "raw-text".to_string();
-
+/// The coding system for text a synchronous subprocess receives, as arguments
+/// or as its input (src/callproc.c:405-440, 1040-1056): `coding-system-for-write`,
+/// else `raw-text` for text without multibyte characters, else what
+/// `find-operation-coding-system` answers, completed from
+/// `default-process-coding-system`.
+fn call_process_write_coding(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    operation: &'static str,
+    operation_args: &[Value],
+    multibyte: bool,
+) -> Result<SymId, Flow> {
     let for_write = eval.visible_variable_value_or_nil("coding-system-for-write");
-    let resolved = if let Some(sym) = for_write
-        .is_truthy()
-        .then(|| resolve_sym_value_name(&for_write))
-        .flatten()
-    {
-        sym
-    } else if !cmd_args.iter().any(|arg| arg.is_multibyte()) {
-        // No multibyte argument: GNU uses `raw-text`, leaving bytes untouched.
-        return raw_text();
+    let coding = if for_write.is_truthy() {
+        for_write
+    } else if !multibyte {
+        Value::symbol("raw-text")
     } else {
-        // `complement_process_encoding_system (nil)` falls back to the cdr of
-        // `default-process-coding-system` (default `utf-8-unix`).
-        let default_cs = eval.visible_variable_value_or_nil("default-process-coding-system");
-        default_cs
-            .is_cons()
-            .then(|| resolve_sym_value_name(&default_cs.cons_cdr()))
-            .flatten()
-            .unwrap_or_else(|| "utf-8-unix".to_string())
+        let found = find_call_process_operation_coding_system(eval, operation, operation_args)?;
+        if found.is_cons() {
+            found.cons_cdr()
+        } else {
+            Value::NIL
+        }
     };
+    Ok(complement_process_encoding_system(eval, coding))
+}
 
-    if eval
-        .coding_systems()
-        .is_ascii_compatible(&resolved, eval.symbol_mode())
-    {
-        resolved
+pub(crate) fn complement_process_encoding_system(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    coding: Value,
+) -> SymId {
+    let default = eval.visible_variable_value_or_nil("default-process-coding-system");
+    let default = if default.is_cons() {
+        default.cons_cdr()
     } else {
-        raw_text()
-    }
+        Value::NIL
+    };
+    neovm_text::emacs_core::coding::complement_process_encoding_system(
+        &eval.coding_systems(),
+        coding,
+        default,
+    )
+}
+
+/// A process argument is a C string: it ends at the first NUL byte.
+pub(crate) fn process_arg_from_bytes(bytes: &[u8]) -> LispString {
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    LispString::from_unibyte_slice(&bytes[..end])
+}
+
+/// Encode the arguments of a child process, leaving `last-coding-system-used`
+/// as it was.
+pub(crate) fn encode_process_args<'a>(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    coding: SymId,
+    args: impl Iterator<Item = &'a LispString>,
+) -> Result<Vec<LispString>, Flow> {
+    let coding = neovm_text::encoding::RuntimeCodingSystem::from_symbol(coding);
+    let used = eval.visible_variable_value_or_nil("last-coding-system-used");
+    let encoded = args
+        .map(|arg| {
+            neovm_text::encoding::encode_external_text_in_context(eval, arg.clone(), coding)
+                .map(|text| process_arg_from_bytes(text.bytes()))
+        })
+        .collect();
+    eval.set_variable("last-coding-system-used", used);
+    encoded
 }
 
 /// Resolve the coding system that DECODES a synchronous subprocess's output
@@ -1198,7 +1188,8 @@ fn resolve_call_process_output_decoding(
     let resolved = if for_read.is_truthy() {
         for_read
     } else {
-        let operation = find_call_process_operation_coding_system(eval, operation_args)?;
+        let operation =
+            find_call_process_operation_coding_system(eval, "call-process", operation_args)?;
         if operation.is_cons() {
             operation.cons_car()
         } else {
@@ -1258,13 +1249,14 @@ fn destination_buffer_is_multibyte<P>(
         .is_none_or(|buffer| buffer.get_multibyte())
 }
 
-/// `(find-operation-coding-system 'call-process PROGRAM ...)`, guarded on a
+/// `(find-operation-coding-system OPERATION PROGRAM ...)`, guarded on a
 /// non-nil `process-coding-system-alist` the way the network path guards on
 /// `network-coding-system-alist`: with an empty chain GNU's lookup can only
 /// return nil, and skipping it keeps a user callback from being invited to run
 /// arbitrary Lisp on every subprocess.
 fn find_call_process_operation_coding_system(
     eval: &mut neovm_eval::emacs_core::eval::Context,
+    operation: &'static str,
     operation_args: &[Value],
 ) -> EvalResult {
     if operation_args.is_empty()
@@ -1276,7 +1268,7 @@ fn find_call_process_operation_coding_system(
     }
 
     let mut args = Vec::with_capacity(operation_args.len() + 1);
-    args.push(Value::symbol("call-process"));
+    args.push(Value::symbol(operation));
     args.extend_from_slice(operation_args);
 
     // Root every heap value: a function-valued alist entry runs arbitrary Lisp
@@ -1291,36 +1283,32 @@ fn find_call_process_operation_coding_system(
     result
 }
 
-/// Extract the symbol name from a coding-system Lisp value (a symbol), or None
-/// if it is not a symbol we can name.
-fn resolve_sym_value_name(value: &Value) -> Option<String> {
-    match value.kind() {
-        ValueKind::Symbol(id) => Some(resolve_sym(id).to_owned()),
-        _ => None,
-    }
-}
-
-/// Encode each subprocess argument through the resolved write coding system,
-/// matching GNU `Fcall_process`'s per-argument `encode_coding_string` loop.
-/// The result is a unibyte `LispString` whose bytes are passed verbatim to
-/// `execvp`, so EOL conversion (e.g. `utf-8-dos` turning `\n` into `\r\n`) and
-/// charset encoding are honored.
+/// Encode the arguments of `call-process`.  A coding system that does not keep
+/// ASCII is replaced by `raw-text`: the arguments are C strings.
 fn encode_call_process_args(
-    eval: &neovm_eval::emacs_core::eval::Context,
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    operation_args: &[Value],
     cmd_args: &[LispString],
-) -> Vec<LispString> {
+) -> Result<Vec<LispString>, Flow> {
     if cmd_args.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let coding = resolve_call_process_arg_coding(eval, cmd_args);
-    let eol_conversion = eval.eol_conversion();
-    cmd_args
-        .iter()
-        .map(|arg| {
-            let bytes = neovm_text::encoding::encode_lisp_string(arg, &coding, eol_conversion);
-            LispString::from_unibyte(bytes)
-        })
-        .collect()
+    let mut roots = super::fileio::NativeFileRoots::enter(eval);
+    for value in operation_args {
+        roots.root_value(*value);
+    }
+    let eval = roots.context();
+    let multibyte = cmd_args.iter().any(|arg| arg.is_multibyte());
+    let mut coding = call_process_write_coding(eval, "call-process", operation_args, multibyte)?;
+    if !eval
+        .coding_systems()
+        .is_ascii_compatible(resolve_sym(coding), eval.symbol_mode())
+    {
+        coding = neovm_text::encoding::RuntimeCodingSystem::from_symbol(coding)
+            .raw_text_equivalent(&eval.coding_systems())
+            .symbol();
+    }
+    encode_process_args(eval, coding, cmd_args.iter())
 }
 
 fn builtin_call_process_impl(
@@ -1333,13 +1321,40 @@ fn builtin_call_process_impl(
     let destination = args.get(2).copied().unwrap_or(Value::NIL);
     let cmd_args = if args.len() > 4 {
         let parsed = super::process::parse_lisp_string_args_strict(&args[4..])?;
-        encode_call_process_args(eval, &parsed)
+        encode_call_process_args(eval, args, &parsed)?
     } else {
         Vec::new()
     };
     // GNU passes `Fcall_process`'s own argument vector to
     // `find-operation-coding-system` (src/callproc.c:740-744).
     run_process_command_in_state(eval, &program, infile, &destination, &cmd_args, args)
+}
+
+/// Encode the input of `call-process-region` the way GNU writes its temporary
+/// file.
+fn encode_call_process_region_text(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    args: &[Value],
+    text: Value,
+) -> Result<Vec<u8>, Flow> {
+    let mut roots = super::fileio::NativeFileRoots::enter(eval);
+    for value in args {
+        roots.root_value(*value);
+    }
+    roots.root_value(text);
+    let eval = roots.context();
+    let multibyte = eval
+        .edit
+        .buffers
+        .current_buffer()
+        .is_none_or(|buffer| buffer.get_multibyte());
+    let coding = call_process_write_coding(eval, "call-process-region", args, multibyte)?;
+    let coding = neovm_text::encoding::RuntimeCodingSystem::from_symbol(coding);
+    let encoded = neovm_text::encoding::encode_file_region_in_context(eval, text, coding)?;
+    if text.as_lisp_string().is_none_or(LispString::is_empty) {
+        return Ok(Vec::new());
+    }
+    Ok(encoded.into_bytes())
 }
 
 fn builtin_call_process_region_impl(
@@ -1371,93 +1386,52 @@ fn builtin_call_process_region_impl(
         )?;
     }
 
-    // Resolve the region's write coding (`coding-system-for-write`) before taking
-    // the mutable buffers borrow below.  GNU encodes the region while writing the
-    // temp file, which also precedes the DELETE.
-    let write_coding = resolve_call_process_region_write_coding(eval);
-
-    let eol_conversion = eval.eol_conversion();
-    let region_text =
-        match args[0].kind() {
-            ValueKind::Nil => {
-                let (text, maybe_delete_range) = {
-                    let buf =
-                        eval.edit.buffers.current_buffer().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    let range = buf.full_emacs_byte_range();
-                    (
-                        encode_call_process_region_buffer_text(
-                            &buf.buffer_substring_lisp_string_range(range),
-                            &write_coding,
-                            eol_conversion,
-                        ),
-                        range,
-                    )
-                };
-                if delete {
-                    let current_id =
-                        eval.edit.buffers.current_buffer_id().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    let _ = eval
-                        .edit
-                        .buffers
-                        .delete_call_process_region(current_id, maybe_delete_range);
-                }
-                text
+    let (text, delete_range) = match args[0].kind() {
+        ValueKind::String => {
+            if delete {
+                return Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("integer-or-marker-p"), args[0]],
+                ));
             }
-            ValueKind::String => {
-                if delete {
-                    return Err(signal(
-                        LispCondition::WrongTypeArgument,
-                        vec![Value::symbol("integer-or-marker-p"), args[0]],
-                    ));
-                }
-                encode_call_process_region_string_input(
-                    args[0]
-                        .as_lisp_string()
-                        .expect("ValueKind::String must carry LispString payload"),
-                    &write_coding,
-                    eol_conversion,
+            (args[0], None)
+        }
+        start => {
+            let region_args = if matches!(start, ValueKind::Nil) {
+                None
+            } else {
+                Some(
+                    neovm_edit::emacs_core::position::LispRegionArgs::from_values(
+                        &eval.edit.buffers,
+                        args[0],
+                        args[1],
+                    )?,
                 )
-            }
-            _ => {
-                let region_args = neovm_edit::emacs_core::position::LispRegionArgs::from_values(
-                    &eval.edit.buffers,
-                    args[0],
-                    args[1],
-                )?;
-                let (text, region) = {
-                    let buf =
-                        eval.edit.buffers.current_buffer().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    let region = super::process::checked_region_bytes(buf, region_args)?;
-                    (
-                        encode_call_process_region_buffer_text(
-                            &buf.buffer_substring_lisp_string_range(region),
-                            &write_coding,
-                            eol_conversion,
-                        ),
-                        region,
-                    )
-                };
-
-                if delete {
-                    let current_id =
-                        eval.edit.buffers.current_buffer_id().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    let _ = eval
-                        .edit
-                        .buffers
-                        .delete_call_process_region(current_id, region);
-                }
-
-                text
-            }
-        };
+            };
+            let buffer = eval
+                .edit
+                .buffers
+                .current_buffer()
+                .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+            let range = match region_args {
+                None => buffer.full_emacs_byte_range(),
+                Some(region_args) => super::process::checked_region_bytes(buffer, region_args)?,
+            };
+            (
+                Value::heap_string(buffer.buffer_substring_lisp_string_range(range)),
+                delete.then_some(range),
+            )
+        }
+    };
+    let region_text = encode_call_process_region_text(eval, args, text)?;
+    if let Some(range) = delete_range
+        && let Some(current_id) = eval.edit.buffers.current_buffer_id()
+    {
+        let _ = eval
+            .edit
+            .buffers
+            .delete_call_process_region(current_id, range);
+    }
 
     // From here on we are inside GNU's `call_process`: PROGRAM is type-checked,
     // trailing ARGUMENTS are encoded through the write coding system
@@ -1487,7 +1461,7 @@ fn builtin_call_process_region_impl(
     // GNU `Fcall_process` (`src/callproc.c:405-440`).
     let cmd_args = if args.len() > 6 {
         let parsed = super::process::parse_lisp_string_args_strict(&args[6..])?;
-        encode_call_process_args(eval, &parsed)
+        encode_call_process_args(eval, &operation_args, &parsed)?
     } else {
         Vec::new()
     };
