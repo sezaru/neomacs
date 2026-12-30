@@ -1000,3 +1000,23 @@ fn physical_edit_lease_empty_operations_preserve_legacy_results() {
         Some(())
     );
 }
+
+#[test]
+fn text_takes_the_representation_of_its_buffer() {
+    crate::test_utils::init_test_tracing();
+    let bytes = LispString::from_unibyte(vec![b'a', 0xC3, 0xA9, 0xFF, b'\n']);
+    let widened = convert_lisp_string_for_buffer_mode(&bytes, true);
+    assert!(widened.is_multibyte());
+    assert_eq!(widened.schars(), 5);
+    assert_eq!(
+        neovm_value::strings_core::lisp_string_char_codes(&widened),
+        [0x61, 0x3F_FFC3, 0x3F_FFA9, 0x3F_FFFF, 0x0A]
+    );
+    let narrowed = convert_lisp_string_for_buffer_mode(&widened, false);
+    assert!(!narrowed.is_multibyte());
+    assert_eq!(narrowed.as_bytes(), bytes.as_bytes());
+
+    let wide = LispString::from_utf8("aé€");
+    let narrowed = convert_lisp_string_for_buffer_mode(&wide, false);
+    assert_eq!(narrowed.as_bytes(), [0x61, 0xE9, 0xAC]);
+}

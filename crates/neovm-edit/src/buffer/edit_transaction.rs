@@ -204,21 +204,6 @@ pub(in crate::buffer) fn char_pos_for_emacs_byte(
     text.emacs_byte_pos_to_char_pos(byte_pos)
 }
 
-#[inline]
-pub(in crate::buffer) fn encode_char_code_for_buffer_bytes(code: u32, multibyte: bool) -> Vec<u8> {
-    if multibyte {
-        let mut buf = [0u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
-        let len = neovm_value::emacs_char::char_string(code, &mut buf);
-        buf[..len].to_vec()
-    } else {
-        assert!(
-            code <= 0xFF,
-            "unibyte insertion produced non-byte character code {code:#X}"
-        );
-        vec![code as u8]
-    }
-}
-
 pub(in crate::buffer) fn convert_lisp_string_for_buffer_mode(
     text: &LispString,
     target_multibyte: bool,
@@ -227,23 +212,11 @@ pub(in crate::buffer) fn convert_lisp_string_for_buffer_mode(
         return text.clone();
     }
 
-    let mut codes = neovm_value::strings_core::lisp_string_char_codes(text);
-    if target_multibyte {
-        for code in &mut codes {
-            if *code > 0x7F {
-                *code = neovm_value::emacs_char::unibyte_to_char(*code as u8);
-            }
-        }
+    let bytes = if target_multibyte {
+        neovm_value::emacs_char::str_to_multibyte(text.as_bytes())
     } else {
-        for code in &mut codes {
-            *code &= 0xFF;
-        }
-    }
-
-    let mut bytes = Vec::new();
-    for code in codes {
-        bytes.extend_from_slice(&encode_char_code_for_buffer_bytes(code, target_multibyte));
-    }
+        neovm_value::emacs_char::str_to_unibyte(text.as_bytes())
+    };
     let converted = lisp_string_from_buffer_bytes(bytes, target_multibyte);
     if text.has_intervals() {
         let intervals = text.intervals().to_owned_table();
