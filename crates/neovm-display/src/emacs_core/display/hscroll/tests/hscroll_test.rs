@@ -525,6 +525,86 @@ fn post_layout_decision_scrolls_a_right_margin_cursor() {
     assert_eq!(window_hscroll(&ctx, frame_id, window_id), 38);
 }
 
+/// Point left of the visible part of a line whose window shows line numbers.
+///
+/// Expected values are from GNU 31.2 with a number field of 5 columns,
+/// `hscroll-margin` 2, `hscroll-step` 1 and an old hscroll of 20.
+#[test]
+fn post_layout_decision_leaves_the_line_number_out_of_a_hidden_point() {
+    for (column, expected) in [
+        (6, 0),
+        (7, 0),
+        (8, 0),
+        (12, 4),
+        (19, 11),
+        (20, 12),
+        (21, 18),
+        (22, 19),
+    ] {
+        let (mut ctx, frame_id, window_id) = post_layout_context();
+        ctx.frame_manager_mut()
+            .get_mut(frame_id)
+            .expect("frame")
+            .char_width = 10.0;
+        ctx.set_variable("hscroll-margin", neovm_value::value::Value::fixnum(2));
+        ctx.set_variable("hscroll-step", neovm_value::value::Value::fixnum(1));
+        let buffer_id = ctx.edit.buffers.current_buffer().expect("buffer").id();
+        let line_start = {
+            let buffer = ctx.edit.buffers.get_mut(buffer_id).expect("buffer");
+            let line_start = buffer.point_max_lisp_char_pos().as_i64();
+            buffer.goto_emacs_byte_pos(buffer.accessible_emacs_byte_region().end());
+            buffer.insert(&"a".repeat(200));
+            line_start
+        };
+        set_hscroll(&mut ctx, frame_id, window_id, 20);
+        set_point(&mut ctx, line_start + column);
+        let snapshot = crate::window::WindowDisplaySnapshot {
+            window_id,
+            line_number_pixel_width: 50,
+            rows: vec![crate::window::DisplayRowSnapshot {
+                row: 0,
+                start_buffer_pos: Some(LispCharPos1::new(line_start)),
+                end_buffer_pos: Some(LispCharPos1::new(line_start + 95)),
+                truncated_end_buffer_pos: Some(LispCharPos1::new(line_start + 200)),
+                leading_skip: DisplayRowLeadingSkip::Hscroll,
+                end_x: 800,
+                ..Default::default()
+            }],
+            logical_cursor: Some(crate::window::WindowCursorPos {
+                x: 50 + (column - 20).max(0) * 10,
+                y: 0,
+                row: 0,
+                col: 5 + (column - 20).max(0),
+            }),
+            ..Default::default()
+        };
+        ctx.frame_manager_mut()
+            .get_mut(frame_id)
+            .expect("frame")
+            .commit_redisplay_cache_for_test(vec![snapshot]);
+        ctx.install_window_layout_query(move |_eval, _frame, _window, _scope| {
+            crate::window::WindowLayoutQueryOutcome::Ready(crate::window::WindowLayoutQuery::new(
+                LispCharPos1::new(line_start + column),
+                Some(crate::window::WindowDisplaySnapshot {
+                    rows: vec![crate::window::DisplayRowSnapshot {
+                        row: 0,
+                        end_x: 50 + column * 10,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ))
+        })
+        .expect("install the walk");
+        assert!(update_auto_hscroll_after_layout(&mut ctx, frame_id));
+        assert_eq!(
+            window_hscroll(&ctx, frame_id, window_id),
+            expected,
+            "point at column {column}"
+        );
+    }
+}
+
 /// GNU counts one column per character on a long line instead of walking it
 /// (src/xdisp.c:16813-16823), so the pass must answer without a layout query.
 #[test]
