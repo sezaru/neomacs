@@ -4768,6 +4768,10 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
         builtin_cl_type_of(&[Value::subr(intern("car"))]).unwrap(),
         Value::symbol("primitive-function")
     );
+    assert_eq!(
+        builtin_cl_type_of(&[Value::subr(intern("if"))]).unwrap(),
+        Value::symbol("special-form")
+    );
     let lambda = Value::make_lambda(LambdaData {
         params: LambdaParams::simple(vec![intern("x")]).into(),
         body: Vec::new(),
@@ -6839,10 +6843,12 @@ fn eval_dispatch_obarrayp_accepts_custom_obarrays() {
         .expect("obarrayp should evaluate");
     assert!(result.is_truthy());
 
-    let non_obarray = Value::vector(vec![Value::fixnum(0); 3]);
-    let result = crate::emacs_core::builtins::symbols::builtin_obarrayp(&[non_obarray])
-        .expect("obarrayp should evaluate");
-    assert!(result.is_nil());
+    for slots in [vec![Value::fixnum(0); 3], vec![]] {
+        let result =
+            crate::emacs_core::builtins::symbols::builtin_obarrayp(&[Value::vector(slots)])
+                .expect("obarrayp should evaluate");
+        assert!(result.is_nil());
+    }
 }
 
 #[test]
