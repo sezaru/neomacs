@@ -5079,6 +5079,13 @@ fn run_after_insert_file_pipeline(
             )?;
             let hook_sym = intern("after-insert-file-functions");
             let hook_value = eval.visible_variable_value_or_nil("after-insert-file-functions");
+            if hook_value.is_cons() {
+                // Signals for a circular list, which has no end to collect.
+                neovm_eval::emacs_core::builtins::builtin_length_lt(&[
+                    hook_value,
+                    Value::fixnum(i64::from(i32::MAX)),
+                ])?;
+            }
             let functions = neovm_eval::emacs_core::hook_runtime::collect_hook_functions_in_state(
                 eval, hook_sym, hook_value, true,
             );

@@ -534,3 +534,18 @@ fn file_name_concat_converts_raw_bytes_next_to_multibyte_text_like_gnu() {
         )
     );
 }
+
+#[test]
+fn insert_file_contents_signals_for_circular_after_insert_file_functions_like_gnu() {
+    let src = r#"(let ((name (make-temp-file "circular" nil nil "text"))
+      (after-insert-file-functions (list #'identity)))
+  (setcdr after-insert-file-functions after-insert-file-functions)
+  (unwind-protect
+      (with-temp-buffer
+        (condition-case err (insert-file-contents name) (error (car err))))
+    (delete-file name)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        "OK circular-list"
+    );
+}
