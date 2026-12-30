@@ -23225,3 +23225,18 @@ fn pty_spawn_preserves_child_termios_and_winsize_without_parent_slave_drain_stal
         "PTY child must observe 24x80 winsize, !ONLCR (LF not CRLF), and prompt spawn latency"
     );
 }
+
+#[test]
+fn gnutls_functions_accept_a_deleted_process_like_gnu() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((p (make-pipe-process :name "gnutls-deleted")))
+                 (delete-process p)
+                 (list (gnutls-peer-status p)
+                       (gnutls-get-initstage p)
+                       (gnutls-deinit p)
+                       (gnutls-asynchronous-parameters p nil)))"#
+        ),
+        "OK (nil 0 nil nil)"
+    );
+}

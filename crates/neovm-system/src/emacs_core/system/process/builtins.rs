@@ -503,7 +503,7 @@ pub(crate) fn builtin_gnutls_asynchronous_parameters(
     let id = resolve_process_object_or_wrong_type_any_in_manager(&eval.processes(), &args[0])?;
     let proc = eval
         .processes_mut()
-        .get_mut(id)
+        .get_any_mut(id)
         .ok_or_else(|| signal("error", vec![Value::string("Process not found")]))?;
     proc.gnutls_boot_parameters = args[1];
     Ok(Value::NIL)
@@ -531,9 +531,9 @@ pub(crate) fn builtin_gnutls_bye(
 }
 
 pub(super) fn deinit_process_tls(processes: &mut ProcessManager, id: ProcessId) -> EvalResult {
-    let proc = processes
-        .get_mut(id)
-        .ok_or_else(|| signal("error", vec![Value::string("Process not found")]))?;
+    let Some(proc) = processes.get_mut(id) else {
+        return Ok(Value::NIL);
+    };
     // GNU `emacs_gnutls_deinit` (`src/gnutls.c:939-977`) strips only the TLS
     // session/credentials and lowers the initstage to `GNUTLS_STAGE_CALLBACKS`
     // when `>= GNUTLS_STAGE_INIT`, leaving the underlying TCP socket open and
@@ -600,7 +600,7 @@ pub(crate) fn builtin_gnutls_peer_status(
     let id = resolve_process_object_or_wrong_type_any_in_manager(&eval.processes(), &args[0])?;
     let proc = eval
         .processes()
-        .get(id)
+        .get_any(id)
         .ok_or_else(|| signal("error", vec![Value::string("Process not found")]))?;
     if proc.gnutls_initstage == GnutlsInitStage::Ready {
         Ok(proc
