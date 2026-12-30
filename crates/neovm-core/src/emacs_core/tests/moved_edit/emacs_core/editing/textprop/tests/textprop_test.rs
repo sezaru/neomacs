@@ -1452,6 +1452,32 @@ fn add_face_text_property_basic_and_merge_order() {
     assert_eq!(duplicate, Value::symbol("bold"));
 }
 
+/// The printed results are GNU Emacs 31's.
+#[test]
+fn add_face_text_property_merges_each_run_of_a_string() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    for (form, expected) in [
+        (
+            r#"(let ((s (concat "ab" (propertize "cd" 'face 'italic)
+                              (propertize "ef" 'face '(underline bold))
+                              (propertize "gh" 'help-echo "x"))))
+                 (add-face-text-property 1 7 'bold nil s)
+                 (add-face-text-property 3 8 'shadow t s)
+                 (format "%S" s))"#,
+            r##"#("abcdefgh" 1 2 (face bold) 2 3 (face (bold italic)) 3 4 (face (bold italic shadow)) 4 6 (face (bold underline bold shadow)) 6 7 (face (bold shadow) help-echo "x") 7 8 (face shadow help-echo "x"))"##,
+        ),
+        (
+            r#"(let ((s (concat "a" (propertize "b" 'face '(x . y)) "c")))
+                 (format "%S %S" (condition-case e (add-face-text-property 0 3 'bold t s) (error e)) s))"#,
+            r##"(wrong-type-argument listp y) #("abc" 0 1 (face bold) 1 2 (face (x . y)))"##,
+        ),
+    ] {
+        let printed = eval.eval_str(form).unwrap();
+        assert_eq!(printed.as_utf8_str(), Some(expected), "{form}");
+    }
+}
+
 #[test]
 fn add_face_text_property_argument_contracts() {
     crate::test_utils::init_test_tracing();

@@ -3299,33 +3299,29 @@ pub(crate) fn builtin_add_face_text_property_in_buffers(
         let Some(char_range) = validate_string_range(s, beg, end, args[0], args[1])? else {
             return Ok(Value::NIL);
         };
-        let char_beg = char_range.start().get();
-        let char_end = char_range.end().get();
-        let mut table = get_string_text_properties_table_for_value(str_val).unwrap_or_default();
-        // GNU iterates intervals in [beg, end); per interval, fetch its existing
-        // face value and merge. Walk the range segment-by-segment, each walk
-        // bounded by END: unbounded, it ran on to the next real change past
-        // END (O(string) per segment on a uniform tail).
-        let mut seg_start = char_beg;
-        while seg_start < char_end {
-            let seg_end = match table.next_property_change_after_char_pos_before(
-                string_char_pos(seg_start),
-                CharPos0::new(char_end),
-            ) {
-                Some(p) if p.get() > seg_start && p.get() < char_end => p.get(),
-                _ => char_end,
-            };
-            let existing = table.get_property_at_char_pos(string_char_pos(seg_start), face_prop());
-            let merged = merge_face_property(existing, new_face, append)?;
-            table.put_property_for_object_char_len(
-                CharRange::new(CharPos0::new(seg_start), CharPos0::new(seg_end)),
-                string_char_len(s.schars()),
-                face_prop(),
-                merged,
-            );
-            seg_start = seg_end;
-        }
-        save_string_props_for_value(str_val, table);
+        let len = string_char_len(s.schars());
+        // Each segment is merged on its own, bounded by END: unbounded, the
+        // search ran on to the next change past END.
+        neovm_value::value::mutate_string_text_properties(str_val, |table| {
+            let mut seg_start = char_range.start();
+            while seg_start < char_range.end() {
+                let seg_end = table
+                    .next_property_change_after_char_pos_before(seg_start, char_range.end())
+                    .filter(|pos| *pos > seg_start && *pos < char_range.end())
+                    .unwrap_or(char_range.end());
+                let existing = table.get_property_at_char_pos(seg_start, face_prop());
+                let merged = merge_face_property(existing, new_face, append)?;
+                table.put_property_for_object_char_len(
+                    CharRange::new(seg_start, seg_end),
+                    len,
+                    face_prop(),
+                    merged,
+                );
+                seg_start = seg_end;
+            }
+            Ok(())
+        })
+        .unwrap_or(Ok(()))?;
         return Ok(Value::NIL);
     }
 
