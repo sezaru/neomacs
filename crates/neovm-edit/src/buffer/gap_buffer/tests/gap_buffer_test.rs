@@ -461,11 +461,18 @@ fn gap_char_to_byte_walk_counter_observes_counts_and_both_decoders() {
         "whole-slice counts must be observed without a call-site counter"
     );
     let before = neovm_value::emacs_char::position_conversion_walked_bytes_for_test();
+    assert_eq!(emacs_char_to_byte_in_slice(bytes, 10, true), 2 * 11);
+    assert_eq!(
+        neovm_value::emacs_char::position_conversion_walked_bytes_for_test() - before,
+        64 + 2 * 11 + 1,
+        "forward block, two lines, next lead"
+    );
+    let before = neovm_value::emacs_char::position_conversion_walked_bytes_for_test();
     assert_eq!(emacs_char_to_byte_in_slice(bytes, 1, true), 2);
     assert_eq!(
         neovm_value::emacs_char::position_conversion_walked_bytes_for_test() - before,
-        64 + 3,
-        "forward block, first lead, continuation, next lead"
+        3,
+        "a near character: first lead, continuation, next lead"
     );
     let before = neovm_value::emacs_char::position_conversion_walked_bytes_for_test();
     assert_eq!(nth_lead_from_end(bytes, 1, true), Some(bytes.len() - 1));
