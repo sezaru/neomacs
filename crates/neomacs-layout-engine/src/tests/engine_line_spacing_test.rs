@@ -1064,6 +1064,51 @@ fn a_cursor_property_picks_the_glyph_of_a_display_string() {
     }
 }
 
+/// A `display` property on the first character of hidden text is shown, and
+/// the text behind it stays hidden.  Cursor column and row are from GNU 31.2.
+#[test]
+fn hidden_text_behind_a_displayed_first_character_stays_hidden() {
+    let space = "'(space :width 2)";
+    for (invisible, hidden, shown, spec, start, point, expected) in [
+        ("outline", "5 29", "6 7", "\"X\"", 6, 29, (4, 0)),
+        ("outline", "5 29", "6 7", space, 6, 29, (5, 0)),
+        ("outline", "5 29", "12 15", "\"X\"", 12, 29, (4, 0)),
+        ("gone", "5 29", "6 7", "\"X\"", 6, 29, (1, 0)),
+        ("outline", "6 29", "6 7", "\"X\"", 1, 29, (4, 1)),
+        ("outline", "8 16", "8 9", "\"X\"", 1, 16, (6, 1)),
+        ("gone", "8 16", "8 10", "\"X\"", 1, 16, (3, 1)),
+        ("gone", "8 11", "8 10", space, 1, 11, (4, 1)),
+    ] {
+        let (mut eval, frame, _, window) =
+            incr_editing_frame("head\nbody1\nbody2\nbody3\nbody4\nnext\nplain\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn (setq buffer-invisibility-spec '((outline . t) gone)) \
+               (goto-char 40) (set-window-start nil {start}))"
+        ))
+        .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn (put-text-property {hidden} 'invisible '{invisible}) \
+               (put-text-property {shown} 'display {spec}) (goto-char {point}))"
+        ))
+        .unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let frame = eval.frame_manager().get(frame).unwrap();
+        let cursor = frame
+            .redisplay_snapshot(window)
+            .and_then(|snapshot| snapshot.logical_cursor)
+            .unwrap();
+        assert_eq!(
+            (cursor.x / frame.char_width.round() as i64, cursor.row),
+            expected,
+            "{invisible} {hidden} with {spec} at {shown} from {start}"
+        );
+    }
+}
+
 /// A later leaf may mutate an earlier leaf's string without changing its
 /// buffer or overlay ticks. Keep its completed cursor, then refuse source replay.
 #[test]

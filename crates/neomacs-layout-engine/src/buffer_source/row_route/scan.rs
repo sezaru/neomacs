@@ -1996,6 +1996,8 @@ pub(super) fn routed_composition_prop_replaces<B: LayoutBufferView>(
 /// * covers the newline (hiding the line end joins buffer lines into one
 ///   display row — a line-structure change; a run ending exactly AT the
 ///   newline keeps it visible and is fine);
+/// * starts on a character a `display` property replaces, which is shown
+///   and leaves the run to start behind it;
 /// * fails to advance (defensive: a skip that does not move would loop).
 ///
 /// The scan walks exactly the checkpoint cadence: probe, jump to the
@@ -2032,6 +2034,7 @@ pub(super) fn routed_row_elision_scan<B: LayoutBufferView>(
                 || pos >= newline_charpos
                 || next_visible > newline_charpos
                 || next_visible <= pos
+                || text_props.replacing_display_at(pos)
             {
                 return None;
             }

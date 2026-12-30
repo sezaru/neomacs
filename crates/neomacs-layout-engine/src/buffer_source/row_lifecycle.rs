@@ -2401,6 +2401,8 @@ impl<'a> BufferSourceInvisibleTextScanContext<'a> {
         // cannot change the outcome, and this keeps the check off the path
         // every ordinary character takes.
         if text_props.replacing_display_at(start_charpos) {
+            let next_visible = start_charpos + 1;
+            checkpoints.record_next_visible(next_visible);
             return BufferSourceInvisibleTextScanAction::Visible { next_visible };
         }
 
