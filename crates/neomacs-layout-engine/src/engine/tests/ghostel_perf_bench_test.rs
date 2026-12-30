@@ -5095,7 +5095,8 @@ fn edit_scroll_replay_fails_closed_on_selective_display_and_string_newline_bound
                (let ((ov (make-overlay {start0} {ov_end})))
                  (overlay-put ov 'after-string \"AFTER-1\\nAFTER-2\"))
                (set-window-start (selected-window) {start0} t)
-               (goto-char (point-max)))"
+               (goto-char {}))",
+            line_starts[12]
         ))
         .expect("setup multiline after-string overlay");
 
@@ -5104,10 +5105,10 @@ fn edit_scroll_replay_fails_closed_on_selective_display_and_string_newline_bound
 
         eval.eval_str(&format!(
             "(progn
-               (goto-char (point-max))
-               (insert \"appended-tail\\n\")
-               (set-window-start (selected-window) {ov_end} t)
-               (goto-char (point-max)))"
+               (goto-char {})
+               (insert \"inserted\\n\")
+               (set-window-start (selected-window) {ov_end} t))",
+            line_starts[15]
         ))
         .expect("append + scroll to overlay end");
         eval.frame_manager_mut()
@@ -6027,6 +6028,17 @@ fn shifted_position_reuses_truncated_lines_on_forward_and_backward_scroll() {
 
 #[test]
 fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails_closed() {
+    check_shifted_coordinate_y("nil");
+}
+
+#[test]
+fn shifted_coordinate_y_reuses_retained_rows_with_line_numbers() {
+    for numbers in ["t", "'relative"] {
+        check_shifted_coordinate_y(numbers);
+    }
+}
+
+fn check_shifted_coordinate_y(line_numbers: &str) {
     let (text, line_starts) = build_ghostel_1500_lines();
     let start0 = line_starts[800];
     let start_fwd = line_starts[803];
@@ -6038,11 +6050,13 @@ fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails
         .get_mut(frame_id)
         .expect("frame")
         .set_window_system(Some(Value::symbol("neo")));
+    realize_test_gui_frame(&mut eval, frame_id);
+    connect_test_display(&mut eval, frame_id);
     apply_ghostel_props(&mut eval);
     eval.eval_str(&format!(
         "(progn
            (setq truncate-lines t)
-           (setq auto-hscroll-mode nil)
+           (setq auto-hscroll-mode nil display-line-numbers {line_numbers})
            (set-window-start (selected-window) {start0} t)
            (goto-char {pt0}))"
     ))
@@ -6064,7 +6078,7 @@ fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails
     //    `Viewport` fails `covers_viewport` because `dy < 0` leaves an unmeasured
     //    bottom gap, whereas `CoordinateY { y }` near the top MUST reuse and match cold.
     eval.eval_str(&format!(
-        "(set-window-start (selected-window) {start_fwd} t)"
+        "(progn (set-window-start (selected-window) {start_fwd} t) (goto-char {start_fwd}))"
     ))
     .expect("forward start");
     eval.frame_manager_mut()
@@ -6146,8 +6160,10 @@ fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails
     // 2. Backward scroll (`dy > 0`, matching `pixel-scroll-precision-scroll-up-page`):
     //    Restore published at `start0`, populate `PixelsGeometry` prefix `[start_bwd, start0)`,
     //    then shift to `start_bwd` + vscroll.
-    eval.eval_str(&format!("(set-window-start (selected-window) {start0} t)"))
-        .expect("restore start0");
+    eval.eval_str(&format!(
+        "(progn (set-window-start (selected-window) {start0} t) (goto-char {pt0}))"
+    ))
+    .expect("restore start0");
     eval.frame_manager_mut()
         .set_window_vscroll(win_id, 0.0, true, true)
         .expect("reset vscroll");
@@ -6168,7 +6184,8 @@ fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails
     .expect("populate PixelsGeometry prefix");
 
     eval.eval_str(&format!(
-        "(set-window-start (selected-window) {start_bwd} t)"
+        "(progn (set-window-start (selected-window) {start_bwd} t) (goto-char {}))",
+        line_starts[812]
     ))
     .expect("backward start");
     eval.frame_manager_mut()
@@ -6190,11 +6207,13 @@ fn shifted_coordinate_y_reuses_retained_on_forward_and_backward_scroll_and_fails
             None,
         )
         .expect("warm backward CoordinateY");
-    assert_eq!(
-        warm.query_body_cache_state,
-        crate::engine::QueryBodyCacheState::Reused,
-        "backward scroll CoordinateY inside shifted rows must reuse retained snapshot"
-    );
+    if line_numbers == "nil" {
+        assert_eq!(
+            warm.query_body_cache_state,
+            crate::engine::QueryBodyCacheState::Reused,
+            "backward scroll CoordinateY inside shifted rows must reuse retained snapshot"
+        );
+    }
     let mut cold_bwd_engine = crate::font::metrics::test_catalog::layout_engine();
     let cold_bwd = cold_bwd_engine
         .query_window_layout_with_policy(
@@ -6334,6 +6353,7 @@ fn newer_partial_pixels_geometry_with_invalid_hop_boundary_falls_back_to_older_f
                 start: neovm_edit::buffer::LispCharPos1::new(start2 as i64),
                 end: neovm_edit::buffer::LispCharPos1::new(start0 as i64),
                 point_move_affects_geometry: false,
+                line_number_cols: 0,
                 text_body_width: 1200.0,
                 paragraph_direction: crate::bidi::ParagraphDirection::LeftToRight,
             },

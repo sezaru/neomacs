@@ -56,6 +56,8 @@ struct Session {
     queries: bool,
     /// Where the window started since the text changed.
     starts: Vec<usize>,
+    /// Queries answered from the retained rows without a walk.
+    reused_queries: usize,
     /// Frames laid out with some retained row, out of all frames.
     replayed: usize,
     frames: usize,
@@ -87,6 +89,7 @@ impl Session {
             scroll_margin: 0,
             queries: false,
             starts: Vec::new(),
+            reused_queries: 0,
             replayed: 0,
             frames: 0,
         }
@@ -212,6 +215,8 @@ impl Session {
                 .unwrap_or_else(|error| panic!("{label}: {scope:?}: {error:?}"))
         };
         let actual = answer(&mut self.engine, &mut self.eval, self.frame);
+        self.reused_queries +=
+            usize::from(self.engine.query_body_cache_state == QueryBodyCacheState::Reused);
         let mut fresh = crate::font::metrics::test_catalog::layout_engine();
         let expected = answer(&mut fresh, &mut self.eval, self.frame);
         let (actual_rows, expected_rows) = (
@@ -609,7 +614,7 @@ fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize,
             session.step(&format!("{setup} seed {seed} step {step}"), &form);
         }
         replayed += session.replayed;
-        replayed_queries += session.engine.query_replays;
+        replayed_queries += session.engine.query_replays + session.reused_queries;
         frames += session.frames;
     }
     (replayed, replayed_queries, frames)
@@ -864,6 +869,29 @@ fn queries_after_changes_with_line_numbers_match_a_full_layout() {
         "(setq word-wrap t display-line-numbers 'relative)",
         MOVES,
         25,
+    );
+}
+
+#[test]
+fn queries_after_scrolls_with_line_numbers_match_a_full_layout() {
+    use Step::*;
+    const SCROLLS: &[Step] = &[Move, Scroll, ScrollRows, Page];
+    for setup in [
+        "(setq truncate-lines t auto-hscroll-mode nil display-line-numbers 'relative)",
+        "(setq word-wrap t display-line-numbers t)",
+        "(setq word-wrap t display-line-numbers 'relative display-line-numbers-width 3)",
+        "(setq word-wrap t display-line-numbers 'visual)",
+        "(setq word-wrap t display-line-numbers 'relative display-line-numbers-major-tick 4)
+         (internal-set-lisp-face-attribute 'line-number-major-tick :height 1.5)",
+        "(setq word-wrap t display-line-numbers 'relative)
+         (internal-set-lisp-face-attribute 'line-number-current-line :height 1.5)",
+    ] {
+        random_queries(setup, SCROLLS, 0);
+    }
+    random_queries(
+        "(setq truncate-lines t auto-hscroll-mode nil display-line-numbers 'relative)",
+        SCROLLS,
+        50,
     );
 }
 

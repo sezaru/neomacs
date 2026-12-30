@@ -1465,16 +1465,23 @@ impl LayoutEngine {
             base.buffer_id,
         )?;
         let recorded = base.published.layout_freshness.as_ref()?;
-        let current =
-            ignoring_unread_window_state(current, recorded, base.retained.key.display_line_numbers);
         let point_moved = recorded.window.point != current.window.point;
-        if (base.retained.key.show_trailing_whitespace
-            || base.retained.key.display_line_numbers.enabled()
-            || base.published.line_number_cols != 0)
-            && point_moved
-        {
+        if base.retained.key.show_trailing_whitespace && point_moved {
             return None;
         }
+        let line_numbers = self.line_numbers_of_kept_rows(
+            evaluator,
+            frame,
+            base.leaf,
+            base.buffer,
+            base.retained,
+            &base.published,
+            &current,
+        );
+        if line_numbers == KeptLineNumberField::Unknown && point_moved {
+            return None;
+        }
+        let current = ignoring_unread_window_state(current, recorded, line_numbers);
         let fontification_span = match scope {
             PublishedMotionSnapshotScope::Viewport => FontificationSpan::EntireSnapshot,
             PublishedMotionSnapshotScope::Position {
@@ -1499,11 +1506,67 @@ impl LayoutEngine {
             base.buffer_id,
             &current,
             fontification_span,
+            line_numbers == KeptLineNumberField::Unknown,
         )?;
         if !std::sync::Arc::ptr_eq(&base.published, &fresh) {
             return None;
         }
         Some(WindowLayoutQuery::new_shared(query_end, base.published))
+    }
+
+    /// Whether the line numbers take the same room in front of the rows of
+    /// `retained` once these show the window as Lisp left it in `current`.
+    #[allow(clippy::too_many_arguments)]
+    fn line_numbers_of_kept_rows(
+        &self,
+        evaluator: &Context,
+        frame: FrameId,
+        leaf: &neovm_core::window::Window,
+        buffer: &neovm_core::buffer::Buffer,
+        retained: &RetainedWindowMatrix,
+        published: &neovm_core::window::WindowDisplaySnapshot,
+        current: &WindowDisplaySnapshotFreshness,
+    ) -> KeptLineNumberField {
+        let mode = retained.key.display_line_numbers;
+        if !mode.enabled() && published.line_number_cols == 0 {
+            return KeptLineNumberField::SameSize;
+        }
+        let same_size = || {
+            let columns = super::plain_rows::line_number_columns(
+                evaluator,
+                frame,
+                leaf,
+                buffer,
+                mode,
+                buffer.lisp_pos_to_emacs_byte_pos(current.window.window_start),
+                (published.regions.text_body.width / retained.key.char_width.max(1.0)) as i64,
+            )?;
+            if i64::from(columns.width) != published.line_number_cols {
+                return None;
+            }
+            let point = current.window.point.as_i64() - 1;
+            if point == retained.key.point {
+                return Some(());
+            }
+            let ticks = crate::neovm_bridge::resolve_single_layout_var(
+                buffer,
+                evaluator.variables(),
+                crate::neovm_bridge::LayoutVar::DisplayLineNumbersMajorTick,
+            );
+            let faces = self
+                .frame_face_arenas
+                .get(&frame)
+                .filter(|arena| arena.generation() == retained.face_generation)?;
+            (ticks.is_none_or(|every| every.as_fixnum().unwrap_or(0) <= 0)
+                && retained
+                    .shown_line_numbers
+                    .as_ref()?
+                    .keep_heights_for_point(buffer, point, |face| faces.committed_face(face)))
+            .then_some(())
+        };
+        same_size().map_or(KeptLineNumberField::Unknown, |()| {
+            KeptLineNumberField::SameSize
+        })
     }
 
     /// Reuse the window's retained `display_snapshot` for a `Position` query
@@ -1865,17 +1928,25 @@ impl LayoutEngine {
         };
 
         let point_moved = recorded.window.point != current.window.point;
-        let line_numbers_block_point_move =
-            display_line_numbers.enabled() || published.line_number_cols != 0;
+        let line_numbers = self.line_numbers_of_kept_rows(
+            evaluator,
+            frame,
+            live_frame.find_window(window)?,
+            buffer,
+            retained,
+            published,
+            &current,
+        );
         if current.window.hscroll != 0
-            || ((retained.key.show_trailing_whitespace || line_numbers_block_point_move)
+            || ((retained.key.show_trailing_whitespace
+                || line_numbers == KeptLineNumberField::Unknown)
                 && point_moved)
         {
             return None;
         }
 
         let mut point_aligned =
-            ignoring_unread_window_state(current.clone(), recorded, display_line_numbers);
+            ignoring_unread_window_state(current.clone(), recorded, line_numbers);
         point_aligned.window.point = recorded.window.point;
         if matches!(
             edit_relation,
@@ -1995,6 +2066,7 @@ impl LayoutEngine {
             edit_relation,
             vscroll_change,
             display_line_numbers,
+            line_numbers,
             body_top,
             body_bottom,
             body_rows,
@@ -2046,7 +2118,7 @@ impl LayoutEngine {
                     .position(|row| row.start_buffer_pos == Some(prepared.window_start))
                 {
                     let start_row_idx = std::num::NonZeroUsize::new(s)?;
-                    if prepared.display_line_numbers.enabled() {
+                    if prepared.line_numbers == KeptLineNumberField::Unknown {
                         let line_numbers_invariant =
                             matches!(scope, ShiftedRetainedQueryScope::Position { .. })
                                 && prepared.display_line_numbers
@@ -2099,7 +2171,7 @@ impl LayoutEngine {
                     ShiftedRetainedQueryScope::Viewport => return None,
                 };
                 if prepared.window_start >= prepared.old_window_start
-                    || prepared.display_line_numbers.enabled()
+                    || prepared.line_numbers == KeptLineNumberField::Unknown
                 {
                     return None;
                 }
@@ -2137,6 +2209,7 @@ impl LayoutEngine {
                         start: prepared.window_start,
                         end: prepared.old_window_start,
                         point_move_affects_geometry: prepared.point_move_affects_geometry,
+                        line_number_cols: prepared.published.line_number_cols,
                         text_body_width,
                         paragraph_direction,
                     },
@@ -2192,6 +2265,7 @@ struct PreparedShiftedRetainedSnapshot<'a> {
     edit_relation: RetainedEditRelation,
     vscroll_change: ContentVscrollChange,
     display_line_numbers: crate::types::DisplayLineNumbersMode,
+    line_numbers: KeptLineNumberField,
     body_top: i64,
     body_bottom: i64,
     body_rows: Vec<&'a neovm_core::window::DisplayRowSnapshot>,
@@ -2356,6 +2430,15 @@ fn verify_shifted_position_target(
     Some(ShiftedPositionTargetDisposition::VisibleInShiftedViewport)
 }
 
+/// What is known about the line numbers in front of kept rows that will show
+/// another part of the buffer or another line of point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptLineNumberField {
+    /// There are none, or other numbers fit where these are.
+    SameSize,
+    Unknown,
+}
+
 /// CURRENT with the changes since RECORDED that no row shows.
 ///
 /// A stored display variable moves a counter even when it keeps its value or is
@@ -2365,14 +2448,16 @@ fn verify_shifted_position_target(
 fn ignoring_unread_window_state(
     mut current: WindowDisplaySnapshotFreshness,
     recorded: &WindowDisplaySnapshotFreshness,
-    line_numbers: crate::types::DisplayLineNumbersMode,
+    line_numbers: KeptLineNumberField,
 ) -> WindowDisplaySnapshotFreshness {
     current.body_redisplay = current
         .body_redisplay
         .with_late_chrome_display_var(recorded.body_redisplay);
     let capacity = &mut current.window.glyph_matrix_row_scale;
     let recorded_capacity = recorded.window.glyph_matrix_row_scale;
-    if !line_numbers.enabled() && capacity.row_scale() == recorded_capacity.row_scale() {
+    if line_numbers == KeptLineNumberField::SameSize
+        && capacity.row_scale() == recorded_capacity.row_scale()
+    {
         *capacity = recorded_capacity;
     }
     current

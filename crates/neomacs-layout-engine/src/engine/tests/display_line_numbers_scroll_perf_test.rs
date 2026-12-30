@@ -386,6 +386,7 @@ fn display_line_numbers_fast_paths_follow_point_and_fail_closed_when_width_grows
     }
     let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(&text, 800, 400);
     realize_test_gui_frame(&mut eval, frame_id);
+    connect_test_display(&mut eval, frame_id);
     eval.eval_str(&format!(
         "(progn (make-local-variable 'display-line-numbers) (setq display-line-numbers t) (set-window-start (selected-window) {}) (goto-char {}))",
         line_starts[0], line_starts[10]
@@ -395,23 +396,42 @@ fn display_line_numbers_fast_paths_follow_point_and_fail_closed_when_width_grows
     let mut warm = crate::font::metrics::test_catalog::layout_engine();
     warm.layout_frame_rust(&mut eval, frame_id);
 
-    // Forward shift when buffer has 105 lines (>= 10^2) must fail closed on shifted Position.
-    eval.eval_str(&format!(
-        "(set-window-start (selected-window) {})",
-        line_starts[2]
-    ))
-    .expect("shift window-start");
-    let _ = warm
-        .query_window_layout(
-            &mut eval,
-            frame_id,
-            win_id,
-            neovm_core::window::WindowLayoutQueryScope::Position {
-                target: neovm_core::buffer::LispCharPos1::new(line_starts[10] as i64),
-            },
-        )
-        .expect("shifted pos");
-    assert_eq!(warm.query_body_cache_state, QueryBodyCacheState::Produced);
+    // The rows answer after a forward shift until their numbers need a third digit.
+    let mut answers = Vec::new();
+    for shown in 10..80 {
+        eval.eval_str(&format!(
+            "(progn (set-window-start (selected-window) {}) (goto-char {}))",
+            line_starts[shown],
+            line_starts[shown + 5]
+        ))
+        .expect("show");
+        warm.layout_frame_rust(&mut eval, frame_id);
+        eval.eval_str(&format!(
+            "(set-window-start (selected-window) {})",
+            line_starts[shown + 1]
+        ))
+        .expect("shift window-start");
+        let target = neovm_core::buffer::LispCharPos1::new(line_starts[shown + 6] as i64 + 3);
+        let scope = neovm_core::window::WindowLayoutQueryScope::Position { target };
+        let shifted = warm
+            .query_window_layout(&mut eval, frame_id, win_id, scope)
+            .expect("shifted pos");
+        let mut cold = crate::font::metrics::test_catalog::layout_engine();
+        let expected = cold
+            .query_window_layout(&mut eval, frame_id, win_id, scope)
+            .expect("cold pos");
+        let place = |query: &neovm_core::window::WindowLayoutQuery| {
+            query.geometry().expect("rows").point_for_buffer_pos(target)
+        };
+        assert_eq!(
+            place(&shifted),
+            place(&expected),
+            "window from line {shown}"
+        );
+        answers.push(warm.query_body_cache_state == QueryBodyCacheState::Reused);
+    }
+    let produced = answers.iter().filter(|reused| !**reused).count();
+    assert!(produced <= 1, "{answers:?}");
 
     // Moving point during vscroll lays out the lines it left and entered again.
     eval.eval_str(&format!(

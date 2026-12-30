@@ -1976,8 +1976,8 @@ enum FoundLines {
 }
 
 #[derive(Clone, Copy)]
-struct LineNumberColumns {
-    width: i32,
+pub(super) struct LineNumberColumns {
+    pub(super) width: i32,
     /// How many rows the window is taken to have when their numbers are counted.
     window_rows: usize,
 }
@@ -2252,7 +2252,7 @@ fn window_row_edge(
 /// What a continuation glyph or a cursor behind the text could need.
 const CONTINUATION_COLUMNS: i64 = 2;
 
-fn line_number_columns(
+pub(super) fn line_number_columns(
     evaluator: &Context,
     frame_id: FrameId,
     window: &Window,

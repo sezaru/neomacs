@@ -11,6 +11,7 @@ use crate::display_row::source_render::fit_padding_to_extent;
 use crate::display_row::walk_state::{LineNumberFieldLayout, LineNumberTextPrefix};
 use crate::neovm_bridge::{LayoutBufferView, RustBufferAccess};
 use crate::scroll_policy::LineText;
+use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::glyph_matrix::{
     Glyph, GlyphArea, GlyphMatrix, GlyphRow, GlyphType, MatrixRow,
 };
@@ -160,6 +161,47 @@ impl ShownLineNumbers {
     /// Whether the rows still show the right numbers, in an unchanged text.
     pub(crate) fn fit_point(&self, buffer: &Buffer, key: &RetainedWindowKey) -> bool {
         PointLine::at(&RustBufferAccess::new(buffer), key.point) == self.point
+    }
+
+    /// Whether every row stays as tall when point is at `point`, although other
+    /// lines then show their number in the face of point's line.
+    pub(crate) fn keep_heights_for_point<'face>(
+        &self,
+        buffer: &Buffer,
+        point: i64,
+        face_of: impl Fn(FaceId) -> Option<&'face Face>,
+    ) -> bool {
+        let now = PointLine::at(&RustBufferAccess::new(buffer), point);
+        if (now.number, now.start) == (self.point.number, self.point.start) {
+            return true;
+        }
+        let height = |face: &'face Face| {
+            (
+                face.font_ascent,
+                face.font_descent,
+                face.font_size.to_bits(),
+                &face.font_family,
+            )
+        };
+        let (mut of_point, mut of_others) = (None, None);
+        for row in &self.rows {
+            let Some(id) = row.face else {
+                continue;
+            };
+            let Some(face) = face_of(id) else {
+                return false;
+            };
+            let known = if row.line == self.point.number {
+                &mut of_point
+            } else {
+                &mut of_others
+            };
+            if known.is_some_and(|known| known != height(face)) {
+                return false;
+            }
+            *known = Some(height(face));
+        }
+        of_point.is_some() && of_point == of_others
     }
 
     /// How the line of point changed since these rows were laid out, in

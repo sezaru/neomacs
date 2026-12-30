@@ -482,6 +482,7 @@ pub trait WindowDisplayContextExt {
         buffer_id: BufferId,
         current: &WindowDisplaySnapshotFreshness,
         span: FontificationSpan,
+        line_numbers_move_rows: bool,
     ) -> Option<std::sync::Arc<WindowDisplaySnapshot>>;
 
     fn fresh_scroll_carried_snapshot_for_motion(
@@ -1550,11 +1551,12 @@ impl WindowDisplayContextExt for neovm_eval::emacs_core::eval::Context {
         buffer_id: BufferId,
         current: &WindowDisplaySnapshotFreshness,
         span: FontificationSpan,
+        line_numbers_move_rows: bool,
     ) -> Option<std::sync::Arc<WindowDisplaySnapshot>> {
         let frame = self.frame_manager().get(frame_id)?;
         let snapshot = frame.shared_redisplay_snapshot(window_id)?;
         let recorded = snapshot.layout_freshness.as_ref()?;
-        let scope = if point_move_affects_body_geometry(self, buffer_id, true) {
+        let scope = if point_move_affects_body_geometry(self, buffer_id, line_numbers_move_rows) {
             SnapshotReuseScope::ViewportRows
         } else {
             SnapshotReuseScope::ViewportRowsIgnoringPoint

@@ -331,6 +331,7 @@ pub(super) struct CachedPrefixMetricsRequest {
     pub(super) start: LispCharPos1,
     pub(super) end: LispCharPos1,
     pub(super) point_move_affects_geometry: bool,
+    pub(super) line_number_cols: i64,
     pub(super) text_body_width: f32,
     pub(super) paragraph_direction: crate::bidi::ParagraphDirection,
 }
@@ -623,6 +624,7 @@ impl QueryCache {
             }
             let snapshot = query.geometry()?;
             if (!is_text_extent && !snapshot.regions_materialized)
+                || snapshot.line_number_cols != ctx.request.line_number_cols
                 || !snapshot.chrome_strings.is_empty()
                 || snapshot.display_when_status
                     != neovm_core::window::SnapshotDisplayWhenStatus::NoSites
