@@ -1,5 +1,9 @@
 //! Explicit `fork` + `execve` driver for pseudoterminal children and Unix
 //! targets without a usable `posix_spawn`.
+//!
+//! On Linux the child borrows the parent's address space until it execs, as
+//! GNU's `vfork` child does: `fork` copies the page tables, which takes
+//! milliseconds in a session of a few hundred megabytes.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -35,6 +39,9 @@ struct RawChildSetup {
     reset_signals: *const libc::c_int,
     reset_signal_count: usize,
     clear_signal_mask: bool,
+    /// The mask to exec with when it is not cleared; the child starts with
+    /// every signal blocked.
+    parent_mask: libc::sigset_t,
     error_fd: libc::c_int,
 }
 
@@ -53,7 +60,7 @@ enum RawStdio {
 }
 
 impl RawChildSetup {
-    fn new(launch: &UnixLaunch, error_fd: libc::c_int) -> Self {
+    fn new(launch: &UnixLaunch, parent_mask: libc::sigset_t, error_fd: libc::c_int) -> Self {
         let stdio = match &launch.io {
             PreparedIo::Pipes(slots) => RawStdio::Pipes {
                 actions: slots.raw_actions(),
@@ -81,6 +88,7 @@ impl RawChildSetup {
             reset_signals: signals.reset_to_default.as_ptr(),
             reset_signal_count: signals.reset_to_default.len(),
             clear_signal_mask: matches!(signals.mask, SignalMaskPolicy::Clear),
+            parent_mask,
             error_fd,
         }
     }
@@ -227,18 +235,29 @@ unsafe fn setup_child(setup: &RawChildSetup) -> Result<(), i32> {
             return Err(current_errno());
         }
     }
-    if setup.clear_signal_mask {
-        let mut empty = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-        // SAFETY: `empty` is a valid writable sigset_t.
-        if unsafe { libc::sigemptyset(empty.as_mut_ptr()) } != 0 {
+    // A handler of the parent must not run here once the mask is lifted: it
+    // would change the memory the two share. Exec resets them anyway.
+    for signal in 1..=LAST_SIGNAL {
+        // SAFETY: sigaction is a C POD struct.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a query into a writable struct; numbers the C library keeps
+        // for itself are refused and stay untouched.
+        let caught = unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) } == 0
+            && current.sa_sigaction != libc::SIG_DFL
+            && current.sa_sigaction != libc::SIG_IGN;
+        // SAFETY: initialized action; restoring default disposition in child.
+        if caught && unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
             return Err(current_errno());
         }
-        // SAFETY: initialized empty signal set; clears the child's mask.
-        if unsafe { libc::sigprocmask(libc::SIG_SETMASK, empty.as_ptr(), std::ptr::null_mut()) }
-            != 0
-        {
-            return Err(current_errno());
-        }
+    }
+    let mut mask = setup.parent_mask;
+    // SAFETY: `mask` is a valid writable sigset_t.
+    if setup.clear_signal_mask && unsafe { libc::sigemptyset(&mut mask) } != 0 {
+        return Err(current_errno());
+    }
+    // SAFETY: initialized signal set.
+    if unsafe { libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut()) } != 0 {
+        return Err(current_errno());
     }
 
     match setup.stdio {
@@ -311,23 +330,113 @@ unsafe extern "C" fn child_entry(setup: *mut RawChildSetup) -> ! {
     unsafe { libc::_exit(127) };
 }
 
+/// The highest signal number of the platform (`NSIG - 1` or `SIGRTMAX`).
+const LAST_SIGNAL: libc::c_int = std::cfg_select! {
+    target_os = "linux" => 64,
+    _ => 31,
+};
+
+/// Every signal blocked on this thread, until dropped.
+struct SignalsBlocked {
+    previous: libc::sigset_t,
+}
+
+impl SignalsBlocked {
+    fn new() -> io::Result<Self> {
+        // SAFETY: sigset_t is a C POD type.
+        let (mut all, mut previous): (libc::sigset_t, libc::sigset_t) =
+            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        // SAFETY: both sets are valid and writable.
+        let errno = unsafe {
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut previous)
+        };
+        if errno == 0 {
+            Ok(Self { previous })
+        } else {
+            Err(io::Error::from_raw_os_error(errno))
+        }
+    }
+}
+
+impl Drop for SignalsBlocked {
+    fn drop(&mut self) {
+        // SAFETY: `previous` came from pthread_sigmask.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut());
+        }
+    }
+}
+
+std::cfg_select! {
+    target_os = "linux" => {
+        /// # Safety
+        /// `setup` must point at the setup `create_child` was given, in the
+        /// child it created.
+        unsafe extern "C" fn child_main(setup: *mut libc::c_void) -> libc::c_int {
+            // SAFETY: the caller's contract is `child_entry`'s.
+            unsafe { child_entry(setup.cast()) }
+        }
+
+        /// Start a child in this address space, on a stack of its own, and
+        /// wait until it has exec'd or exited.
+        ///
+        /// # Safety
+        /// Every signal must be blocked: a handler that ran in the child
+        /// would act on the parent's memory.
+        unsafe fn create_child(setup: &RawChildSetup) -> io::Result<libc::pid_t> {
+            const STACK_WORDS: usize = 64 * 1024 / 16;
+            let mut stack: Vec<std::mem::MaybeUninit<u128>> = Vec::with_capacity(STACK_WORDS);
+            // SAFETY: the two types differ only in `unsafe`; the one call
+            // passes the setup below.
+            let entry = unsafe {
+                std::mem::transmute::<
+                    unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
+                    extern "C" fn(*mut libc::c_void) -> libc::c_int,
+                >(child_main)
+            };
+            // SAFETY: one past the end of the allocation, aligned to 16; the
+            // stack grows down from there and outlives the child's use of it,
+            // because CLONE_VFORK suspends this thread until then.
+            let pid = unsafe {
+                libc::clone(
+                    entry,
+                    stack.as_mut_ptr().add(STACK_WORDS).cast(),
+                    libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD,
+                    std::ptr::from_ref(setup).cast_mut().cast(),
+                )
+            };
+            if pid < 0 { Err(io::Error::last_os_error()) } else { Ok(pid) }
+        }
+    }
+    _ => {
+        /// # Safety
+        /// `setup` must describe a launch that stays alive; any thread may
+        /// call this.
+        unsafe fn create_child(setup: &RawChildSetup) -> io::Result<libc::pid_t> {
+            // SAFETY: plain fork; no allocator or lock is used in the child
+            // before exec/_exit.
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                // SAFETY: in the child; `child_entry` never returns, so no
+                // parent-owned value is dropped here.
+                unsafe { child_entry(std::ptr::from_ref(setup).cast_mut()) }
+            }
+            if pid < 0 { Err(io::Error::last_os_error()) } else { Ok(pid) }
+        }
+    }
+}
+
 fn spawn(launch: UnixLaunch) -> Result<SpawnedChild, SpawnError> {
     let (read_fd, write_fd) = crate::emacs_core::cloexec_pipe::cloexec_pipe_above_stdio()?;
-    let setup = RawChildSetup::new(&launch, write_fd.as_raw_fd());
+    let signals = SignalsBlocked::new()?;
+    let setup = RawChildSetup::new(&launch, signals.previous, write_fd.as_raw_fd());
     let spawn_guard = crate::emacs_core::cloexec_pipe::spawn_guard();
-    // SAFETY: plain fork; no allocator or lock is used in the child before
-    // exec/_exit.
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        // SAFETY: in the child; `child_entry` never returns.  Do not drop
-        // any parent-owned values here (the child exits through execve or
-        // `_exit`, so no Rust destructors run).
-        unsafe { child_entry(&setup as *const RawChildSetup as *mut RawChildSetup) }
-    }
+    // SAFETY: `signals` blocks every signal on this thread.
+    let created = unsafe { create_child(&setup) };
     spawn_guard.release();
-    if pid < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    drop(signals);
+    let pid = created?;
     drop(write_fd);
     match read_exec_error(read_fd) {
         Ok(()) => finish_spawn(pid, launch.io),
