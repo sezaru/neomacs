@@ -598,7 +598,17 @@ impl CursorState {
                     .map(|c| c.y)
                     .fold(f32::NEG_INFINITY, f32::max)
                     - self.current_y;
-                if self.corner_easing.iter().all(|c| c.progress >= 1.0) {
+                // The easing spends most of its time on a remainder too small to
+                // see, and every step of it costs a frame.
+                let settled = self
+                    .corner_easing
+                    .iter()
+                    .zip(&self.corner_springs)
+                    .zip(corners)
+                    .all(|((timing, corner), (x, y))| {
+                        timing.progress >= 1.0 || (x - corner.x).hypot(y - corner.y) < 0.25
+                    });
+                if settled {
                     self.snap(&target);
                 }
             }

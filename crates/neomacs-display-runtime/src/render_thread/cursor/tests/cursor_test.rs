@@ -300,6 +300,65 @@ fn neovide_motion_matches_corner_easing_and_distance_timing() {
 }
 
 #[test]
+fn neovide_motion_ends_when_the_rest_of_it_cannot_be_seen() {
+    for (x, y, most_frames) in [(8.0, 0.0, 8), (0.0, 20.0, 10), (600.0, 0.0, 40)] {
+        let mut at = t0();
+        let mut state = CursorState::new(at);
+        state.set_target(make_target(0.0, 0.0, 8.0, 20.0, CursorStyle::FilledBox), at);
+        state.set_target(make_target(x, y, 8.0, 20.0, CursorStyle::FilledBox), at);
+        let mut frames = 0;
+        let mut before = (state.current_x, state.current_y);
+        let mut last_step = f32::INFINITY;
+        while state.animating {
+            at = at.plus(Duration::from_micros(16_667));
+            state.tick_animation(at);
+            last_step = (state.current_x - before.0).hypot(state.current_y - before.1);
+            before = (state.current_x, state.current_y);
+            frames += 1;
+            assert!(frames <= most_frames, "move by {x},{y} still going");
+        }
+        assert_eq!(before, (x, y));
+        assert!(
+            last_step < 1.0,
+            "move by {x},{y} ends with a jump of {last_step}"
+        );
+    }
+}
+
+#[test]
+fn neovide_motion_takes_a_fixed_number_of_frames_and_ends_on_the_cell() {
+    let mut counted = Vec::new();
+    for (x, y) in [(8.0, 0.0), (0.0, 20.0), (600.0, 0.0), (640.0, 400.0)] {
+        let mut at = t0();
+        let mut state = CursorState::new(at);
+        let target = make_target(x, y, 8.0, 20.0, CursorStyle::FilledBox);
+        state.set_target(make_target(0.0, 0.0, 8.0, 20.0, CursorStyle::FilledBox), at);
+        state.set_target(target.clone(), at);
+        let mut frames = 0;
+        while state.animating && frames < 100 {
+            at = at.plus(Duration::from_micros(16_667));
+            state.tick_animation(at);
+            frames += 1;
+        }
+        counted.push(frames);
+        assert_eq!(
+            (
+                state.current_x,
+                state.current_y,
+                state.current_w,
+                state.current_h
+            ),
+            (x, y, 8.0, 20.0)
+        );
+        let corners = CursorState::target_corners(&target);
+        for (corner, expected) in state.corner_springs.iter().zip(corners) {
+            assert_eq!((corner.x, corner.y), expected);
+        }
+    }
+    assert_eq!(counted, [7, 9, 27, 34]);
+}
+
+#[test]
 fn neovide_retarget_is_continuous_and_zero_duration_snaps() {
     let at = t0();
     let mut state = CursorState::new(at);
