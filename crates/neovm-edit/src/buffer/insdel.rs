@@ -9,14 +9,12 @@ use crate::buffer::edit_transaction::{
     DeletionString, InsertMarkerAdjustment, InsertMarkerPlacement, InsertTextPlan,
     MeasuredDeleteEdit, MeasuredInsertEdit, MeasuredReplaceEdit, MeasuredSameLenEdit,
     ReplaceTextPlan, SameLenModifiedStatePolicy, SameLenSubstitutionPlan, SharedTextEditMetadata,
-    SharedTextEditOutcome, TranspositionAnchorPolicy, TranspositionStoragePlan,
+    SharedTextEditOutcome, SubstitutedChar, TranspositionAnchorPolicy, TranspositionStoragePlan,
     convert_lisp_string_for_buffer_mode,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::buffer::position::EmacsByteLen;
 use crate::buffer::{
-    CharLen, CharRange, EmacsBytePos, EmacsByteRange, TextEditRange, TextExtent, TextInsertion,
-    TextReplacement, TextTransposition,
+    CharLen, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange, TextEditRange, TextExtent,
+    TextInsertion, TextReplacement, TextTransposition,
 };
 use neovm_value::heap_types::LispString;
 
@@ -325,28 +323,59 @@ impl Buffer {
         true
     }
 
+    /// From the first to the last `from_code` in RANGE.
     pub(crate) fn subst_char_changed_range(
         &self,
         range: TextEditRange,
         from_code: u32,
-        to_bytes: &[u8],
     ) -> Option<TextEditRange> {
-        if range.byte_range().is_empty() {
-            return None;
-        }
-
-        let mut region_bytes = Vec::with_capacity(range.byte_len().get());
-        self.text
-            .copy_emacs_byte_range_to(range.byte_range(), &mut region_bytes);
-
-        SameLenSubstitutionPlan::new(
-            range,
-            &region_bytes,
-            self.get_multibyte(),
-            from_code,
-            to_bytes,
-        )
-        .map(|plan| plan.first_to_last_changed_range())
+        let multibyte = self.get_multibyte();
+        let needle = SubstitutedChar::new(from_code, multibyte)?;
+        let needle = needle.as_bytes();
+        let start = range.byte_range().start();
+        let mut read = 0;
+        let mut first = None;
+        let mut last = 0;
+        let _ = self
+            .text
+            .for_each_emacs_byte_range_chunk::<()>(range.byte_range(), |chunk| {
+                if first.is_none() {
+                    first = memchr::memmem::find(chunk, needle).map(|offset| read + offset);
+                }
+                if first.is_some()
+                    && let Some(offset) = memchr::memmem::rfind(chunk, needle)
+                {
+                    last = read + offset;
+                }
+                read += chunk.len();
+                Ok(())
+            });
+        let first = first?;
+        let chars_between = |from: usize, to: usize| {
+            if !multibyte {
+                return to - from;
+            }
+            let mut chars = 0;
+            let bytes = EmacsByteRange::new(
+                start.add_len(EmacsByteLen::new(from)),
+                start.add_len(EmacsByteLen::new(to)),
+            );
+            let _ = self
+                .text
+                .for_each_emacs_byte_range_chunk::<()>(bytes, |chunk| {
+                    chars += neovm_value::emacs_char::chars_in_multibyte(chunk);
+                    Ok(())
+                });
+            chars
+        };
+        Some(range.subrange_from_start_offsets(
+            EmacsByteLen::new(first),
+            CharLen::new(chars_between(0, first)),
+            TextExtent::new(
+                CharLen::new(chars_between(first, last) + 1),
+                EmacsByteLen::new(last - first + needle.len()),
+            ),
+        ))
     }
 
     /// GNU `Ftranspose_regions` core: swap two non-overlapping current-buffer

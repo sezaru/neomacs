@@ -607,3 +607,35 @@ fn compare_buffer_substrings_across_the_gap_and_encodings() {
         "OK (0 -125 125 0 0 -117 -1 0 0 0 247 -247 7 -7 0 0)"
     );
 }
+
+#[test]
+fn subst_char_in_region_reports_changes_for_any_encoding_and_gap() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let (r)
+  (dolist (case '(("aébacédaé" ?a ?z) ("aébacédaé" ?é ?ü) ("日本x日本" ?日 ?月) ("日本x日本" ?x ?y) ("none here" ?q ?z)
+                  ("\n\nab\ncd\n" ?\n ?\s)))
+    (dolist (gap '(1 4 6))
+      (with-temp-buffer
+        (let (changes)
+          (buffer-enable-undo)
+          (insert (propertize (car case) 'p 1))
+          (goto-char gap) (insert "|") (delete-char -1)
+          (setq buffer-undo-list nil)
+          (add-hook 'before-change-functions (lambda (b e) (push (list 'before b e) changes)) nil t)
+          (add-hook 'after-change-functions (lambda (b e l) (push (list 'after b e l) changes)) nil t)
+          (subst-char-in-region 2 (point-max) (nth 1 case) (nth 2 case))
+          (push (list (substring-no-properties (buffer-string)) (nreverse changes)
+                      (seq-count (lambda (entry) (stringp (car-safe entry))) buffer-undo-list)
+                      (point))
+                r)))))
+  (seq-uniq (nreverse r)))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("aébzcédzé" ((before 4 10) (after 4 9 5)) 2 1) ("aébzcédzé" ((before 4 10) (after 4 9 5)) 2 4) ("aébzcédzé" ((before 4 10) (after 4 9 5)) 2 6) ("aübacüdaü" ((before 2 10) (after 2 10 8)) 3 1) ("aübacüdaü" ((before 2 10) (after 2 10 8)) 3 4) ("aübacüdaü" ((before 2 10) (after 2 10 8)) 3 6) ("日本x月本" ((before 4 6) (after 4 5 1)) 1 1) ("日本x月本" ((before 4 6) (after 4 5 1)) 1 4) ("日本x月本" ((before 4 6) (after 4 5 1)) 1 6) ("日本y日本" ((before 3 6) (after 3 4 1)) 1 1) ("日本y日本" ((before 3 6) (after 3 4 1)) 1 4) ("日本y日本" ((before 3 6) (after 3 4 1)) 1 6) ("none here" nil 0 1) ("none here" nil 0 4) ("none here" nil 0 6) ("
+ ab cd " ((before 2 9) (after 2 9 7)) 3 1) ("
+ ab cd " ((before 2 9) (after 2 9 7)) 3 4) ("
+ ab cd " ((before 2 9) (after 2 9 7)) 3 6))"#
+    );
+}

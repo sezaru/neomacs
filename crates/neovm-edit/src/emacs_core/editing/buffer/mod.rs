@@ -4017,7 +4017,6 @@ pub fn builtin_subst_char_in_region<H: EditHost>(host: &mut H, args: &[Value]) -
             end,
             from_code,
             to_code,
-            &to_bytes,
             &args,
         )?
     };
@@ -4061,7 +4060,6 @@ pub fn builtin_subst_char_in_region<H: EditHost>(host: &mut H, args: &[Value]) -
             end,
             from_code,
             to_code,
-            &to_bytes,
             &args,
         )?
     };
@@ -4097,7 +4095,6 @@ fn subst_char_in_region_scan(
     end: i64,
     from_code: EmacsChar,
     to_code: EmacsChar,
-    to_bytes: &[u8],
     args: &[Value],
 ) -> Result<Option<(TextEditRange, TextEditRange)>, Flow> {
     let buf = edit_buffers.get(current_id).ok_or_else(|| {
@@ -4122,7 +4119,7 @@ fn subst_char_in_region_scan(
         return Ok(None);
     }
     Ok(buf
-        .subst_char_changed_range(range, from_code.code(), to_bytes)
+        .subst_char_changed_range(range, from_code.code())
         .map(|changed_range| (range, changed_range)))
 }
 

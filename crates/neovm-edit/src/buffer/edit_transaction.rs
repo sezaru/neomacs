@@ -2249,6 +2249,30 @@ impl SharedTextEditStatePolicy {
     }
 }
 
+/// The bytes of a character that is searched for in a buffer's text.
+pub(in crate::buffer) struct SubstitutedChar {
+    bytes: [u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH],
+    len: usize,
+}
+
+impl SubstitutedChar {
+    /// None when the text can't hold the character.
+    pub(in crate::buffer) fn new(code: u32, multibyte: bool) -> Option<Self> {
+        let mut bytes = [0; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
+        let len = if multibyte {
+            neovm_value::emacs_char::char_string(code, &mut bytes)
+        } else {
+            bytes[0] = u8::try_from(code).ok()?;
+            1
+        };
+        Some(Self { bytes, len })
+    }
+
+    pub(in crate::buffer) fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
 /// Backend-neutral plan for GNU `subst-char-in-region`.
 ///
 /// GNU scans the buffer once to find each single-character replacement, records
@@ -2282,98 +2306,39 @@ impl SameLenSubstitutionPlan {
         from_code: u32,
         to_bytes: &[u8],
     ) -> Option<Self> {
-        let mut replacement_bytes = Vec::with_capacity(region_bytes.len());
-        let mut changed_ranges = Vec::new();
-        if multibyte {
-            Self::append_multibyte_substitutions(
-                range,
-                region_bytes,
-                from_code,
-                to_bytes,
-                &mut replacement_bytes,
-                &mut changed_ranges,
-            );
-        } else {
-            Self::append_unibyte_substitutions(
-                range,
-                region_bytes,
-                from_code,
-                to_bytes,
-                &mut replacement_bytes,
-                &mut changed_ranges,
-            )?;
-        }
-
-        if changed_ranges.is_empty() {
-            None
-        } else {
-            Some(Self {
-                replacement_bytes,
-                changed_ranges,
-            })
-        }
-    }
-
-    fn append_multibyte_substitutions(
-        range: TextEditRange,
-        region_bytes: &[u8],
-        from_code: u32,
-        to_bytes: &[u8],
-        replacement_bytes: &mut Vec<u8>,
-        changed_ranges: &mut Vec<TextEditRange>,
-    ) {
-        let mut byte_offset = 0;
-        let mut char_offset = 0;
-        while byte_offset < region_bytes.len() {
-            let (code, len) = neovm_value::emacs_char::string_char(&region_bytes[byte_offset..]);
-            let clen = len.max(1);
-            if code.code() == from_code {
-                debug_assert_eq!(
-                    clen,
-                    to_bytes.len(),
-                    "subst-char-in-region: matched char byte length ({}) must equal replacement length ({})",
-                    clen,
-                    to_bytes.len()
-                );
-                replacement_bytes.extend_from_slice(to_bytes);
-                changed_ranges.push(range.subrange_from_start_offsets(
-                    EmacsByteLen::new(byte_offset),
-                    CharLen::new(char_offset),
-                    TextExtent::new(CharLen::new(1), EmacsByteLen::new(clen)),
-                ));
-            } else {
-                replacement_bytes.extend_from_slice(&region_bytes[byte_offset..byte_offset + clen]);
-            }
-            byte_offset += clen;
-            char_offset += 1;
-        }
-    }
-
-    fn append_unibyte_substitutions(
-        range: TextEditRange,
-        region_bytes: &[u8],
-        from_code: u32,
-        to_bytes: &[u8],
-        replacement_bytes: &mut Vec<u8>,
-        changed_ranges: &mut Vec<TextEditRange>,
-    ) -> Option<()> {
-        if from_code > 0xFF || to_bytes.len() != 1 {
+        let needle = SubstitutedChar::new(from_code, multibyte)?;
+        let needle = needle.as_bytes();
+        if !multibyte && to_bytes.len() != 1 {
             return None;
         }
-        let from_byte = from_code as u8;
-        for (index, &byte) in region_bytes.iter().enumerate() {
-            if byte == from_byte {
-                replacement_bytes.push(to_bytes[0]);
-                changed_ranges.push(range.subrange_from_start_offsets(
-                    EmacsByteLen::new(index),
-                    CharLen::new(index),
-                    TextExtent::new(CharLen::new(1), EmacsByteLen::new(1)),
-                ));
+        let mut replacement_bytes = Vec::with_capacity(region_bytes.len());
+        let mut changed_ranges = Vec::new();
+        let mut copied = 0;
+        let mut chars = 0;
+        for start in memchr::memmem::find_iter(region_bytes, needle) {
+            debug_assert_eq!(
+                needle.len(),
+                to_bytes.len(),
+                "subst-char-in-region: both characters must have the same byte length"
+            );
+            let kept = &region_bytes[copied..start];
+            chars += if multibyte {
+                neovm_value::emacs_char::chars_in_multibyte(kept)
             } else {
-                replacement_bytes.push(byte);
-            }
+                kept.len()
+            };
+            replacement_bytes.extend_from_slice(kept);
+            replacement_bytes.extend_from_slice(to_bytes);
+            changed_ranges.push(range.subrange_from_start_offsets(
+                EmacsByteLen::new(start),
+                CharLen::new(chars),
+                TextExtent::new(CharLen::new(1), EmacsByteLen::new(needle.len())),
+            ));
+            copied = start + needle.len();
+            chars += 1;
         }
-        Some(())
+        replacement_bytes.extend_from_slice(&region_bytes[copied..]);
+        Self::from_rewritten(replacement_bytes, changed_ranges)
     }
 
     pub(in crate::buffer) fn replacement_bytes(&self) -> &[u8] {
