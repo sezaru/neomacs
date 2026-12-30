@@ -8061,6 +8061,20 @@ fn circular_error_data_signals_instead_of_walking_forever() {
 }
 
 #[test]
+fn an_empty_vector_is_no_obarray() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(list (obarrayp []) (obarrayp [0]) (obarrayp (obarray-make)) (obarrayp obarray)
+                   (condition-case err (intern \"a\" []) (error err))
+                   (eq (intern \"car\" obarray) 'car)
+                   (symbol-name (intern \"a\" (vector 0 0))))"
+        ),
+        "OK (nil nil t t (wrong-type-argument obarrayp []) t \"a\")"
+    );
+}
+
+#[test]
 fn cl_type_of_names_special_forms() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

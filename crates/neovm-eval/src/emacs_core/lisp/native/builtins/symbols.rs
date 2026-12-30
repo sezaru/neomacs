@@ -2441,9 +2441,9 @@ pub fn builtin_obarray_make(args: &[Value]) -> EvalResult {
 
 fn is_legacy_obarray_vector(value: Value) -> bool {
     value.is_vector()
-        && value
-            .as_vector_data()
-            .is_some_and(|items| items.iter().all(|slot| slot.is_nil() || slot.is_cons()))
+        && value.as_vector_data().is_some_and(|items| {
+            !items.is_empty() && items.iter().all(|slot| slot.is_nil() || slot.is_cons())
+        })
 }
 
 fn is_obarray_value(value: Value) -> bool {
