@@ -1034,7 +1034,8 @@ fn cursor_only_replay_skips_category_composition_and_no_sites_display_when_scans
 fn a_scrolled_window_without_conditions_is_not_scanned_for_them() {
     use std::sync::atomic::Ordering;
 
-    let (mut eval, frame_id, _, _) = setup_composition_query_fixture("scroll-no-scan", 400, 0);
+    let (mut eval, frame_id, window_id, _) =
+        setup_composition_query_fixture("scroll-no-scan", 400, 0);
     let mut engine = crate::font::metrics::test_catalog::layout_engine();
     eval.eval_str("(put-text-property 1 5 'display \"plain\")")
         .expect("install a plain display property");
@@ -1048,6 +1049,15 @@ fn a_scrolled_window_without_conditions_is_not_scanned_for_them() {
                     (set-window-start nil (point)) (set-window-point nil (point)))"
         ))
         .expect("scroll");
+        // A command asks where it lands before the scroll is drawn.
+        engine
+            .query_window_layout(
+                &mut eval,
+                frame_id,
+                window_id,
+                neovm_core::window::WindowLayoutQueryScope::Viewport,
+            )
+            .expect("query");
         engine.layout_frame_rust(&mut eval, frame_id);
         activate_last_engine_presentation(&mut eval, &engine, frame_id);
     }

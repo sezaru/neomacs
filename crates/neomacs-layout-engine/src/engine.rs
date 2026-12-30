@@ -12161,7 +12161,7 @@ impl LayoutEngine {
             // none in its last frame leaves the search to it.
             display_when_scan_skipped = run_prewalk_display_when
                 && display_when_reuse == DisplayWhenPrewalkReuse::None
-                && !position_publication.is_synchronous_query()
+                && attempt_mode != FrameAttemptMode::ExhaustionSnapshot
                 && !matches!(
                     &viewport_resolution,
                     ViewportResolutionPhase::Measure(_)
@@ -12836,6 +12836,19 @@ impl LayoutEngine {
             scroll_replay,
             &mut self.pass_records,
         );
+        // Even a walk that only led to another viewport used the structural
+        // rule for the clause, so nothing it decided can stand.
+        if display_when_scan_skipped
+            && layout_buffer
+                .display_when_conditions()
+                .met_unanswered_clause()
+        {
+            lisp_ledger.display_when.require_scan(window_id);
+            if let Some(attempt) = window_end_attempt.take() {
+                evaluator.reject_redisplay_window_end_attempt(attempt);
+            }
+            return LeafLayoutAttempt::DisplayWhenReplay;
+        }
         let cursor_only_replay_finished = matches!(
             &render_outcome,
             BufferSourceRenderAttemptOutcome::Finished {
@@ -13337,13 +13350,6 @@ impl LayoutEngine {
                     .settle_window(window_id, crate::display_when::DisplayWhenRecord::Unknown);
             } else {
                 let conditions = post_walk_display_when.conditions();
-                if display_when_scan_skipped && conditions.met_unanswered_clause() {
-                    lisp_ledger.display_when.require_scan(window_id);
-                    if let Some(attempt) = window_end_attempt.take() {
-                        evaluator.reject_redisplay_window_end_attempt(attempt);
-                    }
-                    return LeafLayoutAttempt::DisplayWhenReplay;
-                }
                 let evaluates_lisp = conditions.has_recorded_visits();
                 let settlement = crate::display_when::settle_display_when_visits_with_mode(
                     evaluator,

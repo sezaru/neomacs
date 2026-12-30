@@ -653,17 +653,24 @@ fn random_overlay_changes_in_truncated_lines_match_a_full_layout() {
     );
 }
 
+const CONDITIONS: &[Step] = &{
+    use Step::*;
+    [
+        Conditions, Conditions, Edit, Edit, Scroll, ScrollRows, Highlight, Move,
+    ]
+};
+
 #[test]
 fn random_display_conditions_match_a_full_layout() {
-    use Step::*;
     for setup in ["(setq word-wrap t)", "(setq truncate-lines t)"] {
-        random_session(
-            setup,
-            &[
-                Conditions, Conditions, Edit, Edit, Scroll, ScrollRows, Highlight, Move,
-            ],
-            5,
-        );
+        random_session(setup, CONDITIONS, 5);
+    }
+}
+
+#[test]
+fn queries_after_display_conditions_match_a_full_layout() {
+    for setup in ["(setq word-wrap t)", "(setq truncate-lines t)"] {
+        random_queries(setup, CONDITIONS, 5);
     }
 }
 
