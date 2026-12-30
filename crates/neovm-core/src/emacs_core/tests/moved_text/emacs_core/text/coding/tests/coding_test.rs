@@ -1001,3 +1001,20 @@ fn latin_9_and_latin_5_have_no_byte_for_the_characters_they_replace() {
          (32 32 32 32 32 32 208 221 222 240 253 254 233))"
     );
 }
+
+#[test]
+fn shift_codes_alone_leave_a_text_undecided() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(mapcar (lambda (s)
+                         (list (append (decode-coding-string s 'undecided) nil)
+                               last-coding-system-used))
+                       '("a\17\r\nb\r\n" "a\16b\17c\r\n" "a\33N\r\n" "\33[1mh\33(B\17\r\n"
+                         "a\17\303\251\r\n" "a\17\0\r\n"))"#
+        ),
+        "OK (((97 15 10 98 10) undecided-dos) ((97 14 98 15 99 10) undecided-dos) \
+         ((97 27 78 10) undecided-dos) ((27 91 49 109 104 10) iso-2022-7bit-lock-dos) \
+         ((97 15 233 10) utf-8-dos) ((97 15 0 10) undecided-dos))"
+    );
+}

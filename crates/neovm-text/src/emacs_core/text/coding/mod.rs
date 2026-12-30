@@ -7192,6 +7192,10 @@ struct UndecidedScan {
     /// `null_byte_found` (src/coding.c:6523, :8702).  Both tails read it; they
     /// do NOT read it the same way, which is this entry's divergence.
     null_byte_found: bool,
+    /// Whether anything besides plain 7-bit text was seen. Shift codes without
+    /// a designation leave only rejected categories behind: the text stays
+    /// undecided.
+    needs_decision: bool,
     /// GNU's `category` / `this` where the priority walk broke -- the
     /// `i < coding_category_raw_text` test both tails make afterwards.  `None`
     /// is GNU's `i == coding_category_raw_text`: the walk ran to the end
@@ -7289,7 +7293,9 @@ fn scan_undecided<const CARRY_FILE_GAP: bool>(
     }
 
     let mut found_at = None;
-    if null_byte_found || eight_bit_found || head_ascii < bytes.len() || di.found != 0 {
+    let needs_decision =
+        null_byte_found || eight_bit_found || head_ascii < bytes.len() || di.found != 0;
+    if needs_decision {
         if head_ascii == bytes.len() {
             // "As all bytes are 7-bit, we can ignore non-ISO-2022 codings": no
             // detector runs, and the walk only looks for what the ISO escape
@@ -7375,6 +7381,7 @@ fn scan_undecided<const CARRY_FILE_GAP: bool>(
         file_utf8,
         di,
         null_byte_found,
+        needs_decision,
         found_at,
     }
 }
@@ -7388,6 +7395,9 @@ fn detect_coding_found(
     scan: &UndecidedScan,
     mode: SymbolMode,
 ) -> DetectedBase {
+    if !scan.needs_decision {
+        return DetectedBase::Unchanged;
+    }
     if let Some(cat) = scan.found_at {
         let Some(this) = cat_system[cat] else {
             return DetectedBase::Unchanged;
@@ -7505,6 +7515,7 @@ fn detect_categories(
     let UndecidedScan {
         di,
         null_byte_found,
+        needs_decision: _,
         found_at: _,
         file_utf8: _,
     } = scan_undecided::<false>(
