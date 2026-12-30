@@ -24,6 +24,10 @@ fn green_with_open_cons_region() -> (Context, Value, Value) {
             )
             .expect("prepare rooted fixture without automatic collection");
     });
+    // Admission makes this table if nothing has, which would count as its own
+    // allocation.
+    crate::emacs_core::eval::case_tables::standard_case_table(&mut context)
+        .expect("make the standard case table");
     context.gc_collect_exact();
     assert_eq!(context.tagged_heap.cons_region_for_test(), (0, 0));
     assert!(!context.threads_admitted());
