@@ -21227,3 +21227,28 @@ fn storage_only_a_full_collection_frees_asks_for_one() {
         assert!(!ev.tagged_heap().should_run_minor(false, false), "{form}");
     }
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn buffer_read_only_carries_the_buffer() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+          (insert "a\tb")
+          (setq buffer-read-only t)
+          (mapcar
+           (lambda (form)
+             (condition-case err (eval form t)
+               (buffer-read-only (list (eq (cadr err) (current-buffer)) (cddr err)))))
+           '((upcase-region 1 3)
+             (replace-region-contents 1 3 "x")
+             (progn (goto-char 1) (move-to-column 30 t))
+             (move-to-column 4 t)
+             (progn (goto-char 1) (indent-to 40))
+             (call-interactively (lambda (x) (interactive "*i") x)))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((t nil) (t nil) (t nil) (t nil) (t nil) (t nil))"
+    );
+}

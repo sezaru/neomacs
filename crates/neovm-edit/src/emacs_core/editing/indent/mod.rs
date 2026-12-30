@@ -5123,7 +5123,7 @@ pub fn indent_to<H: EditHost>(host: &mut H, col: Value, minimum_arg: Value) -> E
         })?;
     let fromcol = expect_fixnump(&current_column(host)?)? as usize;
     // One edit phase covers every pre-insertion buffer read: `tab-width`,
-    // `buffer-read-only`, the buffer's name and byte length, and
+    // `buffer-read-only`, the buffer and its byte length, and
     // `indent-tabs-mode`. All are pure reads inside the no-Lisp window
     // between `current-column` and the first insertion, so consolidating
     // them preserves every value (GNU reads BVAR and the globals in this
