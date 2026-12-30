@@ -52,6 +52,23 @@ fn rea09_property_triples_replace_and_validate_like_set_text_properties() {
 }
 
 #[test]
+fn hash_table_literal_signals_circular_and_dotted_data() {
+    let _harness = crate::test_utils::unit_harness();
+    for (input, condition) in [
+        ("#s(hash-table data #0=(#0# . #0#))", "circular-list"),
+        ("#s(hash-table data #0=(1 2 . #0#))", "circular-list"),
+        ("#s(hash-table data (1 2 . 3))", "wrong-type-argument"),
+    ] {
+        let error = read_result(input).unwrap_err();
+        assert_eq!(
+            error.signal_symbol.map(neovm_value::intern::resolve_sym),
+            Some(condition),
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn rea12_read_labels_reject_fixnum_and_machine_integer_overflow() {
     let _harness = crate::test_utils::unit_harness();
     for input in [

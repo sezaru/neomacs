@@ -8043,6 +8043,24 @@ fn kill_all_local_variables_tells_the_watchers_before_the_bindings_go() {
 }
 
 #[test]
+fn circular_error_data_signals_instead_of_walking_forever() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(mapcar (lambda (text)
+                       (condition-case err
+                           (error-message-string (car (read-from-string text)))
+                         (error (car err))))
+                     '(\"#1=(error . #1#)\"
+                       \"#1=(foo 1 . #1#)\"
+                       \"(error \\\"x\\\" . #1=(1 . #1#))\"
+                       \"(error \\\"x\\\" 1 . 2)\"))"
+        ),
+        "OK (circular-list circular-list circular-list \"x: 1\")"
+    );
+}
+
+#[test]
 fn cl_type_of_names_special_forms() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

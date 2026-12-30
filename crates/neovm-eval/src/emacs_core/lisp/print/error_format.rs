@@ -792,7 +792,7 @@ fn error_message_string_rendered(
                 Some(symbol) => symbol,
                 None => return Ok(Value::string("peculiar error")),
             };
-            let rest = error_data_tail_to_vec(pair_cdr);
+            let rest = error_data_tail_to_vec(pair_cdr)?;
             (symbol, rest)
         }
         ValueKind::Nil => return Ok(Value::heap_string(lisp_lit("peculiar error"))),
@@ -989,13 +989,17 @@ fn error_message_string_rendered(
     ))
 }
 
-fn error_data_tail_to_vec(mut tail: Value) -> Vec<Value> {
+fn error_data_tail_to_vec(mut tail: Value) -> Result<Vec<Value>, Flow> {
     let mut data = Vec::new();
+    let mut cycle = neovm_value::list_scan::GnuTailCycle::new(tail);
     while tail.is_cons() {
         data.push(tail.cons_car());
         tail = tail.cons_cdr();
+        if tail.is_cons() {
+            cycle.check(tail)?;
+        }
     }
-    data
+    Ok(data)
 }
 
 /// GNU `print_error_message` chooses between `Fprinc` and `Fprin1` for an

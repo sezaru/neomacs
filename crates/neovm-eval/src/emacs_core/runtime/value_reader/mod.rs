@@ -3826,18 +3826,8 @@ impl<'a> Reader<'a> {
         } else if !data_value.is_cons() {
             return Err(self.ordinary_error("Hash table data is not a list"));
         } else {
-            use neovm_value::error::FlowKind;
-            match neovm_value::list_scan::collect_proper_list_items(data_value) {
-                Ok(items) => items,
-                Err(flow) => {
-                    return Err(match flow.into_kind() {
-                        FlowKind::Signal(signal) => {
-                            self.signal_error(signal.symbol_name(), signal.data.clone(), "listp")
-                        }
-                        _ => self.ordinary_error("Hash table data is not a list"),
-                    });
-                }
-            }
+            neovm_value::list_scan::collect_proper_list_items(data_value)
+                .map_err(|flow| self.flow_signal_error(flow, "listp"))?
         };
         if data.len() & 1 != 0 {
             return Err(self.ordinary_error("Hash table data length is odd"));
