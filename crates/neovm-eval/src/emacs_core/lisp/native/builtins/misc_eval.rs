@@ -2677,17 +2677,27 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
     // direction at this call site.
     if args.len() > 1 {
         let char_len = string.schars();
-        let mut table = copied.unwrap_or_default();
         let properties: smallvec::SmallVec<[(Value, Value); 8]> = args[1..]
             .chunks_exact(2)
             .map(|chunk| (chunk[0], chunk[1]))
             .collect();
-        table.apply_property_plist_for_object_char_len(
-            CharRange::new(CharPos0::new(0), CharPos0::new(char_len)),
-            CharLen::new(char_len),
-            &properties,
-            PropertyPlistApplication::PreserveSuppliedOrder,
-        );
+        let application = PropertyPlistApplication::PreserveSuppliedOrder;
+        let table = match copied {
+            Some(mut table) => {
+                table.apply_property_plist_for_object_char_len(
+                    CharRange::new(CharPos0::new(0), CharPos0::new(char_len)),
+                    CharLen::new(char_len),
+                    &properties,
+                    application,
+                );
+                table
+            }
+            None => neovm_value::value::text_props::TextPropertyTable::with_properties_over(
+                CharLen::new(char_len),
+                &properties,
+                application,
+            ),
+        };
         set_string_text_properties_table_for_value(new_str, table);
     } else if let Some(table) = copied {
         set_string_text_properties_table_for_value(new_str, table);

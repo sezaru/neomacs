@@ -14,11 +14,11 @@
 use crate::intern::SymId;
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::HashMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::{Rc, Weak};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use rustc_hash::FxHashSet;
@@ -500,13 +500,13 @@ impl TextPropertyPlistRun {
 type IntervalPlist = Value;
 
 fn plist_value_from_pairs(plist: &[(Value, Value)]) -> Value {
-    let mut items = Vec::with_capacity(plist.len() * 2);
+    let mut items = smallvec::SmallVec::<[Value; 16]>::with_capacity(plist.len() * 2);
     for (key, value) in plist {
         crate::symbol::SymbolPropertyRevision::observe_category_property(*key, *value);
         items.push(*key);
         items.push(*value);
     }
-    Value::list(items)
+    Value::list_from_slice(&items)
 }
 
 /// Build a fresh plist with new cons cells holding the same keys/values, like
@@ -1213,7 +1213,11 @@ fn plist_value_remove(plist: &mut Value, key: Value, revisions: &PlistRevisions)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct IntervalId(usize, #[cfg(debug_assertions)] u64);
+pub(crate) struct IntervalId(
+    /// One more than the slot: an optional id then takes no more room.
+    NonZeroU32,
+    #[cfg(debug_assertions)] u64,
+);
 
 impl IntervalId {
     #[inline(always)]
@@ -1229,29 +1233,46 @@ impl IntervalId {
 
     #[inline(always)]
     fn assigned(index: usize, _node: &IntervalNode) -> Self {
+        let number = u32::try_from(index + 1)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .expect("interval slot out of range");
         #[cfg(debug_assertions)]
         {
-            Self(index, _node.generation)
+            Self(number, _node.generation)
         }
         #[cfg(not(debug_assertions))]
         {
-            Self(index)
+            Self(number)
         }
+    }
+
+    #[inline(always)]
+    fn index(self) -> usize {
+        self.0.get() as usize - 1
     }
 
     #[inline(always)]
     fn assert_current(self, _node: &IntervalNode) {
         #[cfg(debug_assertions)]
-        assert_eq!(_node.generation, self.1, "stale interval ID {}", self.0);
+        assert_eq!(
+            _node.generation,
+            self.1,
+            "stale interval ID {}",
+            self.index()
+        );
     }
 }
+
+#[cfg(not(debug_assertions))]
+const _: () = assert!(std::mem::size_of::<IntervalNode>() <= 40);
 
 impl std::ops::Index<IntervalId> for Vec<IntervalNode> {
     type Output = IntervalNode;
 
     #[inline(always)]
     fn index(&self, id: IntervalId) -> &IntervalNode {
-        let node = &self[id.0];
+        let node = &self[id.index()];
         id.assert_current(node);
         node
     }
@@ -1260,7 +1281,7 @@ impl std::ops::Index<IntervalId> for Vec<IntervalNode> {
 impl std::ops::IndexMut<IntervalId> for Vec<IntervalNode> {
     #[inline(always)]
     fn index_mut(&mut self, id: IntervalId) -> &mut IntervalNode {
-        let node = &mut self[id.0];
+        let node = &mut self[id.index()];
         id.assert_current(node);
         node
     }
@@ -1268,7 +1289,7 @@ impl std::ops::IndexMut<IntervalId> for Vec<IntervalNode> {
 
 #[derive(Debug, Default)]
 struct IntervalIdMemo {
-    index: AtomicUsize,
+    number: AtomicU32,
     #[cfg(debug_assertions)]
     generation: AtomicU64,
 }
@@ -1276,20 +1297,22 @@ struct IntervalIdMemo {
 impl IntervalIdMemo {
     #[inline(always)]
     fn load(&self) -> IntervalId {
-        let index = self.index.load(Ordering::Relaxed);
+        // An empty memo is zero, and its generation tells it apart.
+        let number =
+            NonZeroU32::new(self.number.load(Ordering::Relaxed)).unwrap_or(NonZeroU32::MIN);
         #[cfg(debug_assertions)]
         {
-            IntervalId(index, self.generation.load(Ordering::Relaxed))
+            IntervalId(number, self.generation.load(Ordering::Relaxed))
         }
         #[cfg(not(debug_assertions))]
         {
-            IntervalId(index)
+            IntervalId(number)
         }
     }
 
     #[inline(always)]
     fn store(&self, id: IntervalId) {
-        self.index.store(id.0, Ordering::Relaxed);
+        self.number.store(id.0.get(), Ordering::Relaxed);
         #[cfg(debug_assertions)]
         self.generation.store(id.1, Ordering::Relaxed);
     }
@@ -1680,7 +1703,7 @@ impl TrackedPlists {
         self.earliest_exposed_epoch = self
             .exposed
             .iter()
-            .filter_map(|&id| self.slots[id.0].provenance.exposed_epoch())
+            .filter_map(|&id| self.slots[id.index()].provenance.exposed_epoch())
             .min();
     }
 
@@ -1714,18 +1737,18 @@ impl TrackedPlists {
     }
 
     fn subtree_has_exposure(&self, id: Option<IntervalId>) -> bool {
-        id.is_some_and(|id| self.slots[id.0].subtree_exposed)
+        id.is_some_and(|id| self.slots[id.index()].subtree_exposed)
     }
 
     fn update_subtree_exposure(&mut self, nodes: &[IntervalNode], id: IntervalId) -> bool {
         #[cfg(test)]
         self.exposure_updates.set(self.exposure_updates.get() + 1);
-        let node = &nodes[id.0];
+        let node = &nodes[id.index()];
         id.assert_current(node);
-        let exposed = self.slots[id.0].provenance.is_exposed()
+        let exposed = self.slots[id.index()].provenance.is_exposed()
             || self.subtree_has_exposure(node.left)
             || self.subtree_has_exposure(node.right);
-        std::mem::replace(&mut self.slots[id.0].subtree_exposed, exposed) != exposed
+        std::mem::replace(&mut self.slots[id.index()].subtree_exposed, exposed) != exposed
     }
 
     fn propagate(&mut self, nodes: &[IntervalNode], mut id: Option<IntervalId>) {
@@ -1733,7 +1756,7 @@ impl TrackedPlists {
             if !self.update_subtree_exposure(nodes, current) {
                 break;
             }
-            id = nodes[current.0].parent;
+            id = nodes[current.index()].parent;
         }
     }
 
@@ -1747,11 +1770,14 @@ impl TrackedPlists {
 
     fn rebuild_subtree(&mut self, nodes: &[IntervalNode], root: Option<IntervalId>) {
         let Some(id) = root else { return };
-        let node = &nodes[id.0];
+        let node = &nodes[id.index()];
         self.rebuild_subtree(nodes, node.left);
         self.rebuild_subtree(nodes, node.right);
-        let exposed_epoch = self.slots[id.0].provenance.exposed_epoch();
-        let is_copied = matches!(self.slots[id.0].provenance, PlistProvenance::CopiedLive);
+        let exposed_epoch = self.slots[id.index()].provenance.exposed_epoch();
+        let is_copied = matches!(
+            self.slots[id.index()].provenance,
+            PlistProvenance::CopiedLive
+        );
         if let Some(epoch) = exposed_epoch {
             self.exposed.insert(id);
             self.record_exposed_epoch(Some(epoch));
@@ -1763,7 +1789,7 @@ impl TrackedPlists {
     }
 
     fn sync_node_membership(&mut self, id: IntervalId) -> bool {
-        let exposed_epoch = self.slots[id.0].provenance.exposed_epoch();
+        let exposed_epoch = self.slots[id.index()].provenance.exposed_epoch();
         let exposed = exposed_epoch.is_some();
         let changed = if exposed {
             let inserted = self.exposed.insert(id);
@@ -1784,7 +1810,10 @@ impl TrackedPlists {
         if exposed || changed {
             self.names.clear();
         }
-        if matches!(self.slots[id.0].provenance, PlistProvenance::CopiedLive) {
+        if matches!(
+            self.slots[id.index()].provenance,
+            PlistProvenance::CopiedLive
+        ) {
             self.pending_copies.insert(id);
         } else {
             self.pending_copies.remove(&id);
@@ -2081,7 +2110,7 @@ impl IntervalTree {
             .borrow()
             .as_deref()
             .map_or(PlistProvenance::Native, |tracked| {
-                tracked.slots[id.0].provenance.clone()
+                tracked.slots[id.index()].provenance.clone()
             })
     }
 
@@ -2090,7 +2119,7 @@ impl IntervalTree {
             .borrow()
             .as_deref()
             .map_or(PlistProvenance::Native, |tracked| {
-                tracked.slots[id.0].provenance.for_copy(copy)
+                tracked.slots[id.index()].provenance.for_copy(copy)
             })
     }
 
@@ -2115,7 +2144,7 @@ impl IntervalTree {
         // (interpreter or JIT) can escape undetected.
         mark_exposed_plist_spine(plist);
         let epoch = current_exposed_plist_mutation_epoch();
-        let marker = tracked.slots[id.0].provenance.share();
+        let marker = tracked.slots[id.index()].provenance.share();
         let unique = Rc::strong_count(marker) == 1;
         if !marker.get().is_exposed() {
             marker.set(SharedPlistExposure::ExposedAt(epoch));
@@ -2149,7 +2178,7 @@ impl IntervalTree {
             let plist = self.nodes[id].plist;
             mark_exposed_plist_spine(plist);
             let epoch = current_exposed_plist_mutation_epoch();
-            let marker = tracked.slots[id.0].provenance.share();
+            let marker = tracked.slots[id.index()].provenance.share();
             if !marker.get().is_exposed() {
                 marker.set(SharedPlistExposure::ExposedAt(epoch));
                 published = true;
@@ -2179,7 +2208,7 @@ impl IntervalTree {
     fn finish_fresh_copy_nodes(&self) {
         if let Some(tracked) = self.tracked_plists.borrow_mut().as_deref_mut() {
             for id in tracked.pending_copies.drain() {
-                tracked.slots[id.0].provenance = PlistProvenance::Native;
+                tracked.slots[id.index()].provenance = PlistProvenance::Native;
             }
         }
     }
@@ -2280,7 +2309,7 @@ impl IntervalTree {
 
     #[cold]
     fn node_plist_state(&self, tracked: &TrackedPlists, id: IntervalId) -> NodePlistState {
-        if tracked.slots[id.0].provenance.is_exposed() {
+        if tracked.slots[id.index()].provenance.is_exposed() {
             NodePlistState::Exposed
         } else {
             NodePlistState::Private
@@ -2341,7 +2370,7 @@ impl IntervalTree {
         let root = self.root?;
         let tracking = self.tracked_plists.borrow();
         let tracked = tracking.as_deref()?;
-        if !tracked.slots[root.0].subtree_exposed || !tracked.has_mutated_exposed_nodes() {
+        if !tracked.slots[root.index()].subtree_exposed || !tracked.has_mutated_exposed_nodes() {
             return None;
         }
         let current_epoch = current_exposed_plist_mutation_epoch();
@@ -2352,7 +2381,7 @@ impl IntervalTree {
             let start = CharPos0::new(self.cache_start.load(Ordering::Relaxed));
             let end = CharPos0::new(self.cache_end.load(Ordering::Relaxed));
             if start <= pos && pos < end {
-                if tracked.slots[self.cache_id.load().0]
+                if tracked.slots[self.cache_id.load().index()]
                     .provenance
                     .is_mutated_exposed_at(current_epoch)
                 {
@@ -2375,7 +2404,7 @@ impl IntervalTree {
         let root = self.root?;
         let tracking = self.tracked_plists.borrow();
         let tracked = tracking.as_deref()?;
-        if !tracked.slots[root.0].subtree_exposed {
+        if !tracked.slots[root.index()].subtree_exposed {
             return None;
         }
         let pos = range.start();
@@ -2383,7 +2412,7 @@ impl IntervalTree {
             let start = CharPos0::new(self.cache_start.load(Ordering::Relaxed));
             let end = CharPos0::new(self.cache_end.load(Ordering::Relaxed));
             if start <= pos && pos < end {
-                if tracked.slots[self.cache_id.load().0]
+                if tracked.slots[self.cache_id.load().index()]
                     .provenance
                     .is_exposed()
                 {
@@ -2413,7 +2442,7 @@ impl IntervalTree {
         self.exposed_search_visits
             .set(self.exposed_search_visits.get() + 1);
         let node = &self.nodes[id];
-        let slot = &tracked.slots[id.0];
+        let slot = &tracked.slots[id.index()];
         let subtree_end = subtree_start.add_len(node.total_length);
         if !slot.subtree_exposed || subtree_end <= pos {
             return None;
@@ -2449,7 +2478,7 @@ impl IntervalTree {
         self.exposed_search_visits
             .set(self.exposed_search_visits.get() + 1);
         let node = &self.nodes[id];
-        let slot = &tracked.slots[id.0];
+        let slot = &tracked.slots[id.index()];
         let subtree_end = subtree_start.add_len(node.total_length);
         if !slot.subtree_exposed || subtree_end <= pos {
             return None;
@@ -2495,7 +2524,7 @@ impl IntervalTree {
         self.exposed_search_visits
             .set(self.exposed_search_visits.get() + 1);
         let node = &self.nodes[id];
-        let slot = &tracked.slots[id.0];
+        let slot = &tracked.slots[id.index()];
         if !slot.subtree_exposed || pos < subtree_start {
             return None;
         }
@@ -2529,7 +2558,7 @@ impl IntervalTree {
         self.exposed_search_visits
             .set(self.exposed_search_visits.get() + 1);
         let node = &self.nodes[id];
-        let slot = &tracked.slots[id.0];
+        let slot = &tracked.slots[id.index()];
         if !slot.subtree_exposed || pos < subtree_start {
             return None;
         }
@@ -2563,7 +2592,7 @@ impl IntervalTree {
                 .slots
                 .resize_with(self.nodes.len(), TrackedPlistSlot::default);
         }
-        tracked.slots[id.0].provenance = provenance;
+        tracked.slots[id.index()].provenance = provenance;
         if tracked.sync_node_membership(id) {
             tracked.propagate(&self.nodes, Some(id));
         }
@@ -2574,7 +2603,7 @@ impl IntervalTree {
         let had_syntax_prop = node.has_syntax_prop();
         node.refresh_cache();
         if let Some(tracked) = self.tracked_plists.get_mut().as_deref_mut()
-            && tracked.slots[id.0].provenance.is_exposed()
+            && tracked.slots[id.index()].provenance.is_exposed()
             && (node.plist.bits() != previous.bits() || node.has_syntax_prop() != had_syntax_prop)
         {
             // The cons journal does not cover root moves or cached bits.
@@ -2742,10 +2771,10 @@ impl IntervalTree {
         // GNU's allocation counter advances even when it reuses a slot.
         crate::value::add_wrapping(crate::tagged::gc::MemoryUseCountSlot::Intervals, 1);
         let id = if let Some(vacant) = self.free_head {
-            self.free_head = self.nodes[vacant.0].parent;
+            self.free_head = self.nodes[vacant.index()].parent;
             self.free_len -= 1;
-            let id = IntervalId::assign(vacant.0, &mut node);
-            self.nodes[vacant.0] = node;
+            let id = IntervalId::assign(vacant.index(), &mut node);
+            self.nodes[vacant.index()] = node;
             id
         } else {
             let id = IntervalId::assign(self.nodes.len(), &mut node);
@@ -2777,7 +2806,7 @@ impl IntervalTree {
                 tracked.names.clear();
             }
             tracked.pending_copies.remove(&id);
-            tracked.slots[id.0] = TrackedPlistSlot::default();
+            tracked.slots[id.index()] = TrackedPlistSlot::default();
         }
         let vacant = &mut self.nodes[id];
         vacant.left = None;
@@ -2827,7 +2856,7 @@ impl IntervalTree {
         let mut tracking = self.tracked_plists.get_mut().take();
         let mut dense_slots = tracking.as_ref().map(|old| {
             let mut slots = Vec::with_capacity(live);
-            slots.push(old.slots[root.0].clone());
+            slots.push(old.slots[root.index()].clone());
             slots
         });
         let mut root_node = self.nodes[root].clone();
@@ -2846,7 +2875,7 @@ impl IntervalTree {
                 node.parent = Some(parent);
                 dense.push(node);
                 if let (Some(old), Some(slots)) = (&tracking, &mut dense_slots) {
-                    slots.push(old.slots[child.0].clone());
+                    slots.push(old.slots[child.index()].clone());
                 }
                 new_id
             };
@@ -2981,9 +3010,13 @@ impl IntervalTree {
     /// its instructions on org's put path.
     #[inline(always)]
     fn linked(&self, id: IntervalId) -> &IntervalNode {
-        debug_assert!(id.0 < self.nodes.len(), "unlinked interval id {}", id.0);
+        debug_assert!(
+            id.index() < self.nodes.len(),
+            "unlinked interval id {}",
+            id.index()
+        );
         // SAFETY: a linked id is in bounds (see above).
-        let node = unsafe { self.nodes.get_unchecked(id.0) };
+        let node = unsafe { self.nodes.get_unchecked(id.index()) };
         id.assert_current(node);
         node
     }
@@ -2991,9 +3024,13 @@ impl IntervalTree {
     /// [`Self::linked`], mutably.
     #[inline(always)]
     fn linked_mut(&mut self, id: IntervalId) -> &mut IntervalNode {
-        debug_assert!(id.0 < self.nodes.len(), "unlinked interval id {}", id.0);
+        debug_assert!(
+            id.index() < self.nodes.len(),
+            "unlinked interval id {}",
+            id.index()
+        );
         // SAFETY: a linked id is in bounds (see `linked`).
-        let node = unsafe { self.nodes.get_unchecked_mut(id.0) };
+        let node = unsafe { self.nodes.get_unchecked_mut(id.index()) };
         id.assert_current(node);
         node
     }
@@ -3455,7 +3492,7 @@ impl IntervalTree {
         let Some(tracked) = tracking.as_deref() else {
             return (result, PlistProvenance::Native);
         };
-        let previous = &tracked.slots[id.0].provenance;
+        let previous = &tracked.slots[id.index()].provenance;
         if !plist.is_nil() && eq_value(&plist, &node.plist) {
             return (result, previous.clone());
         }
@@ -3662,7 +3699,7 @@ impl IntervalTree {
     fn assert_invariants_for_test(&self) {
         fn walk(tree: &IntervalTree, id: IntervalId, parent: Option<IntervalId>) -> (usize, usize) {
             let node = &tree.nodes[id];
-            assert_eq!(node.parent, parent, "parent link of node {}", id.0);
+            assert_eq!(node.parent, parent, "parent link of node {}", id.index());
             let (left_total, left_depth) = node
                 .left
                 .map(|left| walk(tree, left, Some(id)))
@@ -3674,7 +3711,7 @@ impl IntervalTree {
             assert!(
                 node.total_length.get() >= left_total + right_total,
                 "total_length of node {} smaller than its subtrees",
-                id.0
+                id.index()
             );
             (node.total_length.get(), 1 + left_depth.max(right_depth))
         }
@@ -4140,7 +4177,7 @@ impl IntervalTree {
         let after_left = self.push_runs(node.left, base, tracked, runs);
         let length = self.node_len(id);
         let provenance = tracked.map_or(PlistProvenance::Native, |tracked| {
-            tracked.slots[id.0].provenance.clone()
+            tracked.slots[id.index()].provenance.clone()
         });
         runs.push(IntervalRun::from_node(after_left, node, length, provenance));
         self.push_runs(node.right, after_left.add_len(length), tracked, runs)
@@ -4677,16 +4714,40 @@ pub enum PropertyPlistApplication {
 /// interval storage and GNU's string-property positions are character based
 /// even when the destination string is multibyte.
 #[doc(hidden)]
-pub struct ShiftedTextPropertySource {
-    table: TextPropertyTable,
+pub struct ShiftedTextPropertySource<'a> {
+    table: &'a TextPropertyTable,
     char_offset: CharLen,
 }
 
-impl ShiftedTextPropertySource {
+impl<'a> ShiftedTextPropertySource<'a> {
     #[doc(hidden)]
-    pub fn new(table: TextPropertyTable, char_offset: CharLen) -> Self {
+    pub fn new(table: &'a TextPropertyTable, char_offset: CharLen) -> Self {
         Self { table, char_offset }
     }
+}
+
+/// What applying `properties` gives an object that has none.
+fn properties_of_empty_object(
+    properties: &[(Value, Value)],
+    application: PropertyPlistApplication,
+) -> smallvec::SmallVec<[(Value, Value); 8]> {
+    // Kept from last to first: a new property goes in front of the others.
+    let mut result = smallvec::SmallVec::<[(Value, Value); 8]>::new();
+    let mut apply = |&(name, value): &(Value, Value)| match result
+        .iter_mut()
+        .find(|(existing, _)| eq_value(existing, &name))
+    {
+        Some((_, existing)) => *existing = value,
+        None => result.push((name, value)),
+    };
+    match application {
+        PropertyPlistApplication::AddProperties => properties.iter().for_each(&mut apply),
+        PropertyPlistApplication::PreserveSuppliedOrder => {
+            properties.iter().rev().for_each(&mut apply);
+        }
+    }
+    result.reverse();
+    result
 }
 
 /// Conservative answer to whether a text-property name can occur in a table.
@@ -4842,8 +4903,26 @@ enum ConservativePropertyNames {
     /// The common no-properties case has no heap allocation.
     #[default]
     Empty,
+    /// Most strings carry one or two properties: no heap allocation either.
+    Few(FewPropertyNames),
     /// Snapshots share the summary in O(1); the next mutation detaches it.
     Assigned(Arc<AssignedPropertyNames>),
+}
+
+/// At least one name, the first one repeated in the free places.
+#[derive(Clone, Copy, Debug)]
+struct FewPropertyNames([PropertyNameIdentity; 3]);
+
+impl FewPropertyNames {
+    fn with(self, identity: PropertyNameIdentity) -> Option<Self> {
+        let Self(mut names) = self;
+        if names.contains(&identity) {
+            return Some(self);
+        }
+        let free = (1..names.len()).find(|&place| names[place] == names[0])?;
+        names[free] = identity;
+        Some(Self(names))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4882,13 +4961,23 @@ impl ConservativePropertyNames {
     }
 
     fn observe(&mut self, name: Value) {
-        let identity = name.into();
+        self.observe_identity(name.into());
+    }
+
+    fn observe_identity(&mut self, identity: PropertyNameIdentity) {
         match self {
-            Self::Empty => {
-                let mut assigned = AssignedPropertyNames::default();
-                assigned.insert(identity);
-                *self = Self::Assigned(Arc::new(assigned));
-            }
+            Self::Empty => *self = Self::Few(FewPropertyNames([identity; 3])),
+            Self::Few(few) => match few.with(identity) {
+                Some(names) => *few = names,
+                None => {
+                    let mut assigned = AssignedPropertyNames::default();
+                    for name in few.0 {
+                        assigned.insert(name);
+                    }
+                    assigned.insert(identity);
+                    *self = Self::Assigned(Arc::new(assigned));
+                }
+            },
             Self::Assigned(assigned) => {
                 // A put of a name already on record is the common case
                 // (font-lock writes the same few names over and over): a
@@ -4914,11 +5003,25 @@ impl ConservativePropertyNames {
     }
 
     fn include(&mut self, other: &Self) {
-        let Self::Assigned(other) = other else {
-            return;
+        let other = match other {
+            Self::Empty => return,
+            Self::Few(few) => {
+                for name in few.0 {
+                    self.observe_identity(name);
+                }
+                return;
+            }
+            Self::Assigned(other) => other,
         };
         match self {
             Self::Empty => *self = Self::Assigned(Arc::clone(other)),
+            Self::Few(few) => {
+                let few = *few;
+                *self = Self::Assigned(Arc::clone(other));
+                for name in few.0 {
+                    self.observe_identity(name);
+                }
+            }
             Self::Assigned(assigned) if !Arc::ptr_eq(assigned, other) => {
                 let assigned = Arc::make_mut(assigned);
                 assigned.membership_mask |= other.membership_mask;
@@ -4931,7 +5034,7 @@ impl ConservativePropertyNames {
     #[cfg(test)]
     fn hash_probes(&self) -> usize {
         match self {
-            Self::Empty => 0,
+            Self::Empty | Self::Few(_) => 0,
             Self::Assigned(assigned) => assigned.probes.get(),
         }
     }
@@ -4946,6 +5049,7 @@ impl ConservativePropertyNames {
     fn presence(&self, name: Value) -> PropertyNamePresence {
         let is_known = match self {
             Self::Empty => false,
+            Self::Few(few) => few.0.contains(&name.into()),
             Self::Assigned(assigned) => assigned.contains(name.into()),
         };
         if is_known {
@@ -5648,7 +5752,7 @@ impl TextPropertyTable {
             shared_property_name_capacity_entries,
             shared_property_name_owners,
         ) = match &*self.property_names.borrow() {
-            ConservativePropertyNames::Empty => (0, 0, 0),
+            ConservativePropertyNames::Empty | ConservativePropertyNames::Few(_) => (0, 0, 0),
             ConservativePropertyNames::Assigned(names) => (
                 names.identities.len(),
                 names.identities.capacity(),
@@ -6354,60 +6458,57 @@ impl TextPropertyTable {
     /// then builds the destination tree once from all known runs.
     #[doc(hidden)]
     pub fn from_shifted_sources(
-        sources: Vec<ShiftedTextPropertySource>,
+        sources: &[ShiftedTextPropertySource<'_>],
         application: PropertyPlistApplication,
     ) -> Self {
-        fn applied_to_empty_destination(
-            properties: Vec<(Value, Value)>,
-            application: PropertyPlistApplication,
-        ) -> Vec<(Value, Value)> {
-            let mut destination = Vec::with_capacity(properties.len());
-            let mut apply = |(name, value): (Value, Value)| {
-                if let Some((_, existing)) = destination
-                    .iter_mut()
-                    .find(|(existing_name, _)| eq_value(existing_name, &name))
-                {
-                    *existing = value;
-                } else {
-                    destination.insert(0, (name, value));
-                }
-            };
-
-            match application {
-                PropertyPlistApplication::AddProperties => {
-                    properties.into_iter().for_each(&mut apply);
-                }
-                PropertyPlistApplication::PreserveSuppliedOrder => {
-                    properties.into_iter().rev().for_each(&mut apply);
-                }
-            }
-            destination
-        }
-
         let saved_roots = save_scratch_gc_roots();
         let mut runs = Vec::new();
         for source in sources {
-            for run in source.table.intervals.runs() {
-                if run.is_empty_plist() {
-                    continue;
-                }
-                let properties = applied_to_empty_destination(plist_pairs(run.plist), application);
-                let plist = plist_value_from_pairs(&properties);
-                // Later plist construction may collect.  Keep every fresh
-                // destination spine alive until the finished tree owns it.
-                push_scratch_gc_root(plist);
-                runs.push(IntervalRun::new_in_char_range(
-                    CharRange::new(
-                        run.start().add_len(source.char_offset),
-                        run.end().add_len(source.char_offset),
-                    ),
-                    plist,
-                ));
-            }
+            let whole = CharRange::from_start_len(CharPos0::ZERO, source.table.intervals.len());
+            source
+                .table
+                .for_each_interval_overlapping(whole, |start, end, _, node| {
+                    if node.plist.is_nil() {
+                        return;
+                    }
+                    let properties = PlistPairs(node.plist).collect::<smallvec::SmallVec<[_; 8]>>();
+                    let plist = plist_value_from_pairs(&properties_of_empty_object(
+                        &properties,
+                        application,
+                    ));
+                    // Later plist construction may collect.  Keep every fresh
+                    // destination spine alive until the finished tree owns it.
+                    push_scratch_gc_root(plist);
+                    runs.push(IntervalRun::new_in_char_range(
+                        CharRange::new(
+                            CharPos0::new(start).add_len(source.char_offset),
+                            CharPos0::new(end).add_len(source.char_offset),
+                        ),
+                        plist,
+                    ));
+                });
         }
         let table = Self::from_interval_runs_preserving_shape(runs);
         restore_scratch_gc_roots(saved_roots);
         table
+    }
+
+    /// The table of an object of `len` characters after `properties` were
+    /// applied to all of it, when it had none.
+    #[doc(hidden)]
+    pub fn with_properties_over(
+        len: CharLen,
+        properties: &[(Value, Value)],
+        application: PropertyPlistApplication,
+    ) -> Self {
+        if len == CharLen::ZERO || properties.is_empty() {
+            return Self::new();
+        }
+        let plist = plist_value_from_pairs(&properties_of_empty_object(properties, application));
+        Self::from_interval_runs_preserving_shape(vec![IntervalRun::new_in_char_range(
+            CharRange::from_start_len(CharPos0::ZERO, len),
+            plist,
+        )])
     }
 
     /// What a table with one interval takes.
@@ -8991,15 +9092,12 @@ impl TextPropertyTable {
             if !plists_equal_values_equal(left_plist, right_plist) {
                 return false;
             }
-
-            let left_next = left
-                .map(|table| table.next_interval_boundary_after(pos, end))
-                .unwrap_or(end);
-            let right_next = right
-                .map(|table| table.next_interval_boundary_after(pos, end))
-                .unwrap_or(end);
-            let next = left_next.min(right_next).max(pos.add_len(CharLen::new(1)));
-            pos = next;
+            if left_end <= right_end {
+                left.next();
+            }
+            if right_end <= left_end {
+                right.next();
+            }
         }
         true
     }

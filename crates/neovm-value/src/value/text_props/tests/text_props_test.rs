@@ -680,6 +680,9 @@ fn property_name_presence_never_turns_a_possible_property_into_an_absent_one() {
         PropertyNamePresence::PossiblyPresent
     );
 
+    for name in ["display", "invisible"] {
+        put_chars(&mut table, 20, 25, Value::symbol(name), Value::T);
+    }
     let snapshot = table.clone();
     {
         let (
@@ -714,6 +717,9 @@ fn disjoint_property_name_bucket_skips_the_exact_probe() {
     let colliding = Value::fixnum(130);
     let mut names = ConservativePropertyNames::default();
     names.observe(present);
+    for other in [1, 3, 4] {
+        names.observe(Value::fixnum(other));
+    }
 
     names.reset_hash_probes();
     assert_eq!(
@@ -742,12 +748,50 @@ fn disjoint_property_name_bucket_skips_the_exact_probe() {
 }
 
 #[test]
+fn a_few_property_names_are_kept_without_a_shared_summary() {
+    let names_of = |identities: std::ops::Range<i64>| {
+        let mut names = ConservativePropertyNames::default();
+        for identity in identities.clone().chain(identities) {
+            names.observe(Value::fixnum(identity));
+        }
+        names
+    };
+    let known = |names: &ConservativePropertyNames| {
+        (0..12)
+            .filter(|&identity| {
+                names.presence(Value::fixnum(identity)) == PropertyNamePresence::PossiblyPresent
+            })
+            .collect::<Vec<_>>()
+    };
+    for count in 1..=3 {
+        let names = names_of(0..count);
+        assert!(matches!(names, ConservativePropertyNames::Few(_)));
+        assert_eq!(known(&names), (0..count).collect::<Vec<_>>());
+    }
+    assert!(matches!(
+        names_of(0..4),
+        ConservativePropertyNames::Assigned(_)
+    ));
+    for (into, from) in [(2, 2), (2, 5), (5, 2), (5, 5), (0, 2), (2, 0)] {
+        let mut names = names_of(0..into);
+        names.include(&names_of(6..6 + from));
+        assert_eq!(
+            known(&names),
+            (0..into).chain(6..6 + from).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn merging_equal_intervals_preserves_the_shared_property_name_summary() {
     let face = Value::symbol("face");
     let bold = Value::symbol("bold");
     let mut table = TextPropertyTable::new();
     put_chars(&mut table, 0, 5, face, bold);
     put_chars(&mut table, 5, 10, face, bold);
+    for name in ["display", "invisible", "help-echo"] {
+        put_chars(&mut table, 20, 25, Value::symbol(name), Value::T);
+    }
 
     let before = {
         let names = table.property_names.borrow();
@@ -2580,8 +2624,8 @@ fn merging_missing_properties_leaves_distant_intervals_in_place() {
         "a merge on interval boundaries allocates nothing"
     );
     assert_eq!(
-        table.intervals.find_id(char_pos(1600)).unwrap().1.0,
-        distant.0,
+        table.intervals.find_id(char_pos(1600)).unwrap().1.index(),
+        distant.index(),
         "the rest of the tree keeps its nodes"
     );
 }
