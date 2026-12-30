@@ -798,7 +798,7 @@ fn preserve_downcase_case_string_payload(code: i64) -> bool {
 fn preserve_upcase_case_string_payload(code: i64) -> bool {
     matches!(
         code,
-        411
+        383 | 411
             | 612
             | 7306
             | 42957

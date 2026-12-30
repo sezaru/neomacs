@@ -195,3 +195,14 @@ fn case_words_follow_casify_region_like_gnu() {
         "OK (buffer-read-only (4 t ((2 . 4) (\"bc\" . 2))) (\"ABC DÉF ghi\" 9) text-read-only (\"STRASSE x\" 8 10))"
     );
 }
+
+#[test]
+fn upcase_leaves_the_long_s() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(list (upcase "aſ") (upcase ?ſ) (upcase-initials "ſx ſ") (capitalize "ſx Aſ")
+      (with-temp-buffer (insert "ſx aſ") (upcase-region 1 6) (buffer-string))
+      (with-temp-buffer (insert "AB") (goto-char 1) (setq case-fold-search nil) (search-forward "AB") (replace-match "bſd") (buffer-string)))"#,
+    );
+    assert_eq!(result, r#"OK ("Aſ" 383 "Sx S" "Sx Aſ" "ſX Aſ" "BſD")"#);
+}
