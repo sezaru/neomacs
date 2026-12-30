@@ -648,3 +648,33 @@ fn locate_file_internal_unquotes_names_and_asks_handlers_like_gnu() {
         )
     );
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn insert_file_contents_refuses_to_visit_or_replace_with_a_device() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+          (insert "abc")
+          (let ((try (lambda (&rest args)
+                       (condition-case err
+                           (progn (apply #'insert-file-contents "/dev/null" args)
+                                  (buffer-string))
+                         (error (cadr err))))))
+            (list (funcall try)
+                  (funcall try nil nil nil t)
+                  (funcall try nil 1)
+                  (funcall try nil 0 0 t)
+                  (funcall try nil nil 5)
+                  (funcall try nil nil nil 'if-regular)
+                  (funcall try t)
+                  buffer-file-name
+                  (funcall try t nil nil 'if-regular))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (\"abc\" \"not a regular file\" \
+         \"can use a start position only in a regular file\" \"not a regular file\" \
+         \"abc\" \"\" \"not a regular file\" nil \"not a regular file\")"
+    );
+}

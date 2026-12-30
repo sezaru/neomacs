@@ -6478,14 +6478,23 @@ pub(crate) fn builtin_insert_file_contents(
                 ));
             }
             let regular = metadata.is_file();
-            if ordinary_insert && !regular && args.get(2).is_some_and(|value| !value.is_nil()) {
-                return Err(signal(
-                    LispCondition::FileError,
-                    vec![
-                        Value::string("can use a start position only in a regular file"),
-                        Value::heap_string(resolved.clone()),
-                    ],
-                ));
+            if !regular {
+                let replaces_any_file = args
+                    .get(4)
+                    .is_some_and(|replace| *replace == Value::symbol("if-regular"));
+                let refusal = if visit || (replace_requested && !replaces_any_file) {
+                    Some("not a regular file")
+                } else if args.get(2).is_some_and(|value| !value.is_nil()) {
+                    Some("can use a start position only in a regular file")
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    return Err(signal(
+                        LispCondition::FileError,
+                        vec![Value::string(refusal), Value::heap_string(resolved.clone())],
+                    ));
+                }
             }
             let current_buffer_was_empty = eval
                 .edit
