@@ -252,7 +252,7 @@ fn message_dolog(
     if let Some(buf) = ctx.edit.buffers.get_mut(buf_id) {
         buf.set_undo_list(Value::T);
     }
-    let Some((old_pt_byte, old_accessible, mut old_full_end, point_at_end, zv_at_end)) =
+    let Some((mut old_pt_byte, mut old_accessible, mut old_full_end, point_at_end, zv_at_end)) =
         ctx.edit.buffers.get(buf_id).map(|buf| {
             let old_pt_byte = buf.point_emacs_byte_pos();
             let old_accessible = buf.accessible_region_snapshot();
@@ -349,6 +349,25 @@ fn message_dolog(
         }
     }
 
+    if termination == MessageLogTermination::Line
+        && let Some(keep) = log_max
+            .as_fixnum()
+            .and_then(|max| usize::try_from(max).ok())
+        && let Some(front) = message_log_lines_before_last(ctx, buf_id, keep)
+        && ctx
+            .edit
+            .buffers
+            .delete_message_log_measured(buf_id, front)
+            .is_some()
+    {
+        old_accessible = old_accessible.after_deleting_front(front);
+        old_pt_byte = neovm_edit::buffer::EmacsBytePos::new(
+            old_pt_byte
+                .get()
+                .saturating_sub(front.byte_range().end().get()),
+        );
+    }
+
     if let Some(new_full_end) = ctx
         .edit
         .buffers
@@ -381,6 +400,27 @@ fn message_dolog(
     }
     ctx.set_message_log_need_newline(termination == MessageLogTermination::Fragment);
     Ok(())
+}
+
+/// The lines of the log before its last KEEP lines, if there are any.
+fn message_log_lines_before_last(
+    ctx: &super::eval::Context,
+    buf_id: neovm_edit::buffer::BufferId,
+    keep: usize,
+) -> Option<neovm_edit::buffer::TextEditRange> {
+    let start = neovm_edit::buffer::EmacsBytePos::ZERO;
+    let buf = ctx.edit.buffers.get(buf_id)?;
+    let mut line_end = buf.full_emacs_byte_range().end();
+    for _ in 0..=keep {
+        line_end = buf.prev_newline_emacs_byte(line_end, start)?;
+    }
+    let front_end = neovm_edit::buffer::EmacsBytePos::new(line_end.get() + 1);
+    neovm_edit::emacs_core::editfns::buffer_edit_range_for_byte_range_in_manager(
+        &ctx.edit.buffers,
+        buf_id,
+        neovm_edit::buffer::EmacsByteRange::new(start, front_end),
+    )
+    .ok()
 }
 
 /// A diagnostic GNU formats with `add_to_log` from Lisp values.

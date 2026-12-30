@@ -8042,6 +8042,27 @@ fn kill_all_local_variables_tells_the_watchers_before_the_bindings_go() {
     );
 }
 
+#[test]
+fn message_log_keeps_the_lines_of_message_log_max() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((messages-buffer-name "vm-message-log")
+                     (inhibit-message t))
+                 (mapcar (lambda (max)
+                           (when (get-buffer messages-buffer-name)
+                             (kill-buffer messages-buffer-name))
+                           (let ((message-log-max t))
+                             (message "one") (message "two") (message "three"))
+                           (let ((message-log-max max)) (message "four"))
+                           (with-current-buffer messages-buffer-name
+                             (list (split-string (buffer-string) "\n") (point))))
+                         '(nil 0 1 2 3 4 t)))"#
+        ),
+        r#"OK ((("one" "two" "three" "") 15) (("") 1) (("four" "") 6) (("three" "four" "") 12) (("two" "three" "four" "") 16) (("one" "two" "three" "four" "") 20) (("one" "two" "three" "four" "") 20))"#
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

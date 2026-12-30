@@ -2271,6 +2271,21 @@ impl AccessibleBufferRegionSnapshot {
     pub fn end_emacs_byte(self) -> EmacsBytePos {
         self.end_emacs_byte
     }
+
+    /// The same region once the text FRONT at the start of the buffer is gone.
+    #[doc(hidden)]
+    pub fn after_deleting_front(self, front: super::text::TextEditRange) -> Self {
+        let chars = front.char_range().end().get();
+        let bytes = front.byte_range().end().get();
+        let char_pos = |pos: CharPos0| CharPos0::new(pos.get().saturating_sub(chars));
+        let byte_pos = |pos: EmacsBytePos| EmacsBytePos::new(pos.get().saturating_sub(bytes));
+        Self {
+            start_char: char_pos(self.start_char),
+            start_emacs_byte: byte_pos(self.start_emacs_byte),
+            end_char: char_pos(self.end_char),
+            end_emacs_byte: byte_pos(self.end_emacs_byte),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
