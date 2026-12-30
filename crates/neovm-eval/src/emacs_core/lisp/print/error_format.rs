@@ -18,6 +18,7 @@ pub use neovm_value::error::{
 use neovm_value::errors::signal_matches_condition_value_sym;
 use neovm_value::intern::format_symbol_name_for_diagnostic;
 use neovm_value::intern::intern;
+use neovm_value::symbol_id;
 use neovm_value::value::{Value, ValueKind, VecLikeType};
 use std::fmt::{self, Formatter};
 
@@ -193,54 +194,54 @@ pub fn print_options_from_state(
     buf: Option<&neovm_edit::buffer::Buffer>,
 ) -> PrintOptions {
     let print_gensym = vars
-        .value_in_buffer_by_name(buf, "print-gensym")
+        .value_in_buffer(buf, symbol_id!("print-gensym"))
         .is_some_and(|v| v.is_truthy());
     let print_circle = vars
-        .value_in_buffer_by_name(buf, "print-circle")
+        .value_in_buffer(buf, symbol_id!("print-circle"))
         .is_some_and(|v| v.is_truthy());
     let print_quoted = vars
-        .value_in_buffer_by_name(buf, "print-quoted")
+        .value_in_buffer(buf, symbol_id!("print-quoted"))
         .is_none_or(|v| v.is_truthy());
     let print_symbols_bare = vars
-        .value_in_buffer_by_name(buf, "print-symbols-bare")
+        .value_in_buffer(buf, symbol_id!("print-symbols-bare"))
         .is_some_and(|v| v.is_truthy());
     let print_escape_newlines = vars
-        .value_in_buffer_by_name(buf, "print-escape-newlines")
+        .value_in_buffer(buf, symbol_id!("print-escape-newlines"))
         .is_some_and(|v| v.is_truthy());
     let print_level = vars
-        .value_in_buffer_by_name(buf, "print-level")
+        .value_in_buffer(buf, symbol_id!("print-level"))
         .and_then(|v| v.as_fixnum());
     let print_length = vars
-        .value_in_buffer_by_name(buf, "print-length")
+        .value_in_buffer(buf, symbol_id!("print-length"))
         .and_then(|v| v.as_fixnum())
         .filter(|&n| n >= 0);
     let print_escape_nonascii = vars
-        .value_in_buffer_by_name(buf, "print-escape-nonascii")
+        .value_in_buffer(buf, symbol_id!("print-escape-nonascii"))
         .is_some_and(|v| v.is_truthy());
     let print_escape_multibyte = vars
-        .value_in_buffer_by_name(buf, "print-escape-multibyte")
+        .value_in_buffer(buf, symbol_id!("print-escape-multibyte"))
         .is_some_and(|v| v.is_truthy());
     let print_escape_control_characters = vars
-        .value_in_buffer_by_name(buf, "print-escape-control-characters")
+        .value_in_buffer(buf, symbol_id!("print-escape-control-characters"))
         .is_some_and(|v| v.is_truthy());
     let print_integers_as_characters = vars
-        .value_in_buffer_by_name(buf, "print-integers-as-characters")
+        .value_in_buffer(buf, symbol_id!("print-integers-as-characters"))
         .is_some_and(|v| v.is_truthy());
     let print_continuous_numbering = vars
-        .value_in_buffer_by_name(buf, "print-continuous-numbering")
+        .value_in_buffer(buf, symbol_id!("print-continuous-numbering"))
         .is_some_and(|v| v.is_truthy());
     let print_number_table = if print_circle {
-        vars.value_in_buffer_by_name(buf, "print-number-table")
+        vars.value_in_buffer(buf, symbol_id!("print-number-table"))
             .filter(|v| v.is_hash_table())
     } else {
         None
     };
     let mut opts = PrintOptions::new(print_gensym, print_circle, print_level, print_length);
     opts.charset_text_property = vars
-        .value_in_buffer_by_name(buf, "print-charset-text-property")
+        .value_in_buffer(buf, symbol_id!("print-charset-text-property"))
         .map_or(super::CharsetTextProperty::Guessable, Into::into);
     opts.unreadable_function = vars
-        .value_in_buffer_by_name(buf, "print-unreadable-function")
+        .value_in_buffer(buf, symbol_id!("print-unreadable-function"))
         .filter(|v| !v.is_nil());
     opts.print_quoted = print_quoted;
     opts.print_symbols_bare = print_symbols_bare;
@@ -252,7 +253,7 @@ pub fn print_options_from_state(
     opts.print_continuous_numbering = print_continuous_numbering;
     opts.print_number_table = print_number_table;
     opts.float_output_format = vars
-        .value_in_buffer_by_name(buf, "float-output-format")
+        .value_in_buffer(buf, symbol_id!("float-output-format"))
         .filter(|v| v.is_string());
     opts
 }

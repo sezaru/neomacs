@@ -13,6 +13,7 @@ pub use neovm_value::error::{
     expect_args, expect_args_range, expect_fixnum, expect_max_args, expect_min_args,
 };
 use neovm_value::symbol::Obarray;
+use neovm_value::symbol_id;
 use neovm_value::system_vocab::time::WaitTimeout;
 use neovm_value::tagged::value::SymbolMode;
 use neovm_value::time_core::{LispTimeOutput, current_time_value};
@@ -1042,7 +1043,9 @@ pub fn builtin_combine_after_change_execute(
 fn resolve_print_target(eval: &super::eval::Context, printcharfun: Option<&Value>) -> Value {
     match printcharfun {
         Some(dest) if !dest.is_nil() => *dest,
-        _ => dynamic_or_global_symbol_value(eval, "standard-output").unwrap_or(Value::T),
+        _ => eval
+            .eval_symbol_by_id(symbol_id!("standard-output"))
+            .unwrap_or(Value::T),
     }
 }
 
@@ -1053,7 +1056,7 @@ pub(crate) fn resolve_print_target_in_state(
     match printcharfun {
         Some(dest) if !dest.is_nil() => *dest,
         _ => ctx
-            .builtin_var_value_by_name("standard-output")
+            .builtin_var_value(symbol_id!("standard-output"))
             .unwrap_or(Value::T),
     }
 }
@@ -1180,14 +1183,6 @@ fn print_target_buffer_multibyte(
 /// In particular, a unibyte string printed into a unibyte buffer keeps
 /// `print-escape-nonascii` nil, so its high bytes are emitted raw (not octal),
 /// while printing into a multibyte buffer escapes them.
-#[derive(Clone, Copy, Debug, strum::AsRefStr)]
-enum ImplicitPrintEscape {
-    #[strum(serialize = "print-escape-nonascii")]
-    Nonascii,
-    #[strum(serialize = "print-escape-multibyte")]
-    Multibyte,
-}
-
 fn apply_print_target_escape_bindings(
     ctx: &mut crate::emacs_core::eval::Context,
     target: Value,
@@ -1199,13 +1194,13 @@ fn apply_print_target_escape_bindings(
         return Ok(());
     };
     let binding = if multibyte {
-        ImplicitPrintEscape::Nonascii
+        symbol_id!("print-escape-nonascii")
     } else {
-        ImplicitPrintEscape::Multibyte
+        symbol_id!("print-escape-multibyte")
     };
     if ctx
         .variables()
-        .value_in_buffer_by_name(ctx.edit.buffers.get(target_id), binding.as_ref())
+        .value_in_buffer(ctx.edit.buffers.get(target_id), binding)
         .is_some_and(|value| value.is_truthy())
     {
         return Ok(());
@@ -1214,7 +1209,6 @@ fn apply_print_target_escape_bindings(
     let result = (|| {
         buffer_scope.select(target_id)?;
         let ctx = buffer_scope.context();
-        let binding = intern(binding.as_ref());
         if ctx.specbind_cached(binding, Value::T) {
             Ok(())
         } else {
@@ -1304,7 +1298,9 @@ fn insert_print_lisp_string_to_buffer_target(
 
     let saved_current = ctx.edit.buffers.current_buffer_id();
     let result = (|| -> Result<(), Flow> {
-        ctx.set_current_buffer_unrecorded(buffer_id)?;
+        if saved_current != Some(buffer_id) {
+            ctx.set_current_buffer_unrecorded(buffer_id)?;
+        }
         insert_print_lisp_string_with_hooks(ctx, buffer_id, text, false)
     })();
     if let Some(saved_id) = saved_current {
@@ -1666,7 +1662,7 @@ pub(crate) fn print_value_princ_bytes_to_multibyte_buffer(
     if let Some(string) = value.as_lisp_string()
         && !ctx
             .variables()
-            .value_in_buffer_by_name(None, "print-circle")
+            .value_in_buffer(None, symbol_id!("print-circle"))
             .is_some_and(|setting| setting.is_truthy())
     {
         // With no active circle table, entry resets numbering independently

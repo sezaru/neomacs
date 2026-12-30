@@ -2350,6 +2350,15 @@ pub fn name_span_total() -> usize {
     global_symbol_registry().read().name_span()
 }
 
+/// The symbol named by a literal, looked up once for each place that names it.
+#[macro_export]
+macro_rules! symbol_id {
+    ($name:literal) => {{
+        static ID: ::std::sync::OnceLock<$crate::intern::SymId> = ::std::sync::OnceLock::new();
+        *ID.get_or_init(|| $crate::intern::intern($name))
+    }};
+}
+
 /// Intern a string using the global runtime symbol registry.
 #[inline]
 pub fn intern(s: &str) -> SymId {

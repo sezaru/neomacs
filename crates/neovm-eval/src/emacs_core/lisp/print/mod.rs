@@ -58,6 +58,7 @@ use self::string_format::{bytes_into_lossy_string, write_lisp_string_bytes_emacs
 use neovm_edit::buffer::EmacsBytePos;
 use neovm_text::emacs_core::chartable::{bool_vector_length, char_table_external_slots};
 use neovm_value::intern::{SymId, intern, resolve_sym, symbol_name_confusing};
+use neovm_value::symbol_id;
 use neovm_value::value::{
     HashTableTest, LispHashTable, StringTextPropertyRun, Value,
     get_string_text_properties_for_value, list_to_vec, string_has_text_properties_for_value,
@@ -1109,7 +1110,7 @@ fn refresh_print_options_after_callback(state: &mut PrintState) {
     let dynamic = print_options_from_state(context.variables(), buffer);
     let table = context
         .variables()
-        .value_in_buffer_by_name(buffer, "print-number-table")
+        .value_in_buffer(buffer, symbol_id!("print-number-table"))
         .unwrap_or(Value::NIL);
     // Syntax nesting and destination belong to this invocation, whereas all
     // Lisp-visible print variables are read live after the callback returns.
@@ -1312,7 +1313,7 @@ fn prepare_print_number_table(
 ) -> Result<(), neovm_value::error::Flow> {
     let mut table = context
         .variables()
-        .value_in_buffer_by_name(source.buffer(context), "print-number-table")
+        .value_in_buffer(source.buffer(context), symbol_id!("print-number-table"))
         .unwrap_or(Value::NIL);
     if !options.print_continuous_numbering || table.is_nil() {
         // Design rev 2 A3: the World owns GNU's `print_number_index`, so a
@@ -2202,11 +2203,11 @@ pub(crate) fn begin_world_print_numbering(
 ) -> std::sync::Arc<std::sync::atomic::AtomicI64> {
     let continuous = context
         .variables()
-        .value_in_buffer_by_name(None, "print-continuous-numbering")
+        .value_in_buffer(None, symbol_id!("print-continuous-numbering"))
         .is_some_and(|value| value.is_truthy());
     let table = context
         .variables()
-        .value_in_buffer_by_name(None, "print-number-table")
+        .value_in_buffer(None, symbol_id!("print-number-table"))
         .unwrap_or(Value::NIL);
     if !continuous || table.is_nil() {
         context.reset_print_number_index_world();
