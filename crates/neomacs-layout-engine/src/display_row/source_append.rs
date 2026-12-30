@@ -833,9 +833,13 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
     }
 }
 
+/// A scalar that extends a cluster is left out: it joins the glyph before it.
 fn is_one_printable_scalar(text: &str) -> bool {
     let mut scalars = text.chars();
-    scalars.next().is_some_and(|scalar| !scalar.is_control()) && scalars.next().is_none()
+    scalars
+        .next()
+        .is_some_and(|scalar| !scalar.is_control() && !crate::unicode::is_cluster_extender(scalar))
+        && scalars.next().is_none()
 }
 
 fn append_synthetic_text_to_display_row<FS: crate::neovm_bridge::FaceServices>(
