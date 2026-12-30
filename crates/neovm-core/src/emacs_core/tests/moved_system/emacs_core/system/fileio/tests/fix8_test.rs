@@ -491,3 +491,27 @@ fn file_attribute_functions_signal_when_a_directory_cannot_be_searched_like_gnu(
         )]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn subprocess_directory_uses_the_home_of_process_environment_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let* ((d (file-truename (make-temp-file "x" t)))
+       (process-environment (cons (concat "HOME=" d) process-environment))
+       (default-directory "~/"))
+  (unwind-protect
+      (list
+       (with-temp-buffer
+         (call-process "pwd" nil t)
+         (string= (buffer-string) (concat d "\n")))
+       (with-temp-buffer
+         (let ((p (start-process "x" (current-buffer) "pwd")))
+           (set-process-sentinel p #'ignore)
+           (while (accept-process-output p 1)))
+         (string= (buffer-string) (concat d "\n"))))
+    (delete-directory d t)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_all(src),
+        vec!["OK (t t)"]
+    );
+}

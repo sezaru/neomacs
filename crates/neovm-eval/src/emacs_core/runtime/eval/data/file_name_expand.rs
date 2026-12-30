@@ -541,7 +541,8 @@ pub fn resolve_filename_lisp_in_state(
     }
     let default_dir = default_directory_lisp_in_state(vars, dynamic, buffers)
         .unwrap_or_else(fallback_root_default_directory);
-    expand_file_name_lisp(filename, Some(&default_dir))
+    let home = home_directory_from_process_environment(vars, buffers.current_buffer());
+    expand_file_name_lisp_with_home(filename, Some(&default_dir), home.as_deref())
 }
 
 #[doc(hidden)]

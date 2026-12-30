@@ -39,7 +39,7 @@ pub use neovm_eval::emacs_core::eval::data::file_coding::{
     resolve_write_coding_system_symbol,
 };
 pub(crate) use neovm_eval::emacs_core::eval::data::file_name_expand::expand_file_name_lisp_with_home;
-use neovm_eval::emacs_core::eval::data::file_name_expand::home_directory_from_process_environment;
+pub(crate) use neovm_eval::emacs_core::eval::data::file_name_expand::home_directory_from_process_environment;
 #[doc(hidden)]
 pub use neovm_eval::emacs_core::eval::data::file_name_expand::{
     default_directory_lisp_in_state, expand_file_name_lisp, resolve_filename_lisp_for_eval,

@@ -320,6 +320,19 @@ fn fallback_subprocess_directory() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok())
 }
 
+/// The home directory is the one `process-environment` names now, which can
+/// differ from the one the editor was started with.
+fn expand_with_lisp_home(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    directory: &LispString,
+) -> LispString {
+    let home = super::fileio::home_directory_from_process_environment(
+        eval.variables(),
+        eval.edit.buffers.current_buffer(),
+    );
+    super::fileio::expand_file_name_lisp_with_home(directory, None, home.as_deref())
+}
+
 pub(super) fn subprocess_default_directory(
     eval: &mut neovm_eval::emacs_core::eval::Context,
 ) -> Result<Option<PathBuf>, Flow> {
@@ -335,7 +348,7 @@ pub(super) fn subprocess_default_directory(
     // it here every subprocess (git/grep/lsp/compile) silently runs in the wrong
     // directory -- is_dir() fails on the literal "~/foo", falling back to $HOME, and
     // e.g. `git ls-files` then fails with "not a git repository".
-    let expanded = super::fileio::expand_file_name_lisp(&default_dir, None);
+    let expanded = expand_with_lisp_home(eval, &default_dir);
     let path = super::fileio::encode_file_path(eval, &expanded)?;
     Ok(if path.is_dir() {
         Some(path)
@@ -394,7 +407,7 @@ fn validate_subprocess_current_directory(
 
     // `dir = expand_and_dir_to_file (dir)` then
     // `if (! file_accessible_directory_p (encoded_dir)) report_file_error (...)`.
-    let expanded = super::fileio::expand_file_name_lisp(&unhandled_lisp, None);
+    let expanded = expand_with_lisp_home(roots.context(), &unhandled_lisp);
     let path = super::fileio::encode_file_path(roots.context(), &expanded)?;
     match accessible_directory_errno(&path) {
         None => Ok(Some(path)),
