@@ -318,7 +318,7 @@ pub(crate) fn builtin_copy_keymap_impl(
 ) -> EvalResult {
     expect_args("copy-keymap", args, 1)?;
     let keymap = expect_keymap_in_obarray(obarray, &args[0], symbol_mode)?;
-    Ok(list_keymap_copy(&keymap, symbol_mode))
+    list_keymap_copy(&keymap, symbol_mode)
 }
 
 /// (define-key KEYMAP KEY DEF &optional REMOVE) -> DEF

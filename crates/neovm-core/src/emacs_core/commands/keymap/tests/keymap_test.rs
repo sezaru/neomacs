@@ -1008,7 +1008,7 @@ fn list_keymap_copy_preserves_direct_sparse_parent_without_inlining_parent_bindi
     );
     list_keymap_set_parent(child, parent, crate::tagged::SymbolMode::Bare);
 
-    let copy = list_keymap_copy(&child, crate::tagged::SymbolMode::Bare);
+    let copy = list_keymap_copy(&child, crate::tagged::SymbolMode::Bare).unwrap();
 
     assert!(keymap_value_eq(
         &list_keymap_parent(&copy, crate::tagged::SymbolMode::Bare),

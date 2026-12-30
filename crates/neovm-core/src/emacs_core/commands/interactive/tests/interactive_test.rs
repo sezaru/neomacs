@@ -6639,6 +6639,64 @@ fn command_remapping_applies_the_filter_of_a_menu_item() {
 }
 
 #[test]
+fn copy_keymap_copies_the_keymaps_in_menu_items() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((s (make-sparse-keymap))
+                      (item (list 'menu-item "S" s :enable t))
+                      (plain (list 'menu-item "P" 'foo :x 1))
+                      (m (list 'keymap (cons 'a item) (cons 'b (cons "T" s))
+                               (cons 'c (cons "T" (cons "H" s))) (cons 'd plain)
+                               (cons 'e s) (vector s 'foo) '(f . foo) "Prompt"))
+                      (c (copy-keymap m))
+                      (new-item (cdr (assq 'a (cdr c))))
+                      (new-plain (cdr (assq 'd (cdr c)))))
+                 (list (equal m c)
+                       (eq new-item item)
+                       (eq (nth 2 new-item) s)
+                       (eq (nthcdr 3 new-item) (nthcdr 3 item))
+                       (eq (cddr (assq 'b (cdr c))) s)
+                       (eq (cdddr (assq 'c (cdr c))) s)
+                       (eq (nthcdr 2 new-plain) (nthcdr 2 plain))
+                       (eq (nthcdr 3 new-plain) (nthcdr 3 plain))
+                       (eq (cdr (assq 'e (cdr c))) s)
+                       (eq (aref (nth 6 c) 0) s)
+                       (copy-keymap '(keymap (97 . foo) . esc-map))
+                       (copy-keymap '(keymap (97 menu-item) (98 menu-item "x") (99 "x" "y" . foo)
+                                             (100 menu-item . foo)))))"#
+        ),
+        "OK (t nil nil t nil nil nil t nil nil (keymap (97 . foo) . esc-map) \
+         (keymap (97 menu-item) (98 menu-item \"x\") (99 \"x\" \"y\" . foo) (100 menu-item . foo)))"
+    );
+}
+
+#[test]
+fn copy_keymap_refuses_a_keymap_that_contains_itself() {
+    crate::test_utils::init_test_tracing();
+    let error = "(error \"Possible infinite recursion when copying keymap\")";
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(mapcar (lambda (m)
+                         (define-key m "a" m)
+                         (condition-case e (copy-keymap m) (error e)))
+                       (list (make-sparse-keymap) (make-keymap)))"#
+        ),
+        format!("OK ({error} {error})")
+    );
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((m (make-sparse-keymap)))
+                 (dotimes (_ 101)
+                   (let ((n (make-sparse-keymap))) (define-key n "a" m) (setq m n)))
+                 (list (car (copy-keymap (lookup-key m "a")))
+                       (condition-case e (copy-keymap m) (error e))))"#
+        ),
+        format!("OK (keymap {error})")
+    );
+}
+
+#[test]
 fn command_remapping_integer_position_range_and_ordering_semantics() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

@@ -5240,105 +5240,116 @@ fn describe_event_sequence(events: &[Value], symbol_mode: SymbolMode) -> String 
         .join(" ")
 }
 
-/// Deep-copy a keymap cons-list structure.
-///
-/// Mirrors GNU Emacs `copy_keymap_1`:
-/// - Copies the cons-list structure
-/// - Deep-copies char-tables (via vector clone + recursive entry copy)
-/// - Recursively copies sub-keymaps (prefix key maps)
-/// - Copies alist bindings whose values are keymaps
-/// - Preserves parent keymap as shared (not recursively copied)
-pub fn list_keymap_copy(keymap: &Value, symbol_mode: SymbolMode) -> Value {
+/// Copy a keymap like GNU `copy_keymap_1`: nested keymaps, char-tables, vectors
+/// and the cells of menu items are copied, the parent and everything else is
+/// shared. A keymap nested more than 100 deep, such as one that contains
+/// itself, signals an error.
+pub fn list_keymap_copy(keymap: &Value, symbol_mode: SymbolMode) -> EvalResult {
     list_keymap_copy_impl(keymap, 0, symbol_mode)
 }
 
-fn list_keymap_copy_impl(keymap: &Value, depth: usize, symbol_mode: SymbolMode) -> Value {
+fn list_keymap_copy_impl(keymap: &Value, depth: usize, symbol_mode: SymbolMode) -> EvalResult {
     if depth > 100 {
-        tracing::warn!("list_keymap_copy: recursion depth limit, possible infinite loop");
-        return *keymap;
+        return Err(signal(
+            "error",
+            vec![Value::string(
+                "Possible infinite recursion when copying keymap",
+            )],
+        ));
     }
-
-    if !keymap.is_cons() {
-        return *keymap;
-    };
-    let pair_car = keymap.cons_car();
-    let pair_cdr = keymap.cons_cdr();
-    if !KeymapMarker::Keymap.is_value(pair_car, symbol_mode) {
-        return *keymap;
+    if !is_list_keymap(keymap, symbol_mode) {
+        return Ok(*keymap);
     }
 
     let mut elements = vec![KeymapMarker::Keymap.symbol_value()];
-    let mut cursor = pair_cdr;
-    let mut tail_parent = Value::NIL;
-
-    while cursor.is_cons() {
-        if is_list_keymap(&cursor, symbol_mode) {
-            // Parent keymap: keep shared (don't recursively copy parent chain)
-            tail_parent = cursor;
-            break;
-        }
-        let entry_car = cursor.cons_car();
-        let entry_cdr = cursor.cons_cdr();
-
-        if is_char_table(&entry_car) {
-            // Deep-copy char-table: clone the vector, then recursively copy
-            // any keymap entries within it.
-            elements.push(copy_char_table_for_keymap(&entry_car, depth, symbol_mode));
-        } else if is_list_keymap(&entry_car, symbol_mode) {
-            // Nested keymap element — recursively copy
-            elements.push(list_keymap_copy_impl(&entry_car, depth + 1, symbol_mode));
-        } else if entry_car.is_cons() {
-            // Alist entry (EVENT . DEF) — copy the cons, recurse if DEF is a keymap
-            let binding_car = entry_car.cons_car();
-            let binding_cdr = entry_car.cons_cdr();
-            let copied_def = copy_keymap_item(&binding_cdr, depth, symbol_mode);
-            elements.push(Value::cons(binding_car, copied_def));
+    let mut cursor = keymap.cons_cdr();
+    while cursor.is_cons() && !is_list_keymap(&cursor, symbol_mode) {
+        let element = cursor.cons_car();
+        let copied = if is_char_table(&element) {
+            copy_char_table_for_keymap(&element, depth + 1, symbol_mode)?
+        } else if let Some(items) = element.as_vector_data() {
+            let mut copies = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                copies.push(copy_keymap_item(&item, depth + 1, symbol_mode)?);
+            }
+            Value::vector(copies)
+        } else if is_list_keymap(&element, symbol_mode) {
+            list_keymap_copy_impl(&element, depth + 1, symbol_mode)?
+        } else if element.is_cons() {
+            Value::cons(
+                element.cons_car(),
+                copy_keymap_item(&element.cons_cdr(), depth + 1, symbol_mode)?,
+            )
         } else {
-            elements.push(entry_car);
+            element
+        };
+        elements.push(copied);
+        cursor = cursor.cons_cdr();
+    }
+
+    Ok(elements
+        .into_iter()
+        .rev()
+        .fold(cursor, |tail, element| Value::cons(element, tail)))
+}
+
+/// Copy a binding: a keymap, or a menu item whose cells up to the binding (and
+/// a keymap there) are copied while the property list stays shared.
+fn copy_keymap_item(item: &Value, depth: usize, symbol_mode: SymbolMode) -> EvalResult {
+    if !item.is_cons() {
+        return Ok(*item);
+    }
+    let marker = item.cons_car();
+    let rest = item.cons_cdr();
+    if KeymapMarker::MenuItem.is_value(marker, symbol_mode) {
+        if !rest.is_cons() {
+            return Ok(Value::cons(marker, rest));
         }
-
-        cursor = entry_cdr;
+        let mut tail = rest.cons_cdr();
+        if tail.is_cons() {
+            let mut binding = tail.cons_car();
+            if is_list_keymap(&binding, symbol_mode) {
+                binding = list_keymap_copy_impl(&binding, depth, symbol_mode)?;
+            }
+            tail = Value::cons(binding, tail.cons_cdr());
+        }
+        return Ok(Value::cons(marker, Value::cons(rest.cons_car(), tail)));
     }
-
-    // Build the new list
-    let mut result = tail_parent;
-    for elem in elements.into_iter().rev() {
-        result = Value::cons(elem, result);
+    if marker.is_string() {
+        if rest.is_cons() && rest.cons_car().is_string() {
+            let binding = rest.cons_cdr();
+            return Ok(Value::cons(
+                marker,
+                Value::cons(
+                    rest.cons_car(),
+                    list_keymap_copy_impl(&binding, depth, symbol_mode)?,
+                ),
+            ));
+        }
+        return Ok(Value::cons(
+            marker,
+            list_keymap_copy_impl(&rest, depth, symbol_mode)?,
+        ));
     }
-    result
+    list_keymap_copy_impl(item, depth, symbol_mode)
 }
 
-/// Copy a keymap item (the DEF part of an alist entry).
-/// If it's a keymap, recursively copy it. Otherwise return as-is.
-/// Mirrors GNU `copy_keymap_item`.
-fn copy_keymap_item(item: &Value, depth: usize, symbol_mode: SymbolMode) -> Value {
-    if is_list_keymap(item, symbol_mode) {
-        return list_keymap_copy_impl(item, depth + 1, symbol_mode);
-    }
-    // Handle menu items etc. — for now, just return as-is for non-keymaps
-    *item
-}
-
-/// Deep-copy a char-table used in a keymap.
-///
-/// GNU `copy_keymap_1` first calls `copy-sequence` on the char-table, then
-/// walks the copied table with `map_char_table` and replaces each binding with
-/// `copy_keymap_item`.
-fn copy_char_table_for_keymap(ct: &Value, depth: usize, symbol_mode: SymbolMode) -> Value {
+/// Copy a char-table of a keymap together with the bindings in it.
+fn copy_char_table_for_keymap(ct: &Value, depth: usize, symbol_mode: SymbolMode) -> EvalResult {
     let Some(copied) =
         neovm_text::emacs_core::chartable::copy_char_table_with_symbols(*ct, symbol_mode)
     else {
-        return *ct;
+        return Ok(*ct);
     };
 
     let Ok(entries) = neovm_text::emacs_core::chartable::char_table_local_entries_with_symbols(
         &copied,
         symbol_mode,
     ) else {
-        return copied;
+        return Ok(copied);
     };
     for (range, value) in entries {
-        let copied_value = copy_keymap_item(&value, depth + 1, symbol_mode);
+        let copied_value = copy_keymap_item(&value, depth, symbol_mode)?;
         let _ = neovm_text::emacs_core::chartable::builtin_set_char_table_range_with_style(
             &[copied, range, copied_value],
             None,
@@ -5346,7 +5357,7 @@ fn copy_char_table_for_keymap(ct: &Value, depth: usize, symbol_mode: SymbolMode)
         );
     }
 
-    copied
+    Ok(copied)
 }
 
 /// GNU's initial `meta-prefix-char` (ESC), used when no obarray is available to
