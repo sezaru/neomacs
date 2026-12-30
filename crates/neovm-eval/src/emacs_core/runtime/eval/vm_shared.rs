@@ -144,18 +144,54 @@ impl Context {
         Ok(v.as_fixnum().unwrap_or(begv))
     }
 
-    /// Port of GNU `keyboard.c:adjust_point_for_property`, invisible-text
-    /// branch.  After a command moves point, GNU never leaves point resting
-    /// inside an `invisible` region — it relocates point to a region boundary
-    /// so the cursor is visible.  Without this, motion commands (e.g. evil
-    /// `e`) that land inside org's invisible link-target text leave the cursor
-    /// parked where the display collapses the hidden run to a single column,
-    /// so it appears frozen.
-    ///
-    /// GNU also adjusts for `display`-intangible and composition here; those
-    /// branches are not yet ported (they only add further adjustments that
-    /// neomacs does not otherwise perform).  The invisible branch is iterated
-    /// to a fixpoint, mirroring GNU's `check_*` re-entry loop.
+    /// The value of PROP at POS, the way display sees it, and the overlay it
+    /// comes from (nil for a text property).
+    fn apfp_char_property_and_overlay(
+        &mut self,
+        pos: i64,
+        prop: Value,
+    ) -> Result<(Value, Value), Flow> {
+        let found = super::data::textprop_entries::builtin_get_char_property_and_overlay(
+            self,
+            &[Value::fixnum(pos), prop, Value::NIL],
+        )?;
+        Ok(if found.is_cons() {
+            (found.cons_car(), found.cons_cdr())
+        } else {
+            (Value::NIL, Value::NIL)
+        })
+    }
+
+    /// The part of an invisible run that begins or ends at POS: `None` if POS
+    /// is visible, else whether something is displayed in place of the text.
+    fn apfp_hidden_with_ellipsis(&mut self, pos: i64, spec: Value) -> Result<Option<bool>, Flow> {
+        let inv = Value::symbol(neovm_value::intern::WellKnown::Invisible);
+        let (value, overlay) = self.apfp_char_property_and_overlay(pos, inv)?;
+        let invisibility = text_prop_means_invisible(value, spec);
+        if !invisibility.hides_source() {
+            return Ok(None);
+        }
+        let strings = [
+            neovm_value::intern::WellKnown::AfterString,
+            neovm_value::intern::WellKnown::BeforeString,
+        ];
+        let ellipsis = invisibility.shows_ellipsis()
+            || !overlay.is_nil()
+                && self.edit.buffers.current_buffer().is_some_and(|buffer| {
+                    strings.into_iter().any(|name| {
+                        buffer
+                            .overlays()
+                            .overlay_get_named(overlay, Value::symbol(name))
+                            .is_some_and(|value| !value.is_nil())
+                    })
+                });
+        Ok(Some(ellipsis))
+    }
+
+    /// GNU `adjust_point_for_property` (`src/keyboard.c:1719`): after a command
+    /// that moved point from LAST_PT, point does not stay inside characters
+    /// displayed as one, in text that a `display` property replaces, or in
+    /// invisible text. MODIFIED says that the command changed the buffer.
     #[doc(hidden)]
     pub fn adjust_point_for_property(&mut self, last_pt: i64, modified: bool) -> Result<(), Flow> {
         let Some(id) = self.edit.buffers.current_buffer_id() else {
@@ -173,162 +209,192 @@ impl Context {
             .selected_frame()
             .map(|frame| frame.effective_window_system().is_some())
             .unwrap_or(false);
-
-        // `orig_pt` mirrors GNU: point on entry, used to detect "we have not
-        // moved yet" so the boundary-choice heuristic stays free.
-        let mut orig_pt: i64 = self.apfp_point(id);
-
-        for _ in 0..50 {
-            let pt = self.apfp_point(id);
-            let (begv, zv) = match self.edit.buffers.get(id) {
-                Some(b) => (
-                    b.point_min_lisp_char_pos().as_i64(),
-                    b.point_max_lisp_char_pos().as_i64(),
-                ),
-                None => return Ok(()),
-            };
-            if !(pt > begv && pt < zv) {
-                break;
-            }
-
-            // GNU `adjust_point_for_property` display-intangible branch: never
-            // leave point inside text that a `display` property replaces. Moving
-            // forward relocates to the run end; moving backward to its start (an
-            // empty replacing string relocates one char before the start). A
-            // relocation re-enters the loop so the invisible branch re-checks
-            // the new position, mirroring GNU's `check_display`/`check_invisible`
-            // cycling.
-            let disp = self.apfp_char_property(pt, display_sym)?;
-            if !disp.is_nil()
+        let replaces = |value: Value| {
+            !value.is_nil()
                 && crate::emacs_core::eval::data::display_spec::display_prop_replacing_p(
-                    disp,
+                    value,
                     frame_window_p,
                 )
-            {
-                // Maximal run [dbeg, dend) around PT whose `display` value is
-                // `eq` to the one at PT (GNU `get_property_and_range`). Stepped
-                // boundary-by-boundary (checking each edge before advancing, as
-                // the invisible branch does) so a change-scan is never issued
-                // from a run edge, where it would jump past the adjacent run.
-                let mut dend = pt;
-                while dend < zv
-                    && neovm_value::value::eq_value(
-                        &self.apfp_char_property(dend, display_sym)?,
-                        &disp,
-                    )
-                {
-                    dend = self.apfp_next_change(dend, display_sym, zv)?;
-                }
-                let mut dbeg = pt;
-                while dbeg > begv
-                    && neovm_value::value::eq_value(
-                        &self.apfp_char_property(dbeg - 1, display_sym)?,
-                        &disp,
-                    )
-                {
-                    dbeg = self.apfp_prev_change(dbeg, display_sym, begv)?;
-                }
-                let empty_string = disp
-                    .as_lisp_string()
-                    .map(|s| s.as_bytes().is_empty())
-                    .unwrap_or(false);
-                if dbeg < pt || (dbeg <= pt && empty_string) {
-                    let target = if pt < last_pt {
-                        if empty_string {
-                            (dbeg - 1).max(begv)
-                        } else {
-                            dbeg
-                        }
-                    } else {
-                        dend
-                    };
-                    self.apfp_set_point(id, target);
-                    continue;
-                }
-            }
+        };
 
-            let pt_before_invis = pt;
-            let mut ellipsis = false;
-            let mut beg = pt;
-            let mut end = pt;
+        // Point on entry, or -1 once a run was left on the side point came from.
+        let mut orig_pt = self.apfp_point(id);
+        let mut check_composition = !modified;
+        let mut check_display = true;
+        let mut check_invisible = true;
 
-            // Find boundaries `beg`..`end` of the invisible run around PT.
-            while end < zv {
-                let prop = self.apfp_char_property(end, inv)?;
-                let invisibility = text_prop_means_invisible(prop, spec);
-                if !invisibility.hides_source() {
-                    break;
-                }
-                ellipsis = ellipsis || invisibility.shows_ellipsis();
-                end = self.apfp_next_change(end, inv, zv)?;
-            }
-            while beg > begv {
-                let prop = self.apfp_char_property(beg - 1, inv)?;
-                let invisibility = text_prop_means_invisible(prop, spec);
-                if !invisibility.hides_source() {
-                    break;
-                }
-                ellipsis = ellipsis || invisibility.shows_ellipsis();
-                beg = self.apfp_prev_change(beg, inv, begv)?;
-            }
-
-            let mut moved = false;
-
-            // Move away from the inside of the region.
-            if beg < pt && end > pt {
-                let target = if orig_pt == pt && (last_pt < beg || last_pt > end) {
-                    orig_pt = -1;
-                    if pt < last_pt { end } else { beg }
-                } else if pt < last_pt {
-                    beg
-                } else {
-                    end
-                };
-                self.apfp_set_point(id, target);
-                moved = true;
-            }
-
-            // GNU keyboard.c: skip the boundary nudge when the invisible run's
-            // start carries a replacing `display` property — the display engine
-            // then positions the cursor, so point need not move (`shown`).
-            let shown = {
-                let dprop = self.apfp_char_property(beg, display_sym)?;
-                !dprop.is_nil()
-                    && crate::emacs_core::eval::data::display_spec::display_prop_replacing_p(
-                        dprop,
-                        frame_window_p,
-                    )
-            };
-
-            if !modified && !shown && !ellipsis && beg < end {
-                let pt2 = self.apfp_point(id);
-                if last_pt == beg && pt2 == end && end < zv {
-                    self.apfp_set_point(id, end + 1);
-                    moved = true;
-                } else if last_pt == end && pt2 == beg && beg > begv {
-                    self.apfp_set_point(id, beg - 1);
-                    moved = true;
-                } else if pt2 == (if pt2 < last_pt { beg } else { end }) {
-                    // Already as far as we can go; avoid an infinite loop.
-                } else {
-                    let here = self.apfp_pos_property(pt2, inv)?;
-                    if text_prop_means_invisible(here, spec).hides_source() {
-                        let other = if pt2 == beg { end } else { beg };
-                        let other_val = self.apfp_pos_property(other, inv)?;
-                        if !text_prop_means_invisible(other_val, spec).hides_source() {
-                            self.apfp_set_point(id, other);
-                            moved = true;
-                        }
-                    }
-                }
-            }
-
-            let _ = pt_before_invis;
-            if !moved {
+        for _ in 0..50 {
+            if !(check_composition || check_display || check_invisible) {
                 break;
             }
+            let Some((begv, zv)) = self.edit.buffers.get(id).map(|buffer| {
+                (
+                    buffer.point_min_lisp_char_pos().as_i64(),
+                    buffer.point_max_lisp_char_pos().as_i64(),
+                )
+            }) else {
+                return Ok(());
+            };
+            let inside = |pt: i64| pt > begv && pt < zv;
+
+            if check_composition {
+                let pt = self.apfp_point(id);
+                let target =
+                    neovm_text::emacs_core::composite::composition_adjust_point(self, last_pt, pt);
+                if target != pt {
+                    self.apfp_set_point(id, target);
+                    check_display = true;
+                    check_invisible = true;
+                }
+                check_composition = false;
+            }
+
+            if check_display {
+                let pt = self.apfp_point(id);
+                if inside(pt)
+                    && let Some(target) =
+                        self.apfp_out_of_display(pt, last_pt, (begv, zv), replaces)?
+                {
+                    self.apfp_set_point(id, target);
+                    check_composition = true;
+                    check_invisible = true;
+                }
+                check_display = false;
+            }
+
+            let pt = self.apfp_point(id);
+            if check_invisible && inside(pt) {
+                let mut ellipsis = false;
+                let (mut beg, mut end) = (pt, pt);
+                while end < zv
+                    && let Some(shows) = self.apfp_hidden_with_ellipsis(end, spec)?
+                {
+                    ellipsis |= shows;
+                    end = self.apfp_next_change(end, inv, zv)?;
+                }
+                while beg > begv
+                    && let Some(shows) = self.apfp_hidden_with_ellipsis(beg - 1, spec)?
+                {
+                    ellipsis |= shows;
+                    beg = self.apfp_prev_change(beg, inv, begv)?;
+                }
+
+                let mut target = pt;
+                if beg < pt && end > pt {
+                    let forward = pt >= last_pt;
+                    target = if orig_pt == pt && (last_pt < beg || last_pt > end) {
+                        // Nothing moved yet, and point comes from outside: go
+                        // less far than the command did, so that both ends are
+                        // still open below.
+                        orig_pt = -1;
+                        if forward { beg } else { end }
+                    } else if forward {
+                        end
+                    } else {
+                        beg
+                    };
+                    check_composition = true;
+                    check_display = true;
+                }
+
+                // Text that a `display` property on it replaces is shown, and
+                // the cursor with it.
+                let shown = {
+                    let value = self.apfp_char_property(beg, display_sym)?;
+                    replaces(value)
+                };
+                if shown {
+                    target = pt;
+                } else if !modified && !ellipsis && beg < end {
+                    let other = if last_pt == beg && target == end && end < zv {
+                        end + 1
+                    } else if last_pt == end && target == beg && beg > begv {
+                        beg - 1
+                    } else if target == (if target < last_pt { beg } else { end }) {
+                        // As far as point can go without turning back.
+                        target
+                    } else {
+                        let other = if target == beg { end } else { beg };
+                        let hidden = |value| text_prop_means_invisible(value, spec).hides_source();
+                        if hidden(self.apfp_pos_property(target, inv)?)
+                            && !hidden(self.apfp_pos_property(other, inv)?)
+                        {
+                            other
+                        } else {
+                            target
+                        }
+                    };
+                    if other != target {
+                        target = other;
+                        check_composition = true;
+                        check_display = true;
+                    }
+                }
+                if target != pt {
+                    self.apfp_set_point(id, target);
+                }
+            }
+            check_invisible = false;
         }
         Ok(())
+    }
+
+    /// Where point at PT goes to leave text that a `display` property replaces:
+    /// to the end that it moves towards. `None` if it is not inside such text.
+    fn apfp_out_of_display(
+        &mut self,
+        pt: i64,
+        last_pt: i64,
+        (begv, zv): (i64, i64),
+        replaces: impl Fn(Value) -> bool,
+    ) -> Result<Option<i64>, Flow> {
+        let display_sym = Value::symbol(neovm_value::intern::WellKnown::Display);
+        let (value, overlay) = self.apfp_char_property_and_overlay(pt, display_sym)?;
+        if !replaces(value) {
+            return Ok(None);
+        }
+        let (beg, end) = if overlay.is_nil() {
+            // Each edge is checked before the scan goes on, so that no scan
+            // starts at the edge of a run and jumps over its neighbour.
+            let same = |other: Value| neovm_value::value::eq_value(&other, &value);
+            let (mut beg, mut end) = (pt, pt);
+            while end < zv && same(self.apfp_char_property(end, display_sym)?) {
+                end = self.apfp_next_change(end, display_sym, zv)?;
+            }
+            while beg > begv && same(self.apfp_char_property(beg - 1, display_sym)?) {
+                beg = self.apfp_prev_change(beg, display_sym, begv)?;
+            }
+            (beg, end)
+        } else {
+            let Some(range) = self.edit.buffers.current_buffer().and_then(|buffer| {
+                let position = |byte| {
+                    buffer
+                        .emacs_byte_pos_to_lisp_char_pos(byte)
+                        .as_i64()
+                        .clamp(begv, zv)
+                };
+                Some((
+                    position(buffer.overlays().overlay_start_emacs_byte_pos(overlay)?),
+                    position(buffer.overlays().overlay_end_emacs_byte_pos(overlay)?),
+                ))
+            }) else {
+                return Ok(None);
+            };
+            range
+        };
+        let empty_string = value
+            .as_lisp_string()
+            .is_some_and(|text| text.as_bytes().is_empty());
+        if beg == pt && !empty_string {
+            return Ok(None);
+        }
+        Ok(Some(if pt >= last_pt {
+            end
+        } else if empty_string {
+            (beg - 1).max(begv)
+        } else {
+            beg
+        }))
     }
 
     #[doc(hidden)]

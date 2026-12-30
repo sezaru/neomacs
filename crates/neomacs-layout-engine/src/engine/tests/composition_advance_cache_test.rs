@@ -1391,6 +1391,57 @@ fn batched_line_composition_resolution_matches_per_target_find_composition_inter
 }
 
 #[test]
+fn a_command_does_not_leave_point_inside_characters_displayed_as_one() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_display_host(Box::new(CompositionQueryFontHost));
+    crate::test_composition::install_rules(&mut eval);
+    eval.eval_str(
+        "(progn
+           (fset 'save-match-data
+                 (cons 'macro (lambda (&rest body) (cons 'progn body))))
+           (fset 'auto-compose-chars
+                 (lambda (_func from to font-object string &rest _rest)
+                   (let ((gs (composition-get-gstring from to font-object string)))
+                     (aset gs 2 (vector 0 (- to from 1) 101 101 10 0 10 8 2 nil))
+                     gs))))",
+    )
+    .expect("composer");
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("composition-point", 640, 240, buffer);
+    realize_test_gui_frame(&mut eval, frame);
+    eval.eval_str("(insert \"e\u{0301}x a\u{0300}\u{0301}b\\nplain ascii\")")
+        .expect("text");
+    // GNU Emacs 31.2: the position a command starts at, the one it goes to,
+    // and the one the command loop leaves point at.
+    for (from, to, stop) in [
+        (1, 2, 3),
+        (3, 2, 1),
+        (1, 3, 3),
+        (5, 6, 8),
+        (5, 7, 8),
+        (8, 7, 5),
+        (8, 6, 5),
+        (6, 7, 8),
+        (7, 6, 5),
+        (12, 13, 13),
+    ] {
+        eval.eval_str(&format!("(goto-char {to})")).expect("move");
+        eval.adjust_point_for_property(from, false).expect("adjust");
+        let point = eval.eval_str("(point)").expect("point").as_int();
+        assert_eq!(point, Some(stop), "from {from} to {to}");
+    }
+    eval.eval_str("(goto-char 2)").expect("move");
+    eval.adjust_point_for_property(1, true).expect("adjust");
+    assert_eq!(
+        eval.eval_str("(point)").expect("point").as_int(),
+        Some(2),
+        "a command that changed the buffer may stop at a combining mark"
+    );
+}
+
+#[test]
 fn rejected_auto_composition_candidate_is_pruned_and_preserves_face_boundary() {
     use crate::neovm_bridge::AutomaticCompositionResolution;
 

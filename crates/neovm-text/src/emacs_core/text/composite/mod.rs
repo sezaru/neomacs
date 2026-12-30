@@ -1811,6 +1811,120 @@ fn find_automatic_composition_in_buffer<H: TextHost>(
     result
 }
 
+/// GNU `composition_adjust_point` (`src/composite.c:1853`): where point goes
+/// when a command that began at LAST_PT leaves it at NEW_PT, which may be
+/// between characters that are displayed as one. Both are 1-based positions of
+/// the current buffer.
+pub fn composition_adjust_point<H: TextHost>(ctx: &mut H, last_pt: i64, new_pt: i64) -> i64 {
+    let Some(buf) = ctx.buffers().current_buffer() else {
+        return new_pt;
+    };
+    if new_pt <= buf.point_min_lisp_char_pos().as_i64()
+        || new_pt >= buf.point_max_lisp_char_pos().as_i64()
+    {
+        return new_pt;
+    }
+    if let Some((prop, start, end)) = buf.text_props_single_property_unclipped_char_range(
+        CharPos0::new((new_pt - 1) as usize),
+        composition_prop_symbol(),
+        None,
+    ) {
+        let (start, end) = (start.get() as i64 + 1, end.get() as i64 + 1);
+        if composition_valid_unregistered(start, end, prop) {
+            return if start < new_pt && (last_pt <= start || last_pt >= end) {
+                if new_pt < last_pt { start } else { end }
+            } else {
+                new_pt
+            };
+        }
+    }
+    if !automatic_composition_enabled(ctx, buf_is_multibyte(ctx))
+        || line_has_no_composition_trigger(ctx, new_pt)
+    {
+        return new_pt;
+    }
+    let Some((start, _, gstring)) = find_automatic_composition_in_buffer(ctx, None, new_pt, -1)
+    else {
+        return new_pt;
+    };
+    if start == new_pt {
+        return new_pt;
+    }
+    let Some(slots) = gstring.as_vector_data() else {
+        return new_pt;
+    };
+    for glyph in slots.iter().skip(2) {
+        let Some((from, to)) = glyph
+            .as_vector_data()
+            .and_then(|glyph| Some((glyph.get(0)?.as_fixnum()?, glyph.get(1)?.as_fixnum()?)))
+        else {
+            break;
+        };
+        if start + from == new_pt {
+            return new_pt;
+        }
+        if start + to >= new_pt {
+            return if new_pt < last_pt {
+                start + from
+            } else {
+                start + to + 1
+            };
+        }
+    }
+    new_pt
+}
+
+fn buf_is_multibyte<H: TextHost>(ctx: &H) -> bool {
+    ctx.buffers()
+        .current_buffer()
+        .is_some_and(|buf| buf.get_multibyte())
+}
+
+/// Whether a composition over the characters around POS can be ruled out
+/// because the line up to there is ASCII and no rule begins with ASCII.
+fn line_has_no_composition_trigger<H: TextHost>(ctx: &H, pos: i64) -> bool {
+    let Some(buf) = ctx.buffers().current_buffer() else {
+        return true;
+    };
+    let begv = buf.point_min_lisp_char_pos().as_i64();
+    let zv = buf.point_max_lisp_char_pos().as_i64();
+    let first = automatic_composition_search_head(buf, begv, pos);
+    let last = (pos + 1 + MAX_AUTO_COMPOSITION_LOOKBACK as i64).min(zv);
+    let byte = |pos: i64| {
+        buf.lisp_pos_to_emacs_byte_pos(neovm_edit::buffer::LispCharPos1::new(pos))
+            .get() as i64
+    };
+    byte(last) - byte(first) == last - first
+        && ascii_has_no_composition_rules_with_symbols(
+            ctx.visible_variable_value_or_nil(neovm_value::intern::intern(
+                "composition-function-table",
+            )),
+            neovm_value::tagged::SymbolMode::Bare,
+        )
+}
+
+/// How far back GNU `find_automatic_composition` looks from POS: to the start
+/// of the line, or, with `long_line_optimizations_p`, a few window widths.
+fn automatic_composition_search_head(buf: &neovm_edit::buffer::Buffer, begv: i64, pos: i64) -> i64 {
+    const LONG_LINE_REACH: i64 = 1000;
+    let floor = if buf.long_line_optimizations_p() {
+        begv.max(pos - LONG_LINE_REACH)
+    } else {
+        begv
+    };
+    let byte =
+        |pos: i64| buf.lisp_pos_to_emacs_byte_pos(neovm_edit::buffer::LispCharPos1::new(pos));
+    match buf.prev_newline_emacs_byte(byte(pos), byte(floor)) {
+        Some(newline) => {
+            buf.emacs_byte_pos_to_char_pos_clamped(newline)
+                .to_lisp()
+                .as_i64()
+                + 1
+        }
+        None => floor,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn find_automatic_composition_in_buffer_rooted<H: TextHost>(
     ctx: &mut H,
@@ -1836,18 +1950,8 @@ fn find_automatic_composition_in_buffer_rooted<H: TextHost>(
         let begv_byte = buf.lisp_pos_to_emacs_byte_pos(neovm_edit::buffer::LispCharPos1::new(begv));
         let zv_byte = buf.lisp_pos_to_emacs_byte_pos(neovm_edit::buffer::LispCharPos1::new(zv));
         let pos_cursor = BufferCursor::at_char_pos(buf, pos);
-        let mut head_cursor = pos_cursor;
-        while head_cursor.byte_pos > begv_byte {
-            match buf.char_code_before_emacs_byte_pos(head_cursor.byte_pos) {
-                Some(0x0A) | None => break,
-                Some(_) => {
-                    if !head_cursor.step_back(buf, begv_byte) {
-                        break;
-                    }
-                }
-            }
-        }
-        (begv_byte, zv_byte, head_cursor.char_pos, pos_cursor)
+        let head = automatic_composition_search_head(buf, begv, pos);
+        (begv_byte, zv_byte, head, pos_cursor)
     };
 
     let limit = if to >= 0 { to.min(zv) } else { pos };

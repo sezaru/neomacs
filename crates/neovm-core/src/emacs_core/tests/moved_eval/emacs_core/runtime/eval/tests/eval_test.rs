@@ -26044,6 +26044,94 @@ fn adjust_point_for_property_relocates_out_of_display_intangible_run_backward() 
     );
 }
 
+/// Where point ends up in GNU Emacs 31.2 when a command moves it from the
+/// first to the second position of each pair in `MOVES`, in "abcXXXXdefg\n".
+#[test]
+fn adjust_point_for_property_stops_where_gnu_does() {
+    const MOVES: [(i64, i64); 13] = [
+        (1, 5),
+        (3, 4),
+        (4, 5),
+        (4, 8),
+        (3, 6),
+        (10, 7),
+        (8, 7),
+        (9, 6),
+        (9, 5),
+        (5, 6),
+        (7, 6),
+        (8, 4),
+        (6, 5),
+    ];
+    let cases = [
+        (
+            "(put-text-property 4 8 'composition (list (list 4 ?=)))",
+            [8, 4, 8, 8, 8, 4, 4, 4, 4, 6, 6, 4, 5],
+        ),
+        (
+            "(put-text-property 4 8 'composition (list (list 3 ?=)))",
+            [5, 4, 5, 8, 6, 7, 7, 6, 5, 6, 6, 4, 5],
+        ),
+        (
+            "(progn (put-text-property 4 8 'composition (list (list 4 ?=)))
+                    (put-text-property 5 9 'face 'bold))",
+            [8, 4, 8, 8, 8, 4, 4, 4, 4, 6, 6, 4, 5],
+        ),
+        (
+            "(progn (put-text-property 4 6 'composition (list (list 2 ?=)))
+                    (put-text-property 6 8 'composition (list (list 2 ?=))))",
+            [6, 4, 6, 8, 6, 6, 6, 6, 4, 6, 6, 4, 4],
+        ),
+        (
+            "(put-text-property 4 8 'invisible t)",
+            [4, 4, 9, 9, 4, 4, 3, 4, 4, 8, 4, 3, 4],
+        ),
+        (
+            "(progn (put-text-property 4 8 'invisible t) (put-text-property 4 8 'display \"=>\"))",
+            [8, 4, 8, 8, 8, 4, 4, 4, 4, 8, 4, 4, 4],
+        ),
+        (
+            "(progn (put-text-property 4 8 'invisible t) (put-text-property 4 5 'display \"=>\"))",
+            [5, 4, 5, 8, 6, 7, 7, 6, 5, 6, 6, 4, 5],
+        ),
+        (
+            "(overlay-put (make-overlay 4 8) 'invisible t)",
+            [8, 8, 9, 9, 8, 8, 3, 8, 8, 8, 4, 3, 4],
+        ),
+        (
+            "(let ((o (make-overlay 4 8)))
+               (overlay-put o 'invisible t) (overlay-put o 'after-string \"...\"))",
+            [4, 4, 8, 8, 4, 8, 4, 8, 8, 8, 4, 4, 4],
+        ),
+        (
+            "(progn (put-text-property 4 8 'invisible t)
+                    (put-text-property 8 10 'composition (list (list 2 ?=))))",
+            [4, 4, 10, 10, 4, 4, 3, 4, 4, 8, 4, 3, 4],
+        ),
+        (
+            "(progn (put-text-property 4 6 'invisible t) (put-text-property 7 9 'invisible t))",
+            [4, 4, 7, 7, 6, 7, 7, 4, 4, 6, 4, 4, 3],
+        ),
+        (
+            "(progn (overlay-put (make-overlay 4 6) 'display \"a\")
+                    (overlay-put (make-overlay 5 8) 'display \"b\"))",
+            [5, 4, 5, 8, 8, 5, 5, 5, 5, 8, 5, 4, 5],
+        ),
+    ];
+    for (setup, expected) in cases {
+        let mut ev = crate::test_utils::new_context();
+        ev.eval_str("(progn (insert \"abcXXXXdefg\\n\") (setq buffer-invisibility-spec t))")
+            .unwrap();
+        ev.eval_str(setup).unwrap();
+        let stops = MOVES.map(|(from, to)| {
+            ev.eval_str(&format!("(goto-char {to})")).unwrap();
+            ev.adjust_point_for_property(from, false).unwrap();
+            ev.eval_str("(point)").unwrap().as_fixnum().unwrap()
+        });
+        assert_eq!(stops, expected, "{setup}");
+    }
+}
+
 #[test]
 fn set_current_message_mirrors_into_echo_area_buffer() {
     // GNU set_message_1: the echo message is written into the ` *Echo Area 0*`
