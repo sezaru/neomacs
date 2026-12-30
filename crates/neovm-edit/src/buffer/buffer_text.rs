@@ -375,8 +375,7 @@ impl PositionCache {
 }
 
 /// A bracket already proven to contain only single-byte characters. Reusing
-/// it avoids finding the same anchors again for nearby conversions. Unlike
-/// individual anchors, the proof is discarded after every content edit.
+/// it avoids finding the same anchors again for nearby conversions.
 #[derive(Clone, Copy, Default)]
 struct SingleBytePositionSpan {
     epoch: u64,
@@ -386,8 +385,11 @@ struct SingleBytePositionSpan {
 
 impl SingleBytePositionSpan {
     fn from_bounds(epoch: u64, bounds: TextPositionBounds) -> Option<Self> {
-        let start = bounds.below();
-        let end = bounds.above();
+        Self::between(epoch, bounds.below(), bounds.above())
+    }
+
+    /// The text from `start` to `end`, if it has as many bytes as characters.
+    fn between(epoch: u64, start: TextPositionAnchor, end: TextPositionAnchor) -> Option<Self> {
         let bytes = end.emacs_byte_pos().get() - start.emacs_byte_pos().get();
         let chars = end.char_pos().get() - start.char_pos().get();
         // An exact-anchor query must not evict a useful span with one point.
@@ -418,6 +420,56 @@ impl SingleBytePositionSpan {
             .get()
             .checked_sub(self.start.emacs_byte_pos().get())?;
         (offset <= self.len.get()).then(|| self.start.char_pos().add_len(CharLen::new(offset)))
+    }
+
+    /// The part of the span still proven once `edit` has made `epoch`.
+    fn after(self, edit: &PositionEdit, epoch: u64) -> Self {
+        if self.epoch == 0 || self.epoch != epoch.wrapping_sub(1) {
+            return Self::default();
+        }
+        let start = self.start.emacs_byte_pos().get();
+        let end = start + self.len.get();
+        let edit_start = edit.at_byte.get();
+        let edit_end = edit_start + edit.old.emacs_bytes().get();
+        if end < edit_start {
+            return Self { epoch, ..self };
+        }
+        if edit_end < start {
+            return edit
+                .adjust(self.start)
+                .map_or_else(Self::default, |start| Self {
+                    epoch,
+                    start,
+                    ..self
+                });
+        }
+        let before = edit_start.saturating_sub(start);
+        let behind = end.saturating_sub(edit_end);
+        let edit_anchor = TextPositionAnchor::new(
+            edit.at_char
+                .unwrap_or_else(|| self.start.char_pos().add_len(CharLen::new(before))),
+            edit.at_byte,
+        );
+        let first = if before == 0 { edit_anchor } else { self.start };
+        let (start, len) = if edit.new.emacs_bytes().get() == edit.new.chars().get() {
+            (first, before + edit.new.emacs_bytes().get() + behind)
+        } else if behind > before {
+            let edit_end = TextPositionAnchor::new(
+                edit_anchor.char_pos().add_len(edit.new.chars()),
+                edit_anchor.emacs_byte_pos().add_len(edit.new.emacs_bytes()),
+            );
+            (edit_end, behind)
+        } else {
+            (first, before)
+        };
+        if len == 0 {
+            return Self::default();
+        }
+        Self {
+            epoch,
+            start,
+            len: EmacsByteLen::new(len),
+        }
     }
 
     #[inline]
@@ -458,14 +510,28 @@ impl SingleBytePositionSpan {
 /// (e.g. `etc/ORG-NEWS` has 92% of its 329 KB in three giant ASCII spans).
 #[derive(Clone, Default)]
 struct SingleByteSpanRing {
+    /// The last text a position scan crossed. Such spans are short, so they
+    /// must not take a slot from a long one.
+    scanned: Cell<SingleBytePositionSpan>,
     slots: [Cell<SingleBytePositionSpan>; 4],
     cursor: Cell<u8>,
 }
 
 impl SingleByteSpanRing {
     #[inline]
+    fn spans(&self) -> impl Iterator<Item = &Cell<SingleBytePositionSpan>> {
+        std::iter::once(&self.scanned).chain(&self.slots)
+    }
+
+    fn follow_edit(&self, edit: &PositionEdit, epoch: u64) {
+        for slot in self.spans() {
+            slot.set(slot.get().after(edit, epoch));
+        }
+    }
+
+    #[inline]
     fn clear(&self) {
-        for slot in &self.slots {
+        for slot in self.spans() {
             slot.set(SingleBytePositionSpan::default());
         }
         self.cursor.set(0);
@@ -473,7 +539,7 @@ impl SingleByteSpanRing {
 
     #[inline]
     fn char_to_byte(&self, epoch: u64, target: CharPos0) -> Option<EmacsBytePos> {
-        for slot in &self.slots {
+        for slot in self.spans() {
             if let Some(pos) = slot.get().char_to_byte(epoch, target) {
                 return Some(pos);
             }
@@ -483,12 +549,17 @@ impl SingleByteSpanRing {
 
     #[inline]
     fn byte_to_char(&self, epoch: u64, target: EmacsBytePos) -> Option<CharPos0> {
-        for slot in &self.slots {
+        for slot in self.spans() {
             if let Some(pos) = slot.get().byte_to_char(epoch, target) {
                 return Some(pos);
             }
         }
         None
+    }
+
+    fn remember_scanned(&self, span: SingleBytePositionSpan) {
+        let merged = self.scanned.get().try_merge(span);
+        self.scanned.set(merged.unwrap_or(span));
     }
 
     #[inline]
@@ -1247,7 +1318,7 @@ impl BufferText {
         storage.content_epoch = storage.content_epoch.wrapping_add(1).max(1);
         let epoch = storage.content_epoch;
         storage.syntax_cache.note_edit(edit.at_byte.get());
-        storage.single_byte_span.clear();
+        storage.single_byte_span.follow_edit(&edit, epoch);
         *storage.syntax_run_memo.borrow_mut() = [SyntaxRunMemoEntry::default(); 4];
         *storage.syntax_byte_run_memo.borrow_mut() = [SyntaxByteRunMemoEntry::default(); 4];
         *storage.syntax_char_run_memo.borrow_mut() = [SyntaxCharRunMemoEntry::default(); 4];
@@ -4837,6 +4908,11 @@ impl BufferText {
         } else {
             scan_backward(&storage.backend, nearest_anchor, target)
         };
+        Self::remember_scanned_span(
+            &storage,
+            nearest_anchor,
+            TextPositionAnchor::new(target, result),
+        );
 
         // Mirror GNU marker.c:238-241: insert an anchor when the scan actually
         // walked more than POSITION_ANCHOR_STRIDE positions.
@@ -5014,6 +5090,11 @@ impl BufferText {
             .is_none_or(|byte| (byte & 0xC0) != 0x80);
 
         if target_is_char_boundary {
+            Self::remember_scanned_span(
+                &storage,
+                nearest_anchor,
+                TextPositionAnchor::new(result, target),
+            );
             // Mirror GNU marker.c:238-241: insert an anchor when the scan
             // actually walked more than POSITION_ANCHOR_STRIDE positions.
             let walked = bounds.min_byte_walk(target);
@@ -5032,6 +5113,21 @@ impl BufferText {
     fn remember_single_byte_span(storage: &BufferTextStorage, bounds: TextPositionBounds) {
         if let Some(span) = SingleBytePositionSpan::from_bounds(storage.content_epoch, bounds) {
             storage.single_byte_span.remember(span);
+        }
+    }
+
+    fn remember_scanned_span(
+        storage: &BufferTextStorage,
+        from: TextPositionAnchor,
+        to: TextPositionAnchor,
+    ) {
+        let (start, end) = if from.emacs_byte_pos() <= to.emacs_byte_pos() {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        if let Some(span) = SingleBytePositionSpan::between(storage.content_epoch, start, end) {
+            storage.single_byte_span.remember_scanned(span);
         }
     }
 

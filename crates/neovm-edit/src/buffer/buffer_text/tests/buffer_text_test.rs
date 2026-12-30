@@ -5,7 +5,7 @@ use crate::buffer::text::{ImplementedBufferTextBackendKind, TextBackendDebugLayo
 use crate::buffer::{
     Buffer, BufferId, BufferManager, BufferTextBackendKind, CharLen, CharPos0, CharRange,
     EmacsByteLen, EmacsBytePos, EmacsByteRange, SavedPointBeforeCommand, TextEditRange, TextExtent,
-    TextMetrics,
+    TextMetrics, TextReplacement,
 };
 use crate::emacs_core::edit_host::EditVariableRead;
 use crate::emacs_core::textprop::CharPropertyResolver;
@@ -1685,4 +1685,130 @@ fn single_byte_buffer_end_witness_respects_z_eq_z_byte_invariant() {
         multibyte.single_byte_chars_end().is_none(),
         "multibyte buffer with Z != Z_BYTE must not mint SingleByteBufferEnd"
     );
+}
+
+/// Edits shift, shrink and extend what is known about single-byte text. A
+/// conversion must never notice, near the last edit or far from it.
+#[test]
+fn position_conversions_stay_exact_through_random_edits() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let pieces = [
+        "a",
+        "bcd",
+        "é",
+        "xé",
+        "日本",
+        "",
+        "plain text",
+        "é tail",
+        "z\n",
+    ];
+    let mut expected: Vec<char> = "some é plain 日 text to start with\n"
+        .repeat(8)
+        .chars()
+        .collect();
+    let mut text = BufferText::from_str(&expected.iter().collect::<String>());
+    let byte_of =
+        |chars: &[char], at: usize| chars[..at].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let mut place = 0;
+    for step in 0..6_000 {
+        if random(12) == 0 {
+            place = random(expected.len() + 1);
+        }
+        place = (place + random(6)).min(expected.len());
+        let start = place;
+        let end = (start + [0, 0, 1, 3, 9][random(5)]).min(expected.len());
+        for at in [end, start, end, start] {
+            assert_eq!(
+                byte_pos_to_char_pos(&text, byte_of(&expected, at)),
+                at,
+                "step {step}"
+            );
+            assert_eq!(
+                char_pos_to_byte_pos(&text, at),
+                byte_of(&expected, at),
+                "step {step}"
+            );
+        }
+        let new = pieces[random(pieces.len())];
+        let bytes = emacs_byte_range(byte_of(&expected, start), byte_of(&expected, end));
+        if start == end {
+            insert_storage_string(&mut text, bytes.start(), new);
+        } else {
+            let range = TextEditRange::new(bytes, CharPos0::new(start), CharPos0::new(end));
+            text.replace_measured_range(
+                TextReplacement::new(
+                    range,
+                    TextExtent::new(
+                        CharLen::new(new.chars().count()),
+                        EmacsByteLen::new(new.len()),
+                    ),
+                ),
+                new.as_bytes(),
+            );
+        }
+        expected.splice(start..end, new.chars());
+        let far = random(expected.len() + 1);
+        let behind = start + new.chars().count();
+        for at in [
+            behind,
+            start,
+            far,
+            expected.len(),
+            start.saturating_sub(4),
+            behind,
+        ] {
+            assert_eq!(
+                char_pos_to_byte_pos(&text, at),
+                byte_of(&expected, at),
+                "step {step}"
+            );
+            assert_eq!(
+                byte_pos_to_char_pos(&text, byte_of(&expected, at)),
+                at,
+                "step {step}"
+            );
+        }
+    }
+}
+
+/// `replace-match` asks for the ends of the match in turn, before and after it
+/// changes the text. The character that is not single-byte lies between two
+/// matches, so only the way from one match to the next needs a scan.
+#[test]
+fn conversions_around_an_edit_scan_the_text_once() {
+    let line = "the be é fox\n";
+    let mut text = BufferText::from_str(&line.repeat(2_000));
+    let _ = super::take_byte_to_char_scanned_bytes();
+    let mut scanned = 0;
+    for row in 0..1_000 {
+        let start = row * (line.len() + 1);
+        for _ in 0..4 {
+            byte_pos_to_char_pos(&text, start + 3);
+            byte_pos_to_char_pos(&text, start);
+        }
+        let chars = CharPos0::new(row * (line.chars().count() + 1));
+        let range = TextEditRange::new(
+            emacs_byte_range(start, start + 3),
+            chars,
+            CharPos0::new(chars.get() + 3),
+        );
+        let new = TextExtent::new(CharLen::new(4), EmacsByteLen::new(4));
+        scanned += super::take_byte_to_char_scanned_bytes();
+        text.replace_measured_range(TextReplacement::new(range, new), b"that");
+        // Debug builds count the replaced text to check its measure.
+        let _ = super::take_byte_to_char_scanned_bytes();
+        for _ in 0..4 {
+            byte_pos_to_char_pos(&text, start + 4);
+            byte_pos_to_char_pos(&text, start);
+        }
+    }
+    scanned += super::take_byte_to_char_scanned_bytes();
+    assert!(scanned < 25 * 1_000, "scanned {scanned} bytes");
 }
