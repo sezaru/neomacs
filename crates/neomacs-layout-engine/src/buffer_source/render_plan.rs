@@ -2442,10 +2442,13 @@ impl BufferSourceOutputSetup {
                     let frame_id = publish_request.frame_id();
                     let window_id = neovm_core::window::WindowId(params.window_id as u64);
                     let evaluator = output.evaluator_mut();
-                    let window_selected = evaluator
-                        .frame_manager()
-                        .get(frame_id)
-                        .is_some_and(|frame| frame.selected_window == window_id);
+                    let window_selected =
+                        evaluator
+                            .frame_manager()
+                            .selected_frame()
+                            .is_some_and(|frame| {
+                                frame.id == frame_id && frame.selected_window == window_id
+                            });
                     let current_buffer_matches =
                         evaluator.buffer_manager().current_buffer_id() == Some(buffer_id);
                     // GNU `src/xdisp.c:20871-20877, 21607-21633`:

@@ -1,6 +1,7 @@
 //! The DISPLAY entry must read the same live coordinates as format-mode-line.
 
 //! Re-homed from display::xdisp::tests (TEST-SUPPORT-DESIGN 1a, boot facade).
+use crate::display_evaluation::DisplayEvaluationContextExt;
 use crate::window::DisplayFrameManagerExt;
 use neovm_value::value::Value;
 
@@ -63,4 +64,54 @@ fn mode_line_display_point_tracks_eval_moves_and_restrictions() {
             "start[1/0/1]forward[3/2/3][3/2/3]backward[2/4/5]narrow[3/2/3]widen[3/2/3]excursion[3/2/3]restored[1/0/1]"
         )
     );
+}
+
+/// GNU `redisplay_window` puts `PT` at `w->pointm` for every window but the
+/// selected one (`src/xdisp.c:20614-20641`). The selected window of a frame
+/// that is not selected is no exception.
+#[test]
+fn chrome_of_an_unselected_frame_sees_its_window_point() {
+    let mut eval = crate::test_utils::new_context();
+    eval.set_variable("noninteractive", Value::NIL);
+    eval.eval_str(
+        r#"(progn
+             (insert "own\n")
+             (set-buffer (get-buffer-create "shown"))
+             (insert "alpha\nbravo\ncharlie\n")
+             (goto-char 14))"#,
+    )
+    .expect("point fixture");
+    let shown = eval.edit.buffers.current_buffer_id().unwrap();
+    eval.eval_str(r#"(set-buffer "*scratch*")"#).unwrap();
+    let own = eval.edit.buffers.current_buffer_id().unwrap();
+    let mut create = |name, buffer| eval.frame_manager_mut().create_frame(name, 120, 40, buffer);
+    let (selected, other) = (create("selected", own), create("other", shown));
+    assert!(eval.frame_manager_mut().select_frame(selected));
+    let window = eval.frame_manager().get(other).unwrap().selected_window;
+    let window = Value::make_window(window.0);
+    eval.set_variable("other-window", window);
+    eval.eval_str("(set-window-point other-window 8)").unwrap();
+
+    let format = eval
+        .eval_str(r#"'("%l/%c " (:eval (format "%s %s" (point) (window-point))))"#)
+        .expect("point format");
+    let value = crate::emacs_core::xdisp::format_mode_line_for_display(
+        &mut eval,
+        format,
+        window,
+        Value::NIL,
+        120,
+    );
+    assert_eq!(value.as_utf8_str(), Some("2/1 8 8"));
+    let points = r#"(format "%s %s" (window-point other-window)
+                            (save-current-buffer (set-buffer "shown") (point)))"#;
+    let after = eval.eval_str(points).unwrap();
+    assert_eq!(after.as_utf8_str(), Some("8 14"));
+
+    let inside = eval
+        .with_frame_display_context(other, |eval| eval.eval_str("(point)").unwrap())
+        .expect("live frame");
+    assert_eq!(inside, Value::fixnum(8));
+    let after = eval.eval_str(points).unwrap();
+    assert_eq!(after.as_utf8_str(), Some("8 14"));
 }

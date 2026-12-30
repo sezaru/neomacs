@@ -5123,6 +5123,33 @@ fn try_format_mode_line_display(
     )
 }
 
+/// Moves the point of the current buffer to the point of WINDOW_ID, unless
+/// that window was the selected one before `select_window_for_mode_line`
+/// returned SELECTION_BEFORE. Returns the buffer and its previous point.
+pub(crate) fn swap_in_window_point(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    window_id: WindowId,
+    selection_before: Option<(Option<FrameId>, Option<(FrameId, WindowId)>)>,
+) -> Option<(BufferId, EmacsBytePos)> {
+    let was_selected = selection_before.is_some_and(|(frame, frame_window)| {
+        frame_window.is_some_and(|(owner, window)| frame == Some(owner) && window == window_id)
+    });
+    if was_selected {
+        return None;
+    }
+    let frame_id = eval.frame_manager().find_window_frame_id(window_id)?;
+    let window_point = match eval.frame_manager().get(frame_id)?.find_window(window_id)? {
+        crate::window::Window::Leaf { point, .. } => *point,
+        _ => return None,
+    };
+    let buffer_id = eval.edit.buffers.current_buffer_id()?;
+    let buffer = eval.edit.buffers.get_mut(buffer_id)?;
+    let saved = buffer.point_emacs_byte_pos();
+    let target = buffer.char_pos_to_emacs_byte_pos_clamped(window_point.to_char_pos());
+    buffer.goto_emacs_byte_pos(target);
+    Some((buffer_id, saved))
+}
+
 #[inline(always)]
 fn try_format_mode_line_display_with_policy(
     eval: &mut neovm_eval::emacs_core::eval::Context,
@@ -5192,30 +5219,11 @@ fn try_format_mode_line_display_with_policy(
     // originally-selected one: that window's live buffer point is already
     // correct and must not be clobbered. Without this, every window's mode line
     // showed the selected window's line/column (the layout temp-selects each
-    // window here, which otherwise fools the "is selected" check).
-    let saved_point = window.as_window_id().and_then(|wid| {
-        let prev_selected = saved_window_selection
-            .and_then(|(_, prev_frame_window)| prev_frame_window)
-            .map(|(_, prev_window)| prev_window);
-        if prev_selected == Some(WindowId(wid)) {
-            return None;
-        }
-        let frame_id = eval.frame_manager().find_window_frame_id(WindowId(wid))?;
-        let window_point = match eval
-            .frame_manager()
-            .get(frame_id)?
-            .find_window(WindowId(wid))?
-        {
-            crate::window::Window::Leaf { point, .. } => *point,
-            _ => return None,
-        };
-        let buffer_id = eval.edit.buffers.current_buffer_id()?;
-        let buffer = eval.edit.buffers.get_mut(buffer_id)?;
-        let saved = buffer.point_emacs_byte_pos();
-        let target = buffer.char_pos_to_emacs_byte_pos_clamped(window_point.to_char_pos());
-        buffer.goto_emacs_byte_pos(target);
-        Some((buffer_id, saved))
-    });
+    // window here, which otherwise fools the "is selected" check). The selected
+    // window of a frame that is not selected has a point of its own too.
+    let saved_point = window
+        .as_window_id()
+        .and_then(|wid| swap_in_window_point(eval, WindowId(wid), saved_window_selection));
 
     let result_value = if format_val.is_nil() {
         Ok(ModeLineDisplayOutput::from_root_string(Value::string("")))

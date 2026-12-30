@@ -7,7 +7,7 @@
 
 use crate::window::DisplayFrameManagerExt;
 use crate::window::{FrameId, WindowId};
-use neovm_edit::buffer::BufferId;
+use neovm_edit::buffer::{BufferId, EmacsBytePos};
 use neovm_eval::emacs_core::eval::Context;
 use neovm_value::error::Flow;
 
@@ -90,6 +90,7 @@ fn run_with_frame_display_context<R>(
         context: &'a mut Context,
         saved_buffer_id: Option<BufferId>,
         saved_window_selection: Option<(Option<FrameId>, Option<(FrameId, WindowId)>)>,
+        saved_point: Option<(BufferId, EmacsBytePos)>,
         count: Option<usize>,
     }
 
@@ -119,6 +120,11 @@ fn run_with_frame_display_context<R>(
         }
 
         fn restore_context(&mut self) {
+            if let Some((buffer_id, point)) = self.saved_point.take()
+                && let Some(buffer) = self.context.edit.buffers.get_mut(buffer_id)
+            {
+                buffer.goto_emacs_byte_pos(point);
+            }
             if let Some(selection) = self.saved_window_selection.take() {
                 self.context
                     .frame_manager_mut()
@@ -163,6 +169,7 @@ fn run_with_frame_display_context<R>(
         context,
         saved_buffer_id,
         saved_window_selection: None,
+        saved_point: None,
         count: Some(count),
     };
     if guard
@@ -178,6 +185,11 @@ fn run_with_frame_display_context<R>(
             .context
             .frame_manager_mut()
             .select_window_for_mode_line(window_id),
+    );
+    guard.saved_point = crate::emacs_core::xdisp::swap_in_window_point(
+        guard.context,
+        window_id,
+        guard.saved_window_selection,
     );
 
     let result = operation(guard.context());
