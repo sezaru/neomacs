@@ -177,3 +177,26 @@ fn a_new_layout_after_a_deletion_equals_moving_each_overlay() {
         }
     }
 }
+
+#[test]
+fn taking_an_overlay_out_builds_each_summary_above_it_once() {
+    crate::test_utils::init_test_tracing();
+    let mut index = OverlayIndex::new();
+    let entries: Vec<_> = (0..200)
+        .map(|entry| {
+            (
+                overlay(entry * 5, entry * 5 + 3),
+                range(entry * 5, entry * 5 + 3),
+            )
+        })
+        .collect();
+    assert!(index.attach_batch(&entries, OverlayBatchOrder::AttachmentSequence));
+    index
+        .intervals
+        .read()
+        .records()
+        .reset_summary_refresh_count();
+    index.detach(entries[7].0);
+    assert_eq!(index.intervals.read().records().summary_refresh_count(), 2);
+    index.assert_invariants();
+}

@@ -529,7 +529,6 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
             .expect("overlay B+ identity map pointed to the wrong leaf");
         let removed = self.leaf_records_mut(leaf).remove(index);
         self.by_identity.remove(&identity);
-        self.refresh(leaf);
         self.rebalance_after_remove(leaf);
         Some(removed)
     }
