@@ -10,6 +10,8 @@ extern "C" {
 #include "tree_sitter/api.h"
 #include "./parser.h"
 
+#define SCANNER_STATE_OVERRUN 1024
+
 typedef struct {
   uint32_t value;
   bool valid;
@@ -34,7 +36,9 @@ typedef struct {
   bool did_get_column;
   ColumnData column_data;
 
-  char debug_buffer[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+  // The scanner state is written here too, and some scanners check the limit
+  // before an entry instead of after it, so their last entry ends past it.
+  char debug_buffer[TREE_SITTER_SERIALIZATION_BUFFER_SIZE + SCANNER_STATE_OVERRUN];
 } Lexer;
 
 void ts_lexer_init(Lexer *self);
