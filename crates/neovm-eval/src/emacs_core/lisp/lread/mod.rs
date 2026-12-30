@@ -123,31 +123,6 @@ fn skip_shebang_prefix_in_buffer(
     Err(signal(LispCondition::EndOfFile, vec![]))
 }
 
-fn signal_reader_error_for_eval_source(
-    e: super::value_reader::ReadError,
-    eof_source: Option<Value>,
-) -> Flow {
-    match e.kind {
-        super::value_reader::ReadErrorKind::EndOfFile => {
-            super::reader::end_of_file_error_for_source(eof_source)
-        }
-        super::value_reader::ReadErrorKind::Error => {
-            signal(LispCondition::Error, vec![Value::string(e.message)])
-        }
-        super::value_reader::ReadErrorKind::InvalidReadSyntax => signal(
-            LispCondition::InvalidReadSyntax,
-            vec![Value::string(format!("Read error: {}", e.message))],
-        ),
-        super::value_reader::ReadErrorKind::Signal
-        | super::value_reader::ReadErrorKind::ObarrayRejected => signal(
-            neovm_value::error::UserCondition::from(
-                e.signal_symbol.unwrap_or_else(|| intern("error")),
-            ),
-            e.signal_data,
-        ),
-    }
-}
-
 fn map_eval_error_to_flow(err: neovm_value::error::EvalError) -> Flow {
     neovm_value::error::flow_from_eval_error(err)
 }
@@ -853,9 +828,8 @@ fn readevalloop_buffer(
                                     .buffers
                                     .goto_buffer_emacs_byte_pos(buffer_id, stopped_at);
                                 super::reader::reset_obarray_after_reader_error(eval, &error);
-                                return Err(signal_reader_error_for_eval_source(
-                                    error,
-                                    Some(buffer_value),
+                                return Err(super::reader::signal_reader_error_from_buffer(
+                                    eval, buffer_id, error,
                                 ));
                             }
                             Err(super::value_reader::LiveReadError::CallbackFlow {

@@ -462,34 +462,44 @@ impl MinibufferBufferUnwind {
 /// `set_minibuffer_mode`.  The fallback scan is GNU's minibuffer-only-frame
 /// defense for callers whose current buffer has no string directory.
 
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-fn signal_invalid_read_syntax_in_lisp_string(
-    buffer_text: &neovm_value::heap_types::LispString,
-    absolute_error_pos: usize,
+/// The data of an `invalid-read-syntax` error at byte `position` of `text`, which
+/// GNU reads from a buffer: the message, the line and the column.
+pub(crate) fn invalid_read_syntax_data_in_text(
+    text: &neovm_value::heap_types::LispString,
+    position: usize,
     message: String,
-) -> Flow {
-    let clamped_pos = absolute_error_pos.min(buffer_text.sbytes());
-    let prefix = &buffer_text.as_bytes()[..clamped_pos];
-    let line = prefix.iter().filter(|&&byte| byte == b'\n').count() as i64 + 1;
-    let line_start = prefix
+) -> Vec<Value> {
+    let before = &text.as_bytes()[..position.min(text.sbytes())];
+    let line_start = before
         .iter()
         .rposition(|&byte| byte == b'\n')
-        .map(|pos| pos + 1)
-        .unwrap_or(0);
-    let column = if buffer_text.is_multibyte() {
-        neovm_value::emacs_char::chars_in_multibyte(&prefix[line_start..]) as i64
-    } else {
-        (prefix.len() - line_start) as i64
-    };
-    signal(
-        LispCondition::InvalidReadSyntax,
-        vec![
-            Value::string(message),
-            Value::fixnum(line),
-            Value::fixnum(column),
-        ],
-    )
+        .map_or(0, |newline| newline + 1);
+    let line = before[..line_start]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1;
+    const TAB_WIDTH: usize = 8;
+    let mut column = 0;
+    for run in before[line_start..].split_inclusive(|&byte| byte == b'\t') {
+        let (plain, tab) = match run.split_last() {
+            Some((b'\t', plain)) => (plain, true),
+            _ => (run, false),
+        };
+        column += if text.is_multibyte() {
+            neovm_value::emacs_char::chars_in_multibyte(plain)
+        } else {
+            plain.len()
+        };
+        if tab {
+            column = (column / TAB_WIDTH + 1) * TAB_WIDTH;
+        }
+    }
+    vec![
+        Value::string(message),
+        Value::fixnum(line as i64),
+        Value::fixnum(column as i64),
+    ]
 }
 
 /// GNU `invalid_syntax_lisp` (`src/lread.c:636-652`) measures the line

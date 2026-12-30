@@ -480,8 +480,8 @@ pub(crate) fn load_form_log_preview(path: &Path, make_preview: impl FnOnce() -> 
 }
 
 fn read_error_for_load(
-    path: &Path,
     source: super::reader::ReadSourceObject,
+    text: Option<&LispString>,
     e: super::value_reader::ReadError,
 ) -> EvalError {
     match e.kind {
@@ -496,16 +496,15 @@ fn read_error_for_load(
         super::value_reader::ReadErrorKind::Error => {
             EvalError::signal(intern("error"), vec![Value::string(e.message)], None)
         }
-        super::value_reader::ReadErrorKind::InvalidReadSyntax => EvalError::signal(
-            intern("error"),
-            vec![Value::string(format!(
-                "Read error in {}: {} at position {}",
-                path.display(),
-                e.message,
-                e.position
-            ))],
-            None,
-        ),
+        super::value_reader::ReadErrorKind::InvalidReadSyntax => {
+            let data = match (source, text) {
+                (super::reader::ReadSourceObject::Buffer(_), Some(text)) => {
+                    super::reader::invalid_read_syntax_data_in_text(text, e.position, e.message)
+                }
+                _ => vec![Value::string(e.message)],
+            };
+            EvalError::signal(intern("invalid-read-syntax"), data, None)
+        }
         super::value_reader::ReadErrorKind::Signal
         | super::value_reader::ReadErrorKind::ObarrayRejected => EvalError::signal(
             e.signal_symbol.unwrap_or_else(|| intern("error")),
@@ -2521,7 +2520,7 @@ fn streaming_readevalloop(
             let read_result = read_result.map_err(|error| match error {
                 super::value_reader::LiveReadError::Read(e) => {
                     super::reader::reset_obarray_after_reader_error(eval, &e);
-                    read_error_for_load(path, source, e)
+                    read_error_for_load(source, None, e)
                 }
                 super::value_reader::LiveReadError::CallbackFlow { flow, .. } => map_flow(flow),
             })?;
@@ -2724,7 +2723,7 @@ fn streaming_readevalloop_lisp_source(
                         .map_err(|error| match error {
                             super::value_reader::LiveReadError::Read(e) => {
                                 super::reader::reset_obarray_after_reader_error(eval, &e);
-                                read_error_for_load(path, source, e)
+                                read_error_for_load(source, Some(content), e)
                             }
                             super::value_reader::LiveReadError::CallbackFlow { flow, .. } => {
                                 map_flow(flow)

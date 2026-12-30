@@ -16221,6 +16221,29 @@ fn alloc_class_profile_replay_nadvice() {
 }
 
 #[test]
+fn a_syntax_error_in_a_loaded_file_names_the_line_and_column() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r##"(let ((file (make-temp-file "read-error" nil ".el"))
+      (warning-minimum-log-level :emergency))
+  (unwind-protect
+      (mapcar
+       (lambda (text)
+         (with-temp-file file
+           (insert ";;; -*- lexical-binding: t -*-\n" text))
+         (list (condition-case err (load file nil t t) (error err))
+               (with-temp-buffer
+                 (insert text)
+                 (condition-case err (eval-buffer) (error err)))))
+       '("(list 1))" "\n (list\n\té . )" "\t\t#<x>" "(a . b c)"))
+    (delete-file file)))"##
+        ),
+        r##"OK (((invalid-read-syntax ")" 2 9) (invalid-read-syntax ")" 1 9)) ((invalid-read-syntax ")" 4 13) (invalid-read-syntax ")" 3 13)) ((invalid-read-syntax "#<" 2 18) (invalid-read-syntax "#<" 1 18)) ((invalid-read-syntax "expected )" 2 8) (invalid-read-syntax "expected )" 1 8)))"##
+    );
+}
+
+#[test]
 fn require_skips_an_extensionless_file_shadowing_the_feature() {
     // Doom keeps shell scripts in `~/.config/emacs/bin` -- among them
     // `org-capture`, with no extension -- and that directory can precede org's
