@@ -2179,6 +2179,31 @@ fn set_window_cursor_type_signals_error_on_invalid_type_like_gnu() {
     );
 }
 
+/// GNU 31.2 does not redisplay for a window parameter without `:filtered`, and
+/// `cursor-intangible-mode` sets one before each redisplay.
+#[test]
+fn a_window_parameter_set_to_its_value_leaves_the_layout_inputs_alone() {
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let mut inputs_after = |form: &str| {
+        let result = format_eval_result(&ev.eval_str(form));
+        assert!(result.starts_with("OK"), "{form}: {result}");
+        let frame = ev.frame_manager().selected_frame().expect("frame");
+        frame
+            .window_layout_inputs(frame.selected_window)
+            .expect("layout inputs")
+    };
+    let first = inputs_after("(set-window-parameter nil 'last-point 42)");
+    let same = inputs_after("(set-window-parameter nil 'last-point 42)");
+    assert_eq!(first, same);
+    for change in [
+        "(set-window-parameter nil 'last-point 43)",
+        "(set-window-parameter nil 'last-point nil)",
+        "(set-window-parameter nil 'other nil)",
+    ] {
+        assert_ne!(first, inputs_after(change), "{change}");
+    }
+}
+
 #[test]
 fn window_metadata_shared_state_smoke() {
     crate::test_utils::init_test_tracing();

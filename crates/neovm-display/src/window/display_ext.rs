@@ -3407,8 +3407,20 @@ impl DisplayFrameManagerExt for FrameManager {
             })
     }
 
-    /// Set window parameter KEY on WINDOW-ID to VALUE.
+    /// Set window parameter KEY on WINDOW-ID to VALUE. A value that is already
+    /// there is no change that a layout has to follow.
     fn set_window_parameter(&mut self, window_id: WindowId, key: Value, value: Value) {
+        if self
+            .live_window_parameters(window_id)
+            .is_some_and(|parameters| {
+                parameters
+                    .iter()
+                    .find(|(existing_key, _)| eq_value(existing_key, &key))
+                    .is_some_and(|(_, existing_value)| eq_value(existing_value, &value))
+            })
+        {
+            return;
+        }
         let parameters = if let Some(parameters) = self.live_window_parameters_mut(window_id) {
             parameters
         } else {
