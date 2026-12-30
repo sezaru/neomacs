@@ -336,7 +336,7 @@ fn builtin_error_message_string_basic() {
     let msg = result.unwrap();
     assert_eq!(
         msg.as_utf8_str(),
-        Some("Symbol\u{2019}s value as variable is void: x")
+        Some("Symbol's value as variable is void: x")
     );
 }
 
@@ -355,7 +355,7 @@ fn builtin_error_message_string_no_data() {
 }
 
 #[test]
-fn builtin_error_message_string_void_function_typography() {
+fn builtin_error_message_string_void_function() {
     crate::test_utils::init_test_tracing();
     let mut evaluator = crate::test_utils::new_context();
     init_runtime_errors(&mut evaluator);
@@ -366,7 +366,7 @@ fn builtin_error_message_string_void_function_typography() {
     let msg = result.unwrap();
     assert_eq!(
         msg.as_utf8_str(),
-        Some("Symbol\u{2019}s function definition is void: x")
+        Some("Symbol's function definition is void: x")
     );
 }
 
@@ -1184,6 +1184,39 @@ fn byte_compiled_unwind_protect_cleanup_nonlocal_exit_sees_enclosing_handlers() 
         results,
         vec![
             r#"OK ((from-cleanup (arith-error "cleanup-wins") cleanup-rescued) (from-cleanup (arith-error "cleanup-wins") cleanup-rescued))"#
+        ]
+    );
+}
+
+#[test]
+fn condition_hierarchies_and_messages_match_gnu() {
+    crate::test_utils::init_test_tracing();
+    let results = bootstrap_eval_all(
+        r#"(mapcar (lambda (condition)
+                     (cons (error-message-string (list condition))
+                           (get condition 'error-conditions)))
+                   '(user-error user-search-failed trapping-constant type-mismatch
+                     excessive-variable-binding singularity-error
+                     overflow-error underflow-error))
+           (condition-case nil (signal 'user-search-failed '("x"))
+             (search-failed 'caught))"#,
+    );
+    assert_eq!(
+        results,
+        [
+            concat!(
+                r#"OK (("" user-error error)"#,
+                r#" ("Search failed" user-search-failed user-error search-failed error)"#,
+                r#" ("Attempt to trap writes to a constant symbol" trapping-constant error)"#,
+                r#" ("Types do not match" type-mismatch error)"#,
+                r#" ("Variable binding depth exceeds max-specpdl-size""#,
+                r#" excessive-variable-binding recursion-error error)"#,
+                r#" ("Arithmetic singularity error""#,
+                r#" singularity-error domain-error arith-error error)"#,
+                r#" ("Arithmetic overflow error" overflow-error range-error arith-error error)"#,
+                r#" ("Arithmetic underflow error" underflow-error range-error arith-error error))"#,
+            ),
+            "OK caught",
         ]
     );
 }
