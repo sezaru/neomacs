@@ -115,3 +115,33 @@ fn equal_including_properties_byte_compile_macro_bench() {
     }
     panic!("BENCH byte-compile sm-work (min of {rounds} defun+compile cycles): {best:?}");
 }
+
+#[test]
+fn equal_including_properties_compares_runs_that_end_in_different_places() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((a (concat "ab" (propertize "cd" 'face 'bold 'x "v") "ef"
+                                 (propertize "g" 'face 'bold)))
+                      (changed (lambda (start end property value)
+                                 (let ((copy (copy-sequence a)))
+                                   (put-text-property start end property value copy)
+                                   (equal-including-properties a copy)))))
+                 (list (equal-including-properties a (copy-sequence a))
+                       (funcall changed 0 1 'q nil)
+                       (funcall changed 3 4 'x (copy-sequence "v"))
+                       (funcall changed 3 4 'x "w")
+                       (funcall changed 6 7 'face nil)
+                       (equal-including-properties a "abcdefg")
+                       (equal-including-properties "abcdefg" a)
+                       (equal-including-properties (propertize "ab" 'x 1 'y 2)
+                                                   (propertize "ab" 'y 2 'x 1))
+                       (equal-including-properties (propertize "ab" 'x 1 'y 2)
+                                                   (propertize "ab" 'y 2 'z 1))
+                       (equal-including-properties (propertize "ab" 'x 1)
+                                                   (concat (propertize "a" 'x 1)
+                                                           (propertize "b" 'x 1)))))"#
+        ),
+        "OK (t nil t nil nil nil nil t nil t)"
+    );
+}

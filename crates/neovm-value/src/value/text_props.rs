@@ -4616,15 +4616,36 @@ fn plists_equal_eq(left: &[(Value, Value)], right: &[(Value, Value)]) -> bool {
     })
 }
 
-fn plists_equal_values_equal(left: &[(Value, Value)], right: &[(Value, Value)]) -> bool {
-    if left.len() != right.len() {
-        return false;
+/// The property pairs of a plist, up to where it stops being one.
+struct PlistPairs(Value);
+
+impl Iterator for PlistPairs {
+    type Item = (Value, Value);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.0.is_cons() {
+            return None;
+        }
+        let rest = self.0.cons_cdr();
+        if !rest.is_cons() {
+            return None;
+        }
+        let key = self.0.cons_car();
+        self.0 = rest.cons_cdr();
+        Some((key, rest.cons_car()))
     }
-    left.iter().all(|(left_key, left_value)| {
-        right.iter().any(|(right_key, right_value)| {
-            eq_value(left_key, right_key) && equal_value(left_value, right_value, 0)
+}
+
+fn plists_equal_values_equal(left: Value, right: Value) -> bool {
+    if left.bits() == right.bits() {
+        return true;
+    }
+    PlistPairs(left).count() == PlistPairs(right).count()
+        && PlistPairs(left).all(|(left_key, left_value)| {
+            PlistPairs(right).any(|(right_key, right_value)| {
+                eq_value(&left_key, &right_key) && equal_value(&left_value, &right_value, 0)
+            })
         })
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -8939,16 +8960,31 @@ impl TextPropertyTable {
         right: Option<&TextPropertyTable>,
         len: usize,
     ) -> bool {
-        let end = CharPos0::new(len);
-        let mut pos = CharPos0::ZERO;
-        while pos.get() < len {
-            let left_plist = left
-                .and_then(|table| table.plist_at(pos))
-                .unwrap_or_default();
-            let right_plist = right
-                .and_then(|table| table.plist_at(pos))
-                .unwrap_or_default();
-            if !plists_equal_values_equal(&left_plist, &right_plist) {
+        // Where each run of one plist ends, over the whole string.
+        let runs = |table: Option<&TextPropertyTable>| {
+            let mut runs: smallvec::SmallVec<[(usize, Value); 8]> = smallvec::SmallVec::new();
+            let mut pos = 0;
+            if let Some(table) = table {
+                let range = CharRange::from_start_len(CharPos0::ZERO, CharLen::new(len));
+                table.for_each_interval_overlapping(range, |start, end, _, node| {
+                    if start > pos {
+                        runs.push((start, Value::NIL));
+                    }
+                    pos = end.min(len);
+                    runs.push((pos, node.plist));
+                });
+            }
+            if pos < len {
+                runs.push((len, Value::NIL));
+            }
+            runs
+        };
+        let (left, right) = (runs(left), runs(right));
+        let (mut left, mut right) = (left.iter().peekable(), right.iter().peekable());
+        while let (Some(&&(left_end, left_plist)), Some(&&(right_end, right_plist))) =
+            (left.peek(), right.peek())
+        {
+            if !plists_equal_values_equal(left_plist, right_plist) {
                 return false;
             }
 
