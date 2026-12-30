@@ -2424,6 +2424,19 @@ fn find_id_sequential_finger_never_disagrees_with_fresh_descent() {
             steps += 1;
         }
 
+        // The same toward the start: each probe is on the last character of
+        // the interval before the one just located.
+        let mut pos = hi;
+        while let Some(before) = pos.checked_sub(1) {
+            let got = table.intervals.find_id(char_pos(before));
+            assert_eq!(
+                got,
+                table.intervals.find_id_uncached(char_pos(before)),
+                "backward finger disagreed at pos={before} (hi={hi}, round={round})"
+            );
+            pos = got.map_or(before, |(start, _)| start.get());
+        }
+
         // Mutate, then sweep again; a finger that outlived the change is caught
         // on the next round's very first probes.
         let a = next(hi + 1);

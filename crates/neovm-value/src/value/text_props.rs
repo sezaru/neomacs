@@ -4189,6 +4189,27 @@ impl IntervalTree {
                     id = next;
                     start = next_end;
                 }
+            } else {
+                // A scan toward the start asks for the interval that ends
+                // where this one begins.
+                let mut id = self.cache_id.load();
+                let mut end = start;
+                for _ in 0..Self::FIND_MEMO_WALK_BUDGET {
+                    let Some(previous) = self.prev_id(id) else {
+                        break;
+                    };
+                    let previous_start = end.saturating_sub_len(self.node_len(previous));
+                    if previous_start <= pos && pos < end {
+                        self.cache_start
+                            .store(previous_start.get(), Ordering::Relaxed);
+                        self.cache_end.store(end.get(), Ordering::Relaxed);
+                        self.cache_id.store(previous);
+                        self.cache_gen.set(version);
+                        return Some((previous_start, previous));
+                    }
+                    id = previous;
+                    end = previous_start;
+                }
             }
         }
         let mut base = CharPos0::ZERO;

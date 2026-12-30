@@ -4575,27 +4575,35 @@ impl Buffer {
         pos: usize,
         resolver: &CharPropertyResolver<'_>,
     ) -> (usize, usize, Option<Value>) {
-        const LOOKBEHIND_CHARS: usize = 4096;
-        let run_at = |pos| {
+        // A regexp search toward the start asks again for every line it tries
+        // and rarely looks further back than that.
+        const LOOKBEHIND_CHARS: usize = 128;
+        let (value, mut start, end) =
             self.with_interval_plist_run_at_char_pos(CharPos0::new(pos), |plist, start, end| {
                 (
                     plist.and_then(|plist| resolver.resolve_borrowed_interval_plist(plist)),
                     start.get(),
                     end.get(),
                 )
-            })
-        };
-        let (value, mut start, end) = run_at(pos);
+            });
         if value.is_none() {
             let floor = pos
                 .saturating_sub(LOOKBEHIND_CHARS)
                 .max(self.accessible_char_region().start().get());
-            while start > floor {
-                let (before, before_start, _) = run_at(start - 1);
-                if before.is_some() || before_start >= start {
-                    break;
-                }
-                start = before_start;
+            if start > floor {
+                self.text_props_for_each_interval_before_char_pos(
+                    CharPos0::new(start),
+                    |before_start, before_end, plist| {
+                        if before_end.get() != start
+                            || before_start.get() >= start
+                            || resolver.resolve_borrowed_interval_plist(plist).is_some()
+                        {
+                            return false;
+                        }
+                        start = before_start.get();
+                        start > floor
+                    },
+                );
             }
         }
         (start.min(pos), end.max(pos + 1), value)
