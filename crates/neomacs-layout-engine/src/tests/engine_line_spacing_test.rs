@@ -1018,6 +1018,52 @@ fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
     }
 }
 
+/// The glyphs are the ones GNU 31.2 puts the cursor on; 5 is the space behind
+/// the string.
+#[test]
+fn a_cursor_property_picks_the_glyph_of_a_display_string() {
+    for (string, point, glyph) in [
+        ("\"<tag>\"", 4, 0),
+        ("(propertize \"<tag>\" 'cursor t)", 4, 0),
+        ("(concat \"<\" (propertize \"ta\" 'cursor t) \"g>\")", 4, 1),
+        ("(concat \"<tag\" (propertize \">\" 'cursor t))", 4, 4),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 1) \"g>\")", 4, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor 0) \"g>\")", 4, 2),
+        ("(concat \"<t\" (propertize \"a\" 'cursor nil) \"g>\")", 4, 0),
+        ("(concat \"<t\" (propertize \"a\" 'cursor t) \"g>\")", 7, 5),
+        ("(concat \"<t\\na\" (propertize \"g\" 'cursor t) \">\")", 4, 0),
+    ] {
+        let (mut eval, frame, _, window) =
+            incr_editing_frame("ab tag cd\n\nplain\nend\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let mut cursor_at = |eval: &mut neovm_core::emacs_core::Context, point: i64| {
+            eval.eval_str(&format!("(goto-char {point})")).unwrap();
+            engine.layout_frame_rust(eval, frame);
+            eval.frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap()
+                .phys_cursor
+                .clone()
+                .unwrap()
+        };
+        let start = cursor_at(&mut eval, 4);
+        let char_width = cursor_at(&mut eval, 5).x - start.x;
+        eval.eval_str(&format!("(put-text-property 4 7 'display {string})"))
+            .unwrap();
+        cursor_at(&mut eval, 14);
+        let cursor = cursor_at(&mut eval, point);
+        assert_eq!(
+            (cursor.x, cursor.y),
+            (start.x + glyph * char_width, start.y),
+            "{string} at {point}"
+        );
+    }
+}
+
 /// A later leaf may mutate an earlier leaf's string without changing its
 /// buffer or overlay ticks. Keep its completed cursor, then refuse source replay.
 #[test]

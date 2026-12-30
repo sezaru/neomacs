@@ -1499,6 +1499,26 @@ impl CursorCaptureState {
         }
     }
 
+    /// Move the cursor of a replaced position to another glyph of the string
+    /// that replaces it.
+    pub(crate) fn move_to_replacement_glyph(
+        &mut self,
+        slot: &crate::display_row::builder::DisplayRowGlyphSlot,
+        y: f32,
+        display_row_offset: usize,
+    ) {
+        let Some(info) = self.captured.as_mut().map(|candidate| &mut candidate.info) else {
+            return;
+        };
+        info.x = slot.x_px();
+        info.y = y;
+        info.col = slot.col();
+        info.display_row_offset = display_row_offset;
+        info.slot_width = Some(slot.width_px().max(1.0));
+        info.logical_dimensions = slot.selected_primitive_dimensions();
+        info.display_replacement_anchor_charpos = None;
+    }
+
     pub(crate) fn update_for_main_char(&mut self, byte_idx: usize, advance: f32) {
         let Some(cursor) = self.captured.as_mut().map(|candidate| &mut candidate.info) else {
             return;

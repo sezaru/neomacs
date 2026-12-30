@@ -792,6 +792,14 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
                             ) else {
                                 return Err(());
                             };
+                            if let Some(slot) = outcome.cursor_slot() {
+                                let geometry = &*self.row_build.row_geometry;
+                                self.cursor_info.move_to_replacement_glyph(
+                                    slot,
+                                    geometry.y(),
+                                    geometry.row(),
+                                );
+                            }
                             self.progress.apply_row_position(outcome.end_position());
                             if !matches!(
                                 outcome.stop(),

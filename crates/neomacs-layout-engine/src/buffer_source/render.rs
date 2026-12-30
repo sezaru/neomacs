@@ -745,6 +745,12 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
             ) else {
                 return false;
             };
+            if let Some(slot) = outcome.cursor_slot() {
+                let geometry = &*self.state.row_build.row_geometry;
+                self.state
+                    .cursor_info
+                    .move_to_replacement_glyph(slot, geometry.y(), geometry.row());
+            }
             self.state
                 .progress
                 .apply_row_position(outcome.end_position());
