@@ -10002,6 +10002,22 @@ impl BufferManager {
         Some(())
     }
 
+    /// Give just-inserted text its properties.  The insertion's own undo entry
+    /// covers them, so consecutive insertions still amalgamate.
+    pub(crate) fn set_inserted_text_properties_in_emacs_byte_range(
+        &mut self,
+        id: BufferId,
+        byte_range: EmacsByteRange,
+        plist: Vec<(Value, Value)>,
+    ) -> Option<()> {
+        self.storage_mut()
+            .buffers
+            .get_mut(&id)?
+            .text
+            .text_props_set_properties_in_emacs_byte_range(byte_range, plist);
+        Some(())
+    }
+
     pub(crate) fn set_buffer_text_properties_in_emacs_byte_range(
         &mut self,
         id: BufferId,

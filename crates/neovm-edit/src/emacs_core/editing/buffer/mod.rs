@@ -2974,14 +2974,11 @@ pub(crate) fn apply_inherited_text_properties<'a, Vars: EditVariableRead<'a>>(
         return;
     }
 
-    // put_property prepends new properties to interval order, so apply the
-    // merged GNU plist in reverse to preserve the final plist shape.
-    let byte_range =
-        EmacsByteRange::from_start_len(EmacsBytePos::new(old_pt), EmacsByteLen::new(text_len));
-    for (name, value) in props.iter().rev() {
-        let _ = buffers
-            .put_buffer_text_property_in_emacs_byte_range(current_id, byte_range, *name, *value);
-    }
+    let _ = buffers.set_inserted_text_properties_in_emacs_byte_range(
+        current_id,
+        EmacsByteRange::from_start_len(EmacsBytePos::new(old_pt), EmacsByteLen::new(text_len)),
+        props,
+    );
 }
 
 /// Where markers exactly at an insertion site are placed.

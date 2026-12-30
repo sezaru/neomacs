@@ -1,6 +1,26 @@
 //! What `insert-and-inherit` and self-insertion take from the neighbouring text.
 
 #[test]
+fn typing_into_text_with_properties_extends_one_undo_entry() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (buffer-enable-undo)
+  (insert (propertize "abc def" 'face 'bold 'fontified t))
+  (undo-boundary)
+  (goto-char 4)
+  (dotimes (i 5)
+    (setq last-command-event (+ ?p i))
+    (self-insert-command 1))
+  (list (buffer-string) buffer-undo-list))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (#("abcpqrst def" 0 12 (face bold fontified t)) ((4 . 9) 8 nil (1 . 8) (t . 0)))"#
+    );
+}
+
+#[test]
 fn inherited_properties_follow_gnu_stickiness() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(
