@@ -2598,6 +2598,12 @@ impl WindowOutputEmitter {
         self.geometry.truncate_display_points(len)
     }
 
+    /// Forget the points that the walk recorded at ROW and below it.
+    pub(crate) fn drop_display_points_from_row(&mut self, row: i64) {
+        let kept = self.geometry.display_points_above_row(row);
+        self.truncate_display_points(kept);
+    }
+
     pub(crate) fn register_display_string(
         &mut self,
         evaluator: &Context,

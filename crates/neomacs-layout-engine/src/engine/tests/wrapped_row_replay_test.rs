@@ -1238,6 +1238,9 @@ const PROMPTS: &[&str] = &[
             (overlay-put prompt 'face '(:height 1.4)))",
     "(put-text-property (- (point-max) 5) (point-max) 'display \" > \")",
     "(overlay-put prompt 'invisible t)",
+    "(overlay-put prompt 'display (propertize \" > \" 'cursor t))",
+    "(progn (overlay-put prompt 'display \" > \")
+            (overlay-put prompt 'after-string (propertize \"ghost\" 'cursor t)))",
     "(overlay-put prompt 'face 'bold)",
 ];
 
@@ -1260,8 +1263,10 @@ fn text_inserted_above_a_prompt_keeps_its_rows() {
             );
             let mut full = 0;
             for step in 0..12 {
-                let form = "(save-excursion (goto-char output) (insert \" word\") 0)";
-                session.number(form);
+                let text = if step % 3 == 2 { "\\n\\nword" } else { " word" };
+                session.number(&format!(
+                    "(save-excursion (goto-char output) (insert \"{text}\") 0)"
+                ));
                 session
                     .engine
                     .layout_frame_rust(&mut session.eval, session.frame);
@@ -1272,10 +1277,45 @@ fn text_inserted_above_a_prompt_keeps_its_rows() {
                     &mut session.engine,
                     session.frame,
                     &format!("{prompt} {policy} step {step}: {stats:?}"),
-                    false,
+                    step % 3 == 2,
                 );
             }
-            assert_eq!(full, 0, "{prompt} {policy}");
+            // Kept rows do not say where the cursor is when a string takes it.
+            if !prompt.contains("'cursor") {
+                assert_eq!(full, 0, "{prompt} {policy}");
+            }
         }
+    }
+}
+
+#[test]
+fn text_inserted_in_the_last_line_keeps_the_empty_row_below() {
+    for policy in ["", "scroll-margin 1", "cursor-type nil"] {
+        let mut session = Session::new(
+            17,
+            &format!(
+                "(setq truncate-lines t auto-hscroll-mode nil scroll-conservatively 101 {policy})
+                 (erase-buffer)
+                 (let ((i 0)) (while (< (setq i (1+ i)) 100) (insert (format \"line %d\\n\" i))))
+                 (goto-char (point-max))"
+            ),
+        );
+        let mut full = 0;
+        for step in 0..12 {
+            session.number("(save-excursion (goto-char (1- (point-max))) (insert \" word\") 0)");
+            session
+                .engine
+                .layout_frame_rust(&mut session.eval, session.frame);
+            let stats = session.engine.last_layout_stats().clone();
+            full += stats.full_windows;
+            assert_matches_full_layout_from(
+                &mut session.eval,
+                &mut session.engine,
+                session.frame,
+                &format!("{policy} step {step}: {stats:?}"),
+                false,
+            );
+        }
+        assert_eq!(full, 0, "{policy}");
     }
 }

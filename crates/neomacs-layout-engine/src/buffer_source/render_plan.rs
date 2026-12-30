@@ -1729,33 +1729,36 @@ impl BufferSourceOutputSetup {
                     )
                 });
 
-            // Install the reused (shifted, already-finalized) rows and splice
-            // their snapshots/points into the emitter.
+            // A walk that is bound to its rows and reaches the end of the buffer
+            // records that place, and the cursor of a point there, on the row
+            // below them, which it did not walk.
+            let row_below_walk = (scroll.exposed_row_base + scroll.exposed_row_count) as i64;
+            let end_behind_bound_rows = scroll.bound_walk
+                && scroll
+                    .reused_row_snapshots
+                    .iter()
+                    .any(|row| row.row >= row_below_walk);
+            let point_behind_bound_rows = end_behind_bound_rows
+                && output_emitter
+                    .phys_cursor()
+                    .is_some_and(|cursor| cursor.row >= row_below_walk);
+            if end_behind_bound_rows {
+                output_emitter.drop_display_points_from_row(row_below_walk);
+            }
+            if point_behind_bound_rows {
+                output_emitter.clear_cursors();
+                output
+                    .builder()
+                    .clear_current_window_cursors(DisplayWindowId::new(output_window_id as i64));
+            }
             // The walk asks for the cursor whenever point lies between
             // window-start and where its source ends, so for a point in the
             // reused rows above it -- or in the synchronized rows below it --
             // the cursor it publishes is not point's. Such a point is found in
             // the reused rows like one the walk never asked for.
             let point_in_walk = scroll.new_point >= scroll.walk_start.get()
-                && synced_stop.is_none_or(|stop| scroll.new_point < stop);
-            // A walk that is bound to its rows has no row for the cursor of a
-            // point at the end of the buffer behind them.
-            if scroll.bound_walk
-                && post_loop.cursor_publish_status
-                    == crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus::Published
-                && output_emitter.phys_cursor().is_some_and(|cursor| {
-                    scroll
-                        .reused_row_snapshots
-                        .iter()
-                        .any(|row| row.row == cursor.row)
-                })
-            {
-                crate::window_output::restore_text_window_retry_checkpoint(
-                    output.reborrow(),
-                    retry_checkpoint,
-                );
-                return replay_mispredicted();
-            }
+                && synced_stop.is_none_or(|stop| scroll.new_point < stop)
+                && !point_behind_bound_rows;
             let cursor_status = {
                 use crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus;
                 match post_loop.cursor_publish_status {
@@ -1769,6 +1772,8 @@ impl BufferSourceOutputSetup {
                     status => status,
                 }
             };
+            // Install the reused (shifted, already-finalized) rows and splice
+            // their snapshots/points into the emitter.
             let mut reused_matrix_rows =
                 crate::incremental_layout::ReusedMatrixRows::from_replay_rows(&scroll.reused_rows)
                     .with_renumbered(renumbered);

@@ -3446,8 +3446,9 @@ impl RetainedWindowMatrix {
         if body.len() < 2 {
             return None;
         }
+        let shows_a_line = |row: &GlyphRow| row.displays_text || !row.ends_at_zv;
         let s = body.iter().position(|(_, row)| {
-            row.displays_text && row.start_charpos as i64 == curr.window_start
+            shows_a_line(row) && row.start_charpos as i64 == curr.window_start
         })?;
         // When shifting forward past earlier rows, prove `body[s - 1]` ended
         // cleanly at a literal buffer newline right before `curr.window_start`
@@ -3513,10 +3514,10 @@ impl RetainedWindowMatrix {
             .count();
         let mut reuse_end = s + stable_len;
 
-        // Trim any trailing `!displays_text` empty-line fillers so the partial
+        // Trim any trailing fillers behind the end of the buffer so the partial
         // walk regenerates them accurately up to `visible_bottom`.
         let before_trim = reuse_end;
-        while reuse_end > s && !body[reuse_end - 1].1.displays_text {
+        while reuse_end > s && !shows_a_line(body[reuse_end - 1].1) {
             reuse_end -= 1;
         }
         if reuse_end < before_trim

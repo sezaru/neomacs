@@ -334,6 +334,14 @@ impl WindowRowGeometry {
         self.points.len()
     }
 
+    /// How many of the recorded points come before those of ROW.
+    pub(super) fn display_points_above_row(&self, row: i64) -> usize {
+        self.points
+            .iter()
+            .position(|point| point.row >= row)
+            .unwrap_or(self.points.len())
+    }
+
     pub(super) fn truncate_display_points(&mut self, len: usize) {
         self.points.truncate(len);
     }

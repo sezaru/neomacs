@@ -645,7 +645,6 @@ impl CursorRowBufferMatch {
 /// that closes with replaced or hidden text has no glyph up to its end.
 fn ends_at_zv_behind_its_glyphs(row: &GlyphRow, charpos: usize) -> bool {
     row.ends_at_zv
-        && row.displays_text
         && charpos > row.end_charpos
         && !row
             .string_sources()
