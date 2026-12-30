@@ -37,6 +37,40 @@ fn pike_fallback_overflow_signals_the_gnu_error_from_lisp() {
     );
 }
 
+#[test]
+fn a_loop_that_ends_the_pattern_matches_text_of_any_length() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+             (insert (make-string 400000 ?x))
+             (mapcar (lambda (re)
+                       (goto-char (point-min))
+                       (condition-case err
+                           (and (looking-at re) (match-end 0))
+                         (error (cadr err))))
+                     '("x*" "x+" ".*" "\\w+" "\\(x*\\)" "x*\\b" ".*=*")))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (400001 400001 400001 400001 400001 \
+         \"Stack overflow in regexp matcher\" \"Stack overflow in regexp matcher\")"
+    );
+}
+
+#[test]
+fn a_loop_before_an_assertion_still_gives_characters_back() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (case)
+                     (and (string-match (car case) (cdr case)) (match-data)))
+                   '(("x*\\b" . "xxy") ("x*\\(?:y\\|\\b\\)" . "xx yy")
+                     ("\\(x*\\)\\{2,3\\}" . "xxx") ("\\(x*y?\\)*" . "xxyx")
+                     ("x*\\(\\|\\b\\)" . "xxy") ("\\w*x" . "xxx")))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((0 0) (0 2) (0 3 3 3) (0 4 4 4) (0 2 2 2) (0 3))"
+    );
+}
+
 /// The bound behind the D7 fix: a backtracker path's fail stack never holds
 /// more than `2 * push sites` entries per position it pushed at.  Measured
 /// over random patterns with nested and nullable loops, including the

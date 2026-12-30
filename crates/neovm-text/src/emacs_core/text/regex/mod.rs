@@ -5674,6 +5674,9 @@ pub fn looking_at_lisp_with_posix_and_whitespace_with_quit(
         quit_ctrl,
     )
     .map(|(base, regs)| buffer_engine_match_data_from_registers(&regs, base));
+    if engine_match.is_none() && regex_emacs::take_matcher_overflow() {
+        return Err(regex_emacs::MATCHER_OVERFLOW_MESSAGE.to_string());
+    }
     Ok(engine_match.map(|engine_match| engine_match.publish_buffer(buf)))
 }
 
@@ -5711,6 +5714,9 @@ pub fn looking_at_compiled_with_quit(
         quit_ctrl,
     )
     .map(|(base, regs)| buffer_engine_match_data_from_registers(&regs, base));
+    if engine_match.is_none() && regex_emacs::take_matcher_overflow() {
+        return Err(regex_emacs::MATCHER_OVERFLOW_MESSAGE.to_string());
+    }
     Ok(engine_match.map(|engine_match| engine_match.publish_buffer(buf)))
 }
 
@@ -5724,7 +5730,7 @@ pub fn looking_at_compiled_into(
     compiled: &CompiledPattern,
     match_context: BufferRegexpMatchContext<'_>,
     out: &mut SearchRegisters,
-) -> bool {
+) -> Result<bool, String> {
     let mut quit_ctrl = RegexQuitControl::default();
     looking_at_compiled_into_with_quit(buf, compiled, match_context, out, &mut quit_ctrl)
 }
@@ -5736,11 +5742,11 @@ pub fn looking_at_compiled_into_with_quit(
     match_context: BufferRegexpMatchContext<'_>,
     out: &mut SearchRegisters,
     quit_ctrl: &mut RegexQuitControl,
-) -> bool {
+) -> Result<bool, String> {
     let start = buf.point_emacs_byte_pos();
     let accessible = buf.accessible_emacs_byte_region();
     if start > accessible.end() {
-        return false;
+        return Ok(false);
     }
     match re_match_buffer_with_match_context(
         buf,
@@ -5752,9 +5758,12 @@ pub fn looking_at_compiled_into_with_quit(
     ) {
         Some((base, regs)) => {
             out.set_engine_registers(regs, base);
-            true
+            Ok(true)
         }
-        None => false,
+        None if regex_emacs::take_matcher_overflow() => {
+            Err(regex_emacs::MATCHER_OVERFLOW_MESSAGE.to_string())
+        }
+        None => Ok(false),
     }
 }
 

@@ -2796,7 +2796,8 @@ fn builtin_looking_at_with_state_and_syntax_properties(
             match_context,
             &mut regs,
             quit_ctrl,
-        );
+        )
+        .map_err(regex_error_signal)?;
         if !quit_ctrl.aborted()
             && matched
             && !inhibit_modify

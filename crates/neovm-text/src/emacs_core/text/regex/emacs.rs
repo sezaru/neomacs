@@ -9616,6 +9616,10 @@ impl CharSuperset {
         self.high |= other.high;
     }
 
+    fn is_empty(&self) -> bool {
+        self.ascii == 0 && !self.high
+    }
+
     fn disjoint(&self, other: &CharSuperset) -> bool {
         (self.ascii & other.ascii) == 0 && !(self.high && other.high)
     }
@@ -9705,11 +9709,17 @@ fn one_char_match_superset(buf: &CompiledPattern, pos: usize) -> Option<CharSupe
 /// starting at `from` — a worklist walk in the style of GNU
 /// `forall_firstchar` as used by `mutually_exclusive_p`
 /// (regex-emacs.c:4025-4035).  Returns `None` when any reachable path is
-/// unanalyzable or may accept the empty string (reaching `succeed` /
-/// end-of-pattern), in which case the loop must stay backtrack-safe.
+/// unanalyzable, in which case the loop must stay backtrack-safe.
+///
+/// A path that ends the pattern adds nothing: whenever one more iteration
+/// matches, the pattern can end after it too, and the longer match wins.
+/// That fails when an assertion may stand before the end, since it can
+/// reject the longer match and accept the shorter one.
 fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<CharSuperset> {
     let bytecode = &buf.buffer;
     let mut set = CharSuperset::default();
+    let mut may_end = false;
+    let mut may_assert = false;
     let mut worklist: Vec<usize> = vec![from];
     let mut visited: HashSet<usize> = HashSet::new();
 
@@ -9720,15 +9730,16 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
                 break;
             }
             if pc >= bytecode.len() {
-                // Pattern may end right after the loop: a shorter
-                // iteration count could produce an overall match, so the
-                // fast loop is not safe (GNU only allows this in its
-                // `unconstrained` refinement, which we skip).
-                return None;
+                may_end = true;
+                break;
             }
             let op = RegexOp::from_byte(bytecode[pc])?;
             match op {
-                RegexOp::Succeed | RegexOp::PosixEnd => return None,
+                RegexOp::Succeed => {
+                    may_end = true;
+                    break;
+                }
+                RegexOp::PosixEnd => return None,
 
                 // Char-matching terminals: contribute their superset.
                 RegexOp::Exactn | RegexOp::AnyChar | RegexOp::Charset | RegexOp::CharsetNot => {
@@ -9767,8 +9778,12 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
                 | RegexOp::WordBeg
                 | RegexOp::WordEnd
                 | RegexOp::SymBeg
-                | RegexOp::SymEnd
-                | RegexOp::NoOp => {
+                | RegexOp::SymEnd => {
+                    may_assert = true;
+                    pc += 1;
+                }
+
+                RegexOp::NoOp => {
                     pc += 1;
                 }
 
@@ -9803,7 +9818,7 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
             }
         }
     }
-    Some(set)
+    (!(may_end && may_assert)).then_some(set)
 }
 
 /// GNU `mutually_exclusive_p` (regex-emacs.c:4025): true if "the loop
@@ -9811,13 +9826,11 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
 /// `cont` fails".  Conservative: only provable byte-set disjointness
 /// counts, so a `false` merely keeps the safe backtracking loop.
 fn mutually_exclusive_p(buf: &CompiledPattern, body_start: usize, cont: usize) -> bool {
-    let Some(body) = one_char_match_superset(buf, body_start) else {
-        return false;
-    };
     let Some(cont_set) = continuation_first_superset(buf, cont) else {
         return false;
     };
-    body.disjoint(&cont_set)
+    cont_set.is_empty()
+        || one_char_match_superset(buf, body_start).is_some_and(|body| body.disjoint(&cont_set))
 }
 
 /// Resolve every `on_failure_jump_smart` in freshly-compiled bytecode.
