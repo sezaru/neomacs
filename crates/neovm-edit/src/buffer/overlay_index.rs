@@ -43,6 +43,21 @@ fn local_overlay_moves_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("NEOVM_OVERLAY_LOCAL_MOVE").as_deref() == Ok("on"))
 }
 
+/// The fewest overlays touched by one deletion that make a new layout of the
+/// interval tree cheaper than moving each of them.
+const REBUILD_AFTER_DELETE_MIN: usize = 32;
+
+fn range_after_deletion(old: EmacsByteRange, deleted: EmacsByteRange) -> EmacsByteRange {
+    let place = |position: EmacsBytePos| {
+        if position >= deleted.end() {
+            EmacsByteDelta::deletion(deleted.len()).apply_to_pos(position)
+        } else {
+            position.min(deleted.start())
+        }
+    };
+    EmacsByteRange::new(place(old.start()), place(old.end()))
+}
+
 /// Put `identity`, already in `intervals` at `start`, into the GNU order.
 ///
 /// Its successor in the full key order starts at `start` or later, and
@@ -2578,7 +2593,27 @@ impl OverlayIndex {
         if range.is_empty() {
             return Vec::new();
         }
-        let (mut exceptions, starts_contract) = self.deletion_exceptions(range);
+        let (exceptions, starts_contract) = self.deletion_exceptions(range);
+        let rebuild =
+            exceptions.len() >= REBUILD_AFTER_DELETE_MIN && exceptions.len() * 2 >= self.len();
+        self.adjust_exceptions_for_delete(range, exceptions, starts_contract, rebuild)
+    }
+
+    /// `rebuild` lays the interval tree out again in one pass, instead of
+    /// taking every touched overlay out of it and putting it back. A deletion
+    /// keeps the structural order, so both ways end in the same order.
+    fn adjust_exceptions_for_delete(
+        &mut self,
+        range: EmacsByteRange,
+        mut exceptions: SmallVec<[Value; 8]>,
+        starts_contract: bool,
+        rebuild: bool,
+    ) -> Vec<OverlayEditEffect> {
+        let mut entries: Vec<(Value, EmacsByteRange)> = if rebuild {
+            self.intervals.read().entries().collect()
+        } else {
+            Vec::new()
+        };
         // A containing overlay with an unchanged start can update its end
         // in place. An existing START tie also stays in place when no starts
         // contract; otherwise it participates in the one ranked restore pass.
@@ -2599,7 +2634,7 @@ impl OverlayIndex {
                 true
             }
         });
-        if !shrunk_effects.is_empty() {
+        if !shrunk_effects.is_empty() && !rebuild {
             let mut intervals = self.intervals.write();
             for (overlay, old) in &shrunk_effects {
                 let new_range = EmacsByteRange::new(old.start(), delta.apply_to_pos(old.end()));
@@ -2617,15 +2652,22 @@ impl OverlayIndex {
         }));
 
         let mut detached = SmallVec::<[(Value, EmacsByteRange, u64); 8]>::new();
-        for overlay in exceptions {
-            if let Some((old_range, attachment_order)) = self.take_for_text_edit(overlay) {
-                detached.push((overlay, old_range, attachment_order));
+        if rebuild {
+            detached.extend(
+                exceptions
+                    .into_iter()
+                    .filter_map(|overlay| Some((overlay, self.range(overlay)?, 0))),
+            );
+        } else {
+            for overlay in exceptions {
+                if let Some((old_range, attachment_order)) = self.take_for_text_edit(overlay) {
+                    detached.push((overlay, old_range, attachment_order));
+                }
             }
+            self.intervals
+                .write()
+                .shift_at_or_after(range.end(), true, delta);
         }
-
-        self.intervals
-            .write()
-            .shift_at_or_after(range.end(), true, delta);
 
         // Candidates were captured in the original ascending query order,
         // which equals GNU structural in-order. itree_delete_gap (itree.c:1173)
@@ -2636,7 +2678,7 @@ impl OverlayIndex {
             .iter()
             .filter(|(_, old, _)| old.start() >= range.start())
             .count();
-        let mut collapsed_orders = starts_contract.then(|| {
+        let mut collapsed_orders = (starts_contract && !rebuild).then(|| {
             self.intervals
                 .write()
                 .reserve_attachment_orders(collapsed_count)
@@ -2653,21 +2695,7 @@ impl OverlayIndex {
             }
             #[cfg(test)]
             super::overlay::record_overlay_edit_candidate_inspection();
-            let new_start = if old_range.start() >= range.end() {
-                delta.apply_to_pos(old_range.start())
-            } else if old_range.start() > range.start() {
-                range.start()
-            } else {
-                old_range.start()
-            };
-            let new_end = if old_range.end() >= range.end() {
-                delta.apply_to_pos(old_range.end())
-            } else if old_range.end() > range.start() {
-                range.start()
-            } else {
-                old_range.end()
-            };
-            let new_range = EmacsByteRange::new(new_start, new_end);
+            let new_range = range_after_deletion(old_range, range);
             let evaporates = new_range.is_empty()
                 && overlay.as_overlay_data().is_some_and(|data| {
                     plist::plist_get(data.plist, &Value::symbol("evaporate"))
@@ -2682,12 +2710,14 @@ impl OverlayIndex {
                     collapsed_at: new_range.start(),
                 });
             } else {
-                self.restore_after_text_edit(
-                    overlay,
-                    new_range,
-                    TextEditReattachment::PreservePlace { attachment_order },
-                );
-                restored.push((overlay, new_range));
+                if !rebuild {
+                    self.restore_after_text_edit(
+                        overlay,
+                        new_range,
+                        TextEditReattachment::PreservePlace { attachment_order },
+                    );
+                    restored.push((overlay, new_range));
+                }
                 if new_range != old_range {
                     effects.push(OverlayEditEffect::Resized {
                         overlay,
@@ -2695,6 +2725,18 @@ impl OverlayIndex {
                     });
                 }
             }
+        }
+        if rebuild {
+            if !evaporated.is_empty() {
+                let gone: FxHashSet<_> = evaporated.iter().copied().collect();
+                entries.retain(|(overlay, _)| !gone.contains(&OverlayIdentity::of(*overlay)));
+            }
+            for (_, entry_range) in &mut entries {
+                *entry_range = range_after_deletion(*entry_range, range);
+            }
+            // Live position handles keep the Arc of their index.
+            *self.intervals.write() =
+                IntervalBPlusTree::from_entries(&entries, OverlayBatchOrder::AscendingQueryOrder);
         }
         // GNU discovers evaporated overlays in ascending itree order, conses
         // them, then deletes the resulting reversed list.  Preserve that
@@ -2720,7 +2762,9 @@ impl OverlayIndex {
                 distinct_changed |= core.remove_property_keys(&summary.keys);
                 cat_changed |= core.remove_category_symbol(summary.category);
             }
-            if let Some(endpoints) = core.endpoints.get_mut() {
+            if rebuild {
+                core.endpoints = OnceLock::new();
+            } else if let Some(endpoints) = core.endpoints.get_mut() {
                 for &(overlay, old_range, _) in &detached {
                     assert_eq!(
                         endpoints.remove(overlay, EndpointKind::Start),

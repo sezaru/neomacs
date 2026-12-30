@@ -15,6 +15,10 @@ fn gde_review_erase_overlays_restore_each_record_once() {
     for i in 0..257 {
         assert!(index.attach(overlay(i * 2, i * 2 + 1), range(i * 2, i * 2 + 1)));
     }
+    let erased: Vec<_> = index.all_ascending();
+    for i in 300..600 {
+        assert!(index.attach(overlay(i * 2, i * 2 + 1), range(i * 2, i * 2 + 1)));
+    }
     let before = identity_order(&index);
     index
         .intervals
@@ -35,7 +39,11 @@ fn gde_review_erase_overlays_restore_each_record_once() {
         before,
         "GNU deletion leaves structural in-order fixed"
     );
-    assert!(index.values().all(|o| index.range(o) == Some(range(0, 0))));
+    assert!(
+        erased
+            .into_iter()
+            .all(|o| index.range(o) == Some(range(0, 0)))
+    );
     index.assert_invariants();
 }
 
@@ -43,7 +51,7 @@ fn gde_review_erase_overlays_restore_each_record_once() {
 fn gde_review_middle_delete_preserves_suffix_boundary_without_second_restore() {
     crate::test_utils::init_test_tracing();
     let mut index = OverlayIndex::new();
-    for i in 0..256 {
+    for i in 0..400 {
         assert!(index.attach(overlay(i * 2, i * 2 + 1), range(i * 2, i * 2 + 1)));
     }
     let before = identity_order(&index);
@@ -63,4 +71,109 @@ fn gde_review_middle_delete_preserves_suffix_boundary_without_second_restore() {
     );
     assert_eq!(identity_order(&index), before);
     index.assert_invariants();
+}
+
+#[test]
+fn a_new_layout_after_a_deletion_equals_moving_each_overlay() {
+    crate::test_utils::init_test_tracing();
+    let mut random = 7_usize;
+    let mut next = |bound: usize| {
+        random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+        (random >> 16) % bound
+    };
+    for round in 0..40 {
+        let evaporates = Value::list(vec![Value::symbol("evaporate"), Value::T]);
+        let mut indexes = [OverlayIndex::new(), OverlayIndex::new()];
+        let mut overlays: [Vec<Value>; 2] = [Vec::new(), Vec::new()];
+        for _ in 0..120 {
+            let start = next(300);
+            let end = start + next(9);
+            let plist = if next(4) == 0 { evaporates } else { Value::NIL };
+            for side in 0..2 {
+                let value = overlay_with_plist(start, end, plist);
+                assert!(indexes[side].attach(value, range(start, end)));
+                overlays[side].push(value);
+            }
+        }
+        for step in 0..12 {
+            let number_in = |side: usize, value: Value| {
+                overlays[side]
+                    .iter()
+                    .position(|known| known.bits() == value.bits())
+                    .unwrap()
+            };
+            let start = next(200);
+            let deleted = range(start, start + 1 + next(150));
+            let effects: Vec<Vec<(usize, Option<EmacsByteRange>)>> = [true, false]
+                .into_iter()
+                .enumerate()
+                .map(|(side, rebuild)| {
+                    let index = &mut indexes[side];
+                    if step % 3 == 0 {
+                        index.publish_endpoints();
+                    }
+                    let (exceptions, starts_contract) = index.deletion_exceptions(deleted);
+                    index
+                        .adjust_exceptions_for_delete(deleted, exceptions, starts_contract, rebuild)
+                        .into_iter()
+                        .map(|effect| match effect {
+                            OverlayEditEffect::Resized { overlay, range } => {
+                                (number_in(side, overlay), Some(range))
+                            }
+                            OverlayEditEffect::Evaporated { overlay, .. } => {
+                                (number_in(side, overlay), None)
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(effects[0], effects[1], "round {round} step {step}");
+
+            let position = EmacsBytePos::new(next(200));
+            let moved = next(120);
+            let target = next(200);
+            let state: Vec<_> = (0..2)
+                .map(|side| {
+                    let index = &mut indexes[side];
+                    index.adjust_for_text_edit(OverlayTextEdit::Insert {
+                        position,
+                        length: EmacsByteLen::new(3),
+                        before_markers: step % 2 == 0,
+                    });
+                    if index.contains(overlays[side][moved]) {
+                        index.move_to(overlays[side][moved], range(target, target + 4));
+                    }
+                    index.assert_invariants();
+                    let ascending = index.all_ascending();
+                    let identities: Vec<_> =
+                        ascending.iter().copied().map(OverlayIdentity::of).collect();
+                    let preorder: Vec<_> = index
+                        .gnu_order
+                        .subset_in_preorder(&identities)
+                        .into_iter()
+                        .map(|identity| {
+                            overlays[side]
+                                .iter()
+                                .position(|known| OverlayIdentity::of(*known) == identity)
+                                .unwrap()
+                        })
+                        .collect();
+                    let boundaries: Vec<_> = (0..40)
+                        .map(|at| {
+                            index.next_boundary_after(
+                                EmacsBytePos::new(at * 9),
+                                EmacsBytePos::new(10_000),
+                            )
+                        })
+                        .collect();
+                    let ranges: Vec<_> = ascending
+                        .into_iter()
+                        .map(|value| (number_in(side, value), index.range(value)))
+                        .collect();
+                    (ranges, preorder, boundaries)
+                })
+                .collect();
+            assert_eq!(state[0], state[1], "round {round} step {step}");
+        }
+    }
 }
