@@ -733,11 +733,13 @@ fn re_search_buffer_with_match_context(
     quit_ctrl: &mut RegexQuitControl,
 ) -> Option<(EmacsBytePos, MatchRegisters)> {
     let base = buffer_syntax_lookup_with_word_boundary(buf, match_context.word_boundary);
+    let point = match_context.point.unwrap_or(start);
     if !compiled.uses_syntax {
         return re_search_buffer_regexp_with_quit(
             buf,
             compiled,
             accessible,
+            point,
             start,
             limit,
             forward,
@@ -754,6 +756,7 @@ fn re_search_buffer_with_match_context(
                 buf,
                 compiled,
                 accessible,
+                point,
                 start,
                 limit,
                 forward,
@@ -767,6 +770,7 @@ fn re_search_buffer_with_match_context(
         buf,
         compiled,
         accessible,
+        point,
         start,
         limit,
         forward,
@@ -906,6 +910,7 @@ pub struct BufferRegexpMatchContext<'a> {
     syntax_properties: crate::emacs_core::syntax::SyntaxProperties<'a>,
     word_boundary: crate::emacs_core::regex_emacs::WordBoundaryLookup,
     frontier: Option<PropertizeFrontier<'a>>,
+    point: Option<EmacsBytePos>,
 }
 
 impl<'a> BufferRegexpMatchContext<'a> {
@@ -918,7 +923,16 @@ impl<'a> BufferRegexpMatchContext<'a> {
             syntax_properties,
             word_boundary,
             frontier: None,
+            point: None,
         }
+    }
+
+    /// Where `\=` matches when that is not where the search starts: a search
+    /// for the COUNTth match leaves point alone until it has found them all.
+    #[doc(hidden)]
+    pub fn with_point(mut self, point: EmacsBytePos) -> Self {
+        self.point = Some(point);
+        self
     }
 
     /// Arm the lazy-propertize frontier (see [`PropertizeFrontier`]).
@@ -4049,6 +4063,7 @@ fn re_search_buffer_regexp<S: SyntaxLookup>(
         compiled,
         accessible,
         start,
+        start,
         limit,
         forward,
         syntax_at,
@@ -4061,6 +4076,7 @@ fn re_search_buffer_regexp_with_quit<S: SyntaxLookup>(
     buf: &Buffer,
     compiled: &CompiledPattern,
     accessible: EmacsByteRange,
+    point: EmacsBytePos,
     start: EmacsBytePos,
     limit: EmacsBytePos,
     forward: bool,
@@ -4076,6 +4092,12 @@ fn re_search_buffer_regexp_with_quit<S: SyntaxLookup>(
     let region_start = search_range.start();
     let slice_start = start.get() - region_start.get();
     let slice_limit = limit.get() - region_start.get();
+    // `\=` cannot match in a search that starts behind point.
+    let slice_point = if start == point {
+        slice_start
+    } else {
+        usize::MAX
+    };
     // Include assertion context before selecting storage. A failed borrow
     // leaves the gap untouched and falls through to the full two-half view.
     if let Some(found) = buf.with_contiguous_emacs_byte_range(search_range, |text| {
@@ -4086,13 +4108,18 @@ fn re_search_buffer_regexp_with_quit<S: SyntaxLookup>(
             slice_start,
             slice_limit as isize - slice_start as isize,
             &syntax,
-            slice_start,
+            slice_point,
             quit_ctrl,
         )
     }) {
         return found.map(|(_pos, regs)| (region_start, regs));
     }
     let start_rel = start.get() - accessible.start().get();
+    let point_rel = if start == point {
+        start_rel
+    } else {
+        usize::MAX
+    };
     let range_signed = limit.get() as isize - start.get() as isize;
     if let Some(found) = with_gap_halves(buf, accessible, |left, right| {
         let syntax = syntax_at(accessible.start());
@@ -4103,7 +4130,7 @@ fn re_search_buffer_regexp_with_quit<S: SyntaxLookup>(
             start_rel,
             range_signed,
             &syntax,
-            start_rel,
+            point_rel,
             quit_ctrl,
         )
     }) {
@@ -4117,7 +4144,7 @@ fn re_search_buffer_regexp_with_quit<S: SyntaxLookup>(
             slice_start,
             slice_limit as isize - slice_start as isize,
             &syntax,
-            slice_start,
+            slice_point,
             quit_ctrl,
         )
     })

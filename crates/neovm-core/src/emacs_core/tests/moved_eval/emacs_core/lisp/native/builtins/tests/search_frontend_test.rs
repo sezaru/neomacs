@@ -325,3 +325,55 @@ fn the_knob_turns_the_fast_path_off() {
         assert_eq!(calls, expected_calls, "frontend {frontend}");
     }
 }
+
+/// Expected values from GNU Emacs 31.2: point stays put until the last of the
+/// COUNT matches, so `\=` matches only where the first search starts.
+#[test]
+fn point_assertion_of_a_counted_search_stays_at_point() {
+    crate::test_utils::init_test_tracing();
+    let form = r#"
+(let ((out nil))
+  (dolist (spec '(("aaab" 1 re-search-forward "\\=a" nil t 2)
+                  ("aaab" 1 posix-search-forward "\\=a" nil move 2)
+                  ("aaab" 1 re-search-forward "a\\|\\=b" nil t 4)
+                  ("aaab" 3 re-search-forward "\\=a*" nil t 3)
+                  ("aaab" 1 re-search-forward "\\=" nil t 2)
+                  ("aaab" 1 re-search-forward "\\=a" nil t 1)
+                  ("\u00e9aab" 1 re-search-forward "\\=\\(\u00e9\\|a\\)" nil t 2)
+                  ("baaa" 5 re-search-backward "a\\=" nil t 2)
+                  ("baaa" 5 posix-search-backward "a\\=" nil move 2)
+                  ("baaa" 5 re-search-backward "a\\=\\|b" nil t 2)))
+    (dolist (gap '(nil t))
+      (with-temp-buffer
+        (insert (car spec))
+        (when gap (goto-char 2) (insert "x") (delete-char -1))
+        (goto-char (cadr spec))
+        (set-match-data nil)
+        (push (list (apply (nth 2 spec) (nthcdr 3 spec)) (point)
+                    (seq-filter #'integerp (match-data t)))
+              out))))
+  (nreverse out))"#;
+    let expected = [
+        "(nil 1 (1 2))",
+        "(nil 5 (1 2))",
+        "(nil 1 (3 4))",
+        "(nil 3 (3 4))",
+        "(1 1 (1 1))",
+        "(2 2 (1 2))",
+        "(nil 1 (1 2 1 2))",
+        "(nil 5 (4 5))",
+        "(nil 1 (4 5))",
+        "(1 1 (1 2))",
+    ];
+    for frontend in [false, true] {
+        let rows = run_form(form, frontend);
+        assert_eq!(rows.len(), 2 * expected.len());
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(
+                row,
+                expected[index / 2],
+                "row {index}, frontend {frontend}"
+            );
+        }
+    }
+}

@@ -2185,6 +2185,11 @@ fn run_buffer_regexp_search(
         return Ok(Value::fixnum(start_char));
     }
 
+    let match_context = if opts.steps > 1 {
+        match_context.with_point(start_pt)
+    } else {
+        match_context
+    };
     let mut regs = super::regex::SearchRegisters::default();
     let mut last_pos = None;
     for _ in 0..opts.steps {
