@@ -1677,6 +1677,18 @@ impl ImageCache {
                 mask_policy,
             );
         }
+        if let Some(bitmap) = crate::pbm::decode_bitmap(
+            &data,
+            colors.foreground().rgba8(),
+            colors.background_rgba8(),
+        ) {
+            return NativePixels::from_raster_tuple(bitmap).realize_bitmap(
+                size,
+                rotation,
+                realization,
+                mask_policy,
+            );
+        }
         match sequence_cache.resolve(sequence, &data, frame, colors) {
             ImageSequenceResolution::Frame(frame) => {
                 let (width, height) = frame.dimensions();
