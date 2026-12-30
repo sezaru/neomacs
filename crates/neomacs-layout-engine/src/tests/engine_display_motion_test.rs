@@ -2255,6 +2255,31 @@ fn numbered_lines_window() -> (Context, neovm_core::window::FrameId) {
     (eval, frame)
 }
 
+/// The answers are GNU's.
+#[test]
+fn window_lines_are_counted_below_a_pixel_offset() {
+    let (mut eval, _) = numbered_lines_window();
+    for (start, offset, last, middle, third_last) in [
+        (41, 0, 60, 51, 58),
+        (41, 1, 61, 52, 59),
+        (41, 2, 62, 52, 60),
+        (41, 5, 62, 52, 60),
+        (185, 0, 201, 195, 201),
+        (185, 1, 201, 196, 201),
+        (185, 5, 201, 196, 201),
+    ] {
+        for (arg, line) in [("-1", last), ("nil", middle), ("-3", third_last)] {
+            let form = format!(
+                "(let ((noninteractive nil))
+                   (show {start} 0 {offset}) (move-to-window-line {arg})
+                   (line-number-at-pos))"
+            );
+            let moved = eval.eval_str(&form).expect("move").as_fixnum();
+            assert_eq!(moved, Some(line), "start {start}, offset {offset}: {arg}");
+        }
+    }
+}
+
 /// GNU leaves the pixel offset to redisplay when `auto-window-vscroll` is nil,
 /// and looks for the new point in the window as it is until then.
 #[test]

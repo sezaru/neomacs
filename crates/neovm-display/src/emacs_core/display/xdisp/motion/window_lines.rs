@@ -1,11 +1,13 @@
 //! How many screen lines a window has room for.
 
 use super::*;
+use crate::window::Window;
 use std::num::NonZeroUsize;
 
-/// GNU `displayed_window_lines` (src/window.c): the whole lines from START, and
-/// what empty lines of the default height add below the end of the buffer.
-/// `None` when no graphical row producer exists.
+/// GNU `displayed_window_lines` (src/window.c): the lines above the one that
+/// starts a window height below START, and as many lines of the default height
+/// as the space below that line has room for. `None` when no graphical row
+/// producer exists.
 pub(crate) fn displayed(
     eval: &mut Context,
     frame: FrameId,
@@ -33,7 +35,8 @@ pub(crate) fn displayed(
         )?
         .as_fixnum()
         .unwrap_or(0);
-        let Some(budget) = usize::try_from(height).ok().and_then(NonZeroUsize::new) else {
+        let budget = usize::try_from(height + 1).ok().and_then(NonZeroUsize::new);
+        let Some(budget) = budget.filter(|_| height > 0) else {
             return Ok(None);
         };
         let Some(snapshot) =
@@ -41,26 +44,31 @@ pub(crate) fn displayed(
         else {
             return Ok(None);
         };
-        let Some(end) = eval
-            .edit
-            .buffers
-            .get(buffer)
-            .map(|buffer| buffer.accessible_char_region().end_lisp())
-        else {
-            return Ok(None);
-        };
+        let hidden_top = eval
+            .frame_manager()
+            .get(frame)
+            .and_then(|frame| match frame.find_window(window) {
+                Some(Window::Leaf { vscroll, .. }) => Some(-i64::from(*vscroll)),
+                _ => None,
+            })
+            .unwrap_or(0);
         let rows = snapshot_text_rows(&snapshot);
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        let Some(first) = rows.first() else {
             return Ok(None);
         };
-        let bottom = |row: &DisplayRowSnapshot| row.y + row.height - first.y;
-        let whole = rows.iter().filter(|row| bottom(row) <= height).count() as i64;
-        let empty = height - bottom(last);
-        Ok(Some(if empty > 0 && last.reaches_accessible_end(end) {
-            let line_height = measurement::default_line_height_px(eval, frame) as i64;
-            whole - 1 + (empty + line_height - 1) / line_height
-        } else {
-            whole
-        }))
+        let Some(index) = rows.iter().rposition(|row| row.y - first.y <= height) else {
+            return Ok(None);
+        };
+        let row = rows.at(index);
+        let empty = height - (row.y + row.height - first.y - hidden_top);
+        let line_height = measurement::default_line_height_px(eval, frame) as i64;
+        Ok(Some(
+            index as i64
+                + if empty > 0 {
+                    (empty + line_height - 1) / line_height
+                } else {
+                    i64::from(empty == 0)
+                },
+        ))
     })
 }
