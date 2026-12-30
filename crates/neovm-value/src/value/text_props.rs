@@ -1839,6 +1839,7 @@ struct IntervalTestCounts {
     observation_refreshes: Cell<usize>,
     syntax_range_searches: Cell<usize>,
     syntax_ignore_checks: Cell<usize>,
+    syntax_presence_walks: Cell<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -6055,18 +6056,18 @@ impl TextPropertyTable {
             Some(copied_syntax)
         });
         if let Some(copied_syntax) = observed_copies {
+            self.intervals.finish_fresh_copy_nodes();
             if copied_syntax {
                 self.copied_syntax_tick
                     .set(self.copied_syntax_tick.get().wrapping_add(1));
+                // A detached plist may contain keys added since the native
+                // syntax ranges were built.
+                self.syntax_prop_any.store(0, Ordering::Relaxed);
+                self.syntax_prop_ranges
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .0 = 0;
             }
-            // A detached plist may contain keys added since the native
-            // syntax ranges were built.
-            self.intervals.finish_fresh_copy_nodes();
-            self.syntax_prop_any.store(0, Ordering::Relaxed);
-            self.syntax_prop_ranges
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .0 = 0;
         }
         if self.plist_revisions.typed_writes_are_current()
             && self.plist_revisions.exposures_are_current()
@@ -7803,6 +7804,11 @@ impl TextPropertyTable {
             );
             return any;
         }
+        #[cfg(test)]
+        self.intervals
+            .test_counts
+            .syntax_presence_walks
+            .set(self.intervals.test_counts.syntax_presence_walks.get() + 1);
         let any = self
             .intervals
             .cursor_at(CharPos0::ZERO)
@@ -7811,6 +7817,11 @@ impl TextPropertyTable {
             ((self.syntax_prop_tick + 1) << 1) | u64::from(any),
             Ordering::Relaxed,
         );
+        // Unlike the flag, the list stays current across an edit that writes
+        // no syntax property.
+        if !any && let Ok(mut ranges) = self.syntax_prop_ranges.try_lock() {
+            *ranges = (self.syntax_prop_tick + 1, SyntaxRanges::default());
+        }
         any
     }
 

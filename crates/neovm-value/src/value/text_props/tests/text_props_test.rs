@@ -3648,6 +3648,41 @@ fn syntax_ignore_rejects_current_indexed_presence_without_refreshing_plists() {
 }
 
 #[test]
+fn edits_of_text_without_syntax_properties_search_the_intervals_once() {
+    let face = Value::symbol("face");
+    let syntax = Value::symbol("syntax-table");
+    let end = CharPos0::new(400);
+    let mut table = TextPropertyTable::new();
+    for start in (0..200).step_by(2) {
+        assert!(put_chars(&mut table, start, start + 1, face, Value::T));
+    }
+    assert_eq!(table.syntax_prop_run_end(char_pos(0), end).position(), end);
+    for step in 0..20 {
+        let at = CharRange::from_usize(step, step + 1);
+        table.adjust_for_insert_at_char_pos(at.start(), at.len());
+        table.set_properties_for_object_char_len(at, CharLen::new(200 + step), Vec::new());
+        // Lisp keeps this plist, so the next write to it makes a copy.
+        table.expose_properties_plist_at_char_pos(char_pos(step + 3));
+        let color = Value::fixnum(step as i64);
+        assert!(put_chars(&mut table, step + 3, step + 4, face, color));
+        table.append_shifted_at_char_pos(
+            &table.slice_char_range(CharRange::from_usize(0, 4)),
+            char_pos(step + 10),
+        );
+        assert_eq!(table.syntax_prop_run_end(char_pos(0), end).position(), end);
+        table.debug_syntax_caches_consistent().unwrap();
+    }
+    assert_eq!(table.intervals.test_counts.syntax_presence_walks.get(), 1);
+
+    assert!(put_chars(&mut table, 100, 101, syntax, Value::T));
+    assert_eq!(
+        table.syntax_prop_run_end(char_pos(0), end).position(),
+        char_pos(100)
+    );
+    table.debug_syntax_caches_consistent().unwrap();
+}
+
+#[test]
 fn exposed_ranges_follow_shifts_and_compaction_remaps_sparse_ids() {
     let mut table = TextPropertyTable::new();
     table.put_property_in_char_range(CharRange::from_usize(0, 2), Value::symbol("left"), Value::T);
