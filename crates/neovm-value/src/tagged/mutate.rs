@@ -840,6 +840,9 @@ pub(crate) fn with_string_text_props_mut_with_had<R>(
     // excludes re-entry or collection before inspecting `has_intervals`.
     let had = unsafe { (*ptr).data.has_intervals() };
     note_heap_write(value, HeapWriteKind::StringTextProps);
+    if !had {
+        super::gc::note_serial_backing_growth(TextPropertyTable::SMALLEST_BYTES);
+    }
     // SAFETY: the published string is exclusively borrowed until `f` returns.
     // The journal sentinel is armed here and recorded by the caller only when
     // the closure changes property contents. The GC barrier stays first.

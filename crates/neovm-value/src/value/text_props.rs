@@ -6410,6 +6410,10 @@ impl TextPropertyTable {
         table
     }
 
+    /// What a table with one interval takes.
+    pub(crate) const SMALLEST_BYTES: usize =
+        std::mem::size_of::<Self>() + std::mem::size_of::<IntervalNode>();
+
     // -- Public API ----------------------------------------------------------
 
     pub fn put_property_in_char_range(

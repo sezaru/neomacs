@@ -7813,6 +7813,7 @@ impl BufferStorage {
     ) -> BufferId {
         let id = BufferId(self.next_id);
         self.next_id += 1;
+        neovm_value::value::note_allocated_beside_object(std::mem::size_of::<Buffer>());
         let name_value = Value::string(name);
         let mut buf = Buffer::new_with_slot_seeds(
             id,

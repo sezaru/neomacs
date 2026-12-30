@@ -295,6 +295,9 @@ pub(super) struct CollectableSymbols {
     free_ids: Vec<SymId>,
 }
 
+/// Roughly what an uninterned symbol takes in the registry and its cells.
+const COLLECTABLE_SYMBOL_BYTES: usize = 160;
+
 impl CollectableSymbols {
     pub(super) fn note_birth(
         &mut self,
@@ -302,6 +305,7 @@ impl CollectableSymbols {
         heap: SymbolNameHeapId,
         heap_only_name: Option<HeapNameWord>,
     ) {
+        crate::tagged::gc::note_serial_backing_growth(COLLECTABLE_SYMBOL_BYTES);
         let birth = self.next_birth;
         self.next_birth = SymbolBirth(birth.0 + 1);
         FIRST_COLLECTABLE_SYM_ID.fetch_min(id.0, Ordering::Release);

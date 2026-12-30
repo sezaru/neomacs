@@ -490,6 +490,13 @@ fn string_text_props(value: Value) -> Option<&'static TextPropertyTable> {
     unsafe { (*ptr).data.intervals().as_table() }
 }
 
+/// Count `bytes` that a new Lisp object keeps outside its own cell toward the
+/// next collection.
+#[doc(hidden)]
+pub fn note_allocated_beside_object(bytes: usize) {
+    crate::tagged::gc::note_serial_backing_growth(bytes);
+}
+
 /// String text properties now live on the string object itself.
 ///
 /// Heap resets automatically discard them with the owning string, so there is

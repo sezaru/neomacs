@@ -21184,3 +21184,24 @@ fn value_lt_compares_symbols_with_position_by_name_like_gnu() {
         "OK (((t nil t nil nil) (t nil t nil nil)) (mismatch mismatch) (t t nil nil nil))"
     );
 }
+
+#[test]
+fn storage_beside_an_object_counts_toward_the_next_collection() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(mapcar (lambda (work)
+                         (garbage-collect)
+                         (let ((before gcs-done))
+                           (funcall work)
+                           (> gcs-done before)))
+                       (list (lambda () (dotimes (_ 60000) (make-symbol "x")))
+                             (lambda ()
+                               (dotimes (_ 1500)
+                                 (kill-buffer (generate-new-buffer " x"))))
+                             (lambda ()
+                               (dotimes (_ 10000) (propertize "abc" 'face 'bold)))))"#
+        ),
+        "OK (t t t)"
+    );
+}
