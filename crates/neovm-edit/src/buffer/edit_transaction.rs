@@ -2263,6 +2263,18 @@ pub(in crate::buffer) struct SameLenSubstitutionPlan {
 }
 
 impl SameLenSubstitutionPlan {
+    /// `replacement_bytes` is the whole region with every one of
+    /// `changed_ranges` already rewritten.
+    pub(in crate::buffer) fn from_rewritten(
+        replacement_bytes: Vec<u8>,
+        changed_ranges: Vec<TextEditRange>,
+    ) -> Option<Self> {
+        (!changed_ranges.is_empty()).then_some(Self {
+            replacement_bytes,
+            changed_ranges,
+        })
+    }
+
     pub(in crate::buffer) fn new(
         range: TextEditRange,
         region_bytes: &[u8],

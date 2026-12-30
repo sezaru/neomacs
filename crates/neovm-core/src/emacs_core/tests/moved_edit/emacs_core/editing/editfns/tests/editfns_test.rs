@@ -461,3 +461,36 @@ fn buffer_substring_no_properties_reports_the_right_length_for_multibyte_text() 
 fn install_test_runtime() {
     // Tagged heap is auto-created in test mode; no manual setup needed.
 }
+
+#[test]
+fn translate_region_keeps_properties_markers_and_overlays_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((up (make-string 128 0)) (tab (make-char-table 'translation-table)) (log nil) r)
+  (dotimes (i 128) (aset up i i))
+  (aset up ?b ?B) (aset up ?d ?D)
+  (set-char-table-range tab ?b ?é) (set-char-table-range tab ?c [?x ?y ?z]) (set-char-table-range tab ?e '(([?e ?f] . ?_)))
+  (dolist (table (list up tab))
+    (with-temp-buffer
+      (buffer-enable-undo)
+      (insert "abcdefg") (put-text-property 1 5 'face 'bold) (put-text-property 5 8 'face 'italic)
+      (undo-boundary)
+      (let ((markers (mapcar #'copy-marker '(1 2 3 4 5 6 7 8))) (late (copy-marker 3 t)) (o (make-overlay 2 4)) (p (make-overlay 4 8)))
+        (goto-char 4)
+        (add-hook 'before-change-functions (lambda (b e) (push (list 'b b e) log)) nil t)
+        (add-hook 'after-change-functions (lambda (b e l) (push (list 'a b e l) log)) nil t)
+        (push (list (translate-region 1 8 table) (buffer-string) (point) (mapcar #'marker-position markers) (marker-position late)
+                    (overlay-start o) (overlay-end o) (overlay-start p) (overlay-end p) (nreverse log)
+                    (seq-take-while #'identity buffer-undo-list))
+              r)
+        (setq log nil)
+        (undo-boundary)
+        (primitive-undo 2 buffer-undo-list)
+        (push (buffer-string) r))))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ((2 #("aBcDefg" 0 4 (face bold) 4 7 (face italic)) 4 (1 2 3 4 5 6 7 8) 3 2 4 4 8 ((b 1 8) (a 2 3 1) (a 4 5 1)) ((4 . 5) (#("d" 0 1 (face bold)) . 4) (2 . 3) (#("b" 0 1 (face bold)) . 2) 8)) #("abcdefg" 0 1 (face bold) 1 2 (face bold) 2 3 (face bold) 3 4 (face bold) 4 7 (face italic)) (5 #("aéxyzd_g" 0 1 (face bold) 5 6 (face bold) 7 8 (face italic)) 6 (1 2 3 6 7 7 8 9) 3 2 6 6 9 ((b 4 5) (a 4 4 1) (b 4 4) (a 4 5 0) (b 2 3) (a 2 2 1) (b 2 2) (a 2 3 0) (b 1 8) (b 2 3) (a 2 3 1) (b 3 4) (a 3 6 1) (b 7 9) (a 7 8 2)) ((#("ef" 0 2 (face italic)) . 7) (9 . 10) (#("c" 0 1 (face bold)) . -3) (4 . 7) (#("b" 0 1 (face bold)) . 2) (3 . 4) 8)) #("abcdefg" 0 1 (face bold) 1 2 (face bold) 2 3 (face bold) 3 4 (face bold) 4 6 (face italic) 6 7 (face italic)))"#
+    );
+}

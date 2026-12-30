@@ -956,6 +956,38 @@ impl BufferManager {
         self.execute_shared_casify_edit(id, plan, expansions, storage_shape, properties)
     }
 
+    /// Overwrite the characters of `changes` in place with others of the same
+    /// byte lengths, as GNU `translate-region-internal` does: one undo record
+    /// per character, and text properties, markers and overlays keep their
+    /// places. `rewritten` is the text of `range` afterwards.
+    pub(crate) fn rewrite_characters_in_place(
+        &mut self,
+        permit: &crate::buffer::ModificationPermit,
+        range: TextEditRange,
+        rewritten: Vec<u8>,
+        changes: Vec<TextEditRange>,
+    ) -> Option<()> {
+        debug_assert_eq!(range.byte_len().get(), rewritten.len());
+        let Some(plan) = SameLenSubstitutionPlan::from_rewritten(rewritten, changes) else {
+            return Some(());
+        };
+        let modified = plan.first_to_last_changed_range();
+        self.execute_shared_text_edit(permit.buffer_id(), |buffer| {
+            let mut old = Vec::with_capacity(range.byte_len().get());
+            buffer
+                .text
+                .copy_emacs_byte_range_to(range.byte_range(), &mut old);
+            buffer.execute_same_len_substitution_plan(range, modified, &old, plan, false);
+            Some(SharedTextEditOutcome::edited(
+                (),
+                SharedTextEditMetadata::SameLen {
+                    edit: MeasuredSameLenEdit::new(range, modified),
+                    modified_state: SameLenModifiedStatePolicy::RecordChange,
+                },
+            ))
+        })
+    }
+
     pub(crate) fn subst_char_in_buffer_region(
         &mut self,
         id: BufferId,
