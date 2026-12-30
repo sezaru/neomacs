@@ -4573,7 +4573,7 @@ pub fn command_remapping_lookup_in_keymaps_autoload(
 /// Runtime twin of [`command_remapping_lookup_in_keymaps`] that resolves a
 /// menu-item `:filter` on the remap target via [`get_keyelt_runtime`] (GNU
 /// `get_keyelt` with autoload=true) and autoloads composed keymap symbols.
-pub(crate) fn command_remapping_lookup_in_keymaps_runtime(
+pub fn command_remapping_lookup_in_keymaps_runtime(
     ctx: &mut Context,
     keymaps: &[Value],
     command: SymId,
@@ -4601,7 +4601,17 @@ pub(crate) fn command_remapping_lookup_in_keymaps_runtime(
                 raw
             }
         };
-        let resolved = get_keyelt_runtime(ctx, raw, true)?;
+        let resolved = if raw.is_cons() {
+            let root_scope = ctx.save_specpdl_roots();
+            for keymap in &keymaps[idx + 1..] {
+                ctx.push_specpdl_root(*keymap);
+            }
+            let resolved = get_keyelt_runtime(ctx, raw, true);
+            ctx.restore_specpdl_roots(root_scope);
+            resolved?
+        } else {
+            raw
+        };
         let normalized = command_remapping_normalize_target(resolved, symbol_mode);
         if !normalized.is_nil() {
             return Ok(Some(normalized));
@@ -4619,23 +4629,18 @@ pub fn command_remapping_command_name(command: &Value, symbol_mode: SymbolMode) 
 ///
 /// `read_key_sequence` asks this once for every command it returns
 /// (keyboard.c:11863-11868) and `command_loop_1` reuses the answer
-/// (keyboard.c:1464-1495).  It is the raw active-map answer, without the
-/// menu-item resolution `key-binding` performs, because that is what GNU's
-/// `Fcommand_remapping` returns.
-pub fn command_remapping_in_active_maps(ctx: &Context, command: Value) -> Result<Value, Flow> {
+/// (keyboard.c:1464-1495).
+pub fn command_remapping_in_active_maps(ctx: &mut Context, command: Value) -> EvalResult {
     let symbol_mode = ctx.symbol_mode();
     let Some(command_name) = command.as_symbol_id(symbol_mode) else {
         return Ok(Value::NIL);
     };
     let active_maps =
         current_active_maps_for_position_read_only(ctx, OverridingMapPolicy::Obey, None)?;
-    Ok(command_remapping_lookup_in_keymaps_in_obarray(
-        &active_maps,
-        command_name,
-        Some(ctx.obarray()),
-        symbol_mode,
+    Ok(
+        command_remapping_lookup_in_keymaps_runtime(ctx, &active_maps, command_name)?
+            .unwrap_or(Value::NIL),
     )
-    .unwrap_or(Value::NIL))
 }
 
 pub fn key_binding_apply_remap_in_active_maps(

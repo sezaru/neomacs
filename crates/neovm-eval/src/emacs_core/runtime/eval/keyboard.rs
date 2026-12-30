@@ -6894,7 +6894,7 @@ impl crate::emacs_core::eval::Context {
                             .eval_symbol_by_id(PREFIX_HELP_COMMAND.id())
                             .unwrap_or(Value::NIL);
                         let help_remap = super::keymap_lookup::command_remapping_in_active_maps(
-                            &*self,
+                            self,
                             help_command,
                         )?;
                         binding = ReadCommandBinding::remapped(help_command, help_remap);

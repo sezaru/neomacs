@@ -31,6 +31,7 @@ use super::keymap::{
     command_remapping_command_name as keymap_command_remapping_command_name,
     command_remapping_lookup_in_keymaps_autoload,
     command_remapping_lookup_in_keymaps_in_obarray as keymap_command_remapping_lookup_in_keymaps_in_obarray,
+    command_remapping_lookup_in_keymaps_runtime,
     command_remapping_normalize_target as keymap_command_remapping_normalize_target,
     current_active_maps_for_position, current_active_maps_for_position_read_only, get_keyelt,
     get_keymap_in_obarray, is_list_keymap, key_binding_apply_remap_in_active_maps,
@@ -188,77 +189,16 @@ pub(crate) fn builtin_command_remapping_impl(
     let Some(command_name) = command_remapping_command_name(&args[0], symbol_mode) else {
         return Ok(Value::NIL);
     };
-    if let Some(keymap_arg) = args.get(2) {
-        match keymap_arg.kind() {
-            ValueKind::Cons => {
-                let explicit = command_remapping_explicit_keymaps(ctx, keymap_arg);
-                return match probe_command_remapping_in_keymaps_in_obarray(
-                    &explicit,
-                    command_name,
-                    Some(ctx.obarray()),
-                    symbol_mode,
-                ) {
-                    CommandRemappingProbe::NeedsAutoload => Ok(
-                        command_remapping_lookup_in_keymaps_autoload(ctx, &explicit, command_name)?
-                            .unwrap_or(Value::NIL),
-                    ),
-                    CommandRemappingProbe::Found(target) => {
-                        Ok(command_remapping_normalize_target(target, symbol_mode))
-                    }
-                    CommandRemappingProbe::NotFound => Ok(Value::NIL),
-                };
-            }
-            ValueKind::Nil => {
-                let active_maps = current_active_maps_for_position_read_only(
-                    ctx,
-                    OverridingMapPolicy::Obey,
-                    args.get(1),
-                )?;
-                return match probe_command_remapping_in_keymaps_in_obarray(
-                    &active_maps,
-                    command_name,
-                    Some(ctx.obarray()),
-                    symbol_mode,
-                ) {
-                    CommandRemappingProbe::NeedsAutoload => {
-                        Ok(command_remapping_lookup_in_keymaps_autoload(
-                            ctx,
-                            &active_maps,
-                            command_name,
-                        )?
-                        .unwrap_or(Value::NIL))
-                    }
-                    CommandRemappingProbe::Found(target) => {
-                        Ok(command_remapping_normalize_target(target, symbol_mode))
-                    }
-                    CommandRemappingProbe::NotFound => Ok(Value::NIL),
-                };
-            }
-            _ => {
-                // Not a valid keymap
-                return Ok(Value::NIL);
-            }
+    let keymaps = match args.get(2) {
+        Some(keymap) if !keymap.is_nil() => command_remapping_explicit_keymaps(ctx, keymap),
+        _ => {
+            current_active_maps_for_position_read_only(ctx, OverridingMapPolicy::Obey, args.get(1))?
         }
-    }
-    let active_maps =
-        current_active_maps_for_position_read_only(ctx, OverridingMapPolicy::Obey, args.get(1))?;
-    match probe_command_remapping_in_keymaps_in_obarray(
-        &active_maps,
-        command_name,
-        Some(ctx.obarray()),
-        symbol_mode,
-    ) {
-        CommandRemappingProbe::NeedsAutoload => {
-            Ok(
-                command_remapping_lookup_in_keymaps_autoload(ctx, &active_maps, command_name)?
-                    .unwrap_or(Value::NIL),
-            )
-        }
-        CommandRemappingProbe::Found(target) => {
-            Ok(command_remapping_normalize_target(target, symbol_mode))
-        }
-        CommandRemappingProbe::NotFound => Ok(Value::NIL),
-    }
+    };
+    Ok(
+        command_remapping_lookup_in_keymaps_runtime(ctx, &keymaps, command_name)?
+            .unwrap_or(Value::NIL),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

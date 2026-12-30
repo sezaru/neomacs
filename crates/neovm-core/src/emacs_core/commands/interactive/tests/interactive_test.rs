@@ -6610,6 +6610,35 @@ fn command_remapping_nil_and_keymap_type_checks() {
 }
 
 #[test]
+fn command_remapping_applies_the_filter_of_a_menu_item() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((m (make-sparse-keymap)) (n (make-sparse-keymap)))
+                 (define-key m [remap foo] '(menu-item "" nil :filter (lambda (_) 'zz)))
+                 (define-key m [remap bar] '(menu-item "" baz :filter (lambda (x) (list x 1))))
+                 (define-key m [remap skip] '(menu-item "" baz :filter ignore))
+                 (define-key n [remap skip] 'low)
+                 (define-key m [remap plain] '(menu-item "" baz))
+                 (define-key m [remap tee] t)
+                 (define-key n [remap tee] 'under)
+                 (use-local-map m)
+                 (use-global-map n)
+                 (list (command-remapping 'foo nil m)
+                       (command-remapping 'bar nil m)
+                       (command-remapping 'skip nil m)
+                       (command-remapping 'skip nil (list m n))
+                       (command-remapping 'plain nil m)
+                       (command-remapping 'tee nil (list m n))
+                       (command-remapping 'foo)
+                       (command-remapping 'skip)
+                       (command-remapping 'tee)))"#
+        ),
+        "OK (zz (baz 1) nil low baz under zz low under)"
+    );
+}
+
+#[test]
 fn command_remapping_integer_position_range_and_ordering_semantics() {
     crate::test_utils::init_test_tracing();
     assert_eq!(
