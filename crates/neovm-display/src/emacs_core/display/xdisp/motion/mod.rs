@@ -1394,6 +1394,10 @@ fn vertical_motion_on_rows(
     vertical_motion_on_rows_opt_wrap(snapshot, request, accessible, Some(wrap))
 }
 
+fn shows_only_an_overlay_string(row: &DisplayRowSnapshot) -> bool {
+    row.end_source.is_overlay_string() && row.start_buffer_pos == row.end_buffer_pos
+}
+
 fn vertical_motion_on_rows_opt_wrap(
     snapshot: &WindowDisplaySnapshot,
     request: MotionRequest,
@@ -1469,6 +1473,21 @@ fn vertical_motion_on_rows_opt_wrap(
             current_idx += 1;
         }
     }
+    // Lines above are above the rows that strings put before this row's text.
+    if request.rows < 0 && request.origin < accessible.end_lisp() {
+        while current_idx + 1 < rows.len()
+            && rows[current_idx].end_source.is_overlay_before_string()
+            && rows[current_idx].end_buffer_pos == Some(request.origin)
+        {
+            current_idx += 1;
+        }
+        while current_idx > 0
+            && shows_only_an_overlay_string(&rows[current_idx - 1])
+            && rows[current_idx - 1].start_buffer_pos == rows[current_idx].start_buffer_pos
+        {
+            current_idx -= 1;
+        }
+    }
     let mut target_idx = (current_idx as i64).saturating_add(request.rows);
     let mut source_floor = None;
 
@@ -1489,7 +1508,7 @@ fn vertical_motion_on_rows_opt_wrap(
             });
         }
         let mut first_step = current_idx + 1;
-        while first_step < rows.len() && rows[first_step].end_source.is_overlay_string() {
+        while first_step < rows.len() && shows_only_an_overlay_string(&rows[first_step]) {
             first_step += 1;
         }
         if first_step == rows.len() {
@@ -1598,12 +1617,12 @@ fn vertical_motion_on_rows_opt_wrap(
     };
     if request.rows > 0 && !target_starts_in_overlay_replacement {
         while target_idx + 1 < rows.len()
-            && rows[target_idx].end_source.is_overlay_string()
+            && shows_only_an_overlay_string(&rows[target_idx])
             && rows[target_idx].end_buffer_pos != Some(accessible.end_lisp())
         {
             target_idx += 1;
         }
-        if rows[target_idx].end_source.is_overlay_string()
+        if shows_only_an_overlay_string(&rows[target_idx])
             && rows[target_idx].end_buffer_pos != Some(accessible.end_lisp())
         {
             return RowMotion::NeedsMoreRows;

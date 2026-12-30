@@ -2049,6 +2049,51 @@ fn measured_motion_distinguishes_overlay_insertions_from_replacements() {
     );
 }
 
+/// Overlay strings with newlines above a line, behind it and inside of it. The
+/// positions are GNU's.
+#[test]
+fn motion_by_lines_passes_the_rows_of_overlay_strings() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    eval.buffer_manager_mut()
+        .get_mut(buffer)
+        .expect("buffer")
+        .insert("line 1\nline 2\n\nline 4 a\nx\n");
+    eval.frame_manager_mut()
+        .create_frame("overlay-lines", 400, 240, buffer);
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    for (start, end, property, string, from, lines, expected) in [
+        (8, 8, "before-string", "lens\\n", 10, -1, 3),
+        (8, 8, "before-string", "two\\nlenses\\n", 14, -1, 3),
+        (8, 8, "before-string", "two\\nlenses\\n", 9, -2, 3),
+        (8, 8, "before-string", "lens\\n", 8, -1, 3),
+        (8, 8, "before-string", "lens\\n", 15, -1, 10),
+        (13, 13, "after-string", "\\nghost", 3, 1, 10),
+        (13, 13, "after-string", " gh\\nost", 1, 1, 10),
+        (10, 12, "after-string", "x\\ny", 7, 1, 10),
+        (14, 14, "before-string", "ghost\\nline\\n", 3, 1, 10),
+        (14, 14, "before-string", "ghost\\nline\\n", 14, -1, 10),
+        (10, 10, "before-string", "\\n", 10, -1, 10),
+        (10, 12, "before-string", "x\\ny", 10, -1, 10),
+    ] {
+        let form = format!(
+            "(let ((noninteractive nil) (overlay (make-overlay {start} {end}))) \
+               (overlay-put overlay '{property} \"{string}\") \
+               (goto-char {from}) (vertical-motion (cons 2 {lines})) \
+               (delete-overlay overlay) (point))"
+        );
+        let point = eval.eval_str(&form).expect("motion").as_fixnum();
+        assert_eq!(point, Some(expected), "{form}");
+    }
+}
+
 #[test]
 fn measured_motion_reaches_an_invisible_accessible_beginning() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
