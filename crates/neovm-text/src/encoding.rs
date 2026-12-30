@@ -1232,8 +1232,7 @@ impl SingleByteCharset {
                 0x011F => Some(0xF0),
                 0x0131 => Some(0xFD),
                 0x015F => Some(0xFE),
-                _ if code <= 0xFF => Some(code as u8),
-                _ => None,
+                _ => self.encode_unmoved(code),
             },
             Self::Iso8859_15 => match code {
                 0x20AC => Some(0xA4),
@@ -1244,10 +1243,16 @@ impl SingleByteCharset {
                 0x0152 => Some(0xBC),
                 0x0153 => Some(0xBD),
                 0x0178 => Some(0xBE),
-                _ if code <= 0xFF => Some(code as u8),
-                _ => None,
+                _ => self.encode_unmoved(code),
             },
         }
+    }
+
+    /// The byte of a character that has the place it has in Latin-1.
+    fn encode_unmoved(self, code: u32) -> Option<u8> {
+        u8::try_from(code)
+            .ok()
+            .filter(|&byte| u32::from(self.decode_byte(byte)) == code)
     }
 }
 

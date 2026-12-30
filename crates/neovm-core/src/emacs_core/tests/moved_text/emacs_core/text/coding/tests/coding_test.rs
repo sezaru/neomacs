@@ -988,3 +988,16 @@ fn fmt_buf(eval: &mut crate::emacs_core::eval::Context, seed: &str, expr: &str) 
     let src = format!("(progn (erase-buffer) (insert {seed}) {expr})");
     neovm_eval::emacs_core::print::format_eval_result(&eval.eval_str(&src))
 }
+
+#[test]
+fn latin_9_and_latin_5_have_no_byte_for_the_characters_they_replace() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(list (append (encode-coding-string "¤¦¨´¸¼½¾€ŠšŽžŒœŸé" 'iso-8859-15) nil)
+                     (append (encode-coding-string "ÐÝÞðýþĞİŞğışé" 'iso-8859-9) nil))"#
+        ),
+        "OK ((32 32 32 32 32 32 32 32 164 166 168 180 184 188 189 190 233) \
+         (32 32 32 32 32 32 208 221 222 240 253 254 233))"
+    );
+}
