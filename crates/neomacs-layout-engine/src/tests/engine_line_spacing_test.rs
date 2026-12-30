@@ -1148,6 +1148,53 @@ fn a_cursor_property_picks_the_glyph_of_a_display_string() {
     }
 }
 
+/// A `composition` property without components draws the characters under it
+/// over one another.  The columns behind the string are from GNU 31.2.
+#[test]
+fn a_composed_display_string_takes_the_place_of_one_character() {
+    for (string, columns) in [
+        ("(propertize \"[x\" 'composition (list (list 2)))", [2, 3]),
+        ("(propertize \"abc\" 'composition (list (list 3)))", [2, 3]),
+        (
+            "(propertize \"abc\" 'composition (list (cons 3 \"abc\")))",
+            [2, 3],
+        ),
+        ("(propertize \"abc\" 'composition (list (list 2)))", [4, 5]),
+        (
+            "(concat \"<\" (propertize \"ab\" 'composition (list (list 2))) \">\")",
+            [4, 5],
+        ),
+    ] {
+        let (mut eval, frame, _, window) = incr_editing_frame("a[X] b\nplain\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        connect_test_display(&mut eval, frame);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let mut cursor_x = |eval: &mut neovm_core::emacs_core::Context, point: i64| {
+            eval.eval_str(&format!("(goto-char {point})")).unwrap();
+            engine.layout_frame_rust(eval, frame);
+            eval.frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap()
+                .phys_cursor
+                .as_ref()
+                .unwrap()
+                .x
+        };
+        let start = cursor_x(&mut eval, 1);
+        let char_width = cursor_x(&mut eval, 2) - start;
+        eval.eval_str(&format!("(put-text-property 2 5 'display {string})"))
+            .unwrap();
+        assert_eq!(
+            [5, 6].map(|point| cursor_x(&mut eval, point)),
+            columns.map(|column| start + column * char_width),
+            "{string}"
+        );
+    }
+}
+
 /// A `display` property on the first character of hidden text is shown, and
 /// the text behind it stays hidden.  Cursor column and row are from GNU 31.2.
 #[test]

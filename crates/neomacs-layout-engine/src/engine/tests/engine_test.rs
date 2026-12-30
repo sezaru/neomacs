@@ -2122,6 +2122,18 @@ fn realize_test_gui_frame(eval: &mut Context, frame_id: neovm_core::window::Fram
     );
 }
 
+/// Give the frame a display, whose fonts say how many rows a window can have.
+fn connect_test_display(eval: &mut Context, frame_id: neovm_core::window::FrameId) {
+    use neomacs_display_protocol::{GraphicalBackend, GraphicalDisplayIdentity};
+    let identity = GraphicalDisplayIdentity::anonymous_connection(GraphicalBackend::Wayland);
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_display_identity(neovm_core::window::FrameDisplayIdentity::Graphical(
+            identity,
+        ));
+}
+
 fn install_test_gnu_line_number_face_inheritance(eval: &mut Context) {
     eval.eval_str(
         "(progn

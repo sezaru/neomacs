@@ -566,6 +566,12 @@ impl BufferDisplayReplacementSource {
         let box_vertical_edges = item.box_vertical_edges;
         let box_run_membership = item.box_run_membership;
         let kind = match item.kind {
+            DisplayItemKind::TextRun(run) if run.is_stacked() => {
+                DisplayItemKind::TextRun(DisplayTextRun {
+                    glyph_string_start: Some(glyph_string_start),
+                    ..run
+                })
+            }
             DisplayItemKind::TextRun(run) => DisplayItemKind::SourceMappedText(
                 DisplaySourceMappedText::from_string_run(run.text, glyph_string_start),
             ),
@@ -835,6 +841,9 @@ pub(crate) struct DisplayTextRun {
     /// through the font service, which cannot see a rule's spacing
     /// adjustment.
     pub(crate) automatic_advance_px: Option<f32>,
+    /// Where the text is in the display string that replaces the characters of
+    /// the item's span.
+    pub(crate) glyph_string_start: Option<DisplaySourcePosition>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -857,6 +866,7 @@ impl DisplayTextRun {
             text: text.into(),
             composition,
             automatic_advance_px: None,
+            glyph_string_start: None,
         }
     }
 
@@ -872,6 +882,17 @@ impl DisplayTextRun {
         Self::automatic_with_advance(text, None)
     }
 
+    /// Characters that a `composition` property draws over one another.
+    pub(crate) fn stacked(text: impl Into<Box<str>>) -> Self {
+        let text = text.into();
+        let terminal = neovm_core::emacs_core::composite::stacked_composition(&text);
+        Self::with_composition(text, DisplayTextComposition::Automatic(terminal))
+    }
+
+    pub(crate) fn is_stacked(&self) -> bool {
+        matches!(&self.composition, DisplayTextComposition::Automatic(terminal) if terminal.is_stacked())
+    }
+
     /// An automatic composition with its evaluated gstring advance, when the
     /// display snapshot resolved one (GNU `composition_gstring_width`).
     pub(crate) fn automatic_with_advance(
@@ -885,6 +906,7 @@ impl DisplayTextRun {
             composition: DisplayTextComposition::Automatic(terminal),
             automatic_advance_px: advance_px
                 .filter(|advance| advance.is_finite() && *advance >= 0.0),
+            glyph_string_start: None,
         }
     }
 }

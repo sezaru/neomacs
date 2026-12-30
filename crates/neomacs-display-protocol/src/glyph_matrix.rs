@@ -69,6 +69,15 @@ pub struct TerminalComposition {
 }
 
 impl TerminalComposition {
+    /// Whether the characters are drawn over one another, in the cell of the
+    /// first one.
+    #[must_use]
+    pub fn is_stacked(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| cell.extenders.is_empty() && cell.source_char_len > 1)
+    }
+
     /// Return the terminal cell at one visual offset without changing the
     /// cached logical-order lowering.
     #[must_use]

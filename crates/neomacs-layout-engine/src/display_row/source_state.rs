@@ -145,8 +145,10 @@ impl DisplayRowSourceState {
                 .glyph_string_start
                 .as_ref()
                 .unwrap_or(&item.span.start),
-            DisplayItemKind::TextRun(_)
-            | DisplayItemKind::ControlChar { .. }
+            DisplayItemKind::TextRun(run) => {
+                run.glyph_string_start.as_ref().unwrap_or(&item.span.start)
+            }
+            DisplayItemKind::ControlChar { .. }
             | DisplayItemKind::Glyphless(_)
             | DisplayItemKind::Stretch(_)
             | DisplayItemKind::MediaReplacement(_)

@@ -4178,29 +4178,40 @@ impl LispStringSourceFrame {
             return LispStringResolvedAction::PopFrame;
         };
         if let Some(props) = self.props.as_ref()
-            && let Some(composition) = crate::neovm_bridge::valid_static_composition_in_string(
+            && let Some(crate::neovm_bridge::ValidStringComposition {
+                composition,
+                stacked,
+            }) = crate::neovm_bridge::valid_static_composition_in_string(
                 props,
                 CharPos0::new(start),
                 self.char_count(),
+                |start, end| self.text_slice(start, end),
             )
         {
             let end = composition.end_char.get().min(self.char_count());
-            if end > start {
+            let graphical = context.display_target()
+                == crate::display_property::DisplayPropertyTarget::Graphical;
+            let kind = match stacked {
+                Some(text) if graphical => {
+                    Some(DisplayItemKind::TextRun(DisplayTextRun::stacked(text)))
+                }
+                _ if composition.display.composes_covered_text() => None,
+                _ => Some(DisplayItemKind::SourceMappedText(
+                    DisplaySourceMappedText::new(composition.display.text().to_owned()),
+                )),
+            };
+            if end > start
+                && let Some(kind) = kind
+            {
                 self.char_index = end;
                 return LispStringResolvedAction::Emit(
-                    DisplayItem::new(
-                        self.span(start, end),
-                        face,
-                        DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new(
-                            composition.display.text().to_owned(),
-                        )),
-                    )
-                    .with_layout(item_layout)
-                    .with_pointer_appearance(pointer_appearance)
-                    .with_box_run_topology(
-                        context.face_has_box(face),
-                        self.box_vertical_edges_for_range(start, end, face, context),
-                    ),
+                    DisplayItem::new(self.span(start, end), face, kind)
+                        .with_layout(item_layout)
+                        .with_pointer_appearance(pointer_appearance)
+                        .with_box_run_topology(
+                            context.face_has_box(face),
+                            self.box_vertical_edges_for_range(start, end, face, context),
+                        ),
                 );
             }
         }

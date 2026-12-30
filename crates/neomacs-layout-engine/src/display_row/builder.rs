@@ -2088,7 +2088,13 @@ enum DisplayTextSourceMapping<'a> {
     },
 }
 
-impl DisplayTextSourceMapping<'_> {
+impl<'a> DisplayTextSourceMapping<'a> {
+    fn of_run(glyph_string_start: Option<&'a DisplaySourcePosition>) -> Self {
+        glyph_string_start.map_or(Self::NaturalText, |start| Self::SourceMapped {
+            glyph_string_start: Some(start),
+        })
+    }
+
     fn resolve(self, span: &SourceSpan, row: &mut GlyphRow) -> ResolvedDisplayTextSourceMapping {
         let provenance = match self {
             Self::NaturalText => natural_text_glyph(&span.start, 0),
@@ -2776,6 +2782,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     run.text.as_ref(),
                     run.automatic_advance_px,
                     terminal,
+                    DisplayTextSourceMapping::of_run(run.glyph_string_start.as_ref()),
                     pointer_appearance.as_ref(),
                     &mut metrics,
                     &mut slots,
@@ -3770,6 +3777,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         text: &str,
         automatic_advance_px: Option<f32>,
         terminal: TerminalComposition,
+        source_mapping: DisplayTextSourceMapping<'_>,
         pointer_appearance: Option<&crate::display_item::DisplayPointerAppearance>,
         metrics: &mut DisplayRowWriteMetrics,
         slots: &mut Vec<DisplayRowGlyphSlot>,
@@ -3794,7 +3802,6 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         }
 
         let slot_start = self.position;
-        let source_mapping = DisplayTextSourceMapping::NaturalText;
         let resolved = source_mapping.resolve(span, self.writer.row);
         let before_len = self.area_len();
         self.writer
@@ -3817,8 +3824,16 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         );
         let source_chars = std::num::NonZeroUsize::new(text.chars().count())
             .expect("a selected automatic composition contains source characters");
+        // The characters of a display string stand for one buffer position.
+        let positions = match source_mapping {
+            DisplayTextSourceMapping::NaturalText => source_chars.get(),
+            DisplayTextSourceMapping::SourceMapped { .. } => 1,
+        };
+        let display_string_origin = source_mapping
+            .display_string_origin_base()
+            .and_then(|(id, base_char)| Some((id, u32::try_from(base_char).ok()?)));
         let mut byte_offset = 0usize;
-        for (char_offset, ch) in text.chars().enumerate() {
+        for (char_offset, ch) in text.chars().take(positions).enumerate() {
             let mut slot = DisplayRowGlyphSlot::with_pointer_appearance(
                 source_mapping.slot_source(&span.start, char_offset, byte_offset),
                 slot_start.x_px(),
@@ -3837,7 +3852,8 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             );
             if char_offset == 0 {
                 slot = slot
-                    .with_selected_primitive(self.writer.row.glyphs[area_index].get(before_len));
+                    .with_selected_primitive(self.writer.row.glyphs[area_index].get(before_len))
+                    .with_display_string_origin(display_string_origin);
             }
             if char_offset != 0 {
                 slot.cursor_primitive_admission = self.writer.row.glyphs[area_index]
@@ -3994,7 +4010,8 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
                     ),
                     DisplayTextComposition::Automatic(terminal) => {
                         let mapping =
-                            DisplayTextSourceMapping::NaturalText.resolve(&item.span, self.row);
+                            DisplayTextSourceMapping::of_run(run.glyph_string_start.as_ref())
+                                .resolve(&item.span, self.row);
                         let advance = self.automatic_composition_advance_px(
                             &run.text,
                             face_id,
@@ -4141,10 +4158,12 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         // one pixel wider than the gstring the Lisp side sees.
         plan.measured_advances()
             .map(|advances| {
-                advances
-                    .iter()
-                    .map(|advance| advance.advance_px.round())
-                    .sum()
+                let widths = advances.iter().map(|advance| advance.advance_px.round());
+                if terminal.is_stacked() {
+                    widths.fold(0.0, f32::max)
+                } else {
+                    widths.sum()
+                }
             })
             .filter(|width: &f32| width.is_finite() && *width > 0.0)
             .unwrap_or_else(|| f32::from(terminal.width_cols) * self.layout.char_width_px.max(1.0))

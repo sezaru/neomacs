@@ -4,7 +4,7 @@ use crate::display_face_policy::BaseFacePolicy;
 use crate::display_item::{
     BufferDisplayReplacementSource, DisplayItem, DisplayItemKind, DisplayLineHeightPolicy,
     DisplayLineSpacingPolicy, DisplayPointerAppearance, DisplayPropertyReplacementDescriptor,
-    DisplayStringBoxBoundaries,
+    DisplayStringBoxBoundaries, DisplayTextRun,
 };
 #[cfg(test)]
 use crate::display_origin::DisplayOrigin;
@@ -136,7 +136,14 @@ impl<M: DisplayRowRenderPolicy> DisplayRowRenderPolicy
 
     fn clipped_behavior(&mut self, item: &DisplayItem) -> DisplayRowRenderClipBehavior {
         self.right_clipped = true;
-        if matches!(item.kind, DisplayItemKind::SourceMappedText(_)) {
+        if matches!(
+            &item.kind,
+            DisplayItemKind::SourceMappedText(_)
+                | DisplayItemKind::TextRun(DisplayTextRun {
+                    glyph_string_start: Some(_),
+                    ..
+                })
+        ) {
             // A display string is a pushed GNU iterator frame, not an atomic
             // row decoration.  Preserve the unrendered suffix so a wrapping
             // caller can resume the same typed source on the next glyph row.

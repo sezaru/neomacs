@@ -317,6 +317,9 @@ fn composition_parts_any(prop: Value) -> Option<(i64, Value, Value, Option<i64>)
 pub struct CompositionDisplayText {
     text: String,
     char_len: usize,
+    /// No components of its own: the composition is of the characters under it.
+    composes_covered_text: bool,
+    relative: bool,
 }
 
 impl CompositionDisplayText {
@@ -326,6 +329,19 @@ impl CompositionDisplayText {
 
     pub fn char_len(&self) -> usize {
         self.char_len
+    }
+
+    pub fn composes_covered_text(&self) -> bool {
+        self.composes_covered_text
+    }
+
+    /// Whether this draws the characters of `covered`, the text under it, over
+    /// one another, as GNU does for a composition without rules.
+    pub fn stacks(&self, covered: &str) -> bool {
+        self.relative
+            && self.char_len > 1
+            && (self.composes_covered_text || self.text == covered)
+            && !covered.contains('\t')
     }
 }
 
@@ -430,9 +446,16 @@ pub fn composition_display_text_for_property(prop: Value) -> Option<CompositionD
     let relative_p = registered
         .map(composition_lookup_relative)
         .unwrap_or_else(|| composition_relative_p(components));
+    let composes_covered_text = components.is_nil();
     Some(CompositionDisplayText {
-        text: composition_components_display_text(components, relative_p)?,
+        text: if composes_covered_text {
+            String::new()
+        } else {
+            composition_components_display_text(components, relative_p)?
+        },
         char_len: usize::try_from(length).ok()?,
+        composes_covered_text,
+        relative: relative_p,
     })
 }
 
@@ -1567,6 +1590,26 @@ pub fn automatic_composition_for_terminal(text: &str) -> TerminalComposition {
     TerminalComposition {
         cells: cells.into_boxed_slice(),
         width_cols: total_width,
+    }
+}
+
+/// The lowering of a composition that draws the characters of `text` over one
+/// another: one cell, as wide as the widest of them.
+pub fn stacked_composition(text: &str) -> TerminalComposition {
+    let width = text
+        .chars()
+        .map(crate::encoding::char_width)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    TerminalComposition {
+        cells: Box::new([TerminalCompositionCell {
+            base: text.chars().next().unwrap_or(' '),
+            extenders: "".into(),
+            width_cols: u8::try_from(width).unwrap_or(u8::MAX),
+            source_char_len: u16::try_from(text.chars().count()).unwrap_or(u16::MAX),
+        }]),
+        width_cols: u16::try_from(width).unwrap_or(u16::MAX),
     }
 }
 

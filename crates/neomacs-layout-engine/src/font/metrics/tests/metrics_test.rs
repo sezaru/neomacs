@@ -4151,6 +4151,32 @@ fn realize_frame_fonts_publishes_shaped_clusters_for_composites() {
 }
 
 #[test]
+fn stacked_characters_are_centered_over_one_another() {
+    let mut svc = make_svc();
+    let selection = RealizedFaceFontSelection::new("Noto Sans", 400, false, 24.0);
+    let mut width = |text: &str| {
+        let (glyphs, _) = svc
+            .resolved_glyphs_for_realized_face_cluster(text, selection)
+            .expect("one character shapes");
+        glyphs[0].x_advance.round()
+    };
+    let (wide, narrow) = (width("m"), width("i"));
+    assert!(wide > narrow + 2.0);
+    let inset = ((wide - narrow) / 2.0).floor();
+    for (text, x) in [("mi", [0.0, inset]), ("im", [inset, 0.0])] {
+        let (glyphs, _) = svc
+            .stacked_glyphs_for_realized_face(text, selection, None)
+            .expect("both characters shape");
+        let offsets: Vec<f32> = glyphs.iter().map(|glyph| glyph.x).collect();
+        for (offset, expected) in offsets.iter().zip(x) {
+            assert!((offset - expected).abs() <= 1.0, "{text}: {offsets:?}");
+        }
+        let advances: Vec<f32> = glyphs.iter().map(|glyph| glyph.x_advance).collect();
+        assert_eq!(advances, [wide, 0.0], "{text}");
+    }
+}
+
+#[test]
 fn pin_file_as_family_forces_cosmic_to_that_exact_file() {
     let variable = neomacs_test_fonts::noto_sans_variable()
         .to_str()

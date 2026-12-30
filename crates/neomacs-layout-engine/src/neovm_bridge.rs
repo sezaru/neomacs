@@ -1883,6 +1883,13 @@ pub(crate) struct ValidStaticComposition {
     pub(crate) display: neovm_core::emacs_core::composite::CompositionDisplayText,
 }
 
+/// A [`ValidStaticComposition`] of a string. `stacked` holds the characters
+/// that it draws over one another.
+pub(crate) struct ValidStringComposition {
+    pub(crate) composition: ValidStaticComposition,
+    pub(crate) stacked: Option<String>,
+}
+
 pub(crate) fn valid_static_composition_at<B: LayoutBufferView + ?Sized>(
     buffer: &B,
     char_pos: CharPos0,
@@ -1898,7 +1905,8 @@ pub(crate) fn valid_static_composition_at<B: LayoutBufferView + ?Sized>(
     if prop.is_nil() {
         return None;
     }
-    let display = neovm_core::emacs_core::composite::composition_display_text_for_property(prop)?;
+    let display = neovm_core::emacs_core::composite::composition_display_text_for_property(prop)
+        .filter(|display| !display.composes_covered_text())?;
     let declared_len = display.char_len();
     if declared_len == 0 {
         return None;
@@ -1966,7 +1974,8 @@ pub(crate) fn valid_static_composition_in_string(
     props: &neovm_core::buffer::text_props::TextPropertyReadView,
     char_pos: CharPos0,
     total_chars: usize,
-) -> Option<ValidStaticComposition> {
+    text: impl FnOnce(usize, usize) -> String,
+) -> Option<ValidStringComposition> {
     let comp_sym = Value::symbol(&crate::fixed_symbols::COMPOSITION);
     let prop = props.get_property_at_char_pos(char_pos, comp_sym)?;
     if prop.is_nil() {
@@ -1989,10 +1998,18 @@ pub(crate) fn valid_static_composition_in_string(
     if end_char.get().saturating_sub(start_char.get()) != declared_len {
         return None;
     }
-    Some(ValidStaticComposition {
-        start_char,
-        end_char,
-        display,
+    let covered = text(start_char.get(), end_char.get());
+    let stacked = display.stacks(&covered);
+    if display.composes_covered_text() && !stacked {
+        return None;
+    }
+    Some(ValidStringComposition {
+        composition: ValidStaticComposition {
+            start_char,
+            end_char,
+            display,
+        },
+        stacked: stacked.then_some(covered),
     })
 }
 

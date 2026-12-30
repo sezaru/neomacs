@@ -5610,6 +5610,54 @@ impl FontMetricsService {
         result
     }
 
+    /// The glyphs of the characters of `text` on one baseline, each centered
+    /// over those before it (GNU `gui_produce_glyphs` for a composition without
+    /// rules).
+    fn stacked_glyphs_for_realized_face(
+        &mut self,
+        text: &str,
+        selection: RealizedFaceFontSelection<'_>,
+        mut out_fallbacks: Option<&mut Vec<crate::font::fallback_order::FallbackAnswerStamp>>,
+    ) -> Option<(Vec<ResolvedGlyph>, Vec<ResolvedFont>)> {
+        let mut glyphs: Vec<ResolvedGlyph> = Vec::new();
+        let mut fonts: Vec<ResolvedFont> = Vec::new();
+        let (mut leftmost, mut rightmost) = (0.0f32, 0.0f32);
+        for (start, ch) in text.char_indices() {
+            let (component, component_fonts) = self
+                .resolved_glyphs_for_realized_face_cluster_with_fallbacks(
+                    ch.encode_utf8(&mut [0; 4]),
+                    selection,
+                    out_fallbacks.as_deref_mut(),
+                )?;
+            let width: f32 = component.iter().map(|glyph| glyph.x_advance.round()).sum();
+            let left = if start == 0 {
+                rightmost = width;
+                0.0
+            } else {
+                ((leftmost + rightmost - width) / 2.0).floor()
+            };
+            leftmost = leftmost.min(left);
+            rightmost = rightmost.max(left + width);
+            glyphs.extend(component.into_iter().map(|glyph| ResolvedGlyph {
+                x: glyph.x + left,
+                x_advance: 0.0,
+                cluster_start: start as u32,
+                cluster_end: (start + ch.len_utf8()) as u32,
+                ..glyph
+            }));
+            for font in component_fonts {
+                if !fonts.iter().any(|known| known.id == font.id) {
+                    fonts.push(font);
+                }
+            }
+        }
+        for glyph in &mut glyphs {
+            glyph.x -= leftmost;
+        }
+        glyphs.first_mut()?.x_advance = rightmost - leftmost;
+        Some((glyphs, fonts))
+    }
+
     fn cached_char_fallback(
         &self,
         face_key: &RealizedFaceFontCacheKey,
@@ -7643,6 +7691,26 @@ fn realize_frame_char_fonts_filtered(
     state.shaped_clusters = shaped_clusters;
 }
 
+/// How the characters of a composed glyph become font glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClusterDrawing {
+    Shaped,
+    /// Drawn over one another.
+    Stacked,
+}
+
+impl ClusterDrawing {
+    fn of(glyph: &neomacs_display_protocol::glyph_matrix::GlyphType) -> Self {
+        use neomacs_display_protocol::glyph_matrix::GlyphType;
+        match glyph {
+            GlyphType::AutomaticComposite { terminal, .. } if terminal.is_stacked() => {
+                Self::Stacked
+            }
+            _ => Self::Shaped,
+        }
+    }
+}
+
 fn realize_char_fonts_into(
     state: &neomacs_display_protocol::glyph_matrix::FrameDisplayState,
     svc: &mut FontMetricsService,
@@ -7662,7 +7730,7 @@ fn realize_char_fonts_into(
     // lazily populated sets.
     let mut ascii_by_face: Vec<(FaceId, [u64; 2])> = Vec::with_capacity(state.faces.len().min(32));
     let mut wanted_non_ascii: Vec<(FaceId, char)> = Vec::new();
-    let mut wanted_clusters: Vec<(FaceId, Box<str>)> = Vec::new();
+    let mut wanted_clusters: Vec<(FaceId, Box<str>, ClusterDrawing)> = Vec::new();
     {
         let mut seen_non_ascii: rustc_hash::FxHashSet<(FaceId, char)> =
             rustc_hash::FxHashSet::default();
@@ -7676,7 +7744,7 @@ fn realize_char_fonts_into(
             seen_non_ascii: &mut rustc_hash::FxHashSet<(FaceId, char)>,
             wanted_non_ascii: &mut Vec<(FaceId, char)>,
             seen_clusters: &mut rustc_hash::FxHashSet<(FaceId, &'a str)>,
-            wanted_clusters: &mut Vec<(FaceId, Box<str>)>,
+            wanted_clusters: &mut Vec<(FaceId, Box<str>, ClusterDrawing)>,
         ) {
             if !row.enabled {
                 return;
@@ -7715,10 +7783,14 @@ fn realize_char_fonts_into(
                             }
                             *ch
                         }
-                        GlyphType::Composite { text }
-                        | GlyphType::AutomaticComposite { text, .. } => {
+                        composite @ (GlyphType::Composite { text }
+                        | GlyphType::AutomaticComposite { text, .. }) => {
                             if seen_clusters.insert((glyph.face_id, text.as_ref())) {
-                                wanted_clusters.push((glyph.face_id, text.clone()));
+                                wanted_clusters.push((
+                                    glyph.face_id,
+                                    text.clone(),
+                                    ClusterDrawing::of(composite),
+                                ));
                             }
                             match crate::composition::representative_char_for_cluster(text) {
                                 Some(ch) => ch,
@@ -7832,7 +7904,7 @@ fn realize_char_fonts_into(
 
     // Pass 3: shape composed clusters and publish their exact glyphs so the
     // renderer replays them instead of re-shaping the cluster text.
-    for (face_id, text) in wanted_clusters {
+    for (face_id, text, drawing) in wanted_clusters {
         if target_shaped_clusters
             .get(&face_id)
             .is_some_and(|by_text| by_text.contains_key(&text))
@@ -7843,11 +7915,17 @@ fn realize_char_fonts_into(
             continue;
         };
         let selection = protocol_face_font_selection(svc, face_id, face);
-        match svc.resolved_glyphs_for_realized_face_cluster_with_fallbacks(
-            &text,
-            selection,
-            out_fallbacks.as_deref_mut(),
-        ) {
+        let resolved = match drawing {
+            ClusterDrawing::Shaped => svc.resolved_glyphs_for_realized_face_cluster_with_fallbacks(
+                &text,
+                selection,
+                out_fallbacks.as_deref_mut(),
+            ),
+            ClusterDrawing::Stacked => {
+                svc.stacked_glyphs_for_realized_face(&text, selection, out_fallbacks.as_deref_mut())
+            }
+        };
+        match resolved {
             Some((glyphs, fonts)) => {
                 for font in fonts {
                     target_fonts.entry(font.id).or_insert(font);
