@@ -190,8 +190,15 @@ fn leaving_a_frame_shrinks_a_mini_window_that_a_message_has_grown() {
             "(progn (setq resize-mini-windows t)
                     (save-current-buffer
                       (set-buffer (window-buffer (minibuffer-window)))
-                      (insert \" \")))",
+                      (insert (propertize \" \" 'invisible t))))",
             16.0,
+        ),
+        (
+            "(progn (setq resize-mini-windows t)
+                    (save-current-buffer
+                      (set-buffer (window-buffer (minibuffer-window)))
+                      (insert (propertize \" \" 'display \"one\\ntwo\"))))",
+            48.0,
         ),
         (
             "(progn (setq resize-mini-windows t)

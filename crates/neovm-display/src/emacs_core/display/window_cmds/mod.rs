@@ -5833,6 +5833,18 @@ pub fn builtin_select_window(
 /// which no longer shows the message its mini-window may have grown for. A
 /// mini-window whose own text may need more than one line stays as it is.
 fn shrink_left_mini_window(eval: &mut neovm_eval::emacs_core::eval::Context, frame_id: FrameId) {
+    /// Text properties that can make a short line take more than one row.
+    const HEIGHT_PROPERTIES: [&str; 9] = [
+        "display",
+        "face",
+        "font-lock-face",
+        "category",
+        "composition",
+        "line-height",
+        "line-spacing",
+        "line-prefix",
+        "wrap-prefix",
+    ];
     let grown_for_a_message = eval.frame_manager().get(frame_id).is_some_and(|frame| {
         frame.minibuffer_leaf.as_ref().is_some_and(|mini| {
             mini.bounds().height > frame.char_height.max(1.0)
@@ -5845,7 +5857,9 @@ fn shrink_left_mini_window(eval: &mut neovm_eval::emacs_core::eval::Context, fra
                         let chars = buffer.accessible_char_len().get();
                         chars == 0
                             || (chars as f32 * 2.0 < columns
-                                && buffer.text_props_is_empty()
+                                && !HEIGHT_PROPERTIES.iter().any(|name| {
+                                    buffer.text_props_has_property_anywhere(Value::symbol(*name))
+                                })
                                 && buffer.overlays_are_face_only()
                                 && buffer
                                     .buffer_string()
