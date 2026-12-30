@@ -416,6 +416,10 @@ pub struct CompiledPattern {
     /// `NEOVM_REGEX_ANCHOR_ALT` ([`anchor_alt_enabled`]); `None` otherwise.
     pub(crate) start_anchor: StartAnchor,
 
+    /// The most characters a match takes before the `\=` that every match
+    /// passes ([`dot_reach`]).
+    dot_reach: Option<usize>,
+
     /// The existence DFA's slot (`NEOVM_REGEX_DFA`, [`dfa::DfaCell`]): built
     /// lazily by the searches that use it; a clone starts cold.
     pub(crate) dfa: dfa::DfaCell,
@@ -614,6 +618,10 @@ pub struct CompiledPattern {
     pub start_anchor: StartAnchor,
     #[cfg(not(feature = "test-support"))]
     pub(crate) start_anchor: StartAnchor,
+
+    /// The most characters a match takes before the `\=` that every match
+    /// passes ([`dot_reach`]).
+    dot_reach: Option<usize>,
 
     /// The existence DFA's slot (`NEOVM_REGEX_DFA`, [`dfa::DfaCell`]): built
     /// lazily by the searches that use it; a clone starts cold.
@@ -1365,6 +1373,7 @@ impl CompiledPattern {
             short_literal: None,
             simple_char_class_run: None,
             start_anchor: StartAnchor::None,
+            dot_reach: None,
             dfa: dfa::DfaCell::default(),
         }
     }
@@ -3306,6 +3315,7 @@ pub(crate) fn regex_compile_lisp_with_options(
     if anchor_alt_enabled() {
         buf.start_anchor = start_anchor(&buf.buffer);
     }
+    buf.dot_reach = dot_reach(&buf.buffer);
 
     if suffix_literal::enabled() {
         buf.suffix_literal = suffix_literal::derive(&buf, true);
@@ -11330,6 +11340,94 @@ pub(crate) fn start_anchor(bytecode: &[u8]) -> StartAnchor {
     }
 }
 
+/// The most characters any match of `bytecode` takes before it passes `\=`;
+/// `None` when a match can do without `\=`, or when a loop, a counter or a
+/// back reference comes before it.
+fn dot_reach(bytecode: &[u8]) -> Option<usize> {
+    memchr::memchr(RegexOp::AtDot as u8, bytecode)?;
+    let mut longest: Vec<Option<usize>> = vec![None; bytecode.len()];
+    *longest.first_mut()? = Some(0);
+    let mut reach: Option<usize> = None;
+    let mut pc = 0;
+    while pc < bytecode.len() {
+        let next = pc + opcode_len(bytecode, pc)?;
+        let Some(taken) = longest[pc] else {
+            pc = next;
+            continue;
+        };
+        let (width, falls_through, jumps) = match RegexOp::from_byte(bytecode[pc])? {
+            RegexOp::AtDot => {
+                reach = reach.max(Some(taken));
+                pc = next;
+                continue;
+            }
+            // A character of the pattern can match one of another length, but
+            // never more characters than it has bytes.
+            RegexOp::Exactn => (bytecode[pc + 1] as usize, true, false),
+            RegexOp::AnyChar
+            | RegexOp::Charset
+            | RegexOp::CharsetNot
+            | RegexOp::SyntaxSpec
+            | RegexOp::NotSyntaxSpec
+            | RegexOp::SyntaxSpecSet
+            | RegexOp::CategorySpec
+            | RegexOp::NotCategorySpec => (1, true, false),
+            RegexOp::NoOp
+            | RegexOp::StartMemory
+            | RegexOp::StopMemory
+            | RegexOp::BegLine
+            | RegexOp::EndLine
+            | RegexOp::BegBuf
+            | RegexOp::EndBuf
+            | RegexOp::WordBeg
+            | RegexOp::WordEnd
+            | RegexOp::WordBound
+            | RegexOp::NotWordBound
+            | RegexOp::SymBeg
+            | RegexOp::SymEnd => (0, true, false),
+            RegexOp::Jump => (0, false, true),
+            RegexOp::OnFailureJump
+            | RegexOp::OnFailureKeepStringJump
+            | RegexOp::OnFailureJumpLoop
+            | RegexOp::OnFailureJumpNastyloop
+            | RegexOp::OnFailureJumpSmart => (0, true, true),
+            RegexOp::Succeed
+            | RegexOp::PosixEnd
+            | RegexOp::Duplicate
+            | RegexOp::SucceedN
+            | RegexOp::JumpN
+            | RegexOp::SetNumberAt => return None,
+        };
+        let target = if jumps {
+            let target = usize::try_from(next as i64 + extract_number(bytecode, pc + 1) as i64);
+            Some(target.ok().filter(|&target| target >= next)?)
+        } else {
+            None
+        };
+        for to in falls_through.then_some(next).into_iter().chain(target) {
+            let to = longest.get_mut(to)?;
+            *to = (*to).max(Some(taken + width));
+        }
+        pc = next;
+    }
+    reach
+}
+
+impl CompiledPattern {
+    /// RANGE without the starts of a backward search that are too far before
+    /// POINT for a match that has to pass `\=`.
+    fn range_within_reach_of_point(&self, start: usize, range: isize, point: usize) -> isize {
+        let Some(reach) = self.dot_reach else {
+            return range;
+        };
+        if range >= 0 || point > start || fastmap_force_disabled() {
+            return range;
+        }
+        let first = point.saturating_sub(reach.saturating_mul(emacs_char::MAX_MULTIBYTE_LENGTH));
+        range.max(-((start - first).max(1) as isize))
+    }
+}
+
 /// Search for a match of the compiled pattern in text.
 ///
 /// Equivalent to GNU's `re_search_2()` over one contiguous string. Buffer
@@ -11400,6 +11498,7 @@ pub(crate) fn re_search_with_quit(
     if quit_ctrl.poll_abort() {
         return None;
     }
+    let range = pattern.range_within_reach_of_point(start, range, point);
     #[cfg(test)]
     PREFIX_STORAGE_PROBE.with(|slot| {
         let mut counts = slot.get();
@@ -12212,6 +12311,7 @@ fn re_search_haystack<H: Haystack + ?Sized>(
     if quit_ctrl.poll_abort() {
         return None;
     }
+    let range = pattern.range_within_reach_of_point(start, range, point);
     let text_len = text.len();
     // GNU regex-emacs.c:3483: `if (fastmap && startpos < total_size &&
     // !bufp->can_be_null)` — the fastmap skip is gated ONLY on having an
@@ -13253,6 +13353,9 @@ mod opcode_decode_tests;
 #[cfg(test)]
 #[path = "tests/start_anchor_test.rs"]
 mod start_anchor_tests;
+#[cfg(test)]
+#[path = "tests/dot_reach_test.rs"]
+mod dot_reach_tests;
 
 #[cfg(test)]
 #[path = "tests/suffix_literal_test.rs"]
