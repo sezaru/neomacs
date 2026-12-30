@@ -525,6 +525,7 @@ pub(crate) fn plan_autoload_do_load_in_state(
 /// original autoload using `equal`; an unchanged definition is a load failure.
 pub(crate) fn finish_autoload_do_load_in_state(
     obarray: &Obarray,
+    load_history: Value,
     funname: Option<SymId>,
     original_autoload: Option<&Value>,
     mode: SymbolMode,
@@ -540,10 +541,20 @@ pub(crate) fn finish_autoload_do_load_in_state(
         if let Some(orig) = original_autoload
             && try_equal_value_swp(&func, orig, 0, mode == SymbolMode::Positioned)?
         {
+            let file = match load_history.kind() {
+                ValueKind::Cons if load_history.cons_car().is_cons() => {
+                    load_history.cons_car().cons_car()
+                }
+                _ => Value::NIL,
+            };
+            let file = file
+                .as_lisp_string()
+                .map(|file| neovm_value::emacs_char::to_utf8_lossy(file.as_bytes()))
+                .unwrap_or_default();
             return Err(signal(
                 "error",
                 vec![Value::string(format!(
-                    "Autoloading failed to define function {}",
+                    "Autoloading file {file} failed to define function {}",
                     resolve_sym(name)
                 ))],
             ));
@@ -612,6 +623,7 @@ fn execute_autoload_load(
     let result = match load_result {
         Ok(_) => finish_autoload_do_load_in_state(
             &eval.obarray,
+            eval.visible_variable_value_or_nil("load-history"),
             funname,
             original_fundef.as_ref(),
             eval.symbol_mode(),

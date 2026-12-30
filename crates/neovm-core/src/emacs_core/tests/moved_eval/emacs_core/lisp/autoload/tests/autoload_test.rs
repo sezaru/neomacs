@@ -1232,3 +1232,22 @@ fn positioned_autoload_heads_and_type_fields_follow_symbol_policy() {
         AutoloadDoLoadPlan::Load { .. }
     ));
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn a_failed_autoload_names_the_file() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((file (make-temp-file "empty" nil ".el" ";; -*- lexical-binding: t -*-\n")))
+          (unwind-protect
+              (progn
+                (autoload 'nobody-defines-this file)
+                (condition-case err (nobody-defines-this)
+                  (error (string-replace file "FILE" (cadr err)))))
+            (delete-file file)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK \"Autoloading file FILE failed to define function nobody-defines-this\""
+    );
+}
