@@ -310,6 +310,10 @@ pub trait EditHost {
     /// outer-limit call, src/undo.c:296-298).
     fn with_gc_inhibited<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
 
+    /// The width of the image of a display SPEC in columns of the selected
+    /// frame, `None` when that frame does not show images.
+    fn image_columns(&mut self, spec: Value) -> Option<usize>;
+
     // --- Tree-sitter edit notification (the parsers live above the edit
     // layer, so edit reaches them only through the host). Shapes mirror
     // the manager's methods 1:1; every type is value- or edit-owned. ---

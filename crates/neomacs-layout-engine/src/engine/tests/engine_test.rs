@@ -41901,6 +41901,13 @@ fn unchanged_frame_with_resolved_pending_image_walks_once() {
         }
     }
     impl neovm_core::emacs_core::image_catalog::ImageCatalog for ResolvedCatalogHost {
+        fn measure_undecoded(
+            &self,
+            _: &neovm_core::emacs_core::image_catalog::ImageResolveRequest,
+            _: neomacs_display_protocol::ImageSizeLimit,
+        ) -> Option<neomacs_display_protocol::ImageLayoutExtent> {
+            Some(neomacs_display_protocol::ImageLayoutExtent::new(32, 24))
+        }
         fn lookup(
             &self,
             _request: neovm_core::emacs_core::image_catalog::ImageResolveRequest,

@@ -2874,9 +2874,7 @@ impl DisplayStopProp {
                 .filter(|&next_visible| next_visible > byte)
                 .map(|next_visible| (0usize, next_visible)),
             Self::Display => {
-                let (edit, vars) = host.edit_and_vars();
-                display_run_at(vars, &edit.buffers, buffer_id, byte, column)
-                    .filter(|&(_, run_end)| run_end > byte)
+                display_run_at(host, buffer_id, byte, column).filter(|&(_, run_end)| run_end > byte)
             }
             Self::Composition => {
                 let (edit, vars) = host.edit_and_vars();
@@ -3385,16 +3383,39 @@ fn ranged_fixnum(value: Value, lo: i64, hi: i64) -> Option<i64> {
 /// Mirrors GNU's `check_display_width` (src/indent.c): a `display` STRING lays
 /// out at its `string-width`; a `(space ...)` spec at the width computed by
 /// `space_spec_width`. `column` is the current column at `byte`, needed for
-/// `(space :align-to ...)`. Image/slice specs are measured by GNU through the
-/// display iterator; on TTY/batch frames they fall back to a one-column
-/// placeholder while still replacing the whole property range.
-fn display_run_at<'a, Vars: EditVariableRead<'a>>(
+/// `(space :align-to ...)`. An image takes as many columns as its pixels need
+/// on a graphical frame, and one on other frames.
+fn display_run_at<H: EditHost>(
+    host: &mut H,
+    buffer_id: crate::buffer::BufferId,
+    byte: usize,
+    column: usize,
+) -> Option<(usize, usize)> {
+    let run = {
+        let (edit, vars) = host.edit_and_vars();
+        display_run_in_state(vars, &edit.buffers, buffer_id, byte, column)?
+    };
+    let columns = run
+        .image
+        .and_then(|spec| host.image_columns(spec))
+        .unwrap_or(run.columns);
+    Some((columns, run.end_byte))
+}
+
+struct DisplayRun {
+    columns: usize,
+    end_byte: usize,
+    /// The image that `columns` is only a stand-in for.
+    image: Option<Value>,
+}
+
+fn display_run_in_state<'a, Vars: EditVariableRead<'a>>(
     vars: Vars,
     buffers: &BufferManager,
     buffer_id: crate::buffer::BufferId,
     byte: usize,
     column: usize,
-) -> Option<(usize, usize)> {
+) -> Option<DisplayRun> {
     let buf = buffers.get(buffer_id)?;
     let charpos0 = buf.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(byte));
     let charpos1 = charpos0.get() as i64 + 1;
@@ -3422,6 +3443,7 @@ fn display_run_at<'a, Vars: EditVariableRead<'a>>(
     })?;
 
     let is_space_spec = display.is_cons() && display.cons_car() == space_prop_symbol();
+    let mut image = None;
 
     // Compute the spec's column width (GNU `check_display_width`'s `width`).
     let mut width = if let Some(disp_str) = display.as_lisp_string() {
@@ -3437,9 +3459,7 @@ fn display_run_at<'a, Vars: EditVariableRead<'a>>(
         // own width.
         space_spec_width(display.cons_cdr(), column)?
     } else if display_image_or_slice_spec_p(display) {
-        // GNU `check_display_width` measures image/slice display specs via the
-        // display iterator. On a TTY/batch frame, bare image and slice specs
-        // render as a single-column placeholder.
+        image = Some(display);
         1
     } else {
         // other display specs do not contribute a computable column width here.
@@ -3481,7 +3501,11 @@ fn display_run_at<'a, Vars: EditVariableRead<'a>>(
         buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new((run_end_char1 - 1).max(0) as usize))
             .get()
     };
-    Some((width, run_end_byte))
+    Some(DisplayRun {
+        columns: width,
+        end_byte: run_end_byte,
+        image,
+    })
 }
 
 fn display_image_or_slice_spec_p(spec: Value) -> bool {
@@ -4470,11 +4494,7 @@ fn scan_for_column<H: EditHost>(
         // `check_display_width`). Advance by the spec's display width over the
         // whole property/overlay run, atomically (no splitting a display run).
         if at_newline || scan >= next_display_probe {
-            let display_run = {
-                let (edit, vars) = host.edit_and_vars();
-                display_run_at(vars, &edit.buffers, buffer_id, scan, column)
-            };
-            if let Some((disp_width, run_end_byte)) = display_run
+            if let Some((disp_width, run_end_byte)) = display_run_at(host, buffer_id, scan, column)
                 && run_end_byte > scan
             {
                 count_column_scan_character();

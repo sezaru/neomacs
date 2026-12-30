@@ -231,6 +231,17 @@ impl EditHost for Context {
         Context::maybe_quit(self)
     }
 
+    fn image_columns(&mut self, spec: Value) -> Option<usize> {
+        if !spec.cons_car().is_bare_symbol_named("image") {
+            return None;
+        }
+        let size = self
+            .dispatch_subr_id(neovm_value::intern::intern("image-size"), vec![spec])?
+            .ok()?;
+        let columns = size.cons_car().as_float()?;
+        Some((columns + 0.5) as usize)
+    }
+
     fn treesit_has_editable_tree(&self, buffer: BufferId) -> bool {
         self.treesit.has_editable_tree(buffer)
     }

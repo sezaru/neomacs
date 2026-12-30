@@ -395,6 +395,107 @@ fn a_worker_image_size_mask_metadata_and_extent_match_main_on_fresh_worlds() {
     assert_eq!(worker_requests, main_requests);
 }
 
+/// An image takes the columns its pixels need, to the nearest one. The values
+/// are from GNU 31.2 with columns of 8 pixels.
+#[test]
+fn columns_count_the_width_of_an_image() {
+    use neovm_edit::buffer::{EmacsBytePos, EmacsByteRange};
+    use neovm_edit::emacs_core::indent::{current_column, move_to_column};
+    let cases: [(u32, [i64; 8], [(i64, i64); 8]); 4] = [
+        (
+            24,
+            [0, 1, 2, 5, 5, 5, 6, 7],
+            [
+                (1, 2),
+                (2, 3),
+                (5, 6),
+                (5, 6),
+                (5, 6),
+                (6, 7),
+                (7, 8),
+                (7, 8),
+            ],
+        ),
+        (
+            20,
+            [0, 1, 2, 5, 5, 5, 6, 7],
+            [
+                (1, 2),
+                (2, 3),
+                (5, 6),
+                (5, 6),
+                (5, 6),
+                (6, 7),
+                (7, 8),
+                (7, 8),
+            ],
+        ),
+        (
+            19,
+            [0, 1, 2, 4, 4, 4, 5, 6],
+            [
+                (1, 2),
+                (2, 3),
+                (4, 6),
+                (4, 6),
+                (5, 7),
+                (6, 8),
+                (6, 8),
+                (6, 8),
+            ],
+        ),
+        (
+            3,
+            [0, 1, 2, 2, 2, 2, 3, 4],
+            [
+                (1, 2),
+                (2, 3),
+                (3, 7),
+                (4, 8),
+                (4, 8),
+                (4, 8),
+                (4, 8),
+                (4, 8),
+            ],
+        ),
+    ];
+    for (width, columns, places) in cases {
+        let (mut ev, _state) = setup_world(&minimal_png_bytes(width, 16), true);
+        let image = ev.eval_str("(create-image test-png-bytes nil t)").unwrap();
+        let buffer = ev.edit.buffers.current_buffer_mut().unwrap();
+        buffer.insert("ab[X]cd\nplain line\n");
+        assert!(buffer.text_props_put_property_in_emacs_byte_range(
+            EmacsByteRange::new(EmacsBytePos::new(2), EmacsBytePos::new(5)),
+            Value::symbol("display"),
+            image,
+        ));
+        let go_to = |ev: &mut Context, point: usize| {
+            ev.edit
+                .buffers
+                .current_buffer_mut()
+                .unwrap()
+                .goto_emacs_byte_pos(EmacsBytePos::new(point - 1));
+        };
+        let actual = std::array::from_fn(|index| {
+            go_to(&mut ev, index + 1);
+            current_column(&mut ev).unwrap().as_fixnum().unwrap()
+        });
+        assert_eq!(actual, columns, "{width} pixels");
+        let actual = [1, 2, 3, 4, 5, 6, 7, 9].map(|column| {
+            go_to(&mut ev, 1);
+            let reached = move_to_column(&mut ev, Value::fixnum(column), Value::NIL).unwrap();
+            let point = ev
+                .edit
+                .buffers
+                .current_buffer()
+                .unwrap()
+                .point_emacs_byte_pos();
+            (reached.as_fixnum().unwrap(), point.get() as i64 + 1)
+        });
+        assert_eq!(actual, places, "{width} pixels");
+    }
+}
+
 /// Failed load (with diagnostic to `*Messages*` and partial metadata),
 /// synchronous timeout, and unsupported host refusal all map identically on
 /// worker and main.
