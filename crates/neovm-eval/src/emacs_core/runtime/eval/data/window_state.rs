@@ -9673,6 +9673,31 @@ pub fn note_char_table_layout_mutation() {
     CHAR_TABLE_LAYOUT_MUTATION_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
 }
 
+/// Symbols that a `(:window PARAMETER VALUE)` face filter named in a layout, the
+/// ones that GNU gives the `:filtered` property (xfaces.c:2587).
+static FACE_FILTER_PARAMETERS: std::sync::RwLock<Vec<SymId>> = std::sync::RwLock::new(Vec::new());
+
+#[doc(hidden)]
+pub fn note_face_filter_parameter(parameter: SymId) {
+    if is_face_filter_parameter(parameter) {
+        return;
+    }
+    let mut parameters = FACE_FILTER_PARAMETERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !parameters.contains(&parameter) {
+        parameters.push(parameter);
+    }
+}
+
+#[doc(hidden)]
+pub fn is_face_filter_parameter(parameter: SymId) -> bool {
+    FACE_FILTER_PARAMETERS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&parameter)
+}
+
 #[doc(hidden)]
 pub fn next_window_parameters_generation() -> u64 {
     WINDOW_PARAMETERS_LAYOUT_GENERATION.with(|generation| {

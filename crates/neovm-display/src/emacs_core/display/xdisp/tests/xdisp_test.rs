@@ -3957,6 +3957,9 @@ fn retained_display_rows_reject_window_face_filter_parameter_changes() {
             .is_some()
     );
 
+    neovm_eval::emacs_core::eval::data::window_state::note_face_filter_parameter(intern(
+        "indent-bars-whr",
+    ));
     eval.eval_str("(set-window-parameter (selected-window) 'indent-bars-whr 'right)")
         .expect("change a :window face-filter parameter after snapshot");
 

@@ -3396,6 +3396,8 @@ fn face_resolver_window_filter_matches_window_parameter() {
     // No current window parameters -> filter fails -> spec dropped.
     resolver.set_current_window_parameters(Vec::new());
     assert!(resolver.resolve_face_value_over(&base, &filtered).is_none());
+    let parameter = neovm_core::emacs_core::intern::intern("indent-bars-whr");
+    assert!(neovm_core::emacs_core::eval::data::window_state::is_face_filter_parameter(parameter));
 
     // The parameter present but a DIFFERENT value -> filter fails.
     resolver.set_current_window_parameters(vec![(whr, Value::fixnum(999))]);

@@ -21,11 +21,12 @@ use neovm_eval::emacs_core::eval::data::window_state::{
     frame_default_left_fringe_width, frame_default_right_fringe_width,
 };
 use neovm_eval::emacs_core::eval::data::window_state::{
-    horizontal_scroll_bar_area_height, horizontal_scroll_bar_lines, vertical_scroll_bar_area_width,
+    horizontal_scroll_bar_area_height, horizontal_scroll_bar_lines, is_face_filter_parameter,
+    vertical_scroll_bar_area_width,
 };
 use neovm_value::display_vocab::GuiResizeRequestId;
 use neovm_value::error::{Flow, signal};
-use neovm_value::intern::intern;
+use neovm_value::intern::{WellKnown, intern};
 use neovm_value::value::Value;
 use neovm_value::value::eq_value;
 use std::sync::Arc;
@@ -39,6 +40,23 @@ use super::{
 pub trait DisplayWindowExt {
     /// Return a mutable reference to this window's Lisp-visible parameter alist.
     fn parameters_mut(&mut self) -> &mut WindowParameters;
+}
+
+/// Whether a layout reads the window parameter KEY: the formats of the mode,
+/// header and tab line, the cursor effect, and what a face filter named.
+fn window_parameter_affects_layout(key: Value) -> bool {
+    key.as_bare_symbol_id().is_some_and(|symbol| {
+        neovm_edit::buffer::buffer::variable_affects_chrome_by_sym_id(symbol)
+            || symbol == WellKnown::NeomacsCursorEffect.id()
+            || is_face_filter_parameter(symbol)
+    })
+}
+
+/// The parameter alist, for a change that no layout reads.
+fn unread_parameters_mut(window: &mut Window) -> &mut WindowParameters {
+    match window {
+        Window::Leaf { parameters, .. } | Window::Internal { parameters, .. } => parameters,
+    }
 }
 
 impl DisplayWindowExt for Window {
@@ -2021,6 +2039,7 @@ pub trait DisplayFrameManagerExt {
     fn live_window_parameters_mut(
         &mut self,
         window_id: WindowId,
+        key: Value,
     ) -> Option<&mut Vec<(Value, Value)>>;
 
     fn window_parameter(&self, window_id: WindowId, key: &Value) -> Option<Value>;
@@ -3384,11 +3403,16 @@ impl DisplayFrameManagerExt for FrameManager {
     fn live_window_parameters_mut(
         &mut self,
         window_id: WindowId,
+        key: Value,
     ) -> Option<&mut Vec<(Value, Value)>> {
         let frame_id = self.find_valid_window_frame_id(window_id)?;
         self.get_mut(frame_id)
             .and_then(|frame| frame.find_window_mut(window_id))
-            .map(Window::parameters_mut)
+            .map(if window_parameter_affects_layout(key) {
+                Window::parameters_mut
+            } else {
+                unread_parameters_mut
+            })
     }
 
     /// Return window parameter KEY for WINDOW-ID, or nil when unset.
@@ -3407,8 +3431,8 @@ impl DisplayFrameManagerExt for FrameManager {
             })
     }
 
-    /// Set window parameter KEY on WINDOW-ID to VALUE. A value that is already
-    /// there is no change that a layout has to follow.
+    /// Set window parameter KEY on WINDOW-ID to VALUE. Only another value of a
+    /// parameter that a layout reads makes the window need a new one.
     fn set_window_parameter(&mut self, window_id: WindowId, key: Value, value: Value) {
         if self
             .live_window_parameters(window_id)
@@ -3421,7 +3445,7 @@ impl DisplayFrameManagerExt for FrameManager {
         {
             return;
         }
-        let parameters = if let Some(parameters) = self.live_window_parameters_mut(window_id) {
+        let parameters = if let Some(parameters) = self.live_window_parameters_mut(window_id, key) {
             parameters
         } else {
             self.deleted_window_parameters.entry(window_id).or_default()

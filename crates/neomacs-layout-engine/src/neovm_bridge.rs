@@ -8775,6 +8775,11 @@ impl FaceResolver {
                     else {
                         return FilteredFaceSpec::Rejected; // malformed (:window …)
                     };
+                    if let Some(parameter) = parameter.as_bare_symbol_id() {
+                        neovm_core::emacs_core::eval::data::window_state::note_face_filter_parameter(
+                            parameter,
+                        );
+                    }
                     let params = self.current_window_parameters.borrow();
                     let matches = params.iter().any(|(param, val)| {
                         param.bits() == parameter.bits() && val.bits() == value.bits()

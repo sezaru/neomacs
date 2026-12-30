@@ -9,10 +9,12 @@ use crate::window::{DisplayFrameExt, DisplayFrameManagerCrateExt, DisplayFrameMa
 use crate::window::{FrameFullscreen, FrameParam};
 use neovm_edit::buffer::{EmacsBytePos, LispCharPos1};
 use neovm_eval::emacs_core::eval::Context;
+use neovm_eval::emacs_core::eval::data::window_state::note_face_filter_parameter;
 use neovm_eval::emacs_core::eval::{FontPxProbeResult, GuiFrameHostSize};
 use neovm_eval::emacs_core::print::format_eval_result;
 use neovm_value::display_vocab::WindowSystemKind;
 use neovm_value::heap_types::LispString;
+use neovm_value::intern::intern;
 use neovm_value::value::Value;
 use std::cell::Cell;
 use std::fs;
@@ -2179,10 +2181,11 @@ fn set_window_cursor_type_signals_error_on_invalid_type_like_gnu() {
     );
 }
 
-/// GNU 31.2 does not redisplay for a window parameter without `:filtered`, and
-/// `cursor-intangible-mode` sets one before each redisplay.
+/// GNU 31.2 redisplays only for a window parameter with `:filtered`, and
+/// `pre-redisplay-functions` such as `cursor-intangible-mode`'s set others
+/// before each redisplay.
 #[test]
-fn a_window_parameter_set_to_its_value_leaves_the_layout_inputs_alone() {
+fn only_a_window_parameter_that_a_layout_reads_changes_the_layout_inputs() {
     let mut ev = Context::new(crate::test_utils::unit_runtime());
     let mut inputs_after = |form: &str| {
         let result = format_eval_result(&ev.eval_str(form));
@@ -2193,14 +2196,32 @@ fn a_window_parameter_set_to_its_value_leaves_the_layout_inputs_alone() {
             .expect("layout inputs")
     };
     let first = inputs_after("(set-window-parameter nil 'last-point 42)");
-    let same = inputs_after("(set-window-parameter nil 'last-point 42)");
-    assert_eq!(first, same);
-    for change in [
+    for unread in [
         "(set-window-parameter nil 'last-point 43)",
-        "(set-window-parameter nil 'last-point nil)",
+        "(set-window-parameter nil 'last-point (list 43))",
         "(set-window-parameter nil 'other nil)",
+        "(set-window-parameter nil 'filter-test 'on)",
     ] {
-        assert_ne!(first, inputs_after(change), "{change}");
+        assert_eq!(first, inputs_after(unread), "{unread}");
+    }
+    note_face_filter_parameter(intern("filter-test"));
+    let mut last = first;
+    for (form, changes) in [
+        ("(set-window-parameter nil 'mode-line-format \"x\")", true),
+        (
+            "(set-window-parameter nil 'neomacs-cursor-effect 'none)",
+            true,
+        ),
+        (
+            "(set-window-parameter nil 'neomacs-cursor-effect 'none)",
+            false,
+        ),
+        ("(set-window-parameter nil 'filter-test 'on)", false),
+        ("(set-window-parameter nil 'filter-test 'off)", true),
+    ] {
+        let next = inputs_after(form);
+        assert_eq!(last != next, changes, "{form}");
+        last = next;
     }
 }
 
