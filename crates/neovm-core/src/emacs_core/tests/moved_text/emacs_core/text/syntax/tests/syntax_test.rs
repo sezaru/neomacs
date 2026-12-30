@@ -460,22 +460,15 @@ fn backward_comment_skip_requires_matching_comment_start() {
     )
     .expect("install second two-char comment-end syntax");
 
-    let buf = eval.edit.buffers.current_buffer().expect("current buffer");
-    let entry = SyntaxTable::for_buffer(buf)
-        .get_entry('b')
-        .expect("syntax entry for b");
-    assert_eq!(entry.class, SyntaxClass::Word);
-    assert!(entry.flags.contains(SyntaxFlags::COMMENT_END_SECOND));
+    eval.obarray_mut()
+        .set_symbol_value("parse-sexp-ignore-comments", Value::T);
     assert_eq!(
-        maybe_skip_comment_backward(
-            buf,
-            2,
-            SyntaxProperties::Ignore,
-            entry.class,
-            entry.flags,
-            CommentEndEscapePolicy::default(),
-        ),
-        None
+        builtin_scan_sexps_2(&mut eval, Value::fixnum(3), Value::fixnum(-1)).unwrap(),
+        Value::NIL
+    );
+    assert_eq!(
+        builtin_scan_sexps_2(&mut eval, Value::fixnum(2), Value::fixnum(-1)).unwrap(),
+        Value::fixnum(1)
     );
 }
 

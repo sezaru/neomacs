@@ -1452,7 +1452,7 @@ fn live_sync_rejects_exact_memos_for_prefix_and_union_descriptor_overflow() {
                 Value::NIL,
                 "warm descriptors",
             );
-            let oldstate = live_comment_oldstate(&mut eval, from);
+            let oldstate = live_code_oldstate(&mut eval, from);
             let query = plain_query(from, zv);
             reset_parse_cache_stats();
             let first = check_live_verified(&mut eval, query, oldstate, "overflow live prefix");
@@ -1487,13 +1487,13 @@ fn live_sync_rejects_exact_memos_for_prefix_and_union_descriptor_overflow() {
             } else {
                 // Mutate the first descriptor that did not fit the actual
                 // prefix's dictionary. A shorter query exposes the resulting
-                // comment exit before later forms overwrite the report state.
+                // element 10 before later forms overwrite the report state.
                 let at = *prefix_positions.last().expect("overflow descriptor");
                 let short = plain_query(from, at + 1);
                 let before =
                     check_live_verified(&mut eval, short, oldstate, "prefix before mutation");
                 eval.eval_str(&format!(
-                    "(setcar (get-text-property {at} 'syntax-table) 12)",
+                    "(setcar (get-text-property {at} 'syntax-table) {COMMENT_START_FIRST})",
                 ))
                 .expect("mutate unlogged actual dependency");
                 let after =
@@ -1533,7 +1533,7 @@ fn live_sync_exact_memo_validates_actual_and_skipped_dependencies() {
                 Value::NIL,
                 "warm small dictionaries",
             );
-            let oldstate = live_comment_oldstate(&mut eval, from);
+            let oldstate = live_code_oldstate(&mut eval, from);
             let query = plain_query(from, zv);
             reset_parse_cache_stats();
             let before = check_live_verified(&mut eval, query, oldstate, "record dependency union");
@@ -1549,7 +1549,11 @@ fn live_sync_exact_memo_validates_actual_and_skipped_dependencies() {
             } else {
                 skipped_positions[0]
             };
-            let class = if mutate_prefix { 12 } else { 4 };
+            let class = if mutate_prefix {
+                COMMENT_START_FIRST
+            } else {
+                4
+            };
             eval.eval_str(&format!(
                 "(setcar (get-text-property {at} 'syntax-table) {class})",
             ))
@@ -1571,7 +1575,10 @@ fn live_sync_exact_memo_validates_actual_and_skipped_dependencies() {
                 let short = plain_query(from, at + 1);
                 let changed =
                     check_live_verified(&mut eval, short, oldstate, "changed short prefix");
-                assert!(list_to_vec(&changed).expect("short state")[4].is_nil());
+                assert_eq!(
+                    list_to_vec(&changed).expect("short state")[10].as_int(),
+                    Some(COMMENT_START_FIRST)
+                );
             }
             assert_eq!(parse_cache_stats().mismatches_for_test(), 0);
             eval.restore_specpdl_roots(roots);
@@ -2187,16 +2194,19 @@ impl LiveBoundary {
     }
 }
 
-/// Canonical escapes do not classify their quoted bodies. A supplied comment
-/// OLDSTATE with escaping disabled does classify them, so these descriptors
-/// exist exclusively in the actual prefix's dependency log.
+/// Punctuation that starts a two-character comment, which element 10 reports.
+const COMMENT_START_FIRST: i64 = 1 | 1 << 16;
+
+/// Quoted characters with their own descriptors, which the canonical run skips
+/// as part of a comment and a query from [`live_code_oldstate`] reads, then
+/// descriptors that both read.
 fn live_descriptor_fixture(
     eval: &mut crate::emacs_core::eval::Context,
     prefix_descriptors: usize,
     skipped_descriptors: usize,
 ) -> (usize, Vec<usize>, Vec<usize>) {
     install_table(eval, 1);
-    let head = format!("{}(head ", live_negative_prefix());
+    let head = format!("{}(head ;", live_negative_prefix());
     let from = head.chars().count() + 1;
     let actual = "\\é".repeat(prefix_descriptors);
     let first_tail = "(tail x) ".repeat(700);
@@ -2217,7 +2227,7 @@ fn live_descriptor_fixture(
         .collect();
     eval.eval_str(&format!("(insert {text:?})"))
         .expect("dependency text");
-    eval.eval_str("(setq parse-sexp-lookup-properties t comment-end-can-be-escaped nil)")
+    eval.eval_str("(setq parse-sexp-lookup-properties t comment-end-can-be-escaped t)")
         .expect("property and comment policy");
     for &at in prefix_positions.iter().chain(&skipped_positions) {
         eval.eval_str(&format!(
@@ -2229,12 +2239,12 @@ fn live_descriptor_fixture(
     (from, prefix_positions, skipped_positions)
 }
 
-fn live_comment_oldstate(eval: &mut crate::emacs_core::eval::Context, from: usize) -> Value {
+fn live_code_oldstate(eval: &mut crate::emacs_core::eval::Context, from: usize) -> Value {
     let canonical = canonical_oldstate(eval, from);
     let mut fields = list_to_vec(&canonical).expect("OLDSTATE list");
-    fields[4] = Value::T;
-    fields[7] = Value::NIL;
-    fields[8] = Value::fixnum(from as i64);
+    for comment_element in [4, 7, 8] {
+        fields[comment_element] = Value::NIL;
+    }
     let state = Value::list(fields);
     eval.push_specpdl_root(state);
     state

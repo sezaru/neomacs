@@ -509,6 +509,25 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
             state.quoted = false;
             if state.in_comment.is_none() {
                 idx += 1;
+                if state.in_string.is_none()
+                    && quoted_char_opens_comment(
+                        &mut state,
+                        buf,
+                        table,
+                        &mut chars,
+                        &prop_cache,
+                        flags,
+                        from_char + idx,
+                        to_char,
+                    )
+                {
+                    prop_free_until = 0;
+                    idx += 1;
+                    if commentstop != CommentStopMode::None {
+                        comment_exit = ParseCommentExit::StoppedAtEntry;
+                        break;
+                    }
+                }
                 continue;
             }
             // GNU enters `startincomment` before consulting `start_quoted`.
@@ -522,6 +541,15 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                 SyntaxClass::Escape | SyntaxClass::CharQuote => {
                     idx += 1;
                     if idx < to_idx {
+                        let (class, flags) = syntax_class_and_flags(
+                            buf,
+                            table,
+                            chars.peek(),
+                            abs_char + 1,
+                            &prop_cache,
+                        );
+                        prop_free_until = 0;
+                        state.prev_syntax = parse_prev_syntax_int(class, flags);
                         chars.skip();
                         idx += 1;
                     } else {
@@ -860,8 +888,29 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                 // non-symbol char ends the run via `symdone'.
                 atom_start.get_or_insert(pos1);
                 if idx + 1 < to_idx {
+                    let (class, flags) =
+                        syntax_class_and_flags(buf, table, chars.peek(), abs_char + 1, &prop_cache);
+                    prop_free_until = 0;
+                    state.prev_syntax = parse_prev_syntax_int(class, flags);
                     chars.skip();
                     idx += 2;
+                    if quoted_char_opens_comment(
+                        &mut state,
+                        buf,
+                        table,
+                        &mut chars,
+                        &prop_cache,
+                        flags,
+                        from_char + idx,
+                        to_char,
+                    ) {
+                        atom_start = None;
+                        idx += 1;
+                        if commentstop != CommentStopMode::None {
+                            comment_exit = ParseCommentExit::StoppedAtEntry;
+                            break;
+                        }
+                    }
                     continue;
                 }
                 // Escape with no following char: GNU jumps to `endquoted',
@@ -919,6 +968,37 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
         stop: char_pos_to_lisp_i64(from_char + idx),
         cursor_byte: chars.byte_pos,
     })
+}
+
+/// Whether the quoted character before NEXT, which has FLAGS, starts a comment
+/// together with the one at NEXT, which is then read. Quoting does not keep it
+/// from that.
+#[allow(clippy::too_many_arguments)]
+fn quoted_char_opens_comment(
+    state: &mut PartialParseState,
+    buf: &Buffer,
+    table: &SyntaxTable,
+    chars: &mut ParseBufferChars<'_>,
+    prop_cache: &SyntaxPropRange<'_>,
+    flags: SyntaxFlags,
+    next: usize,
+    to: usize,
+) -> bool {
+    if !flags.contains(SyntaxFlags::COMMENT_START_FIRST) || next >= to {
+        return false;
+    }
+    let (_, second) = syntax_class_and_flags(buf, table, chars.peek(), next, prop_cache);
+    if !second.contains(SyntaxFlags::COMMENT_START_SECOND) {
+        return false;
+    }
+    state.in_comment = Some(ParseCommentState::Syntax {
+        depth: 1,
+        flavor: CommentFlavor::two_char_start(flags, second),
+    });
+    state.comment_or_string_start = Some(next as i64);
+    state.prev_syntax = PARSE_PREV_SYNTAX_SMAX;
+    chars.skip();
+    true
 }
 
 /// VIS read rows (lead #1052): copy/reference getters for the loop-top,

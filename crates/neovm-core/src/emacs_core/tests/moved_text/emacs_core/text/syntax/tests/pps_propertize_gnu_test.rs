@@ -212,3 +212,101 @@ fn parse_partial_sexp_propertize_error_policy() {
         )
     );
 }
+
+/// A list or sexp scan that passes `syntax-propertize--done` and finds an error
+/// in text without its properties goes on once they are there. Both scans
+/// propertize no further than they get.
+#[test]
+fn list_scans_propertize_before_they_report_an_error() {
+    crate::test_utils::init_test_tracing();
+    let form = r##"
+(let (out)
+  (with-temp-buffer
+    (insert "(")
+    (dotimes (_ 5000) (insert "w "))
+    (insert "#) (y ")
+    (dotimes (_ 5000) (insert "w "))
+    (insert ") z ) ")
+    (setq-local parse-sexp-lookup-properties t)
+    (setq-local syntax-propertize-function
+                (lambda (s e)
+                  (goto-char s)
+                  (while (re-search-forward "#\\()\\)" e t)
+                    (put-text-property (match-beginning 1) (match-end 1)
+                                       'syntax-table (string-to-syntax ".")))))
+    (dolist (c '((sexps 1 1) (sexps 1 2) (sexps 1 3) (sexps 10000 2) (sexps 2 3)
+                 (sexps 10009 1) (lists 1 1 0) (lists 1 2 0) (lists 9000 1 1)
+                 (lists 10009 1 1) (lists 10009 2 -1)))
+      (syntax-ppss-flush-cache (point-min))
+      (remove-text-properties (point-min) (point-max) '(syntax-table nil))
+      (push (list c (condition-case err
+                        (if (eq (car c) 'sexps)
+                            (scan-sexps (nth 1 c) (nth 2 c))
+                          (scan-lists (nth 1 c) (nth 2 c) (nth 3 c)))
+                      (scan-error (cddr err)))
+                  (/ syntax-propertize--done 4000))
+            out)))
+  (nreverse out))
+"##;
+    assert_eq!(
+        runtime_startup_eval_one(form),
+        oracle_expect_transcript(
+            r#""OK (((sexps 1 1) 20013 5) ((sexps 1 2) nil 5) ((sexps 1 3) nil 5) ((sexps 10000 2) 20009 5) ((sexps 2 3) 7 2) ((sexps 10009 1) 10011 5) ((lists 1 1 0) 20013 5) ((lists 1 2 0) nil 5) ((lists 9000 1 1) 20013 5) ((lists 10009 1 1) 20009 5) ((lists 10009 2 -1) (20008 20009) 5))""#
+        )
+    );
+}
+
+/// Every list, sexp and comment scan from every position of texts that mix
+/// comment styles, strings, quoted and non-ASCII characters and `syntax-table`
+/// properties, digested.
+#[test]
+fn list_and_comment_scans_from_every_position() {
+    crate::test_utils::init_test_tracing();
+    let form = r##"
+(let ((parts '("foo(bar[1], 'x', \"s\\\"t (\") {" "// line ) comment\n" "/* block ( \" */" "/ * a */"
+               "\\( \\\\) " "} else ]" "α β(γ) “q” " "#{" "'\\''" "\"open" "|fence ( |" "a_b.c->d;\n"
+               "/*/ x */" "$m $ " "// (" "\n\n   \t" ")" "!generic ) !" "x // y /* z\n"))
+      (rand 12345) all)
+  (dolist (nested '(nil t))
+    (dolist (props '(nil t))
+      (with-temp-buffer
+        (let ((st (make-syntax-table)))
+          (modify-syntax-entry ?/ (if nested ". 124nb" ". 124b") st)
+          (modify-syntax-entry ?* (if nested ". 23n" ". 23") st)
+          (modify-syntax-entry ?\n "> b" st)
+          (modify-syntax-entry ?| "|" st)
+          (modify-syntax-entry ?! "!" st)
+          (modify-syntax-entry ?# "/" st)
+          (modify-syntax-entry ?$ "$" st)
+          (modify-syntax-entry ?' "\"" st)
+          (set-syntax-table st))
+        (dotimes (_ 70)
+          (setq rand (% (+ (* rand 1103) 12347) 65521))
+          (insert (nth (% rand (length parts)) parts)))
+        (when props
+          (setq-local parse-sexp-lookup-properties t)
+          (setq-local syntax-propertize-function #'ignore)
+          (let ((p 5))
+            (while (< p (- (point-max) 4))
+              (put-text-property p (1+ p) 'syntax-table
+                                 (nth (% p 5) (list '(1) '(4 . ?\)) '(5 . ?\() '(9) nil)))
+              (put-text-property p (+ p 3) 'face 'bold)
+              (setq p (+ p 7)))))
+        (dolist (ignore '(nil t))
+          (let ((parse-sexp-ignore-comments ignore) (p 1))
+            (while (<= p (point-max))
+              (dolist (f (list (lambda () (scan-sexps p 1)) (lambda () (scan-sexps p 3))
+                               (lambda () (scan-sexps p -1)) (lambda () (scan-lists p 1 0))
+                               (lambda () (scan-lists p 1 1)) (lambda () (scan-lists p 1 -1))
+                               (lambda () (scan-lists p -1 0)) (lambda () (scan-lists p -1 1))
+                               (lambda () (goto-char p) (list (forward-comment 2) (point)))
+                               (lambda () (goto-char p) (list (forward-comment -2) (point)))))
+                (push (condition-case err (funcall f) (error (cdr err))) all))
+              (setq p (1+ p))))))))
+  (list (length all) (secure-hash 'md5 (prin1-to-string all))))
+"##;
+    assert_eq!(
+        runtime_startup_eval_one(form),
+        oracle_expect_transcript(r#""OK (55600 \"03dd0dab307cdcf5cad5c97e476dbc05\")""#)
+    );
+}

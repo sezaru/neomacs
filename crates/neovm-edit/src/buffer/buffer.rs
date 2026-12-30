@@ -4567,6 +4567,55 @@ impl Buffer {
         }
     }
 
+    /// The `syntax-table` property at `pos` for a scan toward the start of the
+    /// buffer, and a run that has it. It reaches back over other intervals
+    /// without the property, and not past the interval of `pos`.
+    pub fn resolve_syntax_char_run_before(
+        &self,
+        pos: usize,
+        resolver: &CharPropertyResolver<'_>,
+    ) -> (usize, usize, Option<Value>) {
+        const LOOKBEHIND_CHARS: usize = 4096;
+        let run_at = |pos| {
+            self.with_interval_plist_run_at_char_pos(CharPos0::new(pos), |plist, start, end| {
+                (
+                    plist.and_then(|plist| resolver.resolve_borrowed_interval_plist(plist)),
+                    start.get(),
+                    end.get(),
+                )
+            })
+        };
+        let (value, mut start, end) = run_at(pos);
+        if value.is_none() {
+            let floor = pos
+                .saturating_sub(LOOKBEHIND_CHARS)
+                .max(self.accessible_char_region().start().get());
+            while start > floor {
+                let (before, before_start, _) = run_at(start - 1);
+                if before.is_some() || before_start >= start {
+                    break;
+                }
+                start = before_start;
+            }
+        }
+        (start.min(pos), end.max(pos + 1), value)
+    }
+
+    /// [`Self::resolve_syntax_char_run_before`] in Emacs bytes.
+    pub fn resolve_syntax_byte_run_before(
+        &self,
+        byte_pos: EmacsBytePos,
+        resolver: &CharPropertyResolver<'_>,
+    ) -> (usize, usize, Option<Value>) {
+        let char_pos = self.emacs_byte_pos_to_char_pos_clamped(byte_pos);
+        let (start, end, value) = self.resolve_syntax_char_run_before(char_pos.get(), resolver);
+        let byte_at = |pos| {
+            self.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(pos))
+                .get()
+        };
+        (byte_at(start), byte_at(end), value)
+    }
+
     /// Resolve the `syntax-table` property run covering `byte_pos`, consulting
     /// and populating the per-buffer byte-run memo only when resolution cannot
     /// depend on unobserved Lisp structures (`category` symbol plists,

@@ -41,6 +41,8 @@ impl ForwardedVariable {
 pub(crate) enum GnuForwardedVariable {
     /// `DEFVAR_BOOL` src/syntax.c:3764.
     ParseSexpIgnoreComments,
+    /// `DEFVAR_BOOL` src/syntax.c:3783.
+    MultibyteSyntaxAsSymbol,
     /// `DEFVAR_BOOL` src/syntax.c:3767.
     ParseSexpLookupProperties,
     /// `DEFVAR_BOOL` + `Fmake_variable_buffer_local` src/syntax.c:3811/3815.
@@ -61,6 +63,7 @@ impl GnuForwardedVariable {
     fn name(self) -> &'static str {
         match self {
             Self::ParseSexpIgnoreComments => "parse-sexp-ignore-comments",
+            Self::MultibyteSyntaxAsSymbol => "multibyte-syntax-as-symbol",
             Self::ParseSexpLookupProperties => "parse-sexp-lookup-properties",
             Self::CommentEndCanBeEscaped => "comment-end-can-be-escaped",
             Self::SyntaxPropertizeDone => "syntax-propertize--done",
@@ -77,6 +80,7 @@ impl GnuForwardedVariable {
         use std::sync::OnceLock;
 
         static PARSE_SEXP_IGNORE_COMMENTS: OnceLock<SymId> = OnceLock::new();
+        static MULTIBYTE_SYNTAX_AS_SYMBOL: OnceLock<SymId> = OnceLock::new();
         static PARSE_SEXP_LOOKUP_PROPERTIES: OnceLock<SymId> = OnceLock::new();
         static COMMENT_END_CAN_BE_ESCAPED: OnceLock<SymId> = OnceLock::new();
         static SYNTAX_PROPERITIZE_DONE: OnceLock<SymId> = OnceLock::new();
@@ -89,6 +93,9 @@ impl GnuForwardedVariable {
         let id = match self {
             Self::ParseSexpIgnoreComments => {
                 *PARSE_SEXP_IGNORE_COMMENTS.get_or_init(|| neovm_value::intern::intern(name))
+            }
+            Self::MultibyteSyntaxAsSymbol => {
+                *MULTIBYTE_SYNTAX_AS_SYMBOL.get_or_init(|| neovm_value::intern::intern(name))
             }
             Self::ParseSexpLookupProperties => {
                 *PARSE_SEXP_LOOKUP_PROPERTIES.get_or_init(|| neovm_value::intern::intern(name))

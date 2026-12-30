@@ -560,11 +560,12 @@ fn scan_sexps_trailing_escape_signals_error() {
     // GNU signals scan-error ("Unbalanced parentheses" 1 5).
     let buf = buf_with_text("foo\\");
     let table = SyntaxTable::new_standard();
-    let err = scan_sexps_with_options(
+    let err = scan_lists(
         &buf,
         &table,
         0,
         1,
+        ScanKind::Sexps,
         SyntaxProperties::Ignore,
         SexpScanPolicy::default(),
     )
@@ -582,11 +583,12 @@ fn scan_sexps_lone_escape_forward_signals_error() {
     let buf = buf_with_text("\\");
     let table = SyntaxTable::new_standard();
     assert!(
-        scan_sexps_with_options(
+        scan_lists(
             &buf,
             &table,
             0,
             1,
+            ScanKind::Sexps,
             SyntaxProperties::Ignore,
             SexpScanPolicy::default(),
         )
