@@ -3089,7 +3089,7 @@ pub(crate) fn regex_compile_lisp_with_options(
                     b'c' => {
                         if p >= plen {
                             return Err(RegexCompileError {
-                                message: "\\c requires category character".to_string(),
+                                message: "Premature end of regular expression".to_string(),
                             });
                         }
                         let cat = pattern_bytes[p];
@@ -3104,7 +3104,7 @@ pub(crate) fn regex_compile_lisp_with_options(
                     b'C' => {
                         if p >= plen {
                             return Err(RegexCompileError {
-                                message: "\\C requires category character".to_string(),
+                                message: "Premature end of regular expression".to_string(),
                             });
                         }
                         let cat = pattern_bytes[p];
@@ -4831,68 +4831,68 @@ fn posix_class_bit(name: &str) -> Result<u32, RegexCompileError> {
 
 /// Parse an interval \{n,m\} from the pattern.
 /// Returns (min, max) where max=None means unbounded.
+///
+/// The error tells an interval that is not closed from one with a wrong
+/// content, as in GNU: `subregexp-context-p` compiles the text before a
+/// position and takes only the former for being inside an interval.
 fn parse_interval(
     pattern: &[u8],
     p: &mut usize,
 ) -> Result<(usize, Option<usize>), RegexCompileError> {
-    let plen = pattern.len();
-
-    // Parse min
-    let mut min = 0usize;
-    while *p < plen && pattern[*p].is_ascii_digit() {
-        min = min * 10 + (pattern[*p] - b'0') as usize;
-        *p += 1;
-    }
-
-    let max = if *p < plen && pattern[*p] == b',' {
-        *p += 1; // skip comma
-        if *p < plen && pattern[*p] == b'\\' && *p + 1 < plen && pattern[*p + 1] == b'}' {
-            // \{n,\} — unbounded
-            None
-        } else {
-            let mut m = 0usize;
-            while *p < plen && pattern[*p].is_ascii_digit() {
-                m = m * 10 + (pattern[*p] - b'0') as usize;
-                *p += 1;
-            }
-            Some(m)
-        }
-    } else {
-        Some(min) // \{n\} — exact count
+    let invalid_content = || RegexCompileError {
+        message: "Invalid content of \\{\\}".to_string(),
     };
 
-    // GNU's GET_UNSIGNED_NUMBER (regex-emacs.c) rejects a repeat count that
-    // exceeds RE_DUP_MAX (0xffff) with `(invalid-regexp "Invalid content of
-    // \\{\\}")` while reading the number -- not the generic "too big".
-    const RE_DUP_MAX: usize = 0xffff;
-    if min > RE_DUP_MAX || max.is_some_and(|m| m > RE_DUP_MAX) {
-        return Err(RegexCompileError {
-            message: "Invalid content of \\{\\}".to_string(),
-        });
-    }
-
-    // GNU regex-emacs.c:2390 rejects a descending interval where a finite
-    // upper bound is smaller than the lower bound (e.g. `a\{2,1\}`), signaling
-    // `(invalid-regexp "Invalid content of \\{\\}")`.  An unbounded `\{n,\}`
-    // (max == None) is always valid.
-    if let Some(m) = max
-        && m < min
-    {
-        return Err(RegexCompileError {
-            message: "Invalid content of \\{\\}".to_string(),
-        });
-    }
-
-    // Expect \}
-    if *p + 1 < plen && pattern[*p] == b'\\' && pattern[*p + 1] == b'}' {
-        *p += 2;
+    let (min, mut terminator) = parse_interval_count(pattern, p)?;
+    let min = min.unwrap_or(0);
+    let max = if terminator == b',' {
+        let max;
+        (max, terminator) = parse_interval_count(pattern, p)?;
+        max
     } else {
-        return Err(RegexCompileError {
-            message: "Unmatched \\{".to_string(),
-        });
-    }
+        Some(min)
+    };
 
+    if max.is_some_and(|max| max < min) || terminator != b'\\' {
+        return Err(invalid_content());
+    }
+    let Some(&closing) = pattern.get(*p) else {
+        return Err(RegexCompileError {
+            message: "Trailing backslash".to_string(),
+        });
+    };
+    *p += 1;
+    if closing != b'}' {
+        return Err(invalid_content());
+    }
     Ok((min, max))
+}
+
+/// GNU `GET_INTERVAL_COUNT`: the digits at P, if any, and the byte after them.
+fn parse_interval_count(
+    pattern: &[u8],
+    p: &mut usize,
+) -> Result<(Option<usize>, u8), RegexCompileError> {
+    const RE_DUP_MAX: usize = 0xffff;
+    let mut count = None;
+    loop {
+        let Some(&byte) = pattern.get(*p) else {
+            return Err(RegexCompileError {
+                message: "Unmatched \\{".to_string(),
+            });
+        };
+        *p += 1;
+        if !byte.is_ascii_digit() {
+            return Ok((count, byte));
+        }
+        let next = count.unwrap_or(0) * 10 + usize::from(byte - b'0');
+        if next > RE_DUP_MAX {
+            return Err(RegexCompileError {
+                message: "Invalid content of \\{\\}".to_string(),
+            });
+        }
+        count = Some(next);
+    }
 }
 
 /// Compile an interval \{n,m\} into bytecode.

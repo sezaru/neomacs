@@ -975,6 +975,31 @@ fn test_unmatched_interval_reports_gnu_ebrace() {
 }
 
 #[test]
+fn interval_errors_tell_an_open_interval_from_a_wrong_one() {
+    crate::test_utils::init_test_tracing();
+    for (pattern, message) in [
+        ("a\\{", "Unmatched \\{"),
+        ("\\(a\\)\\{1,", "Unmatched \\{"),
+        ("a\\{1,2", "Unmatched \\{"),
+        ("a\\{1,2\\", "Trailing backslash"),
+        ("a\\{x", "Invalid content of \\{\\}"),
+        ("a\\{1x\\}", "Invalid content of \\{\\}"),
+        ("a\\{1,\\3\\}", "Invalid content of \\{\\}"),
+        ("a\\{99999\\}", "Invalid content of \\{\\}"),
+        ("\\c", "Premature end of regular expression"),
+        ("\\C", "Premature end of regular expression"),
+    ] {
+        match regex_compile(pattern, false, false) {
+            Ok(_) => panic!("{pattern} should fail"),
+            Err(err) => assert_eq!(err.message, message, "{pattern}"),
+        }
+    }
+    for pattern in ["a\\{,2\\}", "a\\{\\}", "a\\{2,\\}"] {
+        assert!(regex_compile(pattern, false, false).is_ok(), "{pattern}");
+    }
+}
+
+#[test]
 fn test_multibyte_charset() {
     crate::test_utils::init_test_tracing();
     let syn = DefaultSyntaxLookup;
