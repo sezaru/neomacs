@@ -1,5 +1,7 @@
 #[path = "tests/delete_live_undo.rs"]
 mod delete_live_undo_tests;
+#[path = "tests/positions_after_edits_test.rs"]
+mod positions_after_edits_tests;
 #[path = "tests/replacement_undo_gnu.rs"]
 mod replacement_undo_gnu_tests;
 #[path = "tests/transpose_gnu_test.rs"]
