@@ -1271,3 +1271,20 @@ fn forced_start_hook_face_change_relayouts_earlier_window_rows() {
         "earlier window w1 mode-line background must refresh to #112233 ({new_expected:?}) after w2 clamp hook changed face, got {refreshed_bg:?}"
     );
 }
+
+/// GNU `redisplay_window` avoids a start at the end of the buffer, but takes
+/// the one `recenter` asked for (src/xdisp.c, `optional_new_start`).
+#[test]
+fn recentering_the_empty_last_line_to_the_top_stays() {
+    let (mut eval, frame, _buffer, window) = incr_editing_frame(&"line\n".repeat(60), 640, 400);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    let end = eval
+        .eval_str("(progn (goto-char (point-max)) (recenter 0) (point))")
+        .unwrap()
+        .as_fixnum()
+        .unwrap();
+    assert_eq!(window_start(&eval, frame, window), end);
+    engine.layout_frame_rust(&mut eval, frame);
+    assert_eq!(window_start(&eval, frame, window), end);
+}

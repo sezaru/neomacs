@@ -8408,6 +8408,7 @@ pub fn builtin_recenter(
                 return Ok(Value::NIL);
             };
             let pos_lisp = buf.emacs_byte_pos_to_lisp_char_pos(pos).as_i64();
+            let starts_at_end = pos >= buf.point_max_emacs_byte_pos();
             if let Some(clamped) =
                 clamped_window_position_in_state(frames, &buffers, fid, wid, pos_lisp)
                 && let Some(window) = frames
@@ -8420,6 +8421,11 @@ pub fn builtin_recenter(
                     clamped,
                 );
                 window.invalidate_window_end();
+                // Redisplay moves a start at the end of the buffer back unless it was
+                // asked for; point is on that empty line, so forcing it moves nothing.
+                if starts_at_end {
+                    set_window_force_start(window, true);
+                }
                 if let Window::Leaf {
                     vscroll,
                     preserve_vscroll_p,
@@ -8469,6 +8475,7 @@ pub fn builtin_recenter(
             return Ok(Value::NIL);
         };
         let pos_lisp = buf.emacs_byte_pos_to_lisp_char_pos(pos).as_i64();
+        let starts_at_end = pos >= buf.point_max_emacs_byte_pos();
         if let Some(clamped) =
             clamped_window_position_in_state(frames, &buffers, fid, wid, pos_lisp)
             && let Some(window) = frames
@@ -8481,6 +8488,9 @@ pub fn builtin_recenter(
                 clamped,
             );
             window.invalidate_window_end();
+            if starts_at_end {
+                set_window_force_start(window, true);
+            }
             if let Window::Leaf {
                 vscroll,
                 preserve_vscroll_p,
