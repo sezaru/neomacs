@@ -3460,11 +3460,14 @@ fn make_string(args: &[Value]) -> Result<Value, neovm_value::alloc::AllocationFa
         let mut data = Vec::new();
         // Reserve the trailing NUL consumed by LispString as well.
         data.try_reserve_exact(bytes.0 + 1)?;
-        for _ in 0..count {
+        if count > 0 {
             data.extend_from_slice(unit);
+            while data.len() < bytes.0 {
+                data.extend_from_within(..data.len().min(bytes.0 - data.len()));
+            }
         }
         Ok(Value::heap_string(
-            neovm_value::heap_types::LispString::from_emacs_bytes(data),
+            neovm_value::heap_types::LispString::from_emacs_bytes_with_chars(data, count),
         ))
     } else {
         if ch > 0xff {

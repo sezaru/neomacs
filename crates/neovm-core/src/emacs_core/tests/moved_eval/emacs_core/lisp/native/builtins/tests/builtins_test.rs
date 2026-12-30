@@ -15930,6 +15930,21 @@ fn make_string_nonunicode_char_code_bounds_match_oracle() {
 }
 
 #[test]
+fn make_string_repeats_a_character_of_any_length() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((s (make-string 7 #xe9)))
+                 (list (equal s (concat (make-list 7 #xe9))) (length s) (string-bytes s)
+                       (make-string 0 #xe9)
+                       (string-bytes (make-string 3 #x3fffff))
+                       (string-bytes (make-string 5 ?a t))))"#
+        ),
+        r#"OK (t 7 14 "" 6 5)"#
+    );
+}
+
+#[test]
 fn make_string_matches_emacs_ascii_boundary() {
     crate::test_utils::init_test_tracing();
     let ascii = dispatch_builtin_pure(
