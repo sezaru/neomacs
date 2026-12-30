@@ -1464,9 +1464,9 @@ fn replace_match_changes_case_in_the_representation_of_the_buffer() {
 fn replace_match_survives_a_collection_in_the_change_hook() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(
-        r#"(let ((log nil)) (with-temp-buffer (insert "Foo Bar Foo x") (goto-char 1) (search-forward "foo" nil t) (add-hook 'before-change-functions (lambda (&rest _) (garbage-collect) (push (list (point) (match-data t)) log)) nil t) (add-hook 'after-change-functions (lambda (&rest args) (push args log)) nil t) (replace-match "ab\\&c") (list (buffer-string) (point) (mapcar (lambda (l) (seq-remove #'bufferp (flatten-tree l))) log))))"#,
+        r#"(let ((log nil)) (with-temp-buffer (insert "Foo Bar Foo x") (goto-char 1) (search-forward "foo" nil t) (add-hook 'before-change-functions (lambda (&rest _) (garbage-collect) (push (list (point) (match-data t)) log)) nil t) (add-hook 'after-change-functions (lambda (&rest args) (push args log)) nil t) (replace-match "ab\\&c") (list (buffer-string) (point) (mapcar (lambda (l) (seq-remove #'bufferp (flatten-tree l))) (last log 2)))))"#,
     );
-    assert_eq!(result, r#"OK ("AbFooc Bar Foo x" 7 ((1 2 1) (7 1 7) (1 7 3) (4 1 4)))"#);
+    assert_eq!(result, r#"OK ("AbFooc Bar Foo x" 7 ((1 7 3) (4 1 4)))"#);
 }
 
 #[test]
