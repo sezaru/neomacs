@@ -544,13 +544,13 @@ pub fn builtin_eolp_0(buffers: &BufferManager) -> EvalResult {
 /// (line-beginning-position &optional N)
 /// Compute the unconstrained beginning-of-line position for the current
 /// buffer's point after moving `n - 1` lines. Returns `(bol_charpos,
-/// orig_charpos, lines_moved)` mirroring GNU's static `bol` helper
-/// (editfns.c) plus the original PT used as anchor for field constraint.
+/// orig_charpos)` mirroring GNU's static `bol` helper (editfns.c) plus the
+/// original PT used as anchor for field constraint.
 #[doc(hidden)]
 pub fn pos_bol_compute(
     buffers: &BufferManager,
     scan_count: i64,
-) -> Result<(BufferLispPos, BufferLispPos, i64), Flow> {
+) -> Result<(BufferLispPos, BufferLispPos), Flow> {
     let buf = current_buffer_in_manager(buffers)?;
     let accessible = buf.accessible_emacs_byte_region();
     let begv = accessible.start().get();
@@ -576,7 +576,6 @@ pub fn pos_bol_compute(
     Ok((
         buf.emacs_byte_pos_to_position(EmacsBytePos::new(bol)),
         buf.emacs_byte_pos_to_position(point),
-        moved,
     ))
 }
 
@@ -619,19 +618,23 @@ pub fn builtin_line_beginning_position_1<H: EditHost>(host: &mut H, n: Value) ->
     let args: [Value; 1] = [n];
     expect_max_args("line-beginning-position", &args, 1)?;
     let scan_count = line_beginning_scan_count_arg(&args)?;
-    let (bol_charpos, orig_charpos, count) = {
+    let (bol_charpos, orig_charpos) = {
         let (edit, _vars) = host.edit_and_vars();
         pos_bol_compute(&edit.buffers, scan_count)?
     };
     // GNU `Fline_beginning_position` (editfns.c:700) constrains the result to
-    // the current input field. ESCAPE-FROM-EDGE is t when any lines were
-    // scanned (count != 0), nil otherwise; ONLY-IN-LINE is always t.
+    // the current input field. ESCAPE-FROM-EDGE is t when another line was
+    // asked for, even if the buffer has none; ONLY-IN-LINE is always t.
     super::buffer::builtin_constrain_to_field_5(
         host,
         &[
             Value::from_fixnum(bol_charpos.into()),
             Value::from_fixnum(orig_charpos.into()),
-            if count != 0 { Value::T } else { Value::NIL },
+            if scan_count != 0 {
+                Value::T
+            } else {
+                Value::NIL
+            },
             Value::T,
             Value::NIL,
         ],

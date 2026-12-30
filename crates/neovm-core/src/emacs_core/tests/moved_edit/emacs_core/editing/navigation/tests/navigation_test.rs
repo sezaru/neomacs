@@ -1170,3 +1170,25 @@ mod selective_display_gnu;
 #[cfg(test)]
 #[path = "tsb_boundary_numbers.rs"]
 mod tsb_boundary_numbers;
+
+#[test]
+fn line_beginning_position_leaves_the_field_when_there_is_no_other_line() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((text-property-default-nonsticky '((field . t))) r)
+  (dolist (field '((1 . 2) (3 . 5)))
+    (with-temp-buffer
+      (insert "word\nnext")
+      (put-text-property (car field) (cdr field) 'field t)
+      (dolist (n '(0 1 2 5))
+        (goto-char (cdr field))
+        (push (list n (line-beginning-position n) (line-end-position n)
+                    (progn (beginning-of-line n) (point)))
+              r))))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((0 1 2 1) (1 2 5 2) (2 6 10 6) (5 10 10 10) (0 3 5 3) (1 5 5 5) (2 6 10 6) (5 10 10 10))"
+    );
+}
