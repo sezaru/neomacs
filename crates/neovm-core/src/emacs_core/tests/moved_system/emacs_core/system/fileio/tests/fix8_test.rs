@@ -569,3 +569,32 @@ fn expand_file_name_drops_the_trailing_slash_of_home_like_gnu() {
         )
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn verify_visited_file_modtime_hands_its_argument_to_the_handler_like_gnu() {
+    let src = r#"(let* ((f (make-temp-file "x"))
+       (seen nil)
+       (file-name-handler-alist
+        (cons (cons (concat "\\`" (regexp-quote f) "\\'")
+                    (lambda (operation &rest args)
+                      (when (eq operation 'verify-visited-file-modtime)
+                        (push args seen))
+                      (let ((inhibit-file-name-handlers '(t))
+                            (file-name-handler-alist nil))
+                        (apply operation args))))
+              file-name-handler-alist)))
+  (unwind-protect
+      (with-temp-buffer
+        (insert-file-contents f t)
+        (rename-buffer "io-visiting")
+        (verify-visited-file-modtime)
+        (verify-visited-file-modtime (current-buffer))
+        (prog1 (prin1-to-string (nreverse seen))
+          (set-buffer-modified-p nil)))
+    (delete-file f)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        "OK \"((nil) (#<buffer io-visiting>))\""
+    );
+}

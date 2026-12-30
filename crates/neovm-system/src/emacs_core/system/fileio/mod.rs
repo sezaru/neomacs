@@ -2952,7 +2952,8 @@ pub(crate) fn builtin_verify_visited_file_modtime(
     let operation = Value::symbol("verify-visited-file-modtime");
     let handler = find_file_name_handler_lisp_for_eval(eval, &file_name, operation);
     if !handler.is_nil() {
-        return eval.funcall_general(handler, vec![operation, Value::make_buffer(buffer_id)]);
+        let buffer = args.first().copied().unwrap_or(Value::NIL);
+        return eval.funcall_general(handler, vec![operation, buffer]);
     }
     // Issue #131: encode the visited file name to its real OS path bytes via the
     // filesystem-boundary helper, not the PUA-sentinel storage string, so a
