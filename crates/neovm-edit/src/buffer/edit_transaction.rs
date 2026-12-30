@@ -1050,7 +1050,6 @@ impl Buffer {
             self.text
                 .text_props_graft_in_char_range(*destination, properties);
         }
-        self.keep_overlay_char_positions(transposition);
         match anchor_policy {
             TranspositionAnchorPolicy::PreserveCharacterPositions => {
                 self.text.remap_marker_anchors(|old_position| {
@@ -1074,6 +1073,7 @@ impl Buffer {
             &self.text,
             old_point,
         ));
+        self.keep_overlay_char_positions(transposition);
         self.apply_same_len_edit_side_effects(
             plan.edit(),
             SameLenModifiedStatePolicy::RecordChange,
@@ -1082,6 +1082,8 @@ impl Buffer {
 
     /// Overlays keep their character positions in a transposition. Their byte
     /// positions move when the exchanged characters differ in width.
+    /// Call it once the markers are at their new places: they serve as known
+    /// positions for the conversion, and its result is cached.
     fn keep_overlay_char_positions(&mut self, transposition: TextTransposition) {
         let span = transposition.byte_span();
         if span.len().get() == transposition.changed_chars().get() {

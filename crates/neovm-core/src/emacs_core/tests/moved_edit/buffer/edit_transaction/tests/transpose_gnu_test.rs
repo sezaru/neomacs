@@ -121,6 +121,40 @@ fn transposed_text_keeps_its_properties() {
     );
 }
 
+#[test]
+fn transpose_with_markers_and_overlays_keeps_positions_right() {
+    // The byte positions are compared with the text of the buffer itself: GNU
+    // 31.2 answers from a stale position cache in some of these cases. The
+    // overlays stay in place in all of them there.
+    let form = r#"(let ((moved 0) (wrong 0) (cases 0))
+  (dolist (text '("日本 é\n" "aé日de" "éa日b\n" "日ab é"))
+    (dolist (markers '((5 1 4) (3) (2 5) nil))
+      (dolist (known '(nil 2 3 5))
+        (dolist (place '((1 1) (6 6) (1 3) (3 6) (2 5) (3 3) (1 6) (2 4)))
+          (dolist (args '((1 3 3 6) (1 2 3 6) (2 3 4 6) (1 2 5 6) (1 2 2 4)
+                          (1 3 3 6 t) (1 2 3 6 t) (2 3 4 6 t) (1 2 5 6 t) (1 2 2 4 t)))
+            (with-temp-buffer
+              (insert text)
+              (let ((kept (mapcar #'copy-marker markers)) (ov (apply #'make-overlay place)))
+                (goto-char 1)
+                (if known (char-after known))
+                (apply #'transpose-regions args)
+                (setq cases (1+ cases))
+                (or (equal place (list (overlay-start ov) (overlay-end ov)))
+                    (setq moved (1+ moved)))
+                (let ((now (buffer-string)) (bad nil))
+                  (dolist (pos '(3 5 2 4 1))
+                    (or (and (eq (char-after pos) (aref now (1- pos)))
+                             (= (position-bytes pos)
+                                (1+ (string-bytes (substring now 0 (1- pos)))))
+                             (= (byte-to-position (position-bytes pos)) pos))
+                        (setq bad t)))
+                  (if bad (setq wrong (1+ wrong))))
+                (length kept))))))))
+  (list cases moved wrong))"#;
+    assert_eq!(runtime_startup_eval_one(form), "OK (5120 0 0)");
+}
+
 fn assert_gnu(test_spawn: &crate::test_utils::CanonicalTestSpawn, name: &str, form: &str) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // The fixture recordings moved with the edit layer into neovm-edit; the
