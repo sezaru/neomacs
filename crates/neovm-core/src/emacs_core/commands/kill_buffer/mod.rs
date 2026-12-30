@@ -92,6 +92,82 @@ enum KillBufferHooks {
     Refused,
 }
 
+/// The questions GNU `Fkill_buffer` asks about a modified buffer that visits a
+/// file: whether to kill it, then whether to delete its auto-save file.  False
+/// when the user keeps the buffer.
+fn confirm_unsaved_changes(
+    eval: &mut crate::emacs_core::eval::Context,
+    buffer: BufferId,
+) -> Result<bool, Flow> {
+    let is_modified = |eval: &crate::emacs_core::eval::Context| {
+        eval.edit
+            .buffers
+            .get(buffer)
+            .is_some_and(|buffer| buffer.is_modified())
+    };
+    let visits_file = eval
+        .edit
+        .buffers
+        .get(buffer)
+        .is_some_and(|buffer| !buffer.file_name_value().is_nil());
+    if !visits_file || !is_modified(eval) {
+        return Ok(true);
+    }
+    let interactive = !eval.noninteractive()
+        && eval
+            .visible_variable_value_or_nil("executing-kbd-macro")
+            .is_nil();
+    if interactive && eval.obarray().fboundp("kill-buffer--possibly-save") {
+        let answer = eval.apply(
+            Value::symbol("kill-buffer--possibly-save"),
+            vec![Value::make_buffer(buffer)],
+        )?;
+        if answer.is_nil() {
+            return Ok(false);
+        }
+        if !is_modified(eval) {
+            return Ok(true);
+        }
+    }
+    if eval
+        .visible_variable_value_or_nil("kill-buffer-delete-auto-save-files")
+        .is_nil()
+        || eval
+            .visible_variable_value_or_nil("delete-auto-save-files")
+            .is_nil()
+        || eval
+            .apply(Value::symbol("recent-auto-save-p"), vec![])?
+            .is_nil()
+    {
+        return Ok(true);
+    }
+    let Some((file, auto_save_file)) = eval
+        .edit
+        .buffers
+        .get(buffer)
+        .map(|buffer| (buffer.file_name_value(), buffer.auto_save_file_name_value()))
+    else {
+        return Ok(true);
+    };
+    if auto_save_file.is_string()
+        && !eval
+            .apply(Value::symbol("string-equal"), vec![auto_save_file, file])?
+            .is_truthy()
+        && eval
+            .apply(Value::symbol("file-exists-p"), vec![auto_save_file])?
+            .is_truthy()
+        && eval
+            .apply(
+                Value::symbol("yes-or-no-p"),
+                vec![Value::string("Delete auto-save file? ")],
+            )?
+            .is_truthy()
+    {
+        eval.apply(Value::symbol("delete-auto-save-file-if-necessary"), vec![])?;
+    }
+    Ok(true)
+}
+
 /// The hook phase of GNU `Fkill_buffer` (buffer.c:1936-1986), run with BUFFER
 /// selected; the caller owns the excursion that restores the caller's state.
 fn run_kill_buffer_hooks(
@@ -119,6 +195,9 @@ fn run_kill_buffer_hooks(
         if answer.is_nil() {
             return Ok(KillBufferHooks::Refused);
         }
+    }
+    if !confirm_unsaved_changes(eval, buffer)? {
+        return Ok(KillBufferHooks::Refused);
     }
     // "If the hooks have killed the buffer, exit now."
     if eval.edit.buffers.get(buffer).is_none() {
@@ -715,3 +794,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/kill_buffer_window_repair_test.rs"]
 mod window_repair_tests;
+
+#[cfg(test)]
+#[path = "tests/kill_buffer_unsaved_changes_test.rs"]
+mod unsaved_changes_tests;
