@@ -2134,7 +2134,6 @@ impl BufferSourceOutputSetup {
                 return replay_mispredicted();
             }
             if let Some(cursor_row) = cursor_row
-                && canonical_buffer_cursor
                 && !output_emitter.has_logical_cursor()
                 && !publish_canonical_logical_cursor(
                     &mut output,
