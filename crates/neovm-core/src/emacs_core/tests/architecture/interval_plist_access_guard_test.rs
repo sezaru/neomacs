@@ -40,11 +40,6 @@ const EXPECTED: &[(&str, &str, usize)] = &[
         "text_props_replace",
         1,
     ),
-    (
-        "neovm-edit/src/buffer/edit_transaction.rs",
-        "text_props_replace",
-        1,
-    ),
     ("neovm-edit/src/buffer/buffer.rs", "text_props_replace", 1),
     (OWNER, "set_node_plist", 3),
     (OWNER, "publish_interval_plists", 3),

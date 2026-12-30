@@ -9,7 +9,7 @@ use super::{Buffer, BufferManager};
 use crate::buffer::text::TextExtentDelta;
 use crate::buffer::undo;
 use crate::buffer::{
-    BufferId, BufferText, CharLen, CharPos0, EmacsByteLen, EmacsBytePos, EmacsByteRange,
+    BufferId, BufferText, CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange,
     TextEditRange, TextExtent, TextInsertion, TextPositionAnchor, TextPropertyTable,
     TextReplacement, TextTransposition,
 };
@@ -995,39 +995,30 @@ impl Buffer {
         self.set_undo_list(undo_list);
     }
 
-    fn transpose_region_properties(&self, transposition: TextTransposition) -> TextPropertyTable {
-        let first = transposition.first();
-        let second = transposition.second();
-        let props1 = self
-            .text
-            .text_props_snapshot()
-            .slice_char_range(first.char_range());
-        let props2 = self
-            .text
-            .text_props_snapshot()
-            .slice_char_range(second.char_range());
-        let props_mid = if transposition.same_char_len() {
-            TextPropertyTable::new()
+    /// The properties of the text that `transposition` moves, each with the
+    /// characters it moves to.
+    fn moved_text_properties(
+        &self,
+        transposition: TextTransposition,
+    ) -> [(CharRange, TextPropertyTable); 3] {
+        let first = transposition.first().char_range();
+        let second = transposition.second().char_range();
+        let middle = if transposition.same_char_len() {
+            CharRange::from_start_len(first.end(), CharLen::new(0))
         } else {
-            self.text
-                .text_props_snapshot()
-                .slice_char_range(transposition.middle_char_range())
+            transposition.middle_char_range()
         };
-
-        let mut props = self.text.text_props_snapshot();
-        if transposition.same_char_len() {
-            props.remove_all_properties_in_char_range(first.char_range());
-            props.remove_all_properties_in_char_range(second.char_range());
-        } else {
-            props.remove_all_properties_in_char_range(transposition.char_span());
-            props.append_shifted_at_char_pos(
-                &props_mid,
-                transposition.middle_destination_char_start(),
-            );
-        }
-        props.append_shifted_at_char_pos(&props1, transposition.first_destination_char_start());
-        props.append_shifted_at_char_pos(&props2, transposition.second_destination_char_start());
-        props
+        [
+            (first, transposition.first_destination_char_start()),
+            (middle, transposition.middle_destination_char_start()),
+            (second, transposition.second_destination_char_start()),
+        ]
+        .map(|(source, start)| {
+            (
+                CharRange::from_start_len(start, source.len()),
+                self.text.text_props_slice_char_range(source),
+            )
+        })
     }
 
     /// Execute the current-buffer storage, property, marker, and point portion
@@ -1043,7 +1034,7 @@ impl Buffer {
 
         self.record_transposition_undo(transposition);
 
-        let replacement_props = self.transpose_region_properties(transposition);
+        let moved_properties = self.moved_text_properties(transposition);
         if transposition.same_char_len() {
             self.set_text_properties_with_undo_range(first.byte_range(), Vec::new());
             self.set_text_properties_with_undo_range(second.byte_range(), Vec::new());
@@ -1055,7 +1046,10 @@ impl Buffer {
             .prepare_transposition_storage(transposition.span_edit_range());
         self.text
             .replace_same_len_measured_range(plan.replacement(), plan.replacement_bytes());
-        self.text.text_props_replace(replacement_props);
+        for (destination, properties) in &moved_properties {
+            self.text
+                .text_props_graft_in_char_range(*destination, properties);
+        }
         self.keep_overlay_char_positions(transposition);
         match anchor_policy {
             TranspositionAnchorPolicy::PreserveCharacterPositions => {

@@ -1,6 +1,7 @@
 #![expect(clippy::disallowed_methods, reason = "test scratch under tempdir")]
 
-//! Transposition observations refreshed only from GNU Emacs 31.1.
+//! Transposition observations refreshed only from GNU Emacs 31.1, unless a
+//! test names another release.
 
 use crate::test_utils::runtime_startup_eval_one;
 
@@ -91,6 +92,32 @@ fn transpose_keeps_overlay_character_positions() {
                                   (mapcar (lambda (o) (with-current-buffer (overlay-buffer o) (length (buffer-substring (overlay-start o) (overlay-end o))))) here)) r)))
             (nreverse r))
         (kill-buffer other)))))"#,
+    );
+}
+
+/// Recorded from GNU Emacs 31.2.
+#[test]
+fn transposed_text_keeps_its_properties() {
+    let test_spawn =
+        crate::test_utils::CanonicalTestSpawn::new("transposed_text_keeps_its_properties");
+    assert_gnu(
+        &test_spawn,
+        "transpose-properties",
+        r#"(let ((results nil))
+(dolist (spec '((1 3 3 5) (1 3 7 9) (1 2 5 9) (2 6 7 8) (3 5 9 12) (4 5 10 12)) (nreverse results))
+(with-temp-buffer
+(buffer-enable-undo)
+(insert (propertize "ab" 'p 1) "é" (propertize "中d" 'p 2 'q 3) "ef" (propertize "gh" 'q 4) "ijk")
+(put-text-property 7 8 'r 5)
+(undo-boundary)
+(apply #'transpose-regions spec)
+(let ((moved (buffer-string)) (props nil) (pos (point-min)))
+(while pos
+(push (cons pos (copy-sequence (text-properties-at pos))) props)
+(setq pos (next-property-change pos)))
+(undo-boundary)
+(primitive-undo 2 buffer-undo-list)
+(push (list moved (nreverse props) (buffer-string)) results)))))"#,
     );
 }
 

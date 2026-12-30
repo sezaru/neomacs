@@ -3789,6 +3789,21 @@ impl BufferText {
         });
     }
 
+    /// Give the characters of `destination`, which have no properties, those
+    /// that `moved` holds for a text of the same length.
+    pub(in crate::buffer) fn text_props_graft_in_char_range(
+        &self,
+        destination: CharRange,
+        moved: &TextPropertyTable,
+    ) {
+        if moved.is_empty() {
+            return;
+        }
+        self.mutate_text_props(destination.start(), destination, |props| {
+            props.append_shifted_at_char_pos(moved, destination.start())
+        });
+    }
+
     pub(crate) fn text_props_merge_missing_shifted_at_emacs_byte_pos(
         &self,
         other: &TextPropertyTable,
@@ -3824,7 +3839,13 @@ impl BufferText {
         &self,
         byte_range: EmacsByteRange,
     ) -> TextPropertyTable {
-        let range = self.byte_range_to_char_range(byte_range);
+        self.text_props_slice_char_range(self.byte_range_to_char_range(byte_range))
+    }
+
+    pub(in crate::buffer) fn text_props_slice_char_range(
+        &self,
+        range: CharRange,
+    ) -> TextPropertyTable {
         self.storage.borrow().text_props.slice_char_range(range)
     }
 

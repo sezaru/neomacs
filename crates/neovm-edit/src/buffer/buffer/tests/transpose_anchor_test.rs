@@ -170,3 +170,50 @@ fn transpose_indirect_point_restores_full_text_anchor_outside_accessible_region(
         }
     }
 }
+
+#[test]
+fn transpose_writes_the_properties_of_the_moved_text_only() {
+    crate::test_utils::init_test_tracing();
+    let face = Value::symbol("face");
+    let bytes = |start, end| {
+        crate::buffer::EmacsByteRange::new(EmacsBytePos::new(start), EmacsBytePos::new(end))
+    };
+    for (first, second, moved) in [
+        ((3, 5), (7, 8), "abchfgdeij"),
+        ((3, 5), (6, 8), "abcghfdeij"),
+    ] {
+        let mut buf = buf_with_text_backend("abcdefghij", BufferTextBackendKind::GapBuffer);
+        for (start, end) in [(0, 1), (4, 5), (7, 8), (9, 10)] {
+            buf.text_props_put_property_in_emacs_byte_range(
+                bytes(start, end),
+                face,
+                Value::fixnum(start as i64),
+            );
+        }
+        buf.reset_unchanged_region();
+        let transposition = buf.text_transposition_for_char_ranges(
+            CharRange::from_usize(first.0, first.1),
+            CharRange::from_usize(second.0, second.1),
+        );
+        buf.transpose_regions(
+            transposition,
+            crate::buffer::TranspositionAnchorPolicy::FollowText,
+        );
+        assert_eq!(buf.full_text_string(), moved);
+        assert_eq!(buf.text.changed_property_range(), Some((3, 8)));
+        for (at, letter) in moved.chars().enumerate() {
+            let expected = match letter {
+                'a' => Some(Value::fixnum(0)),
+                'e' => Some(Value::fixnum(4)),
+                'h' => Some(Value::fixnum(7)),
+                'j' => Some(Value::fixnum(9)),
+                _ => None,
+            };
+            assert_eq!(
+                buf.text_props_get_property_at_char_pos(CharPos0::new(at), face),
+                expected,
+                "{moved}: {letter}"
+            );
+        }
+    }
+}
