@@ -4764,27 +4764,19 @@ fn encode_utf8_plain(s: &neovm_value::heap_types::LispString) -> Vec<u8> {
     out
 }
 
-/// Decode raw-text / no-conversion: ASCII bytes stay ASCII, every other byte
-/// becomes an eight-bit raw character.
-fn decode_raw_text_multibyte(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut buf = [0u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
-    for &b in bytes {
-        let code = if b < 0x80 {
-            u32::from(b)
-        } else {
-            neovm_value::emacs_char::unibyte_to_char(b)
-        };
-        let n = neovm_value::emacs_char::char_string(code, &mut buf);
-        out.extend_from_slice(&buf[..n]);
-    }
-    out
-}
-
 /// GNU's retained undecided decoder is raw text, including the DOS decoder's
 /// unconsumed terminal CR (coding.c:5267). The next read supplies its lookahead.
 fn decode_raw_text_source(bytes: &[u8], eol: DosEolLookahead) -> DecodedSource {
-    decode_units_with(bytes, eol, AsciiRuns::Identity, invalid_code)
+    // A CR that follows a CR was already read as its lookahead, so only an odd
+    // one at the end still waits.
+    let trailing_crs = bytes.iter().rev().take_while(|&&b| b == b'\r').count();
+    let held = usize::from(eol == DosEolLookahead::Required && trailing_crs % 2 == 1);
+    let consumed = bytes.len() - held;
+    DecodedSource {
+        bytes: neovm_value::emacs_char::str_to_multibyte(&bytes[..consumed]),
+        runs: Vec::new(),
+        consumed: SourceConsumed(consumed),
+    }
 }
 
 /// The emacs-mule leading byte(s) for a charset's emacs-mule id
@@ -5929,9 +5921,9 @@ impl NativeFallback {
                 .collect(),
             Self::EncodingRs(encoding, _) => encoding.decode(bytes).0.into_owned(),
             Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
-            Self::RawText => {
-                neovm_value::emacs_char::to_utf8_lossy(&decode_raw_text_multibyte(bytes))
-            }
+            Self::RawText => neovm_value::emacs_char::to_utf8_lossy(
+                &neovm_value::emacs_char::str_to_multibyte(bytes),
+            ),
         }
     }
     fn property_runs(self, decoded: &str) -> Vec<StringTextPropertyRun> {
@@ -6368,7 +6360,7 @@ fn decode_raw_bytes_segment<H: TextHost>(
         Some(DecodedSource::whole(decode_via_hz(bytes, gb2312), bytes))
     } else if codecs.no_conv_multibyte {
         Some(DecodedSource::whole(
-            decode_raw_text_multibyte(bytes),
+            neovm_value::emacs_char::str_to_multibyte(bytes),
             bytes,
         ))
     } else if codecs.utf8_signature {
@@ -6468,7 +6460,7 @@ fn decode_multibyte_literal_source_core<H: TextHost>(
             for seg in &segments {
                 match seg {
                     MultibyteDecodeSegment::RawBytes(raw) => {
-                        combined.extend_from_slice(&decode_raw_text_multibyte(raw));
+                        combined.extend_from_slice(&neovm_value::emacs_char::str_to_multibyte(raw));
                     }
                     MultibyteDecodeSegment::LiteralMultibyte(lit) => {
                         combined.extend_from_slice(lit);
@@ -7101,6 +7093,23 @@ fn decode_non_hook_bytes_core<H: TextHost>(
         DosEolLookahead::NotRequired
     };
 
+    if (codecs.no_conv_multibyte || codecs.custom_raw_text)
+        && !dst_multibyte
+        && matches!(decoded_eol, EolType::Unix)
+        && decode_translation.is_empty()
+    {
+        run.record(SourceConsumed::all(bytes));
+        run.record_produced_chars(bytes.len() as i64);
+        let resolution = decoded_eol.resolve_for_decode(bytes, ctx.eol_conversion());
+        let reported = adjusted_coding_name(ctx.coding_systems(), reported_coding, resolution);
+        return Ok((
+            DecodedCoreText::Owned(neovm_value::heap_types::LispString::from_unibyte_slice(
+                bytes,
+            )),
+            reported,
+        ));
+    }
+
     let mut scratch = CodingDecoderState::default();
     let mut mule_tail = None;
     // The prepared source owns post-before-change bytes until LAST tail flush.
@@ -7209,7 +7218,7 @@ fn decode_non_hook_bytes_core<H: TextHost>(
         Some(decoded)
     } else if codecs.no_conv_multibyte {
         Some(DecodedSource::whole(
-            decode_raw_text_multibyte(bytes),
+            neovm_value::emacs_char::str_to_multibyte(bytes),
             bytes,
         ))
     } else if codecs.utf8_signature {

@@ -881,3 +881,35 @@ fn str_as_unibyte_copies_runs_around_byte8_chars() {
     expected.push(0xC3);
     assert_eq!(str_as_unibyte(&mixed), expected);
 }
+
+#[test]
+fn raw_byte_conversions_match_the_per_character_definition_at_every_length() {
+    let mut seed = 7u32;
+    for len in 0..200usize {
+        let ascii_part = len % 40;
+        let src: Vec<u8> = (0..len)
+            .map(|i| {
+                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                let byte = (seed >> 16) as u8;
+                if i < ascii_part { byte & 0x7F } else { byte }
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for &byte in &src {
+            let mut buf = [0u8; MAX_MULTIBYTE_LENGTH];
+            let n = char_string(unibyte_to_char(byte), &mut buf);
+            expected.extend_from_slice(&buf[..n]);
+        }
+        let multibyte = str_to_multibyte(&src);
+        assert_eq!(multibyte, expected);
+        assert_eq!(str_as_unibyte(&multibyte), src);
+
+        let mut mixed = "é日".as_bytes().to_vec();
+        mixed.extend_from_slice(&multibyte);
+        mixed.extend_from_slice("ñ".as_bytes());
+        let mut unibyte = "é日".as_bytes().to_vec();
+        unibyte.extend_from_slice(&src);
+        unibyte.extend_from_slice("ñ".as_bytes());
+        assert_eq!(str_as_unibyte(&mixed), unibyte);
+    }
+}

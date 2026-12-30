@@ -848,15 +848,25 @@ pub fn str_to_multibyte(src: &[u8]) -> Vec<u8> {
         out.extend_from_slice(src);
         return out;
     }
-    let mut out = Vec::with_capacity(count_size_as_multibyte(src));
-    for &c in src {
-        if c <= 0x7F {
-            out.push(c);
-        } else {
-            out.push(0xC0 | ((c >> 6) & 1));
-            out.push(0x80 | (c & 0x3F));
+    let total = count_size_as_multibyte(src);
+    // One slot past the end takes the second byte every character writes.
+    let mut out = vec![0u8; total + 1];
+    let mut at = 0usize;
+    for chunk in src.chunks(16) {
+        if chunk.is_ascii() {
+            out[at..at + chunk.len()].copy_from_slice(chunk);
+            at += chunk.len();
+            continue;
+        }
+        for &c in chunk {
+            let high = usize::from(c >> 7);
+            let pair = &mut out[at..at + 2];
+            pair[0] = if high == 0 { c } else { 0xC0 | ((c >> 6) & 1) };
+            pair[1] = 0x80 | (c & 0x3F);
+            at += 1 + high;
         }
     }
+    out.truncate(total);
     out
 }
 
@@ -968,31 +978,50 @@ pub fn str_as_multibyte(src: &[u8]) -> Vec<u8> {
 /// Mirrors GNU `str_as_unibyte` (character.c:709). The GNU version is
 /// in-place (the result is shorter); here we return a new `Vec<u8>`.
 pub fn str_as_unibyte(src: &[u8]) -> Vec<u8> {
-    // Only eight-bit raw-byte chars change shape; every other char's bytes
-    // are copied through unchanged. Their lead bytes (0xC0/0xC1) never occur
-    // as continuation bytes in the internal encoding, so the runs between
-    // them are copied in bulk -- and text without any (nearly all text) is
-    // one copy. The per-char loop this replaces cost ~50 Ir/byte on every
-    // `write-region`.
-    let mut out = Vec::with_capacity(src.len());
+    // Only eight-bit raw-byte chars change shape. Their lead bytes (0xC0/0xC1)
+    // never occur as continuation bytes in the internal encoding, so the runs
+    // between them are copied in bulk, and text without any (nearly all text)
+    // is one copy.
+    let mut out = vec![0u8; src.len()];
+    let mut at = 0usize;
     let mut p = 0usize;
     while p < src.len() {
         let next = memchr::memchr2(0xC0, 0xC1, &src[p..]).map_or(src.len(), |offset| p + offset);
-        out.extend_from_slice(&src[p..next]);
+        out[at..at + (next - p)].copy_from_slice(&src[p..next]);
+        at += next - p;
         p = next;
-        if p >= src.len() {
-            break;
-        }
-        let len = bytes_by_char_head(src[p]);
-        if p + len <= src.len() {
-            let (c, consumed) = string_char_unchecked(&src[p..]);
-            out.push(char_to_byte8(c.code()));
-            p += consumed;
-        } else {
-            out.extend_from_slice(&src[p..]);
-            break;
+        // Raw bytes come in clusters: stay in the one-character loop until
+        // this many characters went by without one.
+        let mut quiet = 0u32;
+        while quiet < 32 && p < src.len() {
+            let c = src[p];
+            if c & 0xFE != 0xC0 {
+                out[at] = c;
+                at += 1;
+                p += 1;
+                quiet += 1;
+                continue;
+            }
+            quiet = 0;
+            match src.get(p + 1) {
+                Some(&next) if next & 0xC0 == 0x80 => {
+                    out[at] = 0x80 | ((c & 1) << 6) | (next & 0x3F);
+                    p += 2;
+                }
+                Some(_) => {
+                    let (c, consumed) = string_char_unchecked(&src[p..]);
+                    out[at] = char_to_byte8(c.code());
+                    p += consumed;
+                }
+                None => {
+                    out[at] = c;
+                    p += 1;
+                }
+            }
+            at += 1;
         }
     }
+    out.truncate(at);
     out
 }
 
