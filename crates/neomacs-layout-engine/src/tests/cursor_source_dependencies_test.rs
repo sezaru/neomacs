@@ -36,6 +36,51 @@ fn ordinary_cursor_proof_observes_original_string_absence() {
     }
 }
 
+/// GNU `set_cursor_from_row` lets the glyph at point win over a `cursor`
+/// property, unless its value is an integer.
+#[test]
+fn only_integer_cursor_properties_override_the_glyph_at_point() {
+    let mut context = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let mut observe = |expressions: &[&str]| {
+        let scope = Capture::begin(&context);
+        for expression in expressions {
+            let source = context.eval_str(expression).unwrap();
+            string_properties(
+                source,
+                &StringSourceRootScope::Rooted(context.owned_root_retainer()),
+            );
+        }
+        scope.finish().unwrap()
+    };
+    let plain = "(propertize \"XY\" 'cursor t)";
+    let late_integer =
+        "(let ((s (propertize \"XYZ\" 'cursor t))) (put-text-property 2 3 'cursor 1 s) s)";
+    let category = "(propertize \"XY\" 'cursor t 'category 'neo-unproven-category)";
+    for (expressions, yields) in [
+        (vec![plain], true),
+        (vec!["(copy-sequence \"XY\")", plain], true),
+        (vec![late_integer], false),
+        (vec![late_integer, plain], false),
+        (vec![plain, late_integer], false),
+        (vec![category], false),
+    ] {
+        let sources = observe(&expressions);
+        assert!(
+            sources.ordinary_cursor_source_proof().is_none(),
+            "{expressions:?}"
+        );
+        assert!(
+            sources.ordinary_cursor_source_proof_at(|| false).is_none(),
+            "{expressions:?}"
+        );
+        assert_eq!(
+            sources.ordinary_cursor_source_proof_at(|| true).is_some(),
+            yields,
+            "{expressions:?}"
+        );
+    }
+}
+
 /// Flattened original authorities have a hard leaf budget, not a growing
 /// historical chain, and repeating the same union does not consume more budget.
 #[test]

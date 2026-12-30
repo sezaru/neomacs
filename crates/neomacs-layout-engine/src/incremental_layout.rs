@@ -23,8 +23,8 @@ use crate::window_layout::{WindowLayoutBox, WindowPartitionSignature};
 use neomacs_display_protocol::frame_glyphs::{DisplaySlotId, PhysCursor};
 pub use neomacs_display_protocol::glyph_matrix::RowDamage;
 use neomacs_display_protocol::glyph_matrix::{
-    GlyphArea, GlyphMatrix, GlyphPointerOccurrenceIdentity, GlyphPointerSourceKind, GlyphRow,
-    MatrixRow,
+    GlyphArea, GlyphMatrix, GlyphPointerOccurrenceIdentity, GlyphPointerSourceKind,
+    GlyphProvenance, GlyphRow, MatrixRow,
 };
 use neomacs_display_protocol::types::FaceId;
 #[cfg(test)]
@@ -1186,6 +1186,40 @@ pub struct CursorOnlyReplay {
     /// `CursorOnlyReplay` preserves `line_number_pixel_width` across unchanged
     /// frames.
     pub(crate) reused_line_number_pixel_width: i64,
+}
+
+impl CursorOnlyReplay {
+    /// Whether a string whose `cursor` property is not an integer cannot take
+    /// the cursor: point has a glyph of its own, or ends a line that shows no
+    /// string, neither beside its text nor on rows above and below.
+    pub(crate) fn point_outranks_string_cursors(&self) -> bool {
+        let Ok(point) = usize::try_from(self.new_point) else {
+            return false;
+        };
+        let Some(ordinal) = self
+            .body_rows
+            .iter()
+            .position(|(index, _)| *index == self.new_cursor_row_index)
+        else {
+            return false;
+        };
+        let row = &self.body_rows[ordinal].1;
+        if crate::display_cursor::CursorVisualColumnResolutionRequest::has_own_point_glyph(
+            row, point,
+        ) {
+            return true;
+        }
+        let shows_string = row.glyphs[GlyphArea::Text.index()]
+            .iter()
+            .any(|glyph| matches!(glyph.provenance, GlyphProvenance::Str { .. }));
+        let above = ordinal
+            .checked_sub(1)
+            .and_then(|above| self.body_rows.get(above));
+        let below = self.body_rows.get(ordinal + 1);
+        !shows_string
+            && above.is_none_or(|(_, above)| above.start_charpos < row.start_charpos)
+            && below.is_none_or(|(_, below)| below.start_charpos > point)
+    }
 }
 
 /// Accepted semantic cursor authority, including a measured extent when known.

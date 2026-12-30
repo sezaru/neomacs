@@ -959,6 +959,65 @@ fn hidden_explicit_cursor_reselects_after_string_property_mutation() {
     }
 }
 
+/// A string with a plain `cursor` property somewhere in the window does not
+/// stop a moved point from reusing the rows, unless the string can take the
+/// cursor there. Every position must match a layout from scratch.
+#[test]
+fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
+    let tag = "(put-text-property 4 7 'display (propertize \"<tag>\" 'cursor t))";
+    let integer = "(put-text-property 4 7 'display (propertize \"<tag>\" 'cursor 1))";
+    let before = "(overlay-put (make-overlay 8 8) 'before-string (propertize \"XY\" 'cursor t))";
+    let below =
+        "(overlay-put (make-overlay 10 10) 'after-string (propertize \"\\n\\nXY\" 'cursor t))";
+    for (setup, point, reuses) in [
+        // On a glyph of its own, beside the string.
+        (tag, 2, true),
+        (tag, 8, true),
+        (before, 8, true),
+        // On an empty line without strings.
+        (tag, 11, true),
+        // On the replaced text, and behind the text of a line with a string.
+        (tag, 4, false),
+        (tag, 10, false),
+        // The string follows on rows of its own.
+        (below, 10, false),
+        (integer, 8, false),
+    ] {
+        let (mut eval, frame, _, window) =
+            incr_editing_frame("ab tag cd\n\nplain\nend\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(setup).unwrap();
+        eval.eval_str("(goto-char 14)").unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.eval_str(&format!("(goto-char {point})")).unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let label = format!("{setup} at {point}");
+        assert_eq!(
+            engine.last_layout_stats().cursor_only_windows,
+            usize::from(reuses),
+            "{label}"
+        );
+        let snapshot = |eval: &neovm_core::emacs_core::Context| {
+            eval.frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap()
+                .clone()
+        };
+        let actual = snapshot(&eval);
+        let mut fresh = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut fresh);
+        fresh.layout_frame_rust(&mut eval, frame);
+        let expected = snapshot(&eval);
+        assert!(expected.phys_cursor.is_some(), "{label}");
+        assert_eq!(actual.phys_cursor, expected.phys_cursor, "{label}");
+        assert_eq!(actual.logical_cursor, expected.logical_cursor, "{label}");
+    }
+}
+
 /// A later leaf may mutate an earlier leaf's string without changing its
 /// buffer or overlay ticks. Keep its completed cursor, then refuse source replay.
 #[test]

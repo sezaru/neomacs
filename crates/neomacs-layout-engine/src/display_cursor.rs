@@ -906,6 +906,14 @@ impl CursorVisualColumnResolutionRequest {
         Self::resolve_row_slot(row, point, DisplayWindowId::new(0), RowIndex::new(0))?.glyph(row)
     }
 
+    /// Whether a buffer glyph of `row` is exactly at point.
+    pub(crate) fn has_own_point_glyph(row: &GlyphRow, point: usize) -> bool {
+        matches!(
+            Self::resolve_row_slot(row, point, DisplayWindowId::new(0), RowIndex::new(0)),
+            Some(ResolvedCursorSlot::BufferGlyph { .. })
+        )
+    }
+
     /// Row-relative top, height and ascent for a cursor that follows the point glyph.
     pub(crate) fn point_glyph_font_box(
         row: &GlyphRow,

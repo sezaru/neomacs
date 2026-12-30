@@ -12730,25 +12730,28 @@ impl LayoutEngine {
         // Conditional display/face callbacks above may have changed a source
         // after Phase A admission. Validate again at consumption, not just lookup,
         // skipping validation when neither replay path is active.
-        let (cursor_only_replay, scroll_replay) =
-            if cursor_only_replay.is_some() || scroll_replay.is_some() {
-                let sources_current = previous_sources
-                    .as_ref()
-                    .is_some_and(|sources| sources.can_replay() && sources.unchanged());
-                if sources_current {
-                    let cursor_only_replay = cursor_only_replay.map(|mut replay| {
-                        replay.ordinary_cursor_source = previous_sources
-                            .as_ref()
-                            .and_then(|sources| sources.ordinary_cursor_source_proof());
-                        replay
+        let (cursor_only_replay, scroll_replay) = if cursor_only_replay.is_some()
+            || scroll_replay.is_some()
+        {
+            let sources_current = previous_sources
+                .as_ref()
+                .is_some_and(|sources| sources.can_replay() && sources.unchanged());
+            if sources_current {
+                let cursor_only_replay = cursor_only_replay.map(|mut replay| {
+                    replay.ordinary_cursor_source = previous_sources.as_ref().and_then(|sources| {
+                        sources.ordinary_cursor_source_proof_at(|| {
+                            replay.point_outranks_string_cursors()
+                        })
                     });
-                    (cursor_only_replay, scroll_replay)
-                } else {
-                    (None, None)
-                }
+                    replay
+                });
+                (cursor_only_replay, scroll_replay)
             } else {
                 (None, None)
-            };
+            }
+        } else {
+            (None, None)
+        };
         let canonical_source_walk = cursor_only_replay.is_none() && scroll_replay.is_none();
         let unchanged_body_replay = cursor_only_replay.is_some();
         let produced_freshness = match evaluator

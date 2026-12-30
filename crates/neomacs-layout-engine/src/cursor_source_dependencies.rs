@@ -6,9 +6,11 @@
 mod tests;
 use crate::string_property_snapshot::{StringPropertySnapshot, StringSourceRootScope};
 use neovm_core::{
+    buffer::{CharPos0, CharRange},
     emacs_core::{
         Context, Value,
         owned_roots::{OwnedRootRetainer, OwnedRoots},
+        value::text_props::TextPropertyReadView,
     },
     tagged::collection_reads::{self, CollectionReads},
 };
@@ -20,11 +22,24 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct SourceObjectIdentity(usize);
 
+/// What the observed strings can do to the cursor (`src/xdisp.c`,
+/// `set_cursor_from_row`), from least to most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CursorStrings {
+    /// No string has a `cursor` property.
+    Ordinary,
+    /// Some have one that is not an integer. It is considered only on a row
+    /// where no glyph of the buffer is at point.
+    YieldToPointGlyph,
+    /// Some have an integer, which overrides the glyph at point, or a
+    /// `category` that may supply one.
+    SelectionRequired,
+}
+
 // Replaces the former completeness bool without growing the TLS observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptureState {
-    Ordinary,
-    SourceSelectionRequired,
+    Complete(CursorStrings),
     Incomplete,
 }
 const _: () = assert!(std::mem::size_of::<CaptureState>() == std::mem::size_of::<bool>());
@@ -104,7 +119,7 @@ enum DependencyAuthority {
         _roots: Vec<OwnedRoots>,
         strings: rustc_hash::FxHashSet<SourceObjectIdentity>,
         face_collections: rustc_hash::FxHashSet<SourceObjectIdentity>,
-        ordinary: Option<OrdinaryCursorSourceProof>,
+        cursor_strings: CursorStrings,
     },
     // The certificate of a whole window plus those of a bounded number of
     // partial walks that read sources it does not know.
@@ -147,19 +162,23 @@ impl CursorSourceDependencies {
     pub(crate) fn can_replay(&self) -> bool {
         !matches!(self.0.as_ref(), DependencyAuthority::FrameOnly { .. })
     }
-    fn is_ordinary_cursor_source(&self) -> bool {
+    fn cursor_strings(&self) -> CursorStrings {
+        let most = |parts: &[Self]| {
+            parts
+                .iter()
+                .map(Self::cursor_strings)
+                .max()
+                .unwrap_or(CursorStrings::Ordinary)
+        };
         match self.0.as_ref() {
-            DependencyAuthority::Canonical { ordinary, .. } => ordinary.is_some(),
+            DependencyAuthority::Canonical { cursor_strings, .. } => *cursor_strings,
             DependencyAuthority::WithDeltas { base, deltas } => {
-                base.is_ordinary_cursor_source()
-                    && deltas.iter().all(Self::is_ordinary_cursor_source)
+                base.cursor_strings().max(most(deltas))
             }
-            DependencyAuthority::PreparedRows { .. } => true,
-            DependencyAuthority::PreparedUnion(parts) => {
-                parts.iter().all(Self::is_ordinary_cursor_source)
-            }
+            DependencyAuthority::PreparedRows { .. } => CursorStrings::Ordinary,
+            DependencyAuthority::PreparedUnion(parts) => most(parts),
             DependencyAuthority::FrameOnly { previous, fresh } => {
-                previous.is_ordinary_cursor_source() && fresh.is_ordinary_cursor_source()
+                previous.cursor_strings().max(fresh.cursor_strings())
             }
         }
     }
@@ -206,8 +225,22 @@ impl CursorSourceDependencies {
     /// ordinary cursor sources allow moved-point reconstruction. This proof
     /// applies only while all underlying reads remain unchanged.
     pub(crate) fn ordinary_cursor_source_proof(&self) -> Option<OrdinaryCursorSourceProof> {
-        (self.is_ordinary_cursor_source() && self.unchanged())
-            .then_some(OrdinaryCursorSourceProof(()))
+        self.ordinary_cursor_source_proof_at(|| false)
+    }
+
+    /// Like [`Self::ordinary_cursor_source_proof`], for one position of point.
+    /// `outranks_strings` tells whether the row of point rules out a string
+    /// whose `cursor` property is not an integer.
+    pub(crate) fn ordinary_cursor_source_proof_at(
+        &self,
+        outranks_strings: impl FnOnce() -> bool,
+    ) -> Option<OrdinaryCursorSourceProof> {
+        let ordinary = match self.cursor_strings() {
+            CursorStrings::Ordinary => true,
+            CursorStrings::YieldToPointGlyph => outranks_strings(),
+            CursorStrings::SelectionRequired => false,
+        };
+        (ordinary && self.unchanged()).then_some(OrdinaryCursorSourceProof(()))
     }
     /// Preserve a prepared page producer's original evidence and leases. This
     /// does not recapture or rebase dependencies when a cached page is selected.
@@ -352,7 +385,7 @@ impl Capture {
                 strings: rustc_hash::FxHashSet::default(),
                 face_collections: rustc_hash::FxHashSet::default(),
                 state: if owner_present {
-                    CaptureState::Ordinary
+                    CaptureState::Complete(CursorStrings::Ordinary)
                 } else {
                     CaptureState::Incomplete
                 },
@@ -379,7 +412,7 @@ impl Capture {
     pub(crate) fn is_ordinary(&self) -> bool {
         ACTIVE.with(|active| {
             active.borrow().as_ref().is_some_and(|observation| {
-                observation.state == CaptureState::Ordinary
+                observation.state == CaptureState::Complete(CursorStrings::Ordinary)
                     && observation
                         .reads
                         .as_ref()
@@ -404,17 +437,16 @@ impl Capture {
             return None;
         }
         let observation = ACTIVE.with(|active| active.borrow_mut().take())?;
-        if observation.state == CaptureState::Incomplete {
+        let CaptureState::Complete(cursor_strings) = observation.state else {
             return None;
-        }
+        };
         Some(CursorSourceDependencies(Rc::new(
             DependencyAuthority::Canonical {
                 reads: observation.reads?,
                 _roots: observation.roots,
                 strings: observation.strings,
                 face_collections: observation.face_collections,
-                ordinary: (observation.state == CaptureState::Ordinary)
-                    .then_some(OrdinaryCursorSourceProof(())),
+                cursor_strings,
             },
         )))
     }
@@ -572,7 +604,7 @@ pub(crate) fn string_properties(
     value: Value,
     scope: &StringSourceRootScope,
 ) -> StringPropertySnapshot {
-    let mut requires_selection = false;
+    let mut cursor_strings = CursorStrings::Ordinary;
     let properties = observe_projection(value, || {
         // Rooted callers keep the originating evaluator active throughout
         // this synchronous capture. Retirement violates that caller contract;
@@ -588,26 +620,44 @@ pub(crate) fn string_properties(
         }
         // Observe the ORIGINAL interval lookup while its collection scope is
         // active. Category-derived behavior remains conservatively unproven.
-        requires_selection = properties.as_ref().is_some_and(|props| {
-            props.has_any_non_nil_property_in_char_range(
-                neovm_core::buffer::CharRange::new(
-                    neovm_core::buffer::CharPos0::ZERO,
-                    neovm_core::buffer::CharPos0::new(chars),
-                ),
-                &[Value::symbol("cursor"), Value::symbol("category")],
-            )
-        });
+        if let Some(props) = properties.as_ref() {
+            cursor_strings = string_cursor_properties(props, chars);
+        }
         properties
     });
-    if requires_selection {
+    if cursor_strings != CursorStrings::Ordinary {
         ACTIVE.with(|active| {
             if let Some(observation) = active.borrow_mut().as_mut() {
                 assert_not_in_host_service_turn();
-                if observation.state == CaptureState::Ordinary {
-                    observation.state = CaptureState::SourceSelectionRequired;
+                if let CaptureState::Complete(seen) = &mut observation.state {
+                    *seen = cursor_strings.max(*seen);
                 }
             }
         });
     }
     properties
+}
+
+fn string_cursor_properties(props: &TextPropertyReadView, chars: usize) -> CursorStrings {
+    let whole = CharRange::new(CharPos0::ZERO, CharPos0::new(chars));
+    let cursor = Value::symbol("cursor");
+    if props.has_any_non_nil_property_in_char_range(whole, &[Value::symbol("category")]) {
+        return CursorStrings::SelectionRequired;
+    }
+    if !props.has_any_non_nil_property_in_char_range(whole, &[cursor]) {
+        return CursorStrings::Ordinary;
+    }
+    let mut position = CharPos0::ZERO;
+    loop {
+        if props
+            .get_property_at_char_pos(position, cursor)
+            .is_some_and(|value| value.is_fixnum())
+        {
+            return CursorStrings::SelectionRequired;
+        }
+        match props.next_single_property_change_after_char_pos(position, cursor) {
+            Some(next) if next > position && next < whole.end() => position = next,
+            _ => return CursorStrings::YieldToPointGlyph,
+        }
+    }
 }
