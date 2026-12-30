@@ -794,17 +794,16 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         position: DisplayRowPosition,
         kind: DisplayRowAppendKind,
     ) -> Option<f32> {
-        // Independent printable scalars cannot inspect or grow an earlier
-        // cluster. With an authoritative source pen their width can be probed
-        // by the canonical renderer on an empty row, avoiding a copy of the
-        // growing output row for every character. Tabs, contextual text,
-        // replacement items and row-tail-relative clients keep the full probe.
+        // Independent scalars cannot inspect or grow an earlier cluster. With
+        // an authoritative source pen their width can be probed by the
+        // canonical renderer on an empty row, avoiding a copy of the growing
+        // output row for every character. Tabs, contextual text, replacement
+        // items and row-tail-relative clients keep the full probe.
         if self.start_policy == DisplayRowAppendStartPolicy::SourcePosition
             && !item.layout.break_after_row
             && let DisplayItemKind::TextRun(run) = &item.kind
             && run.composition == crate::display_item::DisplayTextComposition::Independent
-            && run.text.len() == 1
-            && (b' '..=b'~').contains(&run.text.as_bytes()[0])
+            && is_one_printable_scalar(&run.text)
         {
             let prepared = self.prepare_item(item, position, kind);
             let (item, face_id, kind, position) = prepared.into_parts();
@@ -832,6 +831,11 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         self.measure_width_naturally(state, item, position, kind)
             .unwrap_or(fallback_width_px)
     }
+}
+
+fn is_one_printable_scalar(text: &str) -> bool {
+    let mut scalars = text.chars();
+    scalars.next().is_some_and(|scalar| !scalar.is_control()) && scalars.next().is_none()
 }
 
 fn append_synthetic_text_to_display_row<FS: crate::neovm_bridge::FaceServices>(

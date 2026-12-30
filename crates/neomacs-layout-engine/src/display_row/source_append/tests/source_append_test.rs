@@ -14221,7 +14221,7 @@ fn independent_source_width_probes_do_not_copy_preceding_glyphs() {
         .current_row_snapshot()
         .unwrap();
     SCRATCH_GLYPHS_COPIED.with(|count| count.set(0));
-    for ch in ' '..='~' {
+    for ch in (' '..='~').chain(['é', '─', 'λ']) {
         let item = DisplayItem::new(
             SourceSpan::synthetic(123, 0, 1),
             RenderFaceRef::FaceId(FaceId::new(7)),
@@ -14290,7 +14290,10 @@ fn independent_width_probe_matches_full_row_with_modifiers_and_context() {
                 break_after_row: false,
             },
         ] {
-            for ch in (' '..='~').chain(['\t', '中', '\u{301}']) {
+            for ch in (' '..='~').chain([
+                '\t', '\u{85}', 'é', '─', '●', '中', 'क', 'ﷺ', '😀', '\u{1f3fd}', '\u{301}',
+                '\u{200d}', '\u{fe0f}', '\u{a0}', '\u{ad}', '\u{e0a0}',
+            ]) {
                 let mut item = DisplayItem::new(
                     SourceSpan::synthetic(123, 0, 1),
                     RenderFaceRef::FaceId(active.face_id()),
