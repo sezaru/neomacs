@@ -1879,6 +1879,7 @@ pub(crate) fn skip_syntax_forward(
         buf,
         table,
         SkipSyntaxClasses::parse_str(syntax_chars),
+        buf.point_emacs_byte_pos(),
         limit,
         SyntaxProperties::Ignore,
     )
@@ -1888,6 +1889,7 @@ fn skip_syntax_forward_with_options(
     buf: &Buffer,
     table: &SyntaxTable,
     classes: SkipSyntaxClasses,
+    from: EmacsBytePos,
     limit: Option<usize>,
     props: SyntaxProperties<'_>,
 ) -> usize {
@@ -1901,7 +1903,7 @@ fn skip_syntax_forward_with_options(
     let mut chars = BufferChars::new(buf, accessible_chars.start());
     let accessible_char_start = accessible_chars.start().get();
     let accessible_len = accessible_chars.len().get();
-    let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(buf.point_emacs_byte_pos()))
+    let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(from))
         .saturating_sub(accessible_char_start);
 
     let char_limit = limit
@@ -7146,7 +7148,7 @@ pub fn builtin_backward_prefix_chars_in_buffers(
         );
         let is_prefix =
             entry.class == SyntaxClass::Quote || entry.flags.contains(SyntaxFlags::PREFIX);
-        if !is_prefix {
+        if !is_prefix || char_quoted_at_byte(buf, unit.start, min, &prop_cache) {
             break;
         }
         final_pos = unit.start;
@@ -7160,7 +7162,8 @@ pub fn builtin_backward_prefix_chars_in_buffers(
 /// How far a forward scan from FROM that needs text beyond WINDOW_END asks
 /// for syntax properties. Each request scans again from FROM, so the windows
 /// grow with the distance.
-fn next_propertize_target(from: usize, window_end: usize) -> usize {
+#[doc(hidden)]
+pub fn next_propertize_target(from: usize, window_end: usize) -> usize {
     window_end
         .saturating_add(2)
         .saturating_add(window_end.saturating_sub(from) / 4)
@@ -8315,52 +8318,48 @@ pub fn builtin_skip_syntax_forward_2<H: TextHost>(
         expect_skip_syntax_args("skip-syntax-forward", eval.buffers(), &args)?;
     let honor = parse_sexp_lookup_properties_enabled(eval);
 
-    let (old_pt, limit_byte) = {
+    let (old_pt, from, limit_byte, limit_char, end_char) = {
         let buf = eval
             .buffers()
             .current_buffer()
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        let accessible = buf.accessible_char_region();
+        let end = accessible.end().get();
         (
             buf.point_emacs_byte_pos(),
+            buf.point_char_pos().get(),
             limit.map(|raw| lisp_pos_to_byte(buf, LispCharPos1::new(raw)).get()),
+            limit.map_or(end, |raw| {
+                usize::try_from(raw - 1).map_or(0, |at| at.clamp(accessible.start().get(), end))
+            }),
+            end,
         )
     };
+    if from >= limit_char {
+        return Ok(Value::fixnum(0));
+    }
 
     let new_pos = if honor {
-        // GNU's skip_syntax propertizes LAZILY as the scan advances
-        // (parse_sexp_propertize stops at charpos + 1). The Rust scanner
-        // cannot run re-entrant Lisp mid-scan, so scan in bounded windows:
-        // propertize one window ahead, scan within it, and continue only when
-        // the whole window was consumed. Propertizing to the (often ZV)
-        // limit up front made a no-op `(skip-syntax-forward " ")` after an
-        // edit re-propertize the entire buffer tail: O(buffer) per call.
-        const SYNTAX_PROPERTIZE_WINDOW_CHARS: usize = 500;
+        // GNU asks for the properties of one more character each time the scan
+        // gets to the end of the text that has them. Lisp cannot run inside
+        // the scanner here, so it stops there and goes on after the call.
         let current_id = eval
             .buffers()
             .current_buffer_id()
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        let mut at = from;
+        let mut at_byte = old_pt;
         let mut stop;
         loop {
-            let (window_end_char, window_end_byte, final_limit_byte) = {
-                let buf = eval
-                    .buffers()
-                    .get(current_id)
-                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-                let from_char = buf.point_char_pos().get();
-                let accessible_end_char = buf.accessible_char_region().end().get();
-                let window_end_char =
-                    (from_char + SYNTAX_PROPERTIZE_WINDOW_CHARS).min(accessible_end_char);
-                let window_end_byte = buf
-                    .char_pos_to_emacs_byte_pos_clamped(neovm_edit::buffer::CharPos0::new(
-                        window_end_char,
-                    ))
-                    .get();
-                let final_limit_byte =
-                    limit_byte.unwrap_or_else(|| buf.accessible_emacs_byte_region().end().get());
-                (window_end_char, window_end_byte, final_limit_byte)
-            };
-            let window_end_byte = window_end_byte.min(final_limit_byte);
-            maybe_syntax_propertize_for_scan(eval, window_end_char.saturating_add(1))?;
+            maybe_syntax_propertize_for_scan(eval, at.saturating_add(2))?;
+            let frontier = syntax_propertize_frontier_for_scan(eval, at, end_char);
+            let window_end = frontier.min(limit_char);
+            let window_end_byte = eval
+                .buffers()
+                .get(current_id)
+                .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
+                .char_pos_to_emacs_byte_pos_clamped(neovm_edit::buffer::CharPos0::new(window_end))
+                .get();
             // Re-snapshot per window: propertizing ran Lisp, which may have
             // changed a category symbol's plist or the control variables.
             let props = SyntaxProperties::for_scan_with_symbols(
@@ -8378,16 +8377,19 @@ pub fn builtin_skip_syntax_forward_2<H: TextHost>(
                 buf,
                 &table,
                 syntax_chars,
+                at_byte,
                 Some(window_end_byte),
                 props,
             );
-            if stop < window_end_byte || window_end_byte >= final_limit_byte {
+            if stop < window_end_byte || window_end < frontier || window_end >= end_char {
                 break;
             }
-            // The scan consumed the whole window: advance and continue.
-            let _ = eval
-                .buffers_view_mut()
-                .goto_buffer_emacs_byte_pos(current_id, EmacsBytePos::new(window_end_byte));
+            if window_end >= limit_char {
+                maybe_syntax_propertize_for_scan(eval, window_end.saturating_add(2))?;
+                break;
+            }
+            at = window_end;
+            at_byte = EmacsBytePos::new(window_end_byte);
         }
         stop
     } else {
@@ -8400,6 +8402,7 @@ pub fn builtin_skip_syntax_forward_2<H: TextHost>(
             buf,
             &table,
             syntax_chars,
+            old_pt,
             limit_byte,
             SyntaxProperties::Ignore,
         )
@@ -8442,15 +8445,20 @@ pub fn builtin_skip_syntax_backward_2<H: TextHost>(
     let (syntax_chars, limit) =
         expect_skip_syntax_args("skip-syntax-backward", eval.buffers(), &args)?;
     let honor = parse_sexp_lookup_properties_enabled(eval);
-    if honor {
-        let target = eval
+    let from = {
+        let buf = eval
             .buffers()
             .current_buffer()
-            .map(|buf| buf.point_char_pos().get())
-            .unwrap_or(0);
-        if target > 0 {
-            maybe_syntax_propertize_for_scan(eval, target)?;
+            .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        let from = buf.point_char_pos().get();
+        let start = buf.accessible_char_region().start().get();
+        if from <= start || limit.is_some_and(|raw| from as i64 <= raw - 1) {
+            return Ok(Value::fixnum(0));
         }
+        from
+    };
+    if honor {
+        maybe_syntax_propertize_for_scan(eval, from.saturating_add(1))?;
     }
 
     let props = SyntaxProperties::for_scan_with_symbols(

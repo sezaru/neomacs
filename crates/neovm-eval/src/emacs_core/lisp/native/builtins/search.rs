@@ -2671,10 +2671,18 @@ fn builtin_looking_at_2_once(
             word_boundary,
             syntax_properties,
         );
+        // An attempt that reads past the frontier runs again, so its match data
+        // does not count.
+        let mut attempt = None;
+        let provisional = frontier.is_some();
         if let Some(frontier) = frontier {
             match_context = match_context.with_frontier(frontier);
         }
-        let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
+        let match_data = (!inhibit_changing).then_some(if provisional {
+            &mut attempt
+        } else {
+            &mut eval.match_data
+        });
         let result = builtin_looking_at_with_state_and_syntax_properties(
             match_context,
             &eval.edit.buffers,
@@ -2690,6 +2698,9 @@ fn builtin_looking_at_2_once(
             && lazy.advance(&eval.edit.buffers, byte)
         {
             continue;
+        }
+        if attempt.is_some() {
+            eval.match_data = attempt;
         }
         return result;
     }

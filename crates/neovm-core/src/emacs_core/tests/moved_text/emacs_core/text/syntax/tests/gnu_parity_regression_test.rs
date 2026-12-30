@@ -609,6 +609,149 @@ fn skip_syntax_backward_prepares_and_reads_syntax_table_properties() {
 }
 
 #[test]
+fn skip_syntax_asks_only_for_the_properties_it_reads_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (let* ((original (symbol-function 'internal--syntax-propertize))
+               (calls nil)
+               (run
+                (lambda (text done body)
+                  (with-temp-buffer
+                    (insert text)
+                    (setq-local parse-sexp-lookup-properties t)
+                    (setq syntax-propertize--done done)
+                    (setq calls nil)
+                    (list (funcall body) (point) (reverse calls))))))
+          (unwind-protect
+              (progn
+                (fset 'internal--syntax-propertize
+                      (lambda (to)
+                        (setq calls (cons to calls))
+                        (let ((at (max 1 syntax-propertize--done)))
+                          (while (< at to)
+                            (if (eq (char-after at) ?X)
+                                (put-text-property at (1+ at) 'syntax-table '(0)))
+                            (setq at (1+ at))))
+                        (setq syntax-propertize--done to)))
+                (list
+                 (funcall run "a\n\nb\n" 3 (lambda () (goto-char 3) (skip-syntax-forward " " 3)))
+                 (funcall run "a\n\nb\n" 3 (lambda () (goto-char 3) (skip-syntax-forward " " 1)))
+                 (funcall run "a\n\nb\n" 3 (lambda () (goto-char 3) (skip-syntax-forward " ")))
+                 (funcall run "a\n  b\n" 3 (lambda () (goto-char 3) (skip-syntax-forward " " 5)))
+                 (funcall run "a\n  b\n" 5 (lambda () (goto-char 3) (skip-syntax-forward " " 5)))
+                 (funcall run "a\n  b\n" 6 (lambda () (goto-char 3) (skip-syntax-forward " " 5)))
+                 (funcall run "a XX  X" 1 (lambda () (goto-char 2) (skip-syntax-forward " ")))
+                 (funcall run "a XX  X" 1 (lambda () (goto-char 8) (skip-syntax-forward " ")))
+                 (funcall run "a XX b" 4 (lambda () (goto-char 6) (skip-syntax-backward " ")))
+                 (funcall run "a XX b" 5 (lambda () (goto-char 6) (skip-syntax-backward " ")))
+                 (funcall run "a XX b" 6 (lambda () (goto-char 6) (skip-syntax-backward " ")))
+                 (funcall run "a XX b" 4 (lambda () (goto-char 6) (skip-syntax-backward " " 6)))
+                 (funcall run "a XX b" 4 (lambda () (goto-char 6) (skip-syntax-backward " " 7)))
+                 (funcall run "a XX b" -1 (lambda () (goto-char 1) (skip-syntax-backward " ")))
+                 (funcall run "a''b" 2 (lambda () (goto-char 4) (backward-prefix-chars)))
+                 (funcall run "a''b" 4 (lambda () (goto-char 4) (backward-prefix-chars)))
+                 (funcall run "a''b" -1 (lambda () (goto-char 1) (backward-prefix-chars)))))
+            (fset 'internal--syntax-propertize original)))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK ((0 3 nil) (0 3 nil) (1 4 (4 5)) (2 5 (4 5 6)) (2 5 (6)) (2 5 nil) \
+         (6 8 (3 4 5 6 7 8)) (0 8 nil) (-2 4 (6)) (-1 5 (6)) (-1 5 nil) (0 6 nil) \
+         (0 6 nil) (0 1 nil) (nil 4 (4)) (nil 4 nil) (nil 1 nil))"
+    );
+}
+
+#[test]
+fn scans_put_on_the_properties_they_read_before_they_answer_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (let* ((original (symbol-function 'internal--syntax-propertize))
+               (run
+                (lambda (text done at body)
+                  (with-temp-buffer
+                    (insert text)
+                    (setq-local parse-sexp-lookup-properties t)
+                    (setq syntax-propertize--done done)
+                    (goto-char at)
+                    (set-match-data nil)
+                    (list (funcall body) (point)
+                          (and (match-beginning 0) (match-end 0)))))))
+          (unwind-protect
+              (progn
+                (fset 'internal--syntax-propertize
+                      (lambda (to)
+                        (let ((at (max 1 syntax-propertize--done)))
+                          (while (< at to)
+                            (let ((prop (assq (char-after at)
+                                              '((?X . (0)) (?Y . (14))))))
+                              (if prop
+                                  (put-text-property at (1+ at) 'syntax-table (cdr prop))))
+                            (setq at (1+ at))))
+                        (setq syntax-propertize--done to)))
+                (list
+                 (funcall run "aaXbb cc" 1 1 (lambda () (forward-word 1)))
+                 (funcall run "aaXbb cc" 1 1 (lambda () (forward-word 3)))
+                 (funcall run "aaXbb cc" 1 1 (lambda () (forward-word 4)))
+                 (funcall run "aaXbb cc" 1 9 (lambda () (forward-word -2)))
+                 (funcall run "aaXbb cc" 3 4 (lambda () (forward-word -1)))
+                 (funcall run "aaX" 3 4 (lambda () (forward-word -1)))
+                 (funcall run "XXX" 1 1 (lambda () (forward-word 1)))
+                 (funcall run "aXb" 1 1 (lambda () (looking-at "\\sw+b")))
+                 (funcall run "aXb" 1 1 (lambda () (looking-at "\\sw+\\s-")))
+                 (funcall run "aXb" 1 1 (lambda () (looking-at "\\sw+")))
+                 (funcall run "a YbY" 1 6 (lambda () (forward-comment -1)))
+                 (funcall run "a X X" 1 6 (lambda () (forward-comment -1)))
+                 (funcall run "a YbY" 1 3 (lambda () (forward-comment 1)))
+                 (funcall run "a (X)" 1 3 (lambda () (forward-sexp 1)))
+                 (funcall run "a XbX" 5 6 (lambda () (skip-syntax-backward " ")))))
+            (fset 'internal--syntax-propertize original)))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK ((t 3 nil) (t 9 nil) (nil 9 nil) (t 4 nil) (t 1 nil) (t 1 nil) (nil 4 nil) \
+         (nil 1 nil) (t 1 3) (t 1 2) (t 3 nil) (nil 2 nil) (t 6 nil) (nil 6 nil) (-1 5 nil))"
+    );
+}
+
+#[test]
+fn backward_prefix_chars_stops_at_a_quoted_character_and_reads_properties() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (let ((run (lambda (text at from)
+                     (with-temp-buffer
+                       (emacs-lisp-mode)
+                       (insert text)
+                       (narrow-to-region from (point-max))
+                       (goto-char at)
+                       (backward-prefix-chars)
+                       (point)))))
+          (list (funcall run "'`,@foo" 5 1)
+                (funcall run "\\'foo" 3 1)
+                (funcall run "\\\\'foo" 4 1)
+                (funcall run "a\\''foo" 5 1)
+                (funcall run "?'foo" 3 1)
+                (funcall run "''foo" 3 2)
+                (funcall run "''foo" 2 2)
+                (with-temp-buffer
+                  (insert "ab foo")
+                  (setq-local parse-sexp-lookup-properties t)
+                  (setq-local syntax-propertize-function
+                              (lambda (_beg _end)
+                                (put-text-property 2 4 'syntax-table '(6))))
+                  (goto-char 4)
+                  (backward-prefix-chars)
+                  (point))))
+        "#,
+    );
+    assert_eq!(result, "OK (1 3 3 4 2 2 2 2)");
+}
+
+#[test]
 fn modify_syntax_entry_adds_underscore_to_word_class() {
     crate::test_utils::init_test_tracing();
     let (mut ctx, _) = ctx_with_buffer("foo_bar baz");

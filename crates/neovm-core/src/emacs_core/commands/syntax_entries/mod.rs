@@ -7,18 +7,18 @@
 //! TextHost-generic helpers.  The registered subrs are unchanged: the
 //! world_subr! declarations stay in `subrs/mod.rs`.
 
-use crate::buffer::CharPos0;
+use crate::buffer::{CharPos0, EmacsBytePos};
 use crate::emacs_core::eval::VariableView;
 use crate::emacs_core::syntax::{
     BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties, SyntaxTable,
     buffer_byte_to_lisp_pos, buffer_char_to_emacs_byte_pos,
     builtin_backward_prefix_chars_in_buffers, expect_forward_comment_count,
     forward_comment_backward_step, forward_comment_in_buffers, forward_comment_scan_in_buffer,
-    forward_word_with_options, maybe_syntax_propertize_for_scan,
+    forward_word_with_options, maybe_syntax_propertize_for_scan, next_propertize_target,
     parse_sexp_lookup_properties_enabled, resolve_backward_comment_lossage_from_start,
     syntax_propertize_frontier_for_scan, word_boundary_table_active, word_motion_with_table,
 };
-use neovm_value::error::{EvalResult, LispCondition, signal};
+use neovm_value::error::{EvalResult, Flow, LispCondition, signal};
 use neovm_value::intern::intern;
 use neovm_value::value::{Value, ValueKind};
 
@@ -119,16 +119,7 @@ pub(crate) fn builtin_forward_comment(
     }
 
     if honor {
-        // count <= 0: the scan only reads at or before point.
-        let target = eval
-            .edit
-            .buffers
-            .current_buffer()
-            .map(|buf| buf.point_char_pos().get())
-            .unwrap_or(0);
-        if target > 0 {
-            maybe_syntax_propertize_for_scan(eval, target)?;
-        }
+        propertize_before_point(eval)?;
     }
 
     if count < 0 {
@@ -159,6 +150,79 @@ pub(crate) fn builtin_forward_comment(
         props,
         policy.comment_end_escape(),
     )
+}
+
+/// Put on the properties a backward scan from point reads: those of the
+/// character before point, if there is one, and of all text before it.
+fn propertize_before_point(eval: &mut super::eval::Context) -> EvalResult {
+    let Some(buf) = eval.edit.buffers.current_buffer() else {
+        return Ok(Value::NIL);
+    };
+    let point = buf.point_char_pos();
+    if point <= buf.accessible_char_region().start() {
+        return Ok(Value::NIL);
+    }
+    maybe_syntax_propertize_for_scan(eval, point.get().saturating_add(1))
+}
+
+/// The plain syntax scan of `forward-word`, with the properties it reads put on
+/// first. The scan starts over after each call to Lisp.
+fn scan_words_lazily(
+    eval: &mut super::eval::Context,
+    count: i64,
+    honor: bool,
+) -> Result<(EmacsBytePos, bool), Flow> {
+    let no_buffer = || {
+        signal(
+            LispCondition::Error,
+            vec![Value::string("No current buffer")],
+        )
+    };
+    let (from, end_char) = {
+        let buf = eval.edit.buffers.current_buffer().ok_or_else(no_buffer)?;
+        (
+            buf.point_char_pos().get(),
+            buf.accessible_char_region().end().get(),
+        )
+    };
+    if honor && count <= 0 {
+        propertize_before_point(eval)?;
+    }
+    let ask_ahead = honor && count > 0;
+    let mut target = from.saturating_add(2);
+    let mut last_window_end = 0usize;
+    loop {
+        let mut window_end = end_char;
+        if ask_ahead {
+            maybe_syntax_propertize_for_scan(eval, target)?;
+            window_end = syntax_propertize_frontier_for_scan(eval, from, end_char);
+            if window_end <= last_window_end {
+                window_end = end_char;
+            }
+            last_window_end = window_end;
+        }
+        let props = SyntaxProperties::for_scan_with_symbols(
+            honor,
+            eval.variables(),
+            &eval.edit.buffers,
+            eval.symbol_mode(),
+        );
+        let buf = eval.edit.buffers.current_buffer().ok_or_else(no_buffer)?;
+        let table = SyntaxTable::for_buffer(buf);
+        let (to, completed) = forward_word_with_options(
+            buf,
+            &table,
+            count,
+            props,
+            super::builtins::search::current_word_boundary_lookup(eval),
+        );
+        if window_end >= end_char
+            || (completed && buf.emacs_byte_pos_to_char_pos_clamped(to).get() < window_end)
+        {
+            return Ok((to, completed));
+        }
+        target = next_propertize_target(from, window_end);
+    }
 }
 
 /// Extract `(nth n list)` for GNU `Fnth (make_fixnum (8), ppss)` in
@@ -311,6 +375,9 @@ pub(crate) fn builtin_backward_prefix_chars(
     args: &[Value],
 ) -> EvalResult {
     let honor = parse_sexp_lookup_properties_enabled(eval);
+    if honor && args.is_empty() {
+        propertize_before_point(eval)?;
+    }
     let symbol_mode = eval.symbol_mode();
     let (obarray, owner, mut buffers) = eval.variable_view_and_buffer_view_mut();
     let props = SyntaxProperties::for_scan_with_symbols(
@@ -365,28 +432,12 @@ pub(crate) fn builtin_forward_word(eval: &mut super::eval::Context, args: &[Valu
         .builtin_var_value(find_word_boundary_function_table_sym())
         .unwrap_or(Value::NIL);
     let (raw_byte, completed) = if word_boundary_table_active(&wbtable, eval.symbol_mode()) {
+        if honor {
+            scan_words_lazily(eval, count, honor)?;
+        }
         word_motion_with_table(eval, count, honor, wbtable)
     } else {
-        let props = SyntaxProperties::for_scan_with_symbols(
-            honor,
-            eval.variables(),
-            &eval.edit.buffers,
-            eval.symbol_mode(),
-        );
-        let buf = eval.edit.buffers.current_buffer().ok_or_else(|| {
-            signal(
-                LispCondition::Error,
-                vec![Value::string("No current buffer")],
-            )
-        })?;
-        let table = SyntaxTable::for_buffer(buf);
-        forward_word_with_options(
-            buf,
-            &table,
-            count,
-            props,
-            super::builtins::search::current_word_boundary_lookup(eval),
-        )
+        scan_words_lazily(eval, count, honor)?
     };
     let (orig_char, raw_char) = {
         let buf = eval.edit.buffers.current_buffer().ok_or_else(|| {
