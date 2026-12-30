@@ -526,7 +526,6 @@ fn fast_paths_bail_when_a_non_tick_layout_param_changes() {
         ("tab_width", |k| k.tab_width = 4),
         ("extra_line_spacing", |k| k.extra_line_spacing = 2.0),
         ("selective_display", |k| k.selective_display = 4),
-        ("selected", |k| k.selected = false),
         ("show_trailing_whitespace", |k| {
             k.show_trailing_whitespace = true
         }),

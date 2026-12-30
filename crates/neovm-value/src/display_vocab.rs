@@ -1689,6 +1689,10 @@ impl WindowLayoutVariable {
             | Self::TabBarButtonMargin
             | Self::TabBarButtonRelief
             | Self::ToolBarMap => DisplayVarBodyFingerprintMode::Excluded,
+            // The cursor is drawn over the rows, in its resolved shape.
+            Self::CursorInNonSelectedWindows | Self::CursorType => {
+                DisplayVarBodyFingerprintMode::Excluded
+            }
             // Chrome format variables: window body geometry depends only on
             // whether the bar is present (truthy vs nil). Their full format
             // trees often contain closures/lambdas and are tracked by
@@ -1729,8 +1733,6 @@ impl WindowLayoutVariable {
             | Self::BufferInvisibilitySpec
             | Self::CharPropertyAliasAlist
             | Self::CtlArrow
-            | Self::CursorInNonSelectedWindows
-            | Self::CursorType
             | Self::DefaultTextProperties
             | Self::DisplayFillColumnIndicator
             | Self::DisplayFillColumnIndicatorCharacter

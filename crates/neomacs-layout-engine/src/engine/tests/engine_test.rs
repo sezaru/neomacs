@@ -176,6 +176,9 @@ mod issue_828_mode_line_pixel_test;
 #[path = "wrapped_row_replay_test.rs"]
 mod wrapped_row_replay_test;
 
+#[path = "cursor_look_replay_test.rs"]
+mod cursor_look_replay_test;
+
 #[path = "scroll_behind_hidden_text_test.rs"]
 mod scroll_behind_hidden_text_test;
 

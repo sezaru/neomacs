@@ -2691,6 +2691,8 @@ fn chrome_reuse_context(
     crate::incremental_layout::ChromeReuseContext {
         chrome_dirty: prevent_optimizations
             || gnu_mode_line_due
+            || prev.key.selected != params.selected
+            || prev.key.cursor_role != params.cursor_role
             || evaluator.chrome_dirty().is_dirty(window_id),
         buffer_modified: evaluator
             .buffer_manager()
@@ -10084,7 +10086,12 @@ impl LayoutEngine {
             .retained_window_matrices
             .get(&wid)
             .is_some_and(|prev| prev.key.overlay_modified_tick == live_overlay_modified_tick);
+        let selection_unchanged = self
+            .retained_window_matrices
+            .get(&wid)
+            .is_some_and(|prev| prev.key.selected == params.selected);
         overlay_tick_unchanged
+            && selection_unchanged
             && accepted_display_when.is_some_and(|retention| {
                 retention.record == crate::display_when::DisplayWhenRecord::Known
                     && retention.mode_line_generation == evaluator.chrome_dirty().all_generation()
@@ -12842,14 +12849,19 @@ impl LayoutEngine {
                 .as_ref()
                 .is_some_and(|sources| sources.can_replay() && sources.unchanged());
             if sources_current {
-                let cursor_only_replay = cursor_only_replay.map(|mut replay| {
-                    replay.ordinary_cursor_source = previous_sources.as_ref().and_then(|sources| {
-                        sources.ordinary_cursor_source_proof_at(|| {
-                            replay.point_outranks_string_cursors()
-                        })
+                let cursor_only_replay = cursor_only_replay
+                    .map(|mut replay| {
+                        replay.ordinary_cursor_source =
+                            previous_sources.as_ref().and_then(|sources| {
+                                sources.ordinary_cursor_source_proof_at(|| {
+                                    replay.point_outranks_string_cursors()
+                                })
+                            });
+                        replay
+                    })
+                    .filter(|replay| {
+                        !replay.redraws_cursor_in_place || replay.ordinary_cursor_source.is_some()
                     });
-                    replay
-                });
                 (cursor_only_replay, scroll_replay)
             } else {
                 (None, None)

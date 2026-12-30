@@ -213,6 +213,9 @@ pub struct WindowDelta {
     pub window_start_moved: bool,
     /// Vertical pixel scroll (`vscroll`) change, typed by shiftability.
     pub vscroll_change: VscrollChange,
+    /// The cursor has another shape, or the window was selected or deselected.
+    /// Every replay draws the cursor anew over the rows it keeps.
+    pub cursor_look_changed: bool,
     /// Anything else in the key: geometry, faces, display variables, the
     /// wrap and tab settings, selection. The catch-all is what makes a newly
     /// added field safe by default.
@@ -247,6 +250,10 @@ impl WindowDelta {
         // bitmap that moves only this counter is the same reuse until another
         // unaligned field wakes a full layout (xdisp.c:17098-17135).
         aligned.symbol_property_revision = curr.symbol_property_revision;
+        aligned.selected = curr.selected;
+        aligned.cursor_role = curr.cursor_role;
+        aligned.cursor_kind = curr.cursor_kind;
+        aligned.cursor_bar_width = curr.cursor_bar_width;
         Self {
             point_moved: prev.point != curr.point,
             text_changed: prev.chars_modified_tick != curr.chars_modified_tick
@@ -255,17 +262,21 @@ impl WindowDelta {
             overlays_changed: prev.overlay_digest != curr.overlay_digest,
             window_start_moved: prev.window_start != curr.window_start,
             vscroll_change,
+            cursor_look_changed: prev.selected != curr.selected
+                || prev.cursor_role != curr.cursor_role
+                || prev.cursor_kind != curr.cursor_kind
+                || prev.cursor_bar_width != curr.cursor_bar_width,
             other_changed: aligned != *curr,
         }
     }
 
     /// Nothing about this window changed at all -- not even point.
     pub fn is_still(self) -> bool {
-        !self.point_moved && self.only_point_moved_at_most()
+        !self.point_moved && !self.cursor_look_changed && self.only_point_moved_at_most()
     }
 
-    /// Nothing changed except possibly point: the retained body is verbatim
-    /// reusable.
+    /// Nothing changed except possibly the place and the look of the cursor:
+    /// the retained body is verbatim reusable.
     pub fn only_point_moved_at_most(self) -> bool {
         !self.text_changed
             && !self.properties_changed
@@ -1169,6 +1180,9 @@ pub struct CursorOnlyReplay {
     /// This also preserves explicit display-string `cursor` placement;
     /// reconstructing from buffer point would lose that semantic override.
     pub(crate) retained_cursor: Option<RetainedTextWindowCursor>,
+    /// The cursor keeps its place and changes its look. Its place is the one of
+    /// point only when no string asks for the cursor.
+    pub(crate) redraws_cursor_in_place: bool,
     /// Semantic selection survives unchanged placement independently of paint.
     pub(crate) retained_logical_cursor: Option<RetainedLogicalCursor>,
     /// Original complete-source evidence, refreshed by the engine at consumption.
@@ -2175,6 +2189,7 @@ impl RetainedWindowMatrix {
             return Err(CursorOnlyDecline::KeyMoved);
         }
         let point_moved = self.key.point != curr.point;
+        let cursor_look_changed = WindowDelta::between(&self.key, curr).cursor_look_changed;
         let point_dependency = curr.display_line_numbers.point_motion_body_dependency();
         let new_point = curr.point;
         let mut body_rows: Vec<(usize, MatrixRow)> = Vec::new();
@@ -2270,7 +2285,7 @@ impl RetainedWindowMatrix {
                 return Err(CursorOnlyDecline::EditTouchesViewport);
             }
         }
-        let retained_cursor = (self.key.point == curr.point)
+        let retained_cursor = (!point_moved && !cursor_look_changed)
             .then(|| {
                 self.presented_cursor
                     .clone()
@@ -2540,6 +2555,7 @@ impl RetainedWindowMatrix {
             chrome: None,
             chrome_memo: None,
             retained_cursor,
+            redraws_cursor_in_place: cursor_look_changed && !point_moved,
             retained_logical_cursor: if point_moved {
                 None
             } else {
