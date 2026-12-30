@@ -3805,6 +3805,9 @@ fn decode_via_euc(
     let g1 = resolved(spec.initial[1]);
     let g2 = resolved(spec.initial[2]);
     let g3 = resolved(spec.initial[3]);
+    use crate::emacs_core::coding::IsoFlag;
+    let single_shift = spec.flags.contains(IsoFlag::SingleShift);
+    let level_4 = spec.flags.contains(IsoFlag::Level4);
     decode_units(bytes, eol, move |unit, sink| {
         let b = unit.byte()?;
         if b < 0x80 {
@@ -3823,32 +3826,42 @@ fn decode_via_euc(
             _ => (&g1, 0),
         };
         let (register, width) = (slot.0, slot.1);
+        // GNU answers `invalid_code' for a byte that starts no character
+        // before it asks for another one, so such a byte at the end of a read
+        // does not wait for the next.
+        let starts_character = register.is_some()
+            && match b {
+                0x8E | 0x8F => single_shift,
+                0x80..=0x9F => false,
+                0xA0 | 0xFF => width == 1,
+                _ => true,
+            };
+        if !starts_character {
+            return invalid_code(unit, sink);
+        }
         let from = unit.start + shift_bytes;
         let rest = &unit.bytes[from.min(unit.bytes.len())..];
-        // `ONE_MORE_BYTE` has to succeed for every position byte of the
-        // register's charset (src/coding.c:5533-5538); a source that ends
-        // inside one leaves the whole character for the next read.
-        if rest.len() < width {
+        let Some(&lead) = rest.first() else {
             return Err(NoMoreSource);
-        }
-        // GNU checks each POSITION byte before it decodes the character
-        // (`decode_coding_iso_2022', src/coding.c:3895-3901): a C0 byte, a
-        // byte in the C1 hole 0x80..0x9F, or one whose high bit disagrees
-        // with the lead byte's is `invalid_code'. We decoded the pair
-        // regardless, so `0xC0 0x42' under euc-jp came out as ONE character
-        // where GNU emits 0xC0 as a raw byte and then decodes `B' normally.
-        //
-        // Restricted to a plain GR sequence: the byte after SS2/SS3 has its
-        // own rules (src/coding.c:3720-3742) which are not implemented here,
-        // and those rows already agree with GNU.
-        if shift_bytes == 0
-            && rest[1..width].iter().any(|&position| {
-                position < 0x20
-                    || (0x80..0xA0).contains(&position)
-                    || (b & 0x80) != (position & 0x80)
-            })
+        };
+        // The byte after a single shift: GL at level 4, GR otherwise.
+        if shift_bytes == 1
+            && (lead < 0x20 || (0x80..0xA0).contains(&lead) || (lead < 0x80) != level_4)
         {
             return invalid_code(unit, sink);
+        }
+        // Each position byte is checked as it is read (coding.c
+        // `decode_coding_iso_2022'): a C0 byte, a byte in the C1 hole, or one
+        // whose high bit disagrees with the lead's is `invalid_code'.
+        if rest.iter().take(width).skip(1).any(|&position| {
+            position < 0x20
+                || (0x80..0xA0).contains(&position)
+                || (lead & 0x80) != (position & 0x80)
+        }) {
+            return invalid_code(unit, sink);
+        }
+        if rest.len() < width {
+            return Err(NoMoreSource);
         }
         match decode_euc_register(slot.2.as_ref(), rest) {
             Some((ch, consumed)) => {

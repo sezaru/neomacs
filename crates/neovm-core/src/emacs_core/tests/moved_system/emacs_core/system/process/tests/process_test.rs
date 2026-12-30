@@ -23242,3 +23242,41 @@ fn gnutls_functions_accept_a_deleted_process_like_gnu() {
         "OK (nil 0 nil nil)"
     );
 }
+
+/// Expected values from GNU Emacs 31.2. A pty has no last block: only the
+/// bytes of a character that was cut stay behind when the process ends.
+#[cfg(unix)]
+#[test]
+fn euc_byte_that_starts_no_character_does_not_wait_for_the_next_read() {
+    crate::test_utils::init_test_tracing();
+    let form = r#"(list
+ (mapcar (lambda (bytes)
+           (list (append (decode-coding-string bytes 'euc-jp) nil)
+                 (append (decode-coding-string bytes 'euc-kr) nil)))
+         '("\216A" "\216\261" "\217\242\257" "\217A\244\242" "\217\200" "\217\242A"
+           "\200\216A" "\240\244\242" "\377\244\242" "\303\237"))
+ (mapcar (lambda (spec)
+           (let* ((out nil)
+                  (process
+                   (make-process :name "bytes" :connection-type 'pty :coding (car spec)
+                                 :command (list "sh" "-c" (concat "stty raw; printf " (cadr spec)))
+                                 :filter (lambda (_ text) (push text out))
+                                 :sentinel #'ignore)))
+             (while (accept-process-output process))
+             (append (apply #'concat (nreverse out)) nil)))
+         '((euc-jp "'a\\200'") (euc-jp "'a\\240'") (euc-jp "'a\\377'")
+           (euc-jp "'\\303\\251\\303\\237'") (euc-jp "'a\\217A'") (euc-jp "'a\\217\\242'")
+           (euc-jp "'a\\244'") (euc-kr "'a\\216'") (euc-kr "'a\\244'"))))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(form),
+        concat!(
+            "OK ((((4194190 65) (4194190 65)) ((65393) (4194190 4194225)) ",
+            "((728) (4194191 191)) ((4194191 65 12354) (4194191 65 12594)) ",
+            "((4194191 4194176) (4194191 4194176)) ((4194191 4194210 65) (4194191 4194210 65)) ",
+            "((4194176 4194190 65) (4194176 4194190 65)) ((4194208 12354) (4194208 12594)) ",
+            "((4194303 12354) (4194303 12594)) ((4194243 4194207) (4194243 4194207))) ",
+            "((97 4194176) (97 4194208) (97 4194303) (36799 4194243 4194207) ",
+            "(97 4194191 65) (97) (97) (97 4194190) (97)))"
+        )
+    );
+}
