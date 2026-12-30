@@ -269,6 +269,8 @@ pub struct PropertizeFrontier<'a> {
     pub(crate) byte: EmacsBytePos,
     /// Lowest byte at/after `byte` the matcher read syntax for, if any.
     pub(crate) crossed: &'a std::cell::Cell<Option<EmacsBytePos>>,
+    /// Where a search left off, when it may stop at such a read.
+    suspended: Option<&'a std::cell::Cell<Option<EmacsBytePos>>>,
 }
 
 impl PropertizeFrontier<'_> {
@@ -277,6 +279,17 @@ impl PropertizeFrontier<'_> {
         if abs >= self.byte && self.crossed.get().is_none_or(|seen| abs < seen) {
             self.crossed.set(Some(abs));
         }
+    }
+
+    fn suspend_search(&self, candidate: EmacsBytePos) -> bool {
+        let Some(suspended) = self.suspended else {
+            return false;
+        };
+        let crossed = self.crossed.get().is_some();
+        if crossed {
+            suspended.set(Some(candidate));
+        }
+        crossed
     }
 }
 
@@ -424,6 +437,14 @@ impl SyntaxLookup for BufferRegexpSyntaxLookup<'_> {
     fn syntax_read_limit(&self) -> usize {
         self.frontier.map_or(usize::MAX, |frontier| {
             frontier.byte.get().saturating_sub(self.input_start.get())
+        })
+    }
+
+    fn suspend_search(&self, pos: usize) -> bool {
+        self.frontier.is_some_and(|frontier| {
+            frontier.suspend_search(EmacsBytePos::new(
+                self.input_start.get().saturating_add(pos),
+            ))
         })
     }
 }
@@ -766,12 +787,17 @@ fn re_search_buffer_with_match_context(
         });
     }
     let ascii = crate::emacs_core::syntax::flat_ascii_syntax_table(&base.syntax_table);
+    let from = match_context
+        .frontier
+        .and_then(|frontier| frontier.suspended?.get())
+        .filter(|_| forward)
+        .unwrap_or(start);
     re_search_buffer_regexp_with_quit(
         buf,
         compiled,
         accessible,
         point,
-        start,
+        from,
         limit,
         forward,
         |input_start| buffer_regexp_syntax_lookup(buf, base, &ascii, input_start, match_context),
@@ -6972,7 +6998,21 @@ pub fn carrier_tls_fingerprint(h: &mut u64) {
 impl<'a> PropertizeFrontier<'a> {
     #[doc(hidden)]
     pub fn new(byte: EmacsBytePos, crossed: &'a std::cell::Cell<Option<EmacsBytePos>>) -> Self {
-        Self { byte, crossed }
+        Self {
+            byte,
+            crossed,
+            suspended: None,
+        }
+    }
+
+    /// End a search with the first candidate that failed after a read at or
+    /// past the frontier, and leave its position in `suspended`. A forward
+    /// search goes on from the position it finds there: no earlier candidate
+    /// matches.
+    #[doc(hidden)]
+    pub fn suspending(mut self, suspended: &'a std::cell::Cell<Option<EmacsBytePos>>) -> Self {
+        self.suspended = Some(suspended);
+        self
     }
 }
 

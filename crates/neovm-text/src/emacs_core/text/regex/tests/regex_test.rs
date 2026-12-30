@@ -3004,3 +3004,42 @@ fn a_cyclic_walk_over_a_full_search_pattern_cache_reuses_every_compilation() {
     assert!(Rc::ptr_eq(&compile(&patterns[1]), &first[1]));
     assert!(!Rc::ptr_eq(&compile(&patterns[0]), &first[0]));
 }
+
+#[test]
+fn a_search_goes_on_where_it_read_syntax_that_is_not_propertized() {
+    crate::test_utils::init_test_tracing();
+    let mut buf = literal_gap_test_buffer(&format!("{} <h1\n", "xb cd\n".repeat(1000)));
+    buf.goto_emacs_byte_pos(EmacsBytePos::new(0));
+    let pattern = LispString::from_utf8(r"\=b\|\s-*<h1");
+    let suspended = std::cell::Cell::new(None);
+    let entries = regex_emacs::matcher_entry_count();
+    let probe = |frontier| {
+        let crossed = std::cell::Cell::new(None);
+        let context = BufferRegexpMatchContext::new(
+            crate::emacs_core::syntax::SyntaxProperties::Ignore,
+            crate::emacs_core::regex_emacs::WordBoundaryLookup::default(),
+        )
+        .with_frontier(
+            PropertizeFrontier::new(EmacsBytePos::new(frontier), &crossed).suspending(&suspended),
+        );
+        let end = re_search_forward_lisp_with_posix_and_whitespace_into_with_quit(
+            &buf,
+            &pattern,
+            None,
+            true,
+            false,
+            false,
+            None,
+            context,
+            &mut SearchRegisters::default(),
+            &mut RegexQuitControl::default(),
+        )
+        .unwrap();
+        [end, crossed.get(), suspended.get()].map(|position| position.map(EmacsBytePos::get))
+    };
+    assert_eq!(probe(3001), [None, Some(3001), Some(3001)]);
+    assert_eq!(probe(4003), [None, Some(4003), Some(4003)]);
+    assert_eq!(probe(7000), [Some(6004), None, Some(4003)]);
+    let entries = regex_emacs::matcher_entry_count() - entries;
+    assert!(entries < 6100, "{entries} attempts for 6005 positions");
+}

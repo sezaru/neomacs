@@ -1821,7 +1821,7 @@ fn regexp_reads_after_match(
 /// point/match-data commit) records its first syntax read past
 /// `syntax-propertize--done`. A probe without one read only propertized text,
 /// and so will the committed search. Otherwise propertize past that read and
-/// probe again, each time ×4 further ahead.
+/// probe again from the candidate that made it, each time ×4 further ahead.
 #[allow(clippy::too_many_arguments)]
 fn propertize_for_regexp(
     eval: &mut super::eval::Context,
@@ -1839,6 +1839,7 @@ fn propertize_for_regexp(
     // each match anything more is work thrown away.
     let mut lookahead = 0usize;
     let mut previous_frontier = None;
+    let suspended = std::cell::Cell::new(None);
     loop {
         let frontier = AnchoredPropertize::frontier_byte(eval, true);
         if frontier.is_none() || frontier == previous_frontier {
@@ -1853,8 +1854,9 @@ fn propertize_for_regexp(
             syntax_properties,
         );
         if let Some(byte) = frontier {
-            match_context =
-                match_context.with_frontier(super::regex::PropertizeFrontier::new(byte, &crossed));
+            match_context = match_context.with_frontier(
+                super::regex::PropertizeFrontier::new(byte, &crossed).suspending(&suspended),
+            );
         }
         let pattern = expect_lisp_string(&args[0])?;
         let Some(buf) = eval.edit.buffers.current_buffer() else {

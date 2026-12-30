@@ -5707,6 +5707,11 @@ pub trait SyntaxLookup {
     fn syntax_read_limit(&self) -> usize {
         usize::MAX
     }
+
+    /// Whether to end the search whose candidate at `pos` just failed.
+    fn suspend_search(&self, _pos: usize) -> bool {
+        false
+    }
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -11621,6 +11626,7 @@ pub(crate) fn re_search_with_quit(
     // invocation's typed plan out of their path and out of DFA setup, then
     // select it once for all candidates that enter either matcher.
     let match_syntax = MatchSyntax::for_pattern(pattern, syntax);
+    let may_suspend = syntax.syntax_read_limit() != usize::MAX;
     let syntax = &match_syntax;
     let mut candidate_polls: u32 = 0;
     macro_rules! try_candidate {
@@ -11669,6 +11675,9 @@ pub(crate) fn re_search_with_quit(
                             return None;
                         }
                         if matcher_overflow_pending() {
+                            return None;
+                        }
+                        if may_suspend && syntax.lookup.suspend_search($pos) {
                             return None;
                         }
                         // A budgeted differential backtracker that gave up must
@@ -12429,6 +12438,7 @@ fn re_search_haystack<H: Haystack + ?Sized>(
     // invocation's typed plan out of their path and out of DFA setup, then
     // select it once for all candidates that enter either matcher.
     let match_syntax = MatchSyntax::for_pattern(pattern, syntax);
+    let may_suspend = syntax.syntax_read_limit() != usize::MAX;
     let syntax = &match_syntax;
     let mut candidate_polls: u32 = 0;
     macro_rules! try_candidate {
@@ -12492,6 +12502,9 @@ fn re_search_haystack<H: Haystack + ?Sized>(
                             return None;
                         }
                         if matcher_overflow_pending() {
+                            return None;
+                        }
+                        if may_suspend && syntax.lookup.suspend_search($pos) {
                             return None;
                         }
                         // A budgeted differential backtracker that gave up must
