@@ -3431,7 +3431,10 @@ fn display_run_at<'a, Vars: EditVariableRead<'a>>(
     // Compute the spec's column width (GNU `check_display_width`'s `width`).
     let mut width = if let Some(disp_str) = display.as_lisp_string() {
         // `display` STRING -> its display columns.
-        lisp_string_display_columns(disp_str)
+        lisp_string_display_columns(
+            disp_str,
+            TabWidth::from(buf.slots[crate::buffer::buffer::BUFFER_SLOT_TAB_WIDTH.index()]),
+        )
     } else if is_space_spec {
         // `(space ...)` spec -> evaluate the `:width`/`:relative-width`/`:align-to`
         // keywords. A spec with no width-bearing keyword leaves the char at its
@@ -3577,21 +3580,30 @@ fn composition_run_at<'a, Vars: EditVariableRead<'a>>(
 }
 
 /// Total display columns of a Lisp string (sum of per-character display widths).
-fn lisp_string_display_columns(text: &LispString) -> usize {
+/// GNU `Fstring_width` without a display table.
+fn lisp_string_display_columns(text: &LispString, tab_width: TabWidth) -> usize {
+    let width = |code: u32, other: fn(u32) -> usize| match code {
+        9 => tab_width.get(),
+        10 => 0,
+        0..=0x1f | 0x7f => 2,
+        _ => other(code),
+    };
     let mut total = 0usize;
     if text.is_multibyte() {
         let bytes = text.as_bytes();
         let mut pos = 0usize;
         while pos < bytes.len() {
             let (code, len) = neovm_value::emacs_char::string_char(&bytes[pos..]);
-            total += char::from_u32(code.code())
-                .map(neovm_value::emacs_char::char_width)
-                .unwrap_or(1);
+            total += width(code.code(), |code| {
+                char::from_u32(code)
+                    .map(neovm_value::emacs_char::char_width)
+                    .unwrap_or(1)
+            });
             pos += len;
         }
     } else {
         for &b in text.as_bytes() {
-            total += raw_unibyte_display_width(b);
+            total += width(u32::from(b), |code| raw_unibyte_display_width(code as u8));
         }
     }
     total
@@ -4245,13 +4257,37 @@ fn scan_for_column<H: EditHost>(
         width
     }
 
+    /// Where a run ending at `run_end` leaves the scan, and where the line then
+    /// ends: a run that covers the newline joins the next line to this one.
+    fn past_run<H: EditHost>(
+        host: &mut H,
+        buffer_id: crate::buffer::BufferId,
+        target: ColumnTarget,
+        run_end: usize,
+        end: usize,
+    ) -> (usize, usize) {
+        match target {
+            ColumnTarget::Column(_) if run_end > end => {
+                let line_end = host.edit_and_vars().0.buffers.get(buffer_id).map(|buf| {
+                    let zv = buf.accessible_emacs_byte_region().end();
+                    buf.next_newline_emacs_byte(EmacsBytePos::new(run_end).min(zv), zv)
+                        .unwrap_or(zv)
+                        .get()
+                });
+                let line_end = line_end.unwrap_or(end);
+                (run_end.min(line_end), line_end)
+            }
+            _ => (run_end.min(end), end),
+        }
+    }
+
     let (end_byte, goal) = match target {
         ColumnTarget::Position(pos) => (Some(pos), usize::MAX),
         ColumnTarget::Column(goal) => (None, goal.get()),
     };
     let control_rendering = std::cell::OnceCell::new();
     let mut character_widths = None;
-    let (mut scan, end, tab_width, line_end_policy, encoding) = {
+    let (mut scan, mut end, zv, tab_width, line_end_policy, encoding) = {
         let (edit, _vars) = host.edit_and_vars();
         let buf = edit.buffers.get(buffer_id).ok_or_else(|| {
             signal(
@@ -4294,6 +4330,7 @@ fn scan_for_column<H: EditHost>(
         (
             bol_emacs_byte(buf, anchor).get(),
             end,
+            zv.get(),
             TabWidth::from(buf.slots[crate::buffer::buffer::BUFFER_SLOT_TAB_WIDTH.index()]),
             line_end_policy,
             if buf.get_multibyte() {
@@ -4380,15 +4417,24 @@ fn scan_for_column<H: EditHost>(
     let mut next_display_probe = if display_possible { scan } else { end };
     let mut next_composition_probe = if composition_possible { scan } else { end };
 
-    while scan < end {
-        if scan >= next_invisible_probe {
+    loop {
+        // A property on the newline can take the line past it.
+        if scan >= end
+            && (matches!(target, ColumnTarget::Position(_))
+                || scan >= zv
+                || !(invisible_possible || display_possible))
+        {
+            break;
+        }
+        let at_newline = scan >= end;
+        if at_newline || scan >= next_invisible_probe {
             if let Some(next_visible) =
                 host.invisible_source_run_end(buffer_id, scan, InvisibleRunContext::ColumnScan)?
                 && next_visible > scan
             {
                 count_column_scan_character();
-                scan = next_visible.min(end);
-                if scan >= end {
+                (scan, end) = past_run(host, buffer_id, target, next_visible, end);
+                if scan >= zv {
                     break;
                 }
                 next_invisible_probe = scan;
@@ -4412,7 +4458,7 @@ fn scan_for_column<H: EditHost>(
         // `current_column_1` / `Fmove_to_column` consult `display` specs via
         // `check_display_width`). Advance by the spec's display width over the
         // whole property/overlay run, atomically (no splitting a display run).
-        if scan >= next_display_probe {
+        if at_newline || scan >= next_display_probe {
             let display_run = {
                 let (edit, vars) = host.edit_and_vars();
                 display_run_at(vars, &edit.buffers, buffer_id, scan, column)
@@ -4425,7 +4471,7 @@ fn scan_for_column<H: EditHost>(
                 previous_column = column;
                 previous_code = None;
                 column = column.saturating_add(disp_width);
-                scan = run_end_byte.min(end);
+                (scan, end) = past_run(host, buffer_id, target, run_end_byte, end);
                 next_display_probe = scan;
                 continue;
             }
@@ -4436,6 +4482,10 @@ fn scan_for_column<H: EditHost>(
                 display_sym,
                 end,
             );
+        }
+
+        if at_newline {
+            break;
         }
 
         // A `composition` property lays its covered characters out as the
@@ -4452,7 +4502,7 @@ fn scan_for_column<H: EditHost>(
                 previous_column = column;
                 previous_code = None;
                 column = column.saturating_add(comp_width);
-                scan = comp_end.min(end);
+                (scan, end) = past_run(host, buffer_id, target, comp_end, end);
                 next_composition_probe = scan;
                 continue;
             }

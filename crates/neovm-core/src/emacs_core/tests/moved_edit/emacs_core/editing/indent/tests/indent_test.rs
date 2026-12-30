@@ -993,6 +993,52 @@ fn move_to_column_stops_at_overlay_display_run_end() {
     assert_eq!(crate::emacs_core::print::print_value(&v), "(3 5)");
 }
 
+/// Text hidden or replaced together with its newline joins the next line to this
+/// one. The expected values are GNU Emacs 31's.
+#[test]
+fn move_to_column_goes_on_after_a_covered_newline() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    for (property, start, end, columns, expected) in [
+        ("'(invisible t)", 4, 11, "(10)", "((3 11))"),
+        ("'(invisible t)", 4, 12, "(10 5)", "((7 16) (5 14))"),
+        ("'(invisible t)", 3, 11, "(10 2)", "((2 11) (2 11))"),
+        ("'(invisible t)", 4, 7, "(10 5 3)", "((7 11) (5 9) (3 7))"),
+        ("'(display \"xx\")", 4, 5, "(10 4)", "((10 10) (5 5))"),
+        ("'(display \"xx\n\")", 1, 5, "(10 1)", "((8 11) (2 5))"),
+        (
+            "'(display \"xx\n\")",
+            1,
+            9,
+            "(10 1 4)",
+            "((4 11) (2 9) (4 11))",
+        ),
+        (
+            "'(display (space :align-to 5))",
+            3,
+            9,
+            "(10 1 6)",
+            "((7 11) (1 2) (6 10))",
+        ),
+    ] {
+        let form = format!(
+            r#"(with-temp-buffer
+                 (insert "abc\nhidden\nnext\n")
+                 (add-text-properties {start} {end} {property})
+                 (mapcar (lambda (column)
+                           (goto-char 1)
+                           (list (move-to-column column) (point)))
+                         '{columns}))"#
+        );
+        let value = ev.eval_str(&form).expect("eval");
+        assert_eq!(
+            crate::emacs_core::print::print_value(&value),
+            expected,
+            "{form}"
+        );
+    }
+}
+
 /// A per-character display scan must resolve its well-known symbol names once,
 /// not on every advance. `display_advance_at` and the property probes it runs
 /// per display stop (`display_run_at`, `composition_run_at` ->
