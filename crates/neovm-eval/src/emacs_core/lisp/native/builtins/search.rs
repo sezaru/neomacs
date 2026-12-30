@@ -1703,13 +1703,10 @@ fn propertize_for_forward_regexp(
     region_end_char: usize,
     bound_byte: Option<usize>,
 ) -> Result<(), Flow> {
-    // Bounded searches come from region loops (newcomment et al.) whose
-    // matches sit within a line or two.
-    let mut lookahead = if bound_byte.is_some() {
-        512usize
-    } else {
-        4096usize
-    };
+    // `syntax-propertize` goes `syntax-propertize-chunk-size` further by
+    // itself. An edit flushes what lies behind it, so in a loop that replaces
+    // each match anything more is work thrown away.
+    let mut lookahead = 0usize;
     let mut previous_frontier = None;
     loop {
         let frontier = AnchoredPropertize::frontier_byte(eval, true);
@@ -1753,7 +1750,7 @@ fn propertize_for_forward_regexp(
             eval,
             ahead.max(crossed_char.saturating_add(1)).saturating_add(1),
         )?;
-        lookahead = lookahead.saturating_mul(4);
+        lookahead = lookahead.saturating_mul(4).max(1024);
     }
 }
 
