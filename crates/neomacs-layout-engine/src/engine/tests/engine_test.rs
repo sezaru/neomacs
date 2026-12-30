@@ -885,11 +885,7 @@ fn cursor_word_wrap_rewind_preserves_prior_row_and_prefix_candidates() {
 fn cursor_word_wrap_rewind_restores_earlier_string_fallback() {
     let mut state = CursorCaptureState::new();
     state.capture_approximation_once(cursor_info_at(1.0, 1));
-    let context = DisplayStringCursorContext::for_overlay(
-        CharPos0::new(0),
-        CharPos0::new(0),
-        CharPos0::new(0),
-    );
+    let context = DisplayStringCursorContext::for_overlay(None, CharPos0::new(0), CharPos0::new(0));
     for column in [2.0, 7.0] {
         state.capture_display_string_cursor(
             context
@@ -907,11 +903,7 @@ fn cursor_word_wrap_rewind_reclassifies_a_discarded_following_glyph() {
     let mut state = CursorCaptureState::new();
     state.defer_zero_width_to_next_glyph(cursor_info_at(5.0, 1));
     state.capture_once(cursor_info_at(7.0, 1));
-    let context = DisplayStringCursorContext::for_overlay(
-        CharPos0::new(3),
-        CharPos0::new(3),
-        CharPos0::new(3),
-    );
+    let context = DisplayStringCursorContext::for_overlay(None, CharPos0::new(3), CharPos0::new(3));
     state.capture_display_string_cursor(context.resolve(Value::T, cursor_info_at(2.0, 1)).unwrap());
     assert_eq!(
         state.captured().unwrap().col,
@@ -929,13 +921,10 @@ fn cursor_word_wrap_rewind_reclassifies_a_discarded_following_glyph() {
 #[test]
 fn cursor_capture_state_rejects_integer_override_without_point_row_proof() {
     let mut state = CursorCaptureState::new();
-    let candidate = DisplayStringCursorContext::for_overlay(
-        CharPos0::new(0),
-        CharPos0::new(0),
-        CharPos0::new(0),
-    )
-    .resolve(Value::fixnum(0), cursor_info_at(9.0, 4))
-    .expect("integer candidate passes position policy");
+    let candidate =
+        DisplayStringCursorContext::for_overlay(None, CharPos0::new(0), CharPos0::new(0))
+            .resolve(Value::fixnum(0), cursor_info_at(9.0, 4))
+            .expect("integer candidate passes position policy");
     state.capture_display_string_cursor(candidate);
 
     assert!(state.captured().is_none());
@@ -945,11 +934,7 @@ fn cursor_capture_state_rejects_integer_override_without_point_row_proof() {
 fn cursor_capture_state_uses_last_noninteger_fallback_on_point_row() {
     let mut state = CursorCaptureState::new();
     state.capture_approximation_once(cursor_info_at(1.0, 2));
-    let context = DisplayStringCursorContext::for_overlay(
-        CharPos0::new(0),
-        CharPos0::new(0),
-        CharPos0::new(0),
-    );
+    let context = DisplayStringCursorContext::for_overlay(None, CharPos0::new(0), CharPos0::new(0));
     state.capture_display_string_cursor(
         context
             .resolve(Value::T, cursor_info_at(9.0, 2))
@@ -1163,7 +1148,6 @@ fn overlay_string_render_source_exposes_typed_render_inputs() {
         crate::neovm_bridge::OverlayDisplayString {
             string: text,
             overlay_id,
-            overlay_start_charpos: CharPos0::new(4),
             after_string_p: false,
             priority: 0,
         },
@@ -29742,11 +29726,11 @@ fn overlay_cursor_property_does_not_override_visible_point_outside_attachment_co
     assert_eq!(cursor.width, closing_paren.width);
 }
 
-/// Integer cursor coverage begins at overlay-start, not at the visual
-/// attachment of an after-string.  GNU lets this explicit coverage override an
-/// otherwise visible point glyph.
+/// An integer `cursor` property of an overlay string counts from the text
+/// before the string, and GNU 31.2 leaves the cursor on a glyph of point in
+/// front of it.
 #[test]
-fn integer_overlay_cursor_property_covers_overlay_start_not_after_string_attachment() {
+fn an_integer_cursor_property_of_an_after_string_leaves_the_cursor_on_the_glyph_of_point() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let buf_id = eval
         .buffer_manager()
@@ -29800,14 +29784,12 @@ fn integer_overlay_cursor_property_covers_overlay_start_not_after_string_attachm
     let snapshot = frame
         .redisplay_snapshot(selected_window)
         .expect("display snapshot");
-    let closing_paren = snapshot
-        .point_for_buffer_pos(LispCharPos1::from_one_based_usize(10))
-        .expect("closing paren display point");
+    let space = snapshot
+        .point_for_buffer_pos(LispCharPos1::from_one_based_usize(8))
+        .expect("first space display point");
     let cursor = snapshot.phys_cursor.as_ref().expect("cursor");
 
-    assert_eq!(cursor.row, closing_paren.row);
-    assert_eq!(cursor.col, closing_paren.col + 1);
-    assert_eq!(cursor.x, closing_paren.x + closing_paren.width);
+    assert_eq!((cursor.row, cursor.col, cursor.x), (space.row, 0, space.x));
 }
 
 /// Integer coverage alone is insufficient: GNU only arbitrates string glyphs

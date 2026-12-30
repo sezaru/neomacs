@@ -50,7 +50,6 @@ use neovm_core::emacs_core::Value;
 pub(crate) struct OverlayStringRenderSource {
     value: Value,
     overlay_id: Value,
-    overlay_start_charpos: CharPos0,
     anchor_charpos: CharPos0,
     kind: OverlayStringKind,
     box_boundaries: DisplayStringBoxBoundaries,
@@ -123,7 +122,6 @@ impl OverlayStringRenderSource {
         Self {
             value: overlay_string.string,
             overlay_id: overlay_string.overlay_id,
-            overlay_start_charpos: overlay_string.overlay_start_charpos,
             anchor_charpos,
             kind,
             box_boundaries,
@@ -138,12 +136,12 @@ impl OverlayStringRenderSource {
         self.value
     }
 
-    fn cursor_context(self, point: CharPos0) -> DisplayStringCursorContext {
-        DisplayStringCursorContext::for_overlay(
-            self.overlay_start_charpos,
-            self.anchor_charpos,
-            point,
-        )
+    fn cursor_context(
+        self,
+        preceding: Option<CharPos0>,
+        point: CharPos0,
+    ) -> DisplayStringCursorContext {
+        DisplayStringCursorContext::for_overlay(preceding, self.anchor_charpos, point)
     }
 
     pub(crate) fn origin(self) -> DisplayOrigin {
@@ -908,7 +906,6 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
         return DisplayRowTransitionContinuation::Continue;
     }
     let display_string_index = state.source_render.register_display_string(text_value);
-    let cursor_context = source_request.cursor_context(point);
     let base_face = state.source_render.default_display_string_base_face(
         buffer,
         source_request.origin(),
@@ -953,6 +950,14 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
         // element may be a newline; clipped text uses the bounded discard
         // path below, which can also prove that the stream is exhausted.
         let start_pos = state.progress.row_position();
+        let cursor_context = source_request.cursor_context(
+            text_props
+                .as_ref()
+                .is_some()
+                .then(|| state.source_render.last_current_row_buffer_position())
+                .flatten(),
+            point,
+        );
         let Some(outcome) = source_context.render_to_text_row_and_emit(
             &mut state.source_render,
             state.face_ids,

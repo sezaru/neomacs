@@ -4979,10 +4979,6 @@ pub(crate) struct RustTextPropAccess<'a, B: LayoutBufferView + ?Sized> {
 pub(crate) struct OverlayDisplayString {
     pub(crate) string: Value,
     pub(crate) overlay_id: Value,
-    /// The overlay's buffer start, carried with the display string because an
-    /// integer `cursor` text property defines its coverage from this position
-    /// even when an after-string is rendered at the overlay's end.
-    pub(crate) overlay_start_charpos: CharPos0,
     /// True for an after-string, false for a before-string. Drives GNU's
     /// `compare_overlay_entries` interleaving order.
     pub(crate) after_string_p: bool,
@@ -5490,8 +5486,6 @@ impl<'a, B: LayoutBufferView + ?Sized> RustTextPropAccess<'a, B> {
                 continue;
             }
             let priority = overlay_string_priority(oid);
-            let overlay_start_charpos =
-                self.buffer.layout_emacs_byte_pos_to_char_pos(range.start());
             // GNU: "If the text ``under'' the overlay is invisible, both before-
             // and after-strings from this overlay are visible; start and end
             // position are indistinguishable" (xdisp.c:7157-7173). The iterator
@@ -5506,7 +5500,6 @@ impl<'a, B: LayoutBufferView + ?Sized> RustTextPropAccess<'a, B> {
                 entries.push(OverlayDisplayString {
                     string,
                     overlay_id: oid,
-                    overlay_start_charpos,
                     after_string_p: false,
                     priority,
                 });
@@ -5518,7 +5511,6 @@ impl<'a, B: LayoutBufferView + ?Sized> RustTextPropAccess<'a, B> {
                 entries.push(OverlayDisplayString {
                     string,
                     overlay_id: oid,
-                    overlay_start_charpos,
                     after_string_p: true,
                     priority,
                 });

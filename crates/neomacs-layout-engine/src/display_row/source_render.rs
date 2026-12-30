@@ -1355,6 +1355,22 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
         DisplayRowVerticalMetrics::new(height, ascent)
     }
 
+    /// The position of the last glyph of buffer text in the current row.
+    pub(crate) fn last_current_row_buffer_position(
+        &mut self,
+    ) -> Option<neovm_core::buffer::CharPos0> {
+        let row_output = self.output_render.current_row_output();
+        row_output.current_row_for_render()?.glyphs[GlyphArea::Text.index()]
+            .iter()
+            .rev()
+            .find_map(|glyph| match glyph.provenance {
+                GlyphProvenance::Buffer { charpos } => {
+                    Some(neovm_core::buffer::CharPos0::new(charpos))
+                }
+                _ => None,
+            })
+    }
+
     pub(crate) fn current_row_string_sources(&mut self) -> usize {
         self.output_render
             .current_row_output()

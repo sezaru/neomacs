@@ -1148,6 +1148,61 @@ fn a_cursor_property_picks_the_glyph_of_a_display_string() {
     }
 }
 
+/// The columns are where GNU 31.2 shows the cursor.
+#[test]
+fn an_integer_cursor_property_of_an_overlay_string_counts_from_the_text_before_it() {
+    for (overlay, property, positions, point, column) in [
+        ("4 5", "after-string", 0, 4, 3),
+        ("4 5", "after-string", 0, 5, 9),
+        ("4 5", "after-string", 1, 4, 3),
+        ("4 5", "after-string", 1, 5, 6),
+        ("4 5", "after-string", 1, 6, 10),
+        ("4 4", "after-string", 1, 4, 5),
+        ("4 4", "after-string", 1, 5, 9),
+        ("4 5", "before-string", 2, 5, 5),
+        ("4 5", "before-string", 2, 6, 10),
+        ("9 10", "after-string", 1, 9, 8),
+        ("9 10", "after-string", 1, 10, 11),
+        ("10 10", "after-string", 0, 10, 11),
+        // From the start of the row if there is none.
+        ("1 1", "before-string", 0, 1, 2),
+        ("1 1", "before-string", 1, 2, 2),
+        ("1 1", "before-string", 1, 3, 7),
+    ] {
+        let label = format!("{property} at {overlay} for {positions}, point {point}");
+        let (mut eval, frame, _, window) =
+            incr_editing_frame("ab tag cd\n\nplain\nend\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        let cursor_after = |eval: &mut neovm_core::emacs_core::Context, points: &[i64]| {
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+            for point in points {
+                eval.eval_str(&format!("(goto-char {point})")).unwrap();
+                engine.layout_frame_rust(eval, frame);
+            }
+            let snapshot = eval
+                .frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap();
+            (
+                snapshot.phys_cursor.clone().unwrap(),
+                snapshot.logical_cursor.clone().unwrap(),
+            )
+        };
+        let char_width = cursor_after(&mut eval, &[2]).0.x;
+        eval.eval_str(&format!(
+            "(overlay-put (make-overlay {overlay}) '{property} \
+               (concat \"<t\" (propertize \"a\" 'cursor {positions}) \"g>\"))"
+        ))
+        .unwrap();
+        let fresh = cursor_after(&mut eval, &[point]);
+        assert_eq!(fresh.0.x, column * char_width, "{label}");
+        assert_eq!(cursor_after(&mut eval, &[14, point]), fresh, "{label}");
+    }
+}
+
 /// A `composition` property without components draws the characters under it
 /// over one another.  The columns behind the string are from GNU 31.2.
 #[test]

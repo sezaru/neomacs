@@ -122,75 +122,38 @@ pub(crate) struct CapturedCursorInfo {
     pub(crate) display_replacement_anchor_charpos: Option<i64>,
 }
 
-/// The buffer-position policy encoded by a display-string `cursor` property.
-///
-/// GNU `set_cursor_from_row` gives integer values stronger semantics than an
-/// ordinary non-nil marker: an integer covers positions starting at the
-/// overlay's start, while a non-integer marker is only a fallback at the
-/// string's attachment position.  Naming those cases here keeps raw Lisp
-/// truthiness out of cursor arbitration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DisplayStringCursorPolicy {
-    AtAttachment,
-    CoversFromOverlayStart { additional_positions: usize },
-}
-
-impl DisplayStringCursorPolicy {
-    fn from_lisp(value: Value) -> Option<Self> {
-        if value.is_nil() {
-            return None;
-        }
-        match value.as_fixnum() {
-            Some(additional_positions) if additional_positions >= 0 => {
-                Some(Self::CoversFromOverlayStart {
-                    additional_positions: usize::try_from(additional_positions)
-                        .unwrap_or(usize::MAX),
-                })
-            }
-            // A negative integer cannot extend forward from overlay-start in
-            // GNU's range test.  It can still serve as the ordinary fallback
-            // when the attachment itself represents point.
-            Some(_) | None => Some(Self::AtAttachment),
-        }
-    }
-
-    fn represents_point(self, context: DisplayStringCursorContext) -> bool {
-        match self {
-            Self::AtAttachment => context.point == context.attachment,
-            Self::CoversFromOverlayStart {
-                additional_positions,
-            } => {
-                let start = context.overlay_start.get();
-                let point = context.point.get();
-                start <= point && point <= start.saturating_add(additional_positions)
-            }
-        }
-    }
-}
-
 /// Buffer facts needed to decide whether an overlay string represents point.
-///
-/// Keeping the overlay start distinct from the visual attachment is
-/// intentional: an after-string is attached at `overlay-end`, but GNU defines
-/// integer `cursor` coverage from `overlay-start`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DisplayStringCursorContext {
-    overlay_start: CharPos0,
+    /// Position of the last buffer glyph before the string in its row.
+    preceding: Option<CharPos0>,
     attachment: CharPos0,
     point: CharPos0,
 }
 
 impl DisplayStringCursorContext {
     pub(crate) const fn for_overlay(
-        overlay_start: CharPos0,
+        preceding: Option<CharPos0>,
         attachment: CharPos0,
         point: CharPos0,
     ) -> Self {
         Self {
-            overlay_start,
+            preceding,
             attachment,
             point,
         }
+    }
+
+    /// GNU `set_cursor_from_row` counts the positions of an integer `cursor`
+    /// property from the last one it saw in the row, wherever the overlay
+    /// starts, and point on a glyph before the string stays there.
+    fn covers_point(self, positions: usize) -> bool {
+        let point = self.point.get();
+        let seen = self.preceding.unwrap_or(self.attachment).get();
+        let first = self
+            .preceding
+            .map_or(self.attachment.get(), |preceding| preceding.get() + 1);
+        first <= point && point - seen <= positions
     }
 
     pub(crate) fn resolve(
@@ -198,21 +161,21 @@ impl DisplayStringCursorContext {
         property: Value,
         info: CapturedCursorInfo,
     ) -> Option<EligibleDisplayStringCursor> {
-        let policy = DisplayStringCursorPolicy::from_lisp(property)?;
-        if !policy.represents_point(self) {
+        if property.is_nil() {
             return None;
         }
-        Some(EligibleDisplayStringCursor {
-            kind: match policy {
-                DisplayStringCursorPolicy::AtAttachment => {
-                    DisplayStringCursorCandidateKind::FallbackAtAttachment
-                }
-                DisplayStringCursorPolicy::CoversFromOverlayStart { .. } => {
-                    DisplayStringCursorCandidateKind::IntegerCoverageOverride
-                }
-            },
-            info,
-        })
+        let covers_point = property
+            .as_fixnum()
+            .and_then(|positions| usize::try_from(positions).ok())
+            .is_some_and(|positions| self.covers_point(positions));
+        let kind = if covers_point {
+            DisplayStringCursorCandidateKind::IntegerCoverageOverride
+        } else if self.point == self.attachment {
+            DisplayStringCursorCandidateKind::FallbackAtAttachment
+        } else {
+            return None;
+        };
+        Some(EligibleDisplayStringCursor { kind, info })
     }
 }
 
