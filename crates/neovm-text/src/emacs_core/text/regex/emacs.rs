@@ -6455,6 +6455,17 @@ fn re_text_char<H: Haystack + ?Sized>(
     }
 }
 
+/// The character at `pos` if it ends no later than `stop`.
+#[inline]
+fn re_text_char_before<H: Haystack + ?Sized>(
+    text: &H,
+    pos: usize,
+    stop: usize,
+    target_multibyte: bool,
+) -> Option<(emacs_char::EmacsChar, usize)> {
+    re_text_char(text, pos, target_multibyte).filter(|(_, len)| pos + len <= stop)
+}
+
 /// GNU duplicate/bcmp_translate (regex-emacs.c:4639-4707,5301-5326):
 /// translate decoded characters, but compare equal BYTE spans bounded by
 /// both physical segments. Both walks must end exactly at each span boundary.
@@ -6526,7 +6537,7 @@ fn match_anychar_at<H: Haystack + ?Sized>(
     if d >= stop {
         return None;
     }
-    let (buf_ch, buf_len) = re_text_char(text, d, target_multibyte)?;
+    let (buf_ch, buf_len) = re_text_char_before(text, d, stop, target_multibyte)?;
     if re_tr(translate, buf_ch.code()) == '\n' as u32 {
         return None;
     }
@@ -6573,7 +6584,7 @@ fn match_exactn_char_at<H: Haystack + ?Sized>(
             };
         }
     }
-    let (buf_ch, buf_len) = re_text_char(text, d, target_multibyte)?;
+    let (buf_ch, buf_len) = re_text_char_before(text, d, stop, target_multibyte)?;
     if target_multibyte {
         let (pat_ch, pat_len) = if pattern_multibyte {
             let (c, n) = emacs_char::string_char(&lit[lit_off..]);
@@ -6707,7 +6718,7 @@ fn match_charset_at_slow<H: Haystack + ?Sized>(
     }
 
     let class_case_mode = PosixClassCaseMode::from_translation(translate.as_ref());
-    let (orig_ch, ch_len) = re_text_char(text, d, target_multibyte)?;
+    let (orig_ch, ch_len) = re_text_char_before(text, d, stop, target_multibyte)?;
     let mut ch = orig_ch.code();
     let mut unibyte_char = false;
 
@@ -6784,7 +6795,7 @@ fn match_syntaxspec_at<H: Haystack + ?Sized>(
     if d >= stop {
         return None;
     }
-    let (c, len) = re_text_char(text, d, target_multibyte)?;
+    let (c, len) = re_text_char_before(text, d, stop, target_multibyte)?;
     let is = syntax.emacs_char_syntax_at(c, d) as u8 == class_byte;
     if is != negate { Some(len) } else { None }
 }
@@ -6819,7 +6830,7 @@ fn match_syntaxspecset_at<H: Haystack + ?Sized>(
     if d >= stop {
         return None;
     }
-    let (c, len) = re_text_char(text, d, target_multibyte)?;
+    let (c, len) = re_text_char_before(text, d, stop, target_multibyte)?;
     let class = syntax.emacs_char_syntax_at(c, d) as u16;
     if (mask >> class) & 1 != 0 {
         Some(len)
@@ -6843,7 +6854,7 @@ fn match_categoryspec_at<H: Haystack + ?Sized>(
     if d >= stop {
         return None;
     }
-    let (c, len) = re_text_char(text, d, target_multibyte)?;
+    let (c, len) = re_text_char_before(text, d, stop, target_multibyte)?;
     let has = match c.as_rust_char() {
         Some(c) => syntax.char_has_category(c, cat),
         None => syntax.raw_byte_has_category(c.code(), cat),
@@ -9195,12 +9206,8 @@ fn pike_match_inner<H: Haystack + ?Sized>(
             let pc = clist[idx].pc;
 
             if pc == PIKE_MATCH_PC {
-                // A match is only valid if it ends within the search region.
-                // A multibyte character can straddle `stop` (consuming ops
-                // gate only on `d >= stop`, so a thread may land at `d >
-                // stop`); the backtracker rejects such a thread at its
-                // trailing `d > stop` check, so we do too — skip this thread
-                // and keep exploring lower-priority ones.
+                // A match is only valid if it ends within the search region;
+                // otherwise keep exploring lower-priority threads.
                 if d <= stop {
                     // Highest-priority match at this position wins;
                     // lower-priority threads (later in the list) are cut.
@@ -13351,11 +13358,11 @@ mod scan_fast_paths_tests;
 mod opcode_decode_tests;
 
 #[cfg(test)]
-#[path = "tests/start_anchor_test.rs"]
-mod start_anchor_tests;
-#[cfg(test)]
 #[path = "tests/dot_reach_test.rs"]
 mod dot_reach_tests;
+#[cfg(test)]
+#[path = "tests/start_anchor_test.rs"]
+mod start_anchor_tests;
 
 #[cfg(test)]
 #[path = "tests/suffix_literal_test.rs"]

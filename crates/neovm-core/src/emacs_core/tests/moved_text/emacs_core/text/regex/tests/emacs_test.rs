@@ -1496,7 +1496,11 @@ fn pike_charsets_syntax_multibyte_casefold() {
         false,
         "\u{2018}sym\u{2019}".as_bytes(),
     );
-    assert_engines_agree("é+", false, "café ééé".as_bytes());
+    // Starts inside a character too: a loop must not run over the end.
+    for pattern in ["é+", ".+", "[é]+", "\\w+", "\\W+", "é*é", ".*\\'"] {
+        assert_engines_agree(pattern, false, "café ééé 中é".as_bytes());
+        assert_engines_agree(pattern, true, "CAFÉ éÉé 中É".as_bytes());
+    }
 }
 
 /// Nullable NON-capturing loops (empty-matchable body, no capture in the
