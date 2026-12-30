@@ -11,6 +11,18 @@ fn value_lt_exact() {
 }
 
 #[test]
+fn value_lt_orders_strings_by_character() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(list (mapcar #'string-bytes (sort (list "\u00e9" "abc" "ab" "\300" "") #'value<))
+                     (condition-case e (value< "a" 'a) (error e)))"#
+        ),
+        r#"OK ((0 2 3 1 2) (type-mismatch "a" a))"#
+    );
+}
+
+#[test]
 fn value_lt_orders_adjacent_integer_and_float_exactly() {
     crate::test_utils::init_test_tracing();
     let mut context = crate::test_utils::new_context();

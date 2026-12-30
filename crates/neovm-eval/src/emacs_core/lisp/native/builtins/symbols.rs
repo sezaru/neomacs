@@ -3988,6 +3988,10 @@ fn compare_value_lt_inner(
         return Ok(Ordering::Equal);
     }
 
+    if let (Some(left), Some(right)) = (lhs.as_lisp_string(), rhs.as_lisp_string()) {
+        return Ok(compare_lisp_strings(left, right));
+    }
+
     if let Some(ordering) = compare_number_values_for_value_lt(lhs, rhs) {
         return Ok(ordering);
     }
@@ -4027,10 +4031,6 @@ fn compare_value_lt_inner(
     }
 
     match (lhs.kind(), rhs.kind()) {
-        (ValueKind::String, ValueKind::String) => Ok(compare_lisp_strings(
-            lhs.as_lisp_string().expect("string"),
-            rhs.as_lisp_string().expect("string"),
-        )),
         (ValueKind::Cons, ValueKind::Cons) => {
             let left_car = lhs.cons_car();
             let left_cdr = lhs.cons_cdr();
