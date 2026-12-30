@@ -118,6 +118,8 @@ mod line_index;
 #[cfg(any(test, feature = "test-support"))]
 pub mod line_index;
 use line_index::LineIndexRole;
+mod scan_anchors;
+use scan_anchors::ScanAnchors;
 
 #[cfg(any(test, feature = "test-support"))]
 static CHAR_POS_TO_EMACS_BYTE_POS_CALLS: std::sync::atomic::AtomicUsize =
@@ -652,12 +654,10 @@ struct BufferTextStorage {
     single_byte_span: SingleByteSpanRing,
     /// Internal (non-Lisp-visible) anchor positions populated on long scans.
     /// Invalidated wholesale when the content epoch advances.
-    anchor_cache: RefCell<Vec<TextPositionAnchor>>,
+    anchor_cache: RefCell<ScanAnchors>,
     /// Content epoch at which the anchor_cache is valid.
     /// Mismatch triggers a wholesale clear on next read.
     anchor_cache_key: Cell<u64>,
-    /// Round-robin replacement cursor for the anchor ring.
-    anchor_cache_cursor: Cell<usize>,
     /// Memo ring for `syntax_prop_free_run_end_at_char_pos` (see its doc).
     syntax_run_memo: RefCell<[SyntaxRunMemoEntry; 4]>,
     syntax_run_memo_cursor: Cell<usize>,
@@ -784,12 +784,10 @@ pub struct BufferTextStorage {
     single_byte_span: SingleByteSpanRing,
     /// Internal (non-Lisp-visible) anchor positions populated on long scans.
     /// Invalidated wholesale when the content epoch advances.
-    anchor_cache: RefCell<Vec<TextPositionAnchor>>,
+    anchor_cache: RefCell<ScanAnchors>,
     /// Content epoch at which the anchor_cache is valid.
     /// Mismatch triggers a wholesale clear on next read.
     anchor_cache_key: Cell<u64>,
-    /// Round-robin replacement cursor for the anchor ring.
-    anchor_cache_cursor: Cell<usize>,
     /// Memo ring for `syntax_prop_free_run_end_at_char_pos` (see its doc).
     syntax_run_memo: RefCell<[SyntaxRunMemoEntry; 4]>,
     syntax_run_memo_cursor: Cell<usize>,
@@ -1040,14 +1038,13 @@ impl Clone for BufferTextStorage {
         // snapshot with an empty ring (up to 4,096 anchors, rebuilt on demand
         // like `syntax_safe_positions`); `pos_cache` still seeds it.
         let (text_index, text_index_demand) = self.line_index_for_clone();
-        let (backend, anchor_cache, anchor_cache_key, anchor_cache_cursor) = if share {
-            (Rc::clone(&self.backend), Vec::new(), 0, 0)
+        let (backend, anchor_cache, anchor_cache_key) = if share {
+            (Rc::clone(&self.backend), ScanAnchors::new(), 0)
         } else {
             (
                 Rc::new(TextBackend::clone(&self.backend)),
                 self.anchor_cache.borrow().clone(),
                 self.anchor_cache_key.get(),
-                self.anchor_cache_cursor.get(),
             )
         };
         Self {
@@ -1076,7 +1073,6 @@ impl Clone for BufferTextStorage {
             single_byte_span: self.single_byte_span.clone(),
             anchor_cache: RefCell::new(anchor_cache),
             anchor_cache_key: Cell::new(anchor_cache_key),
-            anchor_cache_cursor: Cell::new(anchor_cache_cursor),
             syntax_run_memo: self.syntax_run_memo.clone(),
             syntax_run_memo_cursor: self.syntax_run_memo_cursor.clone(),
             verified_fontified_span: Cell::new(VerifiedFontifiedSpan::default()),
@@ -1259,9 +1255,8 @@ impl BufferText {
                 marker_tail: RefCell::default(),
                 pos_cache: Cell::new(PositionCache::default()),
                 single_byte_span: SingleByteSpanRing::default(),
-                anchor_cache: RefCell::new(Vec::new()),
+                anchor_cache: RefCell::new(ScanAnchors::new()),
                 anchor_cache_key: Cell::new(0),
-                anchor_cache_cursor: Cell::new(0),
                 syntax_run_memo: RefCell::new([SyntaxRunMemoEntry::default(); 4]),
                 syntax_run_memo_cursor: Cell::new(0),
                 verified_fontified_span: Cell::new(VerifiedFontifiedSpan::default()),
@@ -1332,24 +1327,12 @@ impl BufferText {
         // epoch; otherwise it is stale for an older reason and must clear).
         let ring_was_current =
             storage.anchor_cache_key.get() == epoch.wrapping_sub(1) && epoch.wrapping_sub(1) != 0;
-        let mut ring = storage.anchor_cache.borrow_mut();
+        let mut anchors = storage.anchor_cache.borrow_mut();
         if ring_was_current {
-            ring.retain_mut(|anchor| match edit.adjust(*anchor) {
-                Some(moved) => {
-                    *anchor = moved;
-                    true
-                }
-                None => false,
-            });
-            let len = ring.len();
-            if storage.anchor_cache_cursor.get() >= len {
-                storage.anchor_cache_cursor.set(0);
-            }
-            drop(ring);
+            anchors.follow_edit(&edit);
             storage.anchor_cache_key.set(epoch);
         } else {
-            ring.clear();
-            drop(ring);
+            anchors.clear();
             storage.anchor_cache_key.set(0);
         }
     }
@@ -4669,47 +4652,40 @@ impl BufferText {
         let mut cache = storage.anchor_cache.borrow_mut();
         let byte = anchor.emacs_byte_pos().get();
         let idx = cache.partition_point(|a| a.emacs_byte_pos().get() < byte);
-        let anchor_delta = byte - anchor.char_pos().get();
-        let same_prev = idx > 0
-            && cache[idx - 1].emacs_byte_pos().get() - cache[idx - 1].char_pos().get()
-                == anchor_delta;
-        let same_next = idx < cache.len()
-            && cache[idx].emacs_byte_pos().get() - cache[idx].char_pos().get() == anchor_delta;
+        let delta =
+            |anchor: TextPositionAnchor| anchor.emacs_byte_pos().get() - anchor.char_pos().get();
+        let same = |index: Option<usize>| {
+            index
+                .and_then(|index| cache.get(index))
+                .is_some_and(|other| delta(other) == delta(anchor))
+        };
+        let same_prev = same(idx.checked_sub(1));
+        let same_next = same(Some(idx));
         // Redundant interior anchor inside an already-proven pure-ASCII run:
         // keeping only the two endpoints keeps `anchor_cache` tiny and widens
         // `SingleByteSpanRing` coverage from 512 B to tens/hundreds of KB.
         if same_prev && same_next {
             return;
         }
-        if same_prev
-            && idx >= 2
-            && cache[idx - 2].emacs_byte_pos().get() - cache[idx - 2].char_pos().get()
-                == anchor_delta
-        {
-            cache[idx - 1] = anchor;
+        if same_prev && same(idx.checked_sub(2)) {
+            cache.set(idx - 1, anchor);
             return;
         }
-        if same_next
-            && idx + 1 < cache.len()
-            && cache[idx + 1].emacs_byte_pos().get() - cache[idx + 1].char_pos().get()
-                == anchor_delta
-        {
-            cache[idx] = anchor;
+        if same_next && same(Some(idx + 1)) {
+            cache.set(idx, anchor);
             return;
         }
         let near = POSITION_ANCHOR_STRIDE / 2;
-        if idx < cache.len() && cache[idx].emacs_byte_pos().get() - byte < near {
-            return;
-        }
-        if idx > 0 && byte - cache[idx - 1].emacs_byte_pos().get() < near {
+        let is_near = |index: Option<usize>| {
+            index
+                .and_then(|index| cache.get(index))
+                .is_some_and(|other| other.emacs_byte_pos().get().abs_diff(byte) < near)
+        };
+        if is_near(Some(idx)) || is_near(idx.checked_sub(1)) {
             return;
         }
         if cache.len() >= POSITION_ANCHOR_TABLE_CAP {
-            let mut i = 0usize;
-            cache.retain(|_| {
-                i += 1;
-                i.is_multiple_of(2)
-            });
+            cache.drop_every_other();
             let idx = cache.partition_point(|a| a.emacs_byte_pos().get() < byte);
             cache.insert(idx, anchor);
             return;
@@ -4732,11 +4708,10 @@ impl BufferText {
         {
             let cache = storage.anchor_cache.borrow();
             let idx = cache.partition_point(|a| a.char_pos() < target);
-            if idx < cache.len() {
-                bounds.consider_char_anchor(target, cache[idx]);
-            }
-            if idx > 0 {
-                bounds.consider_char_anchor(target, cache[idx - 1]);
+            for index in [Some(idx), idx.checked_sub(1)].into_iter().flatten() {
+                if let Some(anchor) = cache.get(index) {
+                    bounds.consider_char_anchor(target, anchor);
+                }
             }
         }
         if bounds.interpolate_char(target).is_some() {
@@ -4773,11 +4748,10 @@ impl BufferText {
         {
             let cache = storage.anchor_cache.borrow();
             let idx = cache.partition_point(|a| a.emacs_byte_pos() < target);
-            if idx < cache.len() {
-                bounds.consider_byte_anchor(target, cache[idx]);
-            }
-            if idx > 0 {
-                bounds.consider_byte_anchor(target, cache[idx - 1]);
+            for index in [Some(idx), idx.checked_sub(1)].into_iter().flatten() {
+                if let Some(anchor) = cache.get(index) {
+                    bounds.consider_byte_anchor(target, anchor);
+                }
             }
         }
         if bounds.interpolate_byte(target).is_some() {
