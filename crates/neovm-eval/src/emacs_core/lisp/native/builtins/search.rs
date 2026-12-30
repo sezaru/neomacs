@@ -4798,20 +4798,29 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
         old_byte_range.start(),
         old_byte_range.start().add_len(inserted.emacs_bytes()),
     );
-    if uncased.is_some()
+    if let Some(uncased) = uncased
         && old_byte_range.start() < replacement_byte_range.end()
         && let Some(buf) = buffers.get_mut(current_id)
     {
         let start_char = buffer_byte_to_char_pos(buf, replacement_byte_range.start());
         let cased_text = buf.buffer_substring_lisp_string_range(replacement_byte_range);
         let inserted_len = CharLen::new(cased_text.schars());
+        // An undo list with a text of another length than the insertion
+        // below it would delete too much.
+        let deleted_text = if uncased.schars() == cased_text.schars()
+            && uncased.is_multibyte() == cased_text.is_multibyte()
+        {
+            uncased.with_text_properties(cased_text.intervals().to_owned_table())
+        } else {
+            cased_text
+        };
         let mut undo_list = buf.get_undo_list();
         if !neovm_edit::buffer::undo::undo_list_is_disabled(&undo_list) {
             let end_char = start_char.add_len(inserted_len);
             neovm_edit::buffer::undo::undo_list_record_delete(
                 &mut undo_list,
                 start_char,
-                cased_text,
+                deleted_text,
                 end_char,
             );
             neovm_edit::buffer::undo::undo_list_record_insert(

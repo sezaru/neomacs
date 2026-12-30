@@ -1433,3 +1433,28 @@ fn replace_match_leaves_point_behind_text_of_another_representation() {
         "OK (((4 (97 98 233 32 100 101 102 32 97 98 99) 4) (4 (97 98 229 32 100 101 102 32 97 98 99) 4) (5 (97 98 120 233 32 100 101 102 32 97 98 99) 5) (5 (97 98 233 128 32 100 101 102 32 97 98 99) 5) (4 (97 98 121 32 100 101 102 32 97 98 99) 4)) ((4 (97 98 233 32 100 101 102 32 97 98 99) 4) (4 (97 98 26085 32 100 101 102 32 97 98 99) 4) (5 (97 98 120 233 32 100 101 102 32 97 98 99) 5) (5 (97 98 4194281 4194176 32 100 101 102 32 97 98 99) 5) (4 (97 98 121 32 100 101 102 32 97 98 99) 4)))"
     );
 }
+
+#[test]
+fn replace_match_records_the_text_before_its_change_of_case() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (case) (with-temp-buffer (insert (car case)) (setq buffer-undo-list nil case-fold-search t) (goto-char 1) (search-forward (nth 1 case)) (replace-match (nth 2 case)) (undo-boundary) (let ((undo-list (seq-remove #'integerp (seq-remove #'null buffer-undo-list))) (text (buffer-string))) (primitive-undo 1 (cdr buffer-undo-list)) (list text undo-list (buffer-string)))))
+  (list '("Foo x" "foo" "bar") '("FOO x" "foo" "BAR") '("FOO x" "foo" "") '("Foo Bar x" "foo bar" "1 2") (list "Foo Bar x" "foo bar" (propertize "abc déf" 'face 'bold)) '("foo x" "foo" "bar")))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("Bar x" ((1 . 4) ("bar" . -1) ("Foo" . -1) (4 . 7)) "Foo x") ("BAR x" ((1 . 4) ("BAR" . -1) ("FOO" . -1) (4 . 7)) "FOO x") (" x" (("FOO" . -1) (4 . 4)) "FOO x") ("1 2 x" ((1 . 4) ("1 2" . -1) ("Foo Bar" . -1) (8 . 11)) "Foo Bar x") (#("Abc Déf x" 0 7 (face bold)) ((1 . 8) (#("abc déf" 0 7 (face bold)) . -1) ("Foo Bar" . -1) (8 . 15)) "Foo Bar x") ("bar x" (("foo" . -1) (4 . 7)) "foo x"))"#
+    );
+}
+
+#[test]
+fn replace_match_survives_a_collection_in_the_change_hook() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((log nil)) (with-temp-buffer (insert "Foo Bar Foo x") (goto-char 1) (search-forward "foo" nil t) (add-hook 'before-change-functions (lambda (&rest _) (garbage-collect) (push (list (point) (match-data t)) log)) nil t) (add-hook 'after-change-functions (lambda (&rest args) (push args log)) nil t) (replace-match "ab\\&c") (list (buffer-string) (point) (mapcar (lambda (l) (seq-remove #'bufferp (flatten-tree l))) log))))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ("AbFooc Bar Foo x" 7 ((1 2 1) (7 1 7) (1 7 3) (4 1 4)))"#
+    );
+}
