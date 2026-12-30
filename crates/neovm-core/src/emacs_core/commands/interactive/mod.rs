@@ -993,6 +993,25 @@ fn interactive_args_from_string_code_in_state(
     Ok(Some(args))
 }
 
+/// The name that the `a` and `C` letters read.
+fn interactive_read_function_name(
+    eval: &mut super::eval::Context,
+    control: InteractiveControlLetter,
+    prompt: crate::heap_types::LispString,
+) -> EvalResult {
+    let predicate = match control {
+        InteractiveControlLetter::Command => "commandp",
+        _ => "fboundp",
+    };
+    super::minibuffer::read_symbol_name(
+        eval,
+        Value::heap_string(prompt),
+        predicate,
+        Value::NIL,
+        Value::NIL,
+    )
+}
+
 fn interactive_args_from_string_code_in_vm_runtime(
     shared: &mut super::eval::Context,
     code: &crate::heap_types::LispString,
@@ -1017,19 +1036,9 @@ fn interactive_args_from_string_code_in_vm_runtime(
             };
             let visible = match control {
                 InteractiveControlLetter::FunctionName | InteractiveControlLetter::Command => {
-                    let letter_args = [Value::heap_string(prompt.clone())];
-                    super::minibuffer::builtin_read_command_in_runtime(shared, &letter_args)?;
-                    let name = super::minibuffer::finish_read_command_name_with_minibuffer(
-                        &letter_args,
-                        |minibuffer_args| {
-                            super::minibuffer::finish_read_from_minibuffer_in_vm_runtime(
-                                shared,
-                                minibuffer_args,
-                            )
-                        },
-                    )?;
+                    let name = interactive_read_function_name(shared, control, prompt.clone())?;
                     shared.push_specpdl_root(name);
-                    args.push(super::minibuffer::intern_read_command_name(name));
+                    args.push(super::minibuffer::intern_symbol_reader_result(name));
                     InteractiveVisibleArg::ReadString(name)
                 }
                 InteractiveControlLetter::ExistingBuffer => {
@@ -1279,15 +1288,9 @@ fn interactive_args_from_string_code_in_vm_runtime(
                 InteractiveControlLetter::UpEvent => interactive_push_u_arg(&mut args, context),
                 InteractiveControlLetter::Variable => {
                     let letter_args = [Value::heap_string(prompt.clone())];
-                    super::minibuffer::builtin_read_variable_in_runtime(shared, &letter_args)?;
-                    args.push(super::minibuffer::finish_read_variable_with_minibuffer(
+                    args.push(super::minibuffer::builtin_read_variable(
+                        shared,
                         &letter_args,
-                        |minibuffer_args| {
-                            super::minibuffer::finish_read_from_minibuffer_in_vm_runtime(
-                                shared,
-                                minibuffer_args,
-                            )
-                        },
                     )?);
                     InteractiveVisibleArg::LastMinibufferString
                 }
@@ -1572,16 +1575,9 @@ fn interactive_args_from_string_code(
                 .ok_or_else(|| invalid_interactive_control_letter_error(eval, letter))?;
             let visible = match control {
                 InteractiveControlLetter::FunctionName | InteractiveControlLetter::Command => {
-                    let letter_args = [Value::heap_string(prompt)];
-                    super::minibuffer::builtin_read_command_in_runtime(eval, &letter_args)?;
-                    let name = super::minibuffer::finish_read_command_name_with_minibuffer(
-                        &letter_args,
-                        |minibuffer_args| {
-                            super::minibuffer::builtin_read_from_minibuffer(eval, minibuffer_args)
-                        },
-                    )?;
+                    let name = interactive_read_function_name(eval, control, prompt)?;
                     eval.push_specpdl_root(name);
-                    args.push(super::minibuffer::intern_read_command_name(name));
+                    args.push(super::minibuffer::intern_symbol_reader_result(name));
                     InteractiveVisibleArg::ReadString(name)
                 }
                 InteractiveControlLetter::ExistingBuffer => {

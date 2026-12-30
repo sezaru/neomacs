@@ -45,20 +45,6 @@ use super::value::{Value, ValueKind, VecLikeType};
 // Argument helpers (local copies, same pattern as builtins.rs / builtins_extra.rs)
 // ---------------------------------------------------------------------------
 
-fn first_default_value(default: Value) -> Value {
-    match default.kind() {
-        ValueKind::Cons => default.cons_car(),
-        _other => default,
-    }
-}
-
-fn normalize_symbol_reader_default(default: Value) -> Value {
-    match first_default_value(default).kind() {
-        ValueKind::Symbol(id) => Value::string(resolve_sym(id)),
-        _other => first_default_value(default),
-    }
-}
-
 /// GNU `Fread_buffer` (minibuf.c:1536-1537): a buffer DEF becomes its name.
 /// Any other DEF, a list included, is passed on unchanged.
 fn normalize_buffer_reader_default(buffers: &BufferManager, default: Value) -> Value {
@@ -390,52 +376,44 @@ pub(crate) fn read_buffer_completing_args(
 
 /// `(read-command PROMPT &optional DEFAULT)`
 ///
-/// Read a command name from the minibuffer.
-/// In interactive mode, uses read-from-minibuffer and interns the result.
+/// Read the name of a command with completion.
 pub(crate) fn builtin_read_command(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    builtin_read_command_in_runtime(eval, &args)?;
-    finish_read_command_in_eval(eval, &args)
-}
-
-pub(crate) fn finish_read_command_in_eval(
-    eval: &mut super::eval::Context,
-    args: &[Value],
-) -> EvalResult {
-    finish_read_command_with_minibuffer(args, |minibuffer_args| {
-        builtin_read_from_minibuffer(eval, minibuffer_args)
-    })
-}
-
-pub(crate) fn builtin_read_command_in_runtime(
-    runtime: &impl KeyboardInputRuntime,
-    args: &[Value],
-) -> Result<(), Flow> {
-    // Validation only.  GNU's `Fread_command` routes through `Fcompleting_read`
-    // -> `read_minibuf` -> `read_minibuf_noninteractive` in batch mode, which
-    // writes the prompt to stdout before reading stdin; the actual batch
-    // prompt/stdin handling happens in the shared `read-from-minibuffer` path
-    // reached from `finish_read_command_*`.
-    let _ = runtime;
     expect_min_args("read-command", args, 1)?;
     expect_max_args("read-command", args, 2)?;
-    let _prompt = expect_lisp_string(&args[0])?;
-    Ok(())
+    let default = args.get(1).copied().unwrap_or(Value::NIL);
+    let name = read_symbol_name(eval, args[0], "commandp", Value::NIL, default)?;
+    Ok(intern_symbol_reader_result(name))
 }
 
-fn symbol_reader_minibuffer_args(args: &[Value]) -> [Value; 6] {
-    let prompt = args[0];
-    let default = normalize_symbol_reader_default(args.get(1).copied().unwrap_or(Value::NIL));
-    [
-        prompt,
-        Value::NIL,
-        Value::NIL,
-        Value::NIL,
-        Value::NIL,
-        default,
-    ]
+/// Read the name of a symbol that satisfies PREDICATE, with completion.
+pub(crate) fn read_symbol_name(
+    eval: &mut super::eval::Context,
+    prompt: Value,
+    predicate: &'static str,
+    history: Value,
+    default: Value,
+) -> EvalResult {
+    let _prompt = expect_lisp_string(&prompt)?;
+    let default = match default.kind() {
+        ValueKind::Symbol(id) => Value::string(resolve_sym(id)),
+        _ => default,
+    };
+    let obarray = eval.visible_variable_value_or_nil("obarray");
+    builtin_completing_read(
+        eval,
+        &[
+            prompt,
+            obarray,
+            Value::symbol(predicate),
+            Value::T,
+            Value::NIL,
+            history,
+            default,
+        ],
+    )
 }
 
-fn intern_symbol_reader_result(result: Value) -> Value {
+pub(crate) fn intern_symbol_reader_result(result: Value) -> Value {
     if let Some(name) = result.as_lisp_string() {
         // read-symbol results are interned symbol names (ASCII / decoded text);
         // decode lossily and reuse Value::symbol's nil/t/keyword canonicalization.
@@ -446,85 +424,16 @@ fn intern_symbol_reader_result(result: Value) -> Value {
     result
 }
 
-fn finish_symbol_reader_with_minibuffer(
-    args: &[Value],
-    read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    let name = finish_symbol_reader_name_with_minibuffer(args, read_from_minibuffer)?;
-    Ok(intern_symbol_reader_result(name))
-}
-
-/// The string a symbol reader reads, before it is interned.
-fn finish_symbol_reader_name_with_minibuffer(
-    args: &[Value],
-    mut read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    let minibuffer_args = symbol_reader_minibuffer_args(args);
-    let result = read_from_minibuffer(&minibuffer_args)?;
-    Ok(read_entries::apply_empty_string_default(
-        result,
-        minibuffer_args[5],
-    ))
-}
-
-/// `read-command`'s two halves for `call-interactively`'s `a` and `C`
-/// letters, which keep the string they read as the prompt-visible value and
-/// pass the interned symbol as the argument (src/callint.c:466-469, 500-503).
-pub(crate) fn finish_read_command_name_with_minibuffer(
-    args: &[Value],
-    read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    finish_symbol_reader_name_with_minibuffer(args, read_from_minibuffer)
-}
-
-/// Intern a name from [`finish_read_command_name_with_minibuffer`].
-pub(crate) fn intern_read_command_name(name: Value) -> Value {
-    intern_symbol_reader_result(name)
-}
-
-pub(crate) fn finish_read_command_with_minibuffer(
-    args: &[Value],
-    read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    finish_symbol_reader_with_minibuffer(args, read_from_minibuffer)
-}
-
 /// `(read-variable PROMPT &optional DEFAULT)`
 ///
-/// Read a variable name from the minibuffer.
-/// In interactive mode, uses read-from-minibuffer and interns the result.
+/// Read the name of a user option with completion.
 pub(crate) fn builtin_read_variable(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    builtin_read_variable_in_runtime(eval, &args)?;
-    finish_read_variable_in_eval(eval, &args)
-}
-
-pub(crate) fn finish_read_variable_in_eval(
-    eval: &mut super::eval::Context,
-    args: &[Value],
-) -> EvalResult {
-    finish_read_variable_with_minibuffer(args, |minibuffer_args| {
-        builtin_read_from_minibuffer(eval, minibuffer_args)
-    })
-}
-
-pub(crate) fn builtin_read_variable_in_runtime(
-    runtime: &impl KeyboardInputRuntime,
-    args: &[Value],
-) -> Result<(), Flow> {
-    // Validation only; batch prompt/stdin handling lives in the shared
-    // `read-from-minibuffer` path reached from `finish_read_variable_*`.
-    let _ = runtime;
     expect_min_args("read-variable", args, 1)?;
     expect_max_args("read-variable", args, 2)?;
-    let _prompt = expect_lisp_string(&args[0])?;
-    Ok(())
-}
-
-pub(crate) fn finish_read_variable_with_minibuffer(
-    args: &[Value],
-    read_from_minibuffer: impl FnMut(&[Value]) -> EvalResult,
-) -> EvalResult {
-    finish_symbol_reader_with_minibuffer(args, read_from_minibuffer)
+    let default = args.get(1).copied().unwrap_or(Value::NIL);
+    let history = Value::symbol("custom-variable-history");
+    let name = read_symbol_name(eval, args[0], "custom-variable-p", history, default)?;
+    Ok(intern_symbol_reader_result(name))
 }
 
 /// `(minibuffer-prompt)` — returns the current minibuffer prompt or nil.

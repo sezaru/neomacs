@@ -246,22 +246,6 @@ fn flex_cost_gotoh_honors_completion_ignore_case() {
 
 // -- Completion matching --------------------------------------------------
 
-#[test]
-fn normalize_symbol_reader_default_uses_list_head_and_symbol_name() {
-    crate::test_utils::init_test_tracing();
-    assert_eq!(
-        normalize_symbol_reader_default(Value::list(vec![
-            Value::symbol("forward-char"),
-            Value::symbol("backward-char"),
-        ])),
-        Value::string("forward-char")
-    );
-    assert_eq!(
-        normalize_symbol_reader_default(Value::symbol("fill-column")),
-        Value::string("fill-column")
-    );
-}
-
 /// GNU `Fread_buffer` (minibuf.c:1536-1537) converts only a buffer DEF to
 /// its name; a list DEF is passed on unchanged.
 #[test]
@@ -282,95 +266,35 @@ fn normalize_buffer_reader_default_converts_only_a_buffer() {
 }
 
 #[test]
-fn finish_read_command_with_minibuffer_normalizes_default_and_interns_result() {
+fn readers_of_names_complete_and_require_a_match() {
     crate::test_utils::init_test_tracing();
-    let result = finish_read_command_with_minibuffer(
-        &[
-            Value::string("Command: "),
-            Value::list(vec![
-                Value::symbol("forward-char"),
-                Value::symbol("backward-char"),
-            ]),
-        ],
-        |minibuffer_args| {
-            assert_eq!(
-                minibuffer_args,
-                &[
-                    Value::string("Command: "),
-                    Value::NIL,
-                    Value::NIL,
-                    Value::NIL,
-                    Value::NIL,
-                    Value::string("forward-char"),
-                ]
-            );
-            Ok(Value::string("next-line"))
-        },
-    )
-    .unwrap();
-    assert_eq!(result, Value::symbol("next-line"));
-}
-
-#[test]
-fn finish_read_variable_with_minibuffer_normalizes_default_and_interns_result() {
-    crate::test_utils::init_test_tracing();
-    let result = finish_read_variable_with_minibuffer(
-        &[Value::string("Variable: "), Value::symbol("fill-column")],
-        |minibuffer_args| {
-            assert_eq!(
-                minibuffer_args,
-                &[
-                    Value::string("Variable: "),
-                    Value::NIL,
-                    Value::NIL,
-                    Value::NIL,
-                    Value::NIL,
-                    Value::string("fill-column"),
-                ]
-            );
-            Ok(Value::string("tab-width"))
-        },
-    )
-    .unwrap();
-    assert_eq!(result, Value::symbol("tab-width"));
-}
-
-#[test]
-fn finish_read_command_and_variable_substitute_default_on_empty_input() {
-    crate::test_utils::init_test_tracing();
-    let cmd_from_sym = finish_read_command_with_minibuffer(
-        &[Value::string("Command: "), Value::symbol("forward-char")],
-        |_| Ok(Value::string("")),
-    )
-    .unwrap();
-    assert_eq!(cmd_from_sym, Value::symbol("forward-char"));
-
-    let cmd_from_list = finish_read_command_with_minibuffer(
-        &[
-            Value::string("Command: "),
-            Value::list(vec![
-                Value::string("forward-char"),
-                Value::string("backward-char"),
-            ]),
-        ],
-        |_| Ok(Value::string("")),
-    )
-    .unwrap();
-    assert_eq!(cmd_from_list, Value::symbol("forward-char"));
-
-    let cmd_nil_default =
-        finish_read_command_with_minibuffer(&[Value::string("Command: "), Value::NIL], |_| {
-            Ok(Value::string(""))
-        })
-        .unwrap();
-    assert_eq!(cmd_nil_default, Value::symbol(""));
-
-    let var_from_sym = finish_read_variable_with_minibuffer(
-        &[Value::string("Variable: "), Value::symbol("fill-column")],
-        |_| Ok(Value::string("")),
-    )
-    .unwrap();
-    assert_eq!(var_from_sym, Value::symbol("fill-column"));
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* (log
+       (completing-read-function
+        (lambda (&rest args)
+          (push (cons (eq (nth 1 args) obarray) (cons (car args) (nthcdr 2 args))) log)
+          (if (equal (car args) "again: ") (if (cdr log) "utf-8" "") "car"))))
+  (list (read-command "c: " 'next-line)
+        (read-variable "v: " '("a" "b"))
+        (read-command "c: ")
+        (call-interactively (lambda (f) (interactive "aF: ") f))
+        (call-interactively (lambda (f) (interactive "CC: ") f))
+        (call-interactively (lambda (f g) (interactive "vV: \nCfor %s: ") (list f g)))
+        (prog1 (nreverse log) (setq log nil))
+        (read-non-nil-coding-system "again: ") (length log)))"#
+        ),
+        concat!(
+            "OK (car car car car car (car car) ",
+            r#"((t "c: " commandp t nil nil "next-line" nil) "#,
+            r#"(t "v: " custom-variable-p t nil custom-variable-history ("a" "b") nil) "#,
+            r#"(t "c: " commandp t nil nil nil nil) "#,
+            r#"(t "F: " fboundp t nil nil nil nil) "#,
+            r#"(t "C: " commandp t nil nil nil nil) "#,
+            r#"(t "V: " custom-variable-p t nil custom-variable-history nil nil) "#,
+            r#"(t "for nil: " commandp t nil nil nil nil)) utf-8 2)"#,
+        )
+    );
 }
 
 #[test]
