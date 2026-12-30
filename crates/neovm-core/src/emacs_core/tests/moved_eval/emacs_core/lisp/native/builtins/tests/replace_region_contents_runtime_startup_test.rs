@@ -43,3 +43,27 @@ fn replace_region_contents_undo_restores_the_original_text() {
         assert_eq!(restored, format!("OK {orig}"), "undoing {orig} -> {new}");
     }
 }
+
+#[test]
+fn replace_region_contents_in_unibyte_text_compares_bytes() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let (r)
+  (dolist (c '(("hello world\303\237 \nab cd" 12 20 "ab\ncd")
+               ("hello world\303\237 \nab cd" 12 18 "ab\303\ncd")
+               ("x\303\251\303\250y" 2 6 "\303\250\303\251")
+               ("x\303\251y" 1 5 "\303y\251")))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert (car c))
+      (apply #'replace-region-contents (cdr c))
+      (push (buffer-string) r)))
+  (nreverse r))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ("hello worldab
+cdd" "hello worldab\303
+cd cd" "x\303\250\303\251y" "\303y\251")"#
+    );
+}

@@ -14,11 +14,11 @@ use crate::emacs_core::buffer::{
     BufferMultibyteConversionMode, LispStringCharIndex, buffer_insert_lisp_string_from_lisp_string,
     buffer_insert_piece_from_string, buffer_slice_value_range, build_multibyte_conversion_byte_map,
     builtin_narrow_to_region_2, convert_buffer_string_for_multibyte, current_buffer_multibyte,
-    decode_chars_with_byte_offsets, eq_fixnum_zero, expect_integer_or_marker_in_buffers,
-    is_hidden_buffer, lisp_string_from_buffer_bytes, other_buffer_designator,
-    remap_old_byte_to_new_boundary, remap_text_property_table, replace_diff,
-    replace_region_max_costs, replace_region_source_value_in_state,
-    resolve_buffer_designator_allow_nil_current,
+    eq_fixnum_zero, expect_integer_or_marker_in_buffers, is_hidden_buffer,
+    lisp_string_from_buffer_bytes, other_buffer_designator, remap_old_byte_to_new_boundary,
+    remap_text_property_table, replace_diff, replace_region_max_costs,
+    replace_region_source_value_in_state, resolve_buffer_designator_allow_nil_current,
+    text_char_codes,
 };
 use crate::emacs_core::error::{
     EvalResult, LispCondition, expect_args, expect_args_range, expect_max_args, signal,
@@ -138,17 +138,8 @@ pub(crate) fn builtin_replace_region_contents(
         .map(|ls| buffer_insert_lisp_string_from_lisp_string(ls, target_multibyte))
         .unwrap_or_else(|| lisp_string_from_buffer_bytes(Vec::new(), target_multibyte));
 
-    let a_decoded = decode_chars_with_byte_offsets(&region_bytes);
-    let b_decoded = decode_chars_with_byte_offsets(source_string.as_bytes());
-    // Strip the trailing sentinel for the codepoint comparison.
-    let a_codes: Vec<u32> = a_decoded[..a_decoded.len() - 1]
-        .iter()
-        .map(|&(c, _)| c)
-        .collect();
-    let b_codes: Vec<u32> = b_decoded[..b_decoded.len() - 1]
-        .iter()
-        .map(|&(c, _)| c)
-        .collect();
+    let a_codes = text_char_codes(&region_bytes, target_multibyte);
+    let b_codes = text_char_codes(source_string.as_bytes(), target_multibyte);
 
     let trivial = comparison_disabled || a_codes.is_empty() || b_codes.is_empty();
     let runs = if trivial {

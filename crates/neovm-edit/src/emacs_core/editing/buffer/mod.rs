@@ -1544,20 +1544,20 @@ pub struct ReplaceRegionChangeRun {
     pub(crate) b_end: usize,
 }
 
-/// Decode an Emacs-byte buffer/string slice into a vector of `(codepoint,
-/// byte_offset)` pairs.  `byte_offset` is the offset (within `bytes`) of each
-/// character; a final sentinel entry `(0, bytes.len())` is appended so callers
-/// can map a character index to its byte offset for `0..=len`.
+/// Character codes of buffer text, for comparing it character by character.
+/// Every byte is a character of its own in unibyte text.
 #[doc(hidden)]
-pub fn decode_chars_with_byte_offsets(bytes: &[u8]) -> Vec<(u32, usize)> {
-    let mut out = Vec::new();
+pub fn text_char_codes(bytes: &[u8], multibyte: bool) -> Vec<u32> {
+    if !multibyte {
+        return bytes.iter().map(|&byte| u32::from(byte)).collect();
+    }
+    let mut out = Vec::with_capacity(bytes.len());
     let mut pos = 0usize;
     while pos < bytes.len() {
         let (code, len) = neovm_value::emacs_char::string_char(&bytes[pos..]);
-        out.push((code.code(), pos));
+        out.push(code.code());
         pos += len.max(1);
     }
-    out.push((0, bytes.len()));
     out
 }
 
