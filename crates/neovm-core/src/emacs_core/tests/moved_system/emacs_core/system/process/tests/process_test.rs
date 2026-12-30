@@ -593,6 +593,7 @@ fn async_process_lookup_expands_home_relative_program_like_gnu() {
     // HOME-relative names are not joined underneath an exec-path directory.
     let result = eval_one(&format!(
         r#"(let ((process-environment (copy-sequence process-environment))
+                  (default-directory "{home}/")
                   (exec-path '("/neomacs-unrelated-exec-path")))
              (setenv "HOME" "{home}")
              (let ((buf (generate-new-buffer "home-relative-program-out")))
@@ -3540,6 +3541,7 @@ fn call_process_lookup_expands_home_relative_program_like_gnu() {
 
     let result = eval_one(&format!(
         r#"(let ((process-environment (copy-sequence process-environment))
+                  (default-directory "{home}/")
                   (exec-path '("/neomacs-unrelated-exec-path")))
              (setenv "HOME" "{home}")
              (with-temp-buffer
