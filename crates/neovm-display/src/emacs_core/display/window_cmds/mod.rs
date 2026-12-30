@@ -6456,7 +6456,24 @@ pub fn builtin_set_window_buffer(
         // so a chrome error cannot skip the mark.
         eval.gnu_mark_window_redisplay(wid);
         eval.mark_chrome_dirty_window(wid);
+        // GNU reads the variable with the new buffer current
+        // (`src/window.c:4388-4395`).
+        let point_follows_text = eval
+            .variable_value_in_buffer(
+                eval.buffer_manager().get(buf_id),
+                neovm_value::intern::intern("window-point-insertion-type"),
+            )
+            .is_some_and(|value| value.is_truthy());
         let (frames, buffers) = eval.frame_manager_and_buffer_view_mut();
+        if let Some(window) = frames
+            .get_mut(fid)
+            .and_then(|frame| frame.find_window_mut(wid))
+        {
+            crate::window::window_markers::set_window_point_insertion_type(
+                window,
+                point_follows_text,
+            );
+        }
         fringes_changed = frames.apply_set_window_buffer_chrome(bookkept, defaults, &buffers)?;
         // GNU clears current rows even for the same buffer when margins are
         // reset. Adjustment can then repopulate only a changed real allocation;

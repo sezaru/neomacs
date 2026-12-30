@@ -24,11 +24,23 @@ use neovm_value::value::Value;
 /// Window-start markers use `InsertionType::Before` so the marker stays
 /// before text inserted at the window start position, matching GNU `w->start`.
 const START_INSERTION_TYPE: InsertionType = InsertionType::Before;
-/// Window-point markers use `InsertionType::Before` so the marker does not
-/// advance past text inserted at point, matching GNU `w->pointm`.
-const POINT_INSERTION_TYPE: InsertionType = InsertionType::Before;
-/// Old-point markers use `InsertionType::Before`, matching GNU `w->old_pointm`.
-const OLD_POINT_INSERTION_TYPE: InsertionType = InsertionType::Before;
+
+/// The insertion type of a window's point and old-point markers while it
+/// shows BUFFER_ID: a local `window-point-insertion-type` of the buffer makes
+/// them follow text inserted at them (`src/window.c:4394-4395`). The default
+/// value needs the obarray; `set-window-buffer` applies it with
+/// [`set_window_point_insertion_type`].
+fn point_insertion_type(bm: &BufferManager, buffer_id: BufferId) -> InsertionType {
+    let follows = bm
+        .get(buffer_id)
+        .and_then(|buffer| buffer.buffer_local_value("window-point-insertion-type"))
+        .is_some_and(|value| value.is_truthy());
+    if follows {
+        InsertionType::After
+    } else {
+        InsertionType::Before
+    }
+}
 
 fn lisp_position_to_restricted_marker_position(
     bm: &BufferManager,
@@ -146,11 +158,11 @@ pub fn attach_window_position_markers(bm: &mut BufferManagerMut<'_>, window: &mu
     let start = lisp_position_to_restricted_marker_position(bm, *buffer_id, *window_start);
     let start_marker = create_rooted_marker_at_anchor(bm, *buffer_id, start, START_INSERTION_TYPE);
     let point_anchor = lisp_position_to_restricted_marker_position(bm, *buffer_id, *point);
-    let point_marker =
-        create_rooted_marker_at_anchor(bm, *buffer_id, point_anchor, POINT_INSERTION_TYPE);
+    let point_type = point_insertion_type(bm, *buffer_id);
+    let point_marker = create_rooted_marker_at_anchor(bm, *buffer_id, point_anchor, point_type);
     let old_point_anchor = lisp_position_to_restricted_marker_position(bm, *buffer_id, *old_point);
     let old_point_marker =
-        create_rooted_marker_at_anchor(bm, *buffer_id, old_point_anchor, OLD_POINT_INSERTION_TYPE);
+        create_rooted_marker_at_anchor(bm, *buffer_id, old_point_anchor, point_type);
     // GNU's window start and point ARE these markers, placed with
     // `set_marker_restricted` (`src/window.c:7929-7931` on restore), so a
     // position outside the narrowing lands on its edge.  The cached
@@ -171,6 +183,22 @@ pub fn attach_window_position_markers(bm: &mut BufferManagerMut<'_>, window: &mu
         )),
     );
     remove_attached_markers(bm, old.attached());
+}
+
+/// Whether text inserted at the window's point goes before it, so that the
+/// window follows the text (`src/window.c:4394-4395`).
+pub fn set_window_point_insertion_type(window: &mut Window, follows_text: bool) {
+    let Window::Leaf {
+        position_markers, ..
+    } = window
+    else {
+        return;
+    };
+    if let Some(markers) = position_markers.attached() {
+        for marker in [markers.point().root(), markers.old_point().root()] {
+            let _ = marker.with_marker_data_mut(|data| data.set_insertion_type(follows_text));
+        }
+    }
 }
 
 pub(crate) fn unchain_window_markers(bm: &mut BufferManagerMut<'_>, window: &mut Window) {

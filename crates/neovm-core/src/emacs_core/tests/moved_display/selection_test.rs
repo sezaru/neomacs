@@ -227,3 +227,61 @@ fn leaving_a_frame_shrinks_a_mini_window_that_a_message_has_grown() {
         assert_eq!(root.y + root.height, mini.y, "{setup}");
     }
 }
+
+/// `set_window_buffer` gives the window's point markers the insertion type
+/// that `window-point-insertion-type` has in the buffer it shows, and leaves
+/// it alone afterwards (`src/window.c:4388-4395`). Process output follows in
+/// windows that are not selected because of it.
+#[test]
+fn a_window_point_follows_inserted_text_as_the_shown_buffer_asks() {
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("*scratch*");
+    eval.buffer_manager_mut().set_current(buffer);
+    let frames = eval.frame_manager_mut();
+    let frame = frames.create_frame("F1", 800, 600, buffer);
+    let window = frames.get(frame).unwrap().selected_window;
+    let other = frames
+        .split_window(
+            frame,
+            window,
+            crate::window::SplitDirection::Vertical,
+            buffer,
+            None,
+            crate::window::SplitPlacement::AfterTarget,
+        )
+        .expect("split");
+    eval.set_variable("other", Value::make_window(other.0));
+    eval.eval_str(
+        r#"(progn
+             (setq insert-at-point
+                   (lambda (name local default)
+                     (let ((buffer (get-buffer-create name))
+                           (window-point-insertion-type default))
+                       (save-current-buffer
+                         (set-buffer buffer)
+                         (if local
+                             (set (make-local-variable 'window-point-insertion-type)
+                                  (eq local 'yes)))
+                         (insert "one\n"))
+                       (set-window-buffer other buffer)
+                       (save-current-buffer
+                         (set-buffer buffer)
+                         (goto-char (point-max))
+                         (insert "two\n"))
+                       (window-point other)))))"#,
+    )
+    .expect("fixture");
+    for (local, default, expected) in [
+        ("nil", "nil", 5),
+        ("'yes", "nil", 9),
+        ("nil", "t", 9),
+        ("'no", "t", 5),
+    ] {
+        let point = eval
+            .eval_str(&format!(
+                "(funcall insert-at-point \"{local} {default}\" {local} {default})"
+            ))
+            .expect("insertion");
+        assert_eq!(point, Value::fixnum(expected), "{local} {default}");
+    }
+}
