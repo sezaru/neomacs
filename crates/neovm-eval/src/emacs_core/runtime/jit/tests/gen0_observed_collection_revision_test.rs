@@ -88,6 +88,12 @@ impl StoreKind {
         }
     }
 
+    /// Whether a second store changes the owner: the constant is what it
+    /// already holds.
+    fn changes_again(self) -> bool {
+        !matches!(self, Self::ConstantSetcar)
+    }
+
     #[doc(hidden)]
     pub fn args(self, owner: Value, supplied: Value) -> Vec<Value> {
         match self {
@@ -390,17 +396,19 @@ fn check_first_store_in(kind: StoreKind, generational: bool) {
     assert_eq!(value, kind.expected(supplied));
     let reads = reads.expect("a read after the unobserved store is coherent");
     assert!(reads.unchanged());
+    let changes = kind.changes_again();
     let before = LispCollectionRevision::current();
     let supplied = Value::make_int(66);
     native(&mut context, &leaf, &kind.args(owner, supplied));
     assert_eq!(
         LispCollectionRevision::current().steps_since_for_test(before),
-        1,
-        "observed native owner journals exactly once: {kind:?}"
+        u64::from(changes),
+        "observed native owner journals exactly each change: {kind:?}"
     );
-    assert!(
-        !reads.unchanged(),
-        "the completed read rejects reuse: {kind:?}"
+    assert_eq!(
+        reads.unchanged(),
+        !changes,
+        "the completed read rejects reuse after a change: {kind:?}"
     );
     drop(reads);
     assert!(
@@ -412,6 +420,16 @@ fn check_first_store_in(kind: StoreKind, generational: bool) {
         native(&mut context, &leaf, &kind.args(owner, Value::make_int(67)))
     });
     assert!(incoherent.is_none(), "read before native write: {kind:?}");
+    if !changes {
+        owner.set_car(Value::make_int(68));
+        let before = LispCollectionRevision::current();
+        native(&mut context, &leaf, &kind.args(owner, supplied));
+        assert_eq!(
+            LispCollectionRevision::current().steps_since_for_test(before),
+            1,
+            "a constant that differs is a change"
+        );
+    }
 }
 
 #[test]
@@ -487,7 +505,11 @@ fn gen0_observed_store_before_read_in_the_same_capture_is_coherent() {
         assert!(unsafe { is_observed(owner.bits()) });
         assert!(reads.unchanged());
         native(&mut context, &leaf, &kind.args(owner, Value::make_int(66)));
-        assert!(!reads.unchanged(), "later mutation: {kind:?}");
+        assert_eq!(
+            reads.unchanged(),
+            !kind.changes_again(),
+            "later mutation: {kind:?}"
+        );
     }
 }
 
@@ -524,7 +546,10 @@ fn gen0_observed_setter_capture_preserves_inline_and_outlined_dependencies() {
             usize::from(unsafe { is_observed(owner.bits()) }));
         let (_, actual) = capture(|| kind.read(owner));
         native(&mut context, &leaf, &kind.args(owner, Value::make_int(67)));
-        assert!(!actual.expect("actual owner read").unchanged());
+        assert_eq!(
+            actual.expect("actual owner read").unchanged(),
+            !kind.changes_again()
+        );
     }
 }
 
