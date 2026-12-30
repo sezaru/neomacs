@@ -1085,33 +1085,52 @@ fn appended_text(rng: &mut Lcg) -> String {
         .replace('\t', "\\t")
 }
 
-/// Every appended text moves the window as a full layout of it does.
-fn appended_text_scrolls_like_a_full_layout(setup: &str) {
-    for seed in [5u64, 91, 407] {
-        let end = format!("{setup} (goto-char (point-max))");
-        let (mut kept, mut full) = (Session::new(seed, &end), Session::new(seed, &end));
-        for step in 0..40 {
-            let text = appended_text(&mut kept.rng);
-            let form = format!("(progn (goto-char (point-max)) (insert \"{text}\") 0)");
-            kept.number(&form);
-            full.number(&form);
-            full.engine = crate::font::metrics::test_catalog::layout_engine();
-            kept.engine.layout_frame_rust(&mut kept.eval, kept.frame);
-            full.engine.layout_frame_rust(&mut full.eval, full.frame);
-            let label = format!(
-                "{setup} seed {seed} step {step}: {form}: {:?}",
-                kept.engine.last_layout_stats()
-            );
-            for place in ["(window-start)", "(point)", "(window-vscroll nil t)"] {
-                assert_eq!(kept.number(place), full.number(place), "{label}: {place}");
-            }
+/// Where 40 appended texts leave the window, with the rows kept from one to the
+/// next or with a full layout of each.
+fn places_after_appended_text(
+    seed: u64,
+    setup: &str,
+    keeps_rows: bool,
+) -> Vec<(String, [usize; 3])> {
+    let mut session = Session::new(seed, &format!("{setup} (goto-char (point-max))"));
+    let mut places = Vec::new();
+    for step in 0..40 {
+        let text = appended_text(&mut session.rng);
+        let form = format!("(progn (goto-char (point-max)) (insert \"{text}\") 0)");
+        session.number(&form);
+        if !keeps_rows {
+            session.engine = crate::font::metrics::test_catalog::layout_engine();
+        }
+        session
+            .engine
+            .layout_frame_rust(&mut session.eval, session.frame);
+        let label = format!(
+            "{setup} seed {seed} step {step}: {form}: {:?}",
+            session.engine.last_layout_stats()
+        );
+        let place = ["(window-start)", "(point)", "(window-vscroll nil t)"]
+            .map(|form| session.number(form));
+        if keeps_rows {
             assert_matches_full_layout_from(
-                &mut kept.eval,
-                &mut kept.engine,
-                kept.frame,
+                &mut session.eval,
+                &mut session.engine,
+                session.frame,
                 &label,
                 true,
             );
+        }
+        places.push((label, place));
+    }
+    places
+}
+
+/// Every appended text moves the window as a full layout of it does.
+fn appended_text_scrolls_like_a_full_layout(setup: &str) {
+    for seed in [5u64, 91, 407] {
+        let kept = places_after_appended_text(seed, setup, true);
+        let full = places_after_appended_text(seed, setup, false);
+        for ((label, kept), (_, full)) in kept.iter().zip(&full) {
+            assert_eq!(kept, full, "{label}");
         }
     }
 }
@@ -1169,7 +1188,10 @@ fn moving_down_stops_above_a_scroll_margin_of_whole_rows() {
         realize_test_gui_frame(&mut eval, frame);
         let mut engine = crate::font::metrics::test_catalog::layout_engine();
         let number = |eval: &mut Context, form: &str| {
-            eval.eval_str(form).expect(form).as_fixnum().expect("fixnum")
+            eval.eval_str(form)
+                .expect(form)
+                .as_fixnum()
+                .expect("fixnum")
         };
         for margin in [1, 2, 5] {
             number(
@@ -1196,7 +1218,11 @@ fn moving_down_stops_above_a_scroll_margin_of_whole_rows() {
             }
             let whole_rows = number(&mut eval, "(window-body-height nil t)")
                 / selected_window_layout_trace(&eval, &engine, frame).output_rows[0].height;
-            assert_eq!(lowest, whole_rows - 1 - margin, "height {height} margin {margin}");
+            assert_eq!(
+                lowest,
+                whole_rows - 1 - margin,
+                "height {height} margin {margin}"
+            );
         }
     }
 }
