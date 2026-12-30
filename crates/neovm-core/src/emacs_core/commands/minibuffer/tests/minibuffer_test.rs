@@ -977,6 +977,41 @@ fn builtin_try_completion_accepts_gnu_obarray_objects() {
 }
 
 #[test]
+fn completion_walks_a_list_only_as_far_as_gnu() {
+    crate::test_utils::init_test_tracing();
+    let eval = |form: &str| crate::test_utils::runtime_startup_eval_one(form);
+    assert_eq!(
+        eval(
+            r#"(let ((l '("ab" . "cd")))
+                 (list (try-completion "a" l) (all-completions "a" l) (test-completion "ab" l)))"#
+        ),
+        r#"OK ("ab" ("ab") t)"#
+    );
+    assert_eq!(
+        eval(
+            r#"(let ((l (list "ab" "ac")))
+                 (setcdr (cdr l) l)
+                 (try-completion "a" l))"#
+        ),
+        r#"OK "a""#
+    );
+    assert_eq!(
+        eval(
+            r#"(let ((l (mapcar (lambda (i) (format "abc%d" i)) (number-sequence 1000 1099)))
+                     (seen 0))
+                 (list (try-completion "ab" l
+                                       (lambda (_)
+                                         (setq seen (1+ seen))
+                                         (setcdr (nthcdr 70 l) nil)
+                                         (garbage-collect)
+                                         t))
+                       seen))"#
+        ),
+        r#"OK ("abc10" 71)"#
+    );
+}
+
+#[test]
 fn builtin_try_completion_rejects_more_than_three_args() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();

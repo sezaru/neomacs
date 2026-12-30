@@ -936,29 +936,143 @@ pub fn completion_display_string_from_value(value: &Value) -> Option<String> {
     )
 }
 
+/// The elements of a completion list: up to the first tail that is not a cons,
+/// and only once when the list is circular.
+struct CompletionListItems {
+    tail: Value,
+    cycle: neovm_value::list_scan::GnuTailCycle,
+}
+
+impl CompletionListItems {
+    fn new(list: Value) -> Self {
+        Self {
+            tail: list,
+            cycle: neovm_value::list_scan::GnuTailCycle::new(list),
+        }
+    }
+}
+
+impl Iterator for CompletionListItems {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Value> {
+        if !self.tail.is_cons() {
+            return None;
+        }
+        let item = self.tail.cons_car();
+        self.tail = self.tail.cons_cdr();
+        if self.tail.is_cons() && self.cycle.check(self.tail).is_err() {
+            self.tail = Value::NIL;
+        }
+        Some(item)
+    }
+}
+
+fn completion_candidate_from_list_item(
+    item: Value,
+    filter: &CandidateFilter,
+) -> Option<CompletionCandidate> {
+    let key = if item.is_cons() {
+        item.cons_car()
+    } else {
+        item
+    };
+    completion_text_from_value(&key)
+        .filter(|completion| filter.accepts(completion))
+        .map(|completion| CompletionCandidate {
+            completion,
+            predicate_arg: item,
+            predicate_extra_arg: None,
+        })
+}
+
+/// The candidates of a collection in parts, so that a scan that ends early
+/// never looks at the rest.
+enum CandidateParts {
+    List(CompletionListItems),
+    GlobalObarray {
+        symbols: std::sync::Arc<[SymId]>,
+        next: usize,
+    },
+    Whole(Vec<CompletionCandidate>),
+}
+
+impl CandidateParts {
+    /// `None` when the collection is a function.
+    fn of(
+        ctx: &crate::emacs_core::eval::Context,
+        collection: &Value,
+        filter: &CandidateFilter,
+    ) -> Result<Option<Self>, Flow> {
+        Ok(match collection.kind() {
+            ValueKind::Nil | ValueKind::Cons => {
+                Some(Self::List(CompletionListItems::new(*collection)))
+            }
+            ValueKind::Veclike(VecLikeType::Vector)
+                if is_global_obarray_proxy_in_state(ctx.variables(), collection) =>
+            {
+                Some(Self::GlobalObarray {
+                    symbols:
+                        crate::emacs_core::builtins::symbols::global_obarray_symbol_ids_in_bucket_order(
+                            ctx.obarray(),
+                            *collection,
+                        ),
+                    next: 0,
+                })
+            }
+            _ => completion_candidates_from_collection(ctx, collection, filter)?.map(Self::Whole),
+        })
+    }
+
+    /// The candidates among the next `count` elements, or `None` at the end.
+    fn next_part(
+        &mut self,
+        filter: &CandidateFilter,
+        count: usize,
+    ) -> Option<Vec<CompletionCandidate>> {
+        match self {
+            Self::List(items) => {
+                if !items.tail.is_cons() {
+                    return None;
+                }
+                Some(
+                    items
+                        .take(count)
+                        .filter_map(|item| completion_candidate_from_list_item(item, filter))
+                        .collect(),
+                )
+            }
+            Self::GlobalObarray { symbols, next } => {
+                let rest = &symbols[*next..];
+                if rest.is_empty() {
+                    return None;
+                }
+                let part = &rest[..count.min(rest.len())];
+                *next += part.len();
+                Some(completion_candidates_from_symbols(part, filter))
+            }
+            Self::Whole(candidates) => {
+                let candidates = std::mem::take(candidates);
+                (!candidates.is_empty()).then_some(candidates)
+            }
+        }
+    }
+
+    /// Keep what the next part starts from alive while Lisp runs.
+    fn root(&self, eval: &mut crate::emacs_core::eval::Context) {
+        if let Self::List(items) = self {
+            eval.push_specpdl_root(items.tail);
+            eval.push_specpdl_root(items.cycle.tortoise());
+        }
+    }
+}
+
 fn completion_candidates_from_list_value(
     collection: &Value,
     filter: &CandidateFilter,
 ) -> Vec<CompletionCandidate> {
-    let items = match neovm_value::value::list_to_vec(collection) {
-        Some(items) => items,
-        None => return Vec::new(),
-    };
-    items
-        .into_iter()
-        .filter_map(|item| {
-            let key = match item.kind() {
-                ValueKind::Cons => item.cons_car(),
-                _other => item,
-            };
-            completion_text_from_value(&key)
-                .filter(|completion| filter.accepts(completion))
-                .map(|completion| CompletionCandidate {
-                    completion,
-                    predicate_arg: item,
-                    predicate_extra_arg: None,
-                })
-        })
+    CompletionListItems::new(*collection)
+        .filter_map(|item| completion_candidate_from_list_item(item, filter))
         .collect()
 }
 
@@ -1297,7 +1411,14 @@ fn completion_candidates_from_global_obarray_in_state(
         obarray,
         lisp_obarray,
     );
-    neovm_value::intern::filter_map_lisp_visible_symbol_names(&ids, |id, name| {
+    completion_candidates_from_symbols(&ids, filter)
+}
+
+fn completion_candidates_from_symbols(
+    symbols: &[SymId],
+    filter: &CandidateFilter,
+) -> Vec<CompletionCandidate> {
+    neovm_value::intern::filter_map_lisp_visible_symbol_names(symbols, |id, name| {
         let completion = completion_text_from_symbol_name(name);
         filter.accepts(&completion).then(|| CompletionCandidate {
             completion,
@@ -1415,10 +1536,11 @@ impl ScanningCompletionPredicate {
     }
 }
 
-pub(crate) fn builtin_try_completion_with_candidates(
+fn try_completion_among(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
-    candidates: Option<Vec<CompletionCandidate>>,
+    parts: Option<CandidateParts>,
+    filter: &CandidateFilter,
     ignore_case: bool,
     regexps: &[neovm_value::heap_types::LispString],
     syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
@@ -1430,7 +1552,7 @@ pub(crate) fn builtin_try_completion_with_candidates(
     let predicate = ScanningCompletionPredicate::classify(predicate_value);
     let collection = args[1];
 
-    let Some(candidates) = candidates else {
+    let Some(mut parts) = parts else {
         return eval.apply(collection, vec![args[0], predicate_value, Value::NIL]);
     };
 
@@ -1444,109 +1566,116 @@ pub(crate) fn builtin_try_completion_with_candidates(
     let string_codes = CompletionCodes::of(&string);
     let string_schars = string_codes.len();
 
-    let mut bestmatch: Option<&CompletionCandidate> = None;
+    let mut bestmatch: Option<CompletionText> = None;
     let mut bestmatchsize = 0usize;
     let mut matchcount = 0i32;
 
-    for candidate in &candidates {
-        if !completion_prefix_matches_with_parity(
-            eval,
-            &string,
-            &prefix,
-            &candidate.completion,
-            ignore_case,
-            case_table_parity,
-        )? {
-            continue;
+    let mut part_size = 16;
+    'parts: while let Some(candidates) = parts.next_part(filter, part_size) {
+        part_size = (part_size * 2).min(4096);
+        if !predicate_value.is_nil() {
+            parts.root(eval);
+            root_candidates_across_predicate(eval, args, Some(&candidates));
         }
-        if !regexps.is_empty()
-            && !matches_completion_regexps(
-                syntax,
-                eval.variables(),
-                &eval.edit.buffers,
-                &candidate.completion,
-                regexps,
-                ignore_case,
-            )?
-        {
-            continue;
-        }
-        if !predicate.matches(eval, candidate)? {
-            continue;
-        }
-
-        let elt_codes = CompletionCodes::of(candidate.completion.lisp_string());
-        let elt_schars = elt_codes.len();
-
-        let Some(best) = bestmatch else {
-            matchcount = 1;
-            bestmatch = Some(candidate);
-            bestmatchsize = elt_schars;
-            continue;
-        };
-
-        let best_codes = CompletionCodes::of(best.completion.lisp_string());
-        let best_schars = best_codes.len();
-        let compare = bestmatchsize.min(elt_schars);
-        let cmp = if case_table_parity {
-            let result = crate::emacs_core::fns::compare_string_prefixes_in_state(
+        for candidate in &candidates {
+            if !completion_prefix_matches_with_parity(
                 eval,
-                best.completion.lisp_string(),
-                candidate.completion.lisp_string(),
-                compare,
-            )?;
-            match result.as_int() {
-                Some(pos) if pos < 0 => StringCompare::Less((-pos - 1) as usize),
-                Some(pos) => StringCompare::Greater((pos - 1) as usize),
-                None => StringCompare::Equal,
+                &string,
+                &prefix,
+                &candidate.completion,
+                ignore_case,
+                case_table_parity,
+            )? {
+                continue;
             }
-        } else {
-            gnu_compare_strings(&best_codes, &elt_codes, compare, ignore_case)
-        };
-        let matchsize = cmp.match_size(compare);
-
-        // Whether the previous bestmatch (case-sensitively) prefix-matched the
-        // first `compare` chars of this element — used for the matchcount bump.
-        let old_best_prefix_eq =
-            gnu_compare_strings(&best_codes, &elt_codes, compare, false) == StringCompare::Equal;
-
-        if ignore_case {
-            // If this is an exact match except for case, prefer it so the
-            // returned value carries the actual match's case pattern.
-            let elt_exact = matchsize == elt_schars;
-            let best_exact = matchsize == best_schars;
-            let cond1 = elt_exact && matchsize < best_schars;
-            // Otherwise: when both (or neither) are exact, prefer the candidate
-            // whose case agrees with the input over the current bestmatch which
-            // does not.
-            let elt_matches_input_case =
-                gnu_compare_strings(&elt_codes, &string_codes, string_schars, false)
-                    == StringCompare::Equal;
-            let best_matches_input_case =
-                gnu_compare_strings(&best_codes, &string_codes, string_schars, false)
-                    == StringCompare::Equal;
-            let cond2 =
-                (elt_exact == best_exact) && elt_matches_input_case && !best_matches_input_case;
-            if cond1 || cond2 {
-                bestmatch = Some(candidate);
+            if !regexps.is_empty()
+                && !matches_completion_regexps(
+                    syntax,
+                    eval.variables(),
+                    &eval.edit.buffers,
+                    &candidate.completion,
+                    regexps,
+                    ignore_case,
+                )?
+            {
+                continue;
             }
-        }
-
-        if best_schars != elt_schars
-            || bestmatchsize != matchsize
-            || (ignore_case && !old_best_prefix_eq)
-        {
-            // Don't count the same string multiple times.
-            if matchcount <= 1 {
-                matchcount += 1;
+            if !predicate.matches(eval, candidate)? {
+                continue;
             }
-        }
 
-        bestmatchsize = matchsize;
+            let elt_codes = CompletionCodes::of(candidate.completion.lisp_string());
+            let elt_schars = elt_codes.len();
 
-        if matchsize <= string_schars && !ignore_case && matchcount > 1 {
-            // No need to look any further.
-            break;
+            let Some(best) = &bestmatch else {
+                matchcount = 1;
+                bestmatch = Some(candidate.completion.clone());
+                bestmatchsize = elt_schars;
+                continue;
+            };
+
+            let best_codes = CompletionCodes::of(best.lisp_string());
+            let best_schars = best_codes.len();
+            let compare = bestmatchsize.min(elt_schars);
+            let cmp = if case_table_parity {
+                let result = crate::emacs_core::fns::compare_string_prefixes_in_state(
+                    eval,
+                    best.lisp_string(),
+                    candidate.completion.lisp_string(),
+                    compare,
+                )?;
+                match result.as_int() {
+                    Some(pos) if pos < 0 => StringCompare::Less((-pos - 1) as usize),
+                    Some(pos) => StringCompare::Greater((pos - 1) as usize),
+                    None => StringCompare::Equal,
+                }
+            } else {
+                gnu_compare_strings(&best_codes, &elt_codes, compare, ignore_case)
+            };
+            let matchsize = cmp.match_size(compare);
+
+            // Whether the previous bestmatch (case-sensitively) prefix-matched the
+            // first `compare` chars of this element — used for the matchcount bump.
+            let old_best_prefix_eq = gnu_compare_strings(&best_codes, &elt_codes, compare, false)
+                == StringCompare::Equal;
+
+            if ignore_case {
+                // If this is an exact match except for case, prefer it so the
+                // returned value carries the actual match's case pattern.
+                let elt_exact = matchsize == elt_schars;
+                let best_exact = matchsize == best_schars;
+                let cond1 = elt_exact && matchsize < best_schars;
+                // Otherwise: when both (or neither) are exact, prefer the candidate
+                // whose case agrees with the input over the current bestmatch which
+                // does not.
+                let elt_matches_input_case =
+                    gnu_compare_strings(&elt_codes, &string_codes, string_schars, false)
+                        == StringCompare::Equal;
+                let best_matches_input_case =
+                    gnu_compare_strings(&best_codes, &string_codes, string_schars, false)
+                        == StringCompare::Equal;
+                let cond2 =
+                    (elt_exact == best_exact) && elt_matches_input_case && !best_matches_input_case;
+                if cond1 || cond2 {
+                    bestmatch = Some(candidate.completion.clone());
+                }
+            }
+
+            if best_schars != elt_schars
+                || bestmatchsize != matchsize
+                || (ignore_case && !old_best_prefix_eq)
+            {
+                // Don't count the same string multiple times.
+                if matchcount <= 1 {
+                    matchcount += 1;
+                }
+            }
+
+            bestmatchsize = matchsize;
+
+            if matchsize <= string_schars && !ignore_case && matchcount > 1 {
+                break 'parts;
+            }
         }
     }
 
@@ -1555,7 +1684,7 @@ pub(crate) fn builtin_try_completion_with_candidates(
     };
 
     // Return t if the supplied string is an exact (case-sensitive) match.
-    let best_codes = CompletionCodes::of(best.completion.lisp_string());
+    let best_codes = CompletionCodes::of(best.lisp_string());
     if matchcount == 1
         && best_codes.len() == string_schars
         && best_codes
@@ -1565,7 +1694,7 @@ pub(crate) fn builtin_try_completion_with_candidates(
         return Ok(Value::T);
     }
 
-    Ok(best.completion.substring_value(bestmatchsize))
+    Ok(best.substring_value(bestmatchsize))
 }
 
 pub(crate) fn builtin_all_completions_with_candidates(
@@ -1987,20 +2116,12 @@ pub fn builtin_try_completion(
 ) -> EvalResult {
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
     let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
-    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
+    let parts = CandidateParts::of(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
     let root_scope = eval.save_specpdl_roots();
-    root_candidates_across_predicate(eval, args, candidates.as_deref());
-    let result = builtin_try_completion_with_candidates(
-        eval,
-        args,
-        candidates,
-        ignore_case,
-        &regexps,
-        syntax,
-    );
+    let result = try_completion_among(eval, args, parts, &filter, ignore_case, &regexps, syntax);
     eval.restore_specpdl_roots(root_scope);
     result
 }
