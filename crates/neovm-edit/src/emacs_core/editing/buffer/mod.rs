@@ -2130,61 +2130,98 @@ fn next_field_change_in_buffers<'a, Vars: EditVariableRead<'a>>(
     )
 }
 
+/// The field around a position, before either of its ends has been searched
+/// for: that search walks the text, so callers ask only for the end they need.
 #[doc(hidden)]
-pub fn find_field_bounds_in_state<'a, Vars: EditVariableRead<'a>>(
-    vars: Vars,
-    dynamic: &[OrderedRuntimeBindingMap],
-    buffers: &BufferManager,
-    position_value: Option<&Value>,
+pub struct FieldAtPosition {
+    pos: i64,
+    before: Value,
+    after: Value,
     merge_at_boundary: bool,
-    beg_limit: Option<i64>,
-    end_limit: Option<i64>,
-) -> Result<(i64, i64), Flow> {
-    let (pos, point_min, _point_max) = resolve_field_position_in_buffers(buffers, position_value)?;
-    let after_field = field_property_after_char_in_buffers(vars, buffers, pos)?;
-    let before_field = if pos > point_min {
-        field_property_after_char_in_buffers(vars, buffers, pos - 1)?
-    } else {
-        after_field
-    };
+    at_start: bool,
+    at_end: bool,
+}
 
-    let mut at_field_start = false;
-    let mut at_field_end = false;
-    if !merge_at_boundary {
-        let field = field_property_at_position_in_state(vars, dynamic, buffers, pos)?;
-        if !eq_value(&field, &after_field) {
-            at_field_end = true;
+impl FieldAtPosition {
+    pub fn resolve<'a, Vars: EditVariableRead<'a>>(
+        vars: Vars,
+        buffers: &BufferManager,
+        position_value: Option<&Value>,
+        merge_at_boundary: bool,
+    ) -> Result<Self, Flow> {
+        let (pos, point_min, _point_max) =
+            resolve_field_position_in_buffers(buffers, position_value)?;
+        let after = field_property_after_char_in_buffers(vars, buffers, pos)?;
+        let before = if pos > point_min {
+            field_property_after_char_in_buffers(vars, buffers, pos - 1)?
+        } else {
+            after
+        };
+
+        let mut at_start = false;
+        let mut at_end = false;
+        if !merge_at_boundary {
+            let field = field_property_at_position_in_state(vars, &[], buffers, pos)?;
+            at_end = !eq_value(&field, &after);
+            at_start = !eq_value(&field, &before);
+            if field.is_nil() && at_start && at_end {
+                at_start = false;
+                at_end = false;
+            }
         }
-        if !eq_value(&field, &before_field) {
-            at_field_start = true;
-        }
-        if field.is_nil() && at_field_start && at_field_end {
-            at_field_start = false;
-            at_field_end = false;
-        }
+        Ok(Self {
+            pos,
+            before,
+            after,
+            merge_at_boundary,
+            at_start,
+            at_end,
+        })
     }
 
-    let boundary = Value::symbol("boundary");
-    let beg = if at_field_start {
-        pos
-    } else {
-        let mut cursor = pos;
-        if merge_at_boundary && eq_value(&before_field, &boundary) {
-            cursor = previous_field_change_in_buffers(vars, buffers, cursor, beg_limit)?;
+    pub fn beginning<'a, Vars: EditVariableRead<'a>>(
+        &self,
+        vars: Vars,
+        buffers: &BufferManager,
+        limit: Option<i64>,
+    ) -> Result<i64, Flow> {
+        if self.at_start {
+            return Ok(self.pos);
         }
-        previous_field_change_in_buffers(vars, buffers, cursor, beg_limit)?
-    };
-    let end = if at_field_end {
-        pos
-    } else {
-        let mut cursor = pos;
-        if merge_at_boundary && eq_value(&after_field, &boundary) {
-            cursor = next_field_change_in_buffers(vars, buffers, cursor, end_limit)?;
+        let mut cursor = self.pos;
+        if self.merge_at_boundary && eq_value(&self.before, &Value::symbol("boundary")) {
+            cursor = previous_field_change_in_buffers(vars, buffers, cursor, limit)?;
         }
-        next_field_change_in_buffers(vars, buffers, cursor, end_limit)?
-    };
+        previous_field_change_in_buffers(vars, buffers, cursor, limit)
+    }
 
-    Ok((beg, end))
+    pub fn end<'a, Vars: EditVariableRead<'a>>(
+        &self,
+        vars: Vars,
+        buffers: &BufferManager,
+        limit: Option<i64>,
+    ) -> Result<i64, Flow> {
+        if self.at_end {
+            return Ok(self.pos);
+        }
+        let mut cursor = self.pos;
+        if self.merge_at_boundary && eq_value(&self.after, &Value::symbol("boundary")) {
+            cursor = next_field_change_in_buffers(vars, buffers, cursor, limit)?;
+        }
+        next_field_change_in_buffers(vars, buffers, cursor, limit)
+    }
+}
+
+fn field_bounds_around<H: EditHost>(
+    host: &mut H,
+    position_value: Option<&Value>,
+) -> Result<(i64, i64), Flow> {
+    let (edit, vars) = host.edit_and_vars();
+    let field = FieldAtPosition::resolve(vars, &edit.buffers, position_value, false)?;
+    Ok((
+        field.beginning(vars, &edit.buffers, None)?,
+        field.end(vars, &edit.buffers, None)?,
+    ))
 }
 
 #[doc(hidden)]
@@ -2204,16 +2241,13 @@ pub fn builtin_field_beginning<H: EditHost>(host: &mut H, args: &[Value]) -> Eva
         }
         _ => None,
     };
-    let (beg, _) = find_field_bounds_in_state(
+    let merge_at_boundary = args.get(1).is_some_and(|value| value.is_truthy());
+    let field = FieldAtPosition::resolve(vars, &edit.buffers, args.first(), merge_at_boundary)?;
+    Ok(Value::fixnum(field.beginning(
         vars,
-        &[],
         &edit.buffers,
-        args.first(),
-        args.get(1).is_some_and(|value| value.is_truthy()),
         limit,
-        None,
-    )?;
-    Ok(Value::fixnum(beg))
+    )?))
 }
 
 #[doc(hidden)]
@@ -2227,35 +2261,22 @@ pub fn builtin_field_end<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResul
         )?),
         _ => None,
     };
-    let (_, end) = find_field_bounds_in_state(
-        vars,
-        &[],
-        &edit.buffers,
-        args.first(),
-        args.get(1).is_some_and(|value| value.is_truthy()),
-        None,
-        limit,
-    )?;
-    Ok(Value::fixnum(end))
+    let merge_at_boundary = args.get(1).is_some_and(|value| value.is_truthy());
+    let field = FieldAtPosition::resolve(vars, &edit.buffers, args.first(), merge_at_boundary)?;
+    Ok(Value::fixnum(field.end(vars, &edit.buffers, limit)?))
 }
 
 #[doc(hidden)]
 pub fn builtin_field_string<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_max_args("field-string", &args, 1)?;
-    let (beg, end) = {
-        let (edit, vars) = host.edit_and_vars();
-        find_field_bounds_in_state(vars, &[], &edit.buffers, args.first(), false, None, None)?
-    };
+    let (beg, end) = field_bounds_around(host, args.first())?;
     builtin_buffer_substring_2(host, Value::fixnum(beg), Value::fixnum(end))
 }
 
 #[doc(hidden)]
 pub fn builtin_field_string_no_properties<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_max_args("field-string-no-properties", &args, 1)?;
-    let (beg, end) = {
-        let (edit, vars) = host.edit_and_vars();
-        find_field_bounds_in_state(vars, &[], &edit.buffers, args.first(), false, None, None)?
-    };
+    let (beg, end) = field_bounds_around(host, args.first())?;
     super::editfns::builtin_buffer_substring_no_properties(
         host,
         Value::fixnum(beg),
@@ -2266,10 +2287,7 @@ pub fn builtin_field_string_no_properties<H: EditHost>(host: &mut H, args: &[Val
 #[doc(hidden)]
 pub fn builtin_delete_field<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_max_args("delete-field", &args, 1)?;
-    let (beg, end) = {
-        let (edit, vars) = host.edit_and_vars();
-        find_field_bounds_in_state(vars, &[], &edit.buffers, args.first(), false, None, None)?
-    };
+    let (beg, end) = field_bounds_around(host, args.first())?;
     super::editfns::builtin_delete_region_2(host, Value::fixnum(beg), Value::fixnum(end))
 }
 

@@ -573,15 +573,13 @@ fn minibuffer_prompt_end_in_state(
         return Ok(LispCharPos1::new(point_min));
     }
 
-    let (_, prompt_end_pos) = super::buffer::find_field_bounds_in_state(
+    let prompt_end_pos = super::buffer::FieldAtPosition::resolve(
         vars,
-        &[],
         buffers,
         Some(&Value::fixnum(point_min)),
         false,
-        None,
-        None,
-    )?;
+    )?
+    .end(vars, buffers, None)?;
 
     // GNU `Fminibuffer_prompt_end` falls back to point-min when the active
     // minibuffer has no prompt field at BEGV, even if `field-end` reaches ZV.
