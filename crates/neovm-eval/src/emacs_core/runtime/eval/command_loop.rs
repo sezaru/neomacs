@@ -1311,6 +1311,12 @@ impl Context {
         }
     }
 
+    /// Free the syntax trees of the buffers that `kill-buffer` retired.
+    #[doc(hidden)]
+    pub fn drop_syntax_trees_of_buffers(&mut self, killed: &[BufferId]) {
+        self.treesit.drop_trees_of_buffers(killed);
+    }
+
     /// Whether redisplay-scope revisions are still recorded for BUFFER.
     ///
     /// The `kill-buffer` unit row uses this to tell a pruned entry from one

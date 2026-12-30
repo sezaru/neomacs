@@ -439,9 +439,9 @@ impl ParserNodes {
     /// Larger lists are given back to the allocator rather than refilled.
     const KEPT_CAPACITY: usize = 4096;
 
-    fn push(&mut self, raw: ffi::TSNode, reparse_epoch: u64) -> u64 {
+    fn push(&mut self, node: &NodeEntry) -> u64 {
         let position = self.first + self.entries.len() as u64;
-        self.entries.push((raw, reparse_epoch));
+        self.entries.push((node.raw, node.reparse_epoch));
         position
     }
 
@@ -455,14 +455,9 @@ impl ParserNodes {
         (!entry.0.tree.is_null()).then_some(entry)
     }
 
-    fn set(&mut self, position: u64, raw: Option<ffi::TSNode>) {
-        let Some(slot) = self.slot(position) else {
-            return;
-        };
-        match raw {
-            Some(raw) => self.entries[slot].0 = raw,
-            None => self.entries[slot].0.tree = std::ptr::null(),
-        }
+    fn raw_mut(&mut self, position: u64) -> Option<&mut ffi::TSNode> {
+        let slot = self.slot(position)?;
+        Some(&mut self.entries[slot].0)
     }
 
     fn iter(&self) -> impl Iterator<Item = (u64, ffi::TSNode, u64)> + '_ {
@@ -1063,6 +1058,33 @@ impl TreeSitterManager {
         self.pending_edits.retain(|&id, _| buffer_live(id));
     }
 
+    /// Let go of the syntax trees of killed buffers. Lisp cannot read them any
+    /// more, and the collector does not see how large they are.
+    #[doc(hidden)]
+    pub fn drop_trees_of_buffers(&mut self, killed: &[BufferId]) {
+        for (id, parser) in &mut self.parsers {
+            // A running walk reads the tree through its own copy, but its
+            // nodes still name this one.
+            if killed.contains(&parser.orig_buffer_id)
+                && parser.walk_clones.load(Ordering::Acquire) == 0
+            {
+                self.nodes.remove(id);
+                parser.tree = None;
+                parser.freshness = ParserFreshness::Unparsed;
+            }
+        }
+        for id in killed {
+            self.linecol_caches.remove(id);
+            self.pending_edits.remove(id);
+        }
+    }
+
+    /// The parser that handed out the node ID, if it is still registered.
+    #[doc(hidden)]
+    pub fn parser_of_node(&self, id: u64) -> Option<&ParserEntry> {
+        self.parsers.get(&node_id_parts(id).0)
+    }
+
     /// How many parsers and queries are registered.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -1243,11 +1265,7 @@ impl TreeSitterManager {
     }
 
     fn store_node(&mut self, node: NodeEntry) -> u64 {
-        let position = self
-            .nodes
-            .entry(node.parser_id)
-            .or_default()
-            .push(node.raw, node.reparse_epoch);
+        let position = self.nodes.entry(node.parser_id).or_default().push(&node);
         node.parser_id << NODE_POSITION_BITS | position
     }
 
@@ -1514,7 +1532,12 @@ impl TreeSitterManager {
         };
         if let Some(nodes) = self.nodes.get_mut(&parser_id) {
             for (id, mapped) in updates {
-                nodes.set(node_id_parts(id).1, mapped);
+                if let Some(raw) = nodes.raw_mut(node_id_parts(id).1) {
+                    match mapped {
+                        Some(mapped) => *raw = mapped,
+                        None => raw.tree = std::ptr::null(),
+                    }
+                }
             }
         }
     }

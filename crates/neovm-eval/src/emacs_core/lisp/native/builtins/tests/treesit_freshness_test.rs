@@ -386,6 +386,7 @@ fn kill_named(eval: &mut super::super::eval::Context, name: &str) {
         .expect("a buffer");
     assert!(eval.edit.buffers.kill_buffer(id));
     eval.forget_buffer_redisplay_revisions(&[id]);
+    eval.drop_syntax_trees_of_buffers(&[id]);
 }
 
 #[test]
@@ -424,6 +425,17 @@ fn a_collection_drops_the_parsers_and_queries_lisp_no_longer_holds() {
     );
 
     kill_named(&mut eval, "held");
+    let parser = eval.treesit.parser(held_id).expect("still registered");
+    assert!(parser.tree().is_none(), "the tree goes with the buffer");
+    {
+        // The signal holds the node, so it must not outlive this block.
+        let refusal =
+            builtin_treesit_node_type(&mut eval, &[node]).expect_err("the buffer is dead");
+        let neovm_value::error::FlowKind::Signal(signal) = refusal.into_kind() else {
+            panic!("the refusal must be a signal");
+        };
+        assert_eq!(signal.symbol_name(), "treesit-node-buffer-killed");
+    }
     eval.gc_collect_exact();
     assert_eq!(native_counts(&eval).0, 3, "Lisp still holds this parser");
     eval.set_variable("treesit-test-held", Value::NIL);

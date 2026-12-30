@@ -747,7 +747,15 @@ fn expect_node_handle(
         return Err(node_type_error(name, value));
     };
     let Some(entry) = eval.treesit.node(id) else {
-        return Err(node_outdated_error(value));
+        let buffer_killed = eval
+            .treesit
+            .parser_of_node(id)
+            .is_some_and(|parser| eval.edit.buffers.get(parser.orig_buffer_id()).is_none());
+        return Err(if buffer_killed {
+            node_buffer_killed_error(value)
+        } else {
+            node_outdated_error(value)
+        });
     };
     Ok(NodeHandle {
         parser_id: entry.parser_id(),
