@@ -7482,6 +7482,7 @@ fn write_region_without_handler(
     )?;
     // A coding selector can remove the original buffer/annotation string's
     // properties and collect, so the snapshot is rooted in its own right.
+    let nothing_to_write = content.is_empty();
     let content = Value::heap_string(content);
     eval.push_specpdl_root(content);
 
@@ -7517,6 +7518,12 @@ fn write_region_without_handler(
     )?;
     let encoded =
         neovm_text::encoding::encode_file_region_in_context(eval, content, coding_system)?;
+    // GNU encodes nothing for an empty text, so it has no byte order mark.
+    let bytes: &[u8] = if nothing_to_write {
+        &[]
+    } else {
+        encoded.bytes()
+    };
 
     // GNU `write_region' locks LOCKNAME after coding-system selection and
     // keeps that lock scoped to the native open/write/close operation.  The
@@ -7532,7 +7539,7 @@ fn write_region_without_handler(
     // --- Write encoded bytes and handle fsync ---
     let write_result = (|| {
         let file = write_bytes_to_file_with_mode(
-            encoded.bytes(),
+            bytes,
             &resolved_path,
             append_mode,
             native_write_creation_mode(eval),

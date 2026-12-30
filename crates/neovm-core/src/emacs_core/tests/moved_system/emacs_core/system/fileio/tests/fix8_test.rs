@@ -416,3 +416,24 @@ fn insert_file_contents_replace_scales_point_with_multibyte_tail_like_gnu() {
         vec!["OK (4 4 10 7 6 3)"]
     );
 }
+
+#[test]
+fn write_region_of_nothing_writes_no_byte_order_mark_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let ((f (make-temp-file "x")))
+  (unwind-protect
+      (mapcar
+       (lambda (coding)
+         (mapcar
+          (lambda (text)
+            (let ((coding-system-for-write coding))
+              (write-region text nil f nil 0)
+              (file-attribute-size (file-attributes f))))
+          '("" "a")))
+       '(utf-8-with-signature utf-16 utf-16le-with-signature utf-8))
+    (delete-file f)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_all(src),
+        vec!["OK ((0 4) (0 4) (0 4) (0 1))"]
+    );
+}
