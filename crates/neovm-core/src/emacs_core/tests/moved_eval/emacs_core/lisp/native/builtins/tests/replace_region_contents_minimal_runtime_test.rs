@@ -513,3 +513,36 @@ fn replace_region_contents_validates_costs_only_on_comparison_path() {
         "OK (t \"def\")"
     );
 }
+
+#[test]
+fn a_quit_ends_the_comparison() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::emacs_core::eval_hook_installers::new_context();
+    let quit = ev.quit_requested.clone();
+    let typist = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        quit.request();
+    });
+    let start = std::time::Instant::now();
+    let value = ev
+        .eval_str(
+            r#"(condition-case nil
+                   (let ((other (get-buffer-create "other")) (n 1))
+                     (set-buffer (get-buffer-create "this"))
+                     (while (< n 60000)
+                       (insert (format "%d\n" (random)))
+                       (setq n (1+ n)))
+                     (set-buffer other)
+                     (while (> n 0)
+                       (insert (format "%d\n" (random)))
+                       (setq n (1- n)))
+                     (replace-region-contents (point-min) (point-max)
+                                              (get-buffer "this"))
+                     'done)
+                 (quit 'quit))"#,
+        )
+        .expect("the quit is handled");
+    typist.join().expect("the quit was requested");
+    assert_eq!(value, crate::emacs_core::value::Value::symbol("quit"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}

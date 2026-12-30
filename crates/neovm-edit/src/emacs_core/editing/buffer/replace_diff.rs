@@ -65,7 +65,8 @@ struct Diff<'a> {
     budget: Budget,
 }
 
-/// The time left, looked at once for every [`Budget::STEP`] units of work.
+/// The time left, looked at once for every [`Budget::STEP`] units of work.  A
+/// pending quit ends it.
 struct Budget {
     deadline: Option<Instant>,
     unchecked: usize,
@@ -84,7 +85,9 @@ impl Budget {
         self.unchecked = self.unchecked.saturating_add(work);
         if self.unchecked >= Self::STEP {
             self.unchecked = 0;
-            if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+            if neovm_value::quit::quit_pending()
+                || self.deadline.is_some_and(|limit| Instant::now() >= limit)
+            {
                 return None;
             }
         }

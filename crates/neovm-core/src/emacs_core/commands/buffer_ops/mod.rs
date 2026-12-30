@@ -160,7 +160,11 @@ pub(crate) fn builtin_replace_region_contents(
         } else {
             None
         };
-        replace_diff::change_runs(&a_codes, &b_codes, deadline, max_costs)
+        let runs = replace_diff::change_runs(&a_codes, &b_codes, deadline, max_costs);
+        if runs.is_none() {
+            eval.maybe_quit()?;
+        }
+        runs
     };
 
     // Timeout must use the same whole-region replacement as GNU, rather
