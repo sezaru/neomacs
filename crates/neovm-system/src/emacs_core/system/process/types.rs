@@ -3886,7 +3886,7 @@ pub trait SystemProcessExt {
     fn spawn_child_with_environment(
         &mut self,
         id: ProcessId,
-        use_pty: bool,
+        pty: PtyStreams,
         child_environment: Option<super::super::environment::ChildEnvironment>,
     ) -> Result<ChildSpawnOutcome, String>;
     fn spawn_child_pipe(
@@ -3899,6 +3899,7 @@ pub trait SystemProcessExt {
     fn spawn_child_pty(
         &mut self,
         id: ProcessId,
+        streams: PtyStreams,
         child_environment: Option<&super::super::environment::ChildEnvironment>,
         env_overrides: &[(LispString, Option<LispString>)],
     ) -> Result<ChildSpawnOutcome, String>;
@@ -4268,7 +4269,8 @@ impl SystemProcessExt for ProcessManager {
             return;
         }
 
-        if let Some(stdout) = proc.live_io().child_stdout() {
+        let child_stdout = proc.live_io().child_stdout();
+        if let Some(stdout) = child_stdout {
             if enabled {
                 Self::register_child_stdout_with_poller(
                     &poller,
@@ -4279,14 +4281,19 @@ impl SystemProcessExt for ProcessManager {
             } else {
                 Self::unregister_child_stdout_from_poller(stdout);
             }
-            return;
+            if proc.live_io().pty_writer().is_none() {
+                return;
+            }
         }
         // GNU's `compute_write_mask` skips another thread's descriptors too
         // (src/process.c:665-676).
         let wants_write = !withheld
             && proc.input_disposition == ProcessInputDisposition::Connected
-            && (proc.live_io().pending_network_connect().is_some() || !proc.write_queue.is_nil());
-        let event = match (enabled, wants_write) {
+            && (proc.live_io().pending_network_connect().is_some() || !proc.write_queue.is_nil())
+            && proc.live_io().child().stdin().is_none();
+        // With the output on a pipe of its own this is about the terminal the
+        // input goes to, which nothing reads.
+        let event = match (enabled && child_stdout.is_none(), wants_write) {
             (true, true) => Some(polling::Event::all(id as usize)),
             (true, false) => Some(polling::Event::readable(id as usize)),
             (false, true) => Some(polling::Event::writable(id as usize)),
@@ -4565,14 +4572,14 @@ impl SystemProcessExt for ProcessManager {
     /// `ChildCommand::spawn_pty` plan). Otherwise the pipe-based `ChildCommand`
     /// path is used.
     fn spawn_child(&mut self, id: ProcessId, use_pty: bool) -> Result<(), String> {
-        self.spawn_child_with_environment(id, use_pty, None)
+        self.spawn_child_with_environment(id, PtyStreams::both(use_pty), None)
             .map(|_| ())
     }
 
     fn spawn_child_with_environment(
         &mut self,
         id: ProcessId,
-        use_pty: bool,
+        pty: PtyStreams,
         child_environment: Option<super::super::environment::ChildEnvironment>,
     ) -> Result<ChildSpawnOutcome, String> {
         let proc = self
@@ -4608,11 +4615,11 @@ impl SystemProcessExt for ProcessManager {
 
         // PTY path (Unix only).
         #[cfg(unix)]
-        if use_pty {
-            return self.spawn_child_pty(id, child_environment.as_ref(), &env_overrides);
+        if pty.input || pty.output {
+            return self.spawn_child_pty(id, pty, child_environment.as_ref(), &env_overrides);
         }
 
-        // Pipe path (all platforms, or when use_pty is false).
+        // Pipe path (all platforms, or when no stream is on a PTY).
         self.spawn_child_pipe(id, child_environment.as_ref(), &env_overrides)
     }
 
@@ -4780,6 +4787,7 @@ impl SystemProcessExt for ProcessManager {
     fn spawn_child_pty(
         &mut self,
         id: ProcessId,
+        streams: PtyStreams,
         child_environment: Option<&super::super::environment::ChildEnvironment>,
         env_overrides: &[(LispString, Option<LispString>)],
     ) -> Result<ChildSpawnOutcome, String> {
@@ -4791,6 +4799,7 @@ impl SystemProcessExt for ProcessManager {
         let cols = proc.window_cols.unwrap_or(80) as u16;
         let requested_stderr_pipe_id = process_value_to_id(&proc.stderrproc);
         let default_directory = proc.default_directory.clone();
+        let readmax = proc.readmax;
         let argv = process_spawn_lisp_argv(proc);
         // Release the `proc` borrow: the rest of this function reads other
         // process records (the stderr pipe-process) and re-borrows `id`.
@@ -4887,27 +4896,44 @@ impl SystemProcessExt for ProcessManager {
                 }
             }
         }
-        let stderr = if separate_stderr {
-            let child_writer = stderr_transfer
-                .writer()
-                .expect("a transferred stderr pipe id always has its writer")
-                .try_clone()
-                .map_err(|error| format!("Failed to duplicate stderr pipe: {error}"))?;
-            Some(std::fs::File::from(std::os::fd::OwnedFd::from(
-                child_writer,
-            )))
+        let as_file = |end: std::os::fd::OwnedFd| std::fs::File::from(end);
+        let (stdin_reader, stdin_writer) = if streams.input {
+            (None, None)
         } else {
-            None
+            let (reader, writer) = crate::emacs_core::cloexec_pipe::os_pipe()
+                .map_err(|error| format!("Failed to create child input pipe: {error}"))?;
+            (Some(as_file(reader.into())), Some(as_file(writer.into())))
         };
+        let (output_reader, output_writer) = if streams.output {
+            (None, None)
+        } else {
+            let (reader, writer) = crate::emacs_core::cloexec_pipe::os_pipe()
+                .map_err(|error| format!("Failed to create child output pipe: {error}"))?;
+            pipe_io::enlarge_child_output_pipe(&reader, readmax);
+            (Some(reader), Some(writer))
+        };
+        // Without a pipe of its own stderr goes where stdout goes.
+        let stderr_writer = stderr_transfer
+            .writer()
+            .or(output_writer.as_ref())
+            .map(|writer| writer.try_clone())
+            .transpose()
+            .map_err(|error| format!("Failed to duplicate stderr pipe: {error}"))?;
         let pty = crate::emacs_core::callproc::PtySpawnIo {
             tty_path: tty_path.clone(),
             rows,
             cols,
-            stderr,
+            pipes: [
+                stdin_reader,
+                output_writer.map(|writer| as_file(writer.into())),
+                stderr_writer.map(|writer| as_file(writer.into())),
+            ],
         };
 
         match cmd.spawn_pty(pty) {
-            Ok(child) => {
+            Ok(mut child) => {
+                child.stdin = stdin_writer
+                    .map(neovm_eval::emacs_core::eval::data::process_state::PollRegistration::new);
                 if separate_stderr {
                     stderr_transfer.commit();
                 }
@@ -4939,7 +4965,7 @@ impl SystemProcessExt for ProcessManager {
                 }
             }
             Err(error) => {
-                if separate_stderr {
+                if separate_stderr || !streams.output {
                     return Err(format!("Failed to spawn PTY child: {error}"));
                 }
                 // The exec failed.  GNU's forked child is still alive at this
@@ -4956,13 +4982,15 @@ impl SystemProcessExt for ProcessManager {
             }
         }
 
-        let pty_read = pty_pair
-            .master
-            .try_clone_reader()
+        let pty_read = streams
+            .output
+            .then(|| pty_pair.master.try_clone_reader())
+            .transpose()
             .map_err(|e| format!("Failed to clone PTY reader: {}", e))?;
-        let pty_write = pty_pair
-            .master
-            .take_writer()
+        let pty_write = streams
+            .input
+            .then(|| pty_pair.master.take_writer())
+            .transpose()
             .map_err(|e| format!("Failed to take PTY writer: {}", e))?;
 
         if let Some(master_fd) = pty_pair.master.as_raw_fd() {
@@ -4973,31 +5001,37 @@ impl SystemProcessExt for ProcessManager {
         let stderr_is_pty = stderr_transfer.pipe_id().is_none();
         if let Some(proc) = stderr_transfer.processes.get_mut(id) {
             proc.live_io_mut().set_pty_master(Some(pty_pair.master));
-            proc.set_pty_reader(Some(PtyOutputReader::new(pty_read)));
-            proc.set_pty_writer(Some(Box::new(pty_write)));
+            proc.set_pty_reader(pty_read.map(PtyOutputReader::new));
+            proc.set_pty_writer(pty_write);
+            proc.live_io_mut()
+                .set_child_stdout(output_reader.map(ChildOutputReader::Shared));
             proc.status = process_status_run_value();
             proc.tty_name = tty_name;
-            proc.tty_stdin = true;
-            proc.tty_stdout = true;
+            proc.tty_stdin = streams.input;
+            proc.tty_stdout = streams.output;
             // stderr is tty-backed only when it shares the PTY; with a separate
             // stderr pipe-process it is not (GNU's `Fprocess_tty_name` returns
             // nil for the stderr stream when `p->stderrproc` is set).
-            proc.tty_stderr = stderr_is_pty;
+            proc.tty_stderr = streams.output && stderr_is_pty;
         }
-        // Register the PTY master fd with the poller via `PollRegistration` now
-        // that `proc.live_io` owns it.
+        // Register the source of the output with the poller via
+        // `PollRegistration` now that `proc.live_io` owns it.
         if let Some(poller) = stderr_transfer.wait_backend.poller_arc()
             && let Some(proc) = stderr_transfer.processes.get(id)
             && process_filter_accepts_output(proc)
-            && let Some(master) = proc.live_io().pty_master()
         {
-            let _ = master.register_with_withhold(
-                &poller,
-                stderr_transfer.processes.scheduler_withhold_table(),
-                id,
-                polling::Event::readable(id as usize),
-                polling::PollMode::Level,
-            );
+            let withhold = stderr_transfer.processes.scheduler_withhold_table();
+            if let Some(stdout) = proc.live_io().child_stdout() {
+                Self::register_child_stdout_with_poller(&poller, withhold, stdout, id);
+            } else if let Some(master) = proc.live_io().pty_master() {
+                let _ = master.register_with_withhold(
+                    &poller,
+                    withhold,
+                    id,
+                    polling::Event::readable(id as usize),
+                    polling::PollMode::Level,
+                );
+            }
         }
 
         Ok(outcome)

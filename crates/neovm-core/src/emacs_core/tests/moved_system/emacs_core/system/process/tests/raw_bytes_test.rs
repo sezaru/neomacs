@@ -107,7 +107,7 @@ fn spawn_child_with_environment_uses_process_environment_list() {
     let env = crate::emacs_core::environment::ChildEnvironment::materialize(&eval, None);
 
     processes
-        .spawn_child_with_environment(pid, false, Some(env))
+        .spawn_child_with_environment(pid, PtyStreams::both(false), Some(env))
         .expect("spawn child");
 
     // The diagnostic mirror (`get_output`) holds DECODED text and so is only

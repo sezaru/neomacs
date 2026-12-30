@@ -183,3 +183,49 @@ fn unconverted_process_output_is_a_unibyte_string_like_gnu() {
         )
     );
 }
+
+#[test]
+fn input_and_output_can_have_different_connection_types_like_gnu() {
+    let src = r#"(list
+  (mapcar
+   (lambda (types)
+     (with-temp-buffer
+       (let ((process (make-process
+                       :name "p" :buffer (current-buffer) :connection-type types
+                       :sentinel #'ignore
+                       :command '("sh" "-c" "for i in 0 1 2; do test -t $i && echo $i; done; cat; echo end >&2"))))
+         (process-send-string process "text\n")
+         (process-send-eof process)
+         (while (accept-process-output process 1))
+         (list (mapcar (lambda (stream) (and (process-tty-name process stream) t))
+                       '(stdin stdout stderr nil))
+               (split-string (buffer-string))
+               (process-status process)))))
+   '(pipe pty (pipe . pty) (pty . pipe) (nil . pipe) (pipe . nil) (pipe . pipe)))
+  (mapcar
+   (lambda (types)
+     (let* ((counted "")
+            (process (make-process
+                      :name "p" :connection-type types :sentinel #'ignore
+                      :command '("wc" "-c")
+                      :filter (lambda (_ text) (setq counted (concat counted text)))))
+            (line (concat (make-string 99 ?x) "\n")))
+       (process-send-string process (apply #'concat (make-list 3000 line)))
+       (process-send-eof process)
+       (while (accept-process-output process 1))
+       (string-trim counted)))
+   '((pipe . pty) (pty . pipe))))"#;
+    assert_eq!(
+        eval(src),
+        concat!(
+            r#"OK ((((nil nil nil nil) ("text" "end") exit)"#,
+            r#" ((t t t t) ("0" "1" "2" "text" "end") exit)"#,
+            r#" ((nil t t t) ("1" "2" "text" "end") exit)"#,
+            r#" ((t nil nil t) ("0" "text" "end") exit)"#,
+            r#" ((t nil nil t) ("0" "text" "end") exit)"#,
+            r#" ((nil t t t) ("1" "2" "text" "end") exit)"#,
+            r#" ((nil nil nil nil) ("text" "end") exit))"#,
+            r#" ("300000" "300000"))"#
+        )
+    );
+}

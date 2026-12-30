@@ -54,8 +54,8 @@ enum RawStdio {
         tty: *const libc::c_char,
         rows: u16,
         cols: u16,
-        merge_stderr: bool,
-        stderr_fd: libc::c_int,
+        /// The pipe ends of stdin, stdout and stderr, -1 for the tty.
+        pipes: [libc::c_int; 3],
     },
 }
 
@@ -69,8 +69,10 @@ impl RawChildSetup {
                 tty: pty.tty.as_ptr(),
                 rows: pty.rows,
                 cols: pty.cols,
-                merge_stderr: pty.stderr.is_none(),
-                stderr_fd: pty.stderr.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1),
+                pipes: pty
+                    .pipes
+                    .each_ref()
+                    .map(|pipe| pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
             },
         };
         let SessionPolicy::NewSession = launch.policy.session;
@@ -277,13 +279,12 @@ unsafe fn setup_child(setup: &RawChildSetup) -> Result<(), i32> {
             tty,
             rows,
             cols,
-            merge_stderr,
-            stderr_fd,
+            pipes,
         } => {
-            if stderr_fd >= 0 {
-                // SAFETY: `PreparedPty::new` ensures `stderr_fd > STDERR_FILENO`,
-                // so `dup2` always duplicates onto fd 2 and clears `FD_CLOEXEC`.
-                if unsafe { libc::dup2(stderr_fd, libc::STDERR_FILENO) } == -1 {
+            for (target, pipe) in (libc::STDIN_FILENO..=libc::STDERR_FILENO).zip(pipes) {
+                // SAFETY: `PreparedPty::new` puts every pipe above `STDERR_FILENO`,
+                // so `dup2` always makes a new descriptor without `FD_CLOEXEC`.
+                if pipe >= 0 && unsafe { libc::dup2(pipe, target) } == -1 {
                     return Err(current_errno());
                 }
             }
@@ -293,7 +294,7 @@ unsafe fn setup_child(setup: &RawChildSetup) -> Result<(), i32> {
             if let Err(error) = unsafe {
                 crate::emacs_core::process::sys::establish_pty_controlling_terminal(
                     tty,
-                    merge_stderr,
+                    pipes.map(|pipe| pipe < 0),
                     rows,
                     cols,
                 )

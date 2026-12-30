@@ -107,7 +107,9 @@ pub(crate) struct PtySpawnIo {
     pub(crate) tty_path: PathBuf,
     pub(crate) rows: u16,
     pub(crate) cols: u16,
-    pub(crate) stderr: Option<File>,
+    /// The child's ends of the pipes for stdin, stdout and stderr; a stream
+    /// without one is on the terminal.
+    pub(crate) pipes: [Option<File>; 3],
 }
 
 /// Platform-specific IO payload for Unix (`SpawnIo::Platform`).
@@ -115,9 +117,7 @@ pub(super) struct PlatformIo {
     tty_path: PathBuf,
     rows: u16,
     cols: u16,
-    /// `None` merges stderr onto the PTY slave; `Some(file)` keeps stderr on
-    /// an independent pipe (`make-process :stderr`).
-    stderr: Option<File>,
+    pipes: [Option<File>; 3],
 }
 
 pub(super) fn validate_platform_io(pty: &PlatformIo) -> Result<(), SpawnError> {
@@ -133,7 +133,7 @@ impl ChildCommand {
             tty_path: pty.tty_path,
             rows: pty.rows,
             cols: pty.cols,
-            stderr: pty.stderr,
+            pipes: pty.pipes,
         });
         self.spawn_with(io)
     }
@@ -444,23 +444,26 @@ pub(super) struct PreparedPty {
     pub(super) tty: CString,
     pub(super) rows: u16,
     pub(super) cols: u16,
-    pub(super) stderr: Option<OwnedFd>,
+    pub(super) pipes: [Option<OwnedFd>; 3],
 }
 
 impl PreparedPty {
     fn new(pty: PlatformIo) -> Result<Self, SpawnError> {
         let tty = CString::new(pty.tty_path.as_os_str().as_bytes())
             .map_err(|_| SpawnError::InvalidInput { field: "PTY path" })?;
-        let stderr = pty
-            .stderr
-            .map(|file| crate::emacs_core::cloexec_pipe::ensure_fd_above_stdio(OwnedFd::from(file)))
-            .transpose()
-            .map_err(SpawnError::from)?;
+        let mut pipes = [None, None, None];
+        for (pipe, file) in pipes.iter_mut().zip(pty.pipes) {
+            if let Some(file) = file {
+                *pipe = Some(crate::emacs_core::cloexec_pipe::ensure_fd_above_stdio(
+                    OwnedFd::from(file),
+                )?);
+            }
+        }
         Ok(Self {
             tty,
             rows: pty.rows,
             cols: pty.cols,
-            stderr,
+            pipes,
         })
     }
 }

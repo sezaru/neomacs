@@ -959,6 +959,47 @@ impl ProcessConnectionType {
     }
 }
 
+/// The standard streams of a child that are on its terminal, GNU's `pty_in`
+/// and `pty_out`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct PtyStreams {
+    pub input: bool,
+    pub output: bool,
+}
+
+impl PtyStreams {
+    pub fn both(on_terminal: bool) -> Self {
+        Self {
+            input: on_terminal,
+            output: on_terminal,
+        }
+    }
+
+    /// `:connection-type` is one type for both streams or a cons of the types
+    /// for input and output.
+    pub(super) fn from_connection_type(
+        connection_type: Option<&Value>,
+        default_use_pty: bool,
+    ) -> Result<Self, Flow> {
+        match connection_type {
+            Some(types) if types.is_cons() => Ok(Self {
+                input: resolve_process_connection_type_use_pty(
+                    Some(&types.cons_car()),
+                    default_use_pty,
+                )?,
+                output: resolve_process_connection_type_use_pty(
+                    Some(&types.cons_cdr()),
+                    default_use_pty,
+                )?,
+            }),
+            other => {
+                resolve_process_connection_type_use_pty(other, default_use_pty).map(Self::both)
+            }
+        }
+    }
+}
+
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(super) fn resolve_process_connection_type_use_pty(
     connection_type: Option<&Value>,

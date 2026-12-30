@@ -70,7 +70,8 @@ unsafe fn configure_child_pty_tty_fd(fd: RawFd) -> std::io::Result<()> {
 
 /// Make the PTY slave at `tty` the child's controlling terminal, configure its
 /// GNU `child_setup_tty` termios and initial window size (`rows` x `cols`), and
-/// attach it to fds 0/1 (and fd 2 when `merge_stderr` is `true`).
+/// attach it to those of the fds 0, 1 and 2 that `attach` names; the others are
+/// already open on pipes.
 ///
 /// Runs inside the spawn driver's forked child between fork and exec, so it
 /// uses only async-signal-safe syscalls and never allocates. `setsid` is assumed already done (the child is a session leader
@@ -78,9 +79,7 @@ unsafe fn configure_child_pty_tty_fd(fd: RawFd) -> std::io::Result<()> {
 /// (`src/callproc.c:1556-1659`): open the slave, make it the controlling
 /// terminal (`TIOCSCTTY`), configure termios and window size (needed on Darwin
 /// where closing the parent's slave before spawn resets both termios and
-/// winsize on next open), and `dup2` it onto stdin/stdout (plus stderr when
-/// `merge_stderr` is `true`; otherwise leaving fd 2 on the separate stderr
-/// pipe, GNU's `forkin`/`forkout` = pty, `forkerr` = stderr-pipe arrangement).
+/// winsize on next open), and `dup2` it onto the attached fds.
 ///
 /// # Safety
 /// Must only be called from a post-fork, pre-exec child context (or an
@@ -88,7 +87,7 @@ unsafe fn configure_child_pty_tty_fd(fd: RawFd) -> std::io::Result<()> {
 /// syscalls on the child's fds is sound.
 pub(crate) unsafe fn establish_pty_controlling_terminal(
     tty: &std::ffi::CStr,
-    merge_stderr: bool,
+    attach: [bool; 3],
     rows: u16,
     cols: u16,
 ) -> std::io::Result<()> {
@@ -118,20 +117,16 @@ pub(crate) unsafe fn establish_pty_controlling_terminal(
         unsafe { libc::close(slave) };
         return Err(err);
     }
-    if unsafe { libc::dup2(slave, libc::STDIN_FILENO) } == -1
-        || unsafe { libc::dup2(slave, libc::STDOUT_FILENO) } == -1
-        || (merge_stderr && unsafe { libc::dup2(slave, libc::STDERR_FILENO) } == -1)
-    {
-        let err = std::io::Error::last_os_error();
-        unsafe { libc::close(slave) };
-        return Err(err);
+    for (target, attach) in (libc::STDIN_FILENO..=libc::STDERR_FILENO).zip(attach) {
+        if attach && unsafe { libc::dup2(slave, target) } == -1 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(slave) };
+            return Err(err);
+        }
     }
-    let keep_max = if merge_stderr {
-        libc::STDERR_FILENO
-    } else {
-        libc::STDOUT_FILENO
-    };
-    if slave > keep_max {
+    // The caller put the other descriptors in place before, so a slave this
+    // low is one of the attached ones.
+    if slave > libc::STDERR_FILENO {
         unsafe { libc::close(slave) };
     }
     Ok(())

@@ -4638,7 +4638,7 @@ struct ParsedMakeProcessRequest {
     argv: Vec<LispString>,
     filter: Value,
     sentinel: Value,
-    use_pty: bool,
+    pty: PtyStreams,
     stderr_target: Value,
     coding_val: Option<Value>,
     noquery: bool,
@@ -4735,10 +4735,9 @@ impl ParsedMakeProcessRequest {
         // default connection-type (pty) and `:stderr`, GNU reports
         // `(process-tty-name p 'stdout)` => "/dev/pts/N" and `'stderr` => nil.
         //
-        // The previous code wrongly forced `use_pty = false` whenever `:stderr` was
-        // given, downgrading stdout from a pty to a pipe and diverging from GNU.
-        let use_pty =
-            resolve_process_connection_type_use_pty(connection_type.as_ref(), default_use_pty)?;
+        // The previous code wrongly put stdout on a pipe whenever `:stderr` was
+        // given, diverging from GNU.
+        let pty = PtyStreams::from_connection_type(connection_type.as_ref(), default_use_pty)?;
 
         let command = command.unwrap_or_default();
         if !stop_val.is_nil() {
@@ -4765,7 +4764,7 @@ impl ParsedMakeProcessRequest {
             argv,
             filter,
             sentinel,
-            use_pty,
+            pty,
             stderr_target,
             coding_val,
             noquery,
@@ -4823,7 +4822,7 @@ fn finish_make_process_in_state(
         argv,
         filter,
         sentinel,
-        use_pty,
+        pty,
         stderr_target,
         coding_val,
         noquery,
@@ -4941,7 +4940,7 @@ fn finish_make_process_in_state(
         proc.coding_explicitly_set = coding_val.is_some_and(|coding| !coding.is_nil());
     }
 
-    match processes.spawn_child_with_environment(id, use_pty, child_environment) {
+    match processes.spawn_child_with_environment(id, pty, child_environment) {
         Ok(ChildSpawnOutcome::Spawned) => {}
         // GNU's parent never sees the exec failure: the forked child reports it
         // on its own stderr and exits 127/126 (src/callproc.c:1206-1216), so
