@@ -1120,6 +1120,13 @@ impl EndpointBPlusTree {
     }
 }
 
+fn evaporates_when_empty(overlay: Value) -> bool {
+    overlay.as_overlay_data().is_some_and(|data| {
+        plist::plist_get(data.plist, &Value::symbol("evaporate"))
+            .is_some_and(|value| value.is_truthy())
+    })
+}
+
 fn set_overlay_position_handle(overlay: Value, intervals: &Arc<RwLock<IntervalBPlusTree>>) {
     let handle = OverlayPositionHandle::new(overlay, intervals);
     let _ = overlay.with_overlay_data_mut(|data| {
@@ -2706,12 +2713,7 @@ impl OverlayIndex {
             #[cfg(test)]
             super::overlay::record_overlay_edit_candidate_inspection();
             let new_range = range_after_deletion(old_range, range);
-            let evaporates = new_range.is_empty()
-                && overlay.as_overlay_data().is_some_and(|data| {
-                    plist::plist_get(data.plist, &Value::symbol("evaporate"))
-                        .is_some_and(|value| value.is_truthy())
-                });
-            if evaporates {
+            if new_range.is_empty() && evaporates_when_empty(overlay) {
                 evaporated.push(OverlayIdentity::of(overlay));
                 evaporated_summaries.push(overlay_direct_property_summary(overlay));
                 materialize_overlay_position(overlay, new_range);
@@ -2822,10 +2824,12 @@ impl OverlayIndex {
 
     /// Capture deletion candidates in original structural order, including
     /// overlays beginning exactly at END that contract into the START group.
+    /// An overlay that ends at START keeps its place and its rank and is left
+    /// out, unless it evaporates or takes part in the START group.
     /// Inline scratch is private to the owning buffer's exclusive mutation;
     /// ordinary small deletions allocate no ordering/candidate scratch.
     fn deletion_exceptions(&self, range: EmacsByteRange) -> (SmallVec<[Value; 8]>, bool) {
-        let mut exceptions = SmallVec::new();
+        let mut exceptions = SmallVec::<[Value; 8]>::new();
         let mut starts_contract = false;
         self.intervals.read().records().for_each_match(
             IntervalDeletionQuery::new(range),
@@ -2834,6 +2838,13 @@ impl OverlayIndex {
                 exceptions.push(record.overlay());
             },
         );
+        exceptions.retain(|overlay: &mut Value| {
+            self.range(*overlay).is_none_or(|old| {
+                old.end() != range.start()
+                    || (old.start() == range.start()
+                        && (starts_contract || evaporates_when_empty(*overlay)))
+            })
+        });
         (exceptions, starts_contract)
     }
 

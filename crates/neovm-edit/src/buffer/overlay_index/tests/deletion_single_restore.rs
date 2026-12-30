@@ -200,3 +200,35 @@ fn taking_an_overlay_out_builds_each_summary_above_it_once() {
     assert_eq!(index.intervals.read().records().summary_refresh_count(), 2);
     index.assert_invariants();
 }
+
+#[test]
+fn deleting_after_overlays_that_end_at_the_place_leaves_them_alone() {
+    crate::test_utils::init_test_tracing();
+    let mut index = OverlayIndex::new();
+    let before_place = overlay(4, 10);
+    let around = overlay(2, 30);
+    assert!(index.attach(before_place, range(4, 10)));
+    assert!(index.attach(around, range(2, 30)));
+    for _ in 0..200 {
+        assert!(index.attach(overlay(10, 10), range(10, 10)));
+    }
+    let order = identity_order(&index);
+    index
+        .intervals
+        .read()
+        .records()
+        .reset_membership_mutation_count();
+    for _ in 0..5 {
+        index.adjust_for_text_edit(OverlayTextEdit::Delete {
+            range: range(10, 11),
+        });
+    }
+    assert_eq!(
+        index.intervals.read().records().membership_mutation_count(),
+        0
+    );
+    assert_eq!(index.range(before_place), Some(range(4, 10)));
+    assert_eq!(index.range(around), Some(range(2, 25)));
+    assert_eq!(identity_order(&index), order);
+    index.assert_invariants();
+}
