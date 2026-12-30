@@ -1631,3 +1631,54 @@ fn replace_match_takes_the_case_of_the_match() {
         r#"OK (("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("TWO" . 2) (5 . 13)) ("-Ab Cd-Éf-" (2 . 10) ("ab cd-éf" . 2) ("Two" . 2) (5 . 13)) ("-ab cd-éf-" ("two" . 2) (5 . 13)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("T" . 2) (3 . 11)) ("-ab cd-éf-" ("t" . 2) (3 . 11)) ("-ab cd-éf-" ("t3Wo" . 2) (6 . 14)) ("-Ab Cd-Éf-" (2 . 10) ("ab cd-éf" . 2) ("T3wo" . 2) (6 . 14)) ("-Ab Cd-Éf-" (2 . 10) ("ab cd-éf" . 2) ("Two Three" . 2) (11 . 19)) ("-ab cd-éf-" ("Two three" . 2) (11 . 19)) ("-ab cd-éf-" ("two Three" . 2) (11 . 19)) ("-ab cd-éf-" ("TWO three" . 2) (11 . 19)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("É" . 2) (3 . 11)) ("-Ab Cd-Éf-" (2 . 10) ("ab cd-éf" . 2) ("Éa" . 2) (4 . 12)) ("-ab cd-éf-" ("éA" . 2) (4 . 12)) ("-ab cd-éf-" ("123" . 2) (5 . 13)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("1A3" . 2) (5 . 13)) ("-ab cd-éf-" ("1a3" . 2) (5 . 13)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("-AB" . 2) (5 . 13)) ("-ab cd-éf-" ("-Ab" . 2) (5 . 13)) ("-ab cd-éf-" ("aB" . 2) (4 . 12)) ("-ab cd-éf-" ("AB cd" . 2) (7 . 15)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("AB 12" . 2) (7 . 15)) ("-ab cd-éf-" ("" . 2) (2 . 10)) ("-ab cd-éf-" ("_A" . 2) (4 . 12)) ("-AB CD-ÉF-" (2 . 10) ("ab cd-éf" . 2) ("ǅ" . 2) (3 . 11)) ("-ab cd-éf-" ("ß" . 2) (3 . 11)))"#
     );
 }
+
+#[test]
+fn looking_at_propertizes_only_when_it_reads_a_syntax() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (insert "ab .cd ef\n" (make-string 3000 ?\s) "\n")
+  (setq-local parse-sexp-lookup-properties t)
+  (let (log out)
+    (setq-local syntax-propertize-function
+                (lambda (start end)
+                  (push (list start end) log)
+                  (goto-char start)
+                  (while (search-forward "." end t)
+                    (put-text-property (1- (point)) (point) 'syntax-table '(2)))))
+    (dolist (regexp '("^\\|\\s." "a\\|\\s." "\\s.\\|\\w" "[[:space:]]\\|x" "\\w+" "\\s-*" "\\(?:$\\|\\_>\\)"))
+      (dolist (at '(1 4))
+        (dolist (function '(looking-at looking-at-p))
+          (goto-char at)
+          (insert "x") (syntax-propertize (point)) (delete-char -1)
+          (setq log nil)
+          (set-match-data '(7 8))
+          (let ((value (funcall function regexp)))
+            (push (list value (match-beginning 0) (match-end 0) (length log)) out)))))
+    (nreverse out)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((t 1 1 0) (t 7 8 0) (nil 7 8 1) (nil 7 8 1) (t 1 2 0) (t 7 8 0) (nil 7 8 1) (nil 7 8 1) (t 1 2 1) (t 7 8 1) (t 4 5 1) (t 7 8 1) (nil 7 8 0) (nil 7 8 0) (nil 7 8 0) (nil 7 8 0) (t 1 3 1) (t 7 8 1) (t 4 7 1) (t 7 8 1) (t 1 1 1) (t 7 8 1) (t 4 4 1) (t 7 8 1) (nil 7 8 0) (nil 7 8 0) (nil 7 8 0) (nil 7 8 0))"
+    );
+}
+
+#[test]
+fn posix_looking_at_drops_the_match_data_of_a_repeated_attempt() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (insert "ab .cd ef\n" (make-string 3000 ?\s) "\n")
+  (setq-local parse-sexp-lookup-properties t)
+  (setq-local syntax-propertize-function
+              (lambda (start end)
+                (goto-char start)
+                (while (search-forward "." end t)
+                  (put-text-property (1- (point)) (point) 'syntax-table '(2)))))
+  (goto-char 4)
+  (setq-local syntax-propertize--done 5)
+  (set-match-data '(1 2))
+  (list (posix-looking-at ".\\_<") (match-data) syntax-propertize--done))"#,
+    );
+    assert_eq!(result, "OK (nil (1 2) 3012)");
+}

@@ -67,7 +67,7 @@ fn gc_tls_ownership_regex_reentry_keeps_evicted_compiled_translation_alive() {
         true,
         false,
         None,
-        Some(2),
+        PropertizeTarget::Through(2),
     )
     .unwrap();
     assert!(lazy_relevant);

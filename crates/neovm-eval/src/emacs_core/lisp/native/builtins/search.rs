@@ -1331,7 +1331,18 @@ fn handle_search_failure_in_manager(
     }
 }
 
-/// Prepare syntax-table properties through `propertize_target_char`.
+/// How much text must have its syntax properties before a regexp matches.
+#[derive(Clone, Copy)]
+enum PropertizeTarget {
+    /// The caller watches for a read past `syntax-propertize--done`.
+    Nothing,
+    /// Everything before this Lisp position.
+    Through(i64),
+    /// The whole accessible region, for a scan that nothing bounds.
+    Accessible,
+}
+
+/// Prepare syntax-table properties through `propertize_target`.
 ///
 /// PATTERN is the Lisp value, not a borrow of its payload, and that is
 /// load-bearing (DIVERGENCES.md 163): this runs `syntax-propertize-function`
@@ -1341,15 +1352,14 @@ fn handle_search_failure_in_manager(
 /// taking the `Value` moves the borrow INSIDE, where the compiler can see it
 /// ends before the evaluator is used mutably.
 ///
-/// `propertize_target_char` is the last position the matcher can examine,
+/// A `PropertizeTarget::Through` is the last position the matcher can examine,
 /// plus one. GNU's matcher propertizes LAZILY as it scans
 /// (parse_sexp_propertize stops at charpos + 1); neomacs pre-propertizes
 /// because its Rust matcher cannot run re-entrant Lisp, so the target must be
 /// the SEARCH RANGE end — pre-propertizing to point-max made every bounded
 /// syntax-dependent search (looking-back, font-lock anchors) re-propertize
 /// the whole buffer tail after each edit flushed syntax-propertize--done:
-/// O(buffer) per keystroke. `None` keeps the conservative whole-accessible
-/// target (patterns whose scan range is genuinely unbounded).
+/// O(buffer) per keystroke.
 ///
 /// Also reports whether the pattern reads buffer syntax at all (the
 /// lazy-propertize drivers arm their
@@ -1360,7 +1370,7 @@ fn prepare_current_buffer_regexp_syntax_to_reporting(
     case_fold: bool,
     posix: bool,
     whitespace_regexp: Option<&[u8]>,
-    propertize_target_char: Option<i64>,
+    propertize_target: PropertizeTarget,
 ) -> Result<(BufferRegexpSyntaxProperties, bool), Flow> {
     prepare_current_buffer_regexp_syntax_to_reporting_compiled(
         eval,
@@ -1368,7 +1378,7 @@ fn prepare_current_buffer_regexp_syntax_to_reporting(
         case_fold,
         posix,
         whitespace_regexp,
-        propertize_target_char,
+        propertize_target,
     )
     .map(|(props, lazy_relevant, _)| (props, lazy_relevant))
 }
@@ -1390,7 +1400,7 @@ fn prepare_current_buffer_regexp_syntax_to_reporting_compiled(
     case_fold: bool,
     posix: bool,
     whitespace_regexp: Option<&[u8]>,
-    propertize_target_char: Option<i64>,
+    propertize_target: PropertizeTarget,
 ) -> Result<
     (
         BufferRegexpSyntaxProperties,
@@ -1427,16 +1437,18 @@ fn prepare_current_buffer_regexp_syntax_to_reporting_compiled(
         };
 
     let lazy_relevant = dependency.is_buffer_syntax_dependent() && syntax_properties.is_honor();
-    if lazy_relevant {
+    if lazy_relevant && !matches!(propertize_target, PropertizeTarget::Nothing) {
         let accessible_target = eval
             .edit
             .buffers
             .current_buffer()
             .map(|buf| buf.accessible_char_region().end().get().saturating_add(1))
             .unwrap_or(1);
-        let target = match propertize_target_char {
-            Some(explicit) => explicit.clamp(1, accessible_target as i64) as usize,
-            None => accessible_target,
+        let target = match propertize_target {
+            PropertizeTarget::Through(explicit) => {
+                explicit.clamp(1, accessible_target as i64) as usize
+            }
+            PropertizeTarget::Nothing | PropertizeTarget::Accessible => accessible_target,
         };
         // Lisp may replace the case table, evict this compiled pattern from
         // the cache and collect. Keep its translator alive until that callback
@@ -1463,10 +1475,9 @@ fn prepare_current_buffer_regexp_syntax_to_reporting_compiled(
 }
 
 /// Lazy `syntax-propertize` driver for a point-anchored match (`looking-at`
-/// and friends), the neomacs form of GNU's `parse_sexp_propertize`: GNU's
-/// `looking_at_1` propertizes `min (zv, 1 + charpos)` at setup and then only
-/// as far as the matcher's syntax-reading ops actually advance. Here the
-/// first attempt propertizes exactly that one char; the armed
+/// and friends), the neomacs form of GNU's `parse_sexp_propertize`: GNU
+/// propertizes only as far as the matcher's syntax-reading ops actually
+/// advance, nothing for a match that reads no syntax. Here the armed
 /// [`PropertizeFrontier`] records the first syntax read at or past
 /// `syntax-propertize--done`, and the retry propertizes to it (widened
 /// geometrically so a long `\s-*` run converges in O(log n) attempts rather
@@ -1475,7 +1486,7 @@ fn prepare_current_buffer_regexp_syntax_to_reporting_compiled(
 /// `lisp-indent-line`'s `(looking-at "\\s<\\s<\\s<")` re-propertized the
 /// whole buffer tail — O(buffer) per line in comment-region/indent loops.
 struct AnchoredPropertize {
-    target_lisp: i64,
+    target_lisp: Option<i64>,
     point_lisp: i64,
     lookahead: i64,
     attempts: u32,
@@ -1492,11 +1503,16 @@ impl AnchoredPropertize {
             .map(|buf| buf.point_char_pos().get() as i64 + 1)
             .unwrap_or(1);
         Self {
-            target_lisp: point_lisp.saturating_add(1),
+            target_lisp: None,
             point_lisp,
             lookahead: 0,
             attempts: 0,
         }
+    }
+
+    fn target(&self) -> PropertizeTarget {
+        self.target_lisp
+            .map_or(PropertizeTarget::Nothing, PropertizeTarget::Through)
     }
 
     /// The frontier to arm for this attempt: the first byte at or past
@@ -1543,14 +1559,14 @@ impl AnchoredPropertize {
             return false;
         };
         let crossed_lisp = buf.emacs_byte_pos_to_char_pos_clamped(crossed).get() as i64 + 1;
-        self.lookahead = self.lookahead.saturating_mul(4).max(512);
         let next = crossed_lisp
             .saturating_add(1)
             .max(self.point_lisp.saturating_add(self.lookahead));
-        if next <= self.target_lisp {
+        self.lookahead = self.lookahead.saturating_mul(4).max(512);
+        if self.target_lisp.is_some_and(|target| next <= target) {
             return false;
         }
-        self.target_lisp = next;
+        self.target_lisp = Some(next);
         true
     }
 }
@@ -1737,7 +1753,7 @@ fn prepare_buffer_regexp_search(
         case_fold,
         posix,
         whitespace_regexp,
-        target,
+        target.map_or(PropertizeTarget::Accessible, PropertizeTarget::Through),
     )
     .map(|(syntax_properties, lazy_relevant, compiled)| {
         RegexpSearchPrep::Ready(ReadyRegexpSearch {
@@ -2855,7 +2871,7 @@ fn builtin_looking_at_2_once(
                 case_fold,
                 false,
                 whitespace_regexp,
-                Some(lazy.target_lisp),
+                lazy.target(),
             )?;
         let crossed = std::cell::Cell::new(None);
         let frontier = AnchoredPropertize::frontier_byte(eval, lazy_relevant)
@@ -3062,7 +3078,7 @@ fn builtin_looking_at_p_once(
             case_fold,
             false,
             whitespace_regexp,
-            Some(lazy.target_lisp),
+            lazy.target(),
         )?;
         let crossed = std::cell::Cell::new(None);
         let frontier = AnchoredPropertize::frontier_byte(eval, lazy_relevant)
@@ -3172,7 +3188,7 @@ fn builtin_posix_looking_at_once(
             case_fold,
             true,
             whitespace_regexp,
-            Some(lazy.target_lisp),
+            lazy.target(),
         )?;
         let crossed = std::cell::Cell::new(None);
         let frontier = AnchoredPropertize::frontier_byte(eval, lazy_relevant)
@@ -3183,10 +3199,18 @@ fn builtin_posix_looking_at_once(
             current_word_boundary_lookup(eval),
             syntax_properties,
         );
+        // An attempt that reads past the frontier runs again, so its match data
+        // does not count.
+        let mut attempt = None;
+        let provisional = frontier.is_some();
         if let Some(frontier) = frontier {
             match_context = match_context.with_frontier(frontier);
         }
-        let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
+        let match_data = (!inhibit_changing).then_some(if provisional {
+            &mut attempt
+        } else {
+            &mut eval.match_data
+        });
         let result = builtin_posix_looking_at_with_state_and_syntax_properties(
             case_fold,
             whitespace_regexp,
@@ -3203,6 +3227,9 @@ fn builtin_posix_looking_at_once(
             && lazy.advance(&eval.edit.buffers, byte)
         {
             continue;
+        }
+        if attempt.is_some() {
+            eval.match_data = attempt;
         }
         return result;
     }
