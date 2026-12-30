@@ -365,10 +365,12 @@ fn translate_region<H: EditHost>(
     let table = match string {
         None => Table::Chars(table, mode),
         Some((codes, table_multibyte)) => Table::Codes(match (multibyte, table_multibyte) {
-            (true, false) => codes
-                .into_iter()
-                .map(|code| match code {
-                    0x80.. => byte8_to_char(code as u8),
+            // A byte that equals the code it is for means no change, also where
+            // the character is Latin and not a raw byte.
+            (true, false) => (0..)
+                .zip(codes)
+                .map(|(from, code)| match code {
+                    0x80.. if code != from => byte8_to_char(code as u8),
                     _ => code,
                 })
                 .collect(),

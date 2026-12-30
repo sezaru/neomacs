@@ -494,3 +494,25 @@ fn translate_region_keeps_properties_markers_and_overlays_like_gnu() {
         r#"OK ((2 #("aBcDefg" 0 4 (face bold) 4 7 (face italic)) 4 (1 2 3 4 5 6 7 8) 3 2 4 4 8 ((b 1 8) (a 2 3 1) (a 4 5 1)) ((4 . 5) (#("d" 0 1 (face bold)) . 4) (2 . 3) (#("b" 0 1 (face bold)) . 2) 8)) #("abcdefg" 0 1 (face bold) 1 2 (face bold) 2 3 (face bold) 3 4 (face bold) 4 7 (face italic)) (5 #("aéxyzd_g" 0 1 (face bold) 5 6 (face bold) 7 8 (face italic)) 6 (1 2 3 6 7 7 8 9) 3 2 6 6 9 ((b 4 5) (a 4 4 1) (b 4 4) (a 4 5 0) (b 2 3) (a 2 2 1) (b 2 2) (a 2 3 0) (b 1 8) (b 2 3) (a 2 3 1) (b 3 4) (a 3 6 1) (b 7 9) (a 7 8 2)) ((#("ef" 0 2 (face italic)) . 7) (9 . 10) (#("c" 0 1 (face bold)) . -3) (4 . 7) (#("b" 0 1 (face bold)) . 2) (3 . 4) 8)) #("abcdefg" 0 1 (face bold) 1 2 (face bold) 2 3 (face bold) 3 4 (face bold) 4 6 (face italic) 6 7 (face italic)))"#
     );
 }
+
+#[test]
+fn translate_region_leaves_latin_characters_a_byte_table_does_not_change() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((bytes (apply #'unibyte-string (number-sequence 0 255))))
+  (mapcar (lambda (change)
+            (let ((table (copy-sequence bytes)))
+              (pcase-dolist (`(,from . ,to) change) (aset table from to))
+              (mapcar (lambda (multibyte)
+                        (with-temp-buffer
+                          (set-buffer-multibyte multibyte)
+                          (insert "xa\u00e9\240\351b")
+                          (list (translate-region 1 (point-max) table) (append (buffer-string) nil))))
+                      '(t nil))))
+          '(nil ((?a . ?b)) ((?a . #xe9)) ((#xe9 . #xe8)) ((#xe9 . ?e) (?b . #xa0)))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((0 (120 97 233 4194208 4194281 98)) (0 (120 97 233 160 233 98))) ((1 (120 98 233 4194208 4194281 98)) (1 (120 98 233 160 233 98))) ((1 (120 4194281 233 4194208 4194281 98)) (1 (120 233 233 160 233 98))) ((1 (120 97 4194280 4194208 4194281 98)) (2 (120 97 232 160 232 98))) ((2 (120 97 101 4194208 4194281 4194208)) (3 (120 97 101 160 101 160))))"
+    );
+}
