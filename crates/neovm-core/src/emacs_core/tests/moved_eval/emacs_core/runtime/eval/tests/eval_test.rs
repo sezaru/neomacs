@@ -7966,6 +7966,36 @@ fn setq_changes_the_let_binding_of_a_built_in_buffer_variable() {
     );
 }
 
+#[test]
+fn setq_watchers_see_the_given_value_before_its_type_is_checked() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(progn
+              (defvar neo-watcher-calls nil)
+              (mapcar
+               (lambda (compiled)
+                 (setq neo-watcher-calls nil)
+                 (let ((watch (lambda (_ new op _w)
+                                (push (list new op) neo-watcher-calls)))
+                       (form '(lambda ()
+                                (setq print-escape-newlines 1)
+                                (condition-case nil (setq undo-limit 'x) (error nil))
+                                (condition-case nil (setq tab-width 'y) (error nil))
+                                print-escape-newlines))
+                       (vars '(print-escape-newlines undo-limit tab-width)))
+                   (dolist (v vars) (add-variable-watcher v watch))
+                   (unwind-protect
+                       (list (funcall (if compiled (byte-compile form) (eval form t)))
+                             (reverse neo-watcher-calls))
+                     (dolist (v vars) (remove-variable-watcher v watch))
+                     (setq print-escape-newlines nil))))
+               '(nil t)))"
+        ),
+        "OK ((t ((1 set) (x set) (y set))) (t ((1 set) (x set) (y set))))"
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

@@ -10189,6 +10189,12 @@ impl<'a> Vm<'a> {
             }
         }
 
+        // A watcher runs before the forward type's rule and sees the value as
+        // it was given.
+        if self.ctx.watchers.has_watchers(resolved) {
+            return self.ctx.assign_setq_dynamic_by_id(name_id, value).map(drop);
+        }
+
         // Phase 9b of the symbol-redirect refactor: for LOCALIZED
         // symbols, route the write through
         // Obarray::set_internal_localized which updates the BLV
@@ -10249,14 +10255,6 @@ impl<'a> Vm<'a> {
                             buf_fwd.predicate,
                             value,
                         )?;
-                        let where_value = Value::make_buffer(buf_id);
-                        self.run_variable_watchers_by_id_with_where(
-                            resolved,
-                            &value,
-                            &Value::NIL,
-                            "set",
-                            &where_value,
-                        )?;
                         let has_local = flags_idx < 0
                             || self
                                 .ctx
@@ -10294,27 +10292,8 @@ impl<'a> Vm<'a> {
         }
 
         if matches!(redirect, Some(SymbolRedirect::Localized))
-            && let Some(first_buf_id) = self.ctx.edit.buffers.current_buffer_id()
+            && let Some(buf_id) = self.ctx.edit.buffers.current_buffer_id()
         {
-            if self.ctx.watchers.has_watchers(resolved) {
-                let where_value = self.ctx.variable_watcher_where_for_set_by_id(resolved);
-                self.run_variable_watchers_by_id_with_where(
-                    resolved,
-                    &value,
-                    &Value::NIL,
-                    "set",
-                    &where_value,
-                )?;
-            }
-            // GNU `set_internal' reads the current buffer AFTER notifying the
-            // watchers, which may have switched it.  Extract buffer state
-            // before the obarray borrow.
-            let buf_id = self
-                .ctx
-                .edit
-                .buffers
-                .current_buffer_id()
-                .unwrap_or(first_buf_id);
             let (cur_val, alist) = match self.ctx.edit.buffers.get(buf_id) {
                 Some(buf) => (Value::make_buffer(buf.id()), buf.local_var_alist_value()),
                 None => (Value::NIL, Value::NIL),
@@ -10322,8 +10301,7 @@ impl<'a> Vm<'a> {
             // GNU `eval.c:3559-3577 (let_shadows_buffer_binding_p)`
             // only treats SPECPDL_LET_DEFAULT for the current buffer
             // as shadowing. SPECPDL_LET_LOCAL is explicitly excluded
-            // by bug#62419.  Asked lazily, after the watchers, as GNU
-            // `set_internal' does.
+            // by bug#62419.
             let (specpdl, buffers) = (&self.ctx.specpdl, &self.ctx.edit.buffers);
             let new_alist = self.ctx.obarray.set_internal_localized_with(
                 resolved,
@@ -10361,14 +10339,6 @@ impl<'a> Vm<'a> {
         // either BufferLocals or the obarray value cell. Phase 10
         // deletes this call once every LOCALIZED symbol is
         // exclusively served by the new BLV path above.
-        let where_value = self.ctx.variable_watcher_where_for_set_by_id(resolved);
-        self.run_variable_watchers_by_id_with_where(
-            resolved,
-            &value,
-            &Value::NIL,
-            "set",
-            &where_value,
-        )?;
         crate::emacs_core::eval::set_runtime_binding_in_state(&mut *self.ctx, resolved, value)?;
         self.ctx
             .publish_runtime_binding_write_by_resolved_id(resolved, value);
