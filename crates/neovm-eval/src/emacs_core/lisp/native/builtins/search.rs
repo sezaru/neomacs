@@ -4585,6 +4585,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
     is_word: &dyn Fn(u32) -> bool,
     mode: neovm_value::tagged::value::SymbolMode,
     prepared_permit: Option<&neovm_edit::buffer::ModificationPermit>,
+    computed: Option<neovm_text::emacs_core::search::BufferReplacement>,
 ) -> EvalResult {
     expect_min_args("replace-match", args, 1)?;
     if args.len() > 5 {
@@ -4720,7 +4721,7 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
     let current_id = buffers
         .current_buffer_id()
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let (old_byte_range, old_char_range, replacement, case_action) = {
+    let (old_byte_range, old_char_range, replacement, uncased) = {
         let buf = buffers
             .get(current_id)
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
@@ -4739,48 +4740,38 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
                 ));
             }
         }
-        let replacement = neovm_text::emacs_core::search::compute_buffer_replacement_lisp_string(
-            buf,
-            newtext_lisp,
-            fixedcase,
-            literal,
-            subexp,
-            &md_snapshot,
-            is_word,
-            mode,
-        )
-        .map_err(|msg| {
-            if msg == missing_subexp_error {
-                missing_subexp_signal(raw_subexp)
-            } else {
-                c_error(msg, Some(buf))
-            }
-        })?;
-        let case_action = if fixedcase {
-            neovm_text::emacs_core::casefiddle::ReplaceMatchCaseAction::NoChange
-        } else {
-            let matched_range = EmacsByteRange::new(
-                EmacsBytePos::new(replacement.0),
-                EmacsBytePos::new(replacement.1),
-            );
-            let matched = buf.buffer_substring_lisp_string_range(matched_range);
-            neovm_text::emacs_core::casefiddle::replace_match_case_action_in_tables(
-                &matched,
+        let replacement = match computed {
+            Some(computed) => computed,
+            None => neovm_text::emacs_core::search::compute_buffer_replacement_lisp_string(
+                buf,
+                newtext_lisp,
+                fixedcase,
+                literal,
+                subexp,
+                &md_snapshot,
                 is_word,
-                &replacement_case_table(Some(buf), mode),
+                mode,
             )
+            .map_err(|msg| {
+                if msg == missing_subexp_error {
+                    missing_subexp_signal(raw_subexp)
+                } else {
+                    c_error(msg, Some(buf))
+                }
+            })?,
         };
+        let byte_range = EmacsByteRange::new(
+            EmacsBytePos::new(replacement.byte_start),
+            EmacsBytePos::new(replacement.byte_end),
+        );
         (
-            EmacsByteRange::new(
-                EmacsBytePos::new(replacement.0),
-                EmacsBytePos::new(replacement.1),
-            ),
+            byte_range,
             CharRange::new(
-                buf.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(replacement.0)),
-                buf.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(replacement.1)),
+                buf.emacs_byte_pos_to_char_pos_clamped(byte_range.start()),
+                buf.emacs_byte_pos_to_char_pos_clamped(byte_range.end()),
             ),
-            replacement.2,
-            case_action,
+            replacement.text,
+            replacement.uncased,
         )
     };
     let replacement_char_len = CharLen::new(replacement.schars());
@@ -4807,25 +4798,26 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
         old_byte_range.start(),
         old_byte_range.start().add_len(inserted.emacs_bytes()),
     );
-    if case_action != neovm_text::emacs_core::casefiddle::ReplaceMatchCaseAction::NoChange
+    if uncased.is_some()
         && old_byte_range.start() < replacement_byte_range.end()
         && let Some(buf) = buffers.get_mut(current_id)
     {
         let start_char = buffer_byte_to_char_pos(buf, replacement_byte_range.start());
         let cased_text = buf.buffer_substring_lisp_string_range(replacement_byte_range);
+        let inserted_len = CharLen::new(cased_text.schars());
         let mut undo_list = buf.get_undo_list();
         if !neovm_edit::buffer::undo::undo_list_is_disabled(&undo_list) {
-            let end_char = start_char.add_len(CharLen::new(cased_text.schars()));
+            let end_char = start_char.add_len(inserted_len);
             neovm_edit::buffer::undo::undo_list_record_delete(
                 &mut undo_list,
                 start_char,
-                cased_text.clone(),
+                cased_text,
                 end_char,
             );
             neovm_edit::buffer::undo::undo_list_record_insert(
                 &mut undo_list,
                 start_char,
-                CharLen::new(cased_text.schars()),
+                inserted_len,
             );
             buf.set_undo_list(undo_list);
         }
@@ -4895,6 +4887,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
                         &is_word,
                         symbol_mode,
                         None,
+                        None,
                     );
                 }
             }
@@ -4913,53 +4906,65 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
             // C-level `error()' messages are requoted via
             // `text-quoting-style' by GNU's doprnt.
             let quoting_style = eval.effective_text_quoting_style();
-            let change =
-                {
-                    let buf =
-                        eval.edit.buffers.current_buffer().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    let (oldstart, oldend, replacement) =
-                        neovm_text::emacs_core::search::compute_buffer_replacement_lisp_string(
-                            buf,
-                            newtext_lisp,
-                            fixedcase,
-                            literal,
-                            subexp,
-                            &eval.match_data,
-                            &is_word,
-                            eval.symbol_mode(),
-                        )
-                        .map_err(|msg| {
-                            if msg == missing_subexp_error {
-                                signal(
-                                    "error",
-                                    vec![Value::string(missing_subexp_error), raw_subexp],
-                                )
-                            } else {
-                                signal(
-                                    "error",
-                                    vec![Value::string(
-                                        neovm_text::emacs_core::coding::requote_c_error_message(
-                                            &msg,
-                                            quoting_style,
-                                        ),
-                                    )],
-                                )
-                            }
-                        })?;
-                    let current_id =
-                        eval.edit.buffers.current_buffer_id().ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
+            let (mut computed, change) = {
+                let buf = eval
+                    .edit
+                    .buffers
+                    .current_buffer()
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+                let replacement =
+                    neovm_text::emacs_core::search::compute_buffer_replacement_lisp_string(
+                        buf,
+                        newtext_lisp,
+                        fixedcase,
+                        literal,
+                        subexp,
+                        &eval.match_data,
+                        &is_word,
+                        eval.symbol_mode(),
+                    )
+                    .map_err(|msg| {
+                        if msg == missing_subexp_error {
+                            signal(
+                                "error",
+                                vec![Value::string(missing_subexp_error), raw_subexp],
+                            )
+                        } else {
+                            signal(
+                                "error",
+                                vec![Value::string(
+                                    neovm_text::emacs_core::coding::requote_c_error_message(
+                                        &msg,
+                                        quoting_style,
+                                    ),
+                                )],
+                            )
+                        }
+                    })?;
+                let current_id = eval
+                    .edit
+                    .buffers
+                    .current_buffer_id()
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
 
-                    super::editfns::text_change_for_lisp_string_replacement_in_manager(
-                        &eval.edit.buffers,
-                        current_id,
-                        EmacsByteRange::new(EmacsBytePos::new(oldstart), EmacsBytePos::new(oldend)),
-                        &replacement,
-                    )?
-                };
+                let change = super::editfns::text_change_for_lisp_string_replacement_in_manager(
+                    &eval.edit.buffers,
+                    current_id,
+                    EmacsByteRange::new(
+                        EmacsBytePos::new(replacement.byte_start),
+                        EmacsBytePos::new(replacement.byte_end),
+                    ),
+                    &replacement.text,
+                )?;
+                // The callbacks before the change can free the values of
+                // text properties that only this string holds.
+                let computed = replacement
+                    .text
+                    .intervals()
+                    .is_empty()
+                    .then_some(replacement);
+                (computed, change)
+            };
             // GNU `replace_range (sub_start, sub_end, ..., true, ...)`
             // (search.c Freplace_match): the before-change callbacks run
             // first and may edit the buffer; the replaced range is then
@@ -4986,6 +4991,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
             let registers_before_rebase = rebased.then(|| eval.match_data.clone()).flatten();
             let change = if rebased {
                 rebase_match_data_onto_prepared_range(eval, measured, prepared.range());
+                computed = None;
                 neovm_edit::buffer::TextChange::new(prepared.range(), change.new_extent())
             } else {
                 change
@@ -4999,6 +5005,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
                 &is_word,
                 symbol_mode,
                 Some(prepared.permit()),
+                computed,
             )?;
             if let Some(mut registers) = registers_before_rebase {
                 // GNU never moves the registers for the callbacks' edits; it
@@ -5036,6 +5043,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
         &args,
         &is_word,
         symbol_mode,
+        None,
         None,
     )
 }

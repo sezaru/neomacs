@@ -1264,8 +1264,7 @@ pub fn replacement_in_case_of_match(
     }
 }
 
-#[doc(hidden)]
-pub fn replace_match_case_action_in_tables(
+fn replace_match_case_action_in_tables(
     matched: &LispString,
     is_word: impl Fn(u32) -> bool,
     casetab: &CaseTableOverride,
