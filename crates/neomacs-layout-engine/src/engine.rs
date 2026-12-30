@@ -6827,18 +6827,20 @@ impl LayoutEngine {
                             // scroll against those inputs only when its faces
                             // are a subset of the original admitted plan.
                             // Same-start failures still retry without reuse.
+                            let mut retry_is_edit = false;
                             if matches!(
                                 retry.viewport_resolution,
                                 ViewportResolutionPhase::Commit(_)
                                     | ViewportResolutionPhase::Recenter(_)
                             ) && retry.params.window_start != live_inputs.window.window_start
-                                && let Some(replay) = {
+                                && let Some((replay, edited)) = {
                                     let retry_key = RetainedWindowKey::from_params(
                                         &retry.params,
                                         layout_box,
                                         evaluator,
                                     );
                                     self.build_moved_start_replay(
+                                        frame_id,
                                         &retry.params,
                                         &retry_key,
                                         evaluator,
@@ -6855,6 +6857,7 @@ impl LayoutEngine {
                                     retry_continuation_generation,
                                 ) {
                                     scroll_replay = Some(replay);
+                                    retry_is_edit = edited;
                                 }
                             }
                             if retry.params.window_start != live_inputs.window.window_start {
@@ -6873,7 +6876,7 @@ impl LayoutEngine {
                             live_inputs.window = retry.params;
                             visibility_retry_budget = retry.remaining_visibility_retries;
                             viewport_retry_phase = retry.viewport_resolution;
-                            is_edit = false;
+                            is_edit = retry_is_edit;
                         }
                         LeafLayoutAttempt::ForceStartFaceInputsChanged { before, after } => {
                             if evaluator.has_mode_line_display_flow()
@@ -10717,15 +10720,22 @@ impl LayoutEngine {
 
     /// [`Self::build_scroll_replay`] for a window start that was only found
     /// after the reuse of this window had been planned.
+    /// The flag says whether the text changed as well.
     fn build_moved_start_replay(
         &self,
+        frame_id: neovm_core::window::FrameId,
         params: &WindowParams,
         key: &RetainedWindowKey,
         evaluator: &neovm_core::emacs_core::Context,
-    ) -> Option<ScrollReplay> {
+    ) -> Option<(ScrollReplay, bool)> {
         let look = self.settle_look(params, key, evaluator)?;
         let settled = look.key.as_ref().unwrap_or(key);
         self.build_scroll_replay(params, settled, look.damage, evaluator)
+            .map(|scroll| (scroll, false))
+            .or_else(|| {
+                self.build_edit_replay(frame_id, params, settled, look.damage, evaluator)
+                    .map(|edit| (edit, true))
+            })
     }
 
     /// Choose reuse only when most rows can survive. Count logical lines
@@ -12060,9 +12070,9 @@ impl LayoutEngine {
             && previous_sources
                 .as_ref()
                 .is_some_and(|sources| sources.can_replay() && sources.unchanged())
-            && let Some(replay) = {
+            && let Some((replay, edited)) = {
                 let curr_key = RetainedWindowKey::from_params(params, *layout_box, evaluator);
-                self.build_moved_start_replay(params, &curr_key, evaluator)
+                self.build_moved_start_replay(frame_id, params, &curr_key, evaluator)
             }
             && Self::scroll_replay_faces_admitted(
                 &replay,
@@ -12071,7 +12081,7 @@ impl LayoutEngine {
             )
         {
             scroll_replay = Some(replay);
-            is_edit = false;
+            is_edit = edited;
             tall_point_row_temp_scroll_step = false;
         }
         // How much of the window this layout will actually (re)produce.  A
@@ -13921,7 +13931,9 @@ impl LayoutEngine {
                         ViewportResolutionPhase::Recenter
                     } else {
                         ViewportResolutionPhase::Commit
-                    }(ResolvedWindowStart::from_layout_charpos(window_start)),
+                    }(
+                        ResolvedWindowStart::from_layout_charpos(window_start)
+                    ),
                     tall_point_row_settled,
                 }));
             }
