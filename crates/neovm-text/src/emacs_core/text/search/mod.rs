@@ -758,10 +758,20 @@ pub fn compute_buffer_replacement_lisp_string(
     ));
     let buffer_case_override =
         crate::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode);
+    // The case of a character can depend on the representation, so the text
+    // takes the one of the buffer first.
+    let multibyte = buf.get_multibyte();
+    let newtext = if newtext.is_multibyte() == multibyte {
+        std::borrow::Cow::Borrowed(newtext)
+    } else {
+        std::borrow::Cow::Owned(neovm_edit::buffer::convert_lisp_string_for_buffer_mode(
+            newtext, multibyte,
+        ))
+    };
     // Replacing into a BUFFER: `\?' is an invalid escape (search.c:2694).
     let replacement = replacement_of_group(
         &source,
-        newtext,
+        &newtext,
         fixedcase,
         literal,
         subexp,

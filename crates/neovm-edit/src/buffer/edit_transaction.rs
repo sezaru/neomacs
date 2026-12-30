@@ -204,7 +204,8 @@ pub(in crate::buffer) fn char_pos_for_emacs_byte(
     text.emacs_byte_pos_to_char_pos(byte_pos)
 }
 
-pub(in crate::buffer) fn convert_lisp_string_for_buffer_mode(
+#[doc(hidden)]
+pub fn convert_lisp_string_for_buffer_mode(
     text: &LispString,
     target_multibyte: bool,
 ) -> LispString {

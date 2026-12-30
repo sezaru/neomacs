@@ -19,7 +19,9 @@ pub mod syntax_cache;
 #[doc(hidden)]
 pub mod syntax_class;
 #[doc(hidden)]
-pub use edit_transaction::{CasifyExpansion, CasifyStorageShape};
+pub use edit_transaction::{
+    CasifyExpansion, CasifyStorageShape, convert_lisp_string_for_buffer_mode,
+};
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod gap_buffer;
 #[cfg(any(test, feature = "test-support"))]

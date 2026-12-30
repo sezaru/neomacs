@@ -1448,15 +1448,25 @@ fn replace_match_records_the_text_before_its_change_of_case() {
 }
 
 #[test]
+fn replace_match_changes_case_in_the_representation_of_the_buffer() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (c) (with-temp-buffer (set-buffer-multibyte (car c)) (insert (nth 1 c)) (setq buffer-undo-list nil case-fold-search t) (goto-char 1) (search-forward (nth 2 c)) (replace-match (nth 3 c)) (undo-boundary) (let ((undo-list (seq-remove #'integerp (seq-remove #'null buffer-undo-list))) (text (append (buffer-string) nil)) (at (point))) (primitive-undo 1 (cdr buffer-undo-list)) (list text at (mapcar (lambda (e) (if (stringp (car e)) (list (multibyte-string-p (car e)) (append (car e) nil)) e)) undo-list) (append (buffer-string) nil)))))
+  (list '(t "Foo x" "foo" "ab") '(t "Foo x" "foo" "a\351") '(t "Foo x" "foo" "a\u00e9") '(t "FOO x" "foo" "b\351c") '(t "Foo \300" "foo" "\\&b") '(nil "Foo x" "foo" "ab") '(nil "Foo x" "foo" "a\351") '(nil "Foo x" "foo" "a\u00e9") '(nil "FOO x" "foo" "\u00dfa") '(nil "Foo \300" "foo" "\\&b")))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((65 98 32 120) 3 ((1 . 3) (t (97 98)) (t (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((65 4194281 32 120) 3 ((1 . 3) (t (97 4194281)) (t (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((65 233 32 120) 3 ((1 . 3) (t (97 233)) (t (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((66 4194281 67 32 120) 4 ((1 . 4) (t (98 4194281 99)) (t (70 79 79)) (4 . 7)) (70 79 79 32 120)) ((70 111 111 98 32 4194240) 5 ((1 . 5) (t (70 111 111 98)) (t (70 111 111)) (4 . 8)) (70 111 111 32 4194240)) ((65 98 32 120) 3 ((1 . 3) (nil (97 98)) (nil (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((65 233 32 120) 3 ((1 . 3) (nil (97 233)) (nil (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((65 233 32 120) 3 ((1 . 3) (nil (97 233)) (nil (70 111 111)) (4 . 6)) (70 111 111 32 120)) ((223 65 32 120) 3 ((1 . 3) (nil (223 97)) (nil (70 79 79)) (4 . 6)) (70 79 79 32 120)) ((70 111 111 98 32 192) 5 ((1 . 5) (nil (70 111 111 98)) (nil (70 111 111)) (4 . 8)) (70 111 111 32 192)))"
+    );
+}
+
+#[test]
 fn replace_match_survives_a_collection_in_the_change_hook() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(
         r#"(let ((log nil)) (with-temp-buffer (insert "Foo Bar Foo x") (goto-char 1) (search-forward "foo" nil t) (add-hook 'before-change-functions (lambda (&rest _) (garbage-collect) (push (list (point) (match-data t)) log)) nil t) (add-hook 'after-change-functions (lambda (&rest args) (push args log)) nil t) (replace-match "ab\\&c") (list (buffer-string) (point) (mapcar (lambda (l) (seq-remove #'bufferp (flatten-tree l))) log))))"#,
     );
-    assert_eq!(
-        result,
-        r#"OK ("AbFooc Bar Foo x" 7 ((1 2 1) (7 1 7) (1 7 3) (4 1 4)))"#
-    );
+    assert_eq!(result, r#"OK ("AbFooc Bar Foo x" 7 ((1 2 1) (7 1 7) (1 7 3) (4 1 4)))"#);
 }
 
 #[test]
