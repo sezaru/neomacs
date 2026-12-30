@@ -52,8 +52,9 @@ pub use neovm_value::chartab::{
     is_char_code_property_table, is_char_table, make_char_table_from_external_slots,
     make_char_table_from_external_slots_with_symbols, make_char_table_value,
     make_char_table_with_extra_slots, make_sub_char_table_from_external_slots,
-    optimize_char_table_with_symbols, set_char_table_ascii, set_char_table_extra_slot,
-    sub_char_table_external_slots, translate_char_with_symbols, wrong_type,
+    note_char_table_write, optimize_char_table_with_symbols, set_char_table_ascii,
+    set_char_table_extra_slot, sub_char_table_external_slots, translate_char_with_symbols,
+    wrong_type,
 };
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,8 @@ const MAX_CHAR: i64 = 0x3F_FFFF;
 pub use neovm_value::boolvec::{bool_vector_length, is_bool_vector};
 #[doc(hidden)]
 pub use neovm_value::value::{
-    bump_char_table_write_tick, char_table_write_tick, syntax_cons_write_tick,
+    bump_char_table_write_tick, char_table_write_tick, drawn_char_table_write_tick,
+    syntax_cons_write_tick,
 };
 /// Invalidate display layout after a write to TABLE, if layout can read it.
 fn note_layout_mutation(table: &Value) {
@@ -189,7 +191,7 @@ pub fn fill_char_table_from_fillarray(table: &Value, item: Value) -> Result<(), 
     if !is_char_table(table) {
         return Err(wrong_type("char-table-p", table));
     }
-    bump_char_table_write_tick();
+    note_char_table_write(table);
     // GNU `fillarray` rewrites the 64 top-level content slots and the default
     // slot, but it does not rewrite the separate ASCII cache slot.
     let _ = table.with_char_table_mut(|obj| {
@@ -280,7 +282,7 @@ fn set_char_table_range_3<E: Fn(&str) -> Flow>(
 ) -> EvalResult {
     // Every branch below writes the table (including the nil-range default,
     // which does not reach the tick-bumping slot primitives).
-    bump_char_table_write_tick();
+    note_char_table_write(&table);
 
     if !is_char_table(&table) {
         return Err(wrong_type("char-table-p", &table));
@@ -447,7 +449,7 @@ pub fn builtin_char_table_parent(args: &[Value]) -> EvalResult {
 #[doc(hidden)]
 pub fn builtin_set_char_table_parent(args: &[Value]) -> EvalResult {
     expect_args("set-char-table-parent", &args, 2)?;
-    bump_char_table_write_tick();
+    note_char_table_write(&args[0]);
     let table = &args[0];
     let parent = &args[1];
     if !is_char_table(table) {
@@ -538,7 +540,7 @@ pub fn builtin_char_table_extra_slot(args: &[Value]) -> EvalResult {
 #[doc(hidden)]
 pub fn builtin_set_char_table_extra_slot(args: &[Value]) -> EvalResult {
     expect_args("set-char-table-extra-slot", &args, 3)?;
-    bump_char_table_write_tick();
+    note_char_table_write(&args[0]);
     let table = &args[0];
     let n = expect_fixnump(&args[1])?;
     let value = &args[2];

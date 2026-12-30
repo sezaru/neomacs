@@ -133,7 +133,7 @@ pub fn set_char_table_ascii(table: Value, value: Value) {
     {
         return;
     }
-    bump_char_table_write_tick();
+    note_char_table_write(&table);
     let _ = table.with_char_table_mut(|obj| obj.set_ascii(value));
 }
 #[doc(hidden)]
@@ -147,7 +147,7 @@ pub fn set_char_table_contents(table: Value, idx: usize, value: Value) {
     }) {
         return;
     }
-    bump_char_table_write_tick();
+    note_char_table_write(&table);
     let _ = table.with_char_table_mut(|obj| {
         obj.set_contents(idx, value);
     });
@@ -182,7 +182,7 @@ fn sub_char_table_set(table: Value, c: i64, value: Value, is_uniprop: bool) {
 }
 #[doc(hidden)]
 pub fn char_table_set_char_direct(table: Value, c: i64, value: Value, mode: SymbolMode) {
-    bump_char_table_write_tick();
+    note_char_table_write(&table);
     crate::tagged::mutate::LispCollectionRevision::changed(table);
     let Some(obj) = table.as_char_table_obj() else {
         return;
@@ -257,7 +257,7 @@ pub fn char_table_set_range_direct(
         char_table_set_char_direct(table, from, value, mode);
         return;
     }
-    bump_char_table_write_tick();
+    note_char_table_write(&table);
     crate::tagged::mutate::LispCollectionRevision::changed(table);
     let is_uniprop = is_char_code_property_table(&table, mode);
     let start_idx = chartab_idx(from, 0, 0);
@@ -392,7 +392,7 @@ pub fn char_table_extra_slot_value(table: &Value, idx: usize) -> Option<Value> {
 }
 #[doc(hidden)]
 pub fn set_char_table_extra_slot(table: &Value, idx: usize, value: Value) {
-    bump_char_table_write_tick();
+    note_char_table_write(table);
     let _ = table.with_char_table_mut(|obj| {
         obj.set_extra(idx, value);
     });
@@ -411,6 +411,13 @@ fn char_code_property_table_sym_id() -> SymId {
 /// them never changes how a character is drawn. Any other purpose may.
 #[doc(hidden)]
 pub fn layout_reads_char_table(table: &Value) -> bool {
+    table
+        .as_char_table_obj()
+        .is_none_or(|obj| layout_reads_purpose(obj.purpose.get()))
+}
+/// [`layout_reads_char_table`] for a table made for PURPOSE.
+#[doc(hidden)]
+pub fn layout_reads_purpose(purpose: Value) -> bool {
     static NEVER_DRAWN: std::sync::OnceLock<[SymId; 4]> = std::sync::OnceLock::new();
     let never_drawn = NEVER_DRAWN.get_or_init(|| {
         [
@@ -420,12 +427,17 @@ pub fn layout_reads_char_table(table: &Value) -> bool {
             intern("regexp-opt-charset"),
         ]
     });
-    table.as_char_table_obj().is_none_or(|obj| {
-        obj.purpose
-            .get()
-            .as_symbol_id(SymbolMode::Bare)
-            .is_none_or(|purpose| !never_drawn.contains(&purpose))
-    })
+    purpose
+        .as_symbol_id(SymbolMode::Bare)
+        .is_none_or(|purpose| !never_drawn.contains(&purpose))
+}
+/// Note a write to TABLE for what was derived from it.
+#[doc(hidden)]
+pub fn note_char_table_write(table: &Value) {
+    match table.as_char_table_obj() {
+        Some(obj) => bump_char_table_write_tick_for(obj.purpose.get()),
+        None => bump_char_table_write_tick(),
+    }
 }
 /// The retired in-band tags (P3.2 L0.8) as the JIT's inline `aref` used to
 /// compare them: the `--char-table--` and `--bool-vector--` symbols' bits,
@@ -824,7 +836,7 @@ pub fn ct_set_single(table: &Value, ch: i64, value: Value) {
 }
 #[doc(hidden)]
 pub fn ct_set_single_with_symbols(table: &Value, ch: i64, value: Value, mode: SymbolMode) {
-    bump_char_table_write_tick();
+    note_char_table_write(table);
     assert!(
         table.is_char_table(),
         "ct_set_single: expected a char-table"
@@ -2029,7 +2041,7 @@ pub fn optimize_char_table_with_symbols(
     // Sub-table collapses below depth 1 mutate inner slots directly via
     // `sub_char_table_set_slot` without changing top-level identities; bump the
     // char-table write tick once here so readers observe the optimization.
-    bump_char_table_write_tick();
+    note_char_table_write(table);
     Ok(())
 }
 fn optimize_sub_char_table_direct(

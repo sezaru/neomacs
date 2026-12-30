@@ -1,5 +1,6 @@
 use neovm_text::emacs_core::chartable::{
-    char_table_set_range_direct, char_table_write_tick, for_each_non_nil_char_table_run,
+    char_table_set_range_direct, char_table_write_tick, drawn_char_table_write_tick,
+    for_each_non_nil_char_table_run,
 };
 use neovm_value::tagged::SymbolMode;
 use neovm_value::value::Value;
@@ -83,7 +84,18 @@ fn another_table_is_indexed_on_its_own() {
 #[test]
 fn allocating_a_char_table_moves_the_tick() {
     crate::test_utils::init_test_tracing();
-    let before = char_table_write_tick();
+    let before = drawn_char_table_write_tick();
     let _table = Value::make_char_table(Value::NIL, Value::NIL, 0);
-    assert_ne!(char_table_write_tick(), before);
+    assert_ne!(drawn_char_table_write_tick(), before);
+}
+
+#[test]
+fn writes_to_syntax_tables_leave_the_drawn_tick_alone() {
+    crate::test_utils::init_test_tracing();
+    let drawn = drawn_char_table_write_tick();
+    let all = char_table_write_tick();
+    let table = Value::make_char_table(Value::symbol("syntax-table"), Value::NIL, 0);
+    char_table_set_range_direct(table, 0x61, 0x7a, Value::T, SymbolMode::Bare);
+    assert_eq!(drawn_char_table_write_tick(), drawn);
+    assert!(char_table_write_tick() > all + 1);
 }

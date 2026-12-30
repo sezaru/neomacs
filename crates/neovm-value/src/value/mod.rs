@@ -121,6 +121,31 @@ pub fn char_table_write_tick() -> u64 {
 #[doc(hidden)]
 pub fn bump_char_table_write_tick() {
     CHAR_TABLE_WRITE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DRAWN_CHAR_TABLE_WRITE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`CHAR_TABLE_WRITE_TICK`] without the writes to tables that only steer
+/// motion, matching and key lookup ([`crate::chartab::layout_reads_purpose`]).
+/// Programs make and fill those all the time, and what display derives from
+/// the other tables stays valid across it.
+static DRAWN_CHAR_TABLE_WRITE_TICK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+#[doc(hidden)]
+pub fn drawn_char_table_write_tick() -> u64 {
+    DRAWN_CHAR_TABLE_WRITE_TICK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`bump_char_table_write_tick`] for a write to a table made for PURPOSE.
+#[inline]
+#[doc(hidden)]
+pub fn bump_char_table_write_tick_for(purpose: Value) {
+    if crate::chartab::layout_reads_purpose(purpose) {
+        bump_char_table_write_tick();
+    } else {
+        CHAR_TABLE_WRITE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Bumped when an in-place cons mutation (`setcar` / `setcdr`) can alter a
@@ -3592,7 +3617,7 @@ impl TaggedValue {
     pub fn make_char_table(purpose: Value, init: Value, n_extras: usize) -> Self {
         // A new table can reuse a collected table's address; caches keyed on
         // (table bits, char-table write tick) must not match across that.
-        bump_char_table_write_tick();
+        bump_char_table_write_tick_for(purpose);
         // SAFETY: pure allocation (`alloc_char_table`); never collects,
         // sweeps, re-enters `with_tagged_heap`, mints capability tokens, or
         // mutates existing payloads.
@@ -3609,7 +3634,7 @@ impl TaggedValue {
         use crate::alloc::{AllocLen, reserved_values};
         let mut extras = reserved_values(count)?;
         extras.resize(count.capacity(), init);
-        bump_char_table_write_tick();
+        bump_char_table_write_tick_for(purpose);
         // SAFETY: pure allocation (`alloc_char_table_with_extras`); never
         // collects, sweeps, re-enters `with_tagged_heap`, mints capability
         // tokens, or mutates existing payloads.

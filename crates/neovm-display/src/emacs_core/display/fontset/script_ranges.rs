@@ -6,15 +6,15 @@
 //! (`accumulate_script_ranges`, `src/fontset.c`). `setup-default-fontset`
 //! makes 124 such calls, so walking the whole table each time dominated
 //! Neomacs startup. One walk answers every script instead, and the index
-//! stays valid while the table does: every char-table write and every
-//! char-table allocation moves the char-table write tick, so (table identity,
+//! stays valid while the table does: every write to a table that display can
+//! read, and every allocation of one, moves the drawn write tick, so (table identity,
 //! tick) names one table state even when a new table reuses a collected
 //! one's address.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use neovm_text::emacs_core::chartable::{char_table_value_runs, char_table_write_tick};
+use neovm_text::emacs_core::chartable::{char_table_value_runs, drawn_char_table_write_tick};
 use neovm_value::value::Value;
 
 /// Inclusive character ranges, ascending.
@@ -72,7 +72,7 @@ fn index() -> MutexGuard<'static, Option<ScriptRangeIndex>> {
 pub(super) fn script_ranges(table: &Value, script: Value) -> ScriptRangeList {
     // Read before the walk: a write that lands during it leaves an index
     // under the older tick, which the next lookup rebuilds.
-    let tick = char_table_write_tick();
+    let tick = drawn_char_table_write_tick();
     let mut slot = index();
     if !slot
         .as_ref()

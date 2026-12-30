@@ -903,7 +903,7 @@ pub(crate) fn invalidate_font_selection_policy() {
 /// neovm-core. GNU's `face_for_char` consults that live table before fontset
 /// fallback, so cached layout-side classifiers must observe its mutations.
 pub fn char_script_table_generation() -> u64 {
-    neovm_text::emacs_core::chartable::char_table_write_tick()
+    neovm_text::emacs_core::chartable::drawn_char_table_write_tick()
 }
 
 /// Effective ranges whose `char-script-table` value is `symbol`.
