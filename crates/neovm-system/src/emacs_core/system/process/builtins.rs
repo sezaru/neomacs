@@ -316,6 +316,17 @@ pub(crate) fn builtin_internal_default_process_filter(
     if text.is_empty() {
         return Ok(Value::NIL);
     }
+    let into_unibyte = eval
+        .processes()
+        .get_any(id)
+        .and_then(|process| process.buffer.as_buffer_id())
+        .and_then(|buffer| eval.edit.buffers.get(buffer))
+        .is_some_and(|buffer| !buffer.get_multibyte());
+    let text = if into_unibyte && text.is_multibyte() {
+        LispString::from_unibyte(neovm_value::emacs_char::str_as_unibyte(text.as_bytes()))
+    } else {
+        text
+    };
 
     // GNU `read_process_output_before_insert` (src/process.c) makes the PROCESS
     // buffer current before touching anything: `Fset_buffer (p->buffer)`. Every

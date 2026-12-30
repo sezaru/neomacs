@@ -1889,6 +1889,23 @@ fn process_mark_respects_narrowing_and_gnu_update_guard() {
 }
 
 #[test]
+fn internal_default_process_filter_inserts_bytes_into_a_unibyte_buffer_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let ((process (make-pipe-process :name "p" :buffer (generate-new-buffer "p") :noquery t)))
+  (with-current-buffer (process-buffer process)
+    (set-buffer-multibyte nil)
+    (internal-default-process-filter process "a\u00e9\u20ac")
+    (internal-default-process-filter process (string-to-multibyte "\351"))
+    (internal-default-process-filter process "\352")
+    (prog1 (list (string-to-list (buffer-string)) (marker-position (process-mark process)))
+      (delete-process process))))"#;
+    assert_eq!(
+        runtime_startup_eval_one(src),
+        "OK ((97 195 169 226 130 172 233 234) 9)"
+    );
+}
+
+#[test]
 fn internal_default_process_filter_moves_stored_process_mark() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::emacs_core::eval_hook_installers::new_context();
