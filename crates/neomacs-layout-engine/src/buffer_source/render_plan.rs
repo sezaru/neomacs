@@ -1861,27 +1861,36 @@ impl BufferSourceOutputSetup {
                                 && row_clears_bottom(row.pixel_y, row.pixel_y + row.height_px)
                         }),
                 };
-                // A full layout counts the scroll margins in rows.
+                let start_recentered = tall_point_row_scroll_mode.start_recentered;
+                // A full layout counts the scroll margins in rows, and moves a
+                // start that was to put point in the middle but did not.
                 let point_row_on_screen = point_row_on_screen
-                    && (scroll_margin <= 0
-                        || crate::display_text_window_row_lifecycle::TextWindowVisibilityRetryRequest::new(
-                            &laid_out_rows(&scroll.reused_row_snapshots, output_emitter.rows()),
-                            scroll.new_window_start,
-                            source.accessible_start(),
-                            source.accessible_end(),
-                            scroll.new_point,
-                            walk_setup.charpos,
-                            false,
-                            text_bounds.0,
-                            text_bounds.1,
-                            crate::scroll_policy::ScrollPolicy::from_window_params(params),
-                            params.scroll_margin,
-                            None,
-                            buf_access,
-                        )
-                        .point_row_clears_scroll_margins(
-                            geometry.char_height.round().max(1.0) as i64,
-                        ));
+                    && (scroll_margin <= 0 && !start_recentered
+                        || {
+                            let rows =
+                                laid_out_rows(&scroll.reused_row_snapshots, output_emitter.rows());
+                            let line_height = geometry.char_height.round().max(1.0) as i64;
+                            let request =
+                            crate::display_text_window_row_lifecycle::TextWindowVisibilityRetryRequest::new(
+                                &rows,
+                                scroll.new_window_start,
+                                source.accessible_start(),
+                                source.accessible_end(),
+                                scroll.new_point,
+                                walk_setup.charpos,
+                                false,
+                                text_bounds.0,
+                                text_bounds.1,
+                                crate::scroll_policy::ScrollPolicy::from_window_params(params),
+                                params.scroll_margin,
+                                None,
+                                buf_access,
+                            )
+                            .with_recentered_start(start_recentered);
+                            (scroll_margin <= 0
+                                || request.point_row_clears_scroll_margins(line_height))
+                                && !request.recentered_point_is_low(line_height)
+                        });
                 if !point_row_on_screen {
                     // When the walk ran to the bottom of the window, its rows
                     // and the unchanged ones above it are those a full walk
@@ -1953,7 +1962,7 @@ impl BufferSourceOutputSetup {
                             .with_ordinary_eob_row_admission(ordinary_eob_row_admission)
                             .with_wrap_mode(params.wrap_mode)
                             .with_max_row_chars(params.display_line_scan_budget_chars())
-                            .with_recentered_start(tall_point_row_scroll_mode.start_recentered)
+                            .with_recentered_start(start_recentered)
                             .with_tall_point_row_context(TallPointRowScrollContext {
                                 default_line_height: geometry.char_height.round().max(1.0) as i64,
                                 scroll_step: params.scroll_step,

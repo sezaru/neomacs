@@ -1446,12 +1446,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     /// a layout keeps the window start.
     pub(crate) fn point_row_clears_scroll_margins(&self, default_line_height: i64) -> bool {
         let capacity = self.row_capacity_in_lines_of(Some(default_line_height));
-        let point = layout_i64_char_pos_to_lisp_char_pos(self.point_charpos);
-        let row = self.rows.iter().position(|row| {
-            row.start_buffer_pos
-                .zip(row.end_buffer_pos)
-                .is_some_and(|(start, end)| start <= point && point <= end)
-        });
+        let row = self.row_of(layout_i64_char_pos_to_lisp_char_pos(self.point_charpos));
         row.is_some_and(|row| {
             row as i64 <= last_usable_row(capacity, self.scroll_margin)
                 && (row as i64 >= self.scroll_margin.lines(capacity as i64)
@@ -1504,6 +1499,33 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         (idx > 0).then_some(idx)
     }
 
+    fn middle(&self) -> i64 {
+        self.text_area_top.saturating_add(self.text_area_bottom) / 2
+    }
+
+    fn row_of(&self, point: LispCharPos1) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            row.start_buffer_pos
+                .zip(row.end_buffer_pos)
+                .is_some_and(|(start, end)| start <= point && point <= end)
+        })
+    }
+
+    fn is_a_line_below_middle(&self, row: usize, line_height: i64) -> bool {
+        self.rows[row].y >= self.middle().saturating_add(line_height)
+    }
+
+    /// Whether taller rows pushed point down from the middle, where the start was
+    /// to put it, so that a layout chooses another one.
+    pub(crate) fn recentered_point_is_low(&self, default_line_height: i64) -> bool {
+        let point = layout_i64_char_pos_to_lisp_char_pos(self.point_charpos);
+        self.start_recentered
+            && !matches!(self.scroll_policy, ScrollPolicy::Unlimited)
+            && self
+                .row_of(point)
+                .is_some_and(|row| self.is_a_line_below_middle(row, default_line_height))
+    }
+
     /// A later start when taller rows, such as lines with an image, pushed point
     /// down that was to be in the middle. Point that is still below the window
     /// needs more than one step.
@@ -1516,14 +1538,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             return None;
         }
         let line_height = self.tall_point_row_context?.default_line_height;
-        let middle = self.text_area_top.saturating_add(self.text_area_bottom) / 2;
-        let point_row = self.rows.iter().position(|row| {
-            row.start_buffer_pos
-                .zip(row.end_buffer_pos)
-                .is_some_and(|(start, end)| start <= point && point <= end)
-        });
+        let middle = self.middle();
+        let point_row = self.row_of(point);
         let top_row = match point_row {
-            Some(row) if self.rows[row].y >= middle.saturating_add(line_height) => {
+            Some(row) if self.is_a_line_below_middle(row, line_height) => {
                 self.measured_recenter_top_row(row, 0)?
             }
             None if point_beyond_visible_span => self
