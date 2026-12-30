@@ -724,7 +724,8 @@ pub(crate) fn builtin_top_level(eval: &mut super::eval::Context, args: &[Value])
 /// `(exit-recursive-edit)` — exit innermost recursive edit.
 ///
 /// Mirrors GNU Emacs keyboard.c:1211 `Fexit_recursive_edit`.
-/// Throws to the `exit` tag with nil value.
+/// Throws to the `exit` tag with nil value, which signals `no-catch` as
+/// long as the minibuffer isn't reading yet.
 pub(crate) fn builtin_exit_recursive_edit(
     eval: &mut super::eval::Context,
     args: &[Value],
@@ -737,11 +738,7 @@ pub(crate) fn builtin_exit_recursive_edit(
             vec![Value::string("No recursive edit is in progress")],
         ));
     }
-    Err(Flow::throw_with_symbols(
-        Value::symbol("exit"),
-        Value::NIL,
-        eval.symbol_mode(),
-    ))
+    eval.apply_evaluator_callable_by_id(intern("throw"), &[Value::symbol("exit"), Value::NIL])
 }
 
 /// `(exit-minibuffer)` — exit the active minibuffer.
@@ -892,11 +889,7 @@ pub(crate) fn builtin_abort_recursive_edit(
             vec![Value::string("No recursive edit is in progress")],
         ));
     }
-    Err(Flow::throw_with_symbols(
-        Value::symbol("exit"),
-        Value::T,
-        eval.symbol_mode(),
-    ))
+    eval.apply_evaluator_callable_by_id(intern("throw"), &[Value::symbol("exit"), Value::T])
 }
 
 // ---------------------------------------------------------------------------

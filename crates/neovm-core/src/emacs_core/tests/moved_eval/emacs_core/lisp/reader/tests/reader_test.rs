@@ -6730,3 +6730,23 @@ mod shorthand_declared_gnu;
 
 #[cfg(test)]
 mod callable_gnu;
+
+/// `minibuffer-setup-hook` runs before the minibuffer reads, so there is
+/// nothing to exit yet.
+#[test]
+fn leaving_a_minibuffer_that_is_not_reading_yet_signals_no_catch() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((executing-kbd-macro t))
+  (mapcar (lambda (form)
+            (let ((unread-command-events (listify-key-sequence "ab\r")))
+              (condition-case err
+                  (let ((minibuffer-setup-hook (list (lambda () (eval form t)))))
+                    (read-string "s: "))
+                ((error quit) err))))
+          '((exit-recursive-edit) (abort-recursive-edit) (throw 'exit "text") (ignore))))"#
+        ),
+        r#"OK ((no-catch exit nil) (no-catch exit t) (no-catch exit "text") "ab")"#
+    );
+}
