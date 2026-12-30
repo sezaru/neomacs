@@ -125,6 +125,7 @@ fn check_evicted_coverage_anchor(anchor: EvictedCoverageAnchor) {
             if let neovm_core::window::Window::Leaf {
                 vscroll,
                 force_start,
+                preserve_vscroll_p,
                 ..
             } = fixture
                 .eval
@@ -136,6 +137,7 @@ fn check_evicted_coverage_anchor(anchor: EvictedCoverageAnchor) {
             {
                 *vscroll = -4;
                 *force_start = true;
+                *preserve_vscroll_p = true;
             }
         }
     }
@@ -1099,6 +1101,7 @@ fn unactivated_reexport_with_a_changed_origin_gets_new_coordinate_authority() {
     if let neovm_core::window::Window::Leaf {
         vscroll,
         force_start,
+        preserve_vscroll_p,
         ..
     } = fixture
         .eval
@@ -1110,6 +1113,7 @@ fn unactivated_reexport_with_a_changed_origin_gets_new_coordinate_authority() {
     {
         *vscroll = -4;
         *force_start = true;
+        *preserve_vscroll_p = true;
     }
     fixture.layout();
     let replacement = fixture.surface(window);

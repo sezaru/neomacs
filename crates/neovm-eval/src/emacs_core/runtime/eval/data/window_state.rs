@@ -402,7 +402,6 @@ pub struct WindowLayoutInputState {
     pub point: LispCharPos1,
     pub hscroll: usize,
     pub vscroll: i32,
-    pub preserve_vscroll_p: bool,
     pub glyph_matrix_row_scale: neomacs_display_protocol::glyph_matrix_capacity::GlyphMatrixInput,
     pub margins: WindowMargins,
     pub(crate) display_table_identity: usize,
@@ -599,7 +598,6 @@ pub struct WindowRedisplayState {
     pub old_point: LispCharPos1,
     pub hscroll: usize,
     pub vscroll: i32,
-    pub preserve_vscroll_p: bool,
 }
 
 /// Canonical effective values of the closed window-layout variable set.
@@ -2980,7 +2978,6 @@ impl Window {
                 old_point,
                 hscroll,
                 vscroll,
-                preserve_vscroll_p,
                 ..
             } => Some(WindowRedisplayState {
                 id: *id,
@@ -2997,7 +2994,6 @@ impl Window {
                 old_point: *old_point,
                 hscroll: *hscroll,
                 vscroll: *vscroll,
-                preserve_vscroll_p: *preserve_vscroll_p,
             }),
             Window::Internal { .. } => None,
         }
@@ -5606,7 +5602,6 @@ impl WindowDisplaySnapshotFreshness {
     ) -> Option<i64> {
         let mut placed = current.clone();
         placed.window.vscroll = self.window.vscroll;
-        placed.window.preserve_vscroll_p = self.window.preserve_vscroll_p;
         match fontification {
             super::layout_input::FontificationHookMatch::RequireSameIdentity => {}
             super::layout_input::FontificationHookMatch::DeferredToPendingFontificationCheck => {
@@ -5668,7 +5663,6 @@ impl WindowDisplaySnapshotFreshness {
         placed.window.window_start = self.window.window_start;
         placed.window.point = self.window.point;
         placed.window.vscroll = self.window.vscroll;
-        placed.window.preserve_vscroll_p = self.window.preserve_vscroll_p;
         // A request to repaint echo/chrome is not a body-content mutation.
         // The source, face, display-variable, media and function revisions
         // below remain authoritative, as do all window and frame inputs.
@@ -5750,7 +5744,6 @@ impl WindowDisplaySnapshotFreshness {
             SnapshotReuseScope::QueryRowContent => {
                 expected.window.window_start = self.window.window_start;
                 expected.window.vscroll = self.window.vscroll;
-                expected.window.preserve_vscroll_p = self.window.preserve_vscroll_p;
                 expected.redisplay_generation = self.redisplay_generation;
             }
         }
@@ -5817,7 +5810,6 @@ impl WindowDisplaySnapshotFreshness {
         expected.window.window_start = self.window.window_start;
         expected.window.vscroll = self.window.vscroll;
         expected.window.point = self.window.point;
-        expected.window.preserve_vscroll_p = self.window.preserve_vscroll_p;
         expected.redisplay_generation = self.redisplay_generation;
         expected.buffer.modified_tick = self.buffer.modified_tick;
         expected.buffer.chars_modified_tick = self.buffer.chars_modified_tick;
@@ -9162,7 +9154,6 @@ impl Frame {
             point: state.point,
             hscroll: state.hscroll,
             vscroll: state.vscroll,
-            preserve_vscroll_p: state.preserve_vscroll_p,
             glyph_matrix_row_scale: display.glyph_matrix_row_scale.snapshot(),
             margins: *margins,
             display_table_identity: display.display_table.bits(),

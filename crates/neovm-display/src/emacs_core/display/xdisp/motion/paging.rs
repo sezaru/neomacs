@@ -1135,6 +1135,7 @@ fn plan_scroll(
                 start,
                 point,
                 hidden_top_pixels: offset.min(i32::MAX as i64) as i32,
+                redisplay_keeps_offset: true,
             },
         }));
     }
@@ -1159,10 +1160,19 @@ fn plan_scroll(
                 start: rows[index].start_buffer_pos.expect("source row"),
                 point,
                 hidden_top_pixels: 0,
+                redisplay_keeps_offset: false,
             },
         }));
     }
-    if point_geometry.is_none_or(|(_, top, bottom)| top >= height || bottom <= 0) {
+    let point_visible = point_geometry.is_some_and(|(_, top, bottom)| top < height && bottom > 0);
+    // The offset stays until redisplay takes the new start, which
+    // `posn-at-x-y` in a command after the scroll can see.
+    let kept_top = if auto_vscroll && point_visible {
+        0
+    } else {
+        hidden_top
+    };
+    if !point_visible {
         start = match measurer.pixels(
             eval,
             point,
@@ -1366,7 +1376,7 @@ fn plan_scroll(
                     frame: frame_id,
                     window: window_id,
                     buffer: buffer_id,
-                    y: goal_index.map_or(0, |index| rows.at(index).y - first_y - hidden_top),
+                    y: goal_index.map_or(0, |index| rows.at(index).y - first_y - kept_top),
                     x: goal_x,
                 })
             }
@@ -1374,6 +1384,16 @@ fn plan_scroll(
     } else {
         None
     };
+    // GNU looks for the goal of a scroll towards the beginning in the window as
+    // it is before that redisplay.
+    let offset_goal = goal.map(|goal| ScrollGoal {
+        y: if delta < 0 {
+            goal.y.clamp(margin, (height - margin - 1).max(margin)) + kept_top
+        } else {
+            goal.y
+        },
+        ..goal
+    });
     let (candidate_resolution, carried_viewport) =
         match resolve_candidate_point_from_spliced_snapshots(
             eval,
@@ -1392,7 +1412,7 @@ fn plan_scroll(
             point,
             accessible,
             preserve,
-            goal,
+            offset_goal,
         ) {
             Some((resolution, carried)) => (resolution, carried),
             None => {
@@ -1431,7 +1451,7 @@ fn plan_scroll(
                     point,
                     accessible.end_lisp(),
                     preserve,
-                    goal,
+                    offset_goal,
                 );
                 (resolution, Some(candidate))
             }
@@ -1461,14 +1481,15 @@ fn plan_scroll(
     Ok(Some(ScrollPlan {
         goal,
         adjust_glyph_matrices: false,
-        carried_viewport,
+        carried_viewport: carried_viewport.filter(|_| kept_top == 0),
         viewport: WindowScrollUpdate {
             frame: frame_id,
             window: window_id,
             buffer: buffer_id,
             start: new_start,
             point: next_point,
-            hidden_top_pixels: 0,
+            hidden_top_pixels: kept_top.min(i32::MAX as i64) as i32,
+            redisplay_keeps_offset: false,
         },
     }))
 }
@@ -1510,6 +1531,7 @@ fn finish_eob_scroll_check(
                     // at ZV after fitting the line (:6610-6674).
                     point: accessible_end,
                     hidden_top_pixels: (bottom - height).min(i32::MAX as i64) as i32,
+                    redisplay_keeps_offset: true,
                 },
             }));
         }

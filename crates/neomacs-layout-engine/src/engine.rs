@@ -5281,6 +5281,10 @@ impl LayoutEngine {
                 )
             };
 
+            if purpose == LayoutPurpose::Redisplay {
+                evaluator.drop_vscroll_of_forced_starts(frame_id);
+            }
+
             // A synchronous GNU-style display query is a one-leaf walk. Do
             // not build every sibling's expensive Lisp/layout projection only
             // to discard it below. Normal redisplay snapshots the whole frame
@@ -9143,6 +9147,7 @@ impl LayoutEngine {
             self.scroll_coverage.clear_publication_pending();
         }
         self.last_frame_display_state = Some(sealed);
+        evaluator.finish_vscroll_preservation(frame_id);
         // Acknowledge the chrome dirty flag for exactly the windows whose
         // chrome this layout GENERATED or confirmed empty — GNU's
         // `mark_window_display_accurate_1` (`src/xdisp.c:18371`). A blanket

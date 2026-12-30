@@ -56,6 +56,7 @@ pub fn commit_window_scroll_for_test(
         start,
         point,
         hidden_top_pixels,
+        redisplay_keeps_offset: true,
     }
     .commit(eval)
 }

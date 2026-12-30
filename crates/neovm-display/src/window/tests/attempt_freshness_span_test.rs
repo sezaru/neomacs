@@ -205,9 +205,6 @@ fn late_chrome_keeps_owner_geometry_partition_and_resource_checks() {
         ("window bounds", |t| t.window.bounds.0 += 1),
         ("horizontal scroll", |t| t.window.hscroll += 1),
         ("vertical scroll", |t| t.window.vscroll += 1),
-        ("preserve vertical scroll", |t| {
-            t.window.preserve_vscroll_p = !t.window.preserve_vscroll_p
-        }),
         ("margins", |t| {
             t.window.margins = neovm_edit::emacs_core::display_metrics::WindowMargins::new(3, 4)
         }),

@@ -2222,6 +2222,135 @@ fn window_lines_are_counted_by_their_height() {
     }
 }
 
+/// 200 lines in a window with room for 21 lines but for two pixels.
+fn numbered_lines_window() -> (Context, neovm_core::window::FrameId) {
+    let text = (1..=200)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let body = |(eval, frame, window): &(Context, _, _)| {
+        let frame = eval.frame_manager().get(*frame).unwrap();
+        let body = frame.find_window(*window).unwrap().bounds().height;
+        (body, 21.0 * frame.char_height - 2.0)
+    };
+    let (shown, wanted) = body(&position_query_fixture("", 400, 320));
+    let fixture = position_query_fixture(&text, 400, (320.0 + wanted - shown) as u32);
+    let (shown, wanted) = body(&fixture);
+    assert_eq!(shown, wanted);
+    let (mut eval, frame, _) = fixture;
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    eval.eval_str(
+        "(defalias 'show (function (lambda (start row offset)
+           (goto-char 1) (forward-line (1- start))
+           (set-window-start nil (point) t) (forward-line row)
+           (set-window-vscroll nil offset t))))",
+    )
+    .expect("setup");
+    (eval, frame)
+}
+
+/// GNU leaves the pixel offset to redisplay when `auto-window-vscroll` is nil,
+/// and looks for the new point in the window as it is until then.
+#[test]
+fn a_scroll_keeps_the_pixel_offset_until_redisplay() {
+    let (mut eval, _) = numbered_lines_window();
+    for (auto, offset, row, expected) in [
+        (
+            "nil",
+            5,
+            1,
+            [(42, 42), (40, 42), (46, 46), (36, 42), (59, 59), (23, 42)],
+        ),
+        (
+            "nil",
+            5,
+            10,
+            [(42, 51), (40, 51), (46, 51), (36, 51), (59, 68), (23, 33)],
+        ),
+        (
+            "nil",
+            5,
+            19,
+            [(42, 60), (40, 59), (46, 60), (36, 55), (59, 60), (23, 42)],
+        ),
+        (
+            "t",
+            0,
+            1,
+            [(42, 42), (40, 42), (46, 47), (36, 42), (59, 60), (23, 42)],
+        ),
+        (
+            "t",
+            0,
+            10,
+            [(42, 51), (40, 51), (46, 51), (36, 51), (59, 69), (23, 33)],
+        ),
+        (
+            "t",
+            0,
+            19,
+            [(42, 60), (40, 59), (46, 60), (36, 55), (59, 60), (23, 42)],
+        ),
+    ] {
+        for (lines, (start, point)) in ["1", "-1", "5", "-5", "nil", "'-"].iter().zip(expected) {
+            let form = format!(
+                "(let ((noninteractive nil) (auto-window-vscroll {auto}) (last-command nil)
+                       (scroll-preserve-screen-position t) (next-screen-context-lines 2))
+                   (show 41 {row} 5) (scroll-up {lines})
+                   (list (line-number-at-pos (window-start)) (window-vscroll nil t)
+                         (line-number-at-pos)))"
+            );
+            let result = eval.eval_str(&form).expect("scroll");
+            assert_eq!(
+                neovm_core::emacs_core::print::print_value(&result),
+                format!("({start} {offset} {point})"),
+                "auto-window-vscroll {auto}, row {row}: {lines}"
+            );
+        }
+    }
+}
+
+/// The offsets are GNU's.
+#[test]
+fn a_forced_start_is_shown_without_the_pixel_offset() {
+    let (mut eval, frame) = numbered_lines_window();
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    eval.eval_str(
+        "(defalias 'start-at (function (lambda (line &optional noforce)
+           (save-excursion (goto-char 1) (forward-line (1- line))
+                           (set-window-start nil (point) noforce)))))",
+    )
+    .expect("setup");
+    for (steps, offset) in [
+        ("(start-at 42)", 0),
+        ("(start-at 41)", 0),
+        ("(start-at 42) (set-window-vscroll nil 5 t t)", 5),
+        ("(start-at 42) (set-window-vscroll nil 5 t)", 0),
+        ("(set-window-vscroll nil 7 t t) (start-at 42)", 7),
+        ("(start-at 42 t)", 5),
+        ("(start-at 42 t) (set-window-vscroll nil 9 t t)", 9),
+    ] {
+        eval.eval_str("(show 41 10 5)").expect("show");
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.eval_str(&format!("(progn {steps})")).expect("steps");
+        engine.layout_frame_rust(&mut eval, frame);
+        let shown = |eval: &mut Context| {
+            let offset = eval.eval_str("(window-vscroll nil t)").expect("offset");
+            offset.as_fixnum()
+        };
+        assert_eq!(shown(&mut eval), Some(offset), "{steps}");
+        eval.eval_str("(start-at 43)").expect("start");
+        engine.layout_frame_rust(&mut eval, frame);
+        assert_eq!(shown(&mut eval), Some(0), "{steps}, then another start");
+    }
+}
+
 #[test]
 fn measured_motion_reaches_an_invisible_accessible_beginning() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();

@@ -181,7 +181,7 @@ pub enum SnapshotReuseScope {
     /// (requires the caller to certify point-independent chrome/line numbers).
     PositionRowsIgnoringPoint,
     /// Explicit row/pixel query content matches: preserves `window.point`,
-    /// ignoring `window_start`, `vscroll`, `preserve_vscroll_p`, and
+    /// ignoring `window_start`, `vscroll`, and
     /// `redisplay_generation`.
     QueryRowContent,
 }

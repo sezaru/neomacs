@@ -937,6 +937,7 @@ fn idle_worker_fractional_scroll_widens_for_shorter_face_at_window_start() {
         );
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -947,6 +948,7 @@ fn idle_worker_fractional_scroll_widens_for_shorter_face_at_window_start() {
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -4;
         }
         engine.layout_frame_rust(&mut eval, frame);
@@ -1072,6 +1074,7 @@ fn idle_first_visit_projected_text(
     for hidden in offsets {
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -1082,6 +1085,7 @@ fn idle_first_visit_projected_text(
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -hidden;
         }
         engine.layout_frame_rust(&mut eval, frame);
@@ -1205,6 +1209,7 @@ fn repeated_fractional_scroll_across_prepared_pages_matches_fresh_layout() {
         );
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -1215,6 +1220,7 @@ fn repeated_fractional_scroll_across_prepared_pages_matches_fresh_layout() {
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -(pixels % 17);
         }
         engine.layout_frame_rust(&mut eval, frame);
@@ -3580,6 +3586,7 @@ fn check_active_capture_reversal(rich: bool, fractional: bool, prepared: bool, p
         scroll_window_to(eval, frame, window, buffer, start as i64 + 1, point);
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -3590,6 +3597,7 @@ fn check_active_capture_reversal(rich: bool, fractional: bool, prepared: bool, p
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -hidden;
         }
     };
@@ -3777,6 +3785,7 @@ fn urgent_wrapping_line_keeps_the_four_line_bridge() {
     let set_hidden = |eval: &mut Context, hidden: i32| {
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -3787,6 +3796,7 @@ fn urgent_wrapping_line_keeps_the_four_line_bridge() {
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -hidden;
         }
     };
@@ -3877,6 +3887,7 @@ fn check_fractional_reversal_prepared_edge_with_sizing(
     let hide = |eval: &mut Context, pixels: i32| {
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -3887,6 +3898,7 @@ fn check_fractional_reversal_prepared_edge_with_sizing(
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -pixels;
         }
     };
@@ -4055,6 +4067,7 @@ fn check_short_urgent_backward_bridge(rich: bool) {
     let set_hidden = |eval: &mut Context, hidden: i32| {
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -4065,6 +4078,7 @@ fn check_short_urgent_backward_bridge(rich: bool) {
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -hidden;
         }
     };
@@ -4225,6 +4239,7 @@ fn check_paused_capture_resume(rich: bool, backward: bool, mutation: PausedCaptu
     let set_hidden = |eval: &mut Context, hidden: i32| {
         if let neovm_core::window::Window::Leaf {
             force_start,
+            preserve_vscroll_p,
             vscroll,
             ..
         } = eval
@@ -4235,6 +4250,7 @@ fn check_paused_capture_resume(rich: bool, backward: bool, mutation: PausedCaptu
             .unwrap()
         {
             *force_start = true;
+            *preserve_vscroll_p = true;
             *vscroll = -hidden;
         }
     };
@@ -5320,6 +5336,7 @@ fn check_backward_bridge_admission_under_overlapping_page_pressure(rich: bool) {
     if let neovm_core::window::Window::Leaf {
         point,
         force_start,
+        preserve_vscroll_p,
         vscroll,
         ..
     } = eval
@@ -5331,6 +5348,7 @@ fn check_backward_bridge_admission_under_overlapping_page_pressure(rich: bool) {
     {
         *point = LispCharPos1::from_one_based_usize(visible_start.get() + 1);
         *force_start = true;
+        *preserve_vscroll_p = true;
         *vscroll = -4;
     }
     let mut engine = crate::font::metrics::test_catalog::layout_engine();

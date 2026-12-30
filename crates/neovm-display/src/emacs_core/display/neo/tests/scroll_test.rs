@@ -36,6 +36,7 @@ fn resolved_scroll_observer_sees_complete_commit_and_current_command_only() {
         start: neovm_edit::buffer::LispCharPos1::new(5),
         point: neovm_edit::buffer::LispCharPos1::new(5),
         hidden_top_pixels: 4,
+        redisplay_keeps_offset: true,
     };
     update().commit(&mut eval).unwrap();
     assert_eq!(calls.get(), 0);

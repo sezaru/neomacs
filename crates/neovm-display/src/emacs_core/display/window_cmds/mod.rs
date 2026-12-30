@@ -7468,6 +7468,7 @@ fn try_scroll_long_lines(
         start: start_lisp,
         point: point_lisp,
         hidden_top_pixels: 0,
+        redisplay_keeps_offset: false,
     }
     .commit(eval)?;
     Ok(true)
@@ -8419,6 +8420,7 @@ fn plan_scroll_by_screen_lines(
             start: start_lisp,
             point: point_lisp,
             hidden_top_pixels: 0,
+            redisplay_keeps_offset: false,
         },
         preserved_goal,
         carried_viewport,

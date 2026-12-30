@@ -4,7 +4,7 @@ use neomacs_display_protocol::input_progress::InputReceipt;
 use neomacs_display_protocol::scroll_coverage::ResolvedScrollIntent;
 use neovm_core::emacs_core::neo::scroll::ScrollContextExt;
 use neovm_core::window::display::WindowDisplayContextExt;
-use neovm_core::window::{FrameId, WindowId};
+use neovm_core::window::{FrameId, Window, WindowId};
 
 /// Evaluator-owned semantic rows follow the same fresh/renew/revoke protocol
 /// as the renderer's retained surface. Renewal-only publications are deltas,
@@ -147,11 +147,16 @@ impl LayoutEngine {
         }
         let coverage = &retained_coverage.coverage;
         let retained = self.retained_window_matrices.get(&owner)?;
-        let live = evaluator
-            .frame_manager()
-            .get(frame)?
-            .find_window(window)?
-            .redisplay_state()?;
+        let live_window = evaluator.frame_manager().get(frame)?.find_window(window)?;
+        let live = live_window.redisplay_state()?;
+        let hidden_top = match live_window {
+            Window::Leaf {
+                force_start: true,
+                preserve_vscroll_p: false,
+                ..
+            } => 0,
+            _ => live.vscroll.saturating_neg().max(0),
+        };
         let before = retained.display_snapshot.layout_freshness.as_ref()?;
         let after = evaluator.window_display_snapshot_freshness(frame, window, live.buffer_id)?;
         if !before.same_scroll_content(&after) {
@@ -168,7 +173,7 @@ impl LayoutEngine {
         let offset = coverage.content.text_pixel_bounds.y + row.pixel_y
             - coverage.origin
             - coverage.viewport.y
-            + live.vscroll.saturating_neg().max(0) as f32;
+            + hidden_top as f32;
         if !offset.is_finite() {
             return None;
         }

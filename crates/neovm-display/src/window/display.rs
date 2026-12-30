@@ -77,6 +77,7 @@ pub(crate) struct WindowScrollUpdate {
     pub start: LispCharPos1,
     pub point: LispCharPos1,
     pub(crate) hidden_top_pixels: i32,
+    pub(crate) redisplay_keeps_offset: bool,
 }
 
 impl WindowScrollUpdate {
@@ -144,7 +145,7 @@ impl WindowScrollUpdate {
             let next_vscroll = -self.hidden_top_pixels.max(0);
             vscroll_grew = next_vscroll < 0 && next_vscroll < *vscroll;
             *vscroll = next_vscroll;
-            *preserve_vscroll_p = false;
+            *preserve_vscroll_p = self.redisplay_keeps_offset;
             *force_start = true;
         }
         if vscroll_grew || force_matrix_adjustment {
@@ -156,6 +157,24 @@ impl WindowScrollUpdate {
         }
         eval.publish_committed_scroll_preview(self.frame, self.window);
         Ok(())
+    }
+}
+
+fn for_each_leaf(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame_id: FrameId,
+    mut change: impl FnMut(&mut Window),
+) {
+    let Some(frame) = eval.frame_manager_mut().get_mut(frame_id) else {
+        return;
+    };
+    for id in frame.tree().leaf_ids() {
+        if let Some(window) = frame.tree_mut().find_mut(id) {
+            change(window);
+        }
+    }
+    if let Some(mini) = frame.minibuffer_leaf.as_mut() {
+        change(mini);
     }
 }
 
@@ -315,6 +334,14 @@ pub trait WindowDisplayContextExt {
         window_id: WindowId,
         window_start_lisp: LispCharPos1,
     ) -> crate::window::WindowStartCommit;
+
+    /// GNU `redisplay_window` shows a forced start without the pixel offset of
+    /// the start before it, unless `set-window-vscroll` asked to preserve that.
+    fn drop_vscroll_of_forced_starts(&mut self, frame_id: FrameId);
+
+    /// GNU `mark_window_display_accurate_1`: a request to preserve the pixel
+    /// offset of a window is good for one redisplay.
+    fn finish_vscroll_preservation(&mut self, frame_id: FrameId);
 
     /// Apply the result of GNU `compute_window_start_on_continuation_line`
     /// (`src/xdisp.c:19805`, `:20580`, `:21016`): update `w->start` silently
@@ -879,6 +906,31 @@ impl WindowDisplayContextExt for neovm_eval::emacs_core::eval::Context {
             update_window(mini);
         }
         commit
+    }
+
+    fn drop_vscroll_of_forced_starts(&mut self, frame_id: FrameId) {
+        for_each_leaf(self, frame_id, |window| {
+            if let Window::Leaf {
+                force_start: true,
+                vscroll,
+                preserve_vscroll_p: false,
+                ..
+            } = window
+            {
+                *vscroll = 0;
+            }
+        });
+    }
+
+    fn finish_vscroll_preservation(&mut self, frame_id: FrameId) {
+        for_each_leaf(self, frame_id, |window| {
+            if let Window::Leaf {
+                preserve_vscroll_p, ..
+            } = window
+            {
+                *preserve_vscroll_p = false;
+            }
+        });
     }
 
     fn commit_continuation_window_start(
