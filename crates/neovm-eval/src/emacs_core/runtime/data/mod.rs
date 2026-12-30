@@ -305,7 +305,6 @@ fn store_projected_default_internal(
             let stored = super::eval::check_forwarded_store_at(
                 ctx.obarray(),
                 &ctx.edit.buffers,
-                &ctx.specpdl,
                 resolved,
                 value,
                 ForwardStoreSite::SetDefault,
@@ -372,7 +371,6 @@ fn store_default_internal(
     let stored = super::eval::check_forwarded_store_at(
         ctx.obarray(),
         &ctx.edit.buffers,
-        &ctx.specpdl,
         resolved,
         value,
         ForwardStoreSite::SetDefault,

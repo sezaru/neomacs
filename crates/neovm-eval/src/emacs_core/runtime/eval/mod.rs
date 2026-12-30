@@ -8498,7 +8498,6 @@ pub(crate) enum ForwardStoreSite {
 pub(crate) fn check_forwarded_store_at(
     obarray: &Obarray,
     buffers: &BufferManager,
-    specpdl: &[SpecBinding],
     sym_id: SymId,
     value: Value,
     site: ForwardStoreSite,
@@ -8511,9 +8510,9 @@ pub(crate) fn check_forwarded_store_at(
     if fwd.ty() == LispFwdType::BufferObj
         && let Some(projection) = fwd.thread_projection()
     {
-        return check_projected_store(projection, buffers, specpdl, sym_id, value, site);
+        return check_projected_store(projection, buffers, sym_id, value, site);
     }
-    check_store_through(fwd, buffers, specpdl, sym_id, value, site)
+    check_store_through(fwd, buffers, sym_id, value, site)
 }
 
 /// [`check_forwarded_store_at`] once the governing forwarder FWD is known.
@@ -8521,7 +8520,6 @@ pub(crate) fn check_forwarded_store_at(
 fn check_store_through(
     fwd: neovm_value::forward::FwdRef,
     buffers: &BufferManager,
-    specpdl: &[SpecBinding],
     sym_id: SymId,
     value: Value,
     site: ForwardStoreSite,
@@ -8538,16 +8536,10 @@ fn check_store_through(
         let Some(info) = neovm_edit::buffer::buffer::lookup_buffer_slot_by_sym_id(sym_id) else {
             return Ok(ForwardChecked(value));
         };
-        let has_local = buffers
-            .get(current_id)
-            .is_some_and(|buffer| info.local_flags_idx < 0 || buffer.slot_local_flag(info.offset));
-        let writes_live_slot = match site {
-            ForwardStoreSite::Set => {
-                has_local || !let_shadows_buffer_binding_p_in_state(specpdl, buffers, sym_id)
-            }
-            ForwardStoreSite::Bind => has_local,
-            ForwardStoreSite::SetDefault => unreachable!("returned above"),
-        };
+        let writes_live_slot = site == ForwardStoreSite::Set
+            || buffers.get(current_id).is_some_and(|buffer| {
+                info.local_flags_idx < 0 || buffer.slot_local_flag(info.offset)
+            });
         if !writes_live_slot {
             return Ok(ForwardChecked(value));
         }
@@ -8566,14 +8558,13 @@ fn check_store_through(
 fn check_projected_store(
     projection: &neovm_value::forward::ThreadProjectionDescriptor,
     buffers: &BufferManager,
-    specpdl: &[SpecBinding],
     sym_id: SymId,
     value: Value,
     site: ForwardStoreSite,
 ) -> Result<ForwardChecked, Flow> {
     match projection.logical_forwarder() {
         None => Ok(ForwardChecked(value)),
-        Some(fwd) => check_store_through(fwd, buffers, specpdl, sym_id, value, site),
+        Some(fwd) => check_store_through(fwd, buffers, sym_id, value, site),
     }
 }
 
@@ -8581,18 +8572,10 @@ fn check_projected_store(
 pub(crate) fn check_forwarded_store(
     obarray: &Obarray,
     buffers: &BufferManager,
-    specpdl: &[SpecBinding],
     sym_id: SymId,
     value: Value,
 ) -> Result<ForwardChecked, Flow> {
-    check_forwarded_store_at(
-        obarray,
-        buffers,
-        specpdl,
-        sym_id,
-        value,
-        ForwardStoreSite::Set,
-    )
+    check_forwarded_store_at(obarray, buffers, sym_id, value, ForwardStoreSite::Set)
 }
 
 /// The Lisp-visible assignment entry point: check the forward type, then
@@ -8606,7 +8589,7 @@ pub fn set_runtime_binding(
     sym_id: SymId,
     value: Value,
 ) -> Result<Option<neovm_edit::buffer::BufferId>, Flow> {
-    let checked = check_forwarded_store(obarray, buffers, specpdl, sym_id, value)?;
+    let checked = check_forwarded_store(obarray, buffers, sym_id, value)?;
     Ok(store_runtime_binding(
         obarray, buffers, owner, specpdl, sym_id, checked,
     ))
@@ -8852,13 +8835,7 @@ impl Context {
         sym_id: SymId,
         value: Value,
     ) -> Result<Option<neovm_edit::buffer::BufferId>, Flow> {
-        let checked = check_forwarded_store(
-            &self.obarray,
-            &self.edit.buffers,
-            &self.specpdl,
-            sym_id,
-            value,
-        )?;
+        let checked = check_forwarded_store(&self.obarray, &self.edit.buffers, sym_id, value)?;
         // A `Lisp_Fwd_Bool` slot stores `!NILP (newval)`, so every mirror of
         // this write has to see what the forwarder accepted, not what the
         // caller passed.

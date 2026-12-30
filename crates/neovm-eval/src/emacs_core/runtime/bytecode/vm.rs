@@ -10206,7 +10206,6 @@ impl<'a> Vm<'a> {
         let value = crate::emacs_core::eval::check_forwarded_store(
             &self.ctx.obarray,
             &self.ctx.edit.buffers,
-            &self.ctx.specpdl,
             resolved,
             value,
         )?
@@ -10258,6 +10257,27 @@ impl<'a> Vm<'a> {
                             "set",
                             &where_value,
                         )?;
+                        let has_local = flags_idx < 0
+                            || self
+                                .ctx
+                                .edit
+                                .buffers
+                                .get(buf_id)
+                                .is_some_and(|buf| buf.slot_local_flag(slot));
+                        if !has_local
+                            && crate::emacs_core::eval::let_shadows_buffer_binding_p_in_state(
+                                &self.ctx.specpdl,
+                                &self.ctx.edit.buffers,
+                                resolved,
+                            )
+                            && let Some(info) =
+                                neovm_edit::buffer::buffer::lookup_buffer_slot_by_sym_id(resolved)
+                        {
+                            self.ctx.edit.buffers.set_buffer_default_slot(info, value);
+                            self.ctx
+                                .publish_runtime_binding_write_by_resolved_id(resolved, value);
+                            return Ok(());
+                        }
                         if let Some(buf) = self.ctx.edit.buffers.get_mut(buf_id) {
                             buf.set_slot(slot, value);
                             if flags_idx >= 0 {

@@ -702,13 +702,8 @@ impl Context {
             // the local-if-set binding, the `let`-shadowed default, the
             // per-buffer slot flag.
             _ if bindflag == SetInternalBind::Set => {
-                let checked = check_forwarded_store(
-                    &self.obarray,
-                    &self.edit.buffers,
-                    &self.specpdl,
-                    resolved,
-                    value,
-                )?;
+                let checked =
+                    check_forwarded_store(&self.obarray, &self.edit.buffers, resolved, value)?;
                 let stored = checked.value();
                 // SAFETY: watcher callbacks have finished. This noncalling
                 // value-only phase uses P6.1's canonical CellWrite producers,
@@ -736,7 +731,6 @@ impl Context {
                 let stored = check_forwarded_store_at(
                     &self.obarray,
                     &self.edit.buffers,
-                    &self.specpdl,
                     resolved,
                     value,
                     ForwardStoreSite::Bind,
@@ -801,7 +795,6 @@ impl Context {
                     let stored = check_forwarded_store_at(
                         &self.obarray,
                         &self.edit.buffers,
-                        &self.specpdl,
                         resolved,
                         value,
                         ForwardStoreSite::Bind,
@@ -1166,7 +1159,6 @@ impl Context {
             let stored = check_forwarded_store_at(
                 &self.obarray,
                 &self.edit.buffers,
-                &self.specpdl,
                 resolved,
                 value,
                 ForwardStoreSite::Bind,
@@ -1215,7 +1207,6 @@ impl Context {
             check_forwarded_store_at(
                 &self.obarray,
                 &self.edit.buffers,
-                &self.specpdl,
                 resolved,
                 value,
                 ForwardStoreSite::Bind,

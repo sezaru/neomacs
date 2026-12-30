@@ -7930,6 +7930,42 @@ fn reader_recognizes_bignum_literals() {
     );
 }
 
+#[test]
+fn setq_changes_the_let_binding_of_a_built_in_buffer_variable() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(mapcar
+              (lambda (form)
+                (mapcar
+                 (lambda (compiled)
+                   (setq-default tab-width 8)
+                   (kill-all-local-variables)
+                   (let ((f (if compiled
+                                (byte-compile `(lambda () ,form))
+                              (eval `(lambda () ,form) t))))
+                     (list (condition-case e (funcall f) (error e))
+                           tab-width (default-value 'tab-width)
+                           (local-variable-p 'tab-width))))
+                 '(nil t)))
+              '((let ((tab-width 70)) (setq tab-width 1) tab-width)
+                (let ((tab-width 5))
+                  (with-temp-buffer
+                    (let ((tab-width 9)) (setq tab-width 6))
+                    (list tab-width (local-variable-p 'tab-width))))
+                (let ((tab-width 5))
+                  (setq tab-width 6)
+                  (list (default-value 'tab-width) (local-variable-p 'tab-width)))
+                (let ((tab-width 5))
+                  (with-temp-buffer
+                    (setq tab-width 6)
+                    (list tab-width (default-value 'tab-width))))
+                (let ((tab-width 3)) (setq tab-width t) tab-width)))"
+        ),
+        "OK (((1 8 8 nil) (1 8 8 nil)) (((5 nil) 8 8 nil) ((5 nil) 8 8 nil)) (((6 nil) 8 8 nil) ((6 nil) 8 8 nil)) (((6 5) 8 8 nil) ((6 5) 8 8 nil)) (((wrong-type-argument integerp t) 8 8 nil) ((wrong-type-argument integerp t) 8 8 nil)))"
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

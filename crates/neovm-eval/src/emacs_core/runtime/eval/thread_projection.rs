@@ -558,7 +558,6 @@ impl Context {
             let stored = super::check_forwarded_store_at(
                 &self.obarray,
                 &self.edit.buffers,
-                &self.specpdl,
                 resolved,
                 value,
                 site,
