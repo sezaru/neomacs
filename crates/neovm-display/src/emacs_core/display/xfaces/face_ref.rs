@@ -219,7 +219,13 @@ impl<'a> MergePointGuard<'a> {
         kind: MergePointKind,
         symbol_mode: SymbolMode,
     ) -> Option<Self> {
-        stack.push(key, kind, symbol_mode).then_some(Self { stack })
+        // Not `then_some`: a guard built for a rejected push would pop the
+        // enclosing merge point when it is dropped.
+        if stack.push(key, kind, symbol_mode) {
+            Some(Self { stack })
+        } else {
+            None
+        }
     }
 }
 
