@@ -10954,6 +10954,24 @@ impl LayoutEngine {
         Some(replay)
     }
 
+    /// The strings and faces that the rows a replay keeps came from.
+    fn replay_sources(
+        &self,
+        frame_id: neovm_core::window::FrameId,
+        window: DisplayWindowId,
+        lisp_ledger: &RedisplayLispLedger,
+    ) -> Option<crate::cursor_source_dependencies::CursorSourceDependencies> {
+        lisp_ledger
+            .replay_sources
+            .get(&window)
+            .cloned()
+            .or_else(|| {
+                self.frame_visual_histories
+                    .get(frame_id)
+                    .and_then(|history| history.cursor_sources_for(window))
+            })
+    }
+
     /// [`Self::build_scroll_replay`] for a window start that was only found
     /// after the reuse of this window had been planned.
     /// The flag says whether the text changed as well.
@@ -12114,19 +12132,9 @@ impl LayoutEngine {
         let mut source_capture = crate::cursor_source_dependencies::Capture::begin(evaluator);
         let source_window = DisplayWindowId::new(params.window_id);
         lisp_ledger.cursor_sources.remove(&source_window);
-        let previous_sources = if cursor_only_replay.is_some() || scroll_replay.is_some() {
-            lisp_ledger
-                .replay_sources
-                .get(&source_window)
-                .cloned()
-                .or_else(|| {
-                    self.frame_visual_histories
-                        .get(frame_id)
-                        .and_then(|history| history.cursor_sources_for(source_window))
-                })
-        } else {
-            None
-        };
+        let mut previous_sources = (cursor_only_replay.is_some() || scroll_replay.is_some())
+            .then(|| self.replay_sources(frame_id, source_window, lisp_ledger))
+            .flatten();
         let (cursor_only_replay, scroll_replay) =
             if cursor_only_replay.is_some() || scroll_replay.is_some() {
                 let sources_current = previous_sources
@@ -12303,9 +12311,9 @@ impl LayoutEngine {
             && scroll_replay.is_none()
             && cursor_only_replay.is_none()
             && (retry_retained_faces.is_some() || retry_continuation_generation.is_some())
-            && previous_sources
-                .as_ref()
-                .is_some_and(|sources| sources.can_replay() && sources.unchanged())
+            && let Some(sources) = self
+                .replay_sources(frame_id, source_window, lisp_ledger)
+                .filter(|sources| sources.can_replay() && sources.unchanged())
             && let Some((replay, edited)) = {
                 let curr_key = RetainedWindowKey::from_params(params, *layout_box, evaluator);
                 self.build_moved_start_replay(frame_id, params, &curr_key, evaluator)
@@ -12317,6 +12325,7 @@ impl LayoutEngine {
             )
         {
             scroll_replay = Some(replay);
+            previous_sources = Some(sources);
             is_edit = edited;
             tall_point_row_temp_scroll_step = false;
         }

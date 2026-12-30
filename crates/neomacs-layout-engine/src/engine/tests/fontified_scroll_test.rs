@@ -45,3 +45,54 @@ fn every_scroll_into_unfontified_text_keeps_the_rows_that_stay() {
         assert_matches_full_layout(&mut eval, &mut engine, frame, &step);
     }
 }
+
+#[test]
+fn moving_point_above_the_window_keeps_the_rows_that_stay() {
+    let text = (0..600)
+        .map(|n| format!("line {n} of the text\n"))
+        .collect::<String>();
+    for (numbers, fontify) in [
+        ("nil", false),
+        ("t", false),
+        ("'relative", false),
+        ("'relative", true),
+    ] {
+        let (mut eval, frame, _, _) = incr_editing_frame(&text, 800, 600);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn
+               (setq bidi-paragraph-direction 'left-to-right scroll-conservatively 10
+                     display-line-numbers {numbers}
+                     current-line (make-overlay 1 1))
+               (overlay-put current-line 'face 'highlight)
+               (defalias 'mark-line (function (lambda ()
+                 (move-overlay current-line (line-beginning-position)
+                               (line-beginning-position 2)))))
+               (defalias 'embolden-line (function (lambda (start)
+                 (save-excursion
+                   (goto-char start)
+                   (put-text-property start (line-beginning-position 3) 'face 'bold)
+                   (put-text-property start (line-beginning-position 2) 'fontified t)))))
+               (if {fontify} (setq fontification-functions '(embolden-line)))
+               (goto-char 1)
+               (forward-line 300)
+               (set-window-start nil (point))
+               (forward-line 3)
+               (mark-line))",
+            fontify = if fontify { "t" } else { "nil" },
+        ))
+        .expect("setup");
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame);
+        engine.layout_frame_rust(&mut eval, frame);
+        for lines in [1, 2, 1, 1, 1, 4, 1, 3] {
+            let step = format!("(progn (forward-line -{lines}) (mark-line))");
+            eval.eval_str(&step).expect("move");
+            engine.layout_frame_rust(&mut eval, frame);
+            let stats = engine.last_layout_stats().clone();
+            let label = format!("numbers {numbers}, fontify {fontify}: {step}");
+            assert_eq!(stats.full_windows, 0, "{label}: {stats:?}");
+            assert_matches_full_layout(&mut eval, &mut engine, frame, &label);
+        }
+    }
+}
