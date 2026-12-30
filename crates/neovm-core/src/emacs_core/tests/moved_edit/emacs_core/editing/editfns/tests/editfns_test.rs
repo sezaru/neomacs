@@ -516,3 +516,35 @@ fn translate_region_leaves_latin_characters_a_byte_table_does_not_change() {
         "OK (((0 (120 97 233 4194208 4194281 98)) (0 (120 97 233 160 233 98))) ((1 (120 98 233 4194208 4194281 98)) (1 (120 98 233 160 233 98))) ((1 (120 4194281 233 4194208 4194281 98)) (1 (120 233 233 160 233 98))) ((1 (120 97 4194280 4194208 4194281 98)) (2 (120 97 232 160 232 98))) ((2 (120 97 101 4194208 4194281 4194208)) (3 (120 97 101 160 101 160))))"
     );
 }
+
+#[test]
+fn inhibit_read_only_text_property_allows_a_change_of_a_read_only_buffer() {
+    // Values from GNU Emacs 31: all the text that changes needs the property.
+    let form = r#"(mapcar
+      (lambda (change)
+        (with-temp-buffer
+          (insert (propertize "12345" 'inhibit-read-only t) "6789")
+          (goto-char 1)
+          (setq buffer-read-only t)
+          (condition-case err
+              (progn (funcall change)
+                     (buffer-substring-no-properties 1 (point-max)))
+            (error (list (car err) (bufferp (cadr err)))))))
+      (list (lambda () (insert "x"))
+            (lambda () (goto-char 6) (insert "x"))
+            (lambda () (delete-region 2 4))
+            (lambda () (delete-region 4 8))
+            (lambda () (delete-region 7 8))
+            (lambda () (upcase-region 7 8))
+            (lambda () (indent-to 3))
+            (lambda () (subst-char-in-region 1 10 ?2 ?z))
+            (lambda () (subst-char-in-region 1 10 ?7 ?z))
+            (lambda () (call-interactively (lambda () (interactive "*") (insert "y"))))
+            (lambda () (goto-char 7) (call-interactively (lambda () (interactive "*"))))
+            (lambda () (replace-region-contents 6 8 "x"))
+            (lambda () (erase-buffer))))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(form),
+        r#"OK ("x123456789" (buffer-read-only t) "1456789" (buffer-read-only t) (buffer-read-only t) (buffer-read-only t) "   123456789" (buffer-read-only t) (buffer-read-only t) "y123456789" (buffer-read-only t) (buffer-read-only t) (buffer-read-only t))"#
+    );
+}

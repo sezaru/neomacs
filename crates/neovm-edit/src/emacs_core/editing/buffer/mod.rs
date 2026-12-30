@@ -3351,10 +3351,14 @@ fn insert_measured_bytes_in_state<'a, Vars: EditVariableRead<'a>>(
     // the buffer current after before-change, or the destination a named
     // edit re-selected.
     let current_id = permit.buffer_id();
-    if buffers
-        .get(current_id)
-        .is_some_and(|buf| super::editfns::buffer_read_only_active_in_state(vars, dynamic, buf))
-    {
+    if buffers.get(current_id).is_some_and(|buf| {
+        super::editfns::buffer_read_only_active_in_state(
+            vars,
+            dynamic,
+            buf,
+            buf.point_emacs_byte_pos(),
+        )
+    }) {
         return Err(signal(
             LispCondition::BufferReadOnly,
             vec![Value::make_buffer(current_id)],
@@ -3755,7 +3759,7 @@ pub fn insert_repeated_char_and_inherit<H: EditHost>(
     // read-only changes made by hooks.
     {
         let (edit, vars) = host.edit_and_vars();
-        super::editfns::ensure_current_buffer_writable_in_state(vars, &[], &edit.buffers)?;
+        super::editfns::ensure_current_buffer_writable_in_state(vars, &[], &edit.buffers, None)?;
     }
     let total = total_bytes.ok_or_else(neovm_value::alloc::memory_exhausted)?;
     let mut owned = Vec::new();
@@ -4026,9 +4030,14 @@ pub fn builtin_subst_char_in_region<H: EditHost>(host: &mut H, args: &[Value]) -
 
     let read_only = {
         let (edit, vars) = host.edit_and_vars();
-        edit.buffers
-            .get(current_id)
-            .is_some_and(|buf| super::editfns::buffer_read_only_active_in_state(vars, &[], buf))
+        edit.buffers.get(current_id).is_some_and(|buf| {
+            super::editfns::buffer_read_only_active_in_state(
+                vars,
+                &[],
+                buf,
+                changed_range.byte_range().start(),
+            )
+        })
     };
     if read_only {
         return Err(signal(

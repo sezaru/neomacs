@@ -21,7 +21,7 @@ use crate::emacs_core::buffer::{
     text_char_codes,
 };
 use crate::emacs_core::error::{
-    EvalResult, LispCondition, expect_args, expect_args_range, expect_max_args, signal,
+    EvalResult, expect_args, expect_args_range, expect_max_args, signal,
 };
 use crate::emacs_core::value::{Value, ValueKind, VecLikeType};
 use neovm_edit::emacs_core::edit_host::EditHost;
@@ -76,17 +76,17 @@ pub(crate) fn builtin_replace_region_contents(
     let source_root_scope = eval.save_specpdl_roots();
     eval.push_specpdl_root(source_value);
 
-    let read_only_buffer_name = eval.edit.buffers.current_buffer().and_then(|buf| {
-        if crate::emacs_core::editfns::buffer_read_only_active_in_state(eval.variables(), &[], buf)
-        {
-            Some(buf.name_value())
-        } else {
-            None
-        }
-    });
-    if let Some(name) = read_only_buffer_name {
-        return Err(signal(LispCondition::BufferReadOnly, vec![name]));
-    }
+    let change_start = eval
+        .edit
+        .buffers
+        .current_buffer()
+        .map(|buf| buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(start.min(end))));
+    crate::emacs_core::editfns::ensure_current_buffer_writable_in_state(
+        eval.variables(),
+        &[],
+        &eval.edit.buffers,
+        change_start,
+    )?;
 
     let byte_range = {
         let buf = eval

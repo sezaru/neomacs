@@ -901,7 +901,9 @@ fn interactive_args_from_string_code_in_state(
     for flag in parsed.prefix_flags() {
         match flag {
             InteractivePrefixFlag::RequireWritableBuffer => {
-                interactive_require_writable_current_buffer_in_state(vars, dynamic, buffers)?;
+                crate::emacs_core::editfns::ensure_current_buffer_writable_in_state(
+                    vars, dynamic, buffers, None,
+                )?;
             }
             InteractivePrefixFlag::SelectEventWindow
             | InteractivePrefixFlag::HandleShiftSelection => {
@@ -1334,48 +1336,6 @@ fn interactive_read_coding_system_optional_arg(
     }
 }
 
-fn interactive_buffer_read_only_active_in_state(
-    vars: VariableView<'_>,
-    _dynamic: &[OrderedRuntimeBindingMap],
-    buf: &crate::buffer::Buffer,
-) -> bool {
-    if buf.get_read_only() {
-        return true;
-    }
-    dynamic_buffer_or_global_symbol_value_fixed(
-        vars,
-        Some(buf),
-        crate::emacs_core::intern::WellKnown::BufferReadOnly,
-    )
-    .is_some_and(|v| v.is_truthy())
-}
-
-fn interactive_require_writable_current_buffer_in_state(
-    vars: VariableView<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
-    buffers: &crate::buffer::BufferManager,
-) -> Result<(), Flow> {
-    let Some(buf) = buffers.current_buffer() else {
-        return Ok(());
-    };
-    if dynamic_buffer_or_global_symbol_value_fixed(
-        vars,
-        Some(buf),
-        crate::emacs_core::intern::WellKnown::InhibitReadOnly,
-    )
-    .is_some_and(|v| v.is_truthy())
-    {
-        return Ok(());
-    }
-    if interactive_buffer_read_only_active_in_state(vars, dynamic, buf) {
-        return Err(signal(
-            LispCondition::BufferReadOnly,
-            vec![buf.name_value()],
-        ));
-    }
-    Ok(())
-}
-
 fn interactive_first_event_with_parameters_from_keys(
     context: &InteractiveInvocationContext,
 ) -> Option<Value> {
@@ -1463,10 +1423,11 @@ fn interactive_apply_prefix_flags(
     for prefix_flag in prefix_flags {
         match prefix_flag {
             InteractivePrefixFlag::RequireWritableBuffer => {
-                interactive_require_writable_current_buffer_in_state(
+                crate::emacs_core::editfns::ensure_current_buffer_writable_in_state(
                     eval.variables(),
                     &[],
                     &eval.edit.buffers,
+                    None,
                 )?
             }
             InteractivePrefixFlag::SelectEventWindow => {

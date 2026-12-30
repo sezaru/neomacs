@@ -1872,6 +1872,16 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
     if !inhibit.is_nil() && !inhibit.is_cons() {
         return Ok(());
     }
+    // In a read-only buffer every character of the range has to carry the
+    // `inhibit-read-only` property.
+    let needs_express = inhibit.is_nil() && buf.get_read_only();
+    let buffer_read_only = || {
+        signal(
+            LispCondition::BufferReadOnly,
+            vec![Value::make_buffer(buf_id)],
+        )
+    };
+    let mut checked_to = buf.emacs_byte_pos_to_char_pos_clamped(byte_range.start());
     let read_only_sym = Value::from_sym_id(read_only_sym());
     let inhibit_sym = Value::from_sym_id(inhibit_read_only_sym());
     // GNU `textget`'s control variables, resolved ONCE for the walk instead
@@ -1894,7 +1904,11 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
     )
     .filter(|value| value.is_cons())
     .and_then(|defaults| plist_get_value(defaults, read_only_sym));
-    buf.text_props_try_for_each_interval_plist_in_emacs_byte_range(byte_range, |_range, plist| {
+    buf.text_props_try_for_each_interval_plist_in_emacs_byte_range(byte_range, |range, plist| {
+        if needs_express && range.start() > checked_to {
+            return Err(buffer_read_only());
+        }
+        checked_to = range.end();
         let direct = DirectCharProperties::from_borrowed_plist(plist, read_only_sym);
         let alias_iter = cycle_safe_alias_iter(read_only_aliases);
         let read_only = resolve_effective_char_property(
@@ -1910,13 +1924,16 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
             read_only_default,
         )
         .unwrap_or(Value::NIL);
-        if read_only.is_nil() {
+        if read_only.is_nil() && !needs_express {
             return Ok::<(), Flow>(());
         }
         // INTERVAL_EXPRESSLY_WRITABLE_P (intervals.h:217).
         let express_inhibit = plist.get_eq(inhibit_sym).unwrap_or(Value::NIL);
         if !express_inhibit.is_nil() {
             return Ok(());
+        }
+        if read_only.is_nil() {
+            return Err(buffer_read_only());
         }
         if inhibit.is_cons() && value_in_list(read_only, inhibit) {
             return Ok(());
@@ -1928,6 +1945,9 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
         };
         Err(signal(LispCondition::TextReadOnly, args))
     })?;
+    if needs_express && checked_to < buf.emacs_byte_pos_to_char_pos_clamped(byte_range.end()) {
+        return Err(buffer_read_only());
+    }
     Ok(())
 }
 

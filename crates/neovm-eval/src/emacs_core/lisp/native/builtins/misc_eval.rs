@@ -966,27 +966,22 @@ pub(crate) fn builtin_barf_if_buffer_read_only_impl(
         return Ok(Value::NIL);
     };
     let point_min = buf.point_min_lisp_char_pos().as_i64();
+    let pos = position.unwrap_or_else(|| buf.point_lisp_char_pos().as_i64());
+    let prop_byte = buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos.max(1)));
     let read_only = neovm_edit::emacs_core::editfns::buffer_read_only_active_in_state(
         ctx.variables(),
         &[],
         buf,
+        prop_byte,
     );
     if !read_only {
         return Ok(Value::NIL);
     }
-    let pos = position.unwrap_or_else(|| buf.point_lisp_char_pos().as_i64());
     if pos < point_min {
         return Err(signal(
             LispCondition::ArgsOutOfRange,
             vec![Value::fixnum(pos), Value::fixnum(pos)],
         ));
-    }
-    let prop_byte = buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos));
-    if buf
-        .text_props_get_property_at_emacs_byte_pos(prop_byte, Value::symbol("inhibit-read-only"))
-        .is_some_and(|value| value.is_truthy())
-    {
-        return Ok(Value::NIL);
     }
     Err(signal(
         LispCondition::BufferReadOnly,

@@ -3865,6 +3865,7 @@ pub fn builtin_transpose_regions(
             eval.variables(),
             &[],
             buf,
+            changed_byte_span.start(),
         )
     });
     if read_only {

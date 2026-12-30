@@ -9441,6 +9441,7 @@ fn builtin_coding_region<H: TextHost>(
                 ctx.variables(),
                 &[],
                 &ctx.buffers(),
+                None,
             )?;
             // GNU sets `coding->dst_multibyte` from the destination buffer, so
             // the stored text must match the buffer's multibyteness

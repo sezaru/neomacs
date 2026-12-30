@@ -65,7 +65,7 @@ pub fn builtin_zlib_decompress_region<H: EditHost>(host: &mut H, args: &[Value])
         }
 
         // Check read-only.
-        if buffer_read_only_active_in_state(vars, &[], buf) {
+        if buffer_read_only_active_in_state(vars, &[], buf, byte_range.start()) {
             return Err(signal(
                 LispCondition::BufferReadOnly,
                 vec![Value::make_buffer(buf.id())],

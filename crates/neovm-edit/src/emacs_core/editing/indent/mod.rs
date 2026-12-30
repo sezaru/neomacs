@@ -2642,11 +2642,6 @@ fn indent_tabs_mode_in_state<'a, Vars: EditVariableRead<'a>>(
         .is_none_or(|value| value.is_truthy())
 }
 
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-fn buffer_read_only_active<'a, Vars: EditVariableRead<'a>>(vars: Vars, buf: &Buffer) -> bool {
-    super::editfns::buffer_read_only_active_in_state(vars, &[], buf)
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ColumnScan {
     byte_pos: EmacsBytePos,
@@ -5017,17 +5012,13 @@ pub fn move_to_column<H: EditHost>(host: &mut H, column: Value, force_arg: Value
     let Some(current_id) = host.edit_and_vars().0.buffers.current_buffer_id() else {
         return Ok(Value::fixnum(0));
     };
-    let (read_only, pt, buffer_name) = {
-        let (edit, vars) = host.edit_and_vars();
+    let pt = {
+        let (edit, _) = host.edit_and_vars();
         let Some(buf) = edit.buffers.get(current_id) else {
             return Ok(Value::fixnum(0));
         };
-        (
-            super::editfns::buffer_read_only_active_in_state(vars, &[], buf),
-            buf.accessible_emacs_byte_region()
-                .clamp(buf.point_emacs_byte_pos()),
-            buf.name_value(),
-        )
+        buf.accessible_emacs_byte_region()
+            .clamp(buf.point_emacs_byte_pos())
     };
 
     if target == 0 {
@@ -5069,9 +5060,6 @@ pub fn move_to_column<H: EditHost>(host: &mut H, column: Value, force_arg: Value
     }
 
     if let Some((tab_byte, col_before_tab, col_after_tab)) = tab_split {
-        if read_only {
-            return Err(signal(LispCondition::BufferReadOnly, vec![buffer_name]));
-        }
         let _ = host
             .edit_and_vars()
             .0
@@ -5100,9 +5088,6 @@ pub fn move_to_column<H: EditHost>(host: &mut H, column: Value, force_arg: Value
         .goto_buffer_emacs_byte_pos(current_id, dest_byte);
 
     if force_is_t && reached < target {
-        if read_only {
-            return Err(signal(LispCondition::BufferReadOnly, vec![buffer_name]));
-        }
         // GNU Fmove_to_column delegates short-line padding to Findent_to
         // (src/indent.c:1176-1177), keeping indentation construction and
         // inheriting insertion in one path.
@@ -5143,7 +5128,7 @@ pub fn indent_to<H: EditHost>(host: &mut H, col: Value, minimum_arg: Value) -> E
     // between `current-column` and the first insertion, so consolidating
     // them preserves every value (GNU reads BVAR and the globals in this
     // same span, src/indent.c:969-982).
-    let (tab_width, read_only, buffer_name, use_tabs, total_bytes) = {
+    let (tab_width, use_tabs, total_bytes) = {
         let (edit, vars) = host.edit_and_vars();
         let buf = edit.buffers.current_buffer().ok_or_else(|| {
             signal(
@@ -5153,8 +5138,6 @@ pub fn indent_to<H: EditHost>(host: &mut H, col: Value, minimum_arg: Value) -> E
         })?;
         (
             tab_width_in_state(vars, &[], Some(buf)).get(),
-            super::editfns::buffer_read_only_active_in_state(vars, &[], buf),
-            buf.name_value(),
             indent_tabs_mode_in_state(vars, &[], Some(buf)),
             buf.total_emacs_byte_len().get(),
         )
@@ -5169,8 +5152,9 @@ pub fn indent_to<H: EditHost>(host: &mut H, col: Value, minimum_arg: Value) -> E
         return Ok(Value::fixnum(mincol as i64));
     }
 
-    if read_only {
-        return Err(signal(LispCondition::BufferReadOnly, vec![buffer_name]));
+    {
+        let (edit, vars) = host.edit_and_vars();
+        super::editfns::ensure_current_buffer_writable_in_state(vars, &[], &edit.buffers, None)?;
     }
 
     // Compute the run lengths before allocating or entering a repeat loop.

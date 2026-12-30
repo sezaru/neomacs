@@ -6351,6 +6351,7 @@ pub(crate) fn builtin_insert_file_contents(
             eval.variables(),
             &[],
             buf,
+            buf.point_emacs_byte_pos(),
         ) {
             return Err(signal(
                 LispCondition::BufferReadOnly,

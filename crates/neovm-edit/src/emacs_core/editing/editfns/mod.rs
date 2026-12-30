@@ -100,7 +100,8 @@ const _: () = {
     }
 };
 
-/// GNU `Fbarf_if_buffer_read_only`'s test. Inlined so a writable buffer
+/// GNU `Fbarf_if_buffer_read_only`'s test for a change that starts at AT, where
+/// a non-nil `inhibit-read-only` text property allows it. Inlined so a writable buffer
 /// (the common one) costs its callers one slot test and no variable view.
 #[inline(always)]
 #[doc(hidden)]
@@ -108,6 +109,7 @@ pub fn buffer_read_only_active_in_state<'a, Vars: EditVariableRead<'a>>(
     vars: Vars,
     dynamic: &[OrderedRuntimeBindingMap],
     buf: &Buffer,
+    at: EmacsBytePos,
 ) -> bool {
     // GNU `Fbarf_if_buffer_read_only' reads the buffer's `read_only' slot
     // first and looks at `inhibit-read-only' only when it is set. Every
@@ -119,24 +121,41 @@ pub fn buffer_read_only_active_in_state<'a, Vars: EditVariableRead<'a>>(
     // (src/buffer.c:2464). The second lookup this used to perform could only
     // ever return the very same word -- see the assertion below -- so it asked
     // the same question twice on a path that runs four times per keystroke.
-    buf.get_read_only() && !inhibit_read_only_in_state(vars, buf)
+    buf.get_read_only() && !inhibit_read_only_in_state(vars, buf, at)
 }
 
-/// Whether `inhibit-read-only` lets a read-only BUF be changed.
+/// Whether the variable or the text property `inhibit-read-only` lets a
+/// read-only BUF be changed at AT.
 #[inline(never)]
-fn inhibit_read_only_in_state<'a, Vars: EditVariableRead<'a>>(vars: Vars, buf: &Buffer) -> bool {
-    vars.value_in_buffer(Some(buf), inhibit_read_only_symbol())
+fn inhibit_read_only_in_state<'a, Vars: EditVariableRead<'a>>(
+    vars: Vars,
+    buf: &Buffer,
+    at: EmacsBytePos,
+) -> bool {
+    let symbol = inhibit_read_only_symbol();
+    vars.value_in_buffer(Some(buf), symbol)
         .is_some_and(|value| value.is_truthy())
+        || buf
+            .text_props_get_property_at_emacs_byte_pos(at, Value::from_sym_id(symbol))
+            .is_some_and(|value| value.is_truthy())
 }
 
+/// Signal `buffer-read-only` unless the current buffer may be changed at AT,
+/// or at point without AT.
 #[doc(hidden)]
 pub fn ensure_current_buffer_writable_in_state<'a, Vars: EditVariableRead<'a>>(
     vars: Vars,
     dynamic: &[OrderedRuntimeBindingMap],
     buffers: &BufferManager,
+    at: Option<EmacsBytePos>,
 ) -> Result<(), Flow> {
     if let Some(buf) = buffers.current_buffer()
-        && buffer_read_only_active_in_state(vars, dynamic, buf)
+        && buffer_read_only_active_in_state(
+            vars,
+            dynamic,
+            buf,
+            at.unwrap_or_else(|| buf.point_emacs_byte_pos()),
+        )
     {
         return Err(signal(
             LispCondition::BufferReadOnly,
@@ -691,7 +710,12 @@ fn prepare_buffer_change<H: crate::emacs_core::edit_host::EditHost>(
     // hook.
     {
         let (edit, vars) = host.edit_and_vars();
-        ensure_current_buffer_writable_in_state(vars, &[], &edit.buffers)?;
+        ensure_current_buffer_writable_in_state(
+            vars,
+            &[],
+            &edit.buffers,
+            Some(range.byte_range().start()),
+        )?;
     }
     let mut start = range.char_start();
     let mut live = LiveChangeRange::new(range);
@@ -2960,7 +2984,7 @@ pub fn builtin_delete_region_2<H: crate::emacs_core::edit_host::EditHost>(
         let (edit, vars) = host.edit_and_vars();
         edit.buffers
             .get(current_id)
-            .is_some_and(|buf| buffer_read_only_active_in_state(vars, &[], buf))
+            .is_some_and(|buf| buffer_read_only_active_in_state(vars, &[], buf, byte_range.start()))
     };
     if read_only {
         return Err(signal(
@@ -3018,7 +3042,7 @@ pub fn builtin_delete_and_extract_region<H: crate::emacs_core::edit_host::EditHo
         let Some(buf) = edit.buffers.get(current_id) else {
             return Ok(Value::string(""));
         };
-        if buffer_read_only_active_in_state(vars, &[], buf) {
+        if buffer_read_only_active_in_state(vars, &[], buf, byte_range.start()) {
             return Err(signal(
                 LispCondition::BufferReadOnly,
                 vec![Value::make_buffer(current_id)],
@@ -3116,7 +3140,8 @@ pub(crate) fn erase_buffer_impl<'a, Vars: EditVariableRead<'a>>(
     };
 
     let should_signal_read_only = buffers.get(current_id).is_some_and(|buf| {
-        !buf.is_text_empty() && buffer_read_only_active_in_state(vars, dynamic, buf)
+        !buf.is_text_empty()
+            && buffer_read_only_active_in_state(vars, dynamic, buf, EmacsBytePos::ZERO)
     });
     if should_signal_read_only {
         return Err(signal(
