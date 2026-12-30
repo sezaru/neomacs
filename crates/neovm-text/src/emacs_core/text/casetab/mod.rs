@@ -482,12 +482,10 @@ impl CaseTableOverride {
     /// GNU `LOWERCASEP(c)`: not uppercase, and upcasing through the case table
     /// changes the char.
     pub(crate) fn is_lower(&self, ch: char) -> bool {
-        if self.is_upper(ch) {
-            return false;
-        }
         let code = ch as i64;
         match *self {
             Self::Standard(mode) => standard_case_table_is_lower(ch, mode),
+            Self::Installed(_) if self.is_upper(ch) => false,
             Self::Installed(tables) => self.map(CaseMap::Up, code).map_or_else(
                 || standard_case_table_is_lower(ch, tables.symbol_mode),
                 |up| up != code,

@@ -2266,13 +2266,10 @@ pub(crate) fn prepare_interval_modification_for_change<H: EditHost>(
         let Some(buf) = buffers.get(buf_id) else {
             return Ok(());
         };
+        if buf.text_props_is_empty() {
+            return Ok(());
+        }
         let byte_range = EmacsByteRange::ordered(byte_start, byte_end);
-        let lisp_start = buf
-            .emacs_byte_pos_to_lisp_char_pos(byte_range.start())
-            .as_i64();
-        let lisp_end = buf
-            .emacs_byte_pos_to_lisp_char_pos(byte_range.end())
-            .as_i64();
         let mod_sym = modification_hooks_prop();
         let mut prev: Option<Value> = None;
         let mut hooks = Vec::new();
@@ -2295,14 +2292,21 @@ pub(crate) fn prepare_interval_modification_for_change<H: EditHost>(
                 Ok(())
             },
         );
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        let lisp_start = buf
+            .emacs_byte_pos_to_lisp_char_pos(byte_range.start())
+            .as_i64();
+        let lisp_end = buf
+            .emacs_byte_pos_to_lisp_char_pos(byte_range.end())
+            .as_i64();
         (lisp_start, lisp_end, hooks)
     };
 
-    if !hook_lists.is_empty() {
-        // Snapshot before the runner's watched specbind as well as hook Lisp.
-        // Reuse the collected lists: a face-only interval requires no snapshot.
-        before_hooks(&mut *host);
-    }
+    // Snapshot before the runner's watched specbind as well as hook Lisp.
+    // Reuse the collected lists: a face-only interval requires no snapshot.
+    before_hooks(&mut *host);
     call_text_property_hook_lists(&mut *host, hook_lists, lisp_start, lisp_end)
 }
 

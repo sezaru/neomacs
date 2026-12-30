@@ -2236,15 +2236,11 @@ impl MatchData {
         }
     }
 
-    /// Re-base buffer match registers onto a materialized group-0 slice starting
-    /// at `group0_start`, yielding 0-based `StringChars` offsets into `source`.
+    /// Re-base buffer match registers onto a copied slice of the buffer that
+    /// starts at `start`, yielding 0-based `StringChars` offsets into `source`.
     #[doc(hidden)]
-    pub fn rebased_onto_group0(
-        &self,
-        group0_start: LispMatchPosition,
-        source: SearchedString,
-    ) -> Self {
-        let base = group0_start.get();
+    pub fn rebased_onto_slice(&self, start: LispMatchPosition, source: SearchedString) -> Self {
+        let base = start.get();
         let groups = match &self.kind {
             MatchDataKind::LispRegisters { groups, .. } => groups
                 .iter()

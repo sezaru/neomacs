@@ -1356,6 +1356,9 @@ where
             some_nonuppercase_initial = true;
         }
 
+        if some_lowercase && some_nonuppercase_initial {
+            return ReplaceMatchCaseAction::NoChange;
+        }
         prev_is_word = is_word(code);
     }
 

@@ -5685,7 +5685,7 @@ pub(crate) fn builtin_char_syntax_in_buffers(
 #[doc(hidden)]
 pub fn casing_word_predicate<H: TextHost>(eval: &H) -> impl Fn(u32) -> bool + Copy + 'static {
     let symbols_as_words = eval
-        .eval_symbol_by_id(neovm_value::intern::intern("case-symbols-as-words"))
+        .eval_symbol_by_id(neovm_value::symbol_id!("case-symbols-as-words"))
         .unwrap_or(Value::NIL)
         .is_truthy();
     let chartable = eval

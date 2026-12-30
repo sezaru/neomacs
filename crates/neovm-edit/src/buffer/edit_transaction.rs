@@ -519,11 +519,9 @@ impl Buffer {
                 replacement.byte_start(),
             );
         } else if !plan.new_extent().chars().is_empty() {
-            self.text.text_props_set_properties_in_emacs_byte_range(
-                EmacsByteRange::from_start_len(
-                    replacement.byte_start(),
-                    plan.new_extent().emacs_bytes(),
-                ),
+            let start = old_range.char_start();
+            self.text.text_props_set_properties_in_char_range(
+                crate::buffer::CharRange::new(start, start.add_len(plan.new_extent().chars())),
                 Vec::new(),
             );
         }

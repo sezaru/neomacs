@@ -13,7 +13,7 @@
 //! - `word-search-forward`, `word-search-backward`
 
 use super::regex::{LispMatchPosition, SliceByteRange};
-use neovm_edit::buffer::EmacsBytePos;
+use neovm_edit::buffer::{EmacsBytePos, EmacsByteRange};
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_fixnum};
@@ -588,16 +588,23 @@ fn replace_match_lisp_string_with_syntax_and_properties(
         &crate::emacs_core::casetab::CaseTableOverride,
     )>,
 ) -> Result<neovm_value::heap_types::LispString, String> {
-    let GroupReplacement { range, text, .. } = replacement_of_group(
-        source,
-        newtext,
-        fixedcase,
-        literal,
-        subexp,
-        match_data,
-        true,
-        buffer_case_context,
-    )?;
+    let md = match match_data {
+        Some(md) => md,
+        None => return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string()),
+    };
+    let Some(range) = match_group_to_byte_range(source, md, subexp) else {
+        return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
+    };
+    if range.end() > source.byte_len() || range.start() > range.end() {
+        return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
+    }
+    let mut text = build_replacement_lisp_string(source, newtext, literal, md, subexp, true, true)?;
+    if !fixedcase {
+        let matched = source
+            .slice(range.start(), range.end())
+            .expect("validated replace-match matched slice");
+        (text, _) = in_case_of_match(text, &matched, true, buffer_case_context);
+    }
     let before = source
         .slice(0, range.start())
         .expect("validated replace-match prefix slice");
@@ -607,94 +614,67 @@ fn replace_match_lisp_string_with_syntax_and_properties(
     Ok(concat_lisp_string_pieces(vec![before, text, after]))
 }
 
-struct GroupReplacement {
-    /// The bytes of the group in the searched text.
-    range: SliceByteRange,
+/// `text` in the case of `matched`, and as it was if that changed it.
+fn in_case_of_match(
     text: neovm_value::heap_types::LispString,
-    /// `text` before the match gave it its case, without text properties.
-    uncased: Option<neovm_value::heap_types::LispString>,
-}
-
-/// The text that goes over group `subexp` of `source`.
-#[allow(clippy::too_many_arguments)]
-fn replacement_of_group(
-    source: &neovm_value::heap_types::LispString,
-    newtext: &neovm_value::heap_types::LispString,
-    fixedcase: bool,
-    literal: bool,
-    subexp: usize,
-    match_data: &Option<super::regex::MatchData>,
+    matched: &neovm_value::heap_types::LispString,
     string_replacement: bool,
     buffer_case_context: Option<(
         &dyn Fn(u32) -> bool,
         &crate::emacs_core::casetab::CaseTableOverride,
     )>,
-) -> Result<GroupReplacement, String> {
-    let md = match match_data {
-        Some(md) => md,
-        None => return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string()),
+) -> (
+    neovm_value::heap_types::LispString,
+    Option<neovm_value::heap_types::LispString>,
+) {
+    // Issue #131: case-preserve over the real Emacs char codes of the
+    // matched/replacement LispStrings instead of round-tripping through the
+    // PUA-sentinel storage form, so eight-bit bytes and PUA glyphs are not
+    // confused.
+    let cased = if let Some((is_word, casetab)) = buffer_case_context {
+        crate::emacs_core::casefiddle::replacement_in_case_of_match(
+            &text, matched, is_word, casetab,
+        )
+    } else {
+        let cased = crate::emacs_core::casefiddle::apply_replace_match_case_lisp(&text, matched);
+        (cased.as_bytes() != text.as_bytes()).then_some(cased)
     };
-    let Some(byte_range) = match_group_to_byte_range(source, md, subexp) else {
-        return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
+    let Some(cased) = cased else {
+        return (text, None);
     };
-    let byte_start = byte_range.start();
-    let byte_end = byte_range.end();
-    if byte_end > source.byte_len() || byte_start > byte_end {
-        return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
-    }
+    let uncased = text.without_properties();
+    // GNU changes the case of a buffer's text in place, but of a
+    // multibyte string in a copy that has no text properties.
+    let keeps_properties =
+        cased.schars() == text.schars() && (!string_replacement || !text.is_multibyte());
+    let cased = if keeps_properties {
+        cased.with_text_properties(text.intervals().to_owned_table())
+    } else {
+        cased
+    };
+    (cased, Some(uncased))
+}
 
-    let mut uncased = None;
-    let mut replacement = build_replacement_lisp_string(
-        source,
-        newtext,
-        literal,
-        md,
-        subexp,
-        string_replacement,
-        string_replacement,
-    )?;
-
-    if !fixedcase {
-        let matched = source
-            .slice(byte_start, byte_end)
-            .expect("validated replace-match matched slice");
-        // Issue #131: case-preserve over the real Emacs char codes of the
-        // matched/replacement LispStrings instead of round-tripping through the
-        // PUA-sentinel storage form, so eight-bit bytes and PUA glyphs are not
-        // confused.
-        let cased = if let Some((is_word, casetab)) = buffer_case_context {
-            crate::emacs_core::casefiddle::replacement_in_case_of_match(
-                &replacement,
-                &matched,
-                is_word,
-                casetab,
-            )
-        } else {
-            let cased = crate::emacs_core::casefiddle::apply_replace_match_case_lisp(
-                &replacement,
-                &matched,
-            );
-            (cased.as_bytes() != replacement.as_bytes()).then_some(cased)
-        };
-        if let Some(cased) = cased {
-            uncased = Some(replacement.without_properties());
-            // GNU changes the case of a buffer's text in place, but of a
-            // multibyte string in a copy that has no text properties.
-            let keeps_properties = cased.schars() == replacement.schars()
-                && (!string_replacement || !replacement.is_multibyte());
-            replacement = if keeps_properties {
-                cased.with_text_properties(replacement.intervals().to_owned_table())
-            } else {
-                cased
-            };
-        }
-    }
-
-    Ok(GroupReplacement {
-        range: byte_range,
-        text: replacement,
-        uncased,
-    })
+/// The buffer text all groups of `md` lie in, and the groups as positions in it.
+///
+/// A group can lie outside of group 0 when Lisp has set the match data.
+fn text_of_groups(
+    buf: &neovm_edit::buffer::Buffer,
+    md: &super::regex::MatchData,
+) -> Option<(neovm_value::heap_types::LispString, super::regex::MatchData)> {
+    let groups = move || (0..md.group_count()).filter_map(move |index| md.buffer_group(index));
+    let start = groups()
+        .map(|group| group.start())
+        .min_by_key(|at| at.get())?;
+    let end = groups()
+        .map(|group| group.end())
+        .max_by_key(|at| at.get())?;
+    let text = buf.buffer_substring_lisp_string_range(EmacsByteRange::new(
+        buffer_match_char_pos_to_byte_pos(buf, start),
+        buffer_match_char_pos_to_byte_pos(buf, end),
+    ));
+    let searched = super::regex::SearchedString::Owned(text.clone());
+    Some((text, md.rebased_onto_slice(start, searched)))
 }
 
 /// The text `replace-match` puts over one group of a buffer match.
@@ -732,30 +712,10 @@ pub fn compute_buffer_replacement_lisp_string(
     let Some(group) = md.buffer_group(subexp) else {
         return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
     };
-    let buffer_start = buffer_match_char_pos_to_byte_pos(buf, group.start()).get();
-    let buffer_end = buffer_match_char_pos_to_byte_pos(buf, group.end()).get();
-
-    // GNU `replace_match` reads only the matched text from the buffer; it never
-    // copies the whole buffer.  Materialize just group 0 -- which spans the
-    // whole match and therefore every subgroup -- and re-base the group indices
-    // onto it, so this is O(match) rather than O(buffer).  The whole-buffer copy
-    // made a replace loop (query-replace / replace-string) O(n^2).
-    let group0 = md
-        .buffer_group(0)
-        .ok_or_else(|| super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string())?;
-    let group0_start = group0.start();
-    let group0_byte_start = buffer_match_char_pos_to_byte_pos(buf, group0_start);
-    let group0_byte_end = buffer_match_char_pos_to_byte_pos(buf, group0.end());
-    let source = buf.buffer_substring_lisp_string_range(neovm_edit::buffer::EmacsByteRange::new(
-        group0_byte_start,
-        group0_byte_end,
-    ));
-    // Group positions are 1-based buffer chars; re-base them to 0-based
-    // offsets within `source` (whose char 0 is the first char of group 0).
-    let replacement_match_data = Some(md.rebased_onto_group0(
-        group0_start,
-        super::regex::SearchedString::Owned(source.clone()),
-    ));
+    let range = EmacsByteRange::new(
+        buffer_match_char_pos_to_byte_pos(buf, group.start()),
+        buffer_match_char_pos_to_byte_pos(buf, group.end()),
+    );
     let buffer_case_override =
         crate::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(buf, mode);
     // The case of a character can depend on the representation, so the text
@@ -768,23 +728,29 @@ pub fn compute_buffer_replacement_lisp_string(
             newtext, multibyte,
         ))
     };
-    // Replacing into a BUFFER: `\?' is an invalid escape (search.c:2694).
-    let replacement = replacement_of_group(
-        &source,
-        &newtext,
-        fixedcase,
-        literal,
-        subexp,
-        &replacement_match_data,
-        false,
-        Some((is_word, &buffer_case_override)),
-    )?;
+    // GNU copies the matched text only for the parts of NEWTEXT that name it.
+    // Copying more than the match made a replace loop (query-replace /
+    // replace-string) O(n^2).
+    let mut text = if literal || !newtext.as_bytes().contains(&b'\\') {
+        newtext.into_owned()
+    } else {
+        let (source, groups) = text_of_groups(buf, md)
+            .ok_or_else(|| super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string())?;
+        // Replacing into a BUFFER: `\?' is an invalid escape (search.c:2694).
+        build_replacement_lisp_string(&source, &newtext, literal, &groups, subexp, false, false)?
+    };
+    let mut uncased = None;
+    if !fixedcase {
+        let matched = buf.buffer_substring_lisp_string_no_properties_range(range);
+        let case_context = Some((is_word, &buffer_case_override));
+        (text, uncased) = in_case_of_match(text, &matched, false, case_context);
+    }
 
     Ok(BufferReplacement {
-        byte_start: buffer_start,
-        byte_end: buffer_end,
-        text: replacement.text,
-        uncased: replacement.uncased,
+        byte_start: range.start().get(),
+        byte_end: range.end().get(),
+        text,
+        uncased,
     })
 }
 

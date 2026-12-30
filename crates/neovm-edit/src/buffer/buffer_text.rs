@@ -3911,6 +3911,9 @@ impl BufferText {
         &self,
         byte_range: EmacsByteRange,
     ) -> TextPropertyTable {
+        if self.text_props_is_empty() {
+            return TextPropertyTable::new();
+        }
         self.text_props_slice_char_range(self.byte_range_to_char_range(byte_range))
     }
 
