@@ -62,27 +62,46 @@ struct Diff<'a> {
     deletions: Changes,
     insertions: Changes,
     max_costs: usize,
+    budget: Budget,
+}
+
+/// The time left, looked at once for every [`Budget::STEP`] units of work.
+struct Budget {
     deadline: Option<Instant>,
-    work: usize,
+    unchecked: usize,
+}
+
+impl Budget {
+    const STEP: usize = 4096;
+
+    fn new(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            unchecked: Self::STEP,
+        }
+    }
+    fn spend(&mut self, work: usize) -> Option<()> {
+        self.unchecked = self.unchecked.saturating_add(work);
+        if self.unchecked >= Self::STEP {
+            self.unchecked = 0;
+            if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+fn common_prefix(a: &[u32], b: &[u32]) -> isize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count() as isize
+}
+
+fn common_suffix(a: &[u32], b: &[u32]) -> isize {
+    let (a, b) = (a.iter().rev(), b.iter().rev());
+    a.zip(b).take_while(|(a, b)| a == b).count() as isize
 }
 
 impl Diff<'_> {
-    fn alive(&self) -> Option<()> {
-        if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
-            None
-        } else {
-            Some(())
-        }
-    }
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    fn tick(&mut self) -> Option<()> {
-        self.work = self.work.wrapping_add(1);
-        if self.work % 1024 == 0 {
-            self.alive()
-        } else {
-            Some(())
-        }
-    }
     fn index(&self, diagonal: isize) -> usize {
         (diagonal + self.shift) as usize
     }
@@ -108,9 +127,10 @@ impl Diff<'_> {
         let bi = self.index(bmid);
         self.forward[fi] = xoff;
         self.backward[bi] = xlim;
+        let (a, b) = (&self.a[..xlim as usize], &self.b[..ylim as usize]);
         for cost in 1usize.. {
-            self.alive()?;
             let mut big_snake = false;
+            let mut work = 0;
             if fmin > dmin {
                 fmin -= 1;
                 let i = self.index(fmin - 1);
@@ -126,21 +146,25 @@ impl Diff<'_> {
                 fmax -= 1;
             }
             let mut d = fmax;
-            while d >= fmin {
-                self.tick()?;
-                let i = self.index(d);
-                let lo = self.forward[i - 1];
-                let hi = self.forward[i + 1];
+            let frontier = self.index(fmin - 1)..=self.index(fmax + 1);
+            let (rest, last) = self.forward[frontier].split_at_mut((fmax - fmin) as usize + 2);
+            let mut hi = last[0];
+            // The furthest points of every other diagonal lie between those
+            // the pass before has left.
+            for pair in rest.rchunks_exact_mut(2) {
+                let lo = pair[0];
                 let x0 = if lo < hi { hi } else { lo + 1 };
-                let (mut x, mut y) = (x0, x0 - d);
-                while x < xlim && y < ylim && self.equal(x, y) {
-                    self.tick()?;
-                    x += 1;
-                    y += 1;
-                }
-                big_snake |= x - x0 > SNAKE_LIMIT;
-                self.forward[i] = x;
-                if odd && bmin <= d && d <= bmax && self.backward[i] <= x {
+                hi = lo;
+                let y0 = x0 - d;
+                let snake = match (a.get(x0 as usize..), b.get(y0 as usize..)) {
+                    (Some(a), Some(b)) => common_prefix(a, b),
+                    _ => 0,
+                };
+                let (x, y) = (x0 + snake, y0 + snake);
+                work += 1 + snake as usize;
+                big_snake |= snake > SNAKE_LIMIT;
+                pair[1] = x;
+                if odd && bmin <= d && d <= bmax && self.backward[(d + self.shift) as usize] <= x {
                     return Some(Partition {
                         x,
                         y,
@@ -165,21 +189,27 @@ impl Diff<'_> {
                 bmax -= 1;
             }
             let mut d = bmax;
-            while d >= bmin {
-                self.tick()?;
-                let i = self.index(d);
-                let lo = self.backward[i - 1];
-                let hi = self.backward[i + 1];
+            let frontier = self.index(bmin - 1)..=self.index(bmax + 1);
+            let (rest, last) = self.backward[frontier].split_at_mut((bmax - bmin) as usize + 2);
+            let mut hi = last[0];
+            for pair in rest.rchunks_exact_mut(2) {
+                let lo = pair[0];
                 let x0 = if lo < hi { lo } else { hi - 1 };
-                let (mut x, mut y) = (x0, x0 - d);
-                while xoff < x && yoff < y && self.equal(x - 1, y - 1) {
-                    self.tick()?;
-                    x -= 1;
-                    y -= 1;
-                }
-                big_snake |= x0 - x > SNAKE_LIMIT;
-                self.backward[i] = x;
-                if !odd && fmin <= d && d <= fmax && x <= self.forward[i] {
+                hi = lo;
+                let y0 = x0 - d;
+                let snake = if xoff < x0 && yoff < y0 {
+                    common_suffix(
+                        &a[xoff as usize..x0 as usize],
+                        &b[yoff as usize..y0 as usize],
+                    )
+                } else {
+                    0
+                };
+                let (x, y) = (x0 - snake, y0 - snake);
+                work += 1 + snake as usize;
+                big_snake |= snake > SNAKE_LIMIT;
+                pair[1] = x;
+                if !odd && fmin <= d && d <= fmax && x <= self.forward[(d + self.shift) as usize] {
                     return Some(Partition {
                         x,
                         y,
@@ -189,6 +219,7 @@ impl Diff<'_> {
                 }
                 d -= 2;
             }
+            self.budget.spend(work)?;
             if minimal {
                 continue;
             }
@@ -199,7 +230,6 @@ impl Diff<'_> {
                 let mut found = None;
                 let mut d = fmax;
                 while d >= fmin {
-                    self.tick()?;
                     let dd = d - fmid;
                     let x = self.forward[self.index(d)];
                     let y = x - d;
@@ -227,7 +257,6 @@ impl Diff<'_> {
                 }
                 let mut d = bmax;
                 while d >= bmin {
-                    self.tick()?;
                     let dd = d - bmid;
                     let x = self.backward[self.index(d)];
                     let y = x - d;
@@ -258,7 +287,6 @@ impl Diff<'_> {
                 let (mut fxy, mut fx) = (-1, 0);
                 let mut d = fmax;
                 while d >= fmin {
-                    self.tick()?;
                     let mut x = self.forward[self.index(d)].min(xlim);
                     let mut y = x - d;
                     if ylim < y {
@@ -274,7 +302,6 @@ impl Diff<'_> {
                 let (mut bxy, mut bx) = (isize::MAX, 0);
                 let mut d = bmax;
                 while d >= bmin {
-                    self.tick()?;
                     let mut x = self.backward[self.index(d)].max(xoff);
                     let mut y = x - d;
                     if y < yoff {
@@ -309,26 +336,20 @@ impl Diff<'_> {
 
     fn compare(&mut self, mut r: Region) -> Option<()> {
         loop {
-            while r.xoff < r.xlim && r.yoff < r.ylim && self.equal(r.xoff, r.yoff) {
-                self.tick()?;
-                r.xoff += 1;
-                r.yoff += 1;
-            }
-            while r.xoff < r.xlim && r.yoff < r.ylim && self.equal(r.xlim - 1, r.ylim - 1) {
-                self.tick()?;
-                r.xlim -= 1;
-                r.ylim -= 1;
-            }
+            let a = &self.a[r.xoff as usize..r.xlim as usize];
+            let b = &self.b[r.yoff as usize..r.ylim as usize];
+            let prefix = common_prefix(a, b);
+            r.xoff += prefix;
+            r.yoff += prefix;
+            let suffix = common_suffix(&a[prefix as usize..], &b[prefix as usize..]);
+            r.xlim -= suffix;
+            r.ylim -= suffix;
+            self.budget.spend((prefix + suffix) as usize)?;
             if r.xoff == r.xlim || r.yoff == r.ylim {
-                if r.xoff != r.xlim || r.yoff != r.ylim {
-                    self.alive()?;
-                }
                 for x in r.xoff..r.xlim {
-                    self.tick()?;
                     self.deletions.set(x);
                 }
                 for y in r.yoff..r.ylim {
-                    self.tick()?;
                     self.insertions.set(y);
                 }
                 return Some(());
@@ -382,8 +403,7 @@ pub fn change_runs(
         deletions: Changes::new(a.len())?,
         insertions: Changes::new(b.len())?,
         max_costs,
-        deadline,
-        work: 0,
+        budget: Budget::new(deadline),
     };
     diff.compare(Region {
         xoff: 0,
