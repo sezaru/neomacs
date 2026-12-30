@@ -481,7 +481,10 @@ fn directory_files_and_attributes_with_dir(
     if let Some(pattern) = args.get(2).filter(|value| value.is_truthy()) {
         expect_lisp_string("directory-files-and-attributes", pattern)?;
     }
-    let mut names = super::fileio::DirectoryNameSource::open(ctx, dir)?;
+    let mut names = super::fileio::DirectoryNameSource::open(
+        ctx,
+        &super::fileio::lisp_directory_file_name(dir),
+    )?;
     let dir_path = names.directory_path().to_path_buf();
     directory_files_and_attributes_from_reader(
         ctx,
@@ -685,6 +688,7 @@ pub(crate) fn builtin_file_name_all_completions(eval: &mut Context, args: &[Valu
             &directory,
             ignore_case,
             true,
+            None,
             super::fileio::decode_file_name_lisp,
         )?
     };
@@ -817,10 +821,12 @@ fn collect_file_name_completions(
     directory: &LispString,
     ignore_case: bool,
     reverse: bool,
+    ambiguity: Option<&AmbiguousPrefix<'_>>,
     decode_name: impl Fn(&mut Context, &[u8]) -> Result<LispString, Flow>,
 ) -> Result<Vec<LispString>, Flow> {
     let mut names = super::fileio::DirectoryNameSource::open(ctx, directory)?;
     let mut completions = Vec::new();
+    let mut first_kept = None;
 
     while let Some(entry) = names.next_entry(ctx)? {
         ctx.maybe_quit()?;
@@ -839,6 +845,15 @@ fn collect_file_name_completions(
             name
         };
         completions.push(completion);
+        if let Some(ambiguity) = ambiguity {
+            let last = completions.len() - 1;
+            if ambiguity.keeps(&completions[last]) {
+                let first = *first_kept.get_or_insert(last);
+                if first != last && ambiguity.settled_by(&completions[first], &completions[last]) {
+                    break;
+                }
+            }
+        }
     }
 
     if reverse {
@@ -846,6 +861,24 @@ fn collect_file_name_completions(
     }
 
     Ok(completions)
+}
+
+/// Tells when more directory entries can't change the common prefix: two
+/// names that will both be kept differ right after what was typed.
+struct AmbiguousPrefix<'a> {
+    file: &'a LispString,
+    ignored_extensions: &'a [LispString],
+}
+
+impl AmbiguousPrefix<'_> {
+    fn keeps(&self, completion: &LispString) -> bool {
+        !can_exclude_completion(self.file, completion, self.ignored_extensions, false)
+    }
+
+    fn settled_by(&self, first: &LispString, other: &LispString) -> bool {
+        common_prefix_byte_len(first.as_bytes(), other.as_bytes(), false)
+            <= self.file.as_bytes().len()
+    }
 }
 
 fn collect_file_name_completions_with_parity(
@@ -862,6 +895,7 @@ fn collect_file_name_completions_with_parity(
             directory,
             true,
             reverse,
+            None,
             super::fileio::decode_file_name_lisp,
         );
     }
@@ -1088,8 +1122,33 @@ fn byte_suffix_matches(base: &[u8], ext: &[u8], ignore_case: bool) -> bool {
     if ignore_case {
         tail.eq_ignore_ascii_case(ext)
     } else {
-        tail == ext
+        tail.last() == ext.last() && tail == ext
     }
+}
+
+fn can_exclude_completion(
+    file: &LispString,
+    completion: &LispString,
+    ignored_extensions: &[LispString],
+    ignore_case: bool,
+) -> bool {
+    let bytes = completion.as_bytes();
+    let is_dir = bytes.ends_with(b"/");
+    let base = &bytes[..bytes.len() - usize::from(is_dir)];
+    if base == b"." || base == b".." {
+        return true;
+    }
+    // An exact match with FILE is never ignored.
+    base.len() > file.as_bytes().len()
+        && ignored_extensions.iter().any(|extension| {
+            let extension = extension.as_bytes();
+            // An extension with a trailing slash is for directories only.
+            if extension.ends_with(b"/") != is_dir {
+                return false;
+            }
+            let extension = &extension[..extension.len() - usize::from(is_dir)];
+            !(is_dir && extension.is_empty()) && byte_suffix_matches(base, extension, ignore_case)
+        })
 }
 
 fn filter_by_ignored_extensions(
@@ -1102,58 +1161,14 @@ fn filter_by_ignored_extensions(
         return completions;
     }
 
-    let file_len = file.as_bytes().len();
-
-    // Classify each completion as excludable or not.
-    let mut classified: Vec<(LispString, bool)> = Vec::with_capacity(completions.len());
-    for comp in completions {
-        let comp_bytes = comp.as_bytes();
-        let is_dir = comp_bytes.ends_with(b"/");
-        // The base name (without trailing '/' for directories)
-        let base = if is_dir {
-            &comp_bytes[..comp_bytes.len() - 1]
-        } else {
-            comp_bytes
-        };
-
-        let mut can_exclude = false;
-
-        // "." and ".." are always excludable
-        if base == b"." || base == b".." {
-            can_exclude = true;
-        } else if base.len() > file_len {
-            // Only check ignored-extensions when the name is longer than FILE
-            // (i.e., not an exact match).
-            for ext in ignored_extensions {
-                let ext_bytes = ext.as_bytes();
-                if is_dir {
-                    // For directories, only match extensions that end in '/'.
-                    if !ext_bytes.ends_with(b"/") {
-                        continue;
-                    }
-                    let ext_base = &ext_bytes[..ext_bytes.len() - 1]; // strip trailing '/'
-                    if ext_base.is_empty() {
-                        continue;
-                    }
-                    if byte_suffix_matches(base, ext_base, ignore_case) {
-                        can_exclude = true;
-                        break;
-                    }
-                } else {
-                    // For files, match extensions (which should not end in '/').
-                    if ext_bytes.ends_with(b"/") {
-                        continue;
-                    }
-                    if byte_suffix_matches(base, ext_bytes, ignore_case) {
-                        can_exclude = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        classified.push((comp, can_exclude));
-    }
+    let classified: Vec<(LispString, bool)> = completions
+        .into_iter()
+        .map(|completion| {
+            let excluded =
+                can_exclude_completion(file, &completion, ignored_extensions, ignore_case);
+            (completion, excluded)
+        })
+        .collect();
 
     // GNU Emacs "includeall" logic:
     // If there's at least one non-excludable match, drop all excludable ones.
@@ -1202,12 +1217,19 @@ pub(crate) fn prepare_file_name_completion_in_state(
         Vec::new()
     } else {
         let prefix = CompletionPrefix::new(ctx, &file)?;
+        let has_predicate = args.get(2).is_some_and(|predicate| predicate.is_truthy());
+        let ambiguity = AmbiguousPrefix {
+            file: &file,
+            ignored_extensions: &ignored_extensions,
+        };
         let raw = collect_file_name_completions(
             ctx,
             &prefix,
             &directory,
             ignore_case,
             false,
+            (!ignore_case && !prefix.check_decoded && !has_predicate && regexps.is_empty())
+                .then_some(&ambiguity),
             super::fileio::decode_file_name_lisp,
         )?;
         file = prefix.text;

@@ -4401,16 +4401,13 @@ fn coding_ascii_identity_fast_path<H: TextHost>(
     // string on decode where the slow `raw-text` decoder builds a unibyte one.
     // Measured under GNU 31.0.90, `(decode-coding-string "a\r\n" 'raw-text)` is
     // unibyte normally and multibyte under `inhibit-eol-conversion'.
-    if eol_conversion == crate::emacs_core::coding::EolConversion::Inhibited {
-        return true;
-    }
-    match runtime_coding_eol(ctx.coding_systems(), coding) {
-        EolType::Unix => true,
-        _ => {
-            let needle = if encode { b'\n' } else { b'\r' };
-            !bytes.contains(&needle)
-        }
-    }
+    let needle = if encode { b'\n' } else { b'\r' };
+    !bytes.contains(&needle)
+        || eol_conversion == crate::emacs_core::coding::EolConversion::Inhibited
+        || matches!(
+            runtime_coding_eol(ctx.coding_systems(), coding),
+            EolType::Unix
+        )
 }
 
 #[derive(Clone, Copy)]
@@ -8158,10 +8155,10 @@ pub fn file_name_coding_system_for_buffer<H: TextHost>(
                 .and_then(|id| ctx.buffers().get(id))
                 .or_else(|| ctx.buffers().current_buffer());
             let explicit = vars
-                .value_in_buffer(buf, intern("file-name-coding-system"))
+                .value_in_buffer(buf, neovm_value::symbol_id!("file-name-coding-system"))
                 .unwrap_or(Value::NIL);
             if explicit.is_nil() {
-                vars.value_in_buffer(buf, intern("default-file-name-coding-system"))
+                vars.value_in_buffer(buf, neovm_value::symbol_id!("default-file-name-coding-system"))
                     .unwrap_or(Value::NIL)
             } else {
                 explicit
@@ -8346,7 +8343,7 @@ pub fn decode_file_name_in_context<H: TextHost>(
     ctx: &mut H,
     bytes: &[u8],
 ) -> Result<neovm_value::heap_types::LispString, neovm_value::error::Flow> {
-    let source = neovm_value::heap_types::LispString::from_unibyte(bytes.to_vec());
+    let source = neovm_value::heap_types::LispString::from_unibyte_slice(bytes);
     let coding = file_name_coding_system(ctx);
     if coding.is_nil() {
         return Ok(source);

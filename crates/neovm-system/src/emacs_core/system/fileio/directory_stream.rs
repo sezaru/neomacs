@@ -156,7 +156,7 @@ impl DirectoryStream {
         // SAFETY: the same live dirent, whose fixed-size head readdir filled in.
         let kind = unsafe { EntryKind::from_raw(entry) };
         Ok(Some((
-            LispString::from_unibyte(name.to_bytes().to_vec()),
+            LispString::from_unibyte_slice(name.to_bytes()),
             kind,
         )))
     }

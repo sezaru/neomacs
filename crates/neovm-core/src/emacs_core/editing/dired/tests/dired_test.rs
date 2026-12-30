@@ -1528,6 +1528,41 @@ fn file_attributes_resolves_names_only_for_the_string_id_format_like_gnu() {
     assert_eq!(result, "OK ((t t) (t t) (t t) (t t) t t t)");
 }
 
+#[test]
+fn file_name_completion_skips_ignored_names_only_when_others_match_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let* ((folder (file-name-as-directory (make-temp-file "names" t)))
+       (completion-ignored-extensions '(".o" ".elc" "~" ".git/")))
+  (unwind-protect
+      (progn
+        (dolist (name '("main.c" "main.o" "main.elc" "makefile" "makefile~" "Main.h"
+                        "only.o" "lib.o" "lib.elc" "liban.o" "same" "same.o"
+                        "cafe.c" "cafi.o" "abc1" "abc2" "abc2.o" "abd~"))
+          (write-region "" nil (concat folder name) nil 'silent))
+        (dolist (name '("src" "x.git" "sub.o"))
+          (make-directory (concat folder name)))
+        (list
+         (mapcar (lambda (ignore-case)
+                   (let ((completion-ignore-case ignore-case))
+                     (mapcar (lambda (prefix) (file-name-completion prefix folder))
+                             '("" "m" "ma" "main" "main.o" "mak" "makefile" "o" "l" "lib"
+                               "lib.o" "s" "same" "caf" "x" "a" "abc" "abd" "sub" "M" "q"))))
+                 '(nil t))
+         (file-name-completion "ma" folder (lambda (name) (string-suffix-p "o" name)))
+         (file-name-completion "" folder #'file-directory-p)
+         (let ((completion-regexp-list '("c\\'"))) (file-name-completion "ma" folder))))
+    (delete-directory folder t)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        concat!(
+            r#"OK ((("" "ma" "ma" "main.c" t "makefile" t "only.o" "lib" "lib" t "s" t "cafe.c""#,
+            r#" "x.git/" "abc" "abc" "abd~" "sub.o/" "Main.h" nil)"#,
+            r#" ("" "ma" "ma" "main." t "makefile" t "only.o" "lib" "lib" t "s" t "cafe.c""#,
+            r#" "x.git/" "abc" "abc" "abd~" "sub.o/" "Ma" nil)) nil "s" "main.c")"#
+        )
+    );
+}
+
 #[cfg(test)]
 #[path = "compare_case_table_test.rs"]
 mod compare_case_table;

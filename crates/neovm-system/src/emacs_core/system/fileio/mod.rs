@@ -757,7 +757,8 @@ fn directory_files_with_decoder(
     syntax: neovm_eval::emacs_core::builtins::search::FastStringMatchSyntax,
     decode_name: impl Fn(&mut Context, &[u8]) -> Result<neovm_value::heap_types::LispString, Flow>,
 ) -> Result<Vec<neovm_value::heap_types::LispString>, DirectoryFilesError> {
-    let mut names = DirectoryNameSource::open(ctx, dir).map_err(DirectoryFilesError::Flow)?;
+    let mut names = DirectoryNameSource::open(ctx, &lisp_directory_file_name(dir))
+        .map_err(DirectoryFilesError::Flow)?;
 
     // Emacs builds this list via `cons` while scanning readdir output.
     // That makes NOSORT results reverse the traversal order and applies COUNT
@@ -1188,7 +1189,8 @@ fn lisp_file_name_as_directory(
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
-fn lisp_directory_file_name(
+#[doc(hidden)]
+pub fn lisp_directory_file_name(
     filename: &neovm_value::heap_types::LispString,
 ) -> neovm_value::heap_types::LispString {
     let bytes = filename.as_bytes();
