@@ -124,12 +124,12 @@ pub(crate) struct ForwardViewportMeasurement {
 impl ForwardViewportMeasurement {
     pub(crate) fn begin(
         rows: &[DisplayRowSnapshot],
+        viewport_rows: usize,
         origin_window_start: ResolvedWindowStart,
         scroll_policy: ScrollPolicy,
         scroll_margin: ScrollMargin,
     ) -> ViewportDecision {
         let mut scroll_starts = scroll_starts_after(rows, origin_window_start.get());
-        let viewport_rows = rows.len();
         if scroll_policy.search_limit_lines() == 0 {
             return relative_point_placement(
                 scroll_policy,

@@ -14,6 +14,7 @@ fn measurement_probe_is_not_itself_a_viewport_commit() {
     let initial = vec![row(0, 1, 10), row(1, 11, 20), row(2, 21, 30)];
     let ViewportDecision::NeedMoreMeasurement(measurement) = ForwardViewportMeasurement::begin(
         &initial,
+        initial.len(),
         ResolvedWindowStart::from_layout_charpos(1),
         ScrollPolicy::Unlimited,
         neovm_core::window::ScrollMargin::default(),
@@ -38,6 +39,7 @@ fn default_policy_places_point_relative_without_a_forward_probe() {
     assert_eq!(
         ForwardViewportMeasurement::begin(
             &initial,
+            initial.len(),
             ResolvedWindowStart::from_layout_charpos(1),
             ScrollPolicy::Recenter,
             neovm_core::window::ScrollMargin::default(),
@@ -57,6 +59,7 @@ fn trailing_non_buffer_row_does_not_hide_the_last_probe_boundary() {
 
     let ViewportDecision::NeedMoreMeasurement(measurement) = ForwardViewportMeasurement::begin(
         &initial,
+        initial.len(),
         ResolvedWindowStart::from_layout_charpos(1),
         ScrollPolicy::Unlimited,
         neovm_core::window::ScrollMargin::default(),
@@ -74,6 +77,7 @@ fn bounded_forward_probe_switches_to_point_relative_placement() {
     let initial = vec![row(0, 1, 10), row(1, 11, 20), row(2, 21, 30)];
     let ViewportDecision::NeedMoreMeasurement(measurement) = ForwardViewportMeasurement::begin(
         &initial,
+        initial.len(),
         ResolvedWindowStart::from_layout_charpos(1),
         ScrollPolicy::Conservative { max_lines: 2 },
         neovm_core::window::ScrollMargin::default(),
@@ -96,6 +100,7 @@ fn measured_point_without_enough_progress_never_accepts_the_probe() {
     let initial = vec![row(0, 1, 10)];
     let ViewportDecision::NeedMoreMeasurement(measurement) = ForwardViewportMeasurement::begin(
         &initial,
+        initial.len(),
         ResolvedWindowStart::from_layout_charpos(1),
         ScrollPolicy::Unlimited,
         neovm_core::window::ScrollMargin::default(),
@@ -124,6 +129,7 @@ fn probe_measurement() -> ForwardViewportMeasurement {
     let initial = vec![row(0, 1, 10), row(1, 11, 20), row(2, 21, 30)];
     let ViewportDecision::NeedMoreMeasurement(measurement) = ForwardViewportMeasurement::begin(
         &initial,
+        initial.len(),
         ResolvedWindowStart::from_layout_charpos(1),
         ScrollPolicy::Conservative { max_lines: 30 },
         neovm_core::window::ScrollMargin::default(),

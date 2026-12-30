@@ -1067,3 +1067,46 @@ fn the_cursor_at_the_end_of_the_buffer_is_behind_the_strings_there() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Emacs 31.1 with lines of 18 pixels lets point reach row 53, 52 and 49 of a
+/// text area of 992 pixels with margins of 1, 2 and 5 lines, and row 51, 50 and
+/// 47 of 970 pixels: a row that is cut off does not count.
+#[test]
+fn moving_down_stops_above_a_scroll_margin_of_whole_rows() {
+    let text: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    for height in [560, 565, 571] {
+        let (mut eval, frame, _, _) = incr_editing_frame(&text, 640, height);
+        realize_test_gui_frame(&mut eval, frame);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        let number = |eval: &mut Context, form: &str| {
+            eval.eval_str(form).expect(form).as_fixnum().expect("fixnum")
+        };
+        for margin in [1, 2, 5] {
+            number(
+                &mut eval,
+                &format!(
+                    "(progn (setq truncate-lines t scroll-conservatively 101 scroll-margin {margin})
+                            (set-window-start nil 1) (goto-char 1))"
+                ),
+            );
+            engine.layout_frame_rust(&mut eval, frame);
+            let mut lowest = 0;
+            for _ in 0..80 {
+                number(&mut eval, "(forward-line 1)");
+                engine.layout_frame_rust(&mut eval, frame);
+                let row = number(
+                    &mut eval,
+                    "(let ((rows 0) (at (point)))
+                       (save-excursion
+                         (goto-char (window-start))
+                         (while (< (point) at) (forward-line 1) (setq rows (1+ rows))))
+                       rows)",
+                );
+                lowest = lowest.max(row);
+            }
+            let whole_rows = number(&mut eval, "(window-body-height nil t)")
+                / selected_window_layout_trace(&eval, &engine, frame).output_rows[0].height;
+            assert_eq!(lowest, whole_rows - 1 - margin, "height {height} margin {margin}");
+        }
+    }
+}

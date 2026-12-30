@@ -1344,6 +1344,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 .partition_point(|row| row.y < self.text_area_bottom);
             return ForwardViewportMeasurement::begin(
                 &self.rows[..shown],
+                self.rows_for_scroll_margin(&self.rows[..shown]),
                 crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                     self.window_start,
                 ),
@@ -1367,6 +1368,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         if forward_measurement == Some(ForwardScrollMeasurement::DisplayRowsRequired) {
             return ForwardViewportMeasurement::begin(
                 self.rows,
+                self.rows_for_scroll_margin(self.rows),
                 crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                     self.window_start,
                 ),
@@ -1403,7 +1405,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
 
     /// [`Self::window_row_capacity`] with the window's default line height.
     fn row_capacity_in_lines_of(&self, default_line_height: Option<i64>) -> usize {
-        let laid_out_rows = self.rows.len();
+        let laid_out_rows = self.rows_for_scroll_margin(self.rows);
         let accessible_end = layout_i64_char_pos_to_lisp_char_pos(self.accessible_end);
         let reached_accessible_end =
             self.rows.iter().rev().find_map(|row| row.end_buffer_pos) == Some(accessible_end);
@@ -1423,6 +1425,21 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             .text_area_bottom
             .saturating_sub(last.y.saturating_add(last.height));
         laid_out_rows.saturating_add(usize::try_from(blank_height / blank_row_height).unwrap_or(0))
+    }
+
+    /// How many of ROWS the scroll margins are measured in. A last row that is
+    /// cut off does not count (GNU `partial_line_height`): point would end up in
+    /// the margin and make the window scroll once more.
+    fn rows_for_scroll_margin(&self, rows: &[DisplayRowSnapshot]) -> usize {
+        if self.scroll_margin.is_zero() {
+            return rows.len();
+        }
+        let cut_off = rows
+            .iter()
+            .rev()
+            .take_while(|row| row.y.saturating_add(row.height) > self.text_area_bottom)
+            .count();
+        (rows.len() - cut_off).max(rows.len().min(1))
     }
 
     /// Whether point is on a laid-out row outside both scroll margins, where
@@ -1574,6 +1591,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 if bounded && self.hidden_text_must_wrap(first_hidden, extra_lines) {
                     return ForwardViewportMeasurement::begin(
                         self.rows,
+                        self.rows_for_scroll_margin(self.rows),
                         crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                             self.window_start,
                         ),
