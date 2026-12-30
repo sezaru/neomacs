@@ -1362,6 +1362,19 @@ pub fn signal_after_change_chars<H: crate::emacs_core::edit_host::EditHost>(
     )
 }
 
+/// End a prepared change that left every character as it was. No hook hears of
+/// it, but the buffer counts as modified, and a parser that is not told would
+/// read the whole buffer again.
+#[doc(hidden)]
+pub fn finish_unreported_change<H: crate::emacs_core::edit_host::EditHost>(
+    host: &mut H,
+    buffer_id: crate::buffer::BufferId,
+) {
+    if host.treesit_has_pending_edit(buffer_id) {
+        host.treesit_finish_buffer_edit(buffer_id);
+    }
+}
+
 /// GNU FileGap reports logical `PT .. PT + produced_char` after post-read,
 /// even when the hook left PT at Z or production differs from storage units.
 /// Keep those exact Lisp/overlay endpoints and bound cache byte geometry to

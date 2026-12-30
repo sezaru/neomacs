@@ -166,17 +166,20 @@ fn casify_replace_current_buffer_region(
         replacement.storage_shape(),
         &properties,
     )?;
-    if replacement.text().as_bytes() != text.as_bytes() {
-        if let Some(span) = changed_char_span(&text, &replacement) {
-            // GNU casefiddle.c:475-525 retains the first source position and
-            // last output end; :570 subtracts character growth from the old length.
-            super::editfns::signal_after_change_chars(
-                eval,
-                change.old_range().char_start().add_len(span.offset()),
-                span.old_len(),
-                span.new_len(),
-            )?;
-        }
+    let changed = (replacement.text().as_bytes() != text.as_bytes())
+        .then(|| changed_char_span(&text, &replacement))
+        .flatten();
+    if let Some(span) = changed {
+        // GNU casefiddle.c:475-525 retains the first source position and
+        // last output end; :570 subtracts character growth from the old length.
+        super::editfns::signal_after_change_chars(
+            eval,
+            change.old_range().char_start().add_len(span.offset()),
+            span.old_len(),
+            span.new_len(),
+        )?;
+    } else {
+        super::editfns::finish_unreported_change(eval, buffer_id);
     }
     Ok(end)
 }
