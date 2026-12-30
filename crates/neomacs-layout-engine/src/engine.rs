@@ -951,7 +951,7 @@ fn resolve_leaf_window_start(
     frame_params: &FrameParams,
     layout_box: &WindowLayoutBox,
     position_publication: WindowPositionPublication,
-    incremental_partial_walk: bool,
+    start_stays: bool,
     allow_display_motion: bool,
 ) -> LeafWindowStart {
     let buffer_id = neovm_core::buffer::BufferId(params.buffer_id);
@@ -981,10 +981,7 @@ fn resolve_leaf_window_start(
         })
         .unwrap_or_else(|| BufferWindowSourceRequest::from_window_params(params, 1));
 
-    if incremental_partial_walk
-        || position_publication.uses_exact_window_start()
-        || params.force_start
-    {
+    if start_stays || position_publication.uses_exact_window_start() || params.force_start {
         return LeafWindowStart::immediate(request.resolve_exact());
     }
 
@@ -5726,13 +5723,14 @@ impl LayoutEngine {
                 // which consume the input start exactly, but prefer a full
                 // historical viewport over shifting a subset of that page.
                 if cursor_only.is_none() && scroll.is_none() {
+                    let start_stays = self.window_may_stay_at_end(evaluator, params);
                     let resolved_start = resolve_leaf_window_start(
                         evaluator,
                         params,
                         &frame_params,
                         layout_box,
                         WindowPositionPublication::Redisplay,
-                        false,
+                        start_stays,
                         attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                     );
                     let LeafWindowStart {
@@ -11517,6 +11515,33 @@ impl LayoutEngine {
         (start_pos.get().saturating_sub(begv.get()) < distance_limit).then_some(begv)
     }
 
+    /// Whether a window that starts at the end of the buffer, with point there,
+    /// may do so again. GNU looks for another start once the text has changed
+    /// since the window was last shown (`window_outdated`).
+    fn window_may_stay_at_end(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+        params: &WindowParams,
+    ) -> bool {
+        let end = params.accessible_end_charpos();
+        params.window_start_charpos() == end
+            && params.point_charpos() == end
+            && self
+                .retained_window_matrices
+                .get(&DisplayWindowId::new(params.window_id))
+                .and_then(|retained| retained.gnu_accuracy.as_ref())
+                .zip(
+                    evaluator
+                        .buffer_manager()
+                        .get(neovm_core::buffer::BufferId(params.buffer_id)),
+                )
+                .is_some_and(|(accuracy, buffer)| {
+                    accuracy.buffer_id == neovm_core::buffer::BufferId(params.buffer_id)
+                        && accuracy.modified_tick == buffer.modified_tick()
+                        && accuracy.overlay_modified_tick == buffer.overlay_modified_tick()
+                })
+    }
+
     /// GNU `compute_window_start_on_continuation_line` trigger check
     /// (`src/xdisp.c:19718-19811`, `:20575-20580`, `:20993-21022`).
     ///
@@ -11794,7 +11819,8 @@ impl LayoutEngine {
                             frame_params,
                             layout_box,
                             position_publication,
-                            scroll_replay.is_some(),
+                            scroll_replay.is_some()
+                                || self.window_may_stay_at_end(evaluator, params),
                             attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                         )
                         .start

@@ -139,3 +139,24 @@ fn check(case: Case) {
         }
     }
 }
+
+#[test]
+fn a_window_that_starts_at_the_end_stays_until_the_text_changes() {
+    let text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    let (mut eval, frame, _, _) = incr_editing_frame(&text, 800, 600);
+    realize_test_gui_frame(&mut eval, frame);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    let mut start_after = |form: &str| {
+        eval.eval_str(form).expect("form");
+        engine.layout_frame_rust(&mut eval, frame);
+        line_at(&mut eval, "(window-start)")
+    };
+    assert_eq!(
+        start_after("(progn (goto-char (point-max)) (set-window-start nil (point)))"),
+        120
+    );
+    assert_eq!(start_after("(force-window-update (selected-window))"), 120);
+    assert_eq!(start_after("(force-window-update)"), 120);
+    assert!(start_after("(save-excursion (goto-char 1) (insert \"x\"))") < 120);
+}
