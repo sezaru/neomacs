@@ -515,3 +515,22 @@ fn subprocess_directory_uses_the_home_of_process_environment_like_gnu() {
         vec!["OK (t t)"]
     );
 }
+
+#[test]
+fn file_name_concat_converts_raw_bytes_next_to_multibyte_text_like_gnu() {
+    let src = r#"(mapcar
+ (lambda (components)
+   (let ((name (apply #'file-name-concat components)))
+     (list (multibyte-string-p name) (string-to-list name))))
+ (list (list "\u00f3" "a\377") (list "a\377" nil "\u00f3") (list "a\377/" "b" "\u00f3/")
+       (list (string-to-multibyte "a") "b") (list (string-to-multibyte "a") "\377")
+       (list "a\377" "b") (list "\u00f3" "b") (list (string-to-multibyte "\377") "\376")))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        concat!(
+            "OK ((t (243 47 97 4194303)) (t (97 4194303 47 243)) (t (97 4194303 47 98 47 243 47))",
+            " (nil (97 47 98)) (nil (97 47 255)) (nil (97 255 47 98)) (t (243 47 98))",
+            " (t (4194303 47 4194302)))"
+        )
+    );
+}

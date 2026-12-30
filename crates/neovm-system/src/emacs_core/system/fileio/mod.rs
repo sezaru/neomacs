@@ -1095,14 +1095,24 @@ fn file_name_concat_lisp(
     let Some((first, rest)) = non_empty.split_first() else {
         return empty_file_name_lisp_string();
     };
-    let mut out = first.as_bytes().to_vec();
+    let multibyte = non_empty
+        .iter()
+        .any(|part| part.is_multibyte() && !part.is_ascii());
+    let bytes = |part: &neovm_value::heap_types::LispString| {
+        if multibyte && !part.is_multibyte() {
+            neovm_value::emacs_char::str_to_multibyte(part.as_bytes())
+        } else {
+            part.as_bytes().to_vec()
+        }
+    };
+    let mut out = bytes(first);
     for part in rest {
         if out.last() != Some(&b'/') {
             out.push(b'/');
         }
-        out.extend_from_slice(part.as_bytes());
+        out.extend_from_slice(&bytes(part));
     }
-    file_name_lisp_from_bytes(out, file_name_concat_result_multibyte(&non_empty))
+    file_name_lisp_from_bytes(out, multibyte)
 }
 
 fn lisp_file_name_directory(
