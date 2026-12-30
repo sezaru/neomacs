@@ -1100,13 +1100,21 @@ pub(crate) enum InactiveMiniWindowSource {
     /// A message is up (`current_message` non-nil): render the transient
     /// echo buffer the message text is mirrored into.
     EchoMessage,
-    /// No message: render the window's own buffer (`" *Minibuf-0*"`).
+    /// No message, or another frame shows it: render the window's own buffer
+    /// (`" *Minibuf-0*"`).
     OwnBuffer,
 }
 
 impl InactiveMiniWindowSource {
-    fn for_context(evaluator: &neovm_core::emacs_core::Context) -> Self {
-        if evaluator.has_current_message() {
+    fn for_window(
+        evaluator: &neovm_core::emacs_core::Context,
+        window: neovm_core::window::WindowId,
+    ) -> Self {
+        if evaluator.has_current_message()
+            && evaluator
+                .echo_area_window_id()
+                .is_none_or(|echo| echo == window)
+        {
             Self::EchoMessage
         } else {
             Self::OwnBuffer

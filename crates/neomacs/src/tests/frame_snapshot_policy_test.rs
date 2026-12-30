@@ -289,12 +289,8 @@ fn gnu_hidden_frame_snapshot_keeps_fresh_chrome_and_echo_source() {
         "fresh chrome on cold hidden frame: {text}"
     );
     assert!(
-        text.contains("SNAPSHOT-ECHO-CONTROL"),
-        "snapshot uses the current echo buffer: {text}"
-    );
-    assert!(
-        !text.contains("UNRELATED-LIVE-MINI"),
-        "the inactive live mini buffer must not replace echo: {text}"
+        text.contains("UNRELATED-LIVE-MINI") && !text.contains("SNAPSHOT-ECHO-CONTROL"),
+        "the message shows on the selected frame only: {text}"
     );
     assert!(!f.eval.redisplay_hook_flow_pending());
     // Change chrome after the first snapshot. A second public snapshot must
@@ -319,7 +315,7 @@ fn gnu_hidden_frame_snapshot_keeps_fresh_chrome_and_echo_source() {
         "updated snapshot chrome: {fresh}"
     );
     assert!(
-        fresh.contains("SNAPSHOT-ECHO-CONTROL"),
-        "updated snapshot keeps echo source: {fresh}"
+        fresh.contains("UNRELATED-LIVE-MINI") && !fresh.contains("SNAPSHOT-ECHO-CONTROL"),
+        "updated snapshot keeps its mini-window source: {fresh}"
     );
 }

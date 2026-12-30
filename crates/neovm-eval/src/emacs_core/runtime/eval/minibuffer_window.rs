@@ -41,6 +41,19 @@ impl Context {
         self.active_minibuffer_window_id() == Some(window_id)
     }
 
+    /// GNU `echo_area_window`: the only window that shows a message, which is
+    /// the mini-window of the selected frame. A frame without one uses that of
+    /// its parent.
+    pub fn echo_area_window_id(&self) -> Option<WindowId> {
+        let mut frame = self.frames.selected_frame()?;
+        while frame.minibuffer_window.is_none() {
+            frame = self
+                .frames
+                .get(frame.parent_frame.as_frame_id().map(FrameId)?)?;
+        }
+        frame.minibuffer_window
+    }
+
     /// GNU's `minibuf_window` (`src/window.c:103`): the window that displays
     /// minibuffer contents.
     ///

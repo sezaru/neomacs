@@ -276,6 +276,30 @@ fn source_resolution_inactive_mini_own_buffer_and_echo_keep_cursor_source() {
 }
 
 #[test]
+fn a_message_shows_only_in_the_mini_window_of_the_selected_frame() {
+    let (mut eval, first, mut params) = resolver_fixture();
+    let buffer = BufferId(params.buffer_id);
+    let second = eval
+        .frame_manager_mut()
+        .create_frame("second", 640, 320, buffer);
+    params.kind = crate::types::WindowKind::Minibuffer;
+    eval.set_current_message(Some(LispString::from_utf8("message")));
+    for (selected, other) in [(first, second), (second, first)] {
+        assert!(eval.frame_manager_mut().select_frame(selected));
+        for (frame, expected) in [
+            (selected, WindowDisplaySource::InactiveEchoArea),
+            (other, WindowDisplaySource::LiveWindow),
+        ] {
+            let mini = eval.frame_manager().get(frame).unwrap().minibuffer_window;
+            params.window_id = mini.expect("mini window").0 as i64;
+            let (_, source) =
+                paired_resolve(&mut eval, &params, WindowLayoutWalkPurpose::Redisplay);
+            assert_eq!(source, expected);
+        }
+    }
+}
+
+#[test]
 fn source_resolution_active_minibuffer_keeps_live_source_despite_message() {
     let (mut eval, _, mut params) = resolver_fixture();
     let buffer = eval
