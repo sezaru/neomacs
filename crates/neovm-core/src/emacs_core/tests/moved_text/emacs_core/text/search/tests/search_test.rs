@@ -1500,3 +1500,64 @@ fn backward_regexp_search_propertizes_no_further_than_it_reads() {
         "OK ((nil 3000 1 t 0) (t 3008 3006 t 0) (2999 2999 2999 t 0) (3005 3005 3005 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0) (nil 3000 1 t 0) (nil 3008 1 t 0) (2988 2988 2988 t 0) (2988 2988 2988 t 0) (2990 2990 2990 t 0) (2990 2990 2990 t 0) (2968 2968 2968 t 0) (2968 2968 2968 t 0) (2985 2985 2985 nil 1) (2988 2988 2988 t 0) (2988 2988 2988 nil 1) (2997 2997 2997 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0))"
     );
 }
+
+#[test]
+fn replace_match_runs_change_hooks_whatever_set_the_match_data() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (set)
+          (with-temp-buffer
+            (insert "one two three")
+            (goto-char 3)
+            (let ((log nil))
+              (add-hook 'before-change-functions
+                        (lambda (beg end) (push (list 'before beg end) log)) nil t)
+              (add-hook 'after-change-functions
+                        (lambda (beg end old) (push (list 'after beg end old) log)) nil t)
+              (funcall set)
+              (list (condition-case e
+                        (replace-match "xyz a" t t)
+                      (error (if (bufferp (cadr e)) (list (car e) 'buffer) e)))
+                    (buffer-string) (point) (nreverse log)
+                    (mapcar (lambda (at) (if (bufferp at) 'buffer at)) (match-data t))))))
+        (list (lambda () (set-match-data '(6 7)))
+              (lambda () (set-match-data (list 6 7 (current-buffer))))
+              (lambda () (set-match-data (list (copy-marker 6) (copy-marker 7))))
+              (lambda () (string-match "two" "one two three"))
+              (lambda () (string-match "one" "one two three"))
+              (lambda () (set-match-data '(6 60)))
+              (lambda () (set-match-data '(5 8)) (put-text-property 6 7 'read-only t))
+              (lambda () (set-match-data '(5 8)) (setq buffer-read-only t))
+              (lambda () (set-match-data '(5 8)) (narrow-to-region 6 9))
+              (lambda () (re-search-forward "t[a-z]+") (narrow-to-region 6 9))))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ((nil "one txyz ao three" 11 ((before 6 7) (after 6 11 1)) (6 11)) (nil "one txyz ao three" 11 ((before 6 7) (after 6 11 1)) (6 11 buffer)) (nil "one txyz ao three" 11 ((before 6 7) (after 6 11 1)) (6 11 buffer)) (nil "onexyz ao three" 9 ((before 4 7) (after 4 9 3)) (4 9)) ((args-out-of-range 0 3) "one two three" 3 nil (0 3)) ((args-out-of-range 6 60) "one two three" 3 nil (6 60)) ((text-read-only) #("one two three" 5 6 (read-only t)) 3 ((before 6 7) (after 6 7 1)) (5 8)) ((buffer-read-only buffer) "one two three" 3 nil (5 8)) ((args-out-of-range 5 8) "wo " 6 nil (5 8)) ((args-out-of-range 5 8) "wo " 8 nil (5 8 buffer)))"#
+    );
+}
+
+#[test]
+fn replace_match_follows_a_hook_that_edits_whatever_set_the_match_data() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (c)
+          (with-temp-buffer
+            (insert "one two three")
+            (goto-char 3)
+            (set-match-data (if (car c) (list 5 8 6 7) (list 5 8 6 7 (current-buffer))))
+            (add-hook 'before-change-functions
+                      (lambda (&rest _)
+                        (let ((inhibit-modification-hooks t))
+                          (save-excursion (goto-char (nth 1 c)) (insert "++")))) nil t)
+            (list (condition-case e (replace-match (nth 2 c) t nil nil (nth 3 c)) (error e))
+                  (buffer-string) (point)
+                  (mapcar (lambda (at) (if (bufferp at) 'buffer at)) (match-data t)))))
+        '((t 1 "XYZ" nil) (nil 1 "XYZ" nil) (t 6 "XYZ" nil) (nil 6 "XYZ" nil) (t 14 "XYZ" nil) (nil 14 "XYZ" nil)
+          (t 1 "<\\&>" nil) (nil 1 "<\\&>" nil) (t 1 "<\\&\\1>" 1) (nil 1 "<\\&\\1>" 1)))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK ((nil "++one XYZ three" 8 (5 7 6 7)) (nil "++one XYZ three" 8 (5 7 6 7 buffer)) (nil "one XYZwo three" 8 (5 8 5 5)) (nil "one XYZwo three" 8 (5 8 5 5 buffer)) (nil "one XYZ three++" 8 (5 8 5 5)) (nil "one XYZ three++" 8 (5 8 5 5 buffer)) (nil "++one <two> three" 10 (5 7 6 7)) (nil "++one <two> three" 10 (5 7 6 7 buffer)) (nil "++one t<ww>o three" 10 (5 8 6 7)) (nil "++one t<ww>o three" 10 (5 8 6 7 buffer)))"#
+    );
+}

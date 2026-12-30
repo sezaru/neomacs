@@ -4975,9 +4975,15 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
         } else {
             0usize
         };
-        if let Some(ref md) = eval.match_data
-            && !md.source().is_string()
-            && md.buffer_group(subexp).is_some()
+        let group = eval
+            .match_data
+            .as_ref()
+            .and_then(|md| md.buffer_group(subexp));
+        if let Some(group) = group
+            && eval.edit.buffers.current_buffer().is_some_and(|buf| {
+                group.start().get() >= buf.point_min_lisp_char_pos().to_one_based_usize()
+                    && group.end().get() <= buf.point_max_lisp_char_pos().to_one_based_usize()
+            })
         {
             let newtext_lisp = eval.expect_lisp_string(args[0])?;
             let fixedcase = args.get(1).is_some_and(|arg| arg.is_truthy());
@@ -5116,7 +5122,7 @@ pub fn builtin_replace_match(eval: &mut super::eval::Context, args: &[Value]) ->
         }
     }
 
-    // Fallback: string replacement or no match data — no buffer hooks needed.
+    // A string replacement, or an error: nothing changes the buffer.
     builtin_replace_match_with_state_and_flags(
         VariableView::new(&eval.obarray, &eval.owner),
         &mut eval.edit.buffers,
