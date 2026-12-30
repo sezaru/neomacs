@@ -918,6 +918,8 @@ struct LeafWindowStart {
     start: ResolvedWindowStart,
     /// Whether display rows were counted for it, which is worth remembering.
     measured: bool,
+    /// Whether it was chosen to put point in the middle, by counting lines.
+    recentered: bool,
 }
 
 impl LeafWindowStart {
@@ -925,6 +927,7 @@ impl LeafWindowStart {
         Self {
             start,
             measured: false,
+            recentered: false,
         }
     }
 
@@ -932,7 +935,13 @@ impl LeafWindowStart {
         Self {
             start,
             measured: true,
+            recentered: false,
         }
+    }
+
+    fn recentered(mut self) -> Self {
+        self.recentered = true;
+        self
     }
 }
 
@@ -943,6 +952,7 @@ struct PlannedWindowStart {
     point: i64,
     freshness: neovm_core::window::WindowLayoutAttemptFreshness,
     start: ResolvedWindowStart,
+    recentered: bool,
 }
 
 /// What is known about a window start before it is resolved.
@@ -1014,12 +1024,14 @@ fn resolve_leaf_window_start(
         if let Some(start) = by_rows {
             return LeafWindowStart::measured(ResolvedWindowStart::from_layout_charpos(
                 start.get() as i64,
-            ));
+            ))
+            .recentered();
         }
         if let Some(buffer) = evaluator.buffer_manager().get(buffer_id) {
             return LeafWindowStart::immediate(
                 request.recenter_by_lines(&crate::neovm_bridge::RustBufferAccess::new(buffer)),
-            );
+            )
+            .recentered();
         }
     }
     #[cfg(not(test))]
@@ -1040,7 +1052,7 @@ fn resolve_leaf_window_start(
         if let Some(start) =
             jump.and_then(|jump| resolve_forward_jump(evaluator, buffer_id, window_id, jump))
         {
-            return LeafWindowStart::measured(start);
+            return LeafWindowStart::measured(start).recentered();
         }
     }
 
@@ -1052,9 +1064,10 @@ fn resolve_leaf_window_start(
     };
 
     match plan {
-        crate::buffer_source::window_source::WindowStartPlan::Resolved(start) => {
-            LeafWindowStart::immediate(start)
-        }
+        crate::buffer_source::window_source::WindowStartPlan::Resolved(start) => LeafWindowStart {
+            recentered: params.point < params.window_start,
+            ..LeafWindowStart::immediate(start)
+        },
         crate::buffer_source::window_source::WindowStartPlan::BackwardByDisplayRows(plan) => {
             if !allow_display_motion {
                 return LeafWindowStart::immediate(plan.fallback);
@@ -1068,7 +1081,7 @@ fn resolve_leaf_window_start(
                         adjusted.get(),
                         params.point,
                     );
-                    adjusted
+                    return LeafWindowStart::measured(adjusted).recentered();
                 }
                 BackwardDisplayScrollOutcome::NotAboveTopMargin => {
                     let Some(buffer) = evaluator.buffer_manager().get(buffer_id) else {
@@ -2344,6 +2357,8 @@ enum ViewportResolutionPhase {
     Measure(ForwardViewportMeasurement),
     ContinuationSnap(ContinuationStartMeasurement),
     Commit(ResolvedWindowStart),
+    /// A committed start that puts point in the middle by counting lines.
+    Recenter(ResolvedWindowStart),
 }
 
 /// Affine live-window publications accumulated by one speculative frame walk.
@@ -5783,6 +5798,7 @@ impl LayoutEngine {
                     let LeafWindowStart {
                         start: resolved_start,
                         measured,
+                        recentered,
                     } = resolved_start;
                     let window_id = neovm_core::window::WindowId(params.window_id as u64);
                     let planned = measured
@@ -5800,6 +5816,7 @@ impl LayoutEngine {
                             point: params.point,
                             freshness,
                             start: resolved_start,
+                            recentered,
                         });
                     self.planned_window_starts.extend(planned);
                     if resolved_start.get() != key.window_start {
@@ -6813,6 +6830,7 @@ impl LayoutEngine {
                             if matches!(
                                 retry.viewport_resolution,
                                 ViewportResolutionPhase::Commit(_)
+                                    | ViewportResolutionPhase::Recenter(_)
                             ) && retry.params.window_start != live_inputs.window.window_start
                                 && let Some(replay) = {
                                     let retry_key = RetainedWindowKey::from_params(
@@ -11894,6 +11912,8 @@ impl LayoutEngine {
         );
         let window_id = neovm_core::window::WindowId(params.window_id as u64);
         let live_window_start = ResolvedWindowStart::from_layout_charpos(params.window_start);
+        let mut start_recentered =
+            matches!(viewport_resolution, ViewportResolutionPhase::Recenter(_));
         let resolved_window_start = match &viewport_resolution {
             ViewportResolutionPhase::Resolve => lisp_ledger
                 .exact_hook_resume(window_id, live_window_start)
@@ -11920,9 +11940,10 @@ impl LayoutEngine {
                     if let Some(replay) = cursor_only_replay.as_ref() {
                         ResolvedWindowStart::from_layout_charpos(replay.window_start)
                     } else if let Some(planned) = planned {
+                        start_recentered = planned.recentered;
                         planned.start
                     } else {
-                        resolve_leaf_window_start(
+                        let resolved = resolve_leaf_window_start(
                             evaluator,
                             params,
                             frame_params,
@@ -11934,8 +11955,9 @@ impl LayoutEngine {
                                 self.requested_window_start(evaluator, params)
                             },
                             attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
-                        )
-                        .start
+                        );
+                        start_recentered = resolved.recentered;
+                        resolved.start
                     }
                 }),
             ViewportResolutionPhase::Measure(measurement) => {
@@ -11944,7 +11966,8 @@ impl LayoutEngine {
             ViewportResolutionPhase::ContinuationSnap(measurement) => {
                 ResolvedWindowStart::from_layout_charpos(measurement.probe_start().get())
             }
-            ViewportResolutionPhase::Commit(window_start) => *window_start,
+            ViewportResolutionPhase::Commit(window_start)
+            | ViewportResolutionPhase::Recenter(window_start) => *window_start,
         };
         let resolved_params;
         let force_full_presentation = self.fonts.is_visible()
@@ -12821,7 +12844,8 @@ impl LayoutEngine {
             ViewportResolutionPhase::Measure(measurement) => Some(measurement.clone()),
             ViewportResolutionPhase::Resolve
             | ViewportResolutionPhase::ContinuationSnap(_)
-            | ViewportResolutionPhase::Commit(_) => None,
+            | ViewportResolutionPhase::Commit(_)
+            | ViewportResolutionPhase::Recenter(_) => None,
         })
         .with_tall_point_row_scroll_mode(
             crate::display_text_window_row_lifecycle::TallPointRowScrollMode {
@@ -12836,6 +12860,7 @@ impl LayoutEngine {
                 start_moved: tall_point_row_settled
                     || tall_point_row_initial_extra != 0
                     || resolved_window_start.get() != orig_params.window_start,
+                start_recentered: start_recentered && !params.is_minibuffer(),
             },
         )
         .with_full_walk_retained_chrome(full_walk_retained_chrome);
@@ -13863,7 +13888,7 @@ impl LayoutEngine {
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
                     params: retry_params,
                     remaining_visibility_retries: next_visibility_retries,
-                    viewport_resolution: ViewportResolutionPhase::Commit(resolved_start),
+                    viewport_resolution: ViewportResolutionPhase::Recenter(resolved_start),
                     tall_point_row_settled: true,
                 }));
             }
@@ -13892,9 +13917,11 @@ impl LayoutEngine {
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
                     params: retry_params,
                     remaining_visibility_retries: remaining_visibility_retries.saturating_sub(1),
-                    viewport_resolution: ViewportResolutionPhase::Commit(
-                        ResolvedWindowStart::from_layout_charpos(window_start),
-                    ),
+                    viewport_resolution: if start_recentered {
+                        ViewportResolutionPhase::Recenter
+                    } else {
+                        ViewportResolutionPhase::Commit
+                    }(ResolvedWindowStart::from_layout_charpos(window_start)),
                     tall_point_row_settled,
                 }));
             }

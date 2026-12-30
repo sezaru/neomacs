@@ -1943,6 +1943,7 @@ impl BufferSourceOutputSetup {
                             )
                             .with_wrap_mode(params.wrap_mode)
                             .with_max_row_chars(params.display_line_scan_budget_chars())
+                            .with_recentered_start(tall_point_row_scroll_mode.start_recentered)
                             .with_tall_point_row_context(TallPointRowScrollContext {
                                 default_line_height: geometry.char_height.round().max(1.0) as i64,
                                 scroll_step: params.scroll_step,

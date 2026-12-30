@@ -316,6 +316,51 @@ fn recentering_below_unwrapped_lines_takes_one_walk_and_centres_point() {
     );
 }
 
+/// GNU `recenter:` moves back from point by the height of half the window
+/// (`move_it_vertically_backward`, src/xdisp.c), whatever the rows hold.
+#[test]
+fn recentering_below_tall_lines_puts_point_in_the_middle() {
+    for (tall, policy) in [
+        (vec![2, 3], 0),
+        (vec![2, 3], 10),
+        (vec![7, 8, 9, 10], 0),
+        (vec![7, 8, 9, 10], 10),
+        (vec![6, 7, 8, 9, 10, 11, 12, 13], 10),
+        (vec![12, 13], 10),
+    ] {
+        for from in ["(point-min)", "(point-max)"] {
+            let label = format!("{tall:?} lines above point are tall, from {from}, {policy}");
+            let (mut eval, frame, _buffer, window) =
+                incr_editing_frame(&"x\n".repeat(400), 640, 400);
+            eval.eval_str(&format!("(setq scroll-conservatively {policy})"))
+                .unwrap();
+            for above in &tall {
+                eval.eval_str(&format!(
+                    "(put-text-property {0} (1+ {0}) 'line-height 6.0)",
+                    (200 - above) * 2 + 2
+                ))
+                .unwrap();
+            }
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            for place in [from, "401"] {
+                eval.eval_str(&format!("(goto-char {place})")).unwrap();
+                engine.layout_frame_rust(&mut eval, frame);
+            }
+            let rows = text_rows(&eval, frame, window);
+            let start = window_start(&eval, frame, window);
+            let point_row = row_starting_at(&rows, 401)
+                .unwrap_or_else(|| panic!("{label}: point is not visible, start {start}"));
+            let line = rows[point_row].height;
+            let middle = (rows.last().unwrap().y + rows.last().unwrap().height - rows[0].y) / 2;
+            let above = rows[point_row].y - rows[0].y;
+            assert!(
+                (middle - 2 * line..middle + line).contains(&above),
+                "{label}: {above} pixels above point, the middle is {middle}, start {start}"
+            );
+        }
+    }
+}
+
 #[test]
 fn forced_start_above_wrapped_lines_moves_point_into_the_window() {
     // GNU `redisplay_window`'s force_start branch keeps a start set with

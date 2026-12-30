@@ -383,6 +383,8 @@ pub(crate) struct TallPointRowScrollMode {
     pub(crate) initial_extra_scroll_margin_lines: i64,
     /// Whether this redisplay has moved the window start.
     pub(crate) start_moved: bool,
+    /// Whether it counted lines from point for it, to put point in the middle.
+    pub(crate) start_recentered: bool,
 }
 
 pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView> {
@@ -400,6 +402,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     scroll_margin: ScrollMargin,
     wrap_mode: LineWrapMode,
     max_row_chars: Option<usize>,
+    start_recentered: bool,
     tall_point_row_context: Option<TallPointRowScrollContext>,
     forward_viewport_measurement: Option<&'a ForwardViewportMeasurement>,
     buf_access: &'a RustBufferAccess<'buf, B>,
@@ -1003,6 +1006,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             scroll_margin,
             wrap_mode: LineWrapMode::Wrap,
             max_row_chars: None,
+            start_recentered: false,
             tall_point_row_context: None,
             forward_viewport_measurement,
             buf_access,
@@ -1030,6 +1034,14 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     #[inline]
     pub(crate) fn with_max_row_chars(mut self, chars: usize) -> Self {
         self.max_row_chars = Some(chars);
+        self
+    }
+
+    /// The window starts a number of lines above point that would put it in the
+    /// middle if all of them had the default height.
+    #[inline]
+    pub(crate) fn with_recentered_start(mut self, recentered: bool) -> Self {
+        self.start_recentered = recentered;
         self
     }
 
@@ -1098,6 +1110,14 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         } else {
             ViewportDecision::Keep
         };
+        let scroll_down = self
+            .start_centering_by_height(point_lisp, point_beyond_visible_span)
+            .map_or(scroll_down, |window_start| ViewportDecision::Commit {
+                window_start:
+                    crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
+                        window_start,
+                    ),
+            });
         let point_row_may_be_cut_off = self
             .tall_point_row_context
             .is_some_and(|ctx| ctx.point_row_may_be_cut_off);
@@ -1465,6 +1485,42 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             }
         }
         (idx > 0).then_some(idx)
+    }
+
+    /// A later start when taller rows, such as lines with an image, pushed point
+    /// down that was to be in the middle. Point that is still below the window
+    /// needs more than one step.
+    fn start_centering_by_height(
+        &self,
+        point: LispCharPos1,
+        point_beyond_visible_span: bool,
+    ) -> Option<i64> {
+        if !self.start_recentered || matches!(self.scroll_policy, ScrollPolicy::Unlimited) {
+            return None;
+        }
+        let line_height = self.tall_point_row_context?.default_line_height;
+        let middle = self.text_area_top.saturating_add(self.text_area_bottom) / 2;
+        let point_row = self.rows.iter().position(|row| {
+            row.start_buffer_pos
+                .zip(row.end_buffer_pos)
+                .is_some_and(|(start, end)| start <= point && point <= end)
+        });
+        let top_row = match point_row {
+            Some(row) if self.rows[row].y >= middle.saturating_add(line_height) => {
+                self.measured_recenter_top_row(row, 0)?
+            }
+            None if point_beyond_visible_span => self
+                .rows
+                .iter()
+                .rposition(|row| row.y <= middle)
+                .unwrap_or(0)
+                .max(1),
+            _ => return None,
+        };
+        self.rows[..top_row.min(self.rows.len())]
+            .last()
+            .and_then(row_next_window_start_charpos)
+            .filter(|start| *start > self.window_start)
     }
 
     /// Whether the text between the laid-out rows and point holds a line too
