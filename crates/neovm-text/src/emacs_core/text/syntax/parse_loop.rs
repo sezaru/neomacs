@@ -247,6 +247,10 @@ impl ScanMode for SafePositionRecorder<'_> {
     }
 }
 
+/// The pending atom of a scan whose OLDSTATE ended after a quote character: GNU
+/// enters at `startquoted`, so the atom has no known start.
+pub(super) const ATOM_FROM_QUOTED: i64 = -1;
+
 /// Run the scan loop from `entry` to `to_char` (absolute, 0-based, already
 /// clamped to the accessible region by the caller).
 ///
@@ -384,11 +388,14 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
     let mut idx = 0;
     let mut comment_exit = ParseCommentExit::RangeBoundary;
 
-    let finish_atom = |state: &mut PartialParseState, atom_start: &mut Option<i64>| {
-        if let Some(start) = atom_start.take() {
-            state.finish_current_level_sexp(start);
-        }
-    };
+    let finish_atom =
+        |state: &mut PartialParseState, atom_start: &mut Option<i64>| match atom_start.take() {
+            None => {}
+            start => {
+                state.interrupt_atom(start);
+                state.finish_level_sexp();
+            }
+        };
 
     // GNU `scan_sexps_forward` enters its loop through `in_2char_comment_start`
     // (src/syntax.c:3265): a parse RESUMED from an OLDSTATE whose element 10
@@ -527,6 +534,8 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                         comment_exit = ParseCommentExit::StoppedAtEntry;
                         break;
                     }
+                } else if state.in_string.is_none() {
+                    atom_start = Some(ATOM_FROM_QUOTED);
                 }
                 continue;
             }
@@ -769,7 +778,7 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                 // The jump from GNU's `symstarted` into `atcomment` bypasses
                 // `symdone`; the interrupted atom is neither pending nor a
                 // completed sexp after the comment scan.
-                atom_start = None;
+                state.interrupt_atom(atom_start.take());
             }
             state.in_comment = Some(ParseCommentState::Syntax { depth: 1, flavor });
             state.comment_or_string_start = Some(pos1);
@@ -783,7 +792,26 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
             continue;
         }
 
+        let atom_class = matches!(
+            class,
+            SyntaxClass::Escape
+                | SyntaxClass::CharQuote
+                | SyntaxClass::Word
+                | SyntaxClass::Symbol
+                | SyntaxClass::Quote
+        );
+        let in_atom = atom_start.is_some() && atom_class;
+
+        // GNU's outer loop skips a character with the prefix flag whatever its
+        // class; inside `symstarted` only the class counts.
+        if flags.contains(SyntaxFlags::PREFIX) && !in_atom {
+            finish_atom(&mut state, &mut atom_start);
+            idx += 1;
+            continue;
+        }
+
         if stop_before
+            && !in_atom
             && matches!(
                 class,
                 SyntaxClass::Escape
@@ -805,14 +833,7 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
         // and char-quote must therefore NOT finish the pending atom here —
         // doing so wrongly promoted an escaped run to a completed sexp (the
         // `\(a\)` / `a\(b\)c` divergence).
-        if !matches!(
-            class,
-            SyntaxClass::Word
-                | SyntaxClass::Symbol
-                | SyntaxClass::Quote
-                | SyntaxClass::Escape
-                | SyntaxClass::CharQuote
-        ) {
+        if !atom_class {
             finish_atom(&mut state, &mut atom_start);
         }
 
@@ -904,7 +925,7 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                         from_char + idx,
                         to_char,
                     ) {
-                        atom_start = None;
+                        state.interrupt_atom(atom_start.take());
                         idx += 1;
                         if commentstop != CommentStopMode::None {
                             comment_exit = ParseCommentExit::StoppedAtEntry;

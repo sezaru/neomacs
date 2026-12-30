@@ -7879,6 +7879,22 @@ impl PartialParseState {
         level.prev = Some(start);
     }
 
+    /// GNU `curlevel->prev = curlevel->last`.
+    fn finish_level_sexp(&mut self) {
+        let level = self.current_level_mut();
+        level.prev = level.last;
+    }
+
+    /// Leave a pending atom without completing it: the level keeps its start,
+    /// which the next close paren or string end reports.
+    fn interrupt_atom(&mut self, start: Option<i64>) {
+        if let Some(start) = start
+            && start != parse_loop::ATOM_FROM_QUOTED
+        {
+            self.current_level_mut().last = Some(start);
+        }
+    }
+
     fn finish_string(&mut self) {
         if !self.in_string_from_oldstate
             && let Some(start) = self.comment_or_string_start

@@ -1273,3 +1273,36 @@ fn point(ctx: &mut Context) -> i64 {
 fn goto(ctx: &mut Context, pos: i64) {
     call(ctx, "goto-char", vec![fixnum(pos)]);
 }
+
+#[test]
+fn parse_state_follows_prefix_flags_and_split_atoms() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (let ((table (make-syntax-table)))
+    (dolist (entry '((?a . "w p") (?b . "_ p") (?p . "( p") (?s . "\" p") (?e . "\\")
+                     (?x . "/") (?- . ". 1") (?+ . ". 2") (?\n . ">") (?\( . "()") (?\) . ")(")))
+      (modify-syntax-entry (car entry) (cdr entry) table))
+    (set-syntax-table table)
+    (mapcar
+     (lambda (c)
+       (erase-buffer)
+       (insert (car c))
+       (mapcar
+        (lambda (args)
+          (list (condition-case err (apply #'parse-partial-sexp args) (error err)) (point)))
+        (cdr c)))
+     '(("a c" (1 2) (1 4))
+       ("ac d" (1 5) (1 5 nil t))
+       ("cab d" (1 5) (1 4) (1 6 nil t))
+       (" pcs d(a)" (1 10) (1 5) (1 10 1))
+       ("(c ed) b" (1 5) (5 7 nil nil (1 1 2 nil nil t 0 nil nil (1) nil)) (5 6 nil t (1 1 2 nil nil t 0 nil nil (1) nil)) (4 7 nil nil (1 1 nil nil nil nil 0 nil nil (1) nil)))
+       ("ed cd " (2 7 nil nil (0 nil nil nil nil t 0 nil nil nil nil)) (2 7 nil t (0 nil nil nil nil t 0 nil nil nil nil)))
+       ("cc-+ f\n ) d" (1 9) (1 10) (1 12))
+       ("cx-+ f\n ) d" (1 9) (1 10) (1 12))))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((((0 nil nil nil nil nil 0 nil nil nil nil) 2) ((0 nil 3 nil nil nil 0 nil nil nil nil) 4)) (((0 nil 4 nil nil nil 0 nil nil nil nil) 5) ((0 nil nil nil nil nil 0 nil nil nil nil) 2)) (((0 nil 1 nil nil nil 0 nil nil nil nil) 5) ((0 nil 1 nil nil nil 0 nil nil nil nil) 4) ((0 nil nil nil nil nil 0 nil nil nil nil) 1)) (((0 nil 7 nil nil nil 0 nil nil nil nil) 10) ((0 nil 3 nil nil nil 0 nil nil nil nil) 5) ((1 7 nil nil nil nil 0 nil nil (7) nil) 8)) (((1 1 2 nil nil t 0 nil nil (1) 9) 5) ((0 nil 1 nil nil nil 0 nil nil nil nil) 7) ((1 1 nil nil nil nil 1 nil nil (1) nil) 6) ((0 nil 1 nil nil nil 0 nil nil nil nil) 7)) (((0 nil 4 nil nil nil 0 nil nil nil nil) 7) ((0 nil nil nil nil nil 0 nil nil nil nil) 4)) (((0 nil 1 nil nil nil 0 nil nil nil nil) 9) ((-1 nil 1 nil nil nil -1 nil nil nil nil) 10) ((-1 nil 11 nil nil nil -1 nil nil nil nil) 12)) (((0 nil nil nil nil nil 0 nil nil nil nil) 9) ((-1 nil 1 nil nil nil -1 nil nil nil nil) 10) ((-1 nil 11 nil nil nil -1 nil nil nil nil) 12)))"
+    );
+}
