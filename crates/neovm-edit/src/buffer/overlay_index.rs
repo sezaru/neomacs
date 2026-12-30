@@ -2610,10 +2610,10 @@ impl OverlayIndex {
         if range.is_empty() {
             return Vec::new();
         }
-        let (exceptions, starts_contract) = self.deletion_exceptions(range);
+        let exceptions = self.deletion_exceptions(range);
         let rebuild =
             exceptions.len() >= REBUILD_AFTER_DELETE_MIN && exceptions.len() * 2 >= self.len();
-        self.adjust_exceptions_for_delete(range, exceptions, starts_contract, rebuild)
+        self.adjust_exceptions_for_delete(range, exceptions, rebuild)
     }
 
     /// `rebuild` lays the interval tree out again in one pass, instead of
@@ -2623,7 +2623,6 @@ impl OverlayIndex {
         &mut self,
         range: EmacsByteRange,
         mut exceptions: SmallVec<[Value; 8]>,
-        starts_contract: bool,
         rebuild: bool,
     ) -> Vec<OverlayEditEffect> {
         let mut entries: Vec<(Value, EmacsByteRange)> = if rebuild {
@@ -2632,9 +2631,7 @@ impl OverlayIndex {
             Vec::new()
         };
         // A containing overlay with an unchanged start can update its end
-        // in place. An existing START tie also stays in place when no starts
-        // contract; otherwise it participates in the one ranked restore pass.
-        // Text remains after END, so these in-place cases cannot evaporate.
+        // in place. Text remains after END, so it cannot evaporate.
         // The endpoint suffix shift below moves their end endpoints.
         let delta = EmacsByteDelta::deletion(range.len());
         let mut shrunk_effects = SmallVec::<[(Value, EmacsByteRange); 4]>::new();
@@ -2642,9 +2639,7 @@ impl OverlayIndex {
             let Some(old) = self.range(*overlay) else {
                 return true;
             };
-            if (old.start() < range.start() || (!starts_contract && old.start() == range.start()))
-                && old.end() > range.end()
-            {
+            if old.start() <= range.start() && old.end() > range.end() {
                 shrunk_effects.push((*overlay, old));
                 false
             } else {
@@ -2688,26 +2683,25 @@ impl OverlayIndex {
 
         // Candidates were captured in the original ascending query order,
         // which equals GNU structural in-order. itree_delete_gap (itree.c:1173)
-        // preserves that order. Assign fresh descending B+ attachment keys
-        // during this one restore loop, only when distinct starts collapse.
-        // START and END boundary records are included in that same snapshot.
-        let collapsed_count = detached
-            .iter()
-            .filter(|(_, old, _)| old.start() >= range.start())
-            .count();
-        let mut collapsed_orders = (starts_contract && !rebuild).then(|| {
+        // preserves that order, so the overlays that contract into START come
+        // after all those already there.
+        let mut contracted_orders = (!rebuild).then(|| {
+            let contracted = detached
+                .iter()
+                .filter(|(_, old, _)| old.start() > range.start())
+                .count();
             self.intervals
                 .write()
-                .reserve_attachment_orders(collapsed_count)
+                .reserve_trailing_attachment_orders(contracted)
                 .rev()
         });
         let mut evaporated = SmallVec::<[OverlayIdentity; 8]>::new();
         let mut evaporated_summaries = SmallVec::<[OverlayDirectPropertySummary; 4]>::new();
         let mut restored = SmallVec::<[(Value, EmacsByteRange); 8]>::new();
         for &(overlay, old_range, mut attachment_order) in &detached {
-            if old_range.start() >= range.start() {
-                if let Some(orders) = &mut collapsed_orders {
-                    attachment_order = orders.next().expect("reserved collapsed-start rank");
+            if old_range.start() > range.start() {
+                if let Some(orders) = &mut contracted_orders {
+                    attachment_order = orders.next().expect("reserved contracted-start rank");
                 }
             }
             #[cfg(test)]
@@ -2825,27 +2819,23 @@ impl OverlayIndex {
     /// Capture deletion candidates in original structural order, including
     /// overlays beginning exactly at END that contract into the START group.
     /// An overlay that ends at START keeps its place and its rank and is left
-    /// out, unless it evaporates or takes part in the START group.
+    /// out, unless it is empty and evaporates.
     /// Inline scratch is private to the owning buffer's exclusive mutation;
     /// ordinary small deletions allocate no ordering/candidate scratch.
-    fn deletion_exceptions(&self, range: EmacsByteRange) -> (SmallVec<[Value; 8]>, bool) {
+    fn deletion_exceptions(&self, range: EmacsByteRange) -> SmallVec<[Value; 8]> {
         let mut exceptions = SmallVec::<[Value; 8]>::new();
-        let mut starts_contract = false;
         self.intervals.read().records().for_each_match(
             IntervalDeletionQuery::new(range),
             |record| {
-                starts_contract |= record.range().start() > range.start();
-                exceptions.push(record.overlay());
+                let old = record.range();
+                if old.end() != range.start()
+                    || (old.is_empty() && evaporates_when_empty(record.overlay()))
+                {
+                    exceptions.push(record.overlay());
+                }
             },
         );
-        exceptions.retain(|overlay: &mut Value| {
-            self.range(*overlay).is_none_or(|old| {
-                old.end() != range.start()
-                    || (old.start() == range.start()
-                        && (starts_contract || evaporates_when_empty(*overlay)))
-            })
-        });
-        (exceptions, starts_contract)
+        exceptions
     }
 
     fn take_for_text_edit(&mut self, overlay: Value) -> Option<(EmacsByteRange, u64)> {

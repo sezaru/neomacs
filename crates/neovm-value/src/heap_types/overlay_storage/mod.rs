@@ -328,14 +328,21 @@ impl OrderedTreeQuery<IntervalRecord> for IntervalBPlusQuery {
 pub struct IntervalBPlusTree {
     records: OrderedShiftTree<IntervalRecord>,
     next_attachment_order: u64,
+    /// Every rank handed out is at least this one.
+    lowest_attachment_order: u64,
 }
+
+/// Ranks grow from here for new overlays, which come first among equal
+/// starts, and shrink from here for those that have to come last.
+const FIRST_ATTACHMENT_ORDER: u64 = 1 << 63;
 
 impl IntervalBPlusTree {
     #[doc(hidden)]
     pub fn new() -> Self {
         Self {
             records: OrderedShiftTree::new(),
-            next_attachment_order: 0,
+            next_attachment_order: FIRST_ATTACHMENT_ORDER,
+            lowest_attachment_order: FIRST_ATTACHMENT_ORDER,
         }
     }
 
@@ -348,10 +355,11 @@ impl IntervalBPlusTree {
             .map(|(index, (overlay, range))| IntervalRecord {
                 key: IntervalKey {
                     start: range.start(),
-                    attachment_order: match order {
-                        OverlayBatchOrder::AttachmentSequence => index,
-                        OverlayBatchOrder::AscendingQueryOrder => last_attachment_order - index,
-                    } as u64,
+                    attachment_order: FIRST_ATTACHMENT_ORDER
+                        + match order {
+                            OverlayBatchOrder::AttachmentSequence => index,
+                            OverlayBatchOrder::AscendingQueryOrder => last_attachment_order - index,
+                        } as u64,
                 },
                 identity: OverlayIdentity::of(*overlay),
                 range: *range,
@@ -360,20 +368,21 @@ impl IntervalBPlusTree {
             .collect();
         Self {
             records: OrderedShiftTree::from_records(records),
-            next_attachment_order: entries.len() as u64,
+            next_attachment_order: FIRST_ATTACHMENT_ORDER + entries.len() as u64,
+            lowest_attachment_order: FIRST_ATTACHMENT_ORDER,
         }
     }
 
-    /// Reserve call-local ranks under the buffer owner's exclusive mutation.
-    /// Reversing this range preserves ascending structural order within new
-    /// equal-start groups, with no per-overlay path allocation or second move.
+    /// Ranks below every rank in use, for overlays that move to a start and
+    /// come after those already there. Handing them out from the end keeps the
+    /// ascending structural order among the moved ones.
     #[doc(hidden)]
-    pub fn reserve_attachment_orders(&mut self, count: usize) -> std::ops::Range<u64> {
-        let first = self.next_attachment_order;
-        self.next_attachment_order = first
-            .checked_add(count as u64)
+    pub fn reserve_trailing_attachment_orders(&mut self, count: usize) -> std::ops::Range<u64> {
+        let end = self.lowest_attachment_order;
+        self.lowest_attachment_order = end
+            .checked_sub(count as u64)
             .expect("overlay attachment order exhausted");
-        first..self.next_attachment_order
+        self.lowest_attachment_order..end
     }
 
     #[doc(hidden)]

@@ -112,9 +112,9 @@ fn a_new_layout_after_a_deletion_equals_moving_each_overlay() {
                     if step % 3 == 0 {
                         index.publish_endpoints();
                     }
-                    let (exceptions, starts_contract) = index.deletion_exceptions(deleted);
+                    let exceptions = index.deletion_exceptions(deleted);
                     index
-                        .adjust_exceptions_for_delete(deleted, exceptions, starts_contract, rebuild)
+                        .adjust_exceptions_for_delete(deleted, exceptions, rebuild)
                         .into_iter()
                         .map(|effect| match effect {
                             OverlayEditEffect::Resized { overlay, range } => {
@@ -231,4 +231,51 @@ fn deleting_after_overlays_that_end_at_the_place_leaves_them_alone() {
     assert_eq!(index.range(around), Some(range(2, 25)));
     assert_eq!(identity_order(&index), order);
     index.assert_invariants();
+}
+
+#[test]
+fn an_overlay_that_shrinks_to_the_place_goes_behind_those_already_there() {
+    crate::test_utils::init_test_tracing();
+    let mut index = OverlayIndex::new();
+    for _ in 0..200 {
+        assert!(index.attach(overlay(10, 10), range(10, 10)));
+    }
+    let longer = overlay(10, 40);
+    let before_line = overlay(10, 11);
+    assert!(index.attach(longer, range(10, 40)));
+    assert!(index.attach(before_line, range(10, 11)));
+    let lines: Vec<_> = (0..5)
+        .map(|line| {
+            let place = (12 + line * 4, 15 + line * 4);
+            let value = overlay(place.0, place.1);
+            assert!(index.attach(value, range(place.0, place.1)));
+            value
+        })
+        .collect();
+    let order = identity_order(&index);
+    index
+        .intervals
+        .read()
+        .records()
+        .reset_membership_mutation_count();
+    for _ in 0..6 {
+        index.adjust_for_text_edit(OverlayTextEdit::Delete {
+            range: range(10, 14),
+        });
+        index.assert_invariants();
+        assert_eq!(identity_order(&index), order);
+    }
+    assert!(
+        index.intervals.read().records().membership_mutation_count() <= 24,
+        "only the overlays that shrink move"
+    );
+    assert!(
+        lines
+            .into_iter()
+            .all(|line| index.range(line) == Some(range(10, 10)))
+    );
+    assert_eq!(index.range(longer), Some(range(10, 16)));
+    let newest = overlay(10, 10);
+    assert!(index.attach(newest, range(10, 10)));
+    assert_eq!(identity_order(&index)[0], newest.bits());
 }
