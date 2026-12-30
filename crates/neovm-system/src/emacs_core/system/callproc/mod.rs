@@ -740,188 +740,126 @@ fn insert_process_output_in_state(
     )
 }
 
-fn write_output_target_in_state(
-    eval: &mut neovm_eval::emacs_core::eval::Context,
-    target: &OutputTarget<EncodedSubprocessPath>,
-    decoding: &mut ProcessOutputDecoding,
-    decoder: &mut neovm_text::encoding::CodingDecoderState,
-    output: &[u8],
-    append: bool,
-) -> Result<(), Flow> {
-    match target {
-        OutputTarget::Discard => Ok(()),
-        OutputTarget::Buffer(destination) => {
-            // Only the BUFFER destination decodes.  GNU hands a `(:file NAME)`
-            // destination straight to the child as its stdout fd
-            // (src/callproc.c:570), so those bytes are never converted.
-            // `decode_coding_c_string` detects before it decodes
-            // (src/coding.c:8129-8130), so `Fcall_process` sees the same
-            // re-basing an asynchronous process does: measured under GNU
-            // 31.0.90, `(let ((coding-system-for-read 'undecided))
-            // (call-process "sh" nil t nil "-c" "printf 'caf\\303\\251\\r\\n'"))`
-            // leaves `last-coding-system-used' at `utf-8-dos'.
-            // And then decodes through `decode_coding_c_string`
-            // (src/callproc.c:856) -- the same macro, and so the same
-            // `decode_coding_object`, that `make-process` and
-            // `decode-coding-string` reach.  `Fcall_process` binds
-            // `inhibit-modification-hooks` around it (:850) because its decode
-            // writes straight into the destination buffer; this one produces a
-            // string and the insertion below runs the change hooks GNU's
-            // `signal_after_change` (:884) runs.
-            //
-            // An EMPTY run is not decoded at all: `if (!nread) ;`
-            // (src/callproc.c:835) is the first arm of the three-way branch, so
-            // no decoder and no `:post-read-conversion` runs for it.  That
-            // matters here in a way it does not in GNU, because GNU reads the
-            // child's stdout and stderr through ONE descriptor when DESTINATION
-            // is `t` (`fd_error = fd_output`) while this route captures them
-            // separately and would otherwise offer the second, usually empty,
-            // one to the decoder as well -- measured, a `call-process` under a
-            // coding system with a `:post-read-conversion` runs the hook once
-            // in GNU and would have run it twice here.
-            // `Vlast_coding_system_used = CODING_ID_NAME (process_coding.id)`
-            // (src/callproc.c:913).  It sits inside the branch that READ the
-            // child's output into a buffer, so a `(:file ...)` or discarded
-            // destination -- where GNU never opens fd0 -- leaves the variable
-            // alone; measured under GNU 31.0.90, `(call-process "sh" nil nil
-            // nil "-c" "printf 'a\\r\\n'")` does not move it.  The name is the
-            // one `detect_coding` and `decode_eol` left in `coding->id`, so an
-            // undecided coding system reports the character code detection
-            // chose and the subsidiary the end-of-line scan chose.
-            // It is assigned once, AFTER the read loop, from whatever the
-            // last decode left in `coding->id` -- so an EMPTY run, which never
-            // reached a decoder, reports the name the previous one resolved to
-            // rather than reverting to the unresolved one.
-            let decoded = if output.is_empty() {
-                None
-            } else {
-                // No read was decoded for an empty capture, so it must not
-                // perform detection either. In particular, an empty stderr
-                // capture must retain stdout's identity-only BOM selection.
-                let inhibit_null = eval
-                    .forwarded_variable_value(intern("inhibit-null-byte-detection"))
-                    .unwrap_or(Value::NIL)
-                    .is_truthy();
-                let resolved = decoding.detected(
-                    &eval.coding_systems(),
-                    output,
-                    // The whole of this route's output is in hand, which is
-                    // GNU's state when it sets `CODING_MODE_LAST_BLOCK` at the
-                    // end of `Fcall_process`'s read loop (src/callproc.c:796).
-                    neovm_text::emacs_core::coding::SourceBlock::Last,
-                    eval.symbol_mode(),
-                    inhibit_null,
-                );
-                // These are Neomacs's completed captured blocks, so no more
-                // bytes can complete a character in this block. GNU decodes
-                // incrementally in its read loop and keeps one coding struct
-                // throughout; retain its decoder continuation between our
-                // stdout/stderr deliveries too.
-                Some(resolved.decode_in_context(
-                    eval,
-                    output,
-                    decoder,
-                    neovm_text::emacs_core::coding::SourceBlock::Last,
-                )?)
-            };
-            let used = decoded.as_ref().map_or_else(
-                || match *decoding {
-                    ProcessOutputDecoding::Bytes(name)
-                    | ProcessOutputDecoding::Coding(name)
-                    | ProcessOutputDecoding::Detect(name) => name,
-                },
-                |run| run.coding_used(),
-            );
-            eval.set_variable("last-coding-system-used", Value::from_sym_id(used.symbol()));
-            // Both rewrites are IN PLACE on `coding->id`, and `Fcall_process`
-            // reads the child's stdout and stderr through that one
-            // `struct coding_system` -- when DESTINATION is `t` they are
-            // literally the same file descriptor (`fd_error = fd_output`,
-            // src/callproc.c).  So a character code and an end-of-line type
-            // resolved by the first run decode the rest of the child's output
-            // too, and the reported name does not fall back to the unresolved
-            // one for a second, possibly EMPTY, run.
-            //
-            // Re-classifying rather than assuming `Coding` is what keeps the
-            // faithful case: a first run of pure ASCII leaves `undecided`,
-            // which STILL requires detection, so the second run detects on its
-            // own bytes exactly as GNU's does.
-            *decoding = ProcessOutputDecoding::for_runtime(&eval.coding_systems(), used);
-            match decoded {
-                Some(run) => insert_process_output_in_state(eval, destination, &run.text),
-                None => Ok(()),
-            }
-        }
-        OutputTarget::File(path) => {
-            // GNU opens the `(:file DEST)` output file at spawn time with
-            // O_CREAT|O_TRUNC and reports a failure as
-            // `report_file_errno ("Opening process output file", output_file, ...)`
-            // (callproc.c:570/591) — the DATA list carries the filename and a bare
-            // strerror.  neomacs writes the captured output here instead, but mirrors
-            // GNU's operation string + filename so the signalled error data matches.
-            let file_error = |e: std::io::Error| {
-                super::process::signal_process_file_error(
-                    "Opening process output file",
-                    Value::heap_string(path.name.clone()),
-                    e,
-                )
-            };
-            let path_buf = &path.path;
-            if append {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "Elisp process output file. GNU writes the bytes the process produced to the path the user named."
-                )]
-                let mut file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path_buf)
-                    .map_err(file_error)?;
-                file.write_all(output).map_err(file_error)
-            } else {
-                neomacs_atomic_publish::gnu_user_file_write(path_buf, output).map_err(file_error)
-            }
-        }
-    }
+/// The child's standard output and error, opened before it starts, and the
+/// editor's end of the pipe when a buffer receives the output.
+struct ChildOutputs {
+    stdout: ChildStdio,
+    stderr: ChildStdio,
+    capture: Option<os_pipe::PipeReader>,
 }
 
-fn route_captured_output_in_state(
-    eval: &mut neovm_eval::emacs_core::eval::Context,
+/// GNU `call_process` gives the child one descriptor for both streams unless
+/// DESTINATION separates them (`fd_error = fd_output`), which keeps the output
+/// in the order it was written.  Discarded output goes to the null device: a
+/// pipe would make the caller wait for every process the child leaves behind.
+fn open_child_outputs(
     destination: &DestinationSpec<EncodedSubprocessPath>,
+) -> Result<ChildOutputs, Flow> {
+    let share = |file: &std::fs::File| {
+        file.try_clone().map_err(|error| {
+            super::process::signal_process_io("Creating process pipe", None, error)
+        })
+    };
+    let mut capture = None;
+    let stdout = match &destination.stdout {
+        _ if destination.no_wait => None,
+        OutputTarget::Discard => None,
+        OutputTarget::File(path) => {
+            Some(open_child_output_file(path, "Opening process output file")?)
+        }
+        OutputTarget::Buffer(_) => {
+            let (reader, writer) = crate::emacs_core::cloexec_pipe::os_pipe().map_err(|error| {
+                super::process::signal_process_io("Creating process pipe", None, error)
+            })?;
+            capture = Some(reader);
+            match ChildStdio::from(writer) {
+                ChildStdio::File(file) => Some(file),
+                _ => None,
+            }
+        }
+    };
+    let stderr = match &destination.stderr {
+        StderrTarget::Discard => None,
+        StderrTarget::ToStdoutTarget => stdout.as_ref().map(share).transpose()?,
+        StderrTarget::File(path) => Some(open_child_output_file(path, "Cannot redirect stderr")?),
+    };
+    let stdio = |file: Option<std::fs::File>| file.map_or(ChildStdio::Null, ChildStdio::from);
+    Ok(ChildOutputs {
+        stdout: stdio(stdout),
+        stderr: stdio(stderr),
+        capture,
+    })
+}
+
+fn open_child_output_file(
+    path: &EncodedSubprocessPath,
+    action: &str,
+) -> Result<std::fs::File, Flow> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Elisp process output file: the child writes its bytes to the path the user named."
+    )]
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&path.path)
+        .map_err(|error| {
+            super::process::signal_process_file_error(
+                action,
+                Value::heap_string(path.name.clone()),
+                error,
+            )
+        })
+}
+
+/// Decode what the child wrote and insert it into the destination buffer.
+///
+/// GNU does all of this only after it read something into a buffer
+/// (src/callproc.c:796-913): output that goes to a file or nowhere leaves
+/// `last-coding-system-used` alone, and output that stays empty reaches no
+/// decoder, so no `:post-read-conversion` runs, but still reports the coding
+/// system by name.
+fn insert_captured_output_in_state(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    destination: &BufferOutputTarget,
     decoding: ProcessOutputDecoding,
-    stdout: &[u8],
-    stderr: &[u8],
+    output: &[u8],
 ) -> Result<(), Flow> {
-    // ONE decoding for the whole call, carried by value from here down, because
-    // GNU has one `struct coding_system` for the whole call.
-    let mut decoding = decoding;
     let mut decoder = neovm_text::encoding::CodingDecoderState::default();
-    write_output_target_in_state(
-        eval,
-        &destination.stdout,
-        &mut decoding,
-        &mut decoder,
-        stdout,
-        false,
-    )?;
-    match &destination.stderr {
-        StderrTarget::Discard => Ok(()),
-        StderrTarget::ToStdoutTarget => write_output_target_in_state(
+    let decoded = if output.is_empty() {
+        None
+    } else {
+        let inhibit_null = eval
+            .forwarded_variable_value(intern("inhibit-null-byte-detection"))
+            .unwrap_or(Value::NIL)
+            .is_truthy();
+        let resolved = decoding.detected(
+            &eval.coding_systems(),
+            output,
+            neovm_text::emacs_core::coding::SourceBlock::Last,
+            eval.symbol_mode(),
+            inhibit_null,
+        );
+        Some(resolved.decode_in_context(
             eval,
-            &destination.stdout,
-            &mut decoding,
+            output,
             &mut decoder,
-            stderr,
-            true,
-        ),
-        StderrTarget::File(path) => write_output_target_in_state(
-            eval,
-            &OutputTarget::File(path.clone()),
-            &mut decoding,
-            &mut decoder,
-            stderr,
-            false,
-        ),
+            neovm_text::emacs_core::coding::SourceBlock::Last,
+        )?)
+    };
+    let used = decoded.as_ref().map_or_else(
+        || match decoding {
+            ProcessOutputDecoding::Bytes(name)
+            | ProcessOutputDecoding::Coding(name)
+            | ProcessOutputDecoding::Detect(name) => name,
+        },
+        |run| run.coding_used(),
+    );
+    eval.set_variable("last-coding-system-used", Value::from_sym_id(used.symbol()));
+    match decoded {
+        Some(run) => insert_process_output_in_state(eval, destination, &run.text),
+        None => Ok(()),
     }
 }
 
@@ -1022,68 +960,56 @@ fn run_process_command_in_state(
         .map(lisp_string_to_os_string)
         .collect::<Vec<OsString>>();
 
-    if destination_spec.no_wait {
-        let mut command = new_child_command(&program_os);
-        command.args(&cmd_args_os).stdout(ChildStdio::Null);
-        if let Some(dir) = &subprocess_dir {
-            command.current_dir(dir);
-        }
-        configure_subprocess_environment(eval, &mut command, subprocess_dir.as_deref());
-        configure_call_process_stdin(&mut command, stdin_file);
-        match &destination_spec.stderr {
-            StderrTarget::Discard | StderrTarget::ToStdoutTarget => {
-                command.stderr(ChildStdio::Null);
-            }
-            StderrTarget::File(path) => {
-                let path_buf = &path.path;
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "GNU file or process primitive: writes, copies, or moves the user-named destination with GNU semantics; not the artifact seam."
-                )]
-                let file = OpenOptions::new()
-                    .create(true)
-                    .truncate(true)
-                    .write(true)
-                    .open(path_buf)
-                    .map_err(|e| {
-                        super::process::signal_process_io("Writing process output", None, e)
-                    })?;
-                command.stderr(ChildStdio::from(file));
-            }
-        };
-
-        let mut child = command.spawn().map_err(|e| {
-            super::process::signal_process_io("Searching for program", None, e.into())
-        })?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        return Ok(Value::NIL);
-    }
-
+    let outputs = open_child_outputs(&destination_spec)?;
     let mut command = new_child_command(&program_os);
-    command
-        .args(&cmd_args_os)
-        .stdout(ChildStdio::Piped)
-        .stderr(ChildStdio::Piped);
+    command.args(&cmd_args_os);
     if let Some(dir) = &subprocess_dir {
         command.current_dir(dir);
     }
     configure_subprocess_environment(eval, &mut command, subprocess_dir.as_deref());
     configure_call_process_stdin(&mut command, stdin_file);
-    let child = command
+    run_configured_command(
+        eval,
+        command,
+        outputs,
+        &destination_spec,
+        operation_args,
+        "Reading process output",
+    )
+}
+
+/// Start the child, wait for it unless DESTINATION is an integer, and insert
+/// what it wrote.
+fn run_configured_command(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    mut command: ChildCommand,
+    outputs: ChildOutputs,
+    destination: &DestinationSpec<EncodedSubprocessPath>,
+    operation_args: &[Value],
+    error_context: &str,
+) -> EvalResult {
+    let mut child = command
+        .stdout(outputs.stdout)
+        .stderr(outputs.stderr)
         .spawn()
         .map_err(|e| super::process::signal_process_io("Searching for program", None, e.into()))?;
-    let output = wait_for_process_output(eval, child, "Reading process output")?;
-
-    let decoding = resolve_call_process_output_decoding(eval, operation_args, &destination_spec)?;
-    route_captured_output_in_state(
-        eval,
-        &destination_spec,
-        decoding,
-        &output.stdout,
-        &output.stderr,
-    )?;
+    if destination.no_wait {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(Value::NIL);
+    }
+    child.stdout = outputs
+        .capture
+        .and_then(|reader| match ChildStdio::from(reader) {
+            ChildStdio::File(file) => Some(file),
+            _ => None,
+        });
+    let output = wait_for_process_output(eval, child, error_context)?;
+    if let OutputTarget::Buffer(buffer) = &destination.stdout {
+        let decoding = resolve_call_process_output_decoding(eval, operation_args, destination)?;
+        insert_captured_output_in_state(eval, buffer, decoding, &output.stdout)?;
+    }
     Ok(call_process_status_value(output.status))
 }
 
@@ -1543,6 +1469,19 @@ fn builtin_call_process_region_impl(
     // signal from any of these leaves the DELETE above already applied, exactly
     // as in GNU.
     let program = neovm_eval::emacs_core::builtins::expect_lisp_string(&args[2])?.clone();
+    // GNU `Fcall_process_region` reshapes its arguments into `call_process`'s
+    // own vector — PROGRAM, the temp INFILE, BUFFER, DISPLAY, then ARGS
+    // (src/callproc.c:1149-1163) — and it is that vector which reaches
+    // `find-operation-coding-system`.  The temp file's name is an
+    // implementation detail neither GNU nor a coding callback can rely on, so
+    // this passes nil in its place.
+    let mut operation_args = vec![
+        args[2],
+        Value::NIL,
+        args.get(4).copied().unwrap_or(Value::NIL),
+        args.get(5).copied().unwrap_or(Value::NIL),
+    ];
+    operation_args.extend_from_slice(args.get(6..).unwrap_or(&[]));
     // Encode the trailing string ARGUMENTS through the write coding system
     // before destination handlers run, matching `builtin_call_process_impl` and
     // GNU `Fcall_process` (`src/callproc.c:405-440`).
@@ -1561,6 +1500,7 @@ fn builtin_call_process_region_impl(
     let mut roots = super::fileio::NativeFileRoots::enter(eval);
     roots.root_value(*destination);
     roots.root_string_properties(&program);
+    roots.root_value(args[2]);
     for arg in args.get(5..).unwrap_or(&[]) {
         roots.root_value(*arg);
     }
@@ -1599,86 +1539,24 @@ fn builtin_call_process_region_impl(
         .reopen()
         .map_err(|e| super::process::signal_process_io("Opening process input file", None, e))?;
 
-    if destination_spec.no_wait {
-        let mut command = new_child_command(&program_os);
-        if let Some(dir) = &subprocess_dir {
-            command.current_dir(dir);
-        }
-        subprocess_env.apply_to_child_command(&mut command);
-        command
-            .args(cmd_args.iter().map(lisp_string_to_os_string))
-            .stdin(ChildStdio::from(region_stdin))
-            .stdout(ChildStdio::Null);
-        match &destination_spec.stderr {
-            StderrTarget::Discard | StderrTarget::ToStdoutTarget => {
-                command.stderr(ChildStdio::Null);
-            }
-            StderrTarget::File(path) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "GNU file or process primitive: writes, copies, or moves the user-named destination with GNU semantics; not the artifact seam."
-                )]
-                let file = OpenOptions::new()
-                    .create(true)
-                    .truncate(true)
-                    .write(true)
-                    .open(&path.path)
-                    .map_err(|e| {
-                        super::process::signal_process_io("Writing process output", None, e)
-                    })?;
-                command.stderr(ChildStdio::from(file));
-            }
-        };
-
-        let mut child = command.spawn().map_err(|e| {
-            super::process::signal_process_io("Searching for program", None, e.into())
-        })?;
-
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-
-        return Ok(Value::NIL);
-    }
-
+    let outputs = open_child_outputs(&destination_spec)?;
     let mut command = new_child_command(&program_os);
     if let Some(dir) = &subprocess_dir {
         command.current_dir(dir);
     }
     subprocess_env.apply_to_child_command(&mut command);
-
-    let child = command
+    command
         .args(cmd_args.iter().map(lisp_string_to_os_string))
-        .stdin(ChildStdio::from(region_stdin))
-        .stdout(ChildStdio::Piped)
-        .stderr(ChildStdio::Piped)
-        .spawn()
-        .map_err(|e| super::process::signal_process_io("Searching for program", None, e.into()))?;
+        .stdin(ChildStdio::from(region_stdin));
 
-    let output = wait_for_process_output(eval, child, "Process error")?;
-
-    // GNU `Fcall_process_region` reshapes its arguments into `call_process`'s
-    // own vector — PROGRAM, the temp INFILE, BUFFER, DISPLAY, then ARGS
-    // (src/callproc.c:1149-1163) — and it is that vector which reaches
-    // `find-operation-coding-system`.  The temp file's name is an
-    // implementation detail neither GNU nor a coding callback can rely on, so
-    // this passes nil in its place.
-    let mut operation_args = vec![
-        Value::heap_string(program.clone()),
-        Value::NIL,
-        *destination,
-        args.get(5).copied().unwrap_or(Value::NIL),
-    ];
-    operation_args.extend_from_slice(args.get(6..).unwrap_or(&[]));
-    let decoding = resolve_call_process_output_decoding(eval, &operation_args, &destination_spec)?;
-    route_captured_output_in_state(
+    run_configured_command(
         eval,
+        command,
+        outputs,
         &destination_spec,
-        decoding,
-        &output.stdout,
-        &output.stderr,
-    )?;
-    Ok(call_process_status_value(output.status))
+        &operation_args,
+        "Process error",
+    )
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]

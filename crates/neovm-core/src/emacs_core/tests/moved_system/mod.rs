@@ -4,6 +4,10 @@
 //! Bodies, test names and assertions are byte-identical to the origin
 //! files; only `use` paths and module-path strings were rewritten.
 
+#[cfg(unix)]
+#[path = "emacs_core/system/callproc/tests/output_destination_test.rs"]
+mod callproc_tests_output_destination_test_rs;
+
 #[path = "emacs_core/system/callproc/tests/raw_bytes_test.rs"]
 mod callproc_tests_raw_bytes_test_rs;
 
