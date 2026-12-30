@@ -2118,6 +2118,7 @@ fn re_search_forward_with_state_posix_and_syntax_properties(
         pattern,
         compiled,
         context,
+        None,
         quit_ctrl,
     )
 }
@@ -2156,6 +2157,8 @@ impl BufferSearchContext {
 /// matches in the parsed direction, point and match data committed after
 /// each, GNU's failure handling after the last. COMPILED is the pattern the
 /// caller already looked up, or `None` to look PATTERN up in the matcher.
+/// Nothing is committed for a match attempt that sets CROSSED, the read of
+/// syntax past the frontier armed in MATCH_CONTEXT.
 #[allow(clippy::too_many_arguments)] // matching state stays explicit at the GNU-regexp boundary
 fn run_buffer_regexp_search(
     case_fold: bool,
@@ -2168,6 +2171,7 @@ fn run_buffer_regexp_search(
     pattern: &neovm_value::heap_types::LispString,
     compiled: Option<&neovm_text::emacs_core::regex_emacs::CompiledPattern>,
     context: BufferSearchContext,
+    crossed: Option<&std::cell::Cell<Option<neovm_edit::buffer::EmacsBytePos>>>,
     quit_ctrl: &mut super::regex::RegexQuitControl,
 ) -> EvalResult {
     let BufferSearchContext {
@@ -2242,7 +2246,7 @@ fn run_buffer_regexp_search(
             }
         };
 
-        if quit_ctrl.aborted() {
+        if quit_ctrl.aborted() || crossed.is_some_and(|crossed| crossed.get().is_some()) {
             return Ok(Value::NIL);
         }
 
@@ -2290,18 +2294,21 @@ fn run_buffer_regexp_search(
 /// -- because preparation may run `syntax-propertize` (Lisp), after which
 /// everything must be re-read.
 ///
-/// When no Lisp can run -- the pattern reads no buffer syntax, or
-/// `parse-sexp-lookup-properties` is nil, or `syntax-propertize--done`
-/// already covers the search's reach, or nothing defines
-/// `internal--syntax-propertize` -- this parses once, probes once, and
-/// matches with that. A pattern that reads no syntax also skips the
-/// `syntax-table` property resolver and the word-boundary tables, which the
-/// matcher would never consult.
+/// This parses once, probes once, and matches with that. A pattern that reads
+/// no syntax also skips the `syntax-table` property resolver and the
+/// word-boundary tables, which the matcher would never consult.
+///
+/// GNU's matcher extends `syntax-propertize--done` as it advances
+/// (`update_syntax_table_forward` -> `parse_sexp_propertize`); ours cannot run
+/// Lisp mid-match. So a search that may get past it stops at its first syntax
+/// read there, uncommitted; the text up to that read is propertized and the
+/// search starts over with everything re-read.
 ///
 /// `None`, having changed nothing observable, sends the call to the general
-/// path: the knob is off, REGEXP is not a string, COUNT is 0, or
-/// `syntax-propertize` may have to run. Errors come out in GNU's order and
-/// are the general path's own: argument checks, then the compile.
+/// path: the knob is off, REGEXP is not a string, COUNT is 0, or a search for
+/// more than one match may have to run `syntax-propertize`. Errors come out in
+/// GNU's order and are the general path's own: argument checks, then the
+/// compile.
 fn buffer_regexp_search_fast(
     eval: &mut super::eval::Context,
     args: &[Value],
@@ -2314,85 +2321,142 @@ fn buffer_regexp_search_fast(
     if !crate::emacs_core::eval::builtin_frontend_on() || !args[0].is_string() {
         return None;
     }
-    let context = match BufferSearchContext::current(&eval.edit.buffers, args, kind) {
-        Ok(context) => context,
-        Err(flow) => return Some(Err(flow)),
-    };
-    if context.opts.steps == 0 {
-        return None;
-    }
-    let compiled = {
+    // `syntax-propertize` goes `syntax-propertize-chunk-size` further by
+    // itself. An edit flushes what lies behind it, so in a loop that replaces
+    // each match anything more is work thrown away.
+    let mut lookahead = 0usize;
+    let mut previous_frontier = None;
+    let mut propertized_to_point = false;
+    loop {
+        let context = match BufferSearchContext::current(&eval.edit.buffers, args, kind) {
+            Ok(context) => context,
+            Err(flow) => return Some(Err(flow)),
+        };
+        if context.opts.steps == 0 {
+            return None;
+        }
+        let compiled = {
+            let pattern = expect_lisp_string(&args[0]).ok()?;
+            let buf = eval.edit.buffers.get(context.buffer)?;
+            match super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
+                buf,
+                pattern,
+                case_fold,
+                posix,
+                whitespace_regexp,
+                eval.symbol_mode(),
+            ) {
+                Ok((_, compiled)) => compiled,
+                Err(msg) => return Some(Err(regex_error_signal(msg))),
+            }
+        };
+        let honor = compiled.uses_syntax
+            && neovm_text::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval);
+        let mut frontier = None;
+        let mut reach = 0;
+        if honor {
+            let buf = eval.edit.buffers.get(context.buffer)?;
+            // 1-based point-max, the conservative target; a BOUND caps a
+            // forward search's reach at BOUND + 1, a backward search reaches
+            // point, or the character behind it when the regexp asks for that.
+            let accessible_target = buf.accessible_char_region().end().get() + 1;
+            let target = match context.opts.direction {
+                SearchDirection::Forward => context
+                    .opts
+                    .bound
+                    .map(|bound| buf.emacs_byte_pos_to_char_pos_clamped(bound).get() + 2)
+                    .map_or(accessible_target, |target| {
+                        target.clamp(1, accessible_target)
+                    }),
+                SearchDirection::Backward => (context.start_char.max(0) as usize
+                    + usize::from(regexp_reads_after_match(&compiled)))
+                .clamp(1, accessible_target),
+            };
+            if neovm_text::emacs_core::syntax::syntax_propertize_would_run(eval, target) {
+                match context.opts.direction {
+                    SearchDirection::Forward if context.opts.steps != 1 => return None,
+                    SearchDirection::Forward => {}
+                    SearchDirection::Backward if !propertized_to_point => {
+                        propertized_to_point = true;
+                        let point = context.start_char.max(1) as usize;
+                        if let Err(flow) =
+                            neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
+                                eval, point,
+                            )
+                        {
+                            return Some(Err(flow));
+                        }
+                        continue;
+                    }
+                    // A further match lies before the start of the first one,
+                    // so only the first can read what is behind point.
+                    SearchDirection::Backward => {}
+                }
+                reach = target;
+                // Without progress the search takes what syntax there is.
+                let next = AnchoredPropertize::frontier_byte(eval, true);
+                frontier = next.filter(|_| next != previous_frontier);
+                previous_frontier = next;
+            }
+        }
+        let crossed = std::cell::Cell::new(None);
+        let word_boundary = word_boundary_lookup_for_buffer(
+            eval,
+            eval.edit.buffers.get(context.buffer),
+            Some(&compiled),
+        );
+        let syntax_properties = if honor {
+            BufferRegexpSyntaxProperties::Honor
+        } else {
+            BufferRegexpSyntaxProperties::Ignore
+        };
+        let mut match_context = current_buffer_regexp_match_context(
+            VariableView::new(&eval.obarray, &eval.owner),
+            &eval.edit.buffers,
+            word_boundary,
+            syntax_properties,
+        );
+        if let Some(byte) = frontier {
+            match_context =
+                match_context.with_frontier(super::regex::PropertizeFrontier::new(byte, &crossed));
+        }
+        let inhibit_changing = read_inhibit_changing_match_data(eval);
+        let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
         let pattern = expect_lisp_string(&args[0]).ok()?;
-        let buf = eval.edit.buffers.get(context.buffer)?;
-        match super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
-            buf,
-            pattern,
+        note_frontend_fast_call();
+        let result = run_buffer_regexp_search(
             case_fold,
             posix,
             whitespace_regexp,
-            eval.symbol_mode(),
-        ) {
-            Ok((_, compiled)) => compiled,
-            Err(msg) => return Some(Err(regex_error_signal(msg))),
-        }
-    };
-    let honor = compiled.uses_syntax
-        && neovm_text::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval);
-    if honor {
-        let buf = eval.edit.buffers.get(context.buffer)?;
-        // 1-based point-max, the conservative target; a BOUND caps a
-        // forward search's reach at BOUND + 1, a backward search reaches
-        // point, or the character behind it when the regexp asks for that.
-        let accessible_target = buf.accessible_char_region().end().get() + 1;
-        let target = match context.opts.direction {
-            SearchDirection::Forward => context
-                .opts
-                .bound
-                .map(|bound| buf.emacs_byte_pos_to_char_pos_clamped(bound).get() + 2)
-                .map_or(accessible_target, |target| {
-                    target.clamp(1, accessible_target)
-                }),
-            SearchDirection::Backward => (context.start_char.max(0) as usize
-                + usize::from(regexp_reads_after_match(&compiled)))
-            .clamp(1, accessible_target),
+            match_context,
+            &mut eval.edit.buffers,
+            match_data,
+            args,
+            pattern,
+            Some(&compiled),
+            context,
+            Some(&crossed),
+            quit_ctrl,
+        );
+        let Some(crossed) = crossed.get().filter(|_| !quit_ctrl.aborted()) else {
+            return Some(result);
         };
-        if neovm_text::emacs_core::syntax::syntax_propertize_would_run(eval, target) {
-            return None;
+        let crossed_lisp = eval
+            .edit
+            .buffers
+            .get(context.buffer)?
+            .emacs_byte_pos_to_char_pos_clamped(crossed)
+            .get()
+            + 1;
+        let ahead = crossed_lisp.saturating_add(lookahead).min(reach);
+        if let Err(flow) = neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
+            eval,
+            ahead.max(crossed_lisp + 1),
+        ) {
+            return Some(Err(flow));
         }
+        lookahead = lookahead.saturating_mul(4).max(1024);
     }
-    let word_boundary = word_boundary_lookup_for_buffer(
-        eval,
-        eval.edit.buffers.get(context.buffer),
-        Some(&compiled),
-    );
-    let syntax_properties = if honor {
-        BufferRegexpSyntaxProperties::Honor
-    } else {
-        BufferRegexpSyntaxProperties::Ignore
-    };
-    let match_context = current_buffer_regexp_match_context(
-        VariableView::new(&eval.obarray, &eval.owner),
-        &eval.edit.buffers,
-        word_boundary,
-        syntax_properties,
-    );
-    let inhibit_changing = read_inhibit_changing_match_data(eval);
-    let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
-    let pattern = expect_lisp_string(&args[0]).ok()?;
-    note_frontend_fast_call();
-    Some(run_buffer_regexp_search(
-        case_fold,
-        posix,
-        whitespace_regexp,
-        match_context,
-        &mut eval.edit.buffers,
-        match_data,
-        args,
-        pattern,
-        Some(&compiled),
-        context,
-        quit_ctrl,
-    ))
 }
 
 #[doc(hidden)]
@@ -2504,6 +2568,7 @@ fn re_search_backward_with_state_posix_and_syntax_properties(
         pattern,
         compiled,
         context,
+        None,
         quit_ctrl,
     )
 }

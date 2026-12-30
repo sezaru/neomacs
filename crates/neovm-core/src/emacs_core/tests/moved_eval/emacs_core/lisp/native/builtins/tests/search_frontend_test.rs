@@ -158,15 +158,43 @@ fn fast_buffer_searches_answer_like_the_general_path() {
     for (index, (general, fast)) in general.iter().zip(&fast).enumerate() {
         assert_eq!(fast, general, "row {index} differs");
     }
-    // The matrix must actually exercise the fast path, and also leave some
-    // calls to the general path (stale `syntax-propertize--done` under
-    // `emacs-lisp-mode`, COUNT 0, a malformed pattern).
     assert!(
         fast_calls > general.len() / 2,
         "only {fast_calls} of {} calls took the fast path",
         general.len()
     );
-    assert!(fast_calls < general.len(), "every call took the fast path");
+}
+
+/// The text behind an edit is not propertized, and most searches there read
+/// no syntax or only a little of it.
+#[test]
+fn a_search_past_propertized_text_starts_over_only_for_the_syntax_it_reads() {
+    crate::test_utils::init_test_tracing();
+    set_builtin_frontend_for_test(Some(true));
+    let mut eval = runtime_startup_context();
+    eval.eval_str(
+        r#"(progn (insert (make-string 5000 ?a) "b c b_")
+             (setq-local parse-sexp-lookup-properties t)
+             (setq-local syntax-propertize-function #'ignore))"#,
+    )
+    .expect("set up the buffer");
+    let mut attempts = |search: &str| {
+        eval.eval_str("(setq syntax-propertize--done 3)")
+            .expect("forget the syntax");
+        let before = frontend_fast_calls_for_test();
+        let found = eval.eval_str(search).expect("search").as_fixnum();
+        (found, frontend_fast_calls_for_test() - before)
+    };
+    assert_eq!(
+        [
+            attempts("(progn (goto-char 1) (re-search-forward \"x\\\\s-\" nil t))"),
+            attempts("(progn (goto-char 1) (re-search-forward \"b\\\\s-\" nil t))"),
+            attempts("(progn (goto-char (point-max)) (re-search-backward \"c\\\\_>\" nil t))"),
+            attempts("(progn (goto-char 5003) (re-search-backward \"b\\\\_>\" nil t))"),
+        ],
+        [(None, 1), (Some(5003), 2), (Some(5003), 1), (Some(5001), 1)]
+    );
+    set_builtin_frontend_for_test(None);
 }
 
 #[test]
