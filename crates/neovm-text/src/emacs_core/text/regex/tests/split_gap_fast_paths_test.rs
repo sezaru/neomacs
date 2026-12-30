@@ -439,6 +439,20 @@ fn split_gap_catastrophic_miss_reaches_the_production_pike_budget_fallback() {
 }
 
 #[test]
+fn a_search_with_a_near_limit_in_a_long_text_builds_no_prefilter() {
+    let syntax = DefaultSyntaxLookup;
+    let pattern =
+        regex_compile(r"\(?:alpha\|bravo\|charlie\)", false, false).expect("valid expression");
+    let text = "some words, none of them wanted\n".repeat(100);
+    let (left, right) = text.as_bytes().split_at(40);
+    for (range, builds) in [(100, false), (1000, true)] {
+        let found = re_search_segments(&pattern, left, right, 0, range, &syntax, 0);
+        assert!(found.is_none());
+        assert_eq!(pattern.cached_literal_prefilter().is_some(), builds);
+    }
+}
+
+#[test]
 fn split_gap_one_byte_alternative_preserves_the_fallback_search_order() {
     let syntax = DefaultSyntaxLookup;
     let needle = format!("A{}Z", "b".repeat(62));

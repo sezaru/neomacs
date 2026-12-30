@@ -11758,7 +11758,7 @@ pub(crate) fn re_search_with_quit(
             if use_fastmap {
                 // Whether this search is long enough to build a lazily derived
                 // scanner it finds missing (it always uses one already built).
-                let long_span = text_len.saturating_sub(start) >= PREFILTER_MIN_BUILD_SPAN;
+                let long_span = end.saturating_sub(start) >= PREFILTER_MIN_BUILD_SPAN;
                 // The folded scans and the folded prefilter are exact only while
                 // no non-ASCII character translates into ASCII; a case-canon
                 // char-table can stop meeting that after they were built.
@@ -12695,7 +12695,7 @@ fn re_search_haystack<H: Haystack + ?Sized>(
             if use_fastmap {
                 // Whether this search is long enough to build a lazily derived
                 // scanner it finds missing (it always uses one already built).
-                let long_span = text_len.saturating_sub(start) >= PREFILTER_MIN_BUILD_SPAN;
+                let long_span = end.saturating_sub(start) >= PREFILTER_MIN_BUILD_SPAN;
                 // The folded scans and the folded prefilter are exact only while
                 // no non-ASCII character translates into ASCII; a case-canon
                 // char-table can stop meeting that after they were built.
