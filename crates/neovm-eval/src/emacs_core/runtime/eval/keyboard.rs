@@ -1184,6 +1184,23 @@ struct KeySequenceShiftTranslation {
     original_event: Value,
 }
 
+impl KeySequenceShiftTranslation {
+    /// Leading events that `local-function-key-map` and `key-translation-map`
+    /// do not look at again. GNU resets their scan for an unshifted function
+    /// key, so that `S-backspace` becomes DEL, and not for a character.
+    fn settled(&self) -> usize {
+        if self.original_event.is_fixnum() {
+            self.index + 1
+        } else {
+            0
+        }
+    }
+
+    fn settled_for_input_decoding(&self) -> usize {
+        self.index + 1
+    }
+}
+
 #[derive(Clone, Debug)]
 enum UndefinedMouseSequenceFallback {
     Rewrite {
@@ -4098,6 +4115,7 @@ impl crate::emacs_core::eval::Context {
         &mut self,
         map: Value,
         events: &[Value],
+        settled: usize,
         prompt: Value,
     ) -> Result<Option<KeySequenceSuffixTranslation>, neovm_value::error::Flow> {
         use crate::emacs_core::eval::keymap_lookup::is_list_keymap;
@@ -4106,7 +4124,7 @@ impl crate::emacs_core::eval::Context {
             return Ok(None);
         }
 
-        for start in 0..events.len() {
+        for start in settled..events.len() {
             // GNU `keyremap_step` walks the translation map one event at a
             // time with `access_keymap (..., autoload)` — menu-item `:filter`s
             // run mid-walk (`evil-esc-mode` lives at this exact spot), and a
@@ -4172,7 +4190,12 @@ impl crate::emacs_core::eval::Context {
     }
 
     #[doc(hidden)]
-    pub fn translation_map_has_pending_suffix_prefix(&self, map: Value, events: &[Value]) -> bool {
+    pub fn translation_map_has_pending_suffix_prefix(
+        &self,
+        map: Value,
+        events: &[Value],
+        settled: usize,
+    ) -> bool {
         use crate::emacs_core::eval::keymap_lookup::{
             lookup_key_in_obarray, resolve_keymap, resolve_keymap_or_autoload,
         };
@@ -4182,7 +4205,7 @@ impl crate::emacs_core::eval::Context {
             return false;
         };
 
-        (0..events.len()).any(|start| {
+        (settled..events.len()).any(|start| {
             let binding = lookup_key_in_obarray(
                 self.obarray(),
                 &resolved_map,
@@ -4194,25 +4217,27 @@ impl crate::emacs_core::eval::Context {
         })
     }
 
+    /// The map does not see the first `settled` events: it is past them.
     #[doc(hidden)]
     fn apply_translation_map_to_events(
         &mut self,
         map: Value,
         mut translated: Vec<Value>,
+        settled: usize,
         prompt: Value,
     ) -> Result<CurrentKeySequenceTranslation, neovm_value::error::Flow> {
         let mut has_pending_translation_prefix = false;
         let mut application = KeySequenceTranslationApplication::NotApplied;
 
         if let Some(suffix_translation) =
-            self.lookup_key_sequence_suffix_translation(map, &translated, prompt)?
+            self.lookup_key_sequence_suffix_translation(map, &translated, settled, prompt)?
         {
             translated.truncate(suffix_translation.start);
             translated.extend(suffix_translation.replacement);
             application = KeySequenceTranslationApplication::Applied;
         }
         has_pending_translation_prefix |=
-            self.translation_map_has_pending_suffix_prefix(map, &translated);
+            self.translation_map_has_pending_suffix_prefix(map, &translated, settled);
 
         Ok(CurrentKeySequenceTranslation {
             translated_events: translated,
@@ -6574,6 +6599,9 @@ impl crate::emacs_core::eval::Context {
             let input_decode_translation = match self.apply_translation_map_to_events(
                 self.command_loop.keyboard.input_decode_map(),
                 translated_events,
+                shift_translation
+                    .as_ref()
+                    .map_or(0, KeySequenceShiftTranslation::settled_for_input_decoding),
                 options.prompt,
             ) {
                 Ok(translation) => translation,
@@ -6646,6 +6674,9 @@ impl crate::emacs_core::eval::Context {
                 let function_key_translation = match self.apply_translation_map_to_events(
                     self.command_loop.keyboard.local_function_key_map(),
                     translated_events,
+                    shift_translation
+                        .as_ref()
+                        .map_or(0, KeySequenceShiftTranslation::settled),
                     options.prompt,
                 ) {
                     Ok(translation) => translation,
@@ -6669,6 +6700,9 @@ impl crate::emacs_core::eval::Context {
                 self.eval_symbol_by_id(KEY_TRANSLATION_MAP.id())
                     .unwrap_or(Value::NIL),
                 translated_events,
+                shift_translation
+                    .as_ref()
+                    .map_or(0, KeySequenceShiftTranslation::settled),
                 options.prompt,
             ) {
                 Ok(translation) => translation,
