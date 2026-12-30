@@ -2482,7 +2482,8 @@ impl<'a> Reader<'a> {
                             }
                             return Ok(completed);
                         }
-                        _ => {
+                        None => return Err(reader.end_of_file_error()),
+                        Some(_) => {
                             return Err(reader.error_after_current("expected )"));
                         }
                     }

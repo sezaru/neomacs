@@ -140,6 +140,13 @@ fn rea34_reader_error_data_retains_offending_input() {
             "{input}"
         );
     }
+    for unfinished in ["(a . b", "(a . b ", "(a . (b . (c))", "(a b . [c] ; d"] {
+        assert_eq!(
+            read_result(unfinished).unwrap_err().kind,
+            ReadErrorKind::EndOfFile,
+            "{unfinished}"
+        );
+    }
     let error = read_result("#s(hash-table data (a 1 . 2))").unwrap_err();
     assert_eq!(error.signal_data[1].as_fixnum(), Some(2));
 }
