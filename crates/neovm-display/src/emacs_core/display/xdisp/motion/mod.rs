@@ -252,6 +252,11 @@ impl<'a> SnapshotTextRows<'a> {
     }
 
     #[inline]
+    pub(super) fn get(&self, index: usize) -> Option<&'a DisplayRowSnapshot> {
+        (index < self.len()).then(|| self.at(index))
+    }
+
+    #[inline]
     pub(super) fn first(&self) -> Option<&'a DisplayRowSnapshot> {
         match self {
             Self::Borrowed(rows) => rows.first(),

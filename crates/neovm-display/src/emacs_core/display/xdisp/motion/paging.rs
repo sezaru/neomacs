@@ -106,6 +106,32 @@ fn failure(message: &str) -> Flow {
     signal(LispCondition::Error, vec![Value::string(message)])
 }
 
+/// Where a page forward ends when its height falls inside a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageRounding {
+    /// At the start of that line.
+    Down,
+    /// At the nearer end of it, so that a page back returns to the same place
+    /// in text with lines of different heights.
+    Nearest,
+}
+
+impl PageRounding {
+    /// Whether the page goes on past ROW, the one GOAL falls in. NEXT is
+    /// missing after the last row of the buffer.
+    fn goes_past(
+        self,
+        row: &crate::window::DisplayRowSnapshot,
+        next: Option<&crate::window::DisplayRowSnapshot>,
+        goal: i64,
+        line_height: i64,
+    ) -> bool {
+        self == Self::Nearest
+            && goal - row.y > line_height / 2
+            && next.is_none_or(|next| next.y - goal <= line_height / 2)
+    }
+}
+
 /// Row production is shared with redisplay, but these owned rows do not become
 /// the visible frame. Expand coverage, not the live viewport.
 struct RowMeasurer {
@@ -195,6 +221,7 @@ impl RowMeasurer {
         origin: LispCharPos1,
         delta: i64,
         line_height: i64,
+        rounding: PageRounding,
         reference_rows: &SnapshotTextRows<'_>,
     ) -> Result<ScrollTarget, Flow> {
         if delta < 0 {
@@ -233,6 +260,12 @@ impl RowMeasurer {
          -> Result<ScrollTarget, Flow> {
             let mut target = rows.iter().rposition(|row| row.y <= goal).unwrap_or(0);
             if delta > 0 {
+                if rounding.goes_past(rows.at(target), rows.get(target + 1), goal, line_height) {
+                    if target + 1 == rows.len() {
+                        return Ok(ScrollTarget::EndOfBuffer);
+                    }
+                    target += 1;
+                }
                 while target + 1 < rows.len() && rows[target].start_buffer_pos <= Some(origin) {
                     target += 1;
                 }
@@ -1130,7 +1163,14 @@ fn plan_scroll(
         }));
     }
     if point_geometry.is_none_or(|(_, top, bottom)| top >= height || bottom <= 0) {
-        start = match measurer.pixels(eval, point, -(height / 2), line_height, &rows)? {
+        start = match measurer.pixels(
+            eval,
+            point,
+            -(height / 2),
+            line_height,
+            PageRounding::Down,
+            &rows,
+        )? {
             ScrollTarget::Row(position) => position,
             ScrollTarget::EndOfBuffer => accessible.end_lisp(),
         };
@@ -1141,18 +1181,25 @@ fn plan_scroll(
             // A forward page normally fits inside the current measured body.
             // Use that exact geometry, including a wrapped first row's actual
             // context, instead of starting another walk at its physical line.
+            let rounding = if policy.preserve == PreservePoint::KeepVisible {
+                PageRounding::Down
+            } else {
+                PageRounding::Nearest
+            };
             let covered = (delta > 0)
                 .then(|| rows.first())
                 .flatten()
                 .filter(|first| first.start_buffer_pos == Some(start))
                 .and_then(|first| {
                     let goal = first.y.saturating_add(delta);
-                    rows.iter()
-                        .rev()
-                        .find(|row| row.y <= goal)
-                        .filter(|row| goal < row.y.saturating_add(row.height))
-                        .and_then(|row| row.start_buffer_pos)
-                        .filter(|target| *target > start)
+                    let index = rows.iter().rposition(|row| row.y <= goal)?;
+                    let (row, next) = (rows.get(index)?, rows.get(index + 1));
+                    let row = if rounding.goes_past(row, next, goal, line_height) {
+                        next?
+                    } else {
+                        (goal < row.y.saturating_add(row.height)).then_some(row)?
+                    };
+                    row.start_buffer_pos.filter(|target| *target > start)
                 });
             match covered {
                 Some(target) => ScrollTarget::from_position(target, accessible.end_lisp()),
@@ -1164,7 +1211,7 @@ fn plan_scroll(
                     }
                     target
                 }
-                None => measurer.pixels(eval, start, delta, line_height, &rows)?,
+                None => measurer.pixels(eval, start, delta, line_height, rounding, &rows)?,
             }
         }
         ScrollAmount::Rows(row_delta) => {
@@ -2703,6 +2750,7 @@ mod tests {
                 neovm_edit::buffer::LispCharPos1::ONE,
                 400,
                 16,
+                super::PageRounding::Down,
                 &ref_rows,
             )
             .expect("forward pixel scroll must succeed with EndOfBuffer");
@@ -2772,6 +2820,7 @@ mod tests {
                 neovm_edit::buffer::LispCharPos1::ONE,
                 400,
                 16,
+                super::PageRounding::Down,
                 &ref_rows,
             )
             .expect("stalled forward pixel scroll must terminate without OOM");
