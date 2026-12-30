@@ -192,3 +192,23 @@ fn property_lists_grow_at_the_front_like_gnu() {
     );
     assert_eq!(result, "OK ((c 4 b 2 a 3) (d 5 c 4 b 2 a 3))");
 }
+
+#[test]
+fn added_face_joins_a_nil_face_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((s (propertize "abc" 'face nil)))
+  (add-face-text-property 0 2 'italic t s)
+  (with-temp-buffer
+    (insert (propertize "abcdef" 'face nil) "gh")
+    (add-face-text-property 1 3 'italic t)
+    (add-face-text-property 3 5 'italic)
+    (add-face-text-property 5 6 nil t)
+    (add-face-text-property 7 8 'italic t)
+    (list s (buffer-string))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (#(\"abc\" 0 2 (face (nil italic)) 2 3 (face nil)) #(\"abcdefgh\" 0 2 (face (nil italic)) 2 4 (face (italic nil)) 4 6 (face nil) 6 7 (face italic)))"
+    );
+}
