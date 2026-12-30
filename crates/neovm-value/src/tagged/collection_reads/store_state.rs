@@ -92,6 +92,12 @@ impl StoreState {
         unsafe { self.mutator.writes.get().as_ref() }
     }
 
+    /// Whether a capture records what is read now.
+    #[inline(always)]
+    pub(in crate::tagged) fn observes_reads(&self) -> bool {
+        self.mutator.observe.get()
+    }
+
     #[inline(always)]
     pub(super) fn record(&self, owner: usize, revision: u64) {
         self.journal()[revision as usize & (JOURNAL_SIZE - 1)].set(owner);

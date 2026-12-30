@@ -17,11 +17,9 @@ use std::mem::{MaybeUninit, align_of, size_of};
 /// `storage.reads` set never changes while leased. The mutator's mutation
 /// journal only appends at strictly increasing sequence numbers, so:
 /// - Any prefix `(storage.revision, sequence]` already checked and found clean
-///   stays clean for all future validations while
-///   `store.sequence() - storage.revision <= JOURNAL_SIZE`.
-/// - Once invalidated (a dependency mutated or the `JOURNAL_SIZE` horizon from
-///   `storage.revision` was exceeded), the certificate can never become valid
-///   again.
+///   stays clean, so the journal only has to hold the writes since then.
+/// - Once invalidated (a dependency mutated, or more than `JOURNAL_SIZE` writes
+///   followed the last check), the certificate can never become valid again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValidationState {
     Unchecked,
@@ -508,17 +506,9 @@ impl CertificateLease {
             .full_validation_invocations
             .set(storage.full_validation_invocations.get() + 1);
         // The owner's journal cannot change without advancing its sequence;
-        // this numeric validation runs no callbacks or safepoints. Keep the
-        // ORIGINAL capture revision: incremental checks never rebase or extend
-        // its bounded `JOURNAL_SIZE` history. World admission, lifetime and
-        // transitive observation remain the caller's responsibility even when
-        // this predicate is memoized.
-        if !storage.reads.is_empty()
-            && sequence.wrapping_sub(storage.revision.sequence()) > super::JOURNAL_SIZE as u64
-        {
-            storage.validation.set(ValidationState::Invalid);
-            return false;
-        }
+        // this numeric validation runs no callbacks or safepoints. World
+        // admission, lifetime and transitive observation remain the caller's
+        // responsibility even when this predicate is memoized.
         let (unchanged, scanned) =
             super::unchanged_in_range(&storage.reads, scan_from, sequence, store);
         #[cfg(any(test, feature = "test-support"))]
@@ -544,9 +534,8 @@ impl CertificateLease {
     }
 
     /// Merge another same-world verified certificate into `self`, preserving
-    /// the more conservative (earlier) `JOURNAL_SIZE` horizon among non-empty
-    /// read sets, any category-watched / text-prop-watched dependency ticks,
-    /// and any exposed-plist mutation epoch dependency.
+    /// any category-watched / text-prop-watched dependency ticks and any
+    /// exposed-plist mutation epoch dependency.
     pub(super) fn try_merge_verified(
         &mut self,
         other: &CertificateLease,
@@ -573,16 +562,7 @@ impl CertificateLease {
             return false;
         };
         let sequence = store.sequence();
-        if !src.reads.is_empty() {
-            if dst.reads.is_empty() {
-                dst.revision = src.revision;
-            } else if sequence.wrapping_sub(src.revision.sequence())
-                > sequence.wrapping_sub(dst.revision.sequence())
-            {
-                dst.revision = src.revision;
-            }
-            dst.reads.extend(src.reads.iter().copied());
-        }
+        dst.reads.extend(src.reads.iter().copied());
         if dst.category_watched_tick.is_none() {
             dst.category_watched_tick = src.category_watched_tick;
         }

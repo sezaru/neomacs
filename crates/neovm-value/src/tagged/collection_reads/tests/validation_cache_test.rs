@@ -46,35 +46,51 @@ fn repeated_certificate_validation_scans_once_per_owner_sequence() {
 }
 
 #[test]
-fn repeated_validation_never_rebases_original_journal_history() {
+fn a_certificate_that_is_checked_often_outlives_the_journal() {
     let source = Value::cons(Value::NIL, Value::NIL);
     let unrelated = Value::cons(Value::NIL, Value::NIL);
     let (_, reads) = capture(|| source.cons_car());
     let reads = reads.expect("source certificate");
-    let original = reads.reads.dependencies().expect("live lease").1;
-    assert!(reads.unchanged());
-    for i in 0..JOURNAL_SIZE / 2 {
-        unrelated.set_car(Value::fixnum(i as i64));
+    for _ in 0..5 {
+        for i in 0..JOURNAL_SIZE / 2 {
+            unrelated.set_car(Value::fixnum(i as i64));
+        }
+        assert!(reads.unchanged(), "every write since capture was checked");
     }
-    assert!(reads.unchanged());
-    for i in JOURNAL_SIZE / 2..JOURNAL_SIZE {
-        unrelated.set_car(Value::fixnum(i as i64));
-    }
-    assert!(reads.unchanged(), "the original 8192 writes still fit");
-    unrelated.set_car(Value::fixnum(JOURNAL_SIZE as i64));
-    for _ in 0..8 {
-        assert!(
-            !reads.unchanged(),
-            "8193 writes lose the original history despite successful intermediate checks"
-        );
-    }
-    assert_eq!(reads.reads.dependencies().expect("live lease").1, original);
-    assert_eq!(reads.full_validation_invocations_for_test(), 4);
     assert_eq!(
         reads.journal_slots_scanned_for_test(),
-        JOURNAL_SIZE,
-        "incremental validation must scan each journal slot at most once (0->4096->8192 = 8192, not 12288)"
+        JOURNAL_SIZE / 2 * 5,
+        "each write is looked at once"
     );
+    for i in 0..JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
+    }
+    assert!(reads.unchanged(), "the journal still holds them all");
+    for i in 0..=JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
+    }
+    for _ in 0..8 {
+        assert!(!reads.unchanged(), "one of the writes since then is lost");
+    }
+}
+
+#[test]
+fn storing_the_value_that_is_there_changes_nothing() {
+    let cell = Value::cons(Value::fixnum(1), Value::T);
+    let (_, reads) = capture(|| (cell.cons_car(), cell.cons_cdr()));
+    let reads = reads.expect("cell certificate");
+    cell.set_car(Value::fixnum(1));
+    cell.set_cdr(Value::T);
+    assert!(reads.unchanged());
+    let (_, writes) = capture(|| cell.set_car(Value::fixnum(1)));
+    assert!(
+        writes
+            .expect("writer certificate")
+            .contains_owner_for_test(cell.bits()),
+        "using the result again does not repeat the store"
+    );
+    cell.set_car(Value::fixnum(2));
+    assert!(!reads.unchanged());
 }
 
 #[test]
@@ -151,7 +167,7 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
         .collect();
     // Quiet cells are never written by random bursts after capture (only
     // optionally right *before* capture to test `0..delta` off-by-one), so
-    // non-empty certificates over `quiet_pool` cleanly survive past JOURNAL_SIZE.
+    // non-empty certificates over `quiet_pool` survive more than JOURNAL_SIZE writes.
     let quiet_pool: Vec<Value> = (0..8)
         .map(|i| Value::cons(Value::fixnum(100 + i), Value::NIL))
         .collect();
@@ -173,6 +189,7 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
     let mut horizon_only_invalidations = 0usize;
     let mut exact_8192_clean_hits = 0usize;
     let mut exact_8193_horizon_only_hits = 0usize;
+    let mut clean_past_journal = 0usize;
     let mut ring_wrapover_past_tracked_mutation = 0usize;
     let mut mutation_only_within_horizon = 0usize;
     let mut empty_past_horizon = 0usize;
@@ -188,23 +205,17 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
                              rng: &mut XorShift64| {
         let total_writes = write_log.len() - tracked.origin_log_index;
         let delta_since_last = write_log.len() - tracked.last_checked_log_index;
-        let mutated_in_history = !tracked.deps.is_empty()
-            && write_log[tracked.origin_log_index..]
-                .iter()
-                .any(|bits| tracked.deps.contains(bits));
-        let expected = if tracked.deps.is_empty() {
-            true
-        } else if total_writes > JOURNAL_SIZE {
-            false
-        } else {
-            !mutated_in_history
-        };
+        let mutated = write_log[tracked.last_checked_log_index..]
+            .iter()
+            .any(|bits| tracked.deps.contains(bits));
+        let expected = tracked.deps.is_empty()
+            || tracked.was_valid_at_last_check && delta_since_last <= JOURNAL_SIZE && !mutated;
 
         let actual = tracked.cert.unchanged();
         assert_eq!(
             actual,
             expected,
-            "round={round} total_writes={total_writes} delta={delta_since_last} deps={} mutated={mutated_in_history} mismatch",
+            "round={round} total_writes={total_writes} delta={delta_since_last} deps={} mutated={mutated} mismatch",
             tracked.deps.len()
         );
         if rng.next_usize(2) == 0 {
@@ -223,18 +234,23 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
             }
         } else {
             assert!(
-                scanned <= total_writes.min(JOURNAL_SIZE),
-                "incremental validation scanned {scanned} slots (> min({total_writes}, {JOURNAL_SIZE}))"
+                scanned <= total_writes,
+                "incremental validation scanned {scanned} slots (> {total_writes})"
             );
-            if total_writes > JOURNAL_SIZE && !mutated_in_history {
-                horizon_only_invalidations += 1;
-                if total_writes == JOURNAL_SIZE + 1 {
-                    exact_8193_horizon_only_hits += 1;
+            if tracked.was_valid_at_last_check {
+                if delta_since_last > JOURNAL_SIZE && !mutated {
+                    horizon_only_invalidations += 1;
+                    if delta_since_last == JOURNAL_SIZE + 1 {
+                        exact_8193_horizon_only_hits += 1;
+                    }
+                } else if delta_since_last == JOURNAL_SIZE && !mutated {
+                    exact_8192_clean_hits += 1;
+                } else if delta_since_last <= JOURNAL_SIZE && mutated {
+                    mutation_only_within_horizon += 1;
                 }
-            } else if total_writes == JOURNAL_SIZE && !mutated_in_history {
-                exact_8192_clean_hits += 1;
-            } else if total_writes <= JOURNAL_SIZE && mutated_in_history {
-                mutation_only_within_horizon += 1;
+            }
+            if expected && total_writes > JOURNAL_SIZE {
+                clean_past_journal += 1;
             }
             if tracked.was_valid_at_last_check
                 && !expected
@@ -245,7 +261,7 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
             {
                 ring_wrapover_past_tracked_mutation += 1;
             }
-            if tracked.was_valid_at_last_check && !expected && total_writes <= JOURNAL_SIZE {
+            if tracked.was_valid_at_last_check && !expected && delta_since_last <= JOURNAL_SIZE {
                 let burst_len = write_log.len() - burst_start;
                 if burst_len >= 2 && tracked.last_checked_log_index == burst_start {
                     let first_mut = tracked.deps.contains(&write_log[burst_start]);
@@ -348,7 +364,6 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
                     !c.dep_values.is_empty()
                         && c.was_valid_at_last_check
                         && c.last_checked_log_index == burst_start
-                        && write_log.len() - c.origin_log_index + burst <= JOURNAL_SIZE
                         && c.dep_values
                             .iter()
                             .all(|v| mutable_pool.iter().any(|m| m.bits() == v.bits()))
@@ -386,7 +401,7 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
             }
             7..=8 => {
                 // Unrelated-only large burst (1024..=3072 writes) advancing clean
-                // certificates toward and past JOURNAL_SIZE without mutating them.
+                // certificates past JOURNAL_SIZE without mutating them.
                 let burst = 1024 + rng.next_usize(2049);
                 for _ in 0..burst {
                     push_write(unrelated, &mut write_log);
@@ -419,32 +434,25 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
                 force_validate_all = true;
             }
             _ => {
-                // Exact horizon boundary probe: advance an unmutated non-empty
-                // cert to exact `total_writes == JOURNAL_SIZE`, validate all,
-                // then write 1 more unrelated write to hit `JOURNAL_SIZE + 1`.
+                // Exact horizon boundary probe: let exactly JOURNAL_SIZE writes
+                // follow the last check of an unmutated non-empty certificate,
+                // or one more than that.
                 let clean_near = certs.iter().find_map(|c| {
-                    if c.deps.is_empty() {
-                        return None;
-                    }
-                    let tw = write_log.len() - c.origin_log_index;
-                    let mutated = write_log[c.origin_log_index..]
+                    let since = write_log.len() - c.last_checked_log_index;
+                    let mutated = write_log[c.last_checked_log_index..]
                         .iter()
                         .any(|b| c.deps.contains(b));
-                    (!mutated && tw < JOURNAL_SIZE).then(|| JOURNAL_SIZE - tw)
+                    (!c.deps.is_empty()
+                        && c.was_valid_at_last_check
+                        && !mutated
+                        && since < JOURNAL_SIZE)
+                        .then(|| JOURNAL_SIZE - since)
                 });
                 if let Some(remaining) = clean_near {
-                    for _ in 0..remaining {
+                    for _ in 0..remaining + rng.next_usize(2) {
                         push_write(unrelated, &mut write_log);
                     }
-                    for tracked in &mut certs {
-                        validate_cert(tracked, &write_log, burst_start, round, &mut rng);
-                    }
-                    let step_start = write_log.len();
-                    push_write(unrelated, &mut write_log);
-                    for tracked in &mut certs {
-                        validate_cert(tracked, &write_log, step_start, round, &mut rng);
-                    }
-                    continue;
+                    force_validate_all = true;
                 } else {
                     let burst = 256 + rng.next_usize(512);
                     for _ in 0..burst {
@@ -471,6 +479,10 @@ fn incremental_validation_matches_full_rescan_on_randomized_journals() {
     assert!(
         exact_8192_clean_hits >= 1 && exact_8193_horizon_only_hits >= 1,
         "workload must hit exact 8192/8193 horizon boundaries (8192={exact_8192_clean_hits}, 8193={exact_8193_horizon_only_hits})"
+    );
+    assert!(
+        clean_past_journal >= 5,
+        "workload must keep checked certificates valid past JOURNAL_SIZE writes (got {clean_past_journal})"
     );
     assert!(
         ring_wrapover_past_tracked_mutation >= 2,
@@ -561,13 +573,13 @@ fn warmed_validation_never_admits_a_foreign_world() {
     set_tagged_heap(&mut first);
     assert!(reads.unchanged_and_observe());
     assert_eq!(reads.full_validation_invocations_for_test(), 1);
-    source.set_car(TaggedValue::NIL);
+    source.set_car(TaggedValue::T);
     assert!(!reads.unchanged());
     assert_eq!(reads.full_validation_invocations_for_test(), 2);
 }
 
 #[test]
-fn try_merge_verified_unions_reads_preserves_tighter_horizon_and_recycles_lease() {
+fn try_merge_verified_unions_reads_and_recycles_lease() {
     let cell_a = Value::cons(Value::NIL, Value::NIL);
     let cell_b = Value::cons(Value::NIL, Value::NIL);
     let unrelated = Value::cons(Value::NIL, Value::NIL);
@@ -577,8 +589,8 @@ fn try_merge_verified_unions_reads_preserves_tighter_horizon_and_recycles_lease(
     let world = a.owner.clone();
     let live_pinned = || world.live_certificate_holders().pinned;
     let live_after_a = live_pinned();
-    for _ in 0..10 {
-        unrelated.set_car(Value::T);
+    for i in 0..10 {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     let (_, b) = capture(|| cell_b.cons_car());
     let b = b.expect("second capture");
@@ -594,18 +606,16 @@ fn try_merge_verified_unions_reads_preserves_tighter_horizon_and_recycles_lease(
     assert!(a.contains_owner_for_test(cell_b.bits()));
     assert!(a.unchanged());
 
-    // Tighter horizon comes from `a` (10 writes earlier than `b`):
-    // JOURNAL_SIZE - 10 more unrelated writes keep the merged cert valid;
-    // 1 additional unrelated write crosses `a`'s horizon and invalidates it.
-    for _ in 0..(JOURNAL_SIZE - 10) {
-        unrelated.set_car(Value::NIL);
+    // Both were checked by the merge, so the journal has room for as many
+    // writes after it.
+    for i in 0..JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     assert!(a.unchanged(), "exact JOURNAL_SIZE boundary must stay valid");
-    unrelated.set_car(Value::T);
-    assert!(
-        !a.unchanged(),
-        "merged certificate must not loosen the earlier non-empty origin horizon"
-    );
+    for i in 0..=JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
+    }
+    assert!(!a.unchanged(), "one of the writes since then is lost");
 
     // Mutating `cell_b` (from the merged-in cert) invalidates a fresh merged cert.
     let (_, a2) = capture(|| cell_a.cons_car());
@@ -624,14 +634,14 @@ fn try_merge_verified_unions_reads_preserves_tighter_horizon_and_recycles_lease(
     // empty origin.
     let (_, empty_early) = capture(|| 42usize);
     let mut empty_early = empty_early.expect("empty_early");
-    for _ in 0..32 {
-        unrelated.set_car(Value::T);
+    for i in 0..32 {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     let (_, non_empty_late) = capture(|| cell_a.cons_car());
     let non_empty_late = non_empty_late.expect("non_empty_late");
     assert!(empty_early.try_merge_verified(non_empty_late));
-    for _ in 0..JOURNAL_SIZE {
-        unrelated.set_car(Value::NIL);
+    for i in 0..JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     assert!(
         empty_early.unchanged(),

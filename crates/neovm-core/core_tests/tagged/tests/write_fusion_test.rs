@@ -448,8 +448,8 @@ fn fused_write_budgets_and_ring_history_remain_bounded() {
     let unrelated = values[1];
     let (_, reads) = capture(|| assert!(set_cons_cdr(source, Value::T)));
     let reads = reads.unwrap();
-    for _ in 0..=JOURNAL_SIZE {
-        assert!(set_cons_car(unrelated, Value::NIL));
+    for i in 0..=JOURNAL_SIZE {
+        assert!(set_cons_car(unrelated, Value::fixnum(i as i64)));
     }
     assert!(!reads.unchanged());
     let (_, reads) = capture(|| assert!(set_cons_cdr(source, Value::NIL)));

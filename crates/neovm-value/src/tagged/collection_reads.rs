@@ -687,8 +687,7 @@ impl CollectionReads {
     }
 
     /// Merge another certificate captured in the same current mutator world
-    /// into `self`, verifying both through the current mutation sequence and
-    /// preserving the tighter `JOURNAL_SIZE` horizon.
+    /// into `self`, verifying both through the current mutation sequence.
     ///
     /// Returns `false` (leaving `self` invalidated) if the worlds differ, the
     /// world is no longer current, or either certificate has already been
@@ -770,9 +769,8 @@ impl Drop for CollectionReads {
 /// Check whether any journal slot in `(after_sequence, target_sequence]`
 /// mutated a dependency in `reads`.
 ///
-/// Returns `(unchanged, slots_scanned)`. Callers must enforce the bounded
-/// `JOURNAL_SIZE` horizon from the certificate's original capture revision;
-/// `delta <= JOURNAL_SIZE` is also checked here defensively.
+/// Returns `(unchanged, slots_scanned)`. More than `JOURNAL_SIZE`
+/// writes are no longer all in the journal and count as a mutation.
 fn unchanged_in_range(
     reads: &FxHashSet<usize>,
     after_sequence: u64,
@@ -2021,7 +2019,6 @@ fn capture_with_holder<T>(
 pub(crate) struct LivePlistJournal {
     reads: FxHashSet<usize>,
     journal_id: u64,
-    captured: u64,
     verified: u64,
 }
 
@@ -2034,10 +2031,6 @@ impl LivePlistJournal {
         }
         with_store(|store| {
             let sequence = store.sequence();
-            if !self.reads.is_empty() && sequence.wrapping_sub(self.captured) > JOURNAL_SIZE as u64
-            {
-                return false;
-            }
             if self.verified != sequence
                 && !unchanged_in_range(&self.reads, self.verified, sequence, store).0
             {
@@ -2066,7 +2059,6 @@ pub(crate) fn capture_live_plist<T>(read: impl FnOnce() -> T) -> (T, Option<Live
         Some(LivePlistJournal {
             reads: certificate.reads.iter().copied().collect(),
             journal_id: ObservationWorld::current_journal_id(),
-            captured: sequence,
             verified: sequence,
         })
     });

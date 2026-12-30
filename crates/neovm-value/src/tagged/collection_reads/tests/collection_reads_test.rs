@@ -150,8 +150,8 @@ fn lost_mutation_history_refuses_reuse() {
     let unrelated = Value::cons(Value::NIL, Value::NIL);
     let (_, reads) = capture(|| source.cons_car());
     let reads = reads.unwrap();
-    for _ in 0..=JOURNAL_SIZE {
-        unrelated.set_car(Value::T);
+    for i in 0..=JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     assert!(!reads.unchanged());
 }
@@ -162,8 +162,8 @@ fn empty_capture_remains_valid_across_journal_overflow() {
     let (_, reads) = capture(|| ());
     let reads = reads.expect("empty capture should produce a certificate");
     assert!(reads.reads_empty_for_test());
-    for _ in 0..=JOURNAL_SIZE {
-        unrelated.set_car(Value::T);
+    for i in 0..=JOURNAL_SIZE {
+        unrelated.set_car(Value::fixnum(i as i64));
     }
     assert!(
         reads.unchanged(),

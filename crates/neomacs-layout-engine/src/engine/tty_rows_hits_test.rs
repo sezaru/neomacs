@@ -370,7 +370,7 @@ fn tty_rows_hit_actual_projected_face_vector_mutation_requires_canonical() {
 }
 
 #[test]
-fn tty_rows_hit_disjoint_writes_then_original_journal_overflow_never_rebases() {
+fn tty_rows_hit_disjoint_writes_until_the_journal_overflows_between_queries() {
     let (mut context, frame, window, _, _restore) = fixture();
     // Held locally only across inert non-GC native writes/queries. The
     // fixture disables allocation-triggered GC; no callback runs in positive
@@ -379,14 +379,17 @@ fn tty_rows_hit_disjoint_writes_then_original_journal_overflow_never_rebases() {
     let mut engine = LayoutEngine::new_without_font_metrics();
     seed(&mut context, &mut engine, frame, window);
     // Pinned to collection_reads::JOURNAL_SIZE=8192; no production API/state.
-    const ORIGINAL_JOURNAL_CAPACITY: usize = 8192;
-    for index in 0..ORIGINAL_JOURNAL_CAPACITY / 2 {
-        unrelated.set_car(Value::fixnum(index as i64));
+    const JOURNAL_CAPACITY: usize = 8192;
+    let write = |count: usize| {
+        for index in 0..count {
+            unrelated.set_car(Value::fixnum(index as i64));
+        }
+    };
+    for _ in 0..3 {
+        write(JOURNAL_CAPACITY / 2);
+        let _ = hit(&mut context, &mut engine, frame, window);
     }
-    let _ = hit(&mut context, &mut engine, frame, window);
-    for index in ORIGINAL_JOURNAL_CAPACITY / 2..=ORIGINAL_JOURNAL_CAPACITY {
-        unrelated.set_car(Value::fixnum(index as i64));
-    }
+    write(JOURNAL_CAPACITY + 1);
     let _ = miss(&mut context, &mut engine, frame, window, rows());
 }
 
