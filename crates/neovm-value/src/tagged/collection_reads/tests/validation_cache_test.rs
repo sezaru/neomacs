@@ -2,6 +2,8 @@
 //! at one owner journal sequence share the same validation result.
 use super::*;
 use crate::value::Value;
+use crate::value::positions::{CharLen, CharPos0, CharRange};
+use crate::value::text_props::TextPropertyTable;
 
 #[test]
 fn repeated_certificate_validation_scans_once_per_owner_sequence() {
@@ -784,21 +786,94 @@ fn try_merge_verified_preserves_exposed_plist_epoch() {
     );
 }
 
-#[test]
-fn try_merge_verified_preserves_text_prop_watched_tick() {
-    let cell = Value::cons(Value::NIL, Value::NIL);
-    let (_, plain) = capture(|| cell.cons_car());
-    let mut plain = plain.expect("plain");
-    let (_, tp_cert) = capture(|| {
-        record_text_prop_watched_dependency();
-    });
-    let tp_cert = tp_cert.expect("tp_cert");
-    assert!(plain.try_merge_verified(tp_cert));
-    assert!(plain.unchanged());
+fn table_with_face(face: i64) -> TextPropertyTable {
+    let mut table = TextPropertyTable::new();
+    put_face(&mut table, face);
+    table
+}
 
-    bump_text_prop_watched_write_tick();
-    assert!(
-        !plain.unchanged(),
-        "bumping text_prop_watched_tick must invalidate a merged certificate whose rhs watched it"
+fn put_face(table: &mut TextPropertyTable, face: i64) {
+    table.put_property_for_object_char_len(
+        CharRange::new(CharPos0::new(0), CharPos0::new(2)),
+        CharLen::new(4),
+        Value::symbol("face"),
+        Value::fixnum(face),
     );
+}
+
+fn read_face(table: &TextPropertyTable) -> Option<Value> {
+    table.get_property_at_char_pos(CharPos0::new(0), Value::symbol("face"))
+}
+
+#[test]
+fn a_write_to_a_text_property_table_invalidates_only_its_readers() {
+    let mut tables: Vec<_> = (0..20).map(table_with_face).collect();
+    let (_, first) = capture(|| read_face(&tables[0]));
+    let first = first.expect("first");
+    let (_, second) = capture(|| read_face(&tables[1]));
+    let second = second.expect("second");
+    let (_, all) = capture(|| tables.iter().map(read_face).collect::<Vec<_>>());
+    let all = all.expect("all");
+
+    put_face(&mut tables[1], 100);
+    assert!(first.unchanged());
+    assert!(!second.unchanged());
+    assert!(!all.unchanged());
+
+    let (_, all_but_first) = capture(|| tables[1..].iter().map(read_face).collect::<Vec<_>>());
+    let all_but_first = all_but_first.expect("all but first");
+    put_face(&mut tables[0], 100);
+    assert!(!first.unchanged());
+    assert!(all_but_first.unchanged());
+    put_face(&mut tables[19], 100);
+    assert!(!all_but_first.unchanged());
+}
+
+#[test]
+fn a_write_to_a_copy_of_a_text_property_table_invalidates_its_readers() {
+    let table = table_with_face(1);
+    let mut copy = table.clone();
+    let (_, reads) = capture(|| read_face(&table));
+    let reads = reads.expect("reads");
+    put_face(&mut copy, 2);
+    assert!(!reads.unchanged());
+}
+
+#[test]
+fn replaying_a_certificate_passes_its_text_property_tables_on() {
+    let mut table = table_with_face(1);
+    let mut other = table_with_face(1);
+    let (_, inner) = capture(|| read_face(&table));
+    let inner = inner.expect("inner");
+    let (_, outer) = capture(|| inner.unchanged_and_observe());
+    let outer = outer.expect("outer");
+    put_face(&mut other, 2);
+    assert!(outer.unchanged());
+    put_face(&mut table, 2);
+    assert!(!outer.unchanged());
+}
+
+#[test]
+fn a_text_property_write_after_its_read_rejects_the_capture() {
+    let mut table = table_with_face(1);
+    let (_, reads) = capture(|| {
+        read_face(&table);
+        put_face(&mut table, 2);
+    });
+    assert!(reads.is_none());
+}
+
+#[test]
+fn try_merge_verified_keeps_the_text_property_tables_of_both() {
+    let mut left = table_with_face(1);
+    let mut right = table_with_face(1);
+    for write_left in [true, false] {
+        let (_, merged) = capture(|| read_face(&left));
+        let mut merged = merged.expect("left");
+        let (_, other) = capture(|| read_face(&right));
+        assert!(merged.try_merge_verified(other.expect("right")));
+        assert!(merged.unchanged());
+        put_face(if write_left { &mut left } else { &mut right }, 2);
+        assert!(!merged.unchanged());
+    }
 }

@@ -1,5 +1,7 @@
 use super::*;
 use crate::value::Value;
+use crate::value::positions::{CharLen, CharPos0, CharRange};
+use crate::value::text_props::TextPropertyTable;
 
 #[test]
 fn repeated_reads_skip_capture_state_but_preserve_nested_dependencies() {
@@ -707,13 +709,23 @@ fn capture_retry_reset_clears_only_inner_attempt_and_preserves_enclosing_capture
         |_| {},
         |(c1, c2), retry_reset| {
             let _ = c1.cons_car();
-            record_text_prop_watched_dependency();
+            let mut table = TextPropertyTable::new();
+            let mut put_and_read = |face| {
+                table.put_property_for_object_char_len(
+                    CharRange::new(CharPos0::new(0), CharPos0::new(2)),
+                    CharLen::new(4),
+                    Value::symbol("face"),
+                    Value::fixnum(face),
+                );
+                table.get_property_at_char_pos(CharPos0::new(0), Value::symbol("face"))
+            };
+            put_and_read(1);
             c1.set_car(Value::fixnum(10));
-            store_state::bump_current_text_prop_watched_tick();
+            put_and_read(2);
             retry_reset.reset_for_retry();
-            // Fresh pass 2 reads `c2` and records post-mutation text-prop tick.
+            // Fresh pass 2 reads `c2` and the text properties once more.
             let _ = c2.cons_car();
-            record_text_prop_watched_dependency();
+            table.get_property_at_char_pos(CharPos0::new(0), Value::symbol("face"));
         },
     );
     let cert = cert.expect("retry reset must yield a valid certificate for pass 2");

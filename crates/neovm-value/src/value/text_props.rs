@@ -15,7 +15,7 @@ use crate::intern::SymId;
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -875,22 +875,42 @@ impl Default for SharedRevision {
     }
 }
 
-/// Sticky watch marker recording that an active `collection_reads` capture read
-/// this table's interval plist spines unobserved under `text_prop_watched_tick`.
-/// Any subsequent typed mutation to this table (or any shallow-clone sibling
-/// sharing its `PlistRevisions` family) bumps `text_prop_watched_tick`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum SpineReadWatch {
-    #[default]
-    Unwatched,
-    Watched,
+/// The interval plist spines of one table family that a `collection_reads`
+/// capture read unobserved, and how many typed writes the family had seen.
+#[derive(Clone, Debug)]
+pub(crate) struct WatchedSpines {
+    family: Weak<Cell<PlistRevisionState>>,
+    writes: u64,
+}
+
+impl WatchedSpines {
+    pub(crate) fn family_address(&self) -> usize {
+        self.family.as_ptr().addr()
+    }
+
+    /// Whether no table of the family was written since. A family that lost
+    /// its last table cannot be written any more.
+    pub(crate) fn unchanged(&self) -> bool {
+        self.family
+            .upgrade()
+            .is_none_or(|family| family.get().watched_writes == self.writes)
+    }
+
+    /// Accept the writes the family has seen by now.
+    pub(crate) fn rebase(&mut self) {
+        if let Some(family) = self.family.upgrade() {
+            self.writes = family.get().watched_writes;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct PlistRevisionState {
     writes: SharedRevision,
     exposures: SharedRevision,
-    spine_watch: SpineReadWatch,
+    /// One more than the typed writes since a capture first read the spines of
+    /// the family unobserved; zero while none has.
+    watched_writes: u64,
 }
 
 /// Observation of typed writes and publication in a shallow-copy family.
@@ -977,30 +997,33 @@ impl PlistRevisions {
         self.remember_current_exposures();
     }
 
+    /// Make the captures under way depend on the spines of this family.
     #[inline]
-    fn mark_spine_watched(&self) {
-        if let Some(shared) = self.shared.get() {
-            let mut state = shared.get();
-            if state.spine_watch != SpineReadWatch::Watched {
-                state.spine_watch = SpineReadWatch::Watched;
-                shared.set(state);
+    fn watch_spines(&self, epoch: ExposedPlistMutationEpoch) {
+        let family = self.shared();
+        let mut state = family.get();
+        if state.watched_writes == 0 {
+            state.watched_writes = 1;
+            family.set(state);
+        }
+        let address = Rc::as_ptr(family).addr();
+        collection_reads::record_spines_and_exposed_plist_dependency(epoch, address, || {
+            WatchedSpines {
+                family: Rc::downgrade(family),
+                writes: state.watched_writes,
             }
-            return;
-        }
-        let mut observed = self.observed.get();
-        if observed.spine_watch != SpineReadWatch::Watched {
-            observed.spine_watch = SpineReadWatch::Watched;
-            self.observed.set(observed);
-        }
+        });
     }
 
     #[inline]
     fn note_spine_mutation(&self) {
-        let watched = match self.shared.get() {
-            Some(shared) => shared.get().spine_watch == SpineReadWatch::Watched,
-            None => self.observed.get().spine_watch == SpineReadWatch::Watched,
+        let Some(shared) = self.shared.get() else {
+            return;
         };
-        if watched {
+        let mut state = shared.get();
+        if state.watched_writes != 0 {
+            state.watched_writes += 1;
+            shared.set(state);
             collection_reads::bump_text_prop_watched_write_tick();
         }
     }
@@ -5138,8 +5161,7 @@ impl TextPropertyReadView {
         if !self.exposed_plists.is_empty() && self.earliest_exposed_epoch != Some(current_epoch) {
             return SpineReadMode::Observed;
         }
-        self.plist_revisions.mark_spine_watched();
-        collection_reads::record_text_prop_and_exposed_plist_dependency(current_epoch);
+        self.plist_revisions.watch_spines(current_epoch);
         SpineReadMode::Unobserved
     }
 
@@ -5774,8 +5796,7 @@ impl TextPropertyTable {
                 watched_flags_current: false,
             };
         }
-        self.plist_revisions.mark_spine_watched();
-        collection_reads::record_text_prop_and_exposed_plist_dependency(current_epoch);
+        self.plist_revisions.watch_spines(current_epoch);
         SpineReadContext {
             mode: SpineReadMode::Unobserved,
             watched_flags_current: true,

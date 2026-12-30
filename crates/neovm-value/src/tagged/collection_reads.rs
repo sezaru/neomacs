@@ -502,6 +502,7 @@ struct Capture {
     started: LispCollectionRevision,
     category_watched_tick: Option<u64>,
     text_prop_watched_tick: Option<u64>,
+    spines: spine_set::SpineSet,
     exposed_plist_epoch: Option<ExposedPlistMutationEpoch>,
     overflow: CaptureOverflowReason,
     // Each entry has a completed Observed-mode projection or a validated
@@ -737,9 +738,7 @@ impl CollectionReads {
             if self.reads.has_category_watched_dependency() {
                 record_category_watched_dependency();
             }
-            if self.reads.has_text_prop_watched_dependency() {
-                record_text_prop_watched_dependency();
-            }
+            self.reads.record_spines();
             if let Some(epoch) = self.reads.exposed_plist_epoch_dependency() {
                 record_exposed_plist_epoch_dependency(epoch);
             }
@@ -839,6 +838,7 @@ impl CollectionReadScope {
                 started: LispCollectionRevision::current(),
                 category_watched_tick: None,
                 text_prop_watched_tick: None,
+                spines: spine_set::SpineSet::default(),
                 exposed_plist_epoch: None,
                 overflow: CaptureOverflowReason::None,
                 publication_epoch: recent_publication_epoch(),
@@ -884,15 +884,15 @@ impl CollectionReadScope {
             CAPTURE_DEPTH_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        let capture = self.take();
-        let result = self.finish_capture(&capture, holder);
+        let mut capture = self.take();
+        let result = self.finish_capture(&mut capture, holder);
         self.recycle(capture);
         result
     }
 
     fn finish_capture(
         &self,
-        capture: &Capture,
+        capture: &mut Capture,
         holder: CertificateHolder,
     ) -> Option<CollectionReads> {
         // Guards always retire in their own State, even when a callback
@@ -945,6 +945,7 @@ impl CollectionReadScope {
             || capture
                 .text_prop_watched_tick
                 .is_some_and(|tick| tick != self.owner.text_prop_watched_tick())
+                && !capture.spines.unchanged()
             || capture
                 .exposed_plist_epoch
                 .is_some_and(|epoch| epoch != super::gc::current_exposed_plist_mutation_epoch())
@@ -958,7 +959,10 @@ impl CollectionReadScope {
                 &capture.reads,
                 now,
                 capture.category_watched_tick,
-                capture.text_prop_watched_tick,
+                capture
+                    .text_prop_watched_tick
+                    .map(|_| self.owner.text_prop_watched_tick()),
+                std::mem::take(&mut capture.spines),
                 capture.exposed_plist_epoch,
                 holder,
             )
@@ -1054,21 +1058,11 @@ pub(crate) fn bump_category_watched_write_tick() {
     store_state::bump_current_category_watched_tick();
 }
 
-/// Record a per-World dependency on mutations to text-property tables whose
-/// private or unmutated exposed interval plist spines were read unobserved
-/// during this capture. Avoids recording per-cons-cell reads while preserving
-/// exact invalidation on any typed `TextPropertyTable` mutation.
-#[inline]
-pub(crate) fn record_text_prop_watched_dependency() {
-    if ACTIVE.with(Cell::get) == ActiveFlag::Inactive {
-        return;
-    }
-    record_text_prop_watched_dependency_active();
-}
-
+/// Make the captures under way depend on the spines that a replayed
+/// certificate depends on.
 #[cold]
 #[inline(never)]
-fn record_text_prop_watched_dependency_active() {
+fn record_spines_active(spines: &spine_set::SpineSet) {
     let active = ACTIVE.with(Cell::get);
     if active == ActiveFlag::Inactive {
         return;
@@ -1080,6 +1074,7 @@ fn record_text_prop_watched_dependency_active() {
     store_state::with_state(|state| {
         for capture in &mut state.borrow_mut().captures {
             capture.text_prop_watched_tick.get_or_insert(tick);
+            capture.spines.extend(spines);
         }
     });
 }
@@ -1093,12 +1088,16 @@ pub(crate) fn bump_text_prop_watched_write_tick() {
 }
 
 /// Combined O(1) dependency recorder for unobserved private / clean-exposed
-/// interval plist spine reads during an active capture: records both
-/// `text_prop_watched_tick` (for typed `TextPropertyTable` writes) and
-/// `exposed_plist_epoch` (for external Lisp `setcar`/`setcdr` on any exposed
-/// interval plist) in a single TLS borrow.
+/// interval plist spine reads during an active capture: records both the table
+/// family (for typed `TextPropertyTable` writes) and `exposed_plist_epoch` (for
+/// external Lisp `setcar`/`setcdr` on any exposed interval plist) in a single
+/// TLS borrow.
 #[inline]
-pub(crate) fn record_text_prop_and_exposed_plist_dependency(epoch: ExposedPlistMutationEpoch) {
+pub(crate) fn record_spines_and_exposed_plist_dependency(
+    epoch: ExposedPlistMutationEpoch,
+    family_address: usize,
+    spines: impl Fn() -> crate::value::text_props::WatchedSpines,
+) {
     let active = ACTIVE.with(Cell::get);
     if active == ActiveFlag::Inactive {
         return;
@@ -1106,7 +1105,7 @@ pub(crate) fn record_text_prop_and_exposed_plist_dependency(epoch: ExposedPlistM
     if active == ActiveFlag::ActiveWithSuspended {
         store_state::reject_foreign_capture_reads();
     }
-    store_state::record_text_prop_and_exposed_plist_in_current_world(epoch);
+    store_state::record_spines_and_exposed_plist_in_current_world(epoch, family_address, spines);
 }
 
 /// Record that the active capture(s) relied on exposed text-property interval
@@ -1544,6 +1543,7 @@ fn record_projected_write_observed(store: &StoreState, value: TaggedValue, proje
 
 mod capture_storage;
 mod certificate_storage;
+mod spine_set;
 mod store_state;
 // Internal only: the test-support surface publishes the read-only accessor
 // functions above, never the RefCell-bearing accessor (LEAD 10:5xZ).
@@ -2123,6 +2123,7 @@ impl CaptureRetryReset<'_> {
             capture.started = LispCollectionRevision::from_sequence(self.owner.store().sequence());
             capture.category_watched_tick = None;
             capture.text_prop_watched_tick = None;
+            capture.spines.clear();
             capture.exposed_plist_epoch = None;
             capture.overflow = CaptureOverflowReason::None;
             capture.publication_epoch = recent_publication_epoch();
@@ -2193,6 +2194,7 @@ fn capture_normalized_with_holder_and_retry<S, T>(
             }
             if capture.text_prop_watched_tick.is_some() {
                 capture.text_prop_watched_tick = Some(scope.owner.text_prop_watched_tick());
+                capture.spines.rebase();
             }
             if capture.exposed_plist_epoch.is_some() {
                 capture.exposed_plist_epoch =

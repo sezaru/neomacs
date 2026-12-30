@@ -4,7 +4,7 @@
 //! origin World and returns the buffer there, even after switching Worlds.
 use super::{
     CertificateHolder, LispCollectionRevision, LiveCertificateHolders, ReleasableMemoKind,
-    capture_storage::CaptureReads,
+    capture_storage::CaptureReads, spine_set::SpineSet,
 };
 use crate::tagged::gc::ExposedPlistMutationEpoch;
 use rustc_hash::FxHashSet;
@@ -32,7 +32,10 @@ struct CertificateStorage {
     reads: FxHashSet<usize>,
     revision: LispCollectionRevision,
     category_watched_tick: Option<u64>,
-    text_prop_watched_tick: Option<u64>,
+    /// The World's count of writes to watched text properties up to which
+    /// `spines` are known to be unchanged.
+    text_prop_watched_tick: Cell<Option<u64>>,
+    spines: SpineSet,
     exposed_plist_epoch: Option<ExposedPlistMutationEpoch>,
     holder: CertificateHolder,
     validation: Cell<ValidationState>,
@@ -321,6 +324,7 @@ impl CertificatePool {
         revision: LispCollectionRevision,
         category_watched_tick: Option<u64>,
         text_prop_watched_tick: Option<u64>,
+        spines: SpineSet,
         exposed_plist_epoch: Option<ExposedPlistMutationEpoch>,
         holder: CertificateHolder,
     ) -> CertificateLease {
@@ -333,7 +337,8 @@ impl CertificatePool {
                 reads: FxHashSet::default(),
                 revision,
                 category_watched_tick,
-                text_prop_watched_tick,
+                text_prop_watched_tick: Cell::new(text_prop_watched_tick),
+                spines: SpineSet::default(),
                 exposed_plist_epoch,
                 holder,
                 validation: Cell::new(ValidationState::Unchecked),
@@ -346,7 +351,8 @@ impl CertificatePool {
         storage.reads.extend(reads.keys().copied());
         storage.revision = revision;
         storage.category_watched_tick = category_watched_tick;
-        storage.text_prop_watched_tick = text_prop_watched_tick;
+        storage.text_prop_watched_tick.set(text_prop_watched_tick);
+        storage.spines = spines;
         storage.exposed_plist_epoch = exposed_plist_epoch;
         storage.holder = holder;
         storage.validation.set(ValidationState::Unchecked);
@@ -398,6 +404,7 @@ impl CertificatePool {
             }
             storage.holder = CertificateHolder::Pinned;
             storage.reads.clear();
+            storage.spines = SpineSet::default();
             // Classify by actual backing capacity (which may have grown via
             // `try_merge_verified`), dropping oversized or excess entries.
             if let Some(class) =
@@ -444,7 +451,16 @@ impl CertificateLease {
     pub(super) fn has_text_prop_watched_dependency(&self) -> bool {
         self.storage
             .as_ref()
-            .is_some_and(|storage| storage.text_prop_watched_tick.is_some())
+            .is_some_and(|storage| storage.text_prop_watched_tick.get().is_some())
+    }
+
+    /// Pass the dependency on text property tables on to the active captures.
+    pub(super) fn record_spines(&self) {
+        if let Some(storage) = self.storage.as_ref()
+            && storage.text_prop_watched_tick.get().is_some()
+        {
+            super::record_spines_active(&storage.spines);
+        }
     }
 
     pub(super) fn exposed_plist_epoch_dependency(&self) -> Option<ExposedPlistMutationEpoch> {
@@ -469,11 +485,16 @@ impl CertificateLease {
             storage.validation.set(ValidationState::Invalid);
             return false;
         }
-        if let Some(expected_tick) = storage.text_prop_watched_tick
+        if let Some(expected_tick) = storage.text_prop_watched_tick.get()
             && current_text_prop_watched_tick != expected_tick
         {
-            storage.validation.set(ValidationState::Invalid);
-            return false;
+            if !storage.spines.unchanged() {
+                storage.validation.set(ValidationState::Invalid);
+                return false;
+            }
+            storage
+                .text_prop_watched_tick
+                .set(Some(current_text_prop_watched_tick));
         }
         if let Some(expected_epoch) = storage.exposed_plist_epoch
             && current_exposed_plist_epoch != expected_epoch
@@ -566,9 +587,11 @@ impl CertificateLease {
         if dst.category_watched_tick.is_none() {
             dst.category_watched_tick = src.category_watched_tick;
         }
-        if dst.text_prop_watched_tick.is_none() {
-            dst.text_prop_watched_tick = src.text_prop_watched_tick;
+        if dst.text_prop_watched_tick.get().is_none() {
+            dst.text_prop_watched_tick
+                .set(src.text_prop_watched_tick.get());
         }
+        dst.spines.extend(&src.spines);
         if dst.exposed_plist_epoch.is_none() {
             dst.exposed_plist_epoch = src.exposed_plist_epoch;
         }
@@ -637,6 +660,7 @@ mod tests {
                 revision,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::Pinned,
             );
@@ -670,6 +694,7 @@ mod tests {
             revision,
             None,
             None,
+            SpineSet::default(),
             None,
             CertificateHolder::Pinned,
         );
@@ -696,6 +721,7 @@ mod tests {
             original,
             None,
             None,
+            SpineSet::default(),
             None,
             CertificateHolder::Pinned,
         );
@@ -711,8 +737,15 @@ mod tests {
             reads.clear();
             let current = LispCollectionRevision::from_sequence(sequence);
             assert!(reads.insert_first(16, current));
-            let mut next =
-                pool.acquire(&reads, current, None, None, None, CertificateHolder::Pinned);
+            let mut next = pool.acquire(
+                &reads,
+                current,
+                None,
+                None,
+                SpineSet::default(),
+                None,
+                CertificateHolder::Pinned,
+            );
             assert_eq!(next.full_validation_invocations_for_test(), 0);
             assert_eq!(store.sequence(), sequence);
             assert!(
@@ -746,6 +779,7 @@ mod tests {
             rev,
             None,
             None,
+            SpineSet::default(),
             None,
             CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
         );
@@ -767,7 +801,15 @@ mod tests {
             CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout)
         );
 
-        let mut pinned = pool.acquire(&reads, rev, None, None, None, CertificateHolder::Pinned);
+        let mut pinned = pool.acquire(
+            &reads,
+            rev,
+            None,
+            None,
+            SpineSet::default(),
+            None,
+            CertificateHolder::Pinned,
+        );
         assert!(pool.has_pinned_leases());
         assert_eq!(
             format!("{}", pool.live_holders(false)),
@@ -791,8 +833,15 @@ mod tests {
         );
 
         pool.recycle(&mut layout_memo);
-        let mut pinned_reused =
-            pool.acquire(&reads, rev, None, None, None, CertificateHolder::Pinned);
+        let mut pinned_reused = pool.acquire(
+            &reads,
+            rev,
+            None,
+            None,
+            SpineSet::default(),
+            None,
+            CertificateHolder::Pinned,
+        );
         assert!(pool.has_pinned_leases());
         pool.recycle(&mut pinned_reused);
         assert!(!pool.has_pinned_leases());
@@ -825,6 +874,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Query),
             );
@@ -838,6 +888,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::WordWrap),
             );
@@ -853,6 +904,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
             );
@@ -870,6 +922,7 @@ mod tests {
                     rev,
                     None,
                     None,
+                    SpineSet::default(),
                     None,
                     CertificateHolder::ReleasableMemo(ReleasableMemoKind::Query),
                 )
@@ -919,6 +972,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
             );
@@ -927,6 +981,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
             );
@@ -964,8 +1019,15 @@ mod tests {
             }
             let expected_class = CertificateSizeClass::for_read_count(count);
             for _ in 0..4 {
-                let mut lease =
-                    pool.acquire(&reads, rev, None, None, None, CertificateHolder::Pinned);
+                let mut lease = pool.acquire(
+                    &reads,
+                    rev,
+                    None,
+                    None,
+                    SpineSet::default(),
+                    None,
+                    CertificateHolder::Pinned,
+                );
                 let cap = lease.dependencies().unwrap().0.capacity();
                 assert_eq!(
                     CertificateSizeClass::for_backing_capacity(cap),
@@ -1004,6 +1066,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
             );
@@ -1012,6 +1075,7 @@ mod tests {
                 rev,
                 None,
                 None,
+                SpineSet::default(),
                 None,
                 CertificateHolder::ReleasableMemo(ReleasableMemoKind::Layout),
             );

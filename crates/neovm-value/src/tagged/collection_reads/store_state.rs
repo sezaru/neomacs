@@ -562,12 +562,14 @@ pub(super) fn bump_current_text_prop_watched_tick() {
     let _ = STATE.try_with(|slot| slot.owner.borrow().bump_text_prop_watched_tick());
 }
 
-/// Record both `text_prop_watched_tick` and `exposed_plist_epoch` dependencies
-/// on every active capture in the current World with a single TLS borrow and
-/// zero `Rc` clone/drop traffic.
+/// Record the spines of one table family and the `exposed_plist_epoch` as
+/// dependencies of every active capture in the current World with a single TLS
+/// borrow. SPINES is only called for a family that a capture does not know yet.
 #[inline]
-pub(super) fn record_text_prop_and_exposed_plist_in_current_world(
+pub(super) fn record_spines_and_exposed_plist_in_current_world(
     epoch: super::super::gc::ExposedPlistMutationEpoch,
+    family_address: usize,
+    spines: impl Fn() -> crate::value::text_props::WatchedSpines,
 ) {
     STATE.with(|slot| {
         let owner = slot.owner.borrow();
@@ -576,6 +578,9 @@ pub(super) fn record_text_prop_and_exposed_plist_in_current_world(
             for capture in &mut cold.borrow_mut().captures {
                 capture.text_prop_watched_tick.get_or_insert(tick);
                 capture.exposed_plist_epoch.get_or_insert(epoch);
+                if !capture.spines.contains(family_address) {
+                    capture.spines.insert(spines());
+                }
             }
         }
     });
