@@ -5129,9 +5129,13 @@ pub fn list_keymap_define_seq_in_obarray_ex(
 /// Define a sequence with runtime prefix resolution and the REMOVE flag.
 /// Menu-item filters must run before deciding whether a binding is a prefix,
 /// just as in GNU `access_keymap(..., noinherit=true, autoload=true)`.
+///
+/// EVENTS is the key TYPED with each meta character split into the meta prefix
+/// and the plain character; an error names the key as it was typed.
 pub fn list_keymap_define_seq_runtime_ex(
     ctx: &mut Context,
     keymap: Value,
+    typed: &[Value],
     events: &[Value],
     def: Value,
     remove: bool,
@@ -5199,8 +5203,8 @@ pub fn list_keymap_define_seq_runtime_ex(
                 // `access_keymap` returns nil.  Existing non-prefix bindings are
                 // errors, even though a fresh undefined key is promoted to a new
                 // prefix keymap.
-                let full = describe_event_sequence(events, symbol_mode);
-                let prefix = describe_event_sequence(&events[..=i], symbol_mode);
+                let full = describe_event_sequence(typed, symbol_mode);
+                let prefix = describe_typed_prefix(typed, events, i, symbol_mode);
                 return Err(signal(
                     "error",
                     vec![Value::string(format!(
@@ -5214,6 +5218,40 @@ pub fn list_keymap_define_seq_runtime_ex(
     })();
     ctx.restore_specpdl_roots(root_scope);
     result
+}
+
+/// Describe the part of TYPED that `events[..=last]` stands for. A meta
+/// character split after its prefix is described as its preceding keys and ESC.
+fn describe_typed_prefix(
+    typed: &[Value],
+    events: &[Value],
+    last: usize,
+    symbol_mode: SymbolMode,
+) -> String {
+    if typed.len() == events.len() {
+        return describe_event_sequence(&typed[..=last], symbol_mode);
+    }
+    let mut position = 0;
+    for (index, event) in typed.iter().enumerate() {
+        let split = symbol_mode
+            .unwrap(*event)
+            .as_fixnum()
+            .is_some_and(|code| code & KEY_CHAR_META != 0);
+        if split && position == last {
+            let mut keys = describe_event_sequence(&typed[..index], symbol_mode);
+            if !keys.is_empty() {
+                keys.push(' ');
+            }
+            keys.push_str("ESC");
+            return keys;
+        }
+        position += usize::from(split);
+        if position == last {
+            return describe_event_sequence(&typed[..=index], symbol_mode);
+        }
+        position += 1;
+    }
+    describe_event_sequence(typed, symbol_mode)
 }
 
 /// Generate a human-readable description of an event sequence for error messages.

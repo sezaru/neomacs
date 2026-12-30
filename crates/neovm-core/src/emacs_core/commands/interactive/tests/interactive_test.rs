@@ -6697,6 +6697,40 @@ fn copy_keymap_refuses_a_keymap_that_contains_itself() {
 }
 
 #[test]
+fn define_key_ignores_an_empty_key() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        eval_one(
+            r#"(let ((m (make-sparse-keymap)))
+                 (list (define-key m "" 'foo) (define-key m [] 'foo) m))"#
+        ),
+        "OK (nil nil (keymap))"
+    );
+}
+
+#[test]
+fn define_key_names_the_typed_keys_before_a_non_prefix_key() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((m (make-sparse-keymap)) (e (make-sparse-keymap)) r)
+                 (dolist (k (list "\M-x" "b" "c\M-y" "q\e")) (define-key m k 'foo))
+                 (define-key e "\e" 'foo)
+                 (dolist (k (list [?\M-x ?a] "b\M-a" [?c ?\M-y ?\M-z ?q] "q\M-a" "\M-a"))
+                   (push (condition-case err (define-key (if (equal k "\M-a") e m) k 'bar)
+                           (error (substring (cadr err) 13)))
+                         r))
+                 (nreverse r))"#
+        ),
+        "OK (\"M-x a starts with non-prefix key M-x\" \
+         \"b M-a starts with non-prefix key b\" \
+         \"c M-y M-z q starts with non-prefix key c M-y\" \
+         \"q M-a starts with non-prefix key q ESC\" \
+         \"M-a starts with non-prefix key ESC\")"
+    );
+}
+
+#[test]
 fn command_remapping_integer_position_range_and_ordering_semantics() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

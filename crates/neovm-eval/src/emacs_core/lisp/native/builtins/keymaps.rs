@@ -351,7 +351,10 @@ fn define_key_in_rooted_keymap(
     symbol_mode: SymbolMode,
 ) -> EvalResult {
     let key = possibly_translate_key_sequence(eval, args[1])?;
-    let mut events = expect_key_events(&key, symbol_mode)?;
+    let events = expect_key_events(&key, symbol_mode)?;
+    if events.is_empty() {
+        return Ok(Value::NIL);
+    }
     // GNU `Fdefine_key` converts a Lucid event list such as `(control meta
     // shift up)` to a single event symbol through `Fevent_convert_list`,
     // whose `apply_modifiers` interns the derived name (src/keyboard.c:
@@ -373,15 +376,14 @@ fn define_key_in_rooted_keymap(
     let remove = args.get(3).is_some_and(|v| v.is_truthy());
     // Expand meta-prefixed events to ESC + base, matching GNU Emacs
     // Fdefine_key's metized handling.
-    if let Some(expanded) = expand_meta_prefix_char_events_in_obarray(
+    let expanded = expand_meta_prefix_char_events_in_obarray(
         eval.variables(),
         eval.edit.buffers.current_buffer(),
         &events,
         symbol_mode,
-    ) {
-        events = expanded;
-    }
-    list_keymap_define_seq_runtime_ex(eval, keymap, &events, def, remove)?;
+    );
+    let walked = expanded.as_deref().unwrap_or(&events);
+    list_keymap_define_seq_runtime_ex(eval, keymap, &events, walked, def, remove)?;
     Ok(def)
 }
 
