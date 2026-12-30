@@ -70,6 +70,30 @@ fn transpose_marker_then_delete_stays_consistent() {
     );
 }
 
+#[test]
+fn transpose_keeps_overlay_character_positions() {
+    let test_spawn =
+        crate::test_utils::CanonicalTestSpawn::new("transpose_keeps_overlay_character_positions");
+    assert_gnu(
+        &test_spawn,
+        "transpose-overlays",
+        r#"(let ((places (lambda (os) (mapcar (lambda (o) (list (overlay-start o) (overlay-end o))) os)))
+       (all (lambda (b) (let (os) (dolist (s '(1 2 3 4 5 6 7 8)) (dolist (e '(3 4 6 8)) (if (<= s e) (setq os (cons (make-overlay s e b) os))))) (nreverse os)))))
+  (with-temp-buffer
+    (insert "aéb日本cd")
+    (let* ((base (current-buffer)) (other (make-indirect-buffer base " transpose-indirect"))
+           (here (funcall all base)) (there (funcall all other)) (start (funcall places here)) (r nil))
+      (unwind-protect
+          (progn
+            (dolist (args '((1 2 5 7) (1 3 3 5) (2 3 6 8 t) (3 4 4 6) (1 2 2 2) (1 4 5 6)))
+              (apply #'transpose-regions args)
+              (setq r (cons (list (buffer-string) (equal start (funcall places here)) (equal start (funcall places there))
+                                  (mapcar (lambda (o) (with-current-buffer (overlay-buffer o) (length (buffer-substring (overlay-start o) (overlay-end o))))) here)) r)))
+            (nreverse r))
+        (kill-buffer other)))))"#,
+    );
+}
+
 fn assert_gnu(test_spawn: &crate::test_utils::CanonicalTestSpawn, name: &str, form: &str) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // The fixture recordings moved with the edit layer into neovm-edit; the

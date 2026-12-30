@@ -1055,6 +1055,7 @@ impl Buffer {
         self.text
             .replace_same_len_measured_range(plan.replacement(), plan.replacement_bytes());
         self.text.text_props_replace(replacement_props);
+        self.keep_overlay_char_positions(transposition);
         match anchor_policy {
             TranspositionAnchorPolicy::PreserveCharacterPositions => {
                 self.text.remap_marker_anchors(|old_position| {
@@ -1082,6 +1083,36 @@ impl Buffer {
             plan.edit(),
             SameLenModifiedStatePolicy::RecordChange,
         );
+    }
+
+    /// Overlays keep their character positions in a transposition. Their byte
+    /// positions move when the exchanged characters differ in width.
+    fn keep_overlay_char_positions(&mut self, transposition: TextTransposition) {
+        let span = transposition.byte_span();
+        if span.len().get() == transposition.changed_chars().get() {
+            return;
+        }
+        let position = |before: EmacsBytePos| {
+            let moved_to = self
+                .text
+                .emacs_byte_pos_to_char_pos(transposition.transpose_byte_pos(before));
+            self.text
+                .char_pos_to_emacs_byte_pos(transposition.char_pos_before(before, moved_to))
+        };
+        let moves: Vec<_> = self
+            .overlays
+            .overlays_with_ranges_in_emacs_byte_range(span)
+            .into_iter()
+            .map(|(overlay, old)| {
+                let new = EmacsByteRange::new(position(old.start()), position(old.end()));
+                (overlay, old, new)
+            })
+            .filter(|(_, old, new)| old != new)
+            .collect();
+        for (overlay, _, range) in moves {
+            self.overlays
+                .move_overlay_to_emacs_byte_range(overlay, range);
+        }
     }
 
     fn apply_replace_side_effects(
@@ -1159,6 +1190,7 @@ impl Buffer {
                         anchor_policy.map_point(transposition, &self.text, self.point_anchor());
                     self.set_point_anchor_unchecked(point);
                 }
+                self.keep_overlay_char_positions(transposition);
                 self.apply_same_len_edit_side_effects(edit, modified_state);
             }
         }

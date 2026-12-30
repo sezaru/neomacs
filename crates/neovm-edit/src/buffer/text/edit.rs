@@ -476,6 +476,27 @@ impl TextTransposition {
         ))
     }
 
+    /// The character position a byte position had before the text moved, when
+    /// the text that was there is now at `moved_to`.
+    pub(crate) const fn char_pos_before(
+        self,
+        byte_pos: EmacsBytePos,
+        moved_to: CharPos0,
+    ) -> CharPos0 {
+        let byte = byte_pos.get();
+        let (now, before) =
+            if byte < self.first.byte_start().get() || byte >= self.second.byte_end().get() {
+                return moved_to;
+            } else if byte < self.first.byte_end().get() {
+                (self.first_destination_char_start(), self.first.char_start())
+            } else if byte < self.second.byte_start().get() {
+                (self.middle_destination_char_start(), self.first.char_end())
+            } else {
+                (self.first.char_start(), self.second.char_start())
+            };
+        CharPos0::new(moved_to.get() - now.get() + before.get())
+    }
+
     pub const fn transpose_anchor(self, anchor: TextPositionAnchor) -> TextPositionAnchor {
         TextPositionAnchor::new(
             self.transpose_char_pos(anchor.char_pos()),
