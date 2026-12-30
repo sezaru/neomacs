@@ -124,6 +124,27 @@ fn treesit_query_compile_malformed_query_signals_query_error() {
         "treesit-query-error",
     );
     assert_eq!(signal.symbol_name(), "treesit-query-error");
+
+    let signal = expect_signal(
+        builtin_treesit_query_compile(
+            &mut eval,
+            &[
+                Value::symbol("json"),
+                Value::string("(string) @a (nosuch) @b"),
+                Value::T,
+            ],
+        ),
+        "treesit-query-error",
+    );
+    assert_eq!(
+        signal.data,
+        vec![
+            Value::string("Node type error at"),
+            Value::fixnum(14),
+            Value::string("(string) @a (nosuch) @b"),
+            Value::string("Debug the query with `treesit-query-validate'"),
+        ]
+    );
 }
 
 #[test]

@@ -361,14 +361,25 @@ fn treesit_query_error(message: impl Into<String>) -> Flow {
     )
 }
 
-fn treesit_query_error_from_query(err: tree_sitter::QueryError) -> Flow {
+/// GNU `treesit_compose_query_signal_data`; `treesit-query-validate` reads the
+/// position out of it.
+fn treesit_query_error_from_query(err: tree_sitter::QueryError, source: &str) -> Flow {
+    use tree_sitter::QueryErrorKind;
+    let what = match err.kind {
+        QueryErrorKind::Syntax => "Syntax error at",
+        QueryErrorKind::NodeType => "Node type error at",
+        QueryErrorKind::Field => "Field error at",
+        QueryErrorKind::Capture => "Capture error at",
+        QueryErrorKind::Structure => "Structure error at",
+        QueryErrorKind::Predicate | QueryErrorKind::Language => "Unknown error",
+    };
     signal(
         LispCondition::TreesitQueryError,
         vec![
-            Value::string(err.message),
-            Value::fixnum(err.offset as i64),
-            Value::fixnum(err.row as i64),
-            Value::fixnum(err.column as i64),
+            Value::string(what),
+            Value::fixnum(err.offset as i64 + 1),
+            Value::string(source),
+            Value::string("Debug the query with `treesit-query-validate'"),
         ],
     )
 }
@@ -1046,8 +1057,8 @@ fn ensure_query_compiled(eval: &mut super::eval::Context, query: Value) -> Resul
 
     let (lang, _) = load_language(eval, remapped_sym)
         .map_err(|detail| signal_with_data("treesit-load-language-error", detail))?;
-    let compiled =
-        runtime::EmacsQuery::new(&lang, &source_string).map_err(treesit_query_error_from_query)?;
+    let compiled = runtime::EmacsQuery::new(&lang, &source_string)
+        .map_err(|err| treesit_query_error_from_query(err, &source_string))?;
     let query_entry = eval
         .treesit
         .query_mut(id)
@@ -3791,7 +3802,7 @@ pub fn builtin_treesit_query_capture(
         let source_string =
             expand_query_value("treesit-query-capture", args[1], eval.symbol_mode())?;
         let compiled = runtime::EmacsQuery::new(&parser_language, &source_string)
-            .map_err(treesit_query_error_from_query)?;
+            .map_err(|err| treesit_query_error_from_query(err, &source_string))?;
         CaptureQuery::Ephemeral(compiled)
     };
     let byte_range = {
