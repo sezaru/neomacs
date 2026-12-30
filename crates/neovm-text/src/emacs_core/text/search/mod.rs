@@ -70,18 +70,19 @@ fn cloned_lisp_string_value(string: &neovm_value::heap_types::LispString) -> Val
     Value::heap_string(string.clone())
 }
 
+fn regexp_special_byte(byte: u8) -> bool {
+    matches!(byte, b'.' | b'*' | b'+' | b'?' | b'[' | b'^' | b'$' | b'\\')
+}
+
 fn regexp_quote_lisp_string(
     input: &neovm_value::heap_types::LispString,
 ) -> neovm_value::heap_types::LispString {
     let mut out = Vec::with_capacity(input.as_bytes().len() + 8);
     for &byte in input.as_bytes() {
-        match byte {
-            b'.' | b'*' | b'+' | b'?' | b'[' | b'^' | b'$' | b'\\' => {
-                out.push(b'\\');
-                out.push(byte);
-            }
-            _ => out.push(byte),
+        if regexp_special_byte(byte) {
+            out.push(b'\\');
         }
+        out.push(byte);
     }
 
     if input.is_multibyte() {
@@ -230,6 +231,10 @@ pub fn builtin_regexp_quote(args: &[Value]) -> EvalResult {
         || {
             expect_args("regexp-quote", &args, 1)?;
             let string = expect_lisp_string(&args[0])?;
+            // With nothing to quote GNU returns the string itself.
+            if !string.as_bytes().iter().copied().any(regexp_special_byte) {
+                return Ok(args[0]);
+            }
             Ok(Value::heap_string(regexp_quote_lisp_string(string)))
         },
     )

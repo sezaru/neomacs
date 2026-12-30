@@ -478,6 +478,32 @@ fn regexp_quote_no_specials() {
 }
 
 #[test]
+fn regexp_quote_returns_a_string_without_specials_itself() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((s (propertize "ab" 'face 'bold)))
+                 (list (eq s (regexp-quote s)) (regexp-quote (propertize "a.b" 'face 'bold))))"#
+        ),
+        r#"OK (t "a\\.b")"#
+    );
+}
+
+#[test]
+fn matching_paren_takes_every_character() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(list (matching-paren ?\() (matching-paren ?a) (matching-paren #x3fff80)
+                     (matching-paren #x3fffff)
+                     (condition-case e (matching-paren (+ (ash 1 32) ?\()) (error (car e)))
+                     (condition-case e (matching-paren -1) (error (car e))))"#
+        ),
+        "OK (41 nil nil nil wrong-type-argument wrong-type-argument)"
+    );
+}
+
+#[test]
 fn regexp_quote_all_specials() {
     crate::test_utils::init_test_tracing();
     let result = builtin_regexp_quote(&[Value::string(".*+?[]^$\\")]);

@@ -5473,23 +5473,19 @@ pub(crate) fn builtin_matching_paren_in_buffers(
         ));
     }
 
-    let ch = match args[0].kind() {
-        ValueKind::Fixnum(n) => char::from_u32(n as u32).ok_or_else(|| {
+    let code = args[0]
+        .as_fixnum()
+        .and_then(|code| u32::try_from(code).ok())
+        .filter(|code| *code <= neovm_value::emacs_char::MAX_CHAR)
+        .ok_or_else(|| {
             signal(
                 LispCondition::WrongTypeArgument,
                 vec![Value::symbol("characterp"), args[0]],
             )
-        })?,
-        _ => {
-            return Err(signal(
-                LispCondition::WrongTypeArgument,
-                vec![Value::symbol("characterp"), args[0]],
-            ));
-        }
-    };
+        })?;
 
     if let Some(buf) = buffers.current_buffer() {
-        let entry = SyntaxTable::for_buffer(buf).get_entry(ch);
+        let entry = SyntaxTable::for_buffer(buf).get_entry_code(code);
         if let Some(e) = entry
             && matches!(e.class, SyntaxClass::Open | SyntaxClass::Close)
             && let Some(m) = e.matching_char
