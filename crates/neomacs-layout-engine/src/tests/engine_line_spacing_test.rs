@@ -1501,6 +1501,52 @@ fn hidden_default_property_cursor_is_not_canonical() {
     assert!(actual.phys_cursor.is_none());
 }
 
+/// The last row ends without a newline. The columns are where GNU 31.2 shows
+/// the cursor.
+#[test]
+fn a_cursor_in_replaced_text_of_an_unfinished_last_row_is_resolved_from_its_glyphs() {
+    for (property, point, column) in [
+        ("nil", 1, 0),
+        ("nil", 2, 2),
+        ("nil", 3, 2),
+        ("t", 1, 1),
+        ("t", 2, 2),
+        ("1", 2, 1),
+        ("1", 3, 2),
+        ("2", 3, 1),
+    ] {
+        for cursor_type in ["box", "nil"] {
+            let label = format!("cursor {property}, point {point}, cursor-type {cursor_type}");
+            let (mut eval, frame, _, window) = incr_editing_frame("ab\n", 800, 240);
+            realize_test_gui_frame(&mut eval, frame);
+            eval.eval_str(&format!(
+                "(progn (set (make-local-variable 'cursor-type) '{cursor_type}) \
+                   (setq default-text-properties \
+                     (list 'display (concat \"X\" (propertize \"Y\" 'cursor {property})))))"
+            ))
+            .unwrap();
+            eval.eval_str(&format!("(set-window-point (selected-window) {point})"))
+                .unwrap();
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+            engine.layout_frame_rust(&mut eval, frame);
+            let snapshot = eval
+                .frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap();
+            let logical = snapshot.logical_cursor.as_ref().unwrap();
+            assert_eq!((logical.x, logical.col), (column * 8, column), "{label}");
+            assert_eq!(
+                snapshot.phys_cursor.as_ref().map(|cursor| cursor.x),
+                (cursor_type == "box").then_some(column * 8),
+                "{label}"
+            );
+        }
+    }
+}
+
 /// Ordinary hidden selection uses finalized geometry without requiring paint
 /// metrics; an empty last line must retain its real row origin too.
 #[test]

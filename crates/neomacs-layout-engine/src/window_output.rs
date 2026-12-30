@@ -460,6 +460,7 @@ fn begin_display_text_row(
     begin.display_row_index
 }
 
+#[cfg(test)]
 fn finish_display_text_row(
     output_builder: &mut DisplayOutputBuilder,
     display_row_index: usize,
@@ -497,6 +498,7 @@ pub(crate) fn begin_text_window_row(
     display_row_index
 }
 
+#[cfg(test)]
 pub(crate) fn finish_text_window_row(
     mut output: TextWindowOutputTarget<'_>,
     output_emitter: &mut WindowOutputEmitter,
@@ -683,7 +685,7 @@ pub(crate) fn finish_pending_text_window_row(
         request.char_height,
     );
     let row_cursor = request.row_geometry.with_row_y(row_y_start).cursor();
-    finish_text_window_row(
+    finish_and_end_text_window_row(
         output,
         output_emitter,
         row_cursor.finish_open_row_with_line_spacing(request.extra_line_spacing),

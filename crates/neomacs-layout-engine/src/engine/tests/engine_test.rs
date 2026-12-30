@@ -16830,14 +16830,14 @@ fn display_replacement_cursor_probe_at_height(height: i64) -> (i64, i64, i64, i6
         .phys_cursor
         .as_ref()
         .unwrap_or_else(|| panic!("height {height}: cursor"));
-    let c = snapshot
-        .point_for_buffer_pos(LispCharPos1::from_one_based_usize(3))
-        .unwrap_or_else(|| panic!("height {height}: c"));
-    (cursor.x, c.x + c.width, cursor.row, c.row)
+    let d = snapshot
+        .point_for_buffer_pos(LispCharPos1::from_one_based_usize(7))
+        .unwrap_or_else(|| panic!("height {height}: d"));
+    (cursor.x, d.x, cursor.row, d.row)
 }
 
-/// The display-replacement cursor's x is placed by deriving from the preceding
-/// glyph's already-rounded x-position (like GNU `set_cursor_from_row` reading
+/// The cursor of point inside replaced text is placed at the already-rounded
+/// x-position of the glyph behind it (like GNU `set_cursor_from_row` reading
 /// the glyph matrix), NOT by independently rounding a sub-pixel accumulation.
 /// Sweeping the font size exercises every sub-pixel fraction: a single-round
 /// cursor `round(x+w)` diverges ±1px from the glyph edge `round(x)+round(w)`
@@ -16858,18 +16858,18 @@ fn layout_frame_rust_display_replacement_cursor_aligns_glyph_edge_across_font_si
     let mut mismatches: Vec<(i64, i64, i64)> = Vec::new();
     let mut row_mismatches: Vec<(i64, i64, i64)> = Vec::new();
     for &height in &heights {
-        let (cursor_x, glyph_edge, cursor_row, c_row) =
+        let (cursor_x, glyph_edge, cursor_row, d_row) =
             display_replacement_cursor_probe_at_height(height);
         if cursor_x != glyph_edge {
             mismatches.push((height, cursor_x, glyph_edge));
         }
-        if cursor_row != c_row {
-            row_mismatches.push((height, cursor_row, c_row));
+        if cursor_row != d_row {
+            row_mismatches.push((height, cursor_row, d_row));
         }
     }
     assert!(
         mismatches.is_empty(),
-        "cursor.x must equal the preceding glyph edge (c.x + c.width) for every \
+        "cursor.x must equal the edge of the glyph behind (d.x) for every \
          font size; {} of {} sizes drifted (height, cursor.x, glyph_edge): {:?}",
         mismatches.len(),
         heights.len(),
@@ -16877,13 +16877,13 @@ fn layout_frame_rust_display_replacement_cursor_aligns_glyph_edge_across_font_si
     );
     assert!(
         row_mismatches.is_empty(),
-        "cursor.row must equal c.row for every font size; drift: {:?}",
+        "cursor.row must equal d.row for every font size; drift: {:?}",
         &row_mismatches[..row_mismatches.len().min(12)],
     );
 }
 
 #[test]
-fn layout_frame_rust_captures_cursor_at_display_replacement_slot_without_rescan() {
+fn layout_frame_rust_captures_cursor_behind_a_display_replacement_without_rescan() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let buf_id = eval
         .buffer_manager()
@@ -16945,8 +16945,8 @@ fn layout_frame_rust_captures_cursor_at_display_replacement_slot_without_rescan(
     let d = snapshot
         .point_for_buffer_pos(LispCharPos1::from_one_based_usize(7))
         .expect("d");
-    assert_eq!(cursor.x, c.x + c.width);
-    assert!(cursor.x < d.x, "cursor should target replacement slot");
+    assert!(c.x + c.width < d.x);
+    assert_eq!(cursor.x, d.x, "GNU 31.2 shows it on the text that follows");
     assert_eq!(cursor.row, c.row);
 }
 

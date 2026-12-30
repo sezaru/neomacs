@@ -784,41 +784,6 @@ impl<'a> TextWindowTailFinalizeRequest<'a> {
 
         let (cursor_publish_status, pending_row_finished, visual_cursor_summary) =
             output_render.with_output_target_parts(|mut output, output_emitter, _evaluator| {
-                let mut cursor_publish_status = initial_cursor_publish_status;
-                if cursor_requested {
-                    if let Some(cursor) = cursor_info.captured() {
-                        let cursor_row_metrics = output_emitter.row_metrics().to_vec();
-                        cursor_publish_status = CapturedTextWindowCursorPublishContext::new(
-                            context.params,
-                            context.text,
-                            context.display_text_row_base,
-                            context.text_area_left,
-                            context.window_top,
-                            context.text_y,
-                            context.text_height,
-                            context.char_w,
-                            context.char_h,
-                            context.point_charpos,
-                            context.point_is_visible_eob,
-                        )
-                        .publish_captured_cursor(
-                            cursor,
-                            &cursor_row_metrics,
-                            row_geometry.row_metrics_snapshot(context.display_text_row_base),
-                            output.reborrow(),
-                            output_emitter,
-                        )
-                        .into();
-                    } else {
-                        tracing::debug!(
-                            "layout_window_rust: no explicit cursor capture for point={} window_start={} charpos_end={}",
-                            context.point_charpos,
-                            context.window_start,
-                            context.charpos
-                        );
-                    }
-                }
-
                 // GNU resize_mini_window (xdisp.c:13355–13368) uses the
                 // completed iterator's zero-current-metrics branch. The row's
                 // structural prefix minimum is not produced glyph metrics.
@@ -870,6 +835,43 @@ impl<'a> TextWindowTailFinalizeRequest<'a> {
                         row_source_start,
                     },
                 );
+
+                let mut cursor_publish_status = initial_cursor_publish_status;
+                // After the last row is finalized: a cursor that is not on a
+                // glyph of its own is resolved from the glyphs of its row.
+                if cursor_requested {
+                    if let Some(cursor) = cursor_info.captured() {
+                        let cursor_row_metrics = output_emitter.row_metrics().to_vec();
+                        cursor_publish_status = CapturedTextWindowCursorPublishContext::new(
+                            context.params,
+                            context.text,
+                            context.display_text_row_base,
+                            context.text_area_left,
+                            context.window_top,
+                            context.text_y,
+                            context.text_height,
+                            context.char_w,
+                            context.char_h,
+                            context.point_charpos,
+                            context.point_is_visible_eob,
+                        )
+                        .publish_captured_cursor(
+                            cursor,
+                            &cursor_row_metrics,
+                            row_geometry.row_metrics_snapshot(context.display_text_row_base),
+                            output.reborrow(),
+                            output_emitter,
+                        )
+                        .into();
+                    } else {
+                        tracing::debug!(
+                            "layout_window_rust: no explicit cursor capture for point={} window_start={} charpos_end={}",
+                            context.point_charpos,
+                            context.window_start,
+                            context.charpos
+                        );
+                    }
+                }
 
                 let visual_cursor_summary = VisualTextWindowCursorPublishContext::new(
                     context.params,
