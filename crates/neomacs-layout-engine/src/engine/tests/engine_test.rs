@@ -13423,8 +13423,8 @@ fn spent_visibility_budget_ends_the_leaf_at_its_start() {
     assert!(prepared, "a bounded leaf still publishes the frame");
     assert_eq!(
         window_start,
-        Some(1),
-        "with no retries left and no better placement, the leaf ends at the start it had"
+        Some(4),
+        "GNU 31.2 starts the window at the line of point"
     );
 }
 

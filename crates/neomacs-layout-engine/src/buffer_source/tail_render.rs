@@ -662,6 +662,15 @@ where
             buf_access,
         )
         .with_ordinary_eob_row_admission(ordinary_eob_row_admission)
+        .with_unshown_point(
+            !point_is_visible_eob
+                && (cursor_info.captured().is_none()
+                    || matches!(
+                        finalized.cursor_publish_status(),
+                        TextWindowCursorPublishStatus::MissingCapture
+                            | TextWindowCursorPublishStatus::Clipped
+                    )),
+        )
         .decide();
     BufferSourcePostLoopRenderOutcome {
         retry,

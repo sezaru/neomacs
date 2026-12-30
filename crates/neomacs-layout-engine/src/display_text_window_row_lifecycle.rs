@@ -403,6 +403,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     wrap_mode: LineWrapMode,
     max_row_chars: Option<usize>,
     start_recentered: bool,
+    point_row_missing: bool,
     default_line_height: Option<i64>,
     tall_point_row_context: Option<TallPointRowScrollContext>,
     forward_viewport_measurement: Option<&'a ForwardViewportMeasurement>,
@@ -1008,6 +1009,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             wrap_mode: LineWrapMode::Wrap,
             max_row_chars: None,
             start_recentered: false,
+            point_row_missing: false,
             default_line_height: None,
             tall_point_row_context: None,
             forward_viewport_measurement,
@@ -1047,6 +1049,18 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         self
     }
 
+    /// The rows of a string before point end at point's position, but the row
+    /// that would show point comes after them.
+    pub(crate) fn with_unshown_point(mut self, unshown: bool) -> Self {
+        self.point_row_missing = unshown
+            && self.rows.last().is_some_and(|row| {
+                row.end_source.is_overlay_before_string()
+                    && row.end_buffer_pos
+                        == Some(layout_i64_char_pos_to_lisp_char_pos(self.point_charpos))
+            });
+        self
+    }
+
     #[inline]
     pub(crate) fn with_tall_point_row_context(
         mut self,
@@ -1083,6 +1097,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             .map(LispCharPos1::as_i64)
             .unwrap_or(self.charpos);
         let point_beyond_visible_span = eob_row_unavailable
+            || self.point_row_missing
             || visible_end_lisp
                 .map(|end_lisp| point_lisp > end_lisp)
                 .unwrap_or(self.point_charpos > self.charpos);
@@ -1119,14 +1134,19 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         } else {
             ViewportDecision::Keep
         };
-        let scroll_down = self
+        let scroll_down = match self
             .start_centering_by_height(point_lisp, point_beyond_visible_span)
-            .map_or(scroll_down, |window_start| ViewportDecision::Commit {
+        {
+            Some(window_start) => ViewportDecision::Commit {
                 window_start:
                     crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                         window_start,
                     ),
-            });
+            },
+            // Counting lines again gives the same start.
+            None if self.start_recentered && point_beyond_visible_span => ViewportDecision::Keep,
+            None => scroll_down,
+        };
         let point_row_may_be_cut_off = self
             .tall_point_row_context
             .is_some_and(|ctx| ctx.point_row_may_be_cut_off);
@@ -1514,6 +1534,9 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     }
 
     fn row_of(&self, point: LispCharPos1) -> Option<usize> {
+        if self.point_row_missing {
+            return None;
+        }
         self.rows.iter().position(|row| {
             row.start_buffer_pos
                 .zip(row.end_buffer_pos)
@@ -1532,20 +1555,23 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 .is_some_and(|row| self.measured_recenter_top_row(row, 0).is_some())
     }
 
-    /// A later start when taller rows, such as lines with an image, pushed point
-    /// down that was to be in the middle. Point that is still below the window
-    /// needs more than one step.
+    /// A later start when taller rows, such as lines with an image, or rows of
+    /// strings pushed point down from the place that the start was chosen for by
+    /// counting lines. Point that is still below the window needs more than one
+    /// step, or gets its line to the top when no row above it offers a start.
     fn start_centering_by_height(
         &self,
         point: LispCharPos1,
         point_beyond_visible_span: bool,
     ) -> Option<i64> {
-        if !self.start_recentered || matches!(self.scroll_policy, ScrollPolicy::Unlimited) {
+        if !self.start_recentered {
             return None;
         }
+        let to_bottom = matches!(self.scroll_policy, ScrollPolicy::Unlimited);
         let middle = self.text_area_top.saturating_add(self.text_area_bottom) / 2;
         let top_row = match self.row_of(point) {
-            Some(row) => self.measured_recenter_top_row(row, 0)?,
+            Some(row) if !to_bottom => self.measured_recenter_top_row(row, 0)?,
+            None if point_beyond_visible_span && to_bottom => self.rows_to_point_below(),
             None if point_beyond_visible_span => self
                 .rows
                 .iter()
@@ -1554,10 +1580,41 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 .max(1),
             _ => return None,
         };
-        self.rows[..top_row.min(self.rows.len())]
-            .last()
-            .and_then(row_next_window_start_charpos)
-            .filter(|start| *start > self.window_start)
+        self.rows
+            .get(top_row.min(self.rows.len()).checked_sub(1)?..)?
+            .iter()
+            .filter_map(row_next_window_start_charpos)
+            .find(|start| *start > self.window_start)
+            .filter(|start| *start <= self.point_charpos)
+            .or_else(|| {
+                let line_above = |lines| {
+                    line_start_above(
+                        self.point_charpos,
+                        lines,
+                        self.accessible_start,
+                        self.buf_access,
+                    )
+                };
+                let line = Some(line_above(0))
+                    .filter(|&line| line < self.accessible_end)
+                    .unwrap_or_else(|| line_above(1));
+                (point_beyond_visible_span && line > self.window_start).then_some(line)
+            })
+    }
+
+    /// Rows that bring point up from below the last row, judging by the lines
+    /// between them. A few at most: hidden text has more lines than rows.
+    fn rows_to_point_below(&self) -> usize {
+        const MAX_ROWS: i64 = 4;
+        let first_hidden = self
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| row.end_buffer_pos)
+            .map_or(self.point_charpos, LispCharPos1::as_i64);
+        let (lines, _) =
+            count_lines_bounded(first_hidden, self.point_charpos, MAX_ROWS, self.buf_access);
+        lines.saturating_add(1).min(MAX_ROWS) as usize
     }
 
     /// Whether the text between the laid-out rows and point holds a line too
@@ -1597,11 +1654,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // Which display row point landed on. Inside the laid-out rows this is
         // exact — it accounts for wrapped lines and for text the display hides.
         // Below them nothing was measured, so estimate one row per newline.
-        let point_row_in_rows = self.rows.iter().position(|row| {
-            row.start_buffer_pos
-                .zip(row.end_buffer_pos)
-                .is_some_and(|(start, end)| start <= point_lisp && point_lisp <= end)
-        });
+        let point_row_in_rows = self.row_of(point_lisp);
         let (point_row, bounded) = match point_row_in_rows {
             Some(row) => (row as i64, true),
             None if point_beyond_visible_span => {

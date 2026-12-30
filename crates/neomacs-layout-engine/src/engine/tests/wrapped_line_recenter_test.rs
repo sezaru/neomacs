@@ -1465,3 +1465,60 @@ fn recentering_the_empty_last_line_to_the_top_stays() {
     engine.layout_frame_rust(&mut eval, frame);
     assert_eq!(window_start(&eval, frame, window), end);
 }
+
+/// Rows of strings are not counted as lines, so the start has to be corrected
+/// from the rows that a layout measures.
+#[test]
+fn point_stays_in_the_window_among_rows_of_strings() {
+    let label = "(put-text-property p (1+ p) 'display \"Me \\n\")";
+    let labels = [
+        label.to_owned(),
+        format!("{label} (put-text-property (1+ p) (+ 2 p) 'display \"\\n\")"),
+        "(overlay-put (make-overlay p p) 'before-string \"Me \\n\\n\")".to_owned(),
+        "(overlay-put (make-overlay p (1+ p)) 'after-string \"\\nMe\\n\\n\")".to_owned(),
+        format!("{label} (put-text-property (+ p 6) (min (point-max) (+ p 27)) 'invisible t)"),
+    ];
+    for (labels, policy) in labels
+        .iter()
+        .flat_map(|labels| [0, 10, 101].map(|policy| (labels, policy)))
+    {
+        for (from, to) in [
+            (1, 78),
+            (1, 92),
+            (1, 113),
+            (1, 1401),
+            (701, 337),
+            (1401, 701),
+        ] {
+            let what = format!("{labels} from {from} to {to}, {policy}");
+            let (mut eval, frame, _buffer, window) =
+                incr_editing_frame(&"Claude\n".repeat(300), 640, 400);
+            eval.eval_str(&format!(
+                "(let ((p 1)) (setq scroll-conservatively {policy}) \
+                   (while (< p 2101) {labels} (setq p (+ p 7))))"
+            ))
+            .unwrap();
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            for place in [from, to] {
+                eval.eval_str(&format!("(goto-char {place})")).unwrap();
+                engine.layout_frame_rust(&mut eval, frame);
+            }
+            let snapshot = eval
+                .frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap();
+            let start = window_start(&eval, frame, window);
+            let cursor = snapshot
+                .phys_cursor
+                .as_ref()
+                .unwrap_or_else(|| panic!("{what}: no cursor, start {start}"));
+            let bottom = snapshot.regions.text_body.height as i64;
+            assert!(
+                cursor.y >= 0 && cursor.y + cursor.height <= bottom,
+                "{what}: the cursor is cut off, start {start}"
+            );
+        }
+    }
+}

@@ -188,7 +188,7 @@ impl ForwardViewportMeasurement {
         self.extend_evidence(rows);
 
         if let Some(point_row) = point_row {
-            return self.resolve_measured_point(point_row);
+            return self.resolve_measured_point(point_row, point);
         }
         let minimum_unseen_point_row = self.rows_before_probe;
         let bottom_row = last_usable_row(self.viewport_rows, self.scroll_margin);
@@ -218,7 +218,7 @@ impl ForwardViewportMeasurement {
         self.probe_window_start = probe_window_start;
     }
 
-    fn resolve_measured_point(self, point_row: i64) -> ViewportDecision {
+    fn resolve_measured_point(self, point_row: i64, point: LispCharPos1) -> ViewportDecision {
         let bottom_row = last_usable_row(self.viewport_rows, self.scroll_margin);
         let dy = point_row - bottom_row;
         if dy <= 0 {
@@ -233,7 +233,7 @@ impl ForwardViewportMeasurement {
         {
             ForwardScroll::Advance { lines } => {
                 let fallback = self.fallback_placement();
-                self.start_after_rows(lines)
+                self.start_after_rows(lines, point)
                     .map_or(fallback, |window_start| ViewportDecision::Commit {
                         window_start,
                     })
@@ -245,7 +245,7 @@ impl ForwardViewportMeasurement {
                         window_start: self.origin_window_start,
                     }
                 } else {
-                    self.start_after_rows(rows_from_origin).map_or(
+                    self.start_after_rows(rows_from_origin, point).map_or(
                         ViewportDecision::PlaceRelativeToPoint {
                             lines_above_point,
                             fallback_window_start: self.origin_window_start,
@@ -270,14 +270,18 @@ impl ForwardViewportMeasurement {
         }
     }
 
-    fn start_after_rows(&self, rows: i64) -> Option<ResolvedWindowStart> {
+    /// Where a window starts that leaves out ROWS rows, or a few more when no
+    /// window can start there, but not POINT.
+    fn start_after_rows(&self, rows: i64, point: LispCharPos1) -> Option<ResolvedWindowStart> {
         if rows <= 0 {
             return Some(self.origin_window_start);
         }
         self.scroll_starts
-            .get(rows as usize - 1)
-            .copied()
+            .get(rows as usize - 1..)?
+            .iter()
             .flatten()
+            .next()
+            .filter(|start| start.get() < point.as_i64())
             .map(|start| ResolvedWindowStart::from_layout_charpos(start.get()))
     }
 }

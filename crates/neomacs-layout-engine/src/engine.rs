@@ -14133,14 +14133,13 @@ impl LayoutEngine {
                 );
                 // A display-motion error, or a motion engine that cannot
                 // represent a better start for this display span, preserves
-                // the semantic viewport. Do not spend the remaining budget
-                // rediscovering the same no-op placement.
-                //
-                // A motion result equal to the start this attempt already
-                // laid out from is the same story: layout from those inputs
-                // is deterministic (the freshness check above pins them), so
-                // re-committing it cannot change the producer's decision and
-                // would only cycle.  Stop the chain there; the numeric
+                // the semantic viewport.  A motion result equal to the start
+                // this attempt already laid out from is the same story: layout
+                // from those inputs is deterministic (the freshness check above
+                // pins them).  Such a start still becomes a placed one, which
+                // the producer moves by the rows it measures until point shows.
+                // When that was tried already, do not spend the remaining
+                // budget rediscovering the same no-op placement: the numeric
                 // retry budget is a bound, not a convergence plan.  Measure
                 // phases are exempt: their start is a probe, and a commit of
                 // the same position re-runs the producer *without* the probe
@@ -14156,9 +14155,9 @@ impl LayoutEngine {
                 // A fallback past this start is a measured scroll, as a
                 // `Commit` would be: it keeps the remaining budget.
                 let fallback_preserves_start = fallback_window_start.get() <= params.window_start;
-                let next_visibility_retries = if (resolved_start == fallback_window_start
-                    && fallback_preserves_start)
-                    || reattempting_current_start
+                let next_visibility_retries = if (start_recentered || params.is_minibuffer())
+                    && (reattempting_current_start
+                        || (resolved_start == fallback_window_start && fallback_preserves_start))
                 {
                     0
                 } else {
