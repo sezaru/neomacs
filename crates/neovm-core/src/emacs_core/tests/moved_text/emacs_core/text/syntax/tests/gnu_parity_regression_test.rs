@@ -223,6 +223,35 @@ fn regexp_syntax_class_search_reads_syntax_table_text_properties() {
 }
 
 #[test]
+fn regexp_bracket_classes_read_the_syntax_table_and_not_the_properties() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (with-temp-buffer
+          (setq-local parse-sexp-lookup-properties t)
+          (insert "ab \n-x\u00e9 cd")
+          (put-text-property 1 3 'syntax-table (string-to-syntax " "))
+          (put-text-property 3 5 'syntax-table (string-to-syntax "w"))
+          (put-text-property 5 8 'syntax-table (string-to-syntax "."))
+          (mapcar (lambda (re)
+                    (goto-char 1)
+                    (let (found)
+                      (while (and (not (eobp)) (re-search-forward re nil t))
+                        (push (cons (match-beginning 0) (match-end 0)) found))
+                      (nreverse found)))
+                  '("[[:space:]]+" "\\s-+" "[[:word:]]+" "\\w+" "[^[:space:]]+"
+                    "[[:punct:]]+" "[[:space:]]\\w" "\\_<[[:word:]]+")))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK (((3 . 5) (8 . 9)) ((1 . 3) (8 . 9)) ((1 . 3) (6 . 8) (9 . 11)) \
+         ((3 . 5) (9 . 11)) ((1 . 3) (5 . 8) (9 . 11)) ((5 . 6)) \
+         ((3 . 5) (8 . 10)) ((9 . 11)))"
+    );
+}
+
+#[test]
 fn regexp_syntax_class_search_ignores_properties_when_lookup_is_disabled() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(

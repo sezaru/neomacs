@@ -47,8 +47,8 @@ use super::{
     SyntaxAssertion, SyntaxCacheKey, SyntaxLookup, evaluate_syntax_assertion, extract_number,
     extract_number_u16, fail_stack_overflow_free_span, match_anychar_at, match_categoryspec_at,
     match_charset_at, match_exactn_char_at, match_syntaxspec_at, match_syntaxspecset_at,
-    matcher_overflow_pending, opcode_len, posix_class_bits_read_case_table,
-    posix_class_bits_read_syntax, re_match_candidate_in, re_text_char,
+    matcher_overflow_pending, opcode_len, posix_class_bits_read_case_table, re_match_candidate_in,
+    re_text_char,
 };
 use crate::emacs_core::syntax::SyntaxClass;
 use neovm_value::emacs_char;
@@ -374,13 +374,10 @@ impl Nfa {
                 }
                 RegexOp::AnyChar => single(&mut nfa, Predicate::AnyChar)?,
                 RegexOp::Charset | RegexOp::CharsetNot => {
-                    if let Some(&bits) = pattern.charset_class_bits.get(&pc) {
-                        if posix_class_bits_read_syntax(bits) {
-                            nfa.reads_syntax = true;
-                        }
-                        if posix_class_bits_read_case_table(bits) {
-                            nfa.uses_case_table = true;
-                        }
+                    if let Some(&bits) = pattern.charset_class_bits.get(&pc)
+                        && posix_class_bits_read_case_table(bits)
+                    {
+                        nfa.uses_case_table = true;
                     }
                     single(&mut nfa, Predicate::Charset { pc: pc as u32 })?
                 }

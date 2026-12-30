@@ -6085,34 +6085,25 @@ impl PosixClassCaseMode {
     }
 }
 
-/// Whether [`posix_class_matches`] can read the syntax table for class bits
-/// `bits`: `[:space:]` and `[:word:]` always, `[:punct:]` for non-ASCII.
-fn posix_class_bits_read_syntax(bits: u32) -> bool {
-    bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD | CHARSET_CLASS_BIT_PUNCT) != 0
-}
-
 /// Whether [`posix_class_matches`] consults the active case table (`is_upper` /
 /// `is_lower`): `[:upper:]` and `[:lower:]`.
 fn posix_class_bits_read_case_table(bits: u32) -> bool {
     bits & (CHARSET_CLASS_BIT_UPPER | CHARSET_CLASS_BIT_LOWER) != 0
 }
 
+/// GNU reads the classes from the buffer's own syntax table and leaves
+/// `syntax-table` text properties to `\s`, `\w` and the boundaries
+/// (`BUFFER_SYNTAX`, regex-emacs.c).
 fn posix_class_matches(
     code: u32,
     bits: u32,
-    input_pos: Option<usize>,
     syntax: &dyn SyntaxLookup,
     case_mode: PosixClassCaseMode,
 ) -> bool {
     let byte = regex_char_to_unibyte(code);
     let ch = regex_scalar_char(code);
     let emacs_ch = emacs_char::EmacsChar::from_code_unchecked(code);
-    let char_syntax = || {
-        input_pos.map_or_else(
-            || syntax.emacs_char_syntax(emacs_ch),
-            |position| syntax.emacs_char_syntax_at(emacs_ch, position),
-        )
-    };
+    let char_syntax = || syntax.emacs_char_syntax(emacs_ch);
     let is_real_ascii = code < 0x80;
     let ascii_alnum = |b: u8| b.is_ascii_alphabetic() || b.is_ascii_digit();
     let ascii_alpha = |b: u8| b.is_ascii_alphabetic();
@@ -6632,13 +6623,7 @@ fn match_charset_at<H: Haystack + ?Sized>(
                     .map(|bits| {
                         let class_case_mode =
                             PosixClassCaseMode::from_translation(translate.as_ref());
-                        posix_class_matches(
-                            first_byte as u32,
-                            bits,
-                            Some(d),
-                            syntax,
-                            class_case_mode,
-                        )
+                        posix_class_matches(first_byte as u32, bits, syntax, class_case_mode)
                     })
                     .unwrap_or(false);
             return if negate != in_set { Some(1) } else { None };
@@ -6718,9 +6703,7 @@ fn match_charset_at_slow<H: Haystack + ?Sized>(
                     .charset_class_bits
                     .get(&charset_op_pos)
                     .copied()
-                    .map(|bits| {
-                        posix_class_matches(orig_ch.code(), bits, Some(d), syntax, class_case_mode)
-                    })
+                    .map(|bits| posix_class_matches(orig_ch.code(), bits, syntax, class_case_mode))
                     .unwrap_or(false))
     } else {
         let range_hit = pattern
@@ -6736,9 +6719,7 @@ fn match_charset_at_slow<H: Haystack + ?Sized>(
                 .charset_class_bits
                 .get(&charset_op_pos)
                 .copied()
-                .map(|bits| {
-                    posix_class_matches(orig_ch.code(), bits, Some(d), syntax, class_case_mode)
-                })
+                .map(|bits| posix_class_matches(orig_ch.code(), bits, syntax, class_case_mode))
                 .unwrap_or(false)
     };
 
@@ -10432,7 +10413,6 @@ fn compile_fastmap_walk(
                                 if posix_class_matches(
                                     c as u32,
                                     bits,
-                                    None,
                                     syntax,
                                     PosixClassCaseMode::Sensitive,
                                 ) {

@@ -776,15 +776,16 @@ fn unibyte_current_symbol_facts_distinguish_warmed_property_transitions() {
 }
 
 /// A pattern that reads no syntax ignores the property runs: its search is
-/// not positional, and no character is classified at its position.
+/// not positional, and no character is classified at its position. The bracket
+/// classes read the syntax table alone.
 #[test]
 fn a_pattern_that_reads_no_syntax_steps_over_property_runs() {
     for (source, reads) in [
         ("[[:alnum:]_@#%:]+x", false),
         ("[[:alpha:]]+[0-9]", false),
-        ("[[:space:]]+x", true),
-        ("[[:word:]]x", true),
-        ("[[:punct:]]x", true),
+        ("[[:space:]]+x", false),
+        ("[[:word:]]x", false),
+        ("[[:punct:]]x", false),
         ("\\sw+x", true),
         ("\\_<x", true),
         ("\\bx", true),
