@@ -39864,7 +39864,37 @@ fn p52_in_line_edit_reuses_chrome_only_after_the_modified_star_has_settled() {
     );
 }
 
-/// CONTRACT: chrome that displays a COLUMN is never reused.
+/// CONTRACT: a column in the chrome is evaluated again when point moves, even
+/// within its row, and not when nothing moved.
+#[test]
+fn p52_chrome_displaying_a_column_follows_point_and_rests_with_it() {
+    let text = "(defun f (a b) (+ a b))\n".repeat(40);
+    let start = 10 * 24 + 5;
+    let (mut eval, frame_id, buf_id, _selected) = incr_editing_frame(&text, 800, 600);
+    eval.buffer_manager_mut()
+        .get_mut(buf_id)
+        .expect("buffer")
+        .set_buffer_local("mode-line-format", Value::string("C%c"));
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    for (step, (position, evaluations)) in [(start, 1), (start, 0), (start + 3, 1), (start + 3, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        eval.buffer_manager_mut()
+            .get_mut(buf_id)
+            .expect("buffer")
+            .goto_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(position));
+        engine.layout_frame_rust(&mut eval, frame_id);
+        assert_eq!(
+            crate::display_status_line::mode_line_eval_count(),
+            evaluations,
+            "step {step}, point at {position}"
+        );
+        activate_last_engine_presentation(&mut eval, &engine, frame_id);
+    }
+}
+
+/// CONTRACT: chrome that displays a COLUMN is not reused across an edit.
 ///
 /// `%c` is the one point-dependent construct the same-screen-row precondition
 /// does not pin — point moving within a row changes the column while the row is
@@ -39874,7 +39904,7 @@ fn p52_in_line_edit_reuses_chrome_only_after_the_modified_star_has_settled() {
 /// GNU and free in the default configuration (`column-number-mode` is off,
 /// lisp/simple.el:9387); comparing values is the later relaxation.
 #[test]
-fn p52_chrome_displaying_a_column_is_never_reused() {
+fn p52_chrome_displaying_a_column_is_not_reused_across_an_edit() {
     let text = "(defun f (a b) (+ a b))\n".repeat(40);
     let edit_at = 10 * 24 + 5;
     let (mut eval, frame_id, buf_id, _selected) = incr_editing_frame(&text, 800, 600);

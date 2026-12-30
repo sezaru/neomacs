@@ -1026,7 +1026,7 @@ pub struct RetainedWindowMatrix {
     /// Whether the chrome this matrix carries displayed `%c` / `%C`. GNU's
     /// `w->column_number_displayed`; a column is the one point-dependent
     /// construct the same-row precondition does not pin, so chrome that shows
-    /// one is never reused.
+    /// one is reused only while point stays where it is.
     pub(crate) chrome_uses_column: bool,
     /// The buffer's modified flag when this chrome was generated — GNU's
     /// `w->last_had_star`. GNU compares it in `redisplay_internal`
@@ -1907,16 +1907,22 @@ impl RetainedWindowMatrix {
         replay: &CursorOnlyReplay,
         ctx: ChromeReuseContext,
     ) -> bool {
-        self.chrome_reuse_baseline(ctx)
+        // A cursor-only replay has the text of the retained frame, so point in
+        // its old place is in its old column (GNU `PT == w->last_point`,
+        // xdisp.c:20484).
+        self.chrome_flags_clear(ctx)
+            && (!self.chrome_uses_column || replay.new_point == self.key.point)
             && replay.retained_cursor_row_index == Some(replay.new_cursor_row_index)
     }
 
     /// The clauses every chrome reuse needs, whatever moved: the dirty flags,
     /// the displayed-column refusal, and GNU's modified-star comparison.
     fn chrome_reuse_baseline(&self, ctx: ChromeReuseContext) -> bool {
-        !ctx.chrome_dirty
-            && !self.chrome_uses_column
-            && self.chrome_modified_flag == ctx.buffer_modified
+        self.chrome_flags_clear(ctx) && !self.chrome_uses_column
+    }
+
+    fn chrome_flags_clear(&self, ctx: ChromeReuseContext) -> bool {
+        !ctx.chrome_dirty && self.chrome_modified_flag == ctx.buffer_modified
     }
 
     /// Position-only chrome guard. The borrowed predicate is consumed during
