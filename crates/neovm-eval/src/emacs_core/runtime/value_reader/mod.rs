@@ -23,6 +23,7 @@ use neovm_edit::buffer::{
     Buffer, CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange,
 };
 use neovm_value::emacs_char;
+use neovm_value::symbol_id;
 use neovm_value::tagged::SymbolMode;
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -863,11 +864,7 @@ impl<'a> ReaderObarrayBinding<'a> {
         match self {
             Self::Global => None,
             Self::Custom(value) => Some(value),
-            Self::LiveEval(host) => {
-                let proxy = host.reader_variable(ReaderVariable::GlobalObarray)?;
-                let value = host.reader_variable(ReaderVariable::Obarray)?;
-                (value.bits() != proxy.bits()).then_some(value)
-            }
+            Self::LiveEval(host) => host.symbol_variables().custom_obarray,
             Self::LiveCallable(source) => {
                 let proxy = source.reader_variable(ReaderVariable::GlobalObarray)?;
                 let value = source.reader_variable(ReaderVariable::Obarray)?;
@@ -902,9 +899,7 @@ impl ReaderShorthands<'_> {
         match self {
             Self::Unbound => false,
             Self::Snapshot(_) => true,
-            Self::LiveEval(host) => host
-                .reader_variable(ReaderVariable::ReadSymbolShorthands)
-                .is_some_and(|v| !v.is_nil()),
+            Self::LiveEval(host) => host.symbol_variables().shorthands.is_some(),
             Self::LiveCallable(source) => source
                 .reader_variable(ReaderVariable::ReadSymbolShorthands)
                 .is_some_and(|v| !v.is_nil()),
@@ -919,10 +914,7 @@ impl ReaderShorthands<'_> {
         match self {
             Self::Unbound => Ok(None),
             Self::Snapshot(shorthands) => shorthands.rewrite(name),
-            Self::LiveEval(host) => match host
-                .reader_variable(ReaderVariable::ReadSymbolShorthands)
-                .filter(|v| !v.is_nil())
-            {
+            Self::LiveEval(host) => match host.symbol_variables().shorthands {
                 Some(value) => ReadSymbolShorthands::rewrite_from_lisp_value(value, name),
                 None => Ok(None),
             },
@@ -1828,21 +1820,48 @@ impl<'a> Reader<'a> {
         f(input)
     }
 
-    /// Run F on the bytes up to the limit when they are one slice that stays
-    /// put while F runs.
+    /// Run F on the source bytes from the cursor on that are one slice and
+    /// stay put while F runs. F may see fewer bytes than are left to read: a
+    /// buffer gives a window, and none at all where its gap is close ahead.
     #[inline]
-    fn with_contiguous_source<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    fn with_source_run<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        const BUFFER_WINDOW: usize = 4096;
         if let Some(src) = self.byte_backed_source() {
-            return Some(f(src));
+            return src.get(self.pos..).map(f);
         }
-        let ReaderSource::LiveLispString(string_val) = self.source else {
-            return None;
-        };
-        self.with_live_lisp_string(string_val, |input| {
-            let bytes = input.as_bytes();
-            let bytes = &bytes[..bytes.len().min(self.limit)];
-            (self.pos <= bytes.len()).then(|| f(bytes))
-        })
+        match self.source {
+            ReaderSource::LiveLispString(string_val) => {
+                self.with_live_lisp_string(string_val, |input| {
+                    let bytes = input.as_bytes();
+                    bytes.get(self.pos..bytes.len().min(self.limit)).map(f)
+                })
+            }
+            ReaderSource::LiveBuffer(LiveBufferSource::Attached(buf_id)) => self
+                .with_live_buffer(buf_id, |buffer| {
+                    let end = buffer
+                        .total_emacs_byte_len()
+                        .get()
+                        .min(self.limit)
+                        .min(self.pos + BUFFER_WINDOW);
+                    if self.pos >= end {
+                        return None;
+                    }
+                    buffer.with_contiguous_emacs_byte_range(
+                        EmacsByteRange::new(EmacsBytePos::new(self.pos), EmacsBytePos::new(end)),
+                        f,
+                    )
+                })
+                .flatten(),
+            _ => None,
+        }
+    }
+
+    /// The part of RUN, the source bytes from the cursor on, that a run of
+    /// ASCII characters may take.
+    #[inline]
+    fn ascii_run<'b>(&self, run: &'b [u8]) -> &'b [u8] {
+        let end = self.ascii_limit(EmacsBytePos::new(self.pos + run.len()));
+        &run[..end - self.pos]
     }
 
     #[inline]
@@ -1853,6 +1872,13 @@ impl<'a> Reader<'a> {
             ReaderEnvironment::Variables(_) => {}
         }
         Value::from_sym_id(id)
+    }
+
+    /// The symbol a prefix such as `'` or `,@` stands for. GNU defines these
+    /// at startup, so they never depend on the current obarray.
+    #[inline]
+    fn reader_macro_symbol(&self, id: SymId) -> Value {
+        self.finalize_global_symbol(id)
     }
 
     #[inline]
@@ -2068,9 +2094,9 @@ impl<'a> Reader<'a> {
     #[doc(hidden)]
     pub fn skip_ws_and_comments(&mut self) -> bool {
         loop {
-            let next = self.with_contiguous_source(|src| {
-                let mut p = self.pos;
-                let run = &src[..self.ascii_limit(EmacsBytePos::new(src.len()))];
+            let skipped = self.with_source_run(|src| {
+                let mut p = 0;
+                let run = self.ascii_run(src);
                 loop {
                     while p < run.len() && run[p] <= 32 {
                         p += 1;
@@ -2078,21 +2104,17 @@ impl<'a> Reader<'a> {
                     if p < src.len()
                         && src[p] == b';'
                         && matches!(self.character_cursor, SourceCharacterCursor::Bytes)
+                        && let Some(off) = memchr::memchr(b'\n', &src[p..])
                     {
-                        match memchr::memchr(b'\n', &src[p..]) {
-                            Some(off) => {
-                                p += off + 1;
-                                continue;
-                            }
-                            None => p = src.len(),
-                        }
+                        p += off + 1;
+                        continue;
                     }
                     break;
                 }
                 p
             });
-            if let Some(next) = next {
-                self.advance_ascii_to(EmacsBytePos::new(next));
+            if let Some(skipped) = skipped {
+                self.advance_ascii_to(EmacsBytePos::new(self.pos + skipped));
             }
             let Some(ch) = self.current_code() else {
                 return false;
@@ -2200,7 +2222,8 @@ impl<'a> Reader<'a> {
                 let _roots = callable::RootScope::new();
                 let quoted = self.read_form()?;
                 push_scratch_gc_root(quoted);
-                let result = Value::list(vec![Value::symbol("quote"), quoted]);
+                let result =
+                    Value::list(vec![self.reader_macro_symbol(symbol_id!("quote")), quoted]);
                 Ok(result)
             }
             x if x == b'`' as u32 => {
@@ -2208,7 +2231,7 @@ impl<'a> Reader<'a> {
                 let _roots = callable::RootScope::new();
                 let quoted = self.read_form()?;
                 push_scratch_gc_root(quoted);
-                let result = Value::list(vec![Value::symbol(intern("`")), quoted]);
+                let result = Value::list(vec![self.reader_macro_symbol(symbol_id!("`")), quoted]);
                 Ok(result)
             }
             x if x == b',' as u32 => {
@@ -2218,14 +2241,15 @@ impl<'a> Reader<'a> {
                     let _roots = callable::RootScope::new();
                     let expr = self.read_form()?;
                     push_scratch_gc_root(expr);
-                    let result = Value::list(vec![Value::symbol(intern(",@")), expr]);
+                    let result =
+                        Value::list(vec![self.reader_macro_symbol(symbol_id!(",@")), expr]);
                     Ok(result)
                 } else {
                     self.unread_source_lookahead()?;
                     let _roots = callable::RootScope::new();
                     let expr = self.read_form()?;
                     push_scratch_gc_root(expr);
-                    let result = Value::list(vec![Value::symbol(intern(",")), expr]);
+                    let result = Value::list(vec![self.reader_macro_symbol(symbol_id!(",")), expr]);
                     Ok(result)
                 }
             }
@@ -2397,14 +2421,13 @@ impl<'a> Reader<'a> {
         self.expect('(')?;
         let mut reader = OpenDelimiterGuard::enter(self);
         let _roots = callable::RootScope::new();
-        let mut items = Vec::new();
+        let mut items: SmallVec<[Value; 8]> = SmallVec::new();
         loop {
             reader.skip_ws_and_comments();
             match reader.current_code() {
                 Some(code) if code == b')' as u32 => {
                     reader.bump();
-                    let result = Value::list(items);
-                    return Ok(result);
+                    return Ok(Value::list_from_slice(&items));
                 }
                 Some(code) if code == b'.' as u32 && reader.is_dot_separator() => {
                     match syntax {
@@ -2589,12 +2612,11 @@ impl<'a> Reader<'a> {
         loop {
             // The ASCII run up to the next quote, backslash or non-ASCII
             // character in one copy.
-            let next = self.with_contiguous_source(|src| {
-                let start = self.pos;
-                let mut p = start;
+            let taken = self.with_source_run(|src| {
+                let mut p = 0;
                 // Bounding the slice, not the loop, keeps the per-byte
                 // bounds check out of the run.
-                let run = &src[..self.ascii_limit(EmacsBytePos::new(src.len()))];
+                let run = self.ascii_run(src);
                 while p < run.len() {
                     let b = run[p];
                     if b >= 0x80 || b == b'"' || b == b'\\' {
@@ -2602,13 +2624,11 @@ impl<'a> Reader<'a> {
                     }
                     p += 1;
                 }
-                if p > start {
-                    buf.extend_from_slice(&src[start..p]);
-                }
+                buf.extend_from_slice(&run[..p]);
                 p
             });
-            if let Some(next) = next {
-                self.advance_ascii_to(EmacsBytePos::new(next));
+            if let Some(taken) = taken {
+                self.advance_ascii_to(EmacsBytePos::new(self.pos + taken));
             }
             let Some(ch) = self.take_code() else {
                 return Err(self.end_of_file_error());
@@ -3076,7 +3096,8 @@ impl<'a> Reader<'a> {
                 let _roots = callable::RootScope::new();
                 let expr = self.read_form()?;
                 push_scratch_gc_root(expr);
-                let result = Value::list(vec![Value::symbol("function"), expr]);
+                let result =
+                    Value::list(vec![self.reader_macro_symbol(symbol_id!("function")), expr]);
                 Ok(result)
             }
             x if x == b'_' as u32 => {
@@ -4201,10 +4222,9 @@ impl<'a> Reader<'a> {
         loop {
             // The ASCII run of the token in one copy; an escape, a non-ASCII
             // character or the delimiter is left to the per-character step.
-            let next = self.with_contiguous_source(|src| {
-                let start = self.pos;
-                let mut p = start;
-                let run = &src[..self.ascii_limit(EmacsBytePos::new(src.len()))];
+            let taken = self.with_source_run(|src| {
+                let mut p = 0;
+                let run = self.ascii_run(src);
                 while p < run.len() {
                     let b = run[p];
                     if b >= 0x80 || b == b'\\' || is_symbol_delimiter_code(u32::from(b)) {
@@ -4212,13 +4232,11 @@ impl<'a> Reader<'a> {
                     }
                     p += 1;
                 }
-                if p > start {
-                    bytes.extend_from_slice(&src[start..p]);
-                }
+                bytes.extend_from_slice(&run[..p]);
                 p
             });
-            if let Some(next) = next {
-                self.advance_ascii_to(EmacsBytePos::new(next));
+            if let Some(taken) = taken {
+                self.advance_ascii_to(EmacsBytePos::new(self.pos + taken));
             }
             let Some(ch) = self.current_code() else {
                 break;
@@ -4806,6 +4824,14 @@ impl<'a> Reader<'a> {
 
     #[doc(hidden)]
     pub fn code_and_next_memo(&self, pos: usize) -> Option<(u32, usize)> {
+        if let ReaderSource::LiveLispString(string) = self.source
+            && pos < self.limit
+            && let Some(byte) =
+                self.with_live_lisp_string(string, |input| input.as_bytes().get(pos).copied())
+            && byte < 0x80
+        {
+            return Some((u32::from(byte), pos + 1));
+        }
         if let Some((cached_pos, code, next)) = self.step_cache.get()
             && cached_pos == pos
         {

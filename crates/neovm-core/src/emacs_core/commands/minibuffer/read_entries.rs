@@ -27,11 +27,11 @@ use super::window_state::{
 use crate::emacs_core::reader::{
     CallingFrame, KeyboardInputRuntime, MinibufferBufferUnwind, MinibufferExitDisposition,
     MinibufferInputSource, MinibufferSessionUnwind, ReadSourceObject,
-    add_minibuffer_history_after_unwind, current_read_symbol_shorthands, expect_lisp_string,
-    finish_minibuffer_result_after_unwind, history_add_new_input_enabled,
-    initialize_unbound_minibuffer_history, minibuffer_history_spec, minibuffer_history_string,
-    read_from_active_load_cursor, read_from_callable, read_from_string_impl_inner,
-    signal_reader_error_from_buffer, signal_reader_error_from_string, stdin_end_of_file_error,
+    add_minibuffer_history_after_unwind, expect_lisp_string, finish_minibuffer_result_after_unwind,
+    history_add_new_input_enabled, initialize_unbound_minibuffer_history, minibuffer_history_spec,
+    minibuffer_history_string, read_from_active_load_cursor, read_from_callable,
+    read_from_string_impl_inner, signal_reader_error_from_buffer, signal_reader_error_from_string,
+    stdin_end_of_file_error,
 };
 use crate::emacs_core::value::{Value, ValueKind, VecLikeType};
 use crate::emacs_core::value_reader::SymbolPositionMode;
@@ -383,21 +383,10 @@ pub fn builtin_read_impl(
         }
         ResolvedReadStream::String(stream) => {
             // Read from string
-            let shorthands = current_read_symbol_shorthands(ctx);
-            let result = read_from_string_impl_inner(
-                ctx,
-                &vec![stream],
-                symbol_position_mode,
-                shorthands.as_ref(),
-                ctx.symbol_mode(),
-            )?;
+            let result = read_from_string_impl_inner(ctx, &[stream], symbol_position_mode)?;
             // Return just the car (the parsed object)
             match result.kind() {
-                ValueKind::Cons => {
-                    let pair_car = result.cons_car();
-                    crate::emacs_core::reader::publish_read_symbols(ctx, pair_car);
-                    Ok(pair_car)
-                }
+                ValueKind::Cons => Ok(result.cons_car()),
                 _ => Ok(result),
             }
         }
@@ -447,7 +436,6 @@ pub fn builtin_read_impl(
                 Ok((maybe_value, _)) => {
                     let value = maybe_value
                         .ok_or_else(|| ReadSourceObject::Anonymous.end_of_file_error())?;
-                    crate::emacs_core::reader::publish_read_symbols(ctx, value);
                     Ok(value)
                 }
                 Err(crate::emacs_core::value_reader::LiveReadError::Read(error)) => {
@@ -530,7 +518,6 @@ pub fn builtin_read_impl(
             let value = maybe_value.ok_or_else(|| {
                 ReadSourceObject::Buffer(Value::make_buffer(buf_id)).end_of_file_error()
             })?;
-            crate::emacs_core::reader::publish_read_symbols(ctx, value);
             Ok(value)
         }
         ResolvedReadStream::ActiveLoadCursor => {

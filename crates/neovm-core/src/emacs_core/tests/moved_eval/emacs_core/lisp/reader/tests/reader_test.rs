@@ -964,6 +964,113 @@ fn read_interns_symbols_in_global_obarray() {
 }
 
 #[test]
+fn every_kind_of_stream_interns_the_symbols_it_returns() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defun rd-text (tag)
+          (string-replace "%" (concat "neovm--rd-" tag "-")
+                          "(%a [%b '%c] #s(hash-table data (%d %e)) #'%f ,@%g . %h)"))
+        (defun rd-members (tag)
+          (mapcar (lambda (end) (and (intern-soft (concat "neovm--rd-" tag "-" end)) t))
+                  '("a" "b" "c" "d" "e" "f" "g" "h" "unread")))
+        (defun rd-check (tag reader)
+          (let ((before (rd-members tag)))
+            (funcall reader (rd-text tag))
+            (list (delq nil before) (rd-members tag))))
+        (rd-check "string" #'read)
+        (rd-check "from-string" #'read-from-string)
+        (rd-check "positions" #'read-positioning-symbols)
+        (rd-check "buffer" (lambda (s) (with-temp-buffer (insert s) (goto-char 1) (read (current-buffer)))))
+        (rd-check "marker" (lambda (s) (with-temp-buffer (insert s) (read (copy-marker 1)))))
+        (rd-check "standard-input" (lambda (s) (let ((standard-input s)) (read))))
+        (rd-check "function"
+                  (lambda (s)
+                    (let ((i 0))
+                      (read (lambda (&optional char)
+                              (setq i (if char (1- i) (1+ i)))
+                              (and (null char) (<= i (length s)) (aref s (1- i))))))))
+        (rd-check "eval-buffer"
+                  (lambda (s) (with-temp-buffer (insert ";; -*- lexical-binding: t -*-\n(quote " s ")") (eval-buffer))))
+        "##,
+    );
+    for result in &results[3..] {
+        assert_eq!(result, "OK (nil (t t t t t t t t nil))");
+    }
+}
+
+#[test]
+fn a_buffer_reads_like_a_string_wherever_its_gap_is() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defun rd-forms (next)
+          (let (forms)
+            (condition-case nil
+                (while t (push (funcall next) forms))
+              (end-of-file (nreverse forms)))))
+        (defun rd-check (text gaps)
+          (let ((from-string (let ((at 0))
+                               (rd-forms (lambda ()
+                                           (let ((read (read-from-string text at)))
+                                             (setq at (cdr read))
+                                             (car read)))))))
+            (mapcar (lambda (gap)
+                      (with-temp-buffer
+                        (insert text)
+                        (goto-char gap)
+                        (insert "x")
+                        (delete-char -1)
+                        (goto-char 1)
+                        (equal from-string (rd-forms (lambda () (read (current-buffer)))))))
+                    gaps)))
+        (let ((text "(foo \"b\\\"ar\" ;; note\n é-x 1.5 . [?a é \"żó\n\" #s(r 1) a\\ b])\t; end\n'q"))
+          (delete-dups (rd-check text (number-sequence 1 (1+ (length text))))))
+        (let* ((long (make-string 5000 ?a))
+               (text (concat "(" long " ;" long "\n\"" long "\"" (make-string 5000 ?\s) "é" long ";" long)))
+          (rd-check (concat text "\n)") '(1 4000 5001 9000 12000 15003 21000 26000 31000)))
+        (with-temp-buffer
+          (insert "(a ;" (make-string 5000 ?b))
+          (goto-char 1)
+          (list (condition-case err (read (current-buffer)) (error (car err))) (eobp)))
+        (with-temp-buffer
+          (insert "abc def")
+          (narrow-to-region 1 3)
+          (goto-char 1)
+          (list (read (current-buffer)) (point)))
+        "##,
+    );
+    assert_eq!(results[2], "OK (t)");
+    assert_eq!(results[3], "OK (t t t t t t t t t)");
+    assert_eq!(results[4], "OK (end-of-file t)");
+    assert_eq!(results[5], "OK (ab 3)");
+}
+
+#[test]
+fn lisp_run_inside_a_read_decides_what_later_symbols_become() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defvar rd-action nil)
+        (define-hash-table-test 'rd-hook #'eq (lambda (_) (funcall rd-action) 0))
+        (let ((read-symbol-shorthands nil)
+              (rd-action (lambda () (setq read-symbol-shorthands '(("s:" . "neovm--rd-long-"))))))
+          (let ((v (read "(s:a #s(hash-table test rd-hook data (k v)) s:b)")))
+            (list (car v) (nth 2 v))))
+        (let* ((own (obarray-make))
+               (rd-action (lambda () (setq obarray own)))
+               (v (let ((obarray obarray))
+                    (read "(neovm--rd-one #s(hash-table test rd-hook data (k v)) neovm--rd-two)"))))
+          (list (eq (car v) (intern-soft "neovm--rd-one"))
+                (intern-soft "neovm--rd-two")
+                (eq (nth 2 v) (intern-soft "neovm--rd-two" own))))
+        "##,
+    );
+    assert_eq!(results[2], "OK (s:a neovm--rd-long-b)");
+    assert_eq!(results[3], "OK (t nil t)");
+}
+
+#[test]
 fn read_nil_stream() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();

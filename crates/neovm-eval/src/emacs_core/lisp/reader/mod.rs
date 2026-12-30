@@ -248,7 +248,6 @@ pub fn finish_minibuffer_result_after_unwind(
             vec![Value::string("Trailing garbage following expression")],
         ));
     }
-    publish_read_symbols(eval, value);
     Ok(value)
 }
 
@@ -681,7 +680,6 @@ pub fn read_from_active_load_cursor(
     if let Some(cursor) = ctx.load_read_cursors.get_mut(cursor_idx) {
         cursor.pos = next_pos;
     }
-    publish_read_symbols(ctx, value);
     Ok(value)
 }
 
@@ -776,47 +774,16 @@ pub fn stdin_end_of_file_error() -> Flow {
 /// Parse a single Lisp object from STRING starting at position START (default 0).
 /// Returns `(OBJECT . END-POSITION)` where END-POSITION is the character index
 /// after the parsed object.
-/// Fetch the active `read-symbol-shorthands` value and build the reader's
-/// shorthand table.  GNU's `read`/`read-from-string` consult this variable
-/// (set **buffer-local** by `hack-local-variables` during
-/// `byte-compile-file`), so reading source that declares
-/// `read-symbol-shorthands` in its local variables rewrites `prefix:name`
-/// symbols.  The value must be resolved with buffer-local visibility — the
-/// global binding is normally nil — hence the current buffer's binding cell
-/// (`read_symbol_shorthands_value`) rather than the raw obarray slot.
-/// Returns `None` when unset/nil.
-#[doc(hidden)]
-pub fn current_read_symbol_shorthands(
-    eval: &super::eval::Context,
-) -> Option<super::value_reader::ReadSymbolShorthands> {
-    let value = super::builtins::symbols::read_symbol_shorthands_value(eval);
-    if value.is_nil() {
-        return None;
-    }
-    super::value_reader::ReadSymbolShorthands::from_lisp_value(value)
-}
-
 #[doc(hidden)]
 pub fn builtin_read_from_string(ctx: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    let shorthands = current_read_symbol_shorthands(ctx);
-    let result = read_from_string_impl_inner(
-        ctx,
-        args,
-        SymbolPositionMode::Bare,
-        shorthands.as_ref(),
-        ctx.symbol_mode(),
-    )?;
-    if result.is_cons() {
-        publish_read_symbols(ctx, result.cons_car());
-    }
-    Ok(result)
+    read_from_string_impl_inner(ctx, args, SymbolPositionMode::Bare)
 }
 
 pub(crate) fn read_from_string_impl(
     ctx: &mut super::eval::Context,
     args: Vec<Value>,
 ) -> EvalResult {
-    read_from_string_impl_inner(ctx, &args, SymbolPositionMode::Bare, None, SymbolMode::Bare)
+    read_from_string_impl_inner(ctx, &args, SymbolPositionMode::Bare)
 }
 
 #[doc(hidden)]
@@ -824,8 +791,6 @@ pub fn read_from_string_impl_inner(
     ctx: &mut super::eval::Context,
     args: &[Value],
     symbol_position_mode: SymbolPositionMode,
-    _shorthands: Option<&super::value_reader::ReadSymbolShorthands>,
-    _mode: SymbolMode,
 ) -> EvalResult {
     expect_min_args("read-from-string", &args, 1)?;
     if args.len() > 3 {
@@ -916,8 +881,6 @@ pub fn read_from_string_impl_inner(
     );
     let parsed = match read_result {
         Ok(Some((value, end_position))) => {
-            ctx.push_specpdl_root(value);
-            publish_read_symbols(ctx, value);
             let absolute_end_char = end_position.get();
             Ok(Value::cons(value, Value::fixnum(absolute_end_char as i64)))
         }
@@ -946,7 +909,6 @@ pub fn read_from_callable(
     symbol_position_mode: SymbolPositionMode,
 ) -> EvalResult {
     let value = super::value_reader::read_from_callable(ctx, func, symbol_position_mode)?;
-    publish_read_symbols(ctx, value);
     Ok(value)
 }
 

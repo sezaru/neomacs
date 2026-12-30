@@ -1221,7 +1221,6 @@ fn execute_elisp(evaluator: &mut Context, form: &LispValue) -> Result<LispValue,
         };
         let form_roots = evaluator.save_specpdl_roots();
         evaluator.push_specpdl_root(form);
-        emacs_core::reader::publish_read_symbols(evaluator, form);
         let eval_result = evaluator.eval_form(form);
         evaluator.restore_specpdl_roots(form_roots);
         match eval_result {

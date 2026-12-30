@@ -147,9 +147,21 @@ struct MarkerSegmentAnchor {
     start_char: CharPos0,
 }
 
+/// The variables that decide what a symbol token becomes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SymbolVariables {
+    /// `obarray`, unless it is the global one.
+    pub(super) custom_obarray: Option<Value>,
+    /// `read-symbol-shorthands`, unless it is nil.
+    pub(super) shorthands: Option<Value>,
+}
+
 /// Mutator-local live evaluator host for non-callable reader sources.
 pub(super) struct LiveEvalHost<'a> {
     ctx: RefCell<&'a mut Context>,
+    /// Only Lisp changes these, and Lisp runs only at a parse boundary, which
+    /// forgets them.
+    symbol_variables: Cell<Option<SymbolVariables>>,
     stream_sync: LiveStreamSync,
     marker_anchor: Cell<Option<MarkerSegmentAnchor>>,
     failed: RefCell<Option<LiveCallbackFailure>>,
@@ -189,6 +201,7 @@ impl<'a> LiveEvalHost<'a> {
         };
         Self {
             ctx: RefCell::new(ctx),
+            symbol_variables: Cell::new(None),
             stream_sync,
             marker_anchor: Cell::new(marker_anchor),
             failed: RefCell::new(None),
@@ -256,6 +269,31 @@ impl<'a> LiveEvalHost<'a> {
 
     pub(super) fn reader_variable(&self, variable: super::ReaderVariable) -> Option<Value> {
         self.variable_by_id(variable.symbol_id())
+    }
+
+    #[inline]
+    pub(super) fn symbol_variables(&self) -> SymbolVariables {
+        match self.symbol_variables.get() {
+            Some(variables) => variables,
+            None => self.fetch_symbol_variables(),
+        }
+    }
+
+    #[cold]
+    fn fetch_symbol_variables(&self) -> SymbolVariables {
+        let global = self.reader_variable(super::ReaderVariable::GlobalObarray);
+        let current = self.reader_variable(super::ReaderVariable::Obarray);
+        let variables = SymbolVariables {
+            custom_obarray: match (global, current) {
+                (Some(global), Some(current)) if current.bits() != global.bits() => Some(current),
+                _ => None,
+            },
+            shorthands: self
+                .reader_variable(super::ReaderVariable::ReadSymbolShorthands)
+                .filter(|value| !value.is_nil()),
+        };
+        self.symbol_variables.set(Some(variables));
+        variables
     }
 
     fn variable_by_id(&self, id: neovm_value::intern::SymId) -> Option<Value> {
@@ -334,6 +372,7 @@ impl<'a> LiveEvalHost<'a> {
         saved_doc_blocks: &mut Option<&mut SavedDocBlocks>,
         call: impl FnOnce(&mut Context) -> Result<T, Flow>,
     ) -> Result<(T, Option<LiveCursorUpdate>), ReadError> {
+        self.symbol_variables.set(None);
         let mut guard = self.ctx.borrow_mut();
 
         // 1. Sync external stream position and encoded saved doc blocks BEFORE

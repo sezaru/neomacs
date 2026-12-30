@@ -776,6 +776,7 @@ fn readevalloop_buffer(
                         let form_start = buffer.point_lisp_char_pos().as_i64();
 
                         let form = eval.funcall_general(read_function, vec![buffer_value])?;
+                        super::reader::publish_read_symbols(eval, form);
                         let after_read = eval
                             .edit
                             .buffers
@@ -909,7 +910,6 @@ fn readevalloop_buffer(
 
             let form_roots = eval.save_specpdl_roots();
             eval.push_specpdl_root(form);
-            super::reader::publish_read_symbols(eval, form);
             let eval_result = evaluation.evaluate(eval, form);
             eval.restore_specpdl_roots(form_roots);
             eval_result?;

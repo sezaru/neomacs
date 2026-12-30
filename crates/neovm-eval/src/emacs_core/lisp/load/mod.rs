@@ -2532,7 +2532,6 @@ fn streaming_readevalloop(
             if let Some(cursor) = eval.load_read_cursors.get_mut(cursor_idx) {
                 cursor.pos = next_pos;
             }
-            super::reader::publish_read_symbols(eval, form);
 
             // Log a preview of the form source text.
             let form_start = pos;
@@ -2706,6 +2705,7 @@ fn streaming_readevalloop_lisp_source(
                     let hooked = eval
                         .funcall_general(hook, vec![eval.load_read_stream_token.as_lisp_value()])
                         .map_err(map_flow)?;
+                    super::reader::publish_read_symbols(eval, hooked);
                     let advanced = eval
                         .load_read_cursors
                         .last()
@@ -2739,7 +2739,6 @@ fn streaming_readevalloop_lisp_source(
                     (parsed_form, parsed_next)
                 }
             };
-            super::reader::publish_read_symbols(eval, form);
 
             if tracing::enabled!(tracing::Level::DEBUG) {
                 let preview = load_form_log_preview(path, || {
