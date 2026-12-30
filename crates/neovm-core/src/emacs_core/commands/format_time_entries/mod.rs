@@ -8,9 +8,7 @@
 //! `subrs/mod.rs`).
 
 use crate::emacs_core::eval::Context;
-use crate::emacs_core::format::{
-    current_unix_timestamp, format_time, require_string, unix_to_broken_down,
-};
+use crate::emacs_core::format::{format_time, require_string, unix_to_broken_down};
 use crate::emacs_core::timefns::{decode_zone_abbreviation, zone_offset_name_for_time};
 use neovm_value::error::{EvalResult, LispCondition, expect_min_args, signal};
 use neovm_value::value::*;
@@ -51,11 +49,8 @@ pub(crate) fn builtin_format_time_string_in_context(
     // identically to the other time functions, and so the subsecond fraction
     // is available for the `%N' directive (GNU passes `t.tv_nsec' to nstrftime,
     // src/timefns.c:1391).
-    let (timestamp, nanos): (i64, i64) = if args.len() >= 2 && !args[1].is_nil() {
-        neovm_value::time_core::time_value_seconds_and_nanos(&args[1])?
-    } else {
-        (current_unix_timestamp(), 0)
-    };
+    let time = args.get(1).copied().unwrap_or(Value::NIL);
+    let (timestamp, nanos) = neovm_value::time_core::time_value_seconds_and_nanos(&time)?;
 
     let (offset_secs, abbreviation) = zone_offset_name_for_time(args.get(2), timestamp)?;
     let decoded = decode_zone_abbreviation(ctx, &abbreviation)?;

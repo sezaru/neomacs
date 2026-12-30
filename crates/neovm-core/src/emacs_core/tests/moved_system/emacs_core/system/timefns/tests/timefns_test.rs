@@ -2244,3 +2244,43 @@ fn decode_time_floors_seconds_with_bignum_ticks() {
         )]
     );
 }
+
+#[test]
+fn format_time_string_keeps_nanoseconds_for_every_time_form() {
+    crate::test_utils::init_test_tracing();
+    let eval = |form: &str| crate::test_utils::runtime_startup_eval_one(form);
+    assert_eq!(
+        eval(
+            r#"(mapcar (lambda (time) (format-time-string "%s.%N" time t))
+                       '((25000 1 500000 7) (25000 1 -1 -1) (25000 1 . 5) (25000 1 1500000)
+                         (-5 . 3) (7 . 2) -3 (-1 65535 999999 999999)
+                         (4611686018427387903 . 1000000000000)))"#
+        ),
+        concat!(
+            r#"OK ("1638400001.500000000" "1638400000.999998999" "1638400001.000005000" "#,
+            r#""1638400002.500000000" "-2.333333333" "3.500000000" "-3.000000000" "#,
+            r#""-1.999999999" "4611686.018427387")"#
+        )
+    );
+    // The clock can stand on a whole second, but not every time.
+    assert_eq!(
+        eval(
+            r#"(let ((tries 20))
+                 (while (and (> tries 0) (equal (format-time-string "%N") "000000000"))
+                   (setq tries (1- tries)))
+                 (> tries 0))"#
+        ),
+        "OK t"
+    );
+}
+
+#[test]
+fn format_time_string_pads_numbers_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(format-time-string "%:z|%::z|%:::z|%z|%_9:z|%5Y|%_5d|%-H|%012s|%+4z" 1700000000 20130)"#
+        ),
+        r#"OK "+05:35|+05:35:30|+05:35:30|+0535|    +5:35|02023|   15|3|001700000000|+535""#
+    );
+}
