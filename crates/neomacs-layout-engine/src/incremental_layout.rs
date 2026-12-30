@@ -241,6 +241,9 @@ impl WindowDelta {
             // Visible capacity includes the fractional pixel offset (`vscroll`);
             // all physical dimensions and row heights remain compared below.
             aligned.viewport_rows = curr.viewport_rows;
+            // So does the room for rows of the smallest font. Only the width
+            // of the line numbers depends on it.
+            aligned.glyph_matrix_rows = curr.glyph_matrix_rows;
         }
         // Category and overlay-arrow symbols share this counter. A point-only
         // wake keeps the current glyphs: GNU `Fput` sets no redisplay flag
@@ -2644,6 +2647,7 @@ impl RetainedWindowMatrix {
             let vscroll_line_numbers_ok = !curr.display_line_numbers.enabled()
                 || (self.shown_line_numbers.is_some()
                     || curr.display_line_numbers == crate::types::DisplayLineNumbersMode::Absolute
+                        && curr.glyph_matrix_rows == self.key.glyph_matrix_rows
                         && curr.window_start == self.key.window_start
                         && curr.point == self.key.point)
                     && (curr.smallest_opened_font_height.is_none()

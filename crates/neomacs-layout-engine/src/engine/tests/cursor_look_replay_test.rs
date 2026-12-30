@@ -1,4 +1,5 @@
-//! Another cursor shape or another selected window keeps the rows.
+//! Another cursor shape, another selected window or another pixel offset keeps
+//! the rows.
 
 use super::face_overlay_replay_test::assert_matches_full_layout;
 use super::*;
@@ -90,5 +91,33 @@ fn another_selected_window_keeps_the_rows() {
             "{stats:?}"
         );
         assert_matches_full_layout(&mut eval, &mut engine, frame, "select");
+    }
+}
+
+/// The room for rows of the smallest font grows with the pixel offset.
+#[test]
+fn another_pixel_offset_keeps_the_rows() {
+    let text = "first (small) line\n".repeat(120);
+    for numbers in ["nil", "'relative", "t"] {
+        let (mut eval, frame, mut engine) = session(&text);
+        eval.eval_str(&format!(
+            "(progn (setq display-line-numbers {numbers}) \
+               (put-text-property 7 14 'face '(:height 60)) \
+               (goto-char 200) (set-window-start nil 1))"
+        ))
+        .expect("small text");
+        engine.layout_frame_rust(&mut eval, frame);
+        engine.layout_frame_rust(&mut eval, frame);
+        for offset in [3, 9, 14, 5, 0] {
+            eval.eval_str(&format!("(set-window-vscroll nil {offset} t t)"))
+                .expect("offset");
+            engine.layout_frame_rust(&mut eval, frame);
+            let stats = engine.last_layout_stats();
+            let label = format!("offset {offset}, line numbers {numbers}");
+            if numbers != "t" {
+                assert_eq!(stats.full_windows, 0, "{label}: {stats:?}");
+            }
+            assert_matches_full_layout(&mut eval, &mut engine, frame, &label);
+        }
     }
 }
