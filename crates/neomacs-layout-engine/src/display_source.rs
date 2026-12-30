@@ -3134,6 +3134,11 @@ impl BufferDisplayReplacementStringSource<LispStringSourceCursor> {
         self.source.has_remaining_text()
     }
 
+    /// The properties of the string itself, before its text is consumed.
+    pub(crate) fn string_properties(&self) -> Option<&StringPropertySnapshot> {
+        self.source.stack.frames.first().map(|frame| &frame.props)
+    }
+
     pub(crate) fn with_invisibility(mut self, invisibility: LispStringInvisibility) -> Self {
         self.source = self.source.with_invisibility(invisibility);
         self

@@ -1950,15 +1950,6 @@ impl DisplayRowGlyphSlot {
         self.source.clone()
     }
 
-    pub(crate) fn lisp_string_char(&self) -> Option<neovm_core::buffer::CharPos0> {
-        match self.source {
-            DisplaySourcePosition::LispString { char_index, .. } => {
-                Some(neovm_core::buffer::CharPos0::new(char_index))
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn x_px(&self) -> f32 {
         self.x_px
     }

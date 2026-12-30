@@ -4,6 +4,7 @@
 #[cfg(test)]
 #[path = "tests/cursor_source_dependencies_test.rs"]
 mod tests;
+use crate::display_cursor::StringCursorReach;
 use crate::string_property_snapshot::{StringPropertySnapshot, StringSourceRootScope};
 use neovm_core::{
     buffer::{CharPos0, CharRange},
@@ -225,22 +226,25 @@ impl CursorSourceDependencies {
     /// ordinary cursor sources allow moved-point reconstruction. This proof
     /// applies only while all underlying reads remain unchanged.
     pub(crate) fn ordinary_cursor_source_proof(&self) -> Option<OrdinaryCursorSourceProof> {
-        self.ordinary_cursor_source_proof_at(|| false)
+        self.ordinary_cursor_source_proof_at(|| StringCursorReach::InReach)
     }
 
     /// Like [`Self::ordinary_cursor_source_proof`], for one position of point.
-    /// `outranks_strings` tells whether the row of point rules out a string
-    /// whose `cursor` property is not an integer.
     pub(crate) fn ordinary_cursor_source_proof_at(
         &self,
-        outranks_strings: impl FnOnce() -> bool,
+        reach: impl FnOnce() -> StringCursorReach,
     ) -> Option<OrdinaryCursorSourceProof> {
-        let ordinary = match self.cursor_strings() {
+        (self.leaves_cursor_to_text(reach) && self.unchanged())
+            .then_some(OrdinaryCursorSourceProof(()))
+    }
+
+    /// Whether no string inserted beside the text can take the cursor.
+    pub(crate) fn leaves_cursor_to_text(&self, reach: impl FnOnce() -> StringCursorReach) -> bool {
+        match self.cursor_strings() {
             CursorStrings::Ordinary => true,
-            CursorStrings::YieldToPointGlyph => outranks_strings(),
-            CursorStrings::SelectionRequired => false,
-        };
-        (ordinary && self.unchanged()).then_some(OrdinaryCursorSourceProof(()))
+            CursorStrings::YieldToPointGlyph => reach() != StringCursorReach::InReach,
+            CursorStrings::SelectionRequired => reach() == StringCursorReach::OutOfReach,
+        }
     }
     /// Preserve a prepared page producer's original evidence and leases. This
     /// does not recapture or rebase dependencies when a cached page is selected.

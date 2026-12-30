@@ -69,6 +69,7 @@ use neomacs_display_protocol::glyph_matrix::{
 };
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::types::FaceId;
+use neovm_core::buffer::text_props::TextPropertyReadView;
 use neovm_core::emacs_core::Context;
 use neovm_core::emacs_core::Value;
 use neovm_core::emacs_core::eval::DisplayHost;
@@ -516,6 +517,24 @@ impl DisplayCurrentRowMutation for DisplayRowGlyphCheckpointRestoreMutation {
         if let Some(end) = self.source_end {
             row.end_charpos = end;
         }
+    }
+}
+
+struct CursorStringSourcesMutation<'a> {
+    first: usize,
+    properties: &'a TextPropertyReadView,
+}
+
+impl DisplayCurrentRowMutation for CursorStringSourcesMutation<'_> {
+    type Output = ();
+
+    fn apply(self, row: &mut GlyphRow) -> Self::Output {
+        let cursor = Value::symbol(&crate::fixed_symbols::CURSOR_PROPERTY);
+        row.mark_cursor_string_sources(self.first, |index| {
+            self.properties
+                .get_property_at_char_pos(neovm_core::buffer::CharPos0::new(index), cursor)
+                .is_some_and(|value| !value.is_nil())
+        });
     }
 }
 
@@ -1328,6 +1347,25 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             |face_id| face_ids.face_vertical_metrics(face_id),
         );
         DisplayRowVerticalMetrics::new(height, ascent)
+    }
+
+    pub(crate) fn current_row_string_sources(&mut self) -> usize {
+        self.output_render
+            .current_row_output()
+            .current_row_for_render()
+            .map_or(0, |row| row.string_sources().len())
+    }
+
+    /// Record which glyphs of the string sources from `first` on have a
+    /// `cursor` property in `properties`.
+    pub(crate) fn mark_cursor_string_sources(
+        &mut self,
+        first: usize,
+        properties: &TextPropertyReadView,
+    ) {
+        self.output_render
+            .current_row_output()
+            .apply_current_row_mutation(CursorStringSourcesMutation { first, properties });
     }
 
     /// Reconcile a just-rendered structural prefix with both row authorities.

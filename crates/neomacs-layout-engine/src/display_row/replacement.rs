@@ -13,7 +13,7 @@ use crate::display_row::append_context::{
     DisplayRowAppendPlacement, DisplayRowAppendSurface,
 };
 use crate::display_row::builder::{
-    DisplayRowAppendProgress, DisplayRowGlyphSlot, DisplayRowItemMeasurement, DisplayRowPosition,
+    DisplayRowAppendProgress, DisplayRowItemMeasurement, DisplayRowPosition,
 };
 use crate::display_row::face_state::{DisplayRowActiveFaceState, DisplayRowExtendFace};
 use crate::display_row::geometry::{DisplayRowGeometryState, DisplayRowTextPosition};
@@ -40,8 +40,10 @@ use crate::display_source_resolver::{
 use crate::font::frame_fonts::FrameFonts;
 use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::{LayoutBufferView, ResolvedFace};
+use crate::string_property_snapshot::StringPropertySnapshot;
 use crate::types::WindowParams;
 use neomacs_display_protocol::types::{Color, FaceId};
+use neovm_core::buffer::{CharPos0, CharRange};
 use neovm_core::emacs_core::Value;
 use neovm_core::emacs_core::eval::DisplayHost;
 
@@ -282,15 +284,9 @@ pub(crate) struct DisplayReplacementStringRowOutcome {
     stop: DisplayReplacementStringRowStop,
     end_position: DisplayRowPosition,
     right_clipped: bool,
-    cursor_slot: Option<DisplayRowGlyphSlot>,
 }
 
 impl DisplayReplacementStringRowOutcome {
-    /// The glyph that takes the cursor from the first one of the string.
-    pub(crate) fn cursor_slot(&self) -> Option<&DisplayRowGlyphSlot> {
-        self.cursor_slot.as_ref()
-    }
-
     pub(crate) fn stop(&self) -> DisplayReplacementStringRowStop {
         self.stop
     }
@@ -315,8 +311,9 @@ pub(crate) struct DisplayReplacementStringRowSession {
     base_face: DisplayStringBaseFace,
     item_policy: DisplayReplacementStringItemMeasurer,
     display_string_index: Option<u32>,
-    string: Value,
-    cursor_properties: Option<crate::string_property_snapshot::StringPropertySnapshot>,
+    /// The properties of the string when some of its text has a `cursor`
+    /// property.
+    cursor_properties: Option<StringPropertySnapshot>,
 }
 
 impl DisplayReplacementStringRowSession {
@@ -329,7 +326,11 @@ impl DisplayReplacementStringRowSession {
         display_string_index: Option<u32>,
     ) -> Option<Self> {
         let face_scope = request.face_scope;
-        let string = request.item.value();
+        let characters = request
+            .item
+            .value()
+            .as_lisp_string()
+            .map_or(0, |string| string.schars());
         let source = request
             .source_request(replacement_source, pointer_appearance)
             .with_box_boundaries(box_boundaries)
@@ -340,41 +341,26 @@ impl DisplayReplacementStringRowSession {
             .with_invisibility(request.invisibility.clone());
         let item_policy = request.string_item_measurer();
         let base_face = request.replacement_base_face?;
+        let whole = CharRange::new(CharPos0::ZERO, CharPos0::new(characters));
+        let cursor_properties = source
+            .string_properties()
+            .filter(|properties| {
+                StringPropertySnapshot::as_ref(properties).is_some_and(|properties| {
+                    properties.has_any_non_nil_property_in_char_range(
+                        whole,
+                        &[Value::symbol(&crate::fixed_symbols::CURSOR_PROPERTY)],
+                    )
+                })
+            })
+            .cloned();
         Some(Self {
             source,
             source_state: DisplayRowSourceState::with_face_scope(face_scope),
             base_face,
             item_policy,
             display_string_index,
-            string,
-            cursor_properties: None,
+            cursor_properties,
         })
-    }
-
-    /// Point is on the replaced text.  GNU `set_cursor_from_row` puts the
-    /// cursor on the first glyph of the string with a `cursor` property in the
-    /// row where the string starts, and on its first glyph when there is none.
-    fn find_cursor_glyph(&mut self, roots: &crate::string_property_snapshot::StringSourceRootScope) {
-        self.cursor_properties = Some(crate::cursor_source_dependencies::string_properties(
-            self.string,
-            roots,
-        ));
-    }
-
-    fn take_cursor_slot(&mut self, slots: &[DisplayRowGlyphSlot]) -> Option<DisplayRowGlyphSlot> {
-        let properties = self.cursor_properties.take()?;
-        let properties = properties.as_ref()?;
-        let cursor = Value::symbol(&crate::fixed_symbols::CURSOR_PROPERTY);
-        slots
-            .iter()
-            .find(|slot| {
-                !slot.is_left_hscroll_hidden()
-                    && slot
-                        .lisp_string_char()
-                        .and_then(|char_pos| properties.get_property_at_char_pos(char_pos, cursor))
-                        .is_some_and(|value| !value.is_nil())
-            })
-            .cloned()
     }
 
     pub(crate) fn render_to_text_row_and_emit<FS: crate::neovm_bridge::FaceServices>(
@@ -412,6 +398,7 @@ impl DisplayReplacementStringRowSession {
         let previous_display_string_index = state
             .output_emitter()
             .set_active_display_string_index(self.display_string_index);
+        let first_string_source = state.current_row_string_sources();
         let outcome = append_context.single_item.render_source_with_policy(
             state,
             face_ids,
@@ -425,6 +412,13 @@ impl DisplayReplacementStringRowSession {
         state
             .output_emitter()
             .set_active_display_string_index(previous_display_string_index);
+        if let Some(properties) = self
+            .cursor_properties
+            .as_ref()
+            .and_then(StringPropertySnapshot::as_ref)
+        {
+            state.mark_cursor_string_sources(first_string_source, properties);
+        }
         let outcome = outcome?;
         let stop = if let Some(mut line_break) = render_policy.produced_row_break {
             line_break.string_index = self.display_string_index;
@@ -493,12 +487,10 @@ impl DisplayReplacementStringRowSession {
                 ),
             }
         };
-        let right_clipped = render_policy.right_clipped;
         Some(DisplayReplacementStringRowOutcome {
             stop,
             end_position: outcome.end_position(),
-            right_clipped,
-            cursor_slot: self.take_cursor_slot(outcome.source_slots()),
+            right_clipped: render_policy.right_clipped,
         })
     }
 }
@@ -1203,13 +1195,6 @@ pub(crate) struct DisplayPropertyReplacementStringRender {
 impl DisplayPropertyReplacementStringRender {
     pub(crate) fn has_remaining_text(&self) -> bool {
         self.session.source.has_remaining_text()
-    }
-
-    pub(crate) fn find_cursor_glyph(
-        &mut self,
-        roots: &crate::string_property_snapshot::StringSourceRootScope,
-    ) {
-        self.session.find_cursor_glyph(roots);
     }
 
     pub(crate) fn opening_slot(&self) -> DisplayPropertyReplacementAppendOutcome {

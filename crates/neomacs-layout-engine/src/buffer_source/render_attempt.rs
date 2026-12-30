@@ -145,6 +145,19 @@ impl<'a> BodyCompletionRequest<'a> {
         self.capture.is_ordinary()
     }
 
+    /// Whether no string of the kept rows can take the cursor.
+    pub(crate) fn kept_rows_leave_cursor_to_text(
+        &self,
+        reach: impl FnOnce() -> crate::display_cursor::StringCursorReach,
+    ) -> bool {
+        match &self.walk {
+            BodySourceWalk::Canonical => true,
+            BodySourceWalk::Unchanged(old) | BodySourceWalk::Partial(old) => {
+                old.leaves_cursor_to_text(reach)
+            }
+        }
+    }
+
     /// Check whether `after` matches this attempt's inputs after `force_start`
     /// clamped point to `point_lisp` (and nothing else mutated during
     /// `pre-redisplay-function`).

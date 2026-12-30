@@ -248,8 +248,8 @@ impl<'a, 'face> BufferDisplayPropertyTextReplacementRenderContext<'a, 'face> {
                 );
                 BufferDisplayPropertyTextReplacementApplyOutcome::Applied
             }
-            BufferDisplayPropertyTextReplacementRenderOutcome::String(mut session) => {
-                let has_cursor = BufferDisplayPropertyTextReplacementOutcome {
+            BufferDisplayPropertyTextReplacementRenderOutcome::String(session) => {
+                BufferDisplayPropertyTextReplacementOutcome {
                     replacement: session.opening_slot(),
                     skip_to: self.request.replacement.descriptor().resume_charpos(),
                     skip_to_byte_idx: self
@@ -265,9 +265,6 @@ impl<'a, 'face> BufferDisplayPropertyTextReplacementRenderContext<'a, 'face> {
                     self.start_charpos,
                     progress.byte_idx(),
                 );
-                if has_cursor {
-                    session.find_cursor_glyph(&state.source_render.string_source_root_scope());
-                }
                 BufferDisplayPropertyTextReplacementApplyOutcome::String(session)
             }
             BufferDisplayPropertyTextReplacementRenderOutcome::Fallback(source_item) => {
@@ -519,10 +516,8 @@ impl BufferDisplayPropertyTextReplacementOutcome {
         point_charpos: i64,
         start_charpos: i64,
         byte_idx: usize,
-    ) -> bool {
-        let captures =
-            cursor_info.is_missing() && self.point_in_replacement(point_charpos, start_charpos);
-        if captures {
+    ) {
+        if cursor_info.is_missing() && self.point_in_replacement(point_charpos, start_charpos) {
             let start_position = self.start_position();
             // The cursor sits at the slot's left edge, i.e. the right edge of the
             // real glyph immediately before the replaced region (1-based buffer
@@ -544,7 +539,6 @@ impl BufferDisplayPropertyTextReplacementOutcome {
                 ),
             );
         }
-        captures
     }
 
     fn walk_update(

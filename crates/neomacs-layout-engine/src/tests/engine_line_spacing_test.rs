@@ -967,21 +967,28 @@ fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
     let tag = "(put-text-property 4 7 'display (propertize \"<tag>\" 'cursor t))";
     let integer = "(put-text-property 4 7 'display (propertize \"<tag>\" 'cursor 1))";
     let before = "(overlay-put (make-overlay 8 8) 'before-string (propertize \"XY\" 'cursor t))";
+    let before_integer =
+        "(overlay-put (make-overlay 8 8) 'before-string (propertize \"XY\" 'cursor 1))";
     let below =
         "(overlay-put (make-overlay 10 10) 'after-string (propertize \"\\n\\nXY\" 'cursor t))";
     for (setup, point, reuses) in [
         // On a glyph of its own, beside the string.
         (tag, 2, true),
         (tag, 8, true),
+        (integer, 8, true),
         (before, 8, true),
+        (before_integer, 8, false),
         // On an empty line without strings.
         (tag, 11, true),
+        (before, 11, true),
+        (before_integer, 11, true),
         // On the replaced text, and behind the text of a line with a string.
-        (tag, 4, false),
-        (tag, 10, false),
+        (tag, 4, true),
+        (integer, 4, true),
+        (tag, 10, true),
+        (before, 10, false),
         // The string follows on rows of its own.
         (below, 10, false),
-        (integer, 8, false),
     ] {
         let (mut eval, frame, _, window) =
             incr_editing_frame("ab tag cd\n\nplain\nend\n", 800, 240);
@@ -1018,6 +1025,60 @@ fn plain_string_cursor_properties_only_matter_where_they_can_take_the_cursor() {
     }
 }
 
+/// The rows that a scroll keeps show the cursor where a layout from scratch
+/// shows it, also on a string with a `cursor` property.
+#[test]
+fn a_scroll_keeps_the_cursor_on_strings_with_a_cursor_property() {
+    let tag =
+        "(put-text-property 44 47 'display (concat \"<\" (propertize \"t\" 'cursor t) \">\"))";
+    let before = "(overlay-put (make-overlay 48 48) 'before-string (propertize \"XY\" 'cursor t))";
+    let before_integer =
+        "(overlay-put (make-overlay 48 48) 'before-string (propertize \"XY\" 'cursor 1))";
+    let at_end = "(overlay-put (make-overlay 50 50) 'before-string (propertize \"XY\" 'cursor t))";
+    for (setup, point, reuses) in [
+        (tag, 44, true),
+        (tag, 48, true),
+        (tag, 50, true),
+        (before, 48, true),
+        (before_integer, 48, false),
+        (before_integer, 58, true),
+        (at_end, 50, false),
+    ] {
+        let (mut eval, frame, _, window) = incr_editing_frame(&"ab tag cd\n".repeat(30), 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(setup).unwrap();
+        eval.eval_str(&format!("(goto-char {point})")).unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.eval_str("(set-window-start (selected-window) 11)")
+            .unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let label = format!("{setup} at {point}");
+        assert_eq!(
+            engine.last_layout_stats().scroll_windows,
+            usize::from(reuses),
+            "{label}"
+        );
+        let snapshot = |eval: &neovm_core::emacs_core::Context| {
+            eval.frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap()
+                .clone()
+        };
+        let actual = snapshot(&eval);
+        let mut fresh = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut fresh);
+        fresh.layout_frame_rust(&mut eval, frame);
+        let expected = snapshot(&eval);
+        assert!(expected.phys_cursor.is_some(), "{label}");
+        assert_eq!(actual.phys_cursor, expected.phys_cursor, "{label}");
+        assert_eq!(actual.logical_cursor, expected.logical_cursor, "{label}");
+    }
+}
+
 /// The glyphs are the ones GNU 31.2 puts the cursor on; 5 is the space behind
 /// the string.
 #[test]
@@ -1029,9 +1090,17 @@ fn a_cursor_property_picks_the_glyph_of_a_display_string() {
         ("(concat \"<tag\" (propertize \">\" 'cursor t))", 4, 4),
         ("(concat \"<t\" (propertize \"a\" 'cursor 1) \"g>\")", 4, 2),
         ("(concat \"<t\" (propertize \"a\" 'cursor 0) \"g>\")", 4, 2),
-        ("(concat \"<t\" (propertize \"a\" 'cursor nil) \"g>\")", 4, 0),
+        (
+            "(concat \"<t\" (propertize \"a\" 'cursor nil) \"g>\")",
+            4,
+            0,
+        ),
         ("(concat \"<t\" (propertize \"a\" 'cursor t) \"g>\")", 7, 5),
-        ("(concat \"<t\\na\" (propertize \"g\" 'cursor t) \">\")", 4, 0),
+        (
+            "(concat \"<t\\na\" (propertize \"g\" 'cursor t) \">\")",
+            4,
+            0,
+        ),
     ] {
         let (mut eval, frame, _, window) =
             incr_editing_frame("ab tag cd\n\nplain\nend\n", 800, 240);

@@ -6685,7 +6685,8 @@ fn queries_reuse_the_drawn_rows_of_continued_lines_across_changes_they_do_not_sh
         &format!("(set-window-start (selected-window) {second_line} t)"),
         true,
     );
-    check("(setq cursor-type 'bar)", false);
+    check("(setq cursor-type 'bar)", true);
+    check("(setq line-spacing 3)", false);
 }
 
 #[test]

@@ -69,15 +69,17 @@ fn only_integer_cursor_properties_override_the_glyph_at_point() {
             sources.ordinary_cursor_source_proof().is_none(),
             "{expressions:?}"
         );
-        assert!(
-            sources.ordinary_cursor_source_proof_at(|| false).is_none(),
-            "{expressions:?}"
-        );
-        assert_eq!(
-            sources.ordinary_cursor_source_proof_at(|| true).is_some(),
-            yields,
-            "{expressions:?}"
-        );
+        for (reach, proves) in [
+            (StringCursorReach::InReach, false),
+            (StringCursorReach::PointHasGlyph, yields),
+            (StringCursorReach::OutOfReach, true),
+        ] {
+            assert_eq!(
+                sources.ordinary_cursor_source_proof_at(|| reach).is_some(),
+                proves,
+                "{expressions:?} {reach:?}"
+            );
+        }
     }
 }
 

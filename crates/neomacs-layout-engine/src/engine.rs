@@ -12889,7 +12889,7 @@ impl LayoutEngine {
                         replay.ordinary_cursor_source =
                             previous_sources.as_ref().and_then(|sources| {
                                 sources.ordinary_cursor_source_proof_at(|| {
-                                    replay.point_outranks_string_cursors()
+                                    replay.string_cursor_reach()
                                 })
                             });
                         replay

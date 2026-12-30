@@ -460,6 +460,10 @@ impl GlyphStringBufferRange {
 pub struct GlyphStringSource {
     string: GlyphStringId,
     covered_buffer: Option<GlyphStringBufferRange>,
+    /// The glyphs have a `cursor` property: point on the covered text shows
+    /// the cursor here instead of on the first glyph of the string.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    takes_cursor: bool,
 }
 
 impl GlyphStringSource {
@@ -467,6 +471,7 @@ impl GlyphStringSource {
         Self {
             string,
             covered_buffer: None,
+            takes_cursor: false,
         }
     }
 
@@ -477,11 +482,16 @@ impl GlyphStringSource {
         Self {
             string,
             covered_buffer: Some(covered_buffer),
+            takes_cursor: false,
         }
     }
 
     pub const fn string(self) -> GlyphStringId {
         self.string
+    }
+
+    pub const fn takes_cursor(self) -> bool {
+        self.takes_cursor
     }
 
     pub const fn covered_buffer_range(self) -> Option<GlyphStringBufferRange> {
@@ -1763,6 +1773,20 @@ impl GlyphRow {
 
     pub fn string_source(&self, id: GlyphStringSourceId) -> Option<&GlyphStringSource> {
         self.string_sources.get(id.index())
+    }
+
+    /// Let those string sources from `first` on take the cursor whose text
+    /// glyphs satisfy `takes`, which gets an index in the string.
+    pub fn mark_cursor_string_sources(&mut self, first: usize, takes: impl Fn(usize) -> bool) {
+        for glyph in &self.glyphs[GlyphArea::Text.index()] {
+            if let GlyphProvenance::Str { source, index } = glyph.provenance
+                && source.index() >= first
+                && let Some(source) = self.string_sources.get_mut(source.index())
+                && !source.takes_cursor
+            {
+                source.takes_cursor = takes(index);
+            }
+        }
     }
 
     pub fn string_sources(&self) -> &[GlyphStringSource] {

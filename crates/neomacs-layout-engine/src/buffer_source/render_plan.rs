@@ -2100,6 +2100,31 @@ impl BufferSourceOutputSetup {
             };
             let cursor_row = cursor_row.filter(|_| places_point);
             if let Some(cursor_row) = cursor_row
+                && !body_completion.kept_rows_leave_cursor_to_text(|| {
+                    let builder = output.builder();
+                    let body_row = |row| {
+                        builder
+                            .current_window_row(row)
+                            .filter(|row| row.enabled && !row.role.is_chrome())
+                    };
+                    match body_row(cursor_row) {
+                        Some(row) => CursorVisualColumnResolutionRequest::string_cursor_reach(
+                            cursor_row.checked_sub(1).and_then(body_row),
+                            row,
+                            body_row(cursor_row + 1),
+                            scroll.new_point as usize,
+                        ),
+                        None => crate::display_cursor::StringCursorReach::InReach,
+                    }
+                })
+            {
+                crate::window_output::restore_text_window_retry_checkpoint(
+                    output.reborrow(),
+                    retry_checkpoint,
+                );
+                return replay_mispredicted();
+            }
+            if let Some(cursor_row) = cursor_row
                 && canonical_buffer_cursor
                 && !output_emitter.has_logical_cursor()
                 && !publish_canonical_logical_cursor(

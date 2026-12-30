@@ -367,6 +367,17 @@ pub(crate) struct CursorVisualColumnResolutionRequest {
     charpos: usize,
 }
 
+/// Which strings inserted beside the buffer text can take the cursor from the
+/// position of point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StringCursorReach {
+    /// None: the line of point shows no such string around point.
+    OutOfReach,
+    /// Only one with an integer `cursor` property.
+    PointHasGlyph,
+    InReach,
+}
+
 /// Whether a cursor's materialized glyph slot still needs semantic resolution.
 ///
 /// This replaces the former `glyph_row_resolved` flag so callers must name the
@@ -653,7 +664,7 @@ impl CursorVisualColumnResolutionRequest {
             ReplacementString {
                 start_charpos: usize,
                 source: neomacs_display_protocol::glyph_matrix::GlyphStringSourceId,
-                string_index: usize,
+                rank: (bool, usize),
                 col: u16,
                 text_glyph: usize,
             },
@@ -669,7 +680,7 @@ impl CursorVisualColumnResolutionRequest {
 
         let mut exact_buffer_match: Option<(u16, usize)> = None;
         let mut nearest_after: Option<NearestAfterCandidate> = None;
-        let mut replacement_candidate: Option<(usize, u16, usize)> = None;
+        let mut replacement_candidate: Option<((bool, usize), u16, usize)> = None;
         let text_start_col = col_acc;
         let mut has_buffer_before_point = false;
         for cell in plan.text_cells() {
@@ -716,11 +727,14 @@ impl CursorVisualColumnResolutionRequest {
                     }
                 }
                 GlyphProvenance::Str { source, index } => {
-                    if let Some(covered) = row
-                        .string_source(source)
-                        .and_then(|entry| entry.covered_buffer_range())
+                    if let Some((covered, takes_cursor)) =
+                        row.string_source(source).and_then(|entry| {
+                            Some((entry.covered_buffer_range()?, entry.takes_cursor()))
+                        })
                     {
                         let start = covered.start();
+                        // Glyphs with a `cursor` property come first.
+                        let rank = (!takes_cursor, index);
                         has_buffer_before_point |= start < point;
                         // GNU `set_cursor_from_row` Step 2 (`src/xdisp.c:18999-19056`):
                         // `tem = string_buffer_position_lim(...)` is the start of
@@ -733,26 +747,32 @@ impl CursorVisualColumnResolutionRequest {
                         // and falls through to `glyph_after` / row end.
                         if start == point {
                             if replacement_candidate
-                                .is_none_or(|(candidate_index, _, _)| index < candidate_index)
+                                .is_none_or(|(candidate_rank, _, _)| rank < candidate_rank)
                             {
-                                replacement_candidate = Some((index, col_acc, text_glyph));
+                                replacement_candidate = Some((rank, col_acc, text_glyph));
                             }
                         } else if start > point {
                             let replace_nearest = match nearest_after {
                                 None => true,
                                 Some(ref after) if start < after.charpos() => true,
                                 Some(NearestAfterCandidate::ReplacementString {
+                                    start_charpos: prev_start,
                                     source: prev_source,
-                                    string_index: prev_index,
+                                    rank: prev_rank,
                                     ..
-                                }) if prev_source == source && index < prev_index => true,
+                                }) if (prev_source == source
+                                    || takes_cursor && prev_start == start)
+                                    && rank < prev_rank =>
+                                {
+                                    true
+                                }
                                 _ => false,
                             };
                             if replace_nearest {
                                 nearest_after = Some(NearestAfterCandidate::ReplacementString {
                                     start_charpos: start,
                                     source,
-                                    string_index: index,
+                                    rank,
                                     col: col_acc,
                                     text_glyph,
                                 });
@@ -912,6 +932,34 @@ impl CursorVisualColumnResolutionRequest {
             Self::resolve_row_slot(row, point, DisplayWindowId::new(0), RowIndex::new(0)),
             Some(ResolvedCursorSlot::BufferGlyph { .. })
         )
+    }
+
+    /// What the row of `point` and the rows around it say about strings with a
+    /// `cursor` property. Replacement strings carry theirs in the row.
+    pub(crate) fn string_cursor_reach(
+        above: Option<&GlyphRow>,
+        row: &GlyphRow,
+        below: Option<&GlyphRow>,
+        point: usize,
+    ) -> StringCursorReach {
+        let shows_string = || {
+            row.glyphs[GlyphArea::Text.index()].iter().any(|glyph| {
+                matches!(glyph.provenance, GlyphProvenance::Str { source, .. }
+                    if row
+                        .string_source(source)
+                        .is_none_or(|source| source.covered_buffer_range().is_none()))
+            })
+        };
+        if above.is_none_or(|above| above.start_charpos < row.start_charpos)
+            && below.is_none_or(|below| below.start_charpos > point)
+            && !shows_string()
+        {
+            StringCursorReach::OutOfReach
+        } else if Self::has_own_point_glyph(row, point) {
+            StringCursorReach::PointHasGlyph
+        } else {
+            StringCursorReach::InReach
+        }
     }
 
     /// Row-relative top, height and ascent for a cursor that follows the point glyph.
@@ -1497,26 +1545,6 @@ impl CursorCaptureState {
                 self.string_fallbacks.push(info);
             }
         }
-    }
-
-    /// Move the cursor of a replaced position to another glyph of the string
-    /// that replaces it.
-    pub(crate) fn move_to_replacement_glyph(
-        &mut self,
-        slot: &crate::display_row::builder::DisplayRowGlyphSlot,
-        y: f32,
-        display_row_offset: usize,
-    ) {
-        let Some(info) = self.captured.as_mut().map(|candidate| &mut candidate.info) else {
-            return;
-        };
-        info.x = slot.x_px();
-        info.y = y;
-        info.col = slot.col();
-        info.display_row_offset = display_row_offset;
-        info.slot_width = Some(slot.width_px().max(1.0));
-        info.logical_dimensions = slot.selected_primitive_dimensions();
-        info.display_replacement_anchor_charpos = None;
     }
 
     pub(crate) fn update_for_main_char(&mut self, byte_idx: usize, advance: f32) {
