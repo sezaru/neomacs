@@ -391,6 +391,31 @@ fn guard_free_endpoint_records_streams_across_chunk_boundaries_same_position() {
     assert_eq!(reverse, forward.into_iter().rev().collect::<Vec<_>>());
 }
 
+#[test]
+fn an_endpoint_stream_reads_few_endpoints_for_the_first() {
+    crate::test_utils::init_test_tracing();
+    let mut index = OverlayIndex::new();
+    for start in 0..200 {
+        assert!(index.attach(
+            overlay(start * 10, start * 10 + 4),
+            range(start * 10, start * 10 + 4)
+        ));
+    }
+    for direction in [
+        EndpointScanDirection::Forward,
+        EndpointScanDirection::Reverse,
+    ] {
+        let mut endpoints = index.endpoint_records_chunked_strictly_within(
+            range(0, 2000),
+            OverlayPropertyFilter::unfiltered(),
+            direction,
+        );
+        assert!(endpoints.next().is_some());
+        assert_eq!(endpoints.buffer.len(), FIRST_ENDPOINT_CHUNK_SIZE);
+        assert_eq!(1 + endpoints.count(), 399);
+    }
+}
+
 #[cfg(test)]
 mod deletion_single_restore;
 

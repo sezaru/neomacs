@@ -631,6 +631,10 @@ pub(super) struct OverlayEndpoint {
 
 const ENDPOINT_CHUNK_SIZE: usize = 64;
 
+/// The size of the first chunk. Most searches end at one of the first
+/// endpoints.
+const FIRST_ENDPOINT_CHUNK_SIZE: usize = 8;
+
 #[derive(Clone, Copy)]
 pub(super) enum EndpointScanDirection {
     Forward,
@@ -639,7 +643,7 @@ pub(super) enum EndpointScanDirection {
 
 /// Guard-free chunked endpoint stream for an owner-borrowed [`OverlayIndex`].
 ///
-/// Acquires `core.read()` once per [`ENDPOINT_CHUNK_SIZE`] endpoints and drops
+/// Acquires `core.read()` once per chunk of endpoints and drops
 /// the guard before yielding, so callers may safely query `intervals.read()`
 /// during traversal without inverting the `intervals -> core` lock order.
 pub(super) struct GuardFreeEndpointRecords<'a> {
@@ -648,7 +652,8 @@ pub(super) struct GuardFreeEndpointRecords<'a> {
     property_filter: OverlayPropertyFilter,
     direction: EndpointScanDirection,
     cursor_key: Option<EndpointKey>,
-    buffer: SmallVec<[OverlayEndpoint; ENDPOINT_CHUNK_SIZE]>,
+    chunk_size: usize,
+    buffer: SmallVec<[OverlayEndpoint; FIRST_ENDPOINT_CHUNK_SIZE]>,
     index: usize,
     exhausted: bool,
 }
@@ -675,6 +680,7 @@ impl<'a> GuardFreeEndpointRecords<'a> {
             property_filter,
             direction,
             cursor_key: None,
+            chunk_size: FIRST_ENDPOINT_CHUNK_SIZE,
             buffer: SmallVec::new(),
             index: 0,
             exhausted: false,
@@ -717,7 +723,7 @@ impl<'a> GuardFreeEndpointRecords<'a> {
         };
         match self.direction {
             EndpointScanDirection::Forward => {
-                for record in endpoints.records.matches(query).take(ENDPOINT_CHUNK_SIZE) {
+                for record in endpoints.records.matches(query).take(self.chunk_size) {
                     push_record(record);
                 }
             }
@@ -725,17 +731,18 @@ impl<'a> GuardFreeEndpointRecords<'a> {
                 for record in endpoints
                     .records
                     .matches_reverse(query)
-                    .take(ENDPOINT_CHUNK_SIZE)
+                    .take(self.chunk_size)
                 {
                     push_record(record);
                 }
             }
         }
         drop(core);
-        if self.buffer.len() < ENDPOINT_CHUNK_SIZE {
+        if self.buffer.len() < self.chunk_size {
             self.exhausted = true;
         } else {
             self.cursor_key = last_key;
+            self.chunk_size = ENDPOINT_CHUNK_SIZE;
         }
     }
 }
@@ -761,8 +768,8 @@ impl Iterator for GuardFreeEndpointRecords<'_> {
 }
 
 /// Guard-free chunked endpoint stream for `LiveOverlayView`. Each chunk takes
-/// a short `core.read()` guard, checks the generation stamp, copies up to
-/// `ENDPOINT_CHUNK_SIZE` matching endpoints, and releases the guard before
+/// a short `core.read()` guard, checks the generation stamp, copies the
+/// matching endpoints of one chunk, and releases the guard before
 /// yielding. No `RwLockReadGuard` ever outlives a call.
 struct LiveEndpointRecords<'a> {
     intervals: &'a Arc<RwLock<IntervalBPlusTree>>,
@@ -775,7 +782,8 @@ struct LiveEndpointRecords<'a> {
     property_filter: OverlayPropertyFilter,
     direction: EndpointScanDirection,
     cursor_key: Option<EndpointKey>,
-    buffer: SmallVec<[OverlayEndpoint; ENDPOINT_CHUNK_SIZE]>,
+    chunk_size: usize,
+    buffer: SmallVec<[OverlayEndpoint; FIRST_ENDPOINT_CHUNK_SIZE]>,
     index: usize,
     exhausted: bool,
 }
@@ -810,6 +818,7 @@ impl<'a> LiveEndpointRecords<'a> {
             property_filter,
             direction,
             cursor_key: None,
+            chunk_size: FIRST_ENDPOINT_CHUNK_SIZE,
             buffer: SmallVec::new(),
             index: 0,
             exhausted,
@@ -871,7 +880,7 @@ impl<'a> LiveEndpointRecords<'a> {
         };
         match self.direction {
             EndpointScanDirection::Forward => {
-                for record in endpoints.records.matches(query).take(ENDPOINT_CHUNK_SIZE) {
+                for record in endpoints.records.matches(query).take(self.chunk_size) {
                     push_record(record);
                 }
             }
@@ -879,7 +888,7 @@ impl<'a> LiveEndpointRecords<'a> {
                 for record in endpoints
                     .records
                     .matches_reverse(query)
-                    .take(ENDPOINT_CHUNK_SIZE)
+                    .take(self.chunk_size)
                 {
                     push_record(record);
                 }
@@ -887,10 +896,11 @@ impl<'a> LiveEndpointRecords<'a> {
         }
         drop(core);
         super::overlay::note_overlay_live_records_visited(self.buffer.len());
-        if self.buffer.len() < ENDPOINT_CHUNK_SIZE {
+        if self.buffer.len() < self.chunk_size {
             self.exhausted = true;
         } else {
             self.cursor_key = last_key;
+            self.chunk_size = ENDPOINT_CHUNK_SIZE;
         }
     }
 
