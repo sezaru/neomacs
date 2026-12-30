@@ -21252,3 +21252,19 @@ fn buffer_read_only_carries_the_buffer() {
         "OK ((t nil) (t nil) (t nil) (t nil) (t nil) (t nil))"
     );
 }
+
+/// Values of GNU Emacs 31.2.
+#[test]
+fn get_buffer_create_refuses_an_empty_name() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(list (condition-case err (get-buffer-create "") (error err))
+               (condition-case err (get-buffer-create "" t) (error err))
+               (get-buffer ""))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((error \"Empty string for buffer name is not allowed\") \
+         (error \"Empty string for buffer name is not allowed\") nil)"
+    );
+}

@@ -238,6 +238,13 @@ pub(crate) fn run_buffer_change_major_mode_hook<H: EditHost>(host: &mut H) -> Ev
     run_named_hook_via_host(host, "change-major-mode-hook", &[])
 }
 
+fn empty_buffer_name_error() -> Flow {
+    signal(
+        "error",
+        vec![Value::string("Empty string for buffer name is not allowed")],
+    )
+}
+
 #[doc(hidden)]
 pub fn builtin_get_buffer_create<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_min_args("get-buffer-create", &args, 1)?;
@@ -246,6 +253,9 @@ pub fn builtin_get_buffer_create<H: EditHost>(host: &mut H, args: &[Value]) -> E
         ValueKind::Veclike(VecLikeType::Buffer) => Ok(args[0]),
         _ => {
             let name = expect_string_lossy(&args[0])?;
+            if name.is_empty() {
+                return Err(empty_buffer_name_error());
+            }
             let hooks = if args.get(1).is_some_and(|value| !value.is_nil()) {
                 crate::buffer::BufferCreationHooks::Inhibited
             } else {
@@ -328,10 +338,7 @@ pub(crate) fn prepare_make_indirect_buffer_in_manager(
 
     // Unlike the type/duplicate checks, GNU rejects empty NAME after BASE.
     if name.is_empty() {
-        return Err(signal(
-            "error",
-            vec![Value::string("Empty string for buffer name is not allowed")],
-        ));
+        return Err(empty_buffer_name_error());
     }
     let clone = args.get(2).is_some_and(|value| !value.is_nil());
     let inhibit_buffer_hooks = args.get(3).is_some_and(|value| !value.is_nil());
