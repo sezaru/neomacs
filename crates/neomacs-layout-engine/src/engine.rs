@@ -12157,8 +12157,8 @@ impl LayoutEngine {
                 .then(|| lisp_ledger.display_when.carried(window_id))
                 .flatten();
             // The scan reads several screens of properties and overlays. The
-            // walk notices a clause without an answer, so a window that showed
-            // none in its last frame leaves the search to it.
+            // walk notices a clause without an answer, so only a window that
+            // showed one of this buffer's in its last frame scans up front.
             display_when_scan_skipped = run_prewalk_display_when
                 && display_when_reuse == DisplayWhenPrewalkReuse::None
                 && attempt_mode != FrameAttemptMode::ExhaustionSnapshot
@@ -12167,13 +12167,15 @@ impl LayoutEngine {
                     ViewportResolutionPhase::Measure(_)
                         | ViewportResolutionPhase::ContinuationSnap(_)
                 )
-                && accepted_display_when.is_some_and(|retention| {
-                    retention.record == crate::display_when::DisplayWhenRecord::NoSites
-                })
                 && self
                     .retained_window_matrices
                     .get(&DisplayWindowId::new(params.window_id))
-                    .is_some_and(|prev| prev.key.buffer_id == params.buffer_id)
+                    .is_some_and(|prev| {
+                        prev.key.buffer_id != params.buffer_id
+                            || accepted_display_when.is_some_and(|retention| {
+                                retention.record == crate::display_when::DisplayWhenRecord::NoSites
+                            })
+                    })
                 && !lisp_ledger.display_when.scan_required(window_id);
             let display_when = if let Some(carried) = carried_display_when {
                 carried
