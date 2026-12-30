@@ -1561,3 +1561,26 @@ fn replace_match_follows_a_hook_that_edits_whatever_set_the_match_data() {
         r#"OK ((nil "++one XYZ three" 8 (5 7 6 7)) (nil "++one XYZ three" 8 (5 7 6 7 buffer)) (nil "one XYZwo three" 8 (5 8 5 5)) (nil "one XYZwo three" 8 (5 8 5 5 buffer)) (nil "one XYZ three++" 8 (5 8 5 5)) (nil "one XYZ three++" 8 (5 8 5 5 buffer)) (nil "++one <two> three" 10 (5 7 6 7)) (nil "++one <two> three" 10 (5 7 6 7 buffer)) (nil "++one t<ww>o three" 10 (5 8 6 7)) (nil "++one t<ww>o three" 10 (5 8 6 7 buffer)))"#
     );
 }
+
+#[test]
+fn replace_match_records_where_point_was_when_it_changes_case() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar (lambda (c)
+          (with-temp-buffer
+            (insert "-Two-THREE-")
+            (setq buffer-undo-list nil)
+            (goto-char (car c))
+            (set-match-data (nth 1 c))
+            (replace-match (nth 2 c) nil t)
+            (let ((l buffer-undo-list) (text (buffer-string)) (at (point)))
+              (setq buffer-undo-list nil)
+              (primitive-undo 1 l)
+              (list text at l (buffer-string) (point)))))
+        '((1 (2 5) "abcd") (2 (2 5) "abcd") (3 (2 5) "abcd") (4 (2 5) "abcd") (5 (2 5) "abcd") (6 (2 5) "abcd") (12 (2 5) "abcd") (5 (2 5) "ab") (3 (2 5) "ab") (4 (2 5) "ab") (5 (2 5) "abc") (4 (2 5) "abc") (11 (6 11) "x") (8 (6 11) "x y")))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . 2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . 2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . -2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . -2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . -2) ("Two" . -2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . 2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Abcd-THREE-" 6 ((2 . 6) ("abcd" . 2) ("Two" . 2) (5 . 9)) "-Two-THREE-" 5) ("-Ab-THREE-" 4 ((2 . 4) ("ab" . -2) ("Two" . -2) (5 . 7)) "-Two-THREE-" 5) ("-Ab-THREE-" 4 ((2 . 4) ("ab" . -2) ("Two" . 2) (5 . 7)) "-Two-THREE-" 5) ("-Ab-THREE-" 4 ((2 . 4) ("ab" . -2) ("Two" . 2) (5 . 7)) "-Two-THREE-" 5) ("-Abc-THREE-" 5 ((2 . 5) ("abc" . -2) ("Two" . -2) (5 . 8)) "-Two-THREE-" 5) ("-Abc-THREE-" 5 ((2 . 5) ("abc" . -2) ("Two" . 2) (5 . 8)) "-Two-THREE-" 5) ("-Two-X-" 7 ((6 . 7) ("x" . -6) ("THREE" . -6) (11 . 12)) "-Two-THREE-" 11) ("-Two-X Y-" 9 ((6 . 9) ("x y" . -6) ("THREE" . 6) (11 . 14)) "-Two-THREE-" 11))"#
+    );
+}

@@ -5029,12 +5029,11 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
         };
         let mut undo_list = buf.get_undo_list();
         if !neovm_edit::buffer::undo::undo_list_is_disabled(&undo_list) {
-            let end_char = start_char.add_len(inserted_len);
             neovm_edit::buffer::undo::undo_list_record_delete(
                 &mut undo_list,
                 start_char,
                 deleted_text,
-                end_char,
+                buf.point_char_pos(),
             );
             neovm_edit::buffer::undo::undo_list_record_insert(
                 &mut undo_list,
