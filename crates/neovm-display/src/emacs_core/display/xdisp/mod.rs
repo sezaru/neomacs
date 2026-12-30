@@ -7866,7 +7866,6 @@ fn append_unknown_mode_line_percent_spec(
 struct NativeSpecInputs<'state, 'frame, T: TargetPolicy> {
     vars: VariableView<'state>,
     coding: CodingAccess<'state>,
-    dynamic: &'state [OrderedRuntimeBindingMap],
     buffers: &'state neovm_edit::buffer::BufferManager,
     processes: &'state neovm_eval::emacs_core::eval::data::process_state::ProcessManager,
     command_loop_depth: ModeLineCommandDepth,
@@ -7893,7 +7892,6 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
     let NativeSpecInputs {
         vars,
         coding,
-        dynamic,
         buffers,
         processes,
         command_loop_depth,
@@ -7912,11 +7910,7 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
     // This native expansion cannot run Lisp; share repeated name fields only
     // within this string, before the walker can run the next :eval.
     let modified = || buf.is_some_and(|b| b.is_modified());
-    let read_only = || {
-        buf.is_some_and(|b| {
-            neovm_edit::emacs_core::editfns::buffer_read_only_active_in_state(vars, dynamic, b)
-        })
-    };
+    let read_only = || buf.is_some_and(|b| b.get_read_only());
 
     // A native string cannot evaluate Lisp or move point. Columns can share
     // their calculation here. Every %l must still decode and publish its next
@@ -8370,10 +8364,9 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
     NativeSpecAction::Emitted
 }
 
-struct NativeAppendDriver<'input, 'dynamic, 'point, T: TargetPolicy, L> {
+struct NativeAppendDriver<'input, 'point, T: TargetPolicy, L> {
     vars: VariableView<'input>,
     coding: CodingAccess<'input>,
-    dynamic: &'dynamic [OrderedRuntimeBindingMap],
     buffers: &'input neovm_edit::buffer::BufferManager,
     processes: &'input neovm_eval::emacs_core::eval::data::process_state::ProcessManager,
     command_loop_depth: ModeLineCommandDepth,
@@ -8395,7 +8388,7 @@ impl PercentWidth for ModeLineNativeFieldWidth {
 }
 
 impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
-    for NativeAppendDriver<'_, '_, '_, T, L>
+    for NativeAppendDriver<'_, '_, T, L>
 {
     type Error = std::convert::Infallible;
     type Width = ModeLineNativeFieldWidth;
@@ -8429,7 +8422,6 @@ impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
             NativeSpecInputs {
                 vars: self.vars,
                 coding: self.coding,
-                dynamic: self.dynamic,
                 buffers: self.buffers,
                 processes: self.processes,
                 command_loop_depth: self.command_loop_depth,
@@ -8457,7 +8449,7 @@ impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
 fn expand_mode_line_percent_in_state<T: TargetPolicy>(
     vars: VariableView<'_>,
     coding: CodingAccess<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
+    _dynamic: &[OrderedRuntimeBindingMap],
     buffers: &neovm_edit::buffer::BufferManager,
     processes: &neovm_eval::emacs_core::eval::data::process_state::ProcessManager,
     command_loop_depth: usize,
@@ -8477,7 +8469,6 @@ fn expand_mode_line_percent_in_state<T: TargetPolicy>(
     let mut driver = NativeAppendDriver {
         vars,
         coding,
-        dynamic,
         buffers,
         processes,
         command_loop_depth: command_loop_depth.into(),

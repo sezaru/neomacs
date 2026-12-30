@@ -1925,6 +1925,24 @@ fn vm_format_mode_line_status_specs_match_gnu_buffer_state() {
 }
 
 #[test]
+fn vm_format_mode_line_read_only_spec_ignores_inhibit_read_only() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        vm_eval_interactive_str(
+            r#"(let ((w (selected-window))
+                     (b (get-buffer-create "vm-read-only-buffer")))
+                 (set-window-buffer w b)
+                 (set-buffer b)
+                 (setq buffer-read-only t)
+                 (let ((inhibit-read-only t))
+                   (list (format-mode-line "%*|%+" 0)
+                         (progn (insert "a") (format-mode-line "%*|%+" 0)))))"#
+        ),
+        r#"OK ("%|%" "%|*")"#
+    );
+}
+
+#[test]
 fn vm_format_mode_line_face_argument_merges_explicit_faces_and_can_drop_props() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

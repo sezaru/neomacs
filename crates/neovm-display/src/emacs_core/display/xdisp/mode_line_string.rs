@@ -620,7 +620,6 @@ impl PercentAppendDriver for StoredAppendDriver<'_, '_, '_, '_> {
                 NativeSpecInputs {
                     vars,
                     coding: CodingAccess::Registry(coding_systems),
-                    dynamic: &[],
                     buffers,
                     processes,
                     command_loop_depth,
