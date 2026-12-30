@@ -21205,3 +21205,19 @@ fn storage_beside_an_object_counts_toward_the_next_collection() {
         "OK (t t t)"
     );
 }
+
+#[test]
+fn storage_only_a_full_collection_frees_asks_for_one() {
+    crate::test_utils::init_test_tracing();
+    for form in [
+        r#"(dotimes (_ 60000) (make-symbol "x"))"#,
+        r#"(dotimes (_ 6000) (kill-buffer (generate-new-buffer " x")))"#,
+    ] {
+        let mut ev = crate::test_utils::runtime_startup_context();
+        ev.eval_str("(progn (setq gc-cons-threshold most-positive-fixnum) (garbage-collect))")
+            .expect("collect");
+        assert!(ev.tagged_heap().should_run_minor(false, false));
+        ev.eval_str(form).expect("allocate");
+        assert!(!ev.tagged_heap().should_run_minor(false, false), "{form}");
+    }
+}

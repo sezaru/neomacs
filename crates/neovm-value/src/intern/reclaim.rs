@@ -305,7 +305,7 @@ impl CollectableSymbols {
         heap: SymbolNameHeapId,
         heap_only_name: Option<HeapNameWord>,
     ) {
-        crate::tagged::gc::note_serial_backing_growth(COLLECTABLE_SYMBOL_BYTES);
+        crate::tagged::gc::note_growth_freed_by_full_collection(COLLECTABLE_SYMBOL_BYTES);
         let birth = self.next_birth;
         self.next_birth = SymbolBirth(birth.0 + 1);
         FIRST_COLLECTABLE_SYM_ID.fetch_min(id.0, Ordering::Release);

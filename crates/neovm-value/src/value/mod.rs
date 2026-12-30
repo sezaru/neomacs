@@ -490,11 +490,11 @@ fn string_text_props(value: Value) -> Option<&'static TextPropertyTable> {
     unsafe { (*ptr).data.intervals().as_table() }
 }
 
-/// Count `bytes` that a new Lisp object keeps outside its own cell toward the
-/// next collection.
+/// Count `bytes` that a new Lisp object keeps outside its own cell until a
+/// full collection toward the next one.
 #[doc(hidden)]
 pub fn note_allocated_beside_object(bytes: usize) {
-    crate::tagged::gc::note_serial_backing_growth(bytes);
+    crate::tagged::gc::note_growth_freed_by_full_collection(bytes);
 }
 
 /// String text properties now live on the string object itself.

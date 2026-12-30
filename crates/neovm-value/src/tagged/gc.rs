@@ -2501,7 +2501,9 @@ mod memory_registry;
 pub use memory_registry::{NativeHandle, ReclaimedEphemeronIds};
 mod pacing_census;
 mod string_pacing;
-pub(crate) use pacing_census::{SerialHashTableStorageCharge, note_serial_backing_growth};
+pub(crate) use pacing_census::{
+    SerialHashTableStorageCharge, note_growth_freed_by_full_collection, note_serial_backing_growth,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use string_pacing::SerialStringStorageCharge;
 pub(crate) use string_pacing::note_string_backing_allocation_in_store;

@@ -24,6 +24,24 @@ pub(crate) fn note_serial_backing_growth(bytes: usize) {
     });
 }
 
+/// Charge storage of an object that only a full collection frees, so that one
+/// comes once enough of it may be garbage.
+pub(crate) fn note_growth_freed_by_full_collection(bytes: usize) {
+    with_store_state(|store| {
+        let heap = store.heap.get();
+        if heap.is_null() {
+            return;
+        }
+        // SAFETY: as in `note_serial_backing_growth`; the pacing counter is a
+        // second word of the same owner, disjoint from the StoreState tail.
+        unsafe {
+            super::string_pacing::charge_backing(heap, bytes);
+            let promoted = std::ptr::addr_of_mut!((*heap).mutator_gc.pacing.promoted_since_major);
+            *promoted = (*promoted).saturating_add(bytes);
+        }
+    });
+}
+
 #[derive(Default)]
 pub(super) struct ImageHashTableRegistry {
     tables: rustc_hash::FxHashSet<usize>,
