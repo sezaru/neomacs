@@ -8,6 +8,7 @@ use crate::buffer_source::overflow::{
     BufferSourceOverflowRenderContext, BufferSourceOverflowRenderRequest,
     BufferSourceSpecialOverflowRenderContext, BufferSourceSpecialOverflowRenderRequest,
 };
+use crate::buffer_source::render::emit_word_wrap_rewind;
 use crate::buffer_source::row_prelude::BufferSourceRowPreludeRequestContext;
 use crate::buffer_source::walk::BufferSourceWalk;
 use crate::display_cursor::{
@@ -26,6 +27,7 @@ use crate::display_row::transition::{
     DisplayRowLineBreakTransitionPlan, DisplayRowOverflowTransitionPlan,
     DisplayRowTextWindowEmitContext,
 };
+use crate::display_row::walk_state::SpecialTextRowOverflowDecision;
 use crate::display_source::{
     DisplayItemSegmentSource, DisplaySourceStepChar, DisplaySourceStepItem,
     DisplayVectorTruncateSkip,
@@ -157,6 +159,26 @@ pub(crate) fn render_source_char_and_apply<
 
     let prepared_append = match prepared_append {
         DisplaySourcePreparedCharAppend::Special(special_prepared_append) => {
+            let overflow = special_prepared_append.overflow_decision(
+                state.progress.row_progress().x(),
+                state.surface.append_surface.full_text_right_edge(),
+                params.wrap_mode,
+            );
+            if overflow == Some(SpecialTextRowOverflowDecision::Wrap)
+                && let Some(break_candidate) = state.row_carryover.word_wrap.checkpoint()
+            {
+                let continuation = emit_word_wrap_rewind(
+                    loop_context,
+                    state.reborrow(),
+                    source_walk,
+                    break_candidate,
+                );
+                return if continuation.should_break() {
+                    BufferSourceItemRenderOutcome::Stop
+                } else {
+                    BufferSourceItemRenderOutcome::ContinueBufferWalk
+                };
+            }
             let special_overflow_outcome = BufferSourceSpecialOverflowRenderRequest::new(
                 &special_prepared_append,
                 BufferSourceSpecialOverflowRenderContext::new(

@@ -5,6 +5,9 @@ mod line_number_matrix_capacity_test;
 #[path = "category_word_wrap_test.rs"]
 mod category_word_wrap_test;
 
+#[path = "word_wrap_edge_test.rs"]
+mod word_wrap_edge_test;
+
 #[path = "sparse_fontify_query_test.rs"]
 mod sparse_fontify_query_test;
 

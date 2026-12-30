@@ -73,7 +73,7 @@ impl DisplaySourceSpecialCharOverflowAction {
             SpecialTextRowOverflowDecision::Wrap => Self::Wrap {
                 transition: DisplayRowOverflowTransitionPlan::visual_wrap(
                     VisualWrapBreak::MidElement,
-                    TextRowTransitionStatePolicy::special_visual_wrap(),
+                    TextRowTransitionStatePolicy::visual_wrap(),
                 ),
             },
         }

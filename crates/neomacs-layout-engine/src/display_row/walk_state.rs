@@ -625,7 +625,9 @@ impl DisplayRowTextOverflowDecision {
         wrap_mode: LineWrapMode,
         word_wrap: Option<WordWrapBreakCandidate>,
     ) -> Self {
-        if ch == '\t' || x_px + advance_px <= right_edge_px {
+        // A tab past the edge fills the row, unless its line can break earlier.
+        let fills_row = ch == '\t' && (wrap_mode == LineWrapMode::Truncate || word_wrap.is_none());
+        if fills_row || x_px + advance_px <= right_edge_px {
             Self::Fits
         } else if wrap_mode == LineWrapMode::Truncate {
             // Wide-glyph cut case (issue #446 wide-name): a wide character
@@ -734,15 +736,6 @@ impl TextRowTransitionStatePolicy {
         Self::new(
             TextRowLineNumberTransition::Keep,
             TextRowTransitionWordWrapAction::Reset,
-            true,
-            TextRowTransitionPrefixAction::Wrap,
-        )
-    }
-
-    pub(crate) fn special_visual_wrap() -> Self {
-        Self::new(
-            TextRowLineNumberTransition::Keep,
-            TextRowTransitionWordWrapAction::Keep,
             true,
             TextRowTransitionPrefixAction::Wrap,
         )
