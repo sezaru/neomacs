@@ -5032,12 +5032,19 @@ pub fn move_to_column<H: EditHost>(host: &mut H, column: Value, force_arg: Value
 
     if target == 0 {
         let line = current_buffer_line_bounds(&host.edit_and_vars().0.buffers, current_id, pt)?;
-        let _ = host
-            .edit_and_vars()
-            .0
-            .buffers
-            .goto_buffer_emacs_byte_pos(current_id, line.start());
-        return Ok(Value::fixnum(0));
+        let start = line.start();
+        // Point goes to the first character that shows.
+        let starts_hidden = host
+            .invisible_source_run_end(current_id, start.get(), InvisibleRunContext::ColumnScan)?
+            .is_some_and(|visible| visible > start.get());
+        if !starts_hidden {
+            let _ = host
+                .edit_and_vars()
+                .0
+                .buffers
+                .goto_buffer_emacs_byte_pos(current_id, start);
+            return Ok(Value::fixnum(0));
+        }
     }
 
     let mut tab_split: Option<(EmacsBytePos, usize, usize)> = None;

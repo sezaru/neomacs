@@ -1772,6 +1772,33 @@ fn current_column_simple_scan_matches_general_scan_on_ascii() {
 }
 
 #[test]
+fn column_zero_is_past_the_hidden_beginning_of_a_line_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defun column-zero (from to prop value &optional spec)
+          (with-temp-buffer
+            (setq buffer-invisibility-spec (or spec t))
+            (insert "x
+#+end_src here
+abc
+")
+            (put-text-property from to prop value)
+            (goto-char 12)
+            (list (move-to-column 0) (point))))
+        (list (column-zero 3 9 'invisible t) (column-zero 1 9 'invisible t)
+              (column-zero 5 9 'invisible t) (column-zero 3 18 'invisible t)
+              (column-zero 3 9 'display "") (column-zero 3 9 'invisible 'o '((o . t)))
+              (column-zero 3 9 'face 'bold))
+        "##,
+    );
+    assert_eq!(
+        results[1],
+        "OK ((0 9) (0 9) (0 3) (0 18) (0 3) (0 3) (0 3))"
+    );
+}
+
+#[test]
 fn columns_past_a_far_property_change_match_gnu() {
     crate::test_utils::init_test_tracing();
     let results = runtime_startup_eval_all(
