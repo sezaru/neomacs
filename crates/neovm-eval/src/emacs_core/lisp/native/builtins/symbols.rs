@@ -2895,7 +2895,7 @@ pub fn builtin_set_buffer_redisplay(eval: &mut super::eval::Context, args: &[Val
         // body invalidation and must not relayout text here.
         eval.gnu_mark_buffer_prevent_redisplay_optimizations(buffer);
     }
-    eval.invalidate_redisplay();
+    eval.invalidate_marked_redisplay();
     Ok(Value::NIL)
 }
 

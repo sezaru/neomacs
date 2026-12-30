@@ -1134,7 +1134,7 @@ impl Context {
 
     /// Generation of GNU `update_menu_bar` rebuild requests.
     pub fn menu_bar_rebuild_generation(&self) -> MenuBarRebuildGeneration {
-        MenuBarRebuildGeneration(*self.menu_bar_rebuild_generation)
+        MenuBarRebuildGeneration(self.menu_bar_rebuild_generation.generation.into())
     }
 
     /// See the `context_instance_id` field.
@@ -1170,7 +1170,7 @@ impl Context {
             .selected_frame()
             .is_some_and(|frame| frame.selected_window == window);
         if !selected {
-            self.request_menu_bar_rebuild(MenuBarRebuildReason::WindowsOrBuffersChanged);
+            self.request_marked_menu_bar_rebuild(MenuBarRebuildReason::WindowsOrBuffersChanged);
         }
     }
 
@@ -1193,6 +1193,22 @@ impl Context {
         self.invalidate_display_var_fingerprint_pass_memo();
         self.redisplay_generation = self.redisplay_generation.wrapping_add(1);
         *self.last_redisplay_signature = None;
+    }
+
+    /// [`Self::invalidate_redisplay`] for a change that shows only on the
+    /// selected frame or in windows, buffers and frames with a GNU redisplay
+    /// mark, so that a frame with neither can keep what it shows.
+    #[doc(hidden)]
+    pub fn invalidate_marked_redisplay(&mut self) {
+        let counts = &mut *self.menu_bar_rebuild_generation;
+        counts.marked_invalidations = counts.marked_invalidations.wrapping_add(1);
+        self.invalidate_redisplay();
+    }
+
+    /// The invalidations which any visible frame may have to show.
+    pub(crate) fn unmarked_redisplay_generation(&self) -> u64 {
+        self.redisplay_generation
+            .wrapping_sub(self.menu_bar_rebuild_generation.marked_invalidations.into())
     }
 
     /// Record an explicit body redisplay request (GNU `Fforce_window_update`,
@@ -1330,8 +1346,22 @@ impl Context {
     #[doc(hidden)]
     pub fn request_menu_bar_rebuild(&mut self, reason: MenuBarRebuildReason) {
         tracing::debug!(?reason, "request menu-bar rebuild");
-        *self.menu_bar_rebuild_generation = self.menu_bar_rebuild_generation.wrapping_add(1);
+        self.count_menu_bar_rebuild();
         self.invalidate_redisplay();
+    }
+
+    /// [`Self::request_menu_bar_rebuild`] for what
+    /// [`Self::invalidate_marked_redisplay`] covers.
+    #[doc(hidden)]
+    pub fn request_marked_menu_bar_rebuild(&mut self, reason: MenuBarRebuildReason) {
+        tracing::debug!(?reason, "request menu-bar rebuild");
+        self.count_menu_bar_rebuild();
+        self.invalidate_marked_redisplay();
+    }
+
+    fn count_menu_bar_rebuild(&mut self) {
+        let counts = &mut *self.menu_bar_rebuild_generation;
+        counts.generation = counts.generation.wrapping_add(1);
     }
 
     /// Raise GNU's global `update_mode_lines` flag.
@@ -1486,7 +1516,7 @@ impl Context {
             if let Some(buf) = self.edit.buffers.get_mut(buffer) {
                 buf.bump_display_var_write_epoch();
             }
-            self.invalidate_redisplay();
+            self.invalidate_marked_redisplay();
             if neovm_edit::buffer::buffer::variable_affects_chrome_by_sym_id(resolved) {
                 self.gnu_mark_buffer_chrome_cache(buffer);
             }
@@ -1525,9 +1555,15 @@ impl Context {
     /// keeps the mode line and the skipped redisplay made neomacs evaluate it).
     #[doc(hidden)]
     pub fn displayed_buffer_changes_unacknowledged(&self) -> bool {
-        let Some(frame) = self.frames.selected_frame() else {
-            return false;
-        };
+        self.frames
+            .selected_frame()
+            .is_some_and(|frame| self.buffer_changes_unacknowledged(frame))
+    }
+
+    pub(super) fn buffer_changes_unacknowledged(
+        &self,
+        frame: &crate::emacs_core::eval::data::window_state::Frame,
+    ) -> bool {
         let mut window_ids = frame.window_list();
         if let Some(minibuffer_window) = frame.minibuffer_window {
             window_ids.push(minibuffer_window);
@@ -1538,6 +1574,33 @@ impl Context {
                 .and_then(|window| window.buffer_id())
                 .and_then(|buffer_id| self.edit.buffers.get(buffer_id))
                 .is_some_and(|buffer| buffer.changed_char_range().is_some())
+        })
+    }
+
+    /// What decides the contents of a top-level GUI frame which is not
+    /// selected, besides the GNU redisplay marks. `None` for other frames.
+    pub fn unselected_frame_contents(&self, frame_id: FrameId) -> Option<UnselectedFrameContents> {
+        let selected = self.frames.selected_frame()?;
+        let frame = self.frames.get(frame_id)?;
+        if selected.id == frame_id
+            || frame.parent_frame.as_frame_id().is_some()
+            || frame.effective_window_system().is_none()
+        {
+            return None;
+        }
+        let _memo_guard = self.enter_display_var_fingerprint_memo();
+        Some(UnselectedFrameContents {
+            frame: self.redisplay_frame_signature(frame),
+            fontset_generation: super::display_query_hooks::fontset_generation(),
+            face_change_count: self.face_change_count,
+            unmarked_generation: self.unmarked_redisplay_generation(),
+            input_checkpoint: self.input_progress.checkpoint(),
+            message: self
+                .echo_area_window_id()
+                .filter(|&echo| frame.minibuffer_window == Some(echo))
+                .and_then(|_| self.current_message.clone()),
+            active_minibuffer_window: *self.active_minibuffer_window,
+            minibuffer_selected_window: *self.minibuffer_selected_window,
         })
     }
 

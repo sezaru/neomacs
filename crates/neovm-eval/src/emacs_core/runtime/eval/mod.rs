@@ -654,6 +654,17 @@ static_assertions::const_assert_eq!(std::mem::size_of::<Option<RedisplaySignatur
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MenuBarRebuildGeneration(u64);
 
+/// How often a menu-bar rebuild was requested, and how many of all redisplay
+/// invalidations concern only the selected frame or what carries a GNU
+/// redisplay mark. It has the layout of the `u64` it replaced, because JIT
+/// code depends on where the fields behind it are.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(align(8))]
+pub(crate) struct MenuBarRebuildCounts {
+    generation: u32,
+    marked_invalidations: u32,
+}
+
 /// Core events that cross GNU `update_menu_bar`'s rebuild boundary.
 ///
 /// Callers cannot invalidate the menu with an unclassified boolean or a
@@ -786,6 +797,19 @@ pub(crate) struct RedisplayFrameSignature {
     selected_window: u64,
     window_state_change: bool,
     windows: Vec<RedisplayWindowSignature>,
+}
+
+/// See [`Context::unselected_frame_contents`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnselectedFrameContents {
+    frame: RedisplayFrameSignature,
+    fontset_generation: u64,
+    face_change_count: u64,
+    unmarked_generation: u64,
+    input_checkpoint: Vec<neomacs_display_protocol::input_progress::InputCheckpoint>,
+    message: Option<neovm_value::heap_types::LispString>,
+    active_minibuffer_window: Option<WindowId>,
+    minibuffer_selected_window: Option<WindowId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4428,7 +4452,7 @@ pub struct Context {
     body_redisplay_all: u64,
     /// GNU `update_menu_bar` invalidation boundary.  This is narrower than
     /// `redisplay_generation`; see [`MenuBarRebuildGeneration`].
-    menu_bar_rebuild_generation: WorldSlot<u64>,
+    menu_bar_rebuild_generation: WorldSlot<MenuBarRebuildCounts>,
     /// Process-unique id for THIS evaluator instance. Lets thread-local
     /// caches outside neovm-core (e.g. the layout engine's menu-bar item
     /// cache) refuse entries from a previous Context: tests create many

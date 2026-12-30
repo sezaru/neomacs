@@ -8980,6 +8980,16 @@ impl Frame {
         Ok(replaced)
     }
 
+    /// Whether PRESENTATION is on the screen or on its way there.
+    pub fn holds_display_presentation(&self, presentation: PresentationId) -> bool {
+        self.presentation_state.prepared.contains_key(&presentation)
+            || self
+                .presentation_state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.geometry.presentation() == presentation)
+    }
+
     /// Discard a presentation that never became renderer-visible.
     /// Its accepted window output and completed geometry remain Lisp redisplay
     /// evidence until another completed layout replaces them.

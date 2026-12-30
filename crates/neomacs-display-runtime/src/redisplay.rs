@@ -8,6 +8,7 @@
 mod maintenance;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use neomacs_display_protocol::glyph_matrix::FrameDisplayState;
 use neomacs_display_protocol::{GraphicalDisplayIdentity, SealedFramePresentation};
@@ -17,7 +18,7 @@ use neomacs_layout_engine::engine::{
 };
 use neomacs_layout_engine::font::metrics::FontMetricsService;
 use neomacs_layout_engine::font::sizing::FontSizing;
-use neovm_core::emacs_core::eval::Context;
+use neovm_core::emacs_core::eval::{Context, UnselectedFrameContents};
 use neovm_core::emacs_core::{Value, error::EvalResult};
 use neovm_core::window::geometry::{PresentationActivateError, PresentationId};
 use neovm_core::window::{FrameId, WindowId, WindowLayoutQueryOutcome};
@@ -53,6 +54,10 @@ impl crate::thread_comm::SupersededPresentation {
 }
 
 impl PreparedPresentationTicket {
+    pub fn presentation(&self) -> PresentationId {
+        self.presentation
+    }
+
     pub fn activate(
         self,
         evaluator: &mut Context,
@@ -111,6 +116,11 @@ impl std::ops::Deref for PreparedFrameDisplay {
     fn deref(&self) -> &Self::Target {
         self.state.state()
     }
+}
+
+struct PublishedFrame {
+    presentation: PresentationId,
+    contents: UnselectedFrameContents,
 }
 
 /// One presentation engine, owned either by the idle runtime or by exactly one
@@ -295,6 +305,8 @@ impl Drop for QueryOwnerGuard<'_> {
 /// disjoint, renderer-inert query engine below, so it never recursively
 /// borrows retained presentation state.
 pub struct RedisplayRuntime {
+    /// What the unselected frames showed when they were last published.
+    published: RefCell<HashMap<FrameId, PublishedFrame>>,
     engine: RefCell<EngineSlot>,
     /// OS thread currently holding a synchronous query borrow of `engine`.
     query_owner: Cell<Option<ThreadId>>,
@@ -810,6 +822,7 @@ impl RedisplayRuntime {
         let engine = LayoutEngine::new_without_font_metrics();
         let query_seed = engine.window_layout_query_seed();
         Self {
+            published: RefCell::default(),
             engine: RefCell::new(EngineSlot::Idle(Box::new(engine))),
             query_owner: Cell::new(None),
             nested_engines: RefCell::new(Vec::new()),
@@ -825,6 +838,47 @@ impl RedisplayRuntime {
             font_sizing: Cell::new(FontSizing::native_gui()),
             display_identity: RefCell::new(None),
             last_layout_stats: RefCell::new(None),
+        }
+    }
+
+    /// Whether a layout of FRAME, whose contents are decided by CONTENTS,
+    /// would only repeat what its last presentation shows.
+    pub fn frame_is_current(
+        &self,
+        evaluator: &Context,
+        frame: FrameId,
+        contents: &UnselectedFrameContents,
+    ) -> bool {
+        evaluator.gnu_frame_needs_no_redisplay(frame)
+            && self.published.borrow().get(&frame).is_some_and(|shown| {
+                shown.contents == *contents
+                    && evaluator
+                        .frame_manager()
+                        .get(frame)
+                        .is_some_and(|frame| frame.holds_display_presentation(shown.presentation))
+            })
+    }
+
+    /// Record what FRAME shows from now on, or nothing when CONTENTS is `None`.
+    /// CONTENTS must have been read before the layout, which may change them.
+    pub fn note_frame_published(
+        &self,
+        evaluator: &Context,
+        frame: FrameId,
+        presentation: PresentationId,
+        contents: Option<UnselectedFrameContents>,
+    ) {
+        let mut published = self.published.borrow_mut();
+        published
+            .retain(|&other, _| other != frame && evaluator.frame_manager().get(other).is_some());
+        if let Some(contents) = contents {
+            published.insert(
+                frame,
+                PublishedFrame {
+                    presentation,
+                    contents,
+                },
+            );
         }
     }
 

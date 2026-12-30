@@ -9508,6 +9508,13 @@ fn publish_gui_frame(
         .into_iter()
         .flat_map(|tree| tree.frames_bottom_to_top)
     {
+        let contents = evaluator.unselected_frame_contents(node.frame_id);
+        if contents.as_ref().is_some_and(|contents| {
+            frame_layout::frame_is_current(evaluator, node.frame_id, contents)
+        }) {
+            evaluator.note_gnu_frame_current(node.frame_id);
+            continue;
+        }
         let selected_mode_line_dirty_before =
             evaluator.selected_window_wants_mode_line_update(node.frame_id);
         // GNU `redisplay_window` runs `display_mode_lines` (`xdisp.c:21446`)
@@ -9585,6 +9592,12 @@ fn publish_gui_frame(
         let (ticket, display_state) = prepared.into_submission();
         match frame_tx.submit(display_state) {
             Ok(superseded) => {
+                frame_layout::note_frame_published(
+                    evaluator,
+                    node.frame_id,
+                    ticket.presentation(),
+                    contents,
+                );
                 if let Some(old) = superseded {
                     old.discard(evaluator);
                 }

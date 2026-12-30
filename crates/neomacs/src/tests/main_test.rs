@@ -13877,6 +13877,122 @@ fn publish_gui_frame_matches_gnu_title_call_sites_and_pass1_toolbar_order() {
     }
 }
 
+/// GNU leaves the windows alone for which `needs_no_redisplay` holds. A frame
+/// that has only such windows keeps the presentation it has.
+#[test]
+fn an_unselected_frame_is_published_only_for_what_it_shows() {
+    let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
+        .expect("cached bootstrap evaluator");
+    eval.set_variable("noninteractive", Value::NIL);
+    let _bootstrap = bootstrap_buffers(&mut eval, 800, 600, gui_display());
+    let first = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame")
+        .id;
+    eval.frame_manager_mut().get_mut(first).unwrap().initial = false;
+    let other_buffer = eval.buffer_manager_view_mut().create_buffer("other");
+    let second = eval
+        .frame_manager_mut()
+        .create_frame("second", 960, 640, other_buffer);
+    {
+        let frame = eval.frame_manager_mut().get_mut(second).unwrap();
+        frame.set_window_system(Some(Value::symbol("neo")));
+        frame.displays_chrome = true;
+        frame.char_width = 8.0;
+        frame.char_height = 16.0;
+        frame.font_pixel_size = 14.0;
+    }
+    eval.set_variable("first-frame", Value::make_frame(first.0));
+    eval.set_variable("second-frame", Value::make_frame(second.0));
+    super::super::frame_layout::enable_cosmic_metrics_for_test(&eval);
+    let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
+    let frame_tx = comms.frame_tx.clone();
+    eval.install_frontend_redisplay(move |ev| {
+        super::super::frame_layout::frontend_redisplay_outcome(ev, |ev| {
+            publish_gui_frame(ev, &frame_tx, None);
+        })
+    });
+
+    // Evaluates SOURCE, redisplays until nothing is owed, and tells which
+    // frames were published. The renderer shows all of them.
+    let published = |eval: &mut Context, source: &str| {
+        eval.eval_str(source).expect(source);
+        let mut frames = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            eval.eval_str("(redisplay)").expect("redisplay");
+            for state in comms.frame_rx.try_iter() {
+                let frame = FrameId(state.frame_placement.frame().get());
+                let presentation = neovm_core::window::geometry::PresentationId::try_new(
+                    state.presentation().get(),
+                )
+                .unwrap();
+                eval.frame_manager_mut()
+                    .get_mut(frame)
+                    .unwrap()
+                    .activate_display_presentation(presentation)
+                    .unwrap();
+                frames.insert(if frame == first { "first" } else { "second" });
+            }
+        }
+        frames.into_iter().collect::<Vec<_>>().join(" ")
+    };
+
+    let setup = r#"(progn
+        (with-current-buffer "other" (insert "other text\n"))
+        (modify-frame-parameters nil '((tool-bar-lines . 0) (menu-bar-lines . 0)))
+        (modify-frame-parameters second-frame '((tool-bar-lines . 0) (menu-bar-lines . 0)))
+        (redisplay t))"#;
+    published(&mut eval, setup);
+    published(&mut eval, "(redisplay t)");
+
+    for (source, expected) in [
+        ("nil", ""),
+        (r#"(insert "typed")"#, "first"),
+        ("(backward-char)", "first"),
+        (r#"(message "hello")"#, "first"),
+        ("(message nil)", "first"),
+        ("(force-mode-line-update)", "first"),
+        (
+            r#"(with-current-buffer "other" (insert "more"))"#,
+            "first second",
+        ),
+        (
+            r#"(with-current-buffer "other" (put-text-property 1 3 'face 'bold))"#,
+            "first second",
+        ),
+        (
+            r#"(set-window-point (frame-selected-window second-frame) 1)"#,
+            "first second",
+        ),
+        (
+            r#"(with-current-buffer "other" (setq mode-line-format "new"))"#,
+            "first second",
+        ),
+        ("(force-mode-line-update t)", "first second"),
+        (
+            r#"(set-face-attribute 'default nil :foreground "red")"#,
+            "first second",
+        ),
+        ("(select-frame second-frame)", "first second"),
+        (r#"(insert "typed")"#, "second"),
+        ("(select-frame first-frame)", "first second"),
+        (r#"(insert "typed")"#, "first"),
+        ("(redraw-frame second-frame)", "first second"),
+    ] {
+        assert_eq!(published(&mut eval, source), expected, "{source}");
+    }
+
+    // A frame whose presentation the renderer dropped is published again.
+    let frame = eval.frame_manager_mut().get_mut(second).unwrap();
+    assert!(frame.presentation_state.active.take().is_some());
+    assert_eq!(
+        published(&mut eval, r#"(insert "typed")"#),
+        "first second",
+        "retired"
+    );
+}
+
 #[test]
 fn loaded_q_default_display_vars_fingerprint_as_cached() {
     let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])

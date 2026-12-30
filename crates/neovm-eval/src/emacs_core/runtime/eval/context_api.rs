@@ -1639,7 +1639,7 @@ impl Context {
             // buffer is. Store what was written, not what was handed in.
             let stored = self.mirror_message_to_echo_area_buffer(message.as_ref());
             *self.current_message = stored.or(message);
-            self.invalidate_redisplay();
+            self.invalidate_marked_redisplay();
         }
     }
 
@@ -1782,7 +1782,7 @@ impl Context {
         if let Some(stored) = self.mirror_message_to_echo_area_buffer(current.as_ref()) {
             *self.current_message = Some(stored);
         }
-        self.invalidate_redisplay();
+        self.invalidate_marked_redisplay();
     }
 
     #[doc(hidden)]
@@ -1821,7 +1821,7 @@ impl Context {
         self.set_message_buf_print(false);
         if self.current_message.take().is_some() {
             let _ = self.mirror_message_to_echo_area_buffer(None);
-            self.invalidate_redisplay();
+            self.invalidate_marked_redisplay();
         }
     }
 
@@ -1892,7 +1892,7 @@ impl Context {
 
         if self.current_message.take().is_some() {
             let _ = self.mirror_message_to_echo_area_buffer(None);
-            self.invalidate_redisplay();
+            self.invalidate_marked_redisplay();
         }
         Ok(clear_result)
     }

@@ -5965,7 +5965,7 @@ pub(crate) fn select_window(
             fid,
             record_selection,
             run_buffer_list_hook,
-            frame_changed,
+            frame_changed.then_some(selected_fid),
             reset_input_frame,
         )
     };
@@ -5988,7 +5988,7 @@ pub(crate) fn select_window(
             }
             eval.mark_chrome_dirty_window(wid);
         }
-        eval.request_menu_bar_rebuild(
+        eval.request_marked_menu_bar_rebuild(
             neovm_eval::emacs_core::eval::MenuBarRebuildReason::WindowsOrBuffersChanged,
         );
     }
@@ -7504,11 +7504,11 @@ fn run_scroll_command(
             });
         let body = |eval: &mut neovm_eval::emacs_core::eval::Context| -> EvalResult {
             if try_scroll_long_lines(eval, arg.as_ref(), direction)? {
-                eval.invalidate_redisplay();
+                eval.invalidate_marked_redisplay();
                 return Ok(Value::NIL);
             }
             if crate::emacs_core::xdisp::motion::paging::try_scroll(eval, arg.clone(), direction)? {
-                eval.invalidate_redisplay();
+                eval.invalidate_marked_redisplay();
                 return Ok(Value::NIL);
             }
             // Mirror GNU `sanitize_next_screen_context_lines` (`src/window.c:6233-6235`):
@@ -7522,7 +7522,7 @@ fn run_scroll_command(
             let lines =
                 scroll_lines_in_state(context_lines, frames, &mut buffers, arg.as_ref(), direction);
             let result = scroll_by_screen_lines(eval, lines, whole);
-            eval.invalidate_redisplay();
+            eval.invalidate_marked_redisplay();
             result
         };
         if inhibit_fontification {
@@ -8498,7 +8498,7 @@ pub fn builtin_recenter(
         }
         eval.gnu_mark_window_redisplay(wid);
         match redraw {
-            RecenterRedraw::Window => eval.invalidate_redisplay(),
+            RecenterRedraw::Window => eval.invalidate_marked_redisplay(),
             RecenterRedraw::FullFrame => {}
         }
         return Ok(Value::NIL);
@@ -8565,7 +8565,7 @@ pub fn builtin_recenter(
     // GNU window.c:7454 marks even a same-start recenter.
     eval.gnu_mark_window_redisplay(wid);
     match redraw {
-        RecenterRedraw::Window => eval.invalidate_redisplay(),
+        RecenterRedraw::Window => eval.invalidate_marked_redisplay(),
         RecenterRedraw::FullFrame => {}
     }
     Ok(Value::NIL)

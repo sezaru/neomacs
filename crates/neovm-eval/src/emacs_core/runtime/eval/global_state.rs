@@ -162,7 +162,7 @@ global_state! {
     /// thread, so "Recursive `require'" counts across threads (r7 B9).
     require_stack: super::ConsStack<SymId>,
     /// xmenu.c menu-bar rebuild generation.
-    menu_bar_rebuild_generation: u64,
+    menu_bar_rebuild_generation: super::MenuBarRebuildCounts,
     /// xdisp.c last redisplay's inputs.
     last_redisplay_signature: Option<RedisplaySignature>,
     /// xdisp.c `safe_call` queue.
@@ -307,7 +307,7 @@ impl GlobalState {
             materialized_face_table_source: None,
             loads_in_progress: super::ConsStack::default(),
             require_stack: super::ConsStack::default(),
-            menu_bar_rebuild_generation: 0,
+            menu_bar_rebuild_generation: super::MenuBarRebuildCounts::default(),
             last_redisplay_signature: None,
             pending_safe_funcalls: Vec::new(),
             fringe_bitmaps: super::super::builtins::fringe_bitmap::FringeBitmapRegistry::new(),

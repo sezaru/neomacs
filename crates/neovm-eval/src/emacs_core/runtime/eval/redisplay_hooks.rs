@@ -893,7 +893,7 @@ impl Context {
             .is_some_and(|state| state.effective_window_system().is_none());
         self.gnu_mark_frame_redisplay(frame);
         self.gnu_mark_frame_window_change(frame);
-        self.invalidate_redisplay();
+        self.invalidate_marked_redisplay();
         if was_dirty {
             // GNU resize_mini_window_apply (window.c:5884-5885): if
             // `f->redisplay` was already set, garbage the frame too so
@@ -1404,7 +1404,7 @@ impl Context {
             self.gnu_redisplay_hooks.redisplay_text.insert(root);
         }
         self.gnu_mark_buffer_chrome_cache(buffer);
-        self.request_menu_bar_rebuild(MenuBarRebuildReason::UpdateModeLines);
+        self.request_marked_menu_bar_rebuild(MenuBarRebuildReason::UpdateModeLines);
     }
 
     #[doc(hidden)]
@@ -1625,6 +1625,29 @@ impl Context {
             return false;
         };
         state.last_points.get(&window_id).copied() == Some(current_point)
+    }
+
+    /// Whether the active redisplay pass owes nothing to any window of
+    /// FRAME_ID, which must not be the selected frame.
+    pub fn gnu_frame_needs_no_redisplay(&self, frame_id: FrameId) -> bool {
+        let state = &self.gnu_redisplay_hooks;
+        self.frames.get(frame_id).is_some_and(|frame| {
+            !self.buffer_changes_unacknowledged(frame)
+                && frame.minibuffer_window.is_none_or(|mini| {
+                    !state.redisplay_windows.contains(&mini)
+                        && !state.mode_line_windows.contains(&mini)
+                })
+                && frame
+                    .window_list()
+                    .into_iter()
+                    .all(|window| self.gnu_window_needs_no_redisplay(frame_id, window))
+        })
+    }
+
+    /// Record that FRAME_ID shows what a layout would produce, so the pass
+    /// left it alone.
+    pub fn note_gnu_frame_current(&mut self, frame_id: FrameId) {
+        self.gnu_redisplay_hooks.acknowledge_frame_target(frame_id);
     }
 
     /// Clear `f->garbaged` for a single frame (GNU `src/xdisp.c:18003` after

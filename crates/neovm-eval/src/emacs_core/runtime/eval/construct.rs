@@ -468,7 +468,7 @@ impl Context {
         ev.body_redisplay_all = 0;
         ev.body_redisplay_by_window.clear();
         ev.body_redisplay_by_buffer.clear();
-        *ev.menu_bar_rebuild_generation = 0;
+        *ev.menu_bar_rebuild_generation = MenuBarRebuildCounts::default();
         ev.media_generation = 0;
         *ev.last_redisplay_signature = None;
         ev.depth = 0;

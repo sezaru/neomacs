@@ -18,8 +18,9 @@ pub use neomacs_display_runtime::redisplay::{FrameLayoutPurpose, PreparedFrameDi
 use neomacs_display_runtime::tty_input::{
     TerminalCellSize, TerminalColumns, TerminalRows, TerminalSizeQuery,
 };
-use neovm_core::emacs_core::eval::Context;
+use neovm_core::emacs_core::eval::{Context, UnselectedFrameContents};
 use neovm_core::window::DisplayFrameManagerExt;
+use neovm_core::window::geometry::PresentationId;
 use neovm_core::window::{FrameId, RenderFrameScope, RenderFrameVisibility};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,6 +185,31 @@ pub fn layout_frame_display_state(
     ensure_display_runtime(evaluator);
     let runtime = display_runtime(evaluator)?;
     runtime.prepare_frame(evaluator, frame_id, purpose)
+}
+
+/// See [`RedisplayRuntime::frame_is_current`].
+pub(crate) fn frame_is_current(
+    evaluator: &Context,
+    frame_id: FrameId,
+    contents: &UnselectedFrameContents,
+) -> bool {
+    ensure_display_runtime(evaluator);
+    with_display_runtime(evaluator, |runtime| {
+        runtime.frame_is_current(evaluator, frame_id, contents)
+    })
+    .unwrap_or(false)
+}
+
+/// See [`RedisplayRuntime::note_frame_published`].
+pub(crate) fn note_frame_published(
+    evaluator: &Context,
+    frame_id: FrameId,
+    presentation: PresentationId,
+    contents: Option<UnselectedFrameContents>,
+) {
+    let _ = with_display_runtime(evaluator, |runtime| {
+        runtime.note_frame_published(evaluator, frame_id, presentation, contents)
+    });
 }
 
 /// Lay out the frames a snapshot request covers — freshest state, on
