@@ -1560,16 +1560,16 @@ pub fn builtin_json_insert<H: EditHost>(host: &mut H, args: &[Value]) -> EvalRes
         let (edit, _vars) = host.edit_and_vars();
         let current_id = json_insert_target(&edit.buffers)?;
         let (change, multibyte) = json_insertion_at_point(&edit.buffers, current_id, &json)?;
-        if multibyte {
-            let _ = edit.buffers.insert_text(&permit, &json);
+        let text = if multibyte {
+            neovm_value::heap_types::LispString::from_utf8(&json)
         } else {
-            let bytes = neovm_value::heap_types::LispString::from_unibyte_slice(json.as_bytes());
-            let _ = neovm_edit::emacs_core::editfns::ModificationLease::insert_storage(
-                &mut edit.buffers,
-                &permit,
-                &bytes,
-            );
-        }
+            neovm_value::heap_types::LispString::from_unibyte_slice(json.as_bytes())
+        };
+        let _ = neovm_edit::emacs_core::editfns::ModificationLease::insert_storage(
+            &mut edit.buffers,
+            &permit,
+            &text,
+        );
         change
     };
     signal_after_text_change(host, change)?;
