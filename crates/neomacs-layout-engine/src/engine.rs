@@ -945,13 +945,24 @@ struct PlannedWindowStart {
     start: ResolvedWindowStart,
 }
 
+/// What is known about a window start before it is resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestedWindowStart {
+    /// Scrolling may move it to keep point visible.
+    Movable,
+    /// It is used as it is.
+    Stays,
+    /// It was the beginning of a line until an edit removed the newline.
+    LostItsLine,
+}
+
 fn resolve_leaf_window_start(
     evaluator: &mut neovm_core::emacs_core::Context,
     params: &WindowParams,
     frame_params: &FrameParams,
     layout_box: &WindowLayoutBox,
     position_publication: WindowPositionPublication,
-    start_stays: bool,
+    requested_start: RequestedWindowStart,
     allow_display_motion: bool,
 ) -> LeafWindowStart {
     let buffer_id = neovm_core::buffer::BufferId(params.buffer_id);
@@ -981,11 +992,36 @@ fn resolve_leaf_window_start(
         })
         .unwrap_or_else(|| BufferWindowSourceRequest::from_window_params(params, 1));
 
-    if start_stays || position_publication.uses_exact_window_start() || params.force_start {
+    if requested_start == RequestedWindowStart::Stays
+        || position_publication.uses_exact_window_start()
+        || params.force_start
+    {
         return LeafWindowStart::immediate(request.resolve_exact());
     }
 
     let window_id = neovm_core::window::WindowId(params.window_id as u64);
+    if requested_start == RequestedWindowStart::LostItsLine {
+        let by_rows = allow_display_motion
+            .then(|| {
+                evaluator.redisplay_start_before_point_by_display_rows(
+                    buffer_id,
+                    window_id,
+                    neovm_core::buffer::CharPos0::new(params.point.max(0) as usize),
+                    request.recenter_rows_above_point(),
+                )
+            })
+            .flatten();
+        if let Some(start) = by_rows {
+            return LeafWindowStart::measured(ResolvedWindowStart::from_layout_charpos(
+                start.get() as i64,
+            ));
+        }
+        if let Some(buffer) = evaluator.buffer_manager().get(buffer_id) {
+            return LeafWindowStart::immediate(
+                request.recenter_by_lines(&crate::neovm_bridge::RustBufferAccess::new(buffer)),
+            );
+        }
+    }
     #[cfg(not(test))]
     let decide_jumps = true;
     #[cfg(test)]
@@ -5704,12 +5740,14 @@ impl LayoutEngine {
                     }
                 }
                 let mut is_edit = false;
+                let requested_start = self.requested_window_start(evaluator, params);
                 // The window has to move once more for a point above it, and the
                 // leaf reuses rows for the start it finds.
-                let moves_to_point = purpose == LayoutPurpose::Redisplay
+                let start_moves = purpose == LayoutPurpose::Redisplay
                     && !params.force_start
-                    && params.point < params.window_start;
-                let mut scroll = if cursor_only.is_none() && look.is_some() && !moves_to_point {
+                    && (params.point < params.window_start
+                        || requested_start == RequestedWindowStart::LostItsLine);
+                let mut scroll = if cursor_only.is_none() && look.is_some() && !start_moves {
                     if let Some(scroll) =
                         self.build_scroll_replay(params, reuse_key, look_damage, evaluator)
                     {
@@ -5731,14 +5769,13 @@ impl LayoutEngine {
                 // which consume the input start exactly, but prefer a full
                 // historical viewport over shifting a subset of that page.
                 if cursor_only.is_none() && scroll.is_none() {
-                    let start_stays = self.window_may_stay_at_end(evaluator, params);
                     let resolved_start = resolve_leaf_window_start(
                         evaluator,
                         params,
                         &frame_params,
                         layout_box,
                         WindowPositionPublication::Redisplay,
-                        start_stays,
+                        requested_start,
                         attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                     );
                     let LeafWindowStart {
@@ -11523,6 +11560,63 @@ impl LayoutEngine {
         (start_pos.get().saturating_sub(begv.get()) < distance_limit).then_some(begv)
     }
 
+    fn requested_window_start(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+        params: &WindowParams,
+    ) -> RequestedWindowStart {
+        if self.window_may_stay_at_end(evaluator, params) {
+            RequestedWindowStart::Stays
+        } else if self.window_start_lost_its_line(evaluator, params) {
+            RequestedWindowStart::LostItsLine
+        } else {
+            RequestedWindowStart::Movable
+        }
+    }
+
+    /// Whether an edit removed the newline before the window start. GNU
+    /// `redisplay_window` recenters then (`w->start_at_line_beg`), unless
+    /// `compute_window_start_on_continuation_line` gets to it first.
+    fn window_start_lost_its_line(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+        params: &WindowParams,
+    ) -> bool {
+        if params.force_start
+            || params.is_minibuffer()
+            || evaluator.gnu_current_matrix_change_pending()
+            || self.frame_other_windows_changed
+        {
+            return false;
+        }
+        let began_a_line = self
+            .retained_window_matrices
+            .get(&DisplayWindowId::new(params.window_id))
+            .is_some_and(|prev| prev.key.buffer_id == params.buffer_id && prev.start_at_line_beg);
+        let edited_at_start = || {
+            self.pre_fontify_dirty_spans
+                .get(&params.buffer_id)
+                .copied()
+                .flatten()
+                .is_some_and(|(start, end)| (start..=end).contains(&params.window_start))
+        };
+        let begins_a_line = |buffer: &neovm_core::buffer::Buffer| {
+            let begv = buffer.point_min_char_pos();
+            let start = neovm_core::buffer::CharPos0::new(params.window_start.max(0) as usize)
+                .clamp(begv, buffer.point_max_char_pos());
+            let before = buffer.char_pos_to_emacs_byte_pos_clamped(start).get();
+            start <= begv
+                || buffer.emacs_byte_at_pos(neovm_core::buffer::EmacsBytePos::new(before - 1))
+                    == Some(b'\n')
+        };
+        began_a_line
+            && edited_at_start()
+            && evaluator
+                .buffer_manager()
+                .get(neovm_core::buffer::BufferId(params.buffer_id))
+                .is_some_and(|buffer| !begins_a_line(buffer))
+    }
+
     /// Whether a window that starts at the end of the buffer, with point there,
     /// may do so again. GNU looks for another start once the text has changed
     /// since the window was last shown (`window_outdated`).
@@ -11827,8 +11921,11 @@ impl LayoutEngine {
                             frame_params,
                             layout_box,
                             position_publication,
-                            scroll_replay.is_some()
-                                || self.window_may_stay_at_end(evaluator, params),
+                            if scroll_replay.is_some() {
+                                RequestedWindowStart::Stays
+                            } else {
+                                self.requested_window_start(evaluator, params)
+                            },
                             attempt_mode != FrameAttemptMode::ExhaustionSnapshot,
                         )
                         .start

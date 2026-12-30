@@ -587,6 +587,29 @@ impl BufferWindowSourceRequest {
         }
     }
 
+    /// Display rows that GNU's `recenter:` leaves above point when the window
+    /// start itself cannot be used any more.
+    pub(crate) fn recenter_rows_above_point(self) -> i64 {
+        let start = self
+            .requested_window_start
+            .clamp(self.accessible_start, self.accessible_end);
+        if self.point_charpos <= start {
+            self.scroll_policy
+                .backward_scroll(i64::MAX, false, self.max_rows, self.scroll_margin)
+        } else {
+            self.scroll_policy
+                .recenter_lines_above_point(self.max_rows, self.scroll_margin)
+        }
+    }
+
+    /// [`Self::recenter_rows_above_point`] counted in lines of text.
+    pub(crate) fn recenter_by_lines<B: LayoutBufferView>(
+        self,
+        access: &RustBufferAccess<'_, B>,
+    ) -> ResolvedWindowStart {
+        ResolvedWindowStart(self.line_start_above_point(self.recenter_rows_above_point(), access))
+    }
+
     /// Resolve only the forward-scroll branch after a display-row top-margin
     /// check proved `point >= scroll_margin_pos`.
     pub(crate) fn resolve_forward_only<B: LayoutBufferView>(

@@ -205,7 +205,11 @@ impl ScrollPolicy {
 
     /// GNU `recenter:`'s `centering_position` expressed in display lines above
     /// point (xdisp.c:21169-21188).
-    fn recenter_lines_above_point(self, window_rows: usize, scroll_margin: ScrollMargin) -> i64 {
+    pub(crate) fn recenter_lines_above_point(
+        self,
+        window_rows: usize,
+        scroll_margin: ScrollMargin,
+    ) -> i64 {
         let rows = window_rows as i64;
         match self {
             // scroll-conservatively > 100 never centres: the window start goes

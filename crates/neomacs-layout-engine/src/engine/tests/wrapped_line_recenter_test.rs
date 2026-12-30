@@ -1272,6 +1272,71 @@ fn forced_start_hook_face_change_relayouts_earlier_window_rows() {
     );
 }
 
+/// GNU `redisplay_window` looks for another start once the one it had is no
+/// longer the beginning of a line (src/xdisp.c, `w->start_at_line_beg`).
+#[test]
+fn a_window_start_that_lost_its_newline_is_recentered() {
+    let text: String = (0..200).map(|line| format!("line {line}\n")).collect();
+    let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 640, 400);
+    // Gives the window the markers that move its start along with the text.
+    eval.eval_str("(set-window-buffer nil (current-buffer))")
+        .unwrap();
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    let mut layout = |eval: &mut Context, form: &str| {
+        eval.settle_gnu_redisplay_marks_for_test();
+        eval.eval_str(form).unwrap();
+        engine.layout_frame_rust(eval, frame);
+        window_start(eval, frame, window)
+    };
+    let row_of =
+        |eval: &Context, point: i64| row_starting_at(&text_rows(eval, frame, window), point);
+    let begins_line = |eval: &mut Context, start: i64| {
+        eval.eval_str(&format!("(char-before {start})"))
+            .unwrap()
+            .as_fixnum()
+            == Some('\n' as i64)
+    };
+
+    let before = layout(
+        &mut eval,
+        "(progn (goto-char (point-min)) (forward-line 100) (recenter 3))",
+    );
+    let kept = layout(
+        &mut eval,
+        &format!("(save-excursion (goto-char {before}) (insert \"new \"))"),
+    );
+    assert_eq!(kept, before, "text put at the start stays below it");
+
+    let after = layout(
+        &mut eval,
+        &format!("(delete-region {} {before})", before - 1),
+    );
+    assert!(
+        begins_line(&mut eval, after),
+        "start {after} is inside a line"
+    );
+    let point = eval.eval_str("(point)").unwrap().as_fixnum().unwrap();
+    let rows = text_rows(&eval, frame, window).len();
+    let row = row_of(&eval, point).unwrap();
+    assert!(
+        row.abs_diff(rows / 2) <= 1,
+        "point is in row {row} of {rows}"
+    );
+
+    let unmoved = layout(
+        &mut eval,
+        &format!(
+            "(save-excursion (goto-char {after}) (forward-line -3) (delete-region (point) (+ (point) 4)))"
+        ),
+    );
+    assert_eq!(
+        unmoved,
+        after - 4,
+        "an edit above the start does not move the text"
+    );
+}
+
 /// GNU `redisplay_window` avoids a start at the end of the buffer, but takes
 /// the one `recenter` asked for (src/xdisp.c, `optional_new_start`).
 #[test]
