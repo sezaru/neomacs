@@ -345,6 +345,86 @@ fn html_pages_get_the_tree_of_libxml2() {
     }
 }
 
+/// Every expected value is what GNU Emacs returns for the document; where
+/// dropping the comments outside the root element changes it, both values
+/// follow.
+#[test]
+fn xml_documents_get_the_tree_of_libxml2() {
+    crate::test_utils::init_test_tracing();
+    let _ctx = make_ctx();
+    let cases: &[(&str, &str)] = &[
+        (
+            "<p>a <b>b</b> <i>c</i>\n</p>",
+            "(p nil \"a \" (b nil \"b\") \" \" (i nil \"c\") \"\n\")",
+        ),
+        (
+            "<r> <a> </a> <b>\n<c/> </b>\n<d/>x<e/> </r>",
+            "(r nil (a nil \" \") (b nil (c nil)) (d nil) \"x\" (e nil) \" \")",
+        ),
+        (
+            "<r><a xml:space='preserve'> <b/> <c> <d/></c></a> <e/></r>",
+            "(r nil (a ((space . \"preserve\")) \" \" (b nil) \" \" (c nil \" \" (d nil))) (e nil))",
+        ),
+        (
+            "<r><![CDATA[x]]> <a/><![CDATA[]]></r>",
+            "(r nil \"x\" (a nil) \"\")",
+        ),
+        (
+            "<r>&#32;<!---->\t</r>",
+            "(r nil \" \" (comment nil \"\") \"\t\")",
+        ),
+        (
+            "<r>a\r\nb<a t='1\r2'/></r>",
+            "(r nil \"a\nb\" (a ((t . \"1 2\"))))",
+        ),
+        (
+            "<?xml-stylesheet x?><!-- a --><r><?pi x?>b</r><?y?>",
+            "(top nil (comment nil \" a \") (r nil nil \"b\") nil) (r nil nil \"b\")",
+        ),
+        ("<?x?><r/>", "(r nil)"),
+        (
+            "<!DOCTYPE r><!-- a --><r/>",
+            "(top nil (comment nil \" a \") (r nil)) (r nil)",
+        ),
+        (
+            "<!DOCTYPE html PUBLIC \"a\" \"b\"><r t='x&nbsp;y'>x&nbsp;y <b/> </r>",
+            "(r ((t . \"xy\")) \"x\" nil \"y \" (b nil) \" \")",
+        ),
+        (
+            "<!DOCTYPE r [<!ENTITY foo 'bar'>]><r>&foo;b</r>",
+            "(r nil nil \"b\")",
+        ),
+        ("<!DOCTYPE r><r>&foo;</r>", "nil"),
+        ("<r/>x", "nil"),
+        ("<r/><s/>", "nil"),
+        ("x<r/>", "nil"),
+        ("<r><s></r></s>", "nil"),
+        ("<r a=1/>", "nil"),
+        ("<r a='1' a='2'/>", "nil"),
+        ("<r a='<'/>", "nil"),
+        ("<r a='&foo;'/>", "nil"),
+        ("<r>a]]>b</r>", "nil"),
+        ("<r><!-- a -- b --></r>", "nil"),
+        ("<r><1/></r>", "nil"),
+        ("<r><!DOCTYPE r></r>", "nil"),
+        ("<!-- a -->", "nil"),
+        ("<r>", "nil"),
+    ];
+    for (document, expected) in cases {
+        let print = |discard_comments| {
+            let tree = parse_xml_region(document.as_bytes(), discard_comments);
+            crate::emacs_core::print::print_value(&tree.unwrap_or(Value::NIL))
+        };
+        let (all, root) = (print(false), print(true));
+        let actual = if all == root {
+            all
+        } else {
+            format!("{all} {root}")
+        };
+        assert_eq!(actual, *expected, "document: {document:?}");
+    }
+}
+
 fn make_ctx() -> crate::emacs_core::eval::Context {
     crate::test_utils::new_context()
 }
