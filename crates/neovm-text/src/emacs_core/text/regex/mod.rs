@@ -210,6 +210,10 @@ impl SyntaxLookup for FlatAsciiBufferSyntaxLookup<'_> {
         self.base.char_has_category(c, cat)
     }
 
+    fn raw_byte_has_category(&self, code: u32, cat: u8) -> bool {
+        self.base.raw_byte_has_category(code, cat)
+    }
+
     fn word_boundary_between(&self, c1: char, c2: char) -> bool {
         self.base.word_boundary_between(c1, c2)
     }
@@ -384,6 +388,10 @@ impl SyntaxLookup for BufferRegexpSyntaxLookup<'_> {
 
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         self.base.char_has_category(c, cat)
+    }
+
+    fn raw_byte_has_category(&self, code: u32, cat: u8) -> bool {
+        self.base.raw_byte_has_category(code, cat)
     }
 
     fn word_boundary_between(&self, c1: char, c2: char) -> bool {
@@ -661,6 +669,10 @@ impl SyntaxLookup for StringRegexpSyntaxLookup<'_> {
 
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         self.base.char_has_category(c, cat)
+    }
+
+    fn raw_byte_has_category(&self, code: u32, cat: u8) -> bool {
+        self.base.raw_byte_has_category(code, cat)
     }
 
     fn word_boundary_between(&self, c1: char, c2: char) -> bool {

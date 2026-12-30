@@ -901,13 +901,13 @@ pub fn builtin_copy_category_table_in_state<H: TextHost>(
     builtin_copy_category_table_with_symbols(args, host.symbol_mode())
 }
 
-pub(crate) fn char_has_category_in_table_with_symbols(
+pub(crate) fn code_has_category_in_table_with_symbols(
     table: Value,
-    c: char,
+    code: u32,
     category: u8,
     mode: SymbolMode,
 ) -> Result<bool, Flow> {
-    let category_set = super::chartable::ct_lookup_with_symbols(&table, c as i64, mode)?;
+    let category_set = super::chartable::ct_lookup_with_symbols(&table, i64::from(code), mode)?;
     category_set_contains(&category_set, category as char)
 }
 

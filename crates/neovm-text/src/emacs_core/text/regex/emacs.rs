@@ -5631,6 +5631,12 @@ pub trait SyntaxLookup {
     /// Return true if character `c` belongs to category `cat`.
     fn char_has_category(&self, c: char, cat: u8) -> bool;
 
+    /// Whether the raw byte with the character code `code` belongs to category
+    /// `cat`. The standard table has it in the left-to-right ones only.
+    fn raw_byte_has_category(&self, _code: u32, cat: u8) -> bool {
+        cat == b'L'
+    }
+
     /// Return true when two adjacent word constituents have a GNU word
     /// boundary between them because of their scripts/categories.
     fn word_boundary_between(&self, _c1: char, _c2: char) -> bool {
@@ -5801,15 +5807,29 @@ impl SyntaxLookup for BufferSyntaxLookup {
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         self.category_table
             .and_then(|table| {
-                crate::emacs_core::category::char_has_category_in_table_with_symbols(
+                crate::emacs_core::category::code_has_category_in_table_with_symbols(
                     table,
-                    c,
+                    c as u32,
                     cat,
                     self.symbol_mode(),
                 )
                 .ok()
             })
             .unwrap_or_else(|| default_char_has_category(c, cat))
+    }
+
+    fn raw_byte_has_category(&self, code: u32, cat: u8) -> bool {
+        self.category_table
+            .and_then(|table| {
+                crate::emacs_core::category::code_has_category_in_table_with_symbols(
+                    table,
+                    code,
+                    cat,
+                    self.symbol_mode(),
+                )
+                .ok()
+            })
+            .unwrap_or(cat == b'L')
     }
 
     fn word_boundary_between(&self, c1: char, c2: char) -> bool {
@@ -6801,9 +6821,10 @@ fn match_categoryspec_at<H: Haystack + ?Sized>(
         return None;
     }
     let (c, len) = re_text_char(text, d, target_multibyte)?;
-    let has = c
-        .as_rust_char()
-        .is_some_and(|c| syntax.char_has_category(c, cat));
+    let has = match c.as_rust_char() {
+        Some(c) => syntax.char_has_category(c, cat),
+        None => syntax.raw_byte_has_category(c.code(), cat),
+    };
     if has != negate { Some(len) } else { None }
 }
 

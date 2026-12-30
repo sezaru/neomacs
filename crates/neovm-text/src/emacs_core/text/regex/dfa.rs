@@ -901,6 +901,10 @@ impl SyntaxLookup for BaseTableView<'_> {
         self.0.char_has_category(c, cat)
     }
 
+    fn raw_byte_has_category(&self, code: u32, cat: u8) -> bool {
+        self.0.raw_byte_has_category(code, cat)
+    }
+
     fn word_boundary_between(&self, c1: char, c2: char) -> bool {
         self.0.word_boundary_between(c1, c2)
     }
