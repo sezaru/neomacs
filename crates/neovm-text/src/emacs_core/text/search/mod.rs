@@ -330,6 +330,21 @@ fn replace_match_on_substring(
 fn concat_lisp_string_pieces(
     pieces: Vec<neovm_value::heap_types::LispString>,
 ) -> neovm_value::heap_types::LispString {
+    let multibyte = pieces.iter().any(|piece| piece.is_multibyte());
+    let plain = |piece: &neovm_value::heap_types::LispString| {
+        piece.is_multibyte() == multibyte && !piece.has_intervals()
+    };
+    if pieces.len() > 1 && pieces.iter().all(plain) {
+        let mut bytes = Vec::with_capacity(pieces.iter().map(|piece| piece.byte_len()).sum());
+        for piece in &pieces {
+            bytes.extend_from_slice(piece.as_bytes());
+        }
+        return if multibyte {
+            neovm_value::heap_types::LispString::from_emacs_bytes(bytes)
+        } else {
+            neovm_value::heap_types::LispString::from_unibyte(bytes)
+        };
+    }
     let mut iter = pieces.into_iter();
     let Some(mut acc) = iter.next() else {
         return neovm_value::heap_types::LispString::from_unibyte(Vec::new());
