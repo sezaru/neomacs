@@ -1458,3 +1458,33 @@ fn replace_match_survives_a_collection_in_the_change_hook() {
         r#"OK ("AbFooc Bar Foo x" 7 ((1 2 1) (7 1 7) (1 7 3) (4 1 4)))"#
     );
 }
+
+#[test]
+fn backward_regexp_search_propertizes_no_further_than_it_reads() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (dotimes (i 300) (insert (format "word%d foo_bar  x\n\n" i)))
+  (let (log out)
+    (setq-local parse-sexp-lookup-properties t)
+    (setq-local syntax-propertize-function (lambda (s e) (push (list s e) log)))
+    (dolist (form '((looking-back "[^a]\\s-+x*" (line-beginning-position))
+                    (re-search-backward "\\sw+" nil t)
+                    (re-search-backward "\\sw\\_>" nil t)
+                    (re-search-backward "oo\\_>" nil t)
+                    (re-search-backward "x\\b" nil t)
+                    (re-search-backward "^\\s-*$" nil t)
+                    (re-search-backward "x\\_>" nil t 2)
+                    (posix-search-backward "\\sw\\_>" nil t)))
+      (dolist (at '(3000 3008))
+        (goto-char at) (insert "x") (syntax-propertize (point)) (delete-char -1)
+        (setq log nil)
+        (let ((value (eval form t)))
+          (push (list value (point) (match-beginning 0) (< syntax-propertize--done 3010) (length log)) out))))
+    (nreverse out)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((nil 3000 9 t 0) (t 3008 3006 t 0) (2999 2999 2999 t 0) (3005 3005 3005 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0) (nil 3000 3005 t 0) (nil 3008 3005 t 0) (2988 2988 2988 t 0) (2988 2988 2988 t 0) (2990 2990 2990 t 0) (2990 2990 2990 t 0) (2968 2968 2968 t 0) (2968 2968 2968 t 0) (2997 2997 2997 nil 1) (3005 3005 3005 t 0))"
+    );
+}

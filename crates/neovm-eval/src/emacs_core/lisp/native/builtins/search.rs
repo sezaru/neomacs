@@ -1500,12 +1500,13 @@ struct ReadyRegexpSearch {
 enum RegexpSearchPrep {
     /// `syntax-propertize` already ran far enough; search directly.
     Ready(ReadyRegexpSearch),
-    /// Syntax-reading forward search over text that is not all propertized:
-    /// the caller runs [`propertize_for_forward_regexp`] before the committed
-    /// search. `region_end_char` is the search's reachable end (BOUND when
-    /// given, else the accessible end).
+    /// Syntax-reading search over text that is not all propertized: the caller
+    /// runs [`propertize_for_regexp`] before the committed search.
+    /// `region_end_char` is the search's reachable end (for a forward search
+    /// BOUND when given, else the accessible end).
     Lazy {
         syntax_properties: BufferRegexpSyntaxProperties,
+        direction: SearchDirection,
         region_end_char: usize,
         bound_byte: Option<usize>,
     },
@@ -1539,15 +1540,52 @@ fn prepare_buffer_regexp_search(
     }
 
     // The matcher's reachable range: a backward search only examines
-    // positions at or before the starting point (matches end at or before
-    // point), so propertizing through point suffices; a forward search is
-    // capped by its BOUND argument when given. `opts.bound` has BOUND
+    // positions before the starting point (matches end at or before point),
+    // and the one at point where a boundary there asks for it; a forward
+    // search is capped by its BOUND argument when given. `opts.bound` has BOUND
     // already coerced from fixnum OR marker (GNU
     // `CHECK_FIXNUM_COERCE_MARKER`) — newcomment passes `copy-marker`
     // bounds, and reading only fixnums here made every such search
     // propertize to point-max instead of the region end.
     let target = match opts.direction {
-        SearchDirection::Backward => Some(start_char.saturating_add(1)),
+        SearchDirection::Backward
+            if neovm_text::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval) =>
+        {
+            let (dependency, compiled) = {
+                let pattern = eval.expect_lisp_string(args[0])?;
+                let buf = eval
+                    .edit
+                    .buffers
+                    .current_buffer()
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+                super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
+                    buf,
+                    pattern,
+                    case_fold,
+                    posix,
+                    whitespace_regexp,
+                    eval.symbol_mode(),
+                )
+                .map_err(regex_error_signal)?
+            };
+            let reads_after_point = regexp_reads_after_match(&compiled);
+            if dependency.is_buffer_syntax_dependent() && reads_after_point && opts.steps == 1 {
+                let point = start_char.max(1) as usize;
+                drop(compiled);
+                neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(eval, point)?;
+                let region_end_char = eval.edit.buffers.current_buffer().map_or(point, |buf| {
+                    buf.accessible_char_region().end().get().min(point)
+                });
+                return Ok(RegexpSearchPrep::Lazy {
+                    syntax_properties: BufferRegexpSyntaxProperties::Honor,
+                    direction: SearchDirection::Backward,
+                    region_end_char,
+                    bound_byte: opts.bound.map(|bound| bound.get()),
+                });
+            }
+            Some(start_char.saturating_add(i64::from(reads_after_point)))
+        }
+        SearchDirection::Backward => Some(start_char),
         SearchDirection::Forward => opts.bound.and_then(|bound| {
             eval.edit.buffers.current_buffer().map(|buf| {
                 // 0-based char of the bound, +1 to 1-based, +1 past it.
@@ -1617,6 +1655,7 @@ fn prepare_buffer_regexp_search(
         if let Some(region_end_char) = region_end_char {
             return Ok(RegexpSearchPrep::Lazy {
                 syntax_properties: BufferRegexpSyntaxProperties::Honor,
+                direction: SearchDirection::Forward,
                 region_end_char,
                 bound_byte: opts.bound.map(|bound| bound.get()),
             });
@@ -1656,16 +1695,18 @@ fn resolve_regexp_search_prep(
         RegexpSearchPrep::Ready(ready) => Ok(ready),
         RegexpSearchPrep::Lazy {
             syntax_properties,
+            direction,
             region_end_char,
             bound_byte,
         } => {
-            propertize_for_forward_regexp(
+            propertize_for_regexp(
                 eval,
                 args,
                 case_fold,
                 posix,
                 whitespace_regexp,
                 syntax_properties,
+                direction,
                 region_end_char,
                 bound_byte,
             )?;
@@ -1677,7 +1718,14 @@ fn resolve_regexp_search_prep(
     }
 }
 
-/// Propertize just enough of the buffer for a forward regexp search. GNU's
+/// Whether a match of a regexp can depend on the character behind it.
+fn regexp_reads_after_match(
+    compiled: &neovm_text::emacs_core::regex_emacs::CompiledPattern,
+) -> bool {
+    compiled.uses_word_boundary || compiled.uses_symbol_boundary
+}
+
+/// Propertize just enough of the buffer for a regexp search. GNU's
 /// matcher extends `syntax-propertize--done` as it advances
 /// (`update_syntax_table_forward` → `parse_sexp_propertize`); our matcher
 /// cannot run Lisp mid-match, and propertizing to point-max instead made each
@@ -1690,13 +1738,14 @@ fn resolve_regexp_search_prep(
 /// and so will the committed search. Otherwise propertize past that read and
 /// probe again, each time ×4 further ahead.
 #[allow(clippy::too_many_arguments)]
-fn propertize_for_forward_regexp(
+fn propertize_for_regexp(
     eval: &mut super::eval::Context,
     args: &[Value],
     case_fold: bool,
     posix: bool,
     whitespace_regexp: Option<&[u8]>,
     syntax_properties: BufferRegexpSyntaxProperties,
+    direction: SearchDirection,
     region_end_char: usize,
     bound_byte: Option<usize>,
 ) -> Result<(), Flow> {
@@ -1728,16 +1777,36 @@ fn propertize_for_forward_regexp(
         };
         // A regexp error, like any other result, is the committed search's to
         // report once everything it depends on is propertized.
-        let _ = super::regex::re_search_forward_lisp_with_posix_and_whitespace(
-            buf,
-            pattern,
-            bound_byte,
-            false,
-            case_fold,
-            posix,
-            whitespace_regexp,
-            match_context,
-        );
+        let _ = match direction {
+            SearchDirection::Forward => {
+                super::regex::re_search_forward_lisp_with_posix_and_whitespace(
+                    buf,
+                    pattern,
+                    bound_byte,
+                    false,
+                    case_fold,
+                    posix,
+                    whitespace_regexp,
+                    match_context,
+                )
+                .map(|_| ())
+            }
+            SearchDirection::Backward => {
+                super::regex::re_search_backward_lisp_with_posix_and_whitespace_into_with_quit(
+                    buf,
+                    pattern,
+                    bound_byte,
+                    false,
+                    case_fold,
+                    posix,
+                    whitespace_regexp,
+                    match_context,
+                    &mut Default::default(),
+                    &mut Default::default(),
+                )
+                .map(|_| ())
+            }
+        };
         let Some(crossed) = crossed.get() else {
             return Ok(());
         };
@@ -2271,7 +2340,7 @@ fn buffer_regexp_search_fast(
         let buf = eval.edit.buffers.get(context.buffer)?;
         // 1-based point-max, the conservative target; a BOUND caps a
         // forward search's reach at BOUND + 1, a backward search reaches
-        // point: exactly the targets the general path propertizes to.
+        // point, or the character behind it when the regexp asks for that.
         let accessible_target = buf.accessible_char_region().end().get() + 1;
         let target = match context.opts.direction {
             SearchDirection::Forward => context
@@ -2281,9 +2350,9 @@ fn buffer_regexp_search_fast(
                 .map_or(accessible_target, |target| {
                     target.clamp(1, accessible_target)
                 }),
-            SearchDirection::Backward => {
-                (context.start_char.max(0) as usize + 1).clamp(1, accessible_target)
-            }
+            SearchDirection::Backward => (context.start_char.max(0) as usize
+                + usize::from(regexp_reads_after_match(&compiled)))
+            .clamp(1, accessible_target),
         };
         if neovm_text::emacs_core::syntax::syntax_propertize_would_run(eval, target) {
             return None;

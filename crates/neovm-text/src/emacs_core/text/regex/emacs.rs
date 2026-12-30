@@ -305,6 +305,11 @@ pub struct CompiledPattern {
     /// Patterns with only `\_<`/`\_>`/`\sw` never consult those variables.
     pub uses_word_boundary: bool,
 
+    /// True if the pattern contains symbol-boundary assertions (`\_<`,
+    /// `\_>`), which like the word-boundary ones look at the character after
+    /// the match position.
+    pub uses_symbol_boundary: bool,
+
     /// True if the compiled artifacts hardcode syntax-table CONTENT, so
     /// the pattern is only valid for the syntax table it was compiled
     /// against and the compile cache must key such entries by table.
@@ -492,6 +497,11 @@ pub struct CompiledPattern {
     /// `word-{combining,separating}-categories` on characters `>= 0x100`.
     /// Patterns with only `\_<`/`\_>`/`\sw` never consult those variables.
     pub uses_word_boundary: bool,
+
+    /// True if the pattern contains symbol-boundary assertions (`\_<`,
+    /// `\_>`), which like the word-boundary ones look at the character after
+    /// the match position.
+    pub uses_symbol_boundary: bool,
 
     /// True if the compiled artifacts hardcode syntax-table CONTENT, so
     /// the pattern is only valid for the syntax table it was compiled
@@ -1342,6 +1352,7 @@ impl CompiledPattern {
             can_be_null: false,
             uses_syntax: false,
             uses_word_boundary: false,
+            uses_symbol_boundary: false,
             used_syntax: false,
             translate: None,
             multibyte_charsets: FxHashMap::default(),
@@ -3006,12 +3017,14 @@ pub(crate) fn regex_compile_lisp_with_options(
                                 laststart = Some(bpos!());
                                 pending_exact = None;
                                 buf.uses_syntax = true;
+                                buf.uses_symbol_boundary = true;
                                 emit_op!(RegexOp::SymBeg);
                             }
                             b'>' => {
                                 laststart = Some(bpos!());
                                 pending_exact = None;
                                 buf.uses_syntax = true;
+                                buf.uses_symbol_boundary = true;
                                 emit_op!(RegexOp::SymEnd);
                             }
                             _ => {
