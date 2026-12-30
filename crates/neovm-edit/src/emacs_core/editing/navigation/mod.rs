@@ -1353,6 +1353,52 @@ fn skip_chars_set(buffers: &BufferManager, string: Value) -> Result<SkipCharsSet
     Ok(set)
 }
 
+/// A set of ASCII characters, one bit for each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AsciiSet(u128);
+
+impl AsciiSet {
+    /// The characters from `first` to `last`, both below 0x80.
+    #[inline]
+    fn range(first: u8, last: u8) -> Self {
+        debug_assert!(last < 0x80);
+        if first > last {
+            return Self::default();
+        }
+        Self((u128::MAX >> (127 - (last - first))) << first)
+    }
+
+    #[inline]
+    fn insert_range(&mut self, first: u8, last: u8) {
+        self.0 |= Self::range(first, last).0;
+    }
+
+    #[inline]
+    fn complement(self) -> Self {
+        Self(!self.0)
+    }
+
+    /// The only member, when there is exactly one.
+    #[inline]
+    fn single(self) -> Option<u8> {
+        self.0
+            .is_power_of_two()
+            .then(|| self.0.trailing_zeros() as u8)
+    }
+
+    /// Whether `byte`, below 0x80, is a member.
+    #[inline]
+    fn contains(self, byte: u8) -> bool {
+        debug_assert!(byte < 0x80);
+        let half = if byte < 64 {
+            self.0 as u64
+        } else {
+            (self.0 >> 64) as u64
+        };
+        half >> (byte & 63) & 1 != 0
+    }
+}
+
 /// Compiled matcher for `skip-chars-forward` and `skip-chars-backward`.
 ///
 /// Pure ASCII patterns without ISO C character classes compile directly on the
@@ -1366,7 +1412,7 @@ enum SkipCharsMatcher {
     TwoAscii(u8, u8),
     ThreeAscii(u8, u8, u8),
     UntilAsciiByte(u8),
-    AsciiTable { table: [bool; 128], non_ascii: bool },
+    AsciiTable { table: AsciiSet, non_ascii: bool },
     General(SkipCharsSet),
 }
 
@@ -1391,7 +1437,7 @@ impl SkipCharsMatcher {
     /// exact class validation and matching).
     fn try_compile_ascii(bytes: &[u8]) -> Option<Self> {
         // Common 1-, 2-, and 3-byte literal specs (`" "`, `" \t"`, `" \t\n"`,
-        // `"^\n"`, `"^ "`) compile without zeroing the 128-byte ASCII table.
+        // `"^\n"`, `"^ "`) need no set at all.
         let is_plain_ascii = |b: u8| b < 0x80 && b != b'\\' && b != b'-' && b != b'[';
         match bytes {
             [b] if *b < 0x80 && *b != b'^' && *b != b'\\' => return Some(Self::SingleAscii(*b)),
@@ -1421,7 +1467,7 @@ impl SkipCharsMatcher {
         if bytes.iter().any(|&b| b >= 0x80) {
             return None;
         }
-        let mut table = [false; 128];
+        let mut table = AsciiSet::default();
         let mut negate = false;
         let mut i = 0usize;
         if i < bytes.len() && bytes[i] == b'^' {
@@ -1456,32 +1502,17 @@ impl SkipCharsMatcher {
                     bytes[i]
                 };
                 i += 1;
-                if c <= end_c {
-                    for slot in &mut table[c as usize..=end_c as usize] {
-                        *slot = true;
-                    }
-                }
+                table.insert_range(c, end_c);
             } else {
-                table[c as usize] = true;
+                table.insert_range(c, c);
             }
         }
         if negate {
-            let mut single_excluded: Option<u8> = None;
-            let mut excluded_count = 0usize;
-            for (idx, slot) in table.iter_mut().enumerate() {
-                if *slot {
-                    single_excluded = Some(idx as u8);
-                    excluded_count += 1;
-                }
-                *slot = !*slot;
-            }
-            if excluded_count == 1
-                && let Some(stop_byte) = single_excluded
-            {
+            if let Some(stop_byte) = table.single() {
                 return Some(Self::UntilAsciiByte(stop_byte));
             }
             return Some(Self::AsciiTable {
-                table,
+                table: table.complement(),
                 non_ascii: true,
             });
         }
@@ -1502,7 +1533,7 @@ impl SkipCharsMatcher {
             Self::UntilAsciiByte(stop) => code != u32::from(*stop),
             Self::AsciiTable { table, non_ascii } => {
                 if code < 0x80 {
-                    table[code as usize]
+                    table.contains(code as u8)
                 } else {
                     *non_ascii
                 }
@@ -1630,7 +1661,7 @@ pub fn builtin_skip_chars_forward_2(
                     while off < end {
                         let b = window[off];
                         if b < 0x80 {
-                            if !table[b as usize] {
+                            if !table.contains(b) {
                                 stopped = true;
                                 break;
                             }
@@ -1799,7 +1830,7 @@ pub fn builtin_skip_chars_backward_2(
                         let mut start = off - 1;
                         let b = window[start];
                         if b < 0x80 {
-                            if !table[b as usize] {
+                            if !table.contains(b) {
                                 stopped = true;
                                 break;
                             }
@@ -1919,6 +1950,18 @@ mod skip_chars_matcher_tests {
     use super::*;
 
     #[test]
+    fn ascii_set_holds_exactly_the_inserted_ranges() {
+        for (first, last) in [(0, 127), (0, 0), (127, 127), (60, 70), (63, 64), (9, 3)] {
+            let set = AsciiSet::range(first, last);
+            for byte in 0..128 {
+                assert_eq!(set.contains(byte), (first..=last).contains(&byte));
+                assert_eq!(set.complement().contains(byte), !set.contains(byte));
+            }
+            assert_eq!(set.single(), (first == last).then_some(first));
+        }
+    }
+
+    #[test]
     fn ascii_fast_paths_match_general_parser_for_edge_patterns() {
         assert!(matches!(
             SkipCharsMatcher::try_compile_ascii(b"^\n"),
@@ -1949,14 +1992,14 @@ mod skip_chars_matcher_tests {
         match SkipCharsMatcher::try_compile_ascii(b"z-a") {
             Some(SkipCharsMatcher::AsciiTable { table, non_ascii }) => {
                 assert!(!non_ascii);
-                assert!(table.iter().all(|&b| !b));
+                assert_eq!(table, AsciiSet::default());
             }
             _ => panic!("expected AsciiTable for reverse range z-a"),
         }
         match SkipCharsMatcher::try_compile_ascii(b"^z-a") {
             Some(SkipCharsMatcher::AsciiTable { table, non_ascii }) => {
                 assert!(non_ascii);
-                assert!(table.iter().all(|&b| b));
+                assert_eq!(table, AsciiSet::range(0, 127));
             }
             _ => panic!("expected AsciiTable for negated reverse range ^z-a"),
         }
@@ -1972,9 +2015,9 @@ mod skip_chars_matcher_tests {
         match SkipCharsMatcher::try_compile_ascii(b"a\\-") {
             Some(SkipCharsMatcher::AsciiTable { table, non_ascii }) => {
                 assert!(!non_ascii);
-                assert!(table[b'a' as usize]);
-                assert!(table[b'-' as usize]);
-                assert!(!table[b'\\' as usize]);
+                assert!(table.contains(b'a'));
+                assert!(table.contains(b'-'));
+                assert!(!table.contains(b'\\'));
             }
             _ => panic!("expected AsciiTable for escaped dash pattern a\\-"),
         }
