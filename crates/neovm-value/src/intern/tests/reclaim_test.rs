@@ -68,6 +68,66 @@ fn unreached_make_symbol_is_released_and_its_id_and_name_reused() {
 }
 
 #[test]
+fn a_symbol_made_while_a_mark_runs_takes_a_free_id_and_keeps_its_cell() {
+    let mut heap = TestHeap::new();
+    let mut obarray = crate::symbol::Obarray::new();
+    let dead = [collectable("reclaim-test-1"), collectable("reclaim-test-2")];
+    heap.collect_rooted(std::iter::empty());
+    heap.release_unreached_symbols(|_| true);
+    assert!(dead.iter().all(|&id| is_free(id)));
+
+    // Nothing roots these: only the cells written during the mark hold them.
+    let values = [1, 2].map(|n| heap.alloc_cons(TaggedValue::fixnum(n), TaggedValue::NIL));
+    heap.concurrent_begin();
+    heap.launch_concurrent_mark();
+
+    // Other tests share the process registry, so pick the ids under its lock.
+    let (permanent, reborn) = {
+        let mut registry = global_symbol_registry().write();
+        let free = &mut registry.collectable.free_ids;
+        free.retain(|id| !dead.contains(id));
+        free.extend(dead);
+        let name = registry.names.intern("reclaim-test-during-mark");
+        let mut make = |lifetime| {
+            registry.alloc_symbol_with_lifetime(name, false, NewSymbolName::AtomOnly, lifetime)
+        };
+        let permanent = make(SymbolLifetime::Permanent);
+        let reborn = [0, 1].map(|_| make(SymbolLifetime::Collectable));
+        (permanent, reborn)
+    };
+    assert!(
+        !dead.contains(&permanent),
+        "a permanent symbol takes no free id"
+    );
+    assert_eq!(reborn, [dead[1], dead[0]], "a collectable one does");
+    for (id, value) in reborn.into_iter().zip(values) {
+        obarray.set_symbol_value_id(id, value);
+    }
+    obarray.set_constant_id(reborn[1]);
+    assert!(!is_collectable_for_test(reborn[1]), "a constant is pinned");
+
+    while !heap.concurrent_mark_done() {
+        std::thread::yield_now();
+    }
+    heap.join_concurrent_mark();
+    heap.reseed_runtime_and_remembered_roots();
+    heap.arm_collectable_symbol_cell_ephemerons(&obarray);
+    let bytes_before = heap.live_bytes();
+    heap.incremental_drain_all();
+    heap.incremental_finish_for_test(bytes_before, std::time::Instant::now());
+    heap.finish_incremental_sweep_now_for_test();
+
+    assert!(is_collectable_for_test(reborn[0]), "the cycle keeps it");
+    for i in 0..256 {
+        let _ = heap.alloc_cons(TaggedValue::fixnum(-1), TaggedValue::fixnum(i));
+    }
+    for (id, n) in reborn.into_iter().zip([1, 2]) {
+        let value = obarray.find_symbol_value(id).expect("the cell's value");
+        assert_eq!(value.cons_car().as_fixnum(), Some(n));
+    }
+}
+
+#[test]
 fn reachable_permanent_and_late_born_symbols_survive() {
     let mut heap = TestHeap::new();
     let held = collectable("reclaim-test-held");

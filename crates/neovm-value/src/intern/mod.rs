@@ -1596,7 +1596,7 @@ impl SymbolRegistry {
             SymbolLifetime::Permanent
         };
         let origin = name_value.origin();
-        let id = match self.collectable.take_free_id() {
+        let id = match self.collectable.take_free_id(effective_lifetime) {
             Some(id) => {
                 self.symbols.reuse_unpublished(
                     id,

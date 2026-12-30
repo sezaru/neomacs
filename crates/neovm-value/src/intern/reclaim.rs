@@ -324,14 +324,20 @@ impl CollectableSymbols {
         debug_assert!(old.is_none(), "a new symbol id was already collectable");
     }
 
-    /// A reclaimed id to reuse, if one is free and reuse is safe here.
+    /// A reclaimed id for a new symbol of `lifetime`, if one is free and reuse
+    /// is safe here.
     ///
-    /// While this thread's heap runs a concurrent mark, new symbols take
-    /// fresh ids: the termination re-traces the obarray cells created during
-    /// the mark by slot range (`trace_new_symbol_cells`), which a reused low
-    /// slot would escape.
-    pub(super) fn take_free_id(&mut self) -> Option<SymId> {
-        if crate::tagged::gc::current_heap_concurrent_mark_active() {
+    /// While this thread's heap runs a concurrent mark, a permanent symbol
+    /// takes a fresh id: the termination re-traces the cells of permanent
+    /// symbols made during the mark by slot range (`trace_new_symbol_cells`),
+    /// which a reused low slot would escape. A collectable symbol needs no
+    /// fresh id. The termination traces its cell because of its birth
+    /// (`mark_reached_collectable_symbol_cells`), and pinning it logs the
+    /// values it holds.
+    pub(super) fn take_free_id(&mut self, lifetime: SymbolLifetime) -> Option<SymId> {
+        if lifetime == SymbolLifetime::Permanent
+            && crate::tagged::gc::current_heap_concurrent_mark_active()
+        {
             return None;
         }
         let id = self.free_ids.pop()?;

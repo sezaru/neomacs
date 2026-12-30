@@ -63,14 +63,17 @@ fn gc_rows_symbols_drop_unreachable_make_symbol_and_reuse_their_ids() {
         Some(0),
         "100k unreachable make-symbol leave the symbols row where it was"
     );
-    let span = neovm_value::intern::symbol_span_total();
-    let delta = ctx.eval_str(MAKE_SYMBOL_CHURN).expect("second churn");
-    assert_eq!(delta.as_fixnum(), Some(0));
-    let growth = neovm_value::intern::symbol_span_total() - span;
-    assert!(
-        growth < 1_000,
-        "the second round reuses the first round's ids, grew by {growth}"
-    );
+    // How many symbols are alive at once depends on when each collection ends,
+    // so a round may still set a new high. Ids that are lost would make every
+    // round grow.
+    let mut spans = vec![neovm_value::intern::symbol_span_total()];
+    for _ in 0..10 {
+        let delta = ctx.eval_str(MAKE_SYMBOL_CHURN).expect("another churn");
+        assert_eq!(delta.as_fixnum(), Some(0));
+        spans.push(neovm_value::intern::symbol_span_total());
+    }
+    let grew = spans.windows(2).filter(|pair| pair[1] > pair[0]).count();
+    assert!(grew <= 5, "later rounds reuse the freed ids: {spans:?}");
 }
 
 /// GNU `mark_specpdl` marks a dynamically bound symbol: unwinding writes
