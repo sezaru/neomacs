@@ -113,8 +113,9 @@ pub(crate) fn builtin_forward_comment(
                 return Ok(if ok { Value::T } else { Value::NIL });
             }
             // Crossed the frontier: GNU's `UPDATE_SYNTAX_TABLE_FORWARD`
-            // would call `parse_sexp_propertize (window_end)` here.
-            target = window_end.saturating_add(2);
+            // would call `parse_sexp_propertize (window_end)` here. The scan
+            // starts over from point, so ask for more the longer it gets.
+            target = next_propertize_target(point_char, window_end);
         }
     }
 

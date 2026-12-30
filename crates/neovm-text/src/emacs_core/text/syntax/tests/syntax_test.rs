@@ -577,6 +577,41 @@ fn scan_sexps_trailing_escape_signals_error() {
 }
 
 #[test]
+fn list_scan_waits_where_the_syntax_is_not_known_yet() {
+    crate::test_utils::init_test_tracing();
+    let buf = buf_with_text("(a) (b (c) d) e ) f");
+    let table = SyntaxTable::new_standard();
+    let go_on = |progress: &mut ListScanProgress, known_end| {
+        scan_lists_on(
+            &buf,
+            &table,
+            progress,
+            ScanKind::Sexps,
+            SyntaxProperties::Ignore,
+            SexpScanPolicy::default(),
+            known_end,
+        )
+    };
+    let whole = go_on(
+        &mut ListScanProgress::start(&buf, 0, 9, ScanKind::Sexps),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!((whole.last_good, whole.at), (16, 17));
+    let mut progress = ListScanProgress::start(&buf, 0, 9, ScanKind::Sexps);
+    let mut places = Vec::new();
+    for known_end in [2, 5, 9, 14, 16] {
+        match go_on(&mut progress, Some(known_end)) {
+            Ok(end) => assert!(end.is_none_or(|end| end >= known_end), "at {known_end}"),
+            Err(err) => assert!(err.at >= known_end, "at {known_end}: {err:?}"),
+        }
+        places.push((progress.at, progress.left));
+    }
+    assert_eq!(places, [(0, 9), (3, 8), (3, 8), (13, 7), (15, 6)]);
+    assert_eq!(go_on(&mut progress, None).unwrap_err(), whole);
+}
+
+#[test]
 fn scan_sexps_lone_escape_forward_signals_error() {
     crate::test_utils::init_test_tracing();
     // A lone escape at the very start (nothing absorbed yet) also errors.

@@ -2089,6 +2089,15 @@ enum ScanKind {
     Sexps,
 }
 
+impl ScanKind {
+    fn depth(self) -> i64 {
+        match self {
+            Self::Lists(depth) => depth,
+            Self::Sexps => 0,
+        }
+    }
+}
+
 /// GNU `scan_lists`: over COUNT lists or sexps from the character FROM, or
 /// `None` when the text ends between two of them.
 fn scan_lists(
@@ -2100,14 +2109,56 @@ fn scan_lists(
     props: SyntaxProperties<'_>,
     policy: SexpScanPolicy,
 ) -> Result<Option<usize>, ScanListError> {
+    let mut progress = ListScanProgress::start(buf, from, count, kind);
+    scan_lists_on(buf, table, &mut progress, kind, props, policy, None)
+}
+
+/// How far a [`scan_lists`] has got between two lists or sexps.
+#[derive(Clone, Copy, Debug)]
+struct ListScanProgress {
+    at: usize,
+    left: u64,
+    backward: bool,
+    depth: i64,
+    last_good: usize,
+    in_math: bool,
+}
+
+impl ListScanProgress {
+    fn start(buf: &Buffer, from: usize, count: i64, kind: ScanKind) -> Self {
+        let region = buf.accessible_char_region();
+        let from = from.clamp(region.start().get(), region.end().get());
+        Self {
+            at: from,
+            left: count.unsigned_abs(),
+            backward: count < 0,
+            depth: kind.depth(),
+            last_good: from,
+            in_math: false,
+        }
+    }
+}
+
+/// Go on with a [`scan_lists`]. With KNOWN_END the text from there on is not
+/// known yet: the answer is good when it lies before KNOWN_END, and PROGRESS
+/// only counts the lists and sexps that end there.
+fn scan_lists_on(
+    buf: &Buffer,
+    table: &SyntaxTable,
+    progress: &mut ListScanProgress,
+    kind: ScanKind,
+    props: SyntaxProperties<'_>,
+    policy: SexpScanPolicy,
+    known_end: Option<usize>,
+) -> Result<Option<usize>, ScanListError> {
+    // The end of a comment is two characters.
+    const LOOKAHEAD: usize = 2;
     let prop_cache = SyntaxPropRange::new(props);
     let region = buf.accessible_char_region();
-    let (start, stop) = (region.start().get(), region.end().get());
-    let from = from.clamp(start, stop);
-    let depth = match kind {
-        ScanKind::Lists(depth) => depth,
-        ScanKind::Sexps => 0,
-    };
+    let (start, mut stop) = (region.start().get(), region.end().get());
+    if let Some(known_end) = known_end {
+        stop = stop.min(known_end.saturating_add(LOOKAHEAD));
+    }
     let mut scan = ListScan {
         buf,
         chars: BufferChars::new(buf, CharPos0::ZERO),
@@ -2117,24 +2168,33 @@ fn scan_lists(
         sexps: kind == ScanKind::Sexps,
         start,
         stop,
-        depth,
-        min_depth: depth.min(0),
-        last_good: from,
-        in_math: false,
+        depth: progress.depth,
+        min_depth: kind.depth().min(0),
+        last_good: progress.last_good,
+        in_math: progress.in_math,
     };
-    let mut at = from;
-    for _ in 0..count.unsigned_abs() {
-        let end = if count > 0 {
-            scan.forward(at)?
+    while progress.left > 0 {
+        let end = if progress.backward {
+            scan.backward(progress.at)?
         } else {
-            scan.backward(at)?
+            scan.forward(progress.at)?
         };
-        match end {
-            Some(end) => at = end,
-            None => return Ok(None),
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        if known_end.is_some_and(|known_end| end >= known_end) {
+            return Ok(Some(end));
         }
+        *progress = ListScanProgress {
+            at: end,
+            left: progress.left - 1,
+            backward: progress.backward,
+            depth: scan.depth,
+            last_good: scan.last_good,
+            in_math: scan.in_math,
+        };
     }
-    Ok(Some(at))
+    Ok(Some(progress.at))
 }
 
 /// The state of one [`scan_lists`]. Positions are absolute character
@@ -7156,7 +7216,7 @@ pub fn builtin_backward_prefix_chars_in_buffers(
 }
 
 /// How far a forward scan from FROM that needs text beyond WINDOW_END asks
-/// for syntax properties. Each request scans again from FROM, so the windows
+/// for syntax properties. A request can scan again from FROM, so the windows
 /// grow with the distance.
 #[doc(hidden)]
 pub fn next_propertize_target(from: usize, window_end: usize) -> usize {
@@ -7169,9 +7229,9 @@ pub fn next_propertize_target(from: usize, window_end: usize) -> usize {
 /// scan needs put on first.
 ///
 /// GNU asks `syntax-propertize` for the text up to the scan's position each
-/// time it gets past what has properties. Here the scan runs again from its
-/// start instead, as propertizing runs Lisp. An answer or an error counts once
-/// it lies in text with properties.
+/// time it gets past what has properties. Here the scan runs again from the last
+/// list or sexp instead, as propertizing runs Lisp. An answer or an error counts
+/// once it lies in text with properties.
 fn scan_lists_lazily<H: TextHost>(
     eval: &mut H,
     from: usize,
@@ -7179,7 +7239,10 @@ fn scan_lists_lazily<H: TextHost>(
     kind: ScanKind,
 ) -> Result<Option<usize>, Flow> {
     let honor = parse_sexp_lookup_properties_enabled(eval);
-    let run = |eval: &mut H| -> Result<Result<Option<usize>, ScanListError>, Flow> {
+    let mut progress = None;
+    let mut run = |eval: &mut H,
+                   known_end: Option<usize>|
+     -> Result<Result<Option<usize>, ScanListError>, Flow> {
         let props = SyntaxProperties::for_scan_with_symbols(
             honor,
             eval.variables(),
@@ -7192,19 +7255,23 @@ fn scan_lists_lazily<H: TextHost>(
             .current_buffer()
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
         let table = SyntaxTable::for_buffer(buf);
-        Ok(scan_lists(buf, &table, from, count, kind, props, policy))
+        let progress =
+            progress.get_or_insert_with(|| ListScanProgress::start(buf, from, count, kind));
+        Ok(scan_lists_on(
+            buf, &table, progress, kind, props, policy, known_end,
+        ))
     };
     let finish = |outcome: Result<Option<usize>, ScanListError>| {
         outcome.map_err(|err| signal(LispCondition::ScanError, err.signal_data()))
     };
 
     if !honor {
-        return finish(run(eval)?);
+        return finish(run(eval, None)?);
     }
     let mut target = from.saturating_add(1);
     if count < 0 {
         maybe_syntax_propertize_for_scan(eval, target)?;
-        return finish(run(eval)?);
+        return finish(run(eval, None)?);
     }
 
     let end_char = eval
@@ -7223,7 +7290,7 @@ fn scan_lists_lazily<H: TextHost>(
             window_end = end_char;
         }
         last_window_end = window_end;
-        let outcome = run(eval)?;
+        let outcome = run(eval, (window_end < end_char).then_some(window_end))?;
         let settled = window_end >= end_char
             || match &outcome {
                 Ok(Some(end)) => *end < window_end,
