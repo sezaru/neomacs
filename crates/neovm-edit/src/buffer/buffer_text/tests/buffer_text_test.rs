@@ -13,7 +13,9 @@ use neovm_value::intern::SymId;
 use neovm_value::symbol::Obarray;
 use neovm_value::value::Value;
 
-use super::{BufferText, SYNTAX_CHAR_RUN_MEMO_KEY_READS};
+use super::{
+    BufferText, PositionCache, PositionEdit, SYNTAX_CHAR_RUN_MEMO_KEY_READS, TextPositionAnchor,
+};
 
 #[path = "reverse_scan_test.rs"]
 mod reverse_scan_test;
@@ -1811,4 +1813,51 @@ fn conversions_around_an_edit_scan_the_text_once() {
     }
     scanned += super::take_byte_to_char_scanned_bytes();
     assert!(scanned < 25 * 1_000, "scanned {scanned} bytes");
+}
+
+/// Reading or changing a range converts its start and its end several times.
+#[test]
+fn both_ends_of_a_range_stay_known() {
+    let anchor =
+        |chars, bytes| TextPositionAnchor::new(CharPos0::new(chars), EmacsBytePos::new(bytes));
+    let (start, end) = (anchor(10, 25), anchor(20, 45));
+    let known = PositionCache::default()
+        .with(3, anchor(1, 2))
+        .with(3, start)
+        .with(3, end);
+    for wanted in [start, end] {
+        assert_eq!(
+            known.char_to_byte(3, wanted.char_pos()),
+            Some(wanted.emacs_byte_pos())
+        );
+        assert_eq!(
+            known.byte_to_char(3, wanted.emacs_byte_pos()),
+            Some(wanted.char_pos())
+        );
+    }
+    assert_eq!(known.char_to_byte(3, CharPos0::new(1)), None);
+    assert_eq!(known.char_to_byte(4, start.char_pos()), None);
+    let other_text = known.with(4, start);
+    assert_eq!(other_text.char_to_byte(4, end.char_pos()), None);
+
+    let inserted = PositionEdit::insert(
+        EmacsBytePos::new(30),
+        TextExtent::new(CharLen::new(1), EmacsByteLen::new(3)),
+    );
+    let moved = known.after(&inserted, 4);
+    assert_eq!(
+        moved.char_to_byte(4, CharPos0::new(10)),
+        Some(EmacsBytePos::new(25))
+    );
+    assert_eq!(
+        moved.char_to_byte(4, CharPos0::new(21)),
+        Some(EmacsBytePos::new(48))
+    );
+    assert_eq!(moved.char_to_byte(4, CharPos0::new(20)), None);
+    assert_eq!(
+        PositionCache::default()
+            .after(&inserted, 4)
+            .char_to_byte(4, CharPos0::ZERO),
+        None
+    );
 }
