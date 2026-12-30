@@ -328,6 +328,98 @@ fn an_edit_inside_a_temporary_narrowing_keeps_the_tree_and_its_changed_region_sm
     );
 }
 
+/// A tree set aside by a narrowing follows the edits made meanwhile, inside
+/// and outside of the window, and is what the parser goes back to.
+#[test]
+fn trees_survive_narrowings_through_edits() {
+    crate::test_utils::init_test_tracing();
+    let text = (0..60).fold(String::from("["), |text, i| {
+        format!("{text}{{\"key {i}\": [{i}, 1, null]}},\n")
+    }) + "0]";
+    let (mut eval, parser) = eval_with_json_parser(&text);
+    let buffer_id = eval.edit.buffers.current_buffer_id().expect("buffer");
+    let parser_id = runtime::parser_id(parser).expect("parser id");
+    let shape = |eval: &mut crate::emacs_core::eval::Context, parser: Value| {
+        let root = builtin_treesit_parser_root_node(eval, &[parser]).expect("root");
+        let string = builtin_treesit_node_string(eval, &[root]).expect("s-expression");
+        string.as_runtime_string_owned().expect("string")
+    };
+    shape(&mut eval, parser);
+
+    let mut state = 7u64;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % bound
+    };
+    let mut taken_back = 0;
+    for round in 0..60 {
+        let len = eval
+            .edit
+            .buffers
+            .current_buffer()
+            .expect("buffer")
+            .total_emacs_byte_len()
+            .get();
+        let start = next(len - 40);
+        let window = EmacsByteRange::from_usize(
+            start,
+            start + 1 + next(if round % 2 == 0 { 30 } else { len - start - 1 }),
+        );
+        eval.edit
+            .buffers
+            .narrow_buffer_to_emacs_byte_range(buffer_id, window)
+            .expect("narrow");
+        if round % 5 != 0 {
+            shape(&mut eval, parser);
+        }
+        if round % 3 != 0 {
+            let at = window.start().get() + next(window.len().get());
+            neovm_edit::emacs_core::buffer::builtin_goto_char_1(
+                &mut eval,
+                Value::fixnum(at as i64 + 1),
+            )
+            .expect("goto");
+            neovm_edit::emacs_core::buffer::builtin_insert(
+                &mut eval,
+                &[Value::string(["7", " ", "\n", ", 3"][next(4)])],
+            )
+            .expect("insert");
+            if round % 4 == 1 {
+                shape(&mut eval, parser);
+            }
+        }
+        eval.edit
+            .buffers
+            .current_buffer_mut()
+            .expect("buffer")
+            .widen();
+        let kept = eval
+            .treesit
+            .parser(parser_id)
+            .expect("parser")
+            .has_widened_tree_for_test();
+        let shown = shape(&mut eval, parser);
+        taken_back += usize::from(kept);
+        let fresh = builtin_treesit_parser_create(
+            &mut eval,
+            &[Value::symbol("json"), Value::NIL, Value::T, Value::NIL],
+        )
+        .expect("fresh parser");
+        assert_eq!(shown, shape(&mut eval, fresh), "round {round}");
+        builtin_treesit_parser_delete(&mut eval, &[fresh]).expect("delete");
+        assert!(
+            !eval
+                .treesit
+                .parser(parser_id)
+                .expect("parser")
+                .has_widened_tree_for_test()
+        );
+    }
+    assert!(taken_back > 40, "{taken_back}");
+}
+
 #[test]
 fn treesit_resolve_language_symbol_roots_heap_language_across_maybe_quit_gc() {
     use crate::emacs_core::eval::Context;

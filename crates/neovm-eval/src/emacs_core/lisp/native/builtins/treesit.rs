@@ -939,7 +939,8 @@ fn parser_reparse_request(
                 vec![Value::string("Parser buffer has been killed")],
             )
         })?;
-        eval.treesit.sync_visible_region(parser_id, buffer);
+        eval.treesit
+            .sync_visible_region_before_parse(parser_id, buffer);
     }
 
     let reparse_kind = {

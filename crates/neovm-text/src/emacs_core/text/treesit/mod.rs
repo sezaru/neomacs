@@ -180,7 +180,8 @@ impl ParsedTree {
 
     /// The only `ts_tree_edit` on a parser tree. Callers go through
     /// [`TreeSitterManager::apply_parser_edits`], which bumps `generation`
-    /// and, while a walk clone is alive, remaps published nodes.
+    /// and, while a walk clone is alive, remaps published nodes. A
+    /// [`WidenedTree`] has no published nodes.
     fn edit_tree(&mut self, edit: &InputEdit) {
         self.tree.edit(edit);
     }
@@ -271,6 +272,16 @@ impl ParsedTree {
         debug_assert_eq!(visible, accessible);
         Some((edits, visible))
     }
+}
+
+/// The tree a parser had when its buffer was narrowed, kept in step with
+/// every edit since, so that widening again need not parse the whole text.
+///
+/// No node Lisp holds points into it.
+#[doc(hidden)]
+pub struct WidenedTree {
+    tree: ParsedTree,
+    revision: ParserInputRevision,
 }
 
 /// Whether a parser's tree can be reused, incrementally reparsed, or must be
@@ -365,6 +376,7 @@ pub struct ParserEntry {
     pub(crate) tag: Value,
     pub(crate) parser: Parser,
     pub(crate) tree: Option<ParsedTree>,
+    pub(crate) widened: Option<WidenedTree>,
     pub(crate) freshness: ParserFreshness,
     pub(crate) generation: u64,
     /// Advances only when a reparse replaces the tree. Lisp node handles
@@ -391,6 +403,7 @@ pub struct ParserEntry {
     pub(crate) tag: Value,
     pub(crate) parser: Parser,
     pub(crate) tree: Option<ParsedTree>,
+    pub(crate) widened: Option<WidenedTree>,
     pub(crate) freshness: ParserFreshness,
     pub(crate) generation: u64,
     /// Advances only when a reparse replaces the tree. Lisp node handles
@@ -1070,6 +1083,7 @@ impl TreeSitterManager {
             {
                 self.nodes.remove(id);
                 parser.tree = None;
+                parser.widened = None;
                 parser.freshness = ParserFreshness::Unparsed;
             }
         }
@@ -1156,6 +1170,7 @@ impl TreeSitterManager {
                 tag,
                 parser,
                 tree: None,
+                widened: None,
                 freshness: ParserFreshness::Unparsed,
                 generation: 0,
                 reparse_epoch: 0,
@@ -1357,6 +1372,71 @@ impl TreeSitterManager {
         }
     }
 
+    /// [`Self::sync_visible_region`] for a parse that follows at once, so that
+    /// no node of the present tree is read again.
+    ///
+    /// A narrowing sets the tree aside, and the return to the restriction it
+    /// had takes it back: Lisp narrows to a line for a moment and widens, and
+    /// a tree cut down to that line and grown again is a parse from scratch.
+    #[doc(hidden)]
+    pub fn sync_visible_region_before_parse(&mut self, parser_id: u64, buffer: &Buffer) {
+        if self.exchange_tree_for_window(parser_id, buffer) {
+            self.clear_nodes_for_parser(parser_id);
+        }
+        self.sync_visible_region(parser_id, buffer);
+    }
+
+    /// Whether the parser's tree was replaced.
+    fn exchange_tree_for_window(&mut self, parser_id: u64, buffer: &Buffer) -> bool {
+        let Some(parser) = self.parsers.get_mut(&parser_id) else {
+            return false;
+        };
+        let window = buffer.accessible_emacs_byte_range();
+        let current = ParserInputRevision::for_buffer(buffer);
+        let Some(shown) = parser.tree.as_ref().map(ParsedTree::visible) else {
+            parser.widened = None;
+            return false;
+        };
+        if shown == window {
+            return false;
+        }
+        if parser.tracking_linecol
+            || !parser.freshness.accepts_incremental_edit(current)
+            || !covers_whole_input(&parser.parser)
+        {
+            parser.widened = None;
+            return false;
+        }
+        parser.widened.take_if(|kept| kept.revision != current);
+        if let Some(kept) = parser.widened.take_if(|kept| kept.tree.visible() == window) {
+            parser.tree = Some(kept.tree);
+            parser.freshness = ParserFreshness::ReparsePending(current);
+            return true;
+        }
+        let narrowed = shown.start() <= window.start() && window.end() <= shown.end();
+        if !narrowed
+            || parser
+                .widened
+                .as_ref()
+                .is_some_and(|kept| kept.tree.visible().len() >= shown.len())
+        {
+            return false;
+        }
+        let Some(tree) = parser.tree.take() else {
+            return false;
+        };
+        if window.len().get() < shown.len().get() / 4 {
+            parser.freshness = ParserFreshness::Unparsed;
+        } else {
+            parser.tree = Some(ParsedTree::new(tree.clone_tree(), shown));
+        }
+        parser.widened = Some(WidenedTree {
+            tree,
+            revision: current,
+        });
+        true
+    }
+
     /// Catch one parser up with the buffer's restriction before it is asked to
     /// parse, GNU `treesit_sync_visible_region` called from
     /// `treesit_ensure_parsed` (`src/treesit.c:1908-1914`) and from
@@ -1453,6 +1533,21 @@ impl TreeSitterManager {
         // without altering existing parser freshness or node lifetimes.
         if new_revision == edit.content_revision {
             return;
+        }
+        for (&parser_id, parser) in &mut self.parsers {
+            if parser.orig_buffer_id != buffer_id {
+                continue;
+            }
+            parser
+                .widened
+                .take_if(|kept| parser.tracking_linecol || kept.revision != edit.content_revision);
+            if let Some(kept) = parser.widened.as_mut() {
+                let relative =
+                    edit.for_window(buffer, parser_id, kept.tree.visible(), new_end_byte);
+                kept.tree.edit_tree(&relative.edit);
+                kept.tree.set_visible(relative.new_visible);
+                kept.revision = new_revision;
+            }
         }
         let parser_ids: Vec<u64> = self.parsers.keys().copied().collect();
         for parser_id in parser_ids {
@@ -1733,6 +1828,14 @@ pub fn node_at_index_path<'tree>(
 #[cfg(test)]
 #[path = "tests/treesit_test.rs"]
 mod tests;
+
+/// Whether PARSER has not been limited to some ranges of its input.
+fn covers_whole_input(parser: &Parser) -> bool {
+    matches!(
+        parser.included_ranges().as_slice(),
+        [range] if range.start_byte == 0 && range.end_byte == u32::MAX as usize
+    )
+}
 
 fn parser_point_at(
     buffer: &Buffer,
@@ -2133,6 +2236,12 @@ impl LineColCache {
 /// has the plain-pub value()/set_value() accessors.
 #[cfg(any(test, feature = "test-support"))]
 impl ParserEntry {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn has_widened_tree_for_test(&self) -> bool {
+        self.widened.is_some()
+    }
+
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn tag(&self) -> Value {
         self.tag
