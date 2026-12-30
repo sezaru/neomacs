@@ -1158,7 +1158,7 @@ fn appending_a_line_below_the_window_keeps_the_rows_that_stay() {
     }
 }
 
-/// Emacs 31.1 with lines of 18 pixels lets point reach row 53, 52 and 49 of a
+/// Emacs 31.2 with lines of 18 pixels lets point reach row 53, 52 and 49 of a
 /// text area of 992 pixels with margins of 1, 2 and 5 lines, and row 51, 50 and
 /// 47 of 970 pixels: a row that is cut off does not count.
 #[test]
