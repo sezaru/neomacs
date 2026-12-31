@@ -1519,9 +1519,11 @@ impl LispKboardObjFwd {
         }
     }
 
-    pub(crate) fn trace_parked_roots(&self, roots: &mut Vec<Value>) {
+    pub(crate) fn trace_parked_roots(&self, visit: &mut (impl FnMut(Value) + ?Sized)) {
         let keyboards = self.keyboards.lock().unwrap();
-        roots.extend(keyboards.parked.values().map(|slot| slot.value.load()));
+        for slot in keyboards.parked.values() {
+            visit(slot.value.load());
+        }
     }
 
     fn clone_owned(&self) -> &'static Self {

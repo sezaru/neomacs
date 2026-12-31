@@ -542,20 +542,13 @@ impl Context {
             }
             self.shared_registry_refs()
                 .trace_roots(group, visit, registry_roots);
-            // Every registry has been drained; its capacity is available to
-            // the larger owner walk below without retaining any Values.
         }
         if WORLD {
             // Full ~all-interned-symbols walk on STW collections; only the
             // BLV-pool residual under `ObarraySymbolCellSkipGuard` (both
             // concurrent handshakes).
             group("obarray");
-            // Use the canonical owner enumerator directly: the trait's default
-            // visitor would allocate a fresh vector for this large owner.
-            self.obarray.trace_roots(scratch);
-            for root in scratch.drain(..) {
-                visit(root);
-            }
+            self.obarray.trace_roots_with(visit);
             // Trace all World `GlobalState` managers, caches, and native
             // menu/tool-bar dispatch tables via the single canonical enumerator
             // shared with `Baton::collect_parallel_world_roots`.

@@ -16,6 +16,15 @@ pub(super) enum SymbolRootSet {
 impl Obarray {
     #[inline(always)]
     pub(super) fn append_symbol_roots(&self, selection: SymbolRootSet, roots: &mut Vec<Value>) {
+        self.visit_symbol_roots(selection, &mut |root| roots.push(root));
+    }
+
+    #[inline(always)]
+    pub(super) fn visit_symbol_roots(
+        &self,
+        selection: SymbolRootSet,
+        visit: &mut (impl FnMut(Value) + ?Sized),
+    ) {
         if !matches!(selection, SymbolRootSet::Pools) {
             let include_collectable =
                 matches!(selection, SymbolRootSet::CompleteIncludeCollectable);
@@ -31,29 +40,29 @@ impl Obarray {
                 match sym.value_cell_acquire() {
                     ValueCell::Plain(v) => {
                         if v != Value::UNBOUND {
-                            roots.push(v);
+                            visit(v);
                         }
                     }
                     // Alias: GNU `mark_object` marks the target symbol
                     // (alloc.c, SYMBOL_VARALIAS), which keeps an uninterned
                     // target from being reclaimed under its alias.
-                    ValueCell::Alias(target) => roots.push(Value::from_sym_id(target)),
+                    ValueCell::Alias(target) => visit(Value::from_sym_id(target)),
                     // Forwarded: 'static forwarder metadata (owned values are
                     //            traced from `value_fwds` below).
                     // Localized: BLV contents traced via self.blvs below.
                     ValueCell::Forwarded(_) | ValueCell::Localized(_) => {}
                 }
-                roots.push(sym.function.load_atomic());
-                roots.push(sym.plist.load_atomic());
+                visit(sym.function.load_atomic());
+                visit(sym.plist.load_atomic());
             }
         }
         // BLV contents for LOCALIZED symbols. Unchanged.
         for &blv_ptr in &self.blvs {
             // SAFETY: the pool's records live as long as `self`.
             let blv = unsafe { &*blv_ptr.as_ptr() };
-            roots.push(blv.defcell.load_atomic());
-            roots.push(blv.valcell.load_atomic());
-            roots.push(blv.where_buf.load_atomic());
+            visit(blv.defcell.load_atomic());
+            visit(blv.valcell.load_atomic());
+            visit(blv.where_buf.load_atomic());
         }
         // Value-owning forwarder slots. GNU's `DEFVAR_INT` slot is an
         // `intmax_t` and needs no marking, but Neomacs stores the Lisp integer
@@ -69,10 +78,10 @@ impl Obarray {
         // the full list.
         for fwd in &self.value_fwds {
             if let Some(value) = fwd.owned_value() {
-                roots.push(value);
+                visit(value);
             }
             if let Some(keyboard) = fwd.as_kboard_obj_fwd() {
-                keyboard.trace_parked_roots(roots);
+                keyboard.trace_parked_roots(visit);
             }
         }
     }

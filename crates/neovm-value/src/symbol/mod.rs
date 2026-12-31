@@ -5856,15 +5856,24 @@ impl Obarray {
 
 impl GcTrace for Obarray {
     fn trace_roots(&self, roots: &mut Vec<Value>) {
-        // Preserve serial termination's existing SATB-covered cell omission.
-        // The shared leaf also has a Complete caller under KeeperSymbols;
-        // that parallel path never consults this serial policy's TLS.
-        let selection = if SEED_SKIP_OBARRAY_SYMBOL_CELLS.with(|c| c.get()) {
+        self.append_symbol_roots(Self::serial_root_set(), roots);
+    }
+
+    fn trace_roots_with(&self, visit: &mut dyn FnMut(Value)) {
+        self.visit_symbol_roots(Self::serial_root_set(), visit);
+    }
+}
+
+impl Obarray {
+    /// Preserve serial termination's existing SATB-covered cell omission. The
+    /// shared leaf also has a Complete caller under KeeperSymbols; that
+    /// parallel path never consults this serial policy's TLS.
+    fn serial_root_set() -> roots::SymbolRootSet {
+        if SEED_SKIP_OBARRAY_SYMBOL_CELLS.with(|c| c.get()) {
             roots::SymbolRootSet::Pools
         } else {
             roots::SymbolRootSet::Complete
-        };
-        self.append_symbol_roots(selection, roots);
+        }
     }
 }
 
