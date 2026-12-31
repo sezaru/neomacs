@@ -1158,6 +1158,7 @@ fn reconstruct_evaluator_after_symbol_table_with_decoder_and_value_fixups(
             obarray.install_buffer_objfwd(id, fwd);
         }
     }
+    neovm_edit::buffer::buffer::force_slot_schema_install();
 
     #[cfg(test)]
     let _ = assert_special_epoch_progress_for_test(
