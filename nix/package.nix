@@ -82,7 +82,15 @@ let
   # nixpkgs.follows = "nixpkgs"`) so the packaged binary's glibc matches
   # `/run/opengl-driver` (issue #1413).
   linuxWrapArgs =
-    lib.optionals (pkgs.stdenv.hostPlatform.isLinux && videoEnabled) [
+    lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+      # Without the schema the desktop's font smoothing and hinting are
+      # unknown, and text follows Fontconfig's `rgba` instead.
+      "--prefix"
+      "XDG_DATA_DIRS"
+      ":"
+      "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}"
+    ]
+    ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && videoEnabled) [
       "--set-default"
       "GST_PLUGIN_SYSTEM_PATH_1_0"
       gstreamerRuntime.pluginSystemPath
