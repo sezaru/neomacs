@@ -183,28 +183,21 @@ fn eval_buffer_filename_in_state(
     }
 }
 
-fn record_eval_buffer_load_history(eval: &mut super::eval::Context, filename: &LispString) {
-    let entry = Value::cons(Value::heap_string(filename.clone()), Value::NIL);
-    let history = eval
-        .builtin_var_value_by_name("load-history")
-        .unwrap_or(Value::NIL);
-    let filtered_history = Value::list(
-        list_to_vec(&history)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|existing| {
-                if existing.is_cons() {
-                    existing
-                        .cons_car()
-                        .as_lisp_string()
-                        .is_none_or(|loaded| loaded != filename)
-                } else {
-                    true
-                }
-            })
-            .collect(),
-    );
-    eval.set_variable("load-history", Value::cons(entry, filtered_history));
+/// Give the forms about to be evaluated a list of definitions of their own.
+fn bind_current_load_list(
+    eval: &mut super::eval::Context,
+    specpdl_count: usize,
+    filename: Option<&LispString>,
+) -> Result<(), Flow> {
+    let filename = filename.map_or(Value::NIL, |name| Value::heap_string(name.clone()));
+    eval.push_specpdl_root(filename);
+    let current_load_list = Value::cons(filename, Value::NIL);
+    eval.push_specpdl_root(current_load_list);
+    eval.try_specbind_or_unwind_to(
+        specpdl_count,
+        intern("current-load-list"),
+        current_load_list,
+    )
 }
 
 fn record_eval_buffer_save_excursion(eval: &mut super::eval::Context) {
@@ -284,17 +277,7 @@ pub fn builtin_eval_buffer(eval: &mut super::eval::Context, args: &[Value]) -> E
         // current, and any `set-buffer` during evaluation must unwind afterward.
         record_eval_buffer_save_excursion(eval);
 
-        if let Some(filename) = filename.as_ref() {
-            let filename_value = Value::heap_string(filename.clone());
-            eval.push_specpdl_root(filename_value);
-            let current_load_list = Value::cons(filename_value, Value::NIL);
-            eval.push_specpdl_root(current_load_list);
-            eval.try_specbind_or_unwind_to(
-                specpdl_count,
-                intern("current-load-list"),
-                current_load_list,
-            )?;
-        }
+        bind_current_load_list(eval, specpdl_count, filename.as_ref())?;
 
         let buffer_has_local_lexical_binding = eval
             .edit
@@ -336,22 +319,13 @@ pub fn builtin_eval_buffer(eval: &mut super::eval::Context, args: &[Value]) -> E
             // (src/lread.c:2417) and takes no branch on `load-in-progress': it is
             // one readevalloop either way.  Reading the buffer text internally
             // would skip the hook and so skip Edebug entirely.
-            FormReader::Lisp(reader) => {
-                let result = readevalloop_buffer(
-                    eval,
-                    buffer_id,
-                    FormReader::Lisp(reader),
-                    BufferReadRegion::WholeAccessible,
-                );
-                if result.is_ok()
-                    && let Some(filename) = filename.as_ref()
-                {
-                    // GNU `readevalloop' calls `loadhist_initialize (sourcename)'
-                    // for every shape of the loop (src/lread.c:2227).
-                    record_eval_buffer_load_history(eval, filename);
-                }
-                result
-            }
+            FormReader::Lisp(reader) => readevalloop_buffer(
+                eval,
+                buffer_id,
+                filename.as_ref(),
+                FormReader::Lisp(reader),
+                BufferReadRegion::WholeAccessible,
+            ),
             FormReader::Internal if loading_source_file => {
                 // GNU `Feval_buffer` hands `readevalloop' the BUFFER whether or
                 // not a load is in progress (`src/lread.c:2417`), so reader
@@ -369,20 +343,13 @@ pub fn builtin_eval_buffer(eval: &mut super::eval::Context, args: &[Value]) -> E
                 )
                 .map_err(map_eval_error_to_flow)
             }
-            FormReader::Internal => {
-                let result = readevalloop_buffer(
-                    eval,
-                    buffer_id,
-                    FormReader::Internal,
-                    BufferReadRegion::WholeAccessible,
-                );
-                if result.is_ok()
-                    && let Some(filename) = filename.as_ref()
-                {
-                    record_eval_buffer_load_history(eval, filename);
-                }
-                result
-            }
+            FormReader::Internal => readevalloop_buffer(
+                eval,
+                buffer_id,
+                filename.as_ref(),
+                FormReader::Internal,
+                BufferReadRegion::WholeAccessible,
+            ),
         };
 
         eval.unbind_to_with_result(specpdl_count, result)
@@ -404,11 +371,18 @@ pub fn builtin_eval_region(eval: &mut super::eval::Context, args: &[Value]) -> E
         .visible_variable_value_or_nil("lexical-binding")
         .is_truthy();
     enter_readevalloop_scope(eval, specpdl_count, lexical_binding)?;
-    let result = eval_region_in_scope(eval, &args);
-    eval.unbind_to_with_result(specpdl_count, result)
+    let gc_roots = eval.save_specpdl_roots();
+    let result = eval_region_in_scope(eval, specpdl_count, args);
+    let result = eval.unbind_to_with_result(specpdl_count, result);
+    eval.restore_specpdl_roots(gc_roots);
+    result
 }
 
-fn eval_region_in_scope(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
+fn eval_region_in_scope(
+    eval: &mut super::eval::Context,
+    specpdl_count: usize,
+    args: &[Value],
+) -> EvalResult {
     let reader = FormReader::resolve(eval, args.get(3).copied());
     let (start, end) = eval_region_bounds_in_state(&eval.edit.buffers, args)?;
     if start >= end {
@@ -420,9 +394,12 @@ fn eval_region_in_scope(eval: &mut super::eval::Context, args: &[Value]) -> Eval
         .current_buffer()
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
         .id();
+    let filename = eval_buffer_filename_in_state(&eval.edit.buffers, buffer_id, None)?;
+    bind_current_load_list(eval, specpdl_count, filename.as_ref())?;
     readevalloop_buffer(
         eval,
         buffer_id,
+        filename.as_ref(),
         reader,
         BufferReadRegion::Bounded { start, end },
     )
@@ -580,10 +557,21 @@ fn skip_to_next_form_in_buffer(
 fn readevalloop_buffer(
     eval: &mut super::eval::Context,
     buffer_id: neovm_edit::buffer::BufferId,
+    filename: Option<&LispString>,
     reader: FormReader,
     region: BufferReadRegion,
 ) -> EvalResult {
     let buffer_value = Value::make_buffer(buffer_id);
+    let whole_buffer = eval
+        .edit
+        .buffers
+        .get(buffer_id)
+        .is_some_and(|buffer| match region {
+            BufferReadRegion::WholeAccessible => !buffer.is_narrowed(),
+            BufferReadRegion::Bounded { start, end } => {
+                start == 1 && end == buffer.z_lisp_char_pos().as_i64()
+            }
+        });
     let evaluation = SourceFormEvaluation::resolve(eval);
 
     let gc_roots = eval.save_specpdl_roots();
@@ -889,6 +877,9 @@ fn readevalloop_buffer(
             eval_result?;
         }
     })();
+    if result.is_ok() {
+        super::load::build_load_history(eval, filename, whole_buffer);
+    }
 
     if let Some((start_marker, end_marker)) = bounded_markers {
         let _ = neovm_edit::emacs_core::marker::builtin_set_marker_in_buffers(

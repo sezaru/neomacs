@@ -400,6 +400,66 @@ fn eval_buffer_preserves_unibyte_filename_in_load_state() {
     assert!(!load_history_name.is_multibyte());
 }
 
+/// What GNU Emacs 31 answers for the same calls, but for one of them: of
+/// several new definitions in a region it keeps only the first.
+#[test]
+fn definitions_evaluated_from_a_buffer_are_in_load_history() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    ev.eval_str(
+        "(progn
+           (setq current-load-list '(\"/tmp/outer.el\"))
+           (setq load-history (list (list \"/tmp/x.el\" '(defun . lread-lh-x))
+                                    (list \"/tmp/q.el\" '(defun . lread-lh-a))))
+           (insert \"(defalias 'lread-lh-a #'ignore)\n(defalias 'lread-lh-b #'ignore)\n\")
+           (insert \"(defalias 'lread-lh-c #'ignore)\n\"))",
+    )
+    .unwrap();
+    for (form, expected) in [
+        (
+            "(eval-region 1 32)",
+            "((nil (defun . lread-lh-a))
+              (\"/tmp/x.el\" (defun . lread-lh-x)) (\"/tmp/q.el\" (defun . lread-lh-a)))",
+        ),
+        (
+            "(progn (setq buffer-file-name \"/tmp/q.el\") (eval-region 1 64))",
+            "((nil (defun . lread-lh-a)) (\"/tmp/x.el\" (defun . lread-lh-x))
+              (\"/tmp/q.el\" (defun . lread-lh-b) (defun . lread-lh-a)))",
+        ),
+        (
+            "(progn (setq buffer-file-name \"/tmp/new.el\") (eval-region 33 (point-max)))",
+            "((\"/tmp/new.el\" (defun . lread-lh-b) (defun . lread-lh-c))
+              (nil (defun . lread-lh-a)) (\"/tmp/x.el\" (defun . lread-lh-x))
+              (\"/tmp/q.el\" (defun . lread-lh-b) (defun . lread-lh-a)))",
+        ),
+        (
+            "(progn (setq buffer-file-name \"/tmp/q.el\") (eval-buffer))",
+            "((\"/tmp/q.el\" (defun . lread-lh-a) (defun . lread-lh-b) (defun . lread-lh-c))
+              (\"/tmp/new.el\" (defun . lread-lh-b) (defun . lread-lh-c))
+              (nil (defun . lread-lh-a)) (\"/tmp/x.el\" (defun . lread-lh-x)))",
+        ),
+        (
+            "(progn (setq load-history nil) (setq buffer-file-name \"/tmp/x.el\")
+                    (eval-region 1 (point-max)) (goto-char (point-max))
+                    (insert \"(defalias 'lread-lh-d #'ignore) (defalias 'lread-lh-e #'ignore)\")
+                    (eval-region 97 (point-max)))",
+            "((\"/tmp/x.el\" (defun . lread-lh-d) (defun . lread-lh-e)
+               (defun . lread-lh-a) (defun . lread-lh-b) (defun . lread-lh-c)))",
+        ),
+    ] {
+        ev.eval_str(form).unwrap();
+        let history = ev.eval_str("load-history").unwrap();
+        let expected = ev.eval_str(&format!("'{expected}")).unwrap();
+        assert!(
+            neovm_value::value::equal_value(&history, &expected, 0),
+            "{form}: {}",
+            crate::emacs_core::print::print_value(&history)
+        );
+        let outer = ev.eval_str("(equal current-load-list '(\"/tmp/outer.el\"))");
+        assert_eq!(outer.unwrap(), Value::T, "{form}");
+    }
+}
+
 #[test]
 fn eval_buffer_load_in_progress_preserves_unibyte_current_load_list() {
     crate::test_utils::init_test_tracing();

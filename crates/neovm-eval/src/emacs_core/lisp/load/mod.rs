@@ -14,7 +14,7 @@ use neovm_value::intern::{format_symbol_name_for_diagnostic, intern, resolve_sym
 pub use neovm_value::runtime_root::image_data_directory;
 use neovm_value::runtime_root::{compile_time_project_root, runtime_project_root};
 use neovm_value::symbol::CanonicalAccess;
-use neovm_value::value::{Value, ValueKind, VecLikeType, list_to_vec};
+use neovm_value::value::{Value, ValueKind, VecLikeType, equal_value, list_to_vec};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs;
@@ -581,7 +581,7 @@ fn prune_stripped_features_from_load_history(
     }
     if removed_any {
         eval.push_specpdl_root(filtered_reversed);
-        let filtered = reverse_copy_rooted_list(eval, filtered_reversed);
+        let filtered = nreverse_list(filtered_reversed);
         eval.push_specpdl_root(filtered);
         eval.set_variable("load-history", filtered);
     }
@@ -2605,7 +2605,7 @@ fn streaming_readevalloop(
 
     // GNU `readevalloop` builds load-history before unwinding the load
     // context so `current-load-list` still names the file being loaded.
-    build_load_history(eval, hist_file_name, true);
+    build_load_history(eval, Some(hist_file_name), true);
     Ok(loop_result)
 }
 
@@ -2803,7 +2803,7 @@ fn streaming_readevalloop_lisp_source(
 
     loop_result?;
 
-    build_load_history(eval, hist_file_name, true);
+    build_load_history(eval, Some(hist_file_name), true);
     Ok(Value::T)
 }
 
@@ -3836,84 +3836,104 @@ fn elc_has_lexical_binding(raw_bytes: &[u8]) -> bool {
     preview.contains("lexical-binding: t")
 }
 
-fn build_load_history(eval: &mut super::eval::Context, filename: &LispString, entire: bool) {
-    let path_str = load_display_string(filename);
-    tracing::debug!("build_load_history: {}", path_str);
+/// Record `current-load-list` in `load-history` under FILENAME.  An ENTIRE file
+/// takes the place of what was recorded for it, a part of one is added.
+pub(crate) fn build_load_history(
+    eval: &mut super::eval::Context,
+    filename: Option<&LispString>,
+    entire: bool,
+) {
     let roots = eval.save_specpdl_roots();
-    let current_load_list = eval.visible_variable_value_or_nil("current-load-list");
-    eval.push_specpdl_root(current_load_list);
-    let history = eval
+    let definitions = eval.visible_variable_value_or_nil("current-load-list");
+    eval.push_specpdl_root(definitions);
+    let mut history = eval
         .builtin_var_value_by_name("load-history")
         .unwrap_or(Value::NIL);
     eval.push_specpdl_root(history);
-    let filtered_history = if entire {
-        filter_load_history_without_filename(eval, history, filename)
-    } else {
-        history
-    };
-    eval.push_specpdl_root(filtered_history);
-    let entry = reverse_copy_rooted_list(eval, current_load_list);
-    eval.push_specpdl_root(entry);
-    let updated_history = if entire {
-        Value::cons(entry, filtered_history)
-    } else {
-        filtered_history
-    };
-    eval.push_specpdl_root(updated_history);
-    eval.set_variable("load-history", updated_history);
-    if entire {
+
+    let mut found = false;
+    let mut previous = Value::NIL;
+    let mut tail = history;
+    while tail.is_cons() {
+        let (entry, rest) = (tail.cons_car(), tail.cons_cdr());
+        if !is_load_history_entry_of(entry, filename) {
+            previous = tail;
+        } else if entire {
+            if previous.is_nil() {
+                history = rest;
+            } else {
+                previous.set_cdr(rest);
+            }
+        } else {
+            found = true;
+            tail.set_car(with_new_definitions(eval, entry, definitions));
+        }
+        tail = rest;
+    }
+
+    if !found {
+        let entry = nreverse_list(definitions);
+        eval.push_specpdl_root(entry);
+        history = Value::cons(entry, history);
+        eval.push_specpdl_root(history);
+        eval.set_variable("load-history", history);
         eval.set_variable("current-load-list", Value::T);
     }
     eval.restore_specpdl_roots(roots);
 }
 
-fn reverse_copy_rooted_list(eval: &mut super::eval::Context, list: Value) -> Value {
-    let roots = eval.save_specpdl_roots();
-    eval.push_specpdl_root(list);
-    let mut tail = list;
-    let mut reversed = Value::NIL;
-    while tail.is_cons() {
-        let iter_roots = eval.save_specpdl_roots();
-        eval.push_specpdl_root(reversed);
-        reversed = Value::cons(tail.cons_car(), reversed);
-        eval.restore_specpdl_roots(iter_roots);
-        tail = tail.cons_cdr();
+fn is_load_history_entry_of(entry: Value, filename: Option<&LispString>) -> bool {
+    if !entry.is_cons() {
+        return entry.is_nil() && filename.is_none();
     }
-    eval.restore_specpdl_roots(roots);
-    reversed
+    let name = entry.cons_car();
+    match (name.as_lisp_string(), filename) {
+        (Some(name), Some(filename)) => load_name_equal(name, filename),
+        (None, None) => name.is_nil(),
+        _ => false,
+    }
 }
 
-fn filter_load_history_without_filename(
+fn with_new_definitions(
     eval: &mut super::eval::Context,
-    history: Value,
-    filename: &LispString,
+    entry: Value,
+    mut definitions: Value,
 ) -> Value {
     let roots = eval.save_specpdl_roots();
-    eval.push_specpdl_root(history);
-    let mut tail = history;
-    let mut filtered_reversed = Value::NIL;
-    while tail.is_cons() {
-        let existing = tail.cons_car();
-        let keep = if existing.is_cons() {
-            existing
-                .cons_car()
-                .as_lisp_string()
-                .is_none_or(|loaded| !load_name_equal(loaded, filename))
-        } else {
-            true
-        };
-        if keep {
-            let iter_roots = eval.save_specpdl_roots();
-            eval.push_specpdl_root(filtered_reversed);
-            filtered_reversed = Value::cons(existing, filtered_reversed);
-            eval.restore_specpdl_roots(iter_roots);
+    let mut updated = entry;
+    while definitions.is_cons() {
+        let definition = definitions.cons_car();
+        if !is_member_equal(definition, updated) {
+            let rest = Value::cons(definition, updated.cons_cdr());
+            eval.push_specpdl_root(rest);
+            updated = Value::cons(updated.cons_car(), rest);
+            eval.push_specpdl_root(updated);
         }
-        tail = tail.cons_cdr();
+        definitions = definitions.cons_cdr();
     }
-    eval.push_specpdl_root(filtered_reversed);
-    let filtered = reverse_copy_rooted_list(eval, filtered_reversed);
     eval.restore_specpdl_roots(roots);
-    filtered
+    updated
+}
+
+fn is_member_equal(element: Value, mut list: Value) -> bool {
+    while list.is_cons() {
+        if equal_value(&element, &list.cons_car(), 0) {
+            return true;
+        }
+        list = list.cons_cdr();
+    }
+    false
+}
+
+fn nreverse_list(mut list: Value) -> Value {
+    let mut reversed = Value::NIL;
+    while list.is_cons() {
+        let rest = list.cons_cdr();
+        list.set_cdr(reversed);
+        reversed = list;
+        list = rest;
+    }
+    reversed
 }
 
 /// GNU `Fload` (lread.c:1539-1540): an error, a quit or a throw in an after-load
