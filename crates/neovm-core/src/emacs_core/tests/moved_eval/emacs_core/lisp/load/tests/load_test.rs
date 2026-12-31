@@ -7407,7 +7407,7 @@ fn bootstrap_require_reports_loaded_file_that_failed_to_provide_feature() {
     let loaded_file = file.to_string_lossy();
     assert!(
         rendered.contains(&format!(
-            "Loading file {loaded_file} failed to provide feature 'missing-provide'"
+            "Loading file {loaded_file} failed to provide feature ‘missing-provide’"
         )),
         "require error should include loaded file path, got {rendered}"
     );
@@ -9794,7 +9794,7 @@ fn builtin_load_substitutes_environment_variables_before_search() {
     let env_name = "NEOVM_LOAD_ENV_RAW";
     let mut assignment = format!("{env_name}=").into_bytes();
     assignment.extend_from_slice(&dir_bytes);
-    let mut eval = crate::test_utils::new_context();
+    let mut eval = crate::test_utils::runtime_startup_context();
     eval.set_variable(
         "process-environment",
         Value::list(vec![Value::heap_string(
