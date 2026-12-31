@@ -1025,7 +1025,7 @@ fn concurrent_try_mark_owned_with_symbols<
         // which is exactly the allocate-black story vectors already had.
         let base = addr & !(OBJECT_PAGE_ALIGN - 1);
         if job.pages.contains(ChunkClass::Vector, addr) {
-            // Page vectors are 64-byte slots; a page-hit veclike value must
+            // A page-hit veclike value must
             // decode to a slot boundary (page-homogeneity argument above).
             debug_assert_eq!(
                 (addr - base) % <VectorObj as PagedObject>::SLOT_BYTES,

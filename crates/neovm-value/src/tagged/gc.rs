@@ -10,7 +10,7 @@
 //!
 //! - **Floats, strings, vectors**: SIZE-CLASS OBJECT ARENA PAGES (the
 //!   non-cons allocator modernization, stage 3) — 64KB-aligned pages of
-//!   fixed-stride slots (Float 32B, String 64B, Vector 64B) with a per-page
+//!   fixed-stride slots (each class's object size) with a per-page
 //!   allocation bitmap and free list. Page objects keep their `GcHeader`;
 //!   ownership is the PAGE-SPAN ORACLE (per-class page-base registry +
 //!   stride + alloc bit), NOT the addr-set, and they never join the
@@ -572,24 +572,24 @@ pub struct TaggedHeap {
     string_arena: ObjectArena<StringObj>,
     vector_arena: ObjectArena<VectorObj>,
     bytecode_arena: ObjectArena<ByteCodeObj>,
-    /// Interpreted closures (task 03/3b): 128B class, own arena. Page
+    /// Interpreted closures (task 03/3b): own arena. Page
     /// lambdas are owned via the page-span oracle (routed by
     /// `owns_veclike_object`), never on the intrusive lists / addr-set.
     lambda_arena: ObjectArena<LambdaObj>,
-    /// Macros (task 03/3b): shares the 128B stride in its OWN arena.
+    /// Macros (task 03/3b): same layout as a closure, in its OWN arena.
     macro_arena: ObjectArena<MacroObj>,
-    /// Records (task 03/3b): 64B class, own arena — backs Record,
+    /// Records (task 03/3b): own arena — backs Record,
     /// WindowConfiguration, and TsNode type tags (same `RecordObj`, distinct tags).
     record_arena: ObjectArena<RecordObj>,
-    /// Symbols-with-position (task 03/3b): 64B class, own arena. POD-like
+    /// Symbols-with-position (task 03/3b): own arena. POD-like
     /// ({sym, pos} Values, `needs_drop` == false — no payload to free).
     symbol_with_pos_arena: ObjectArena<SymbolWithPosObj>,
-    /// Markers: 128B class, own arena. The highest-churn editor object
+    /// Markers: own arena. The highest-churn editor object
     /// (`save-excursion` allocates and frees one per call); GNU's
     /// `marker_block` equivalent. POD payload; the buffer-chain link is
     /// detached by `unchain_dead_markers` before the sweep frees a slot.
     marker_arena: ObjectArena<MarkerObj>,
-    /// Bignums: 64B class, own arena — GNU's `make_bignum_bits` takes a
+    /// Bignums: own arena — GNU's `make_bignum_bits` takes a
     /// vector-block slot, never a malloc of its own. Childless; the slot's
     /// malachite `Integer` owns the limb vector, freed by the page sweep's
     /// `drop_in_place`.
@@ -1110,7 +1110,7 @@ pub struct TaggedHeap {
     /// fast reject; this table answers exact membership when registrations are
     /// non-contiguous. Trailing, so no pinned offset in `store_layout.rs` moves.
     mapped_spans: mapped_spans::MappedAddressRanges,
-    /// Fixed-stride 64B arena for packed bool-vectors (`BoolVectorObj`).
+    /// Fixed-stride arena for packed bool-vectors (`BoolVectorObj`).
     /// Trailing, so no pinned offset in `store_layout.rs` moves.
     bool_vector_arena: ObjectArena<BoolVectorObj>,
     /// Incremental sweep cursor & end for `bool_vector_arena`.
@@ -2422,9 +2422,8 @@ mod arena_promotion_tests;
 #[path = "gc/tests/bytecode_arena_test.rs"]
 mod bytecode_arena_tests;
 
-/// LAMBDA + MACRO ARENA test suite (task 03/3b): the 128B power-of-two class
-/// (512 slots/page, no page tail) shared by TWO distinct payload types in
-/// SEPARATE arenas. Covers page-span oracle exactness, alloc/free/reuse +
+/// LAMBDA + MACRO ARENA test suite (task 03/3b): two distinct payload types of one
+/// layout in SEPARATE arenas. Covers page-span oracle exactness, alloc/free/reuse +
 /// ownership-tracks-sweep, two-cycle parity survival/reclaim, the
 /// deferred-at-termination resolution through `mark_value`'s
 /// page-oracle-routed veclike arm (TRAP A — closures stay DEFERRED for
@@ -2439,8 +2438,7 @@ mod bytecode_arena_tests;
 #[path = "gc/tests/lambda_macro_arena_test.rs"]
 mod lambda_macro_arena_tests;
 
-/// RECORD ARENA test suite (task 03/3b): the 64B class (1024 slots/page,
-/// shared stride, OWN arena) backing BOTH the `Record` and
+/// RECORD ARENA test suite (task 03/3b): the arena backing BOTH the `Record` and
 /// `WindowConfiguration` type tags. Covers page-span oracle exactness,
 /// ownership-tracks-sweep, two-cycle parity survival/reclaim, the
 /// deferred-at-termination resolution (TRAP A — records stay DEFERRED for
@@ -2453,8 +2451,7 @@ mod lambda_macro_arena_tests;
 #[path = "gc/tests/record_arena_test.rs"]
 mod record_arena_tests;
 
-/// SYMBOL-WITH-POS ARENA test suite (task 03/3b): the 64B class (1024
-/// slots/page, own arena) for a POD-like fixed `{sym, pos}` type
+/// SYMBOL-WITH-POS ARENA test suite (task 03/3b): the arena for a POD-like fixed `{sym, pos}` type
 /// (`needs_drop` == false — the sweep/teardown `drop_in_place` walk compiles
 /// out, exactly like FloatObj). Covers page-span oracle exactness,
 /// ownership-tracks-sweep, two-cycle parity survival/reclaim, the
@@ -2779,8 +2776,7 @@ mod barrier_window_generational_tests;
 #[cfg(test)]
 #[path = "gc/tests/barrier_window_test.rs"]
 mod barrier_window_tests;
-/// BIGNUM ARENA test suite (lever P0.11): the 64B payload-bearing class
-/// (1024 slots/page, own arena). Covers the slot fit, page-span oracle
+/// BIGNUM ARENA test suite (lever P0.11): a payload-bearing class in its own arena. Covers the slot fit, page-span oracle
 /// exactness, the registry-untouched claim, two-cycle parity survival and
 /// reclaim, deferred-at-termination resolution (bignums park in the `other`
 /// drain bucket), SATB survival, adversarial freed-slot staleness,
@@ -2790,7 +2786,7 @@ mod barrier_window_tests;
 #[cfg(test)]
 #[path = "gc/tests/bignum_arena_test.rs"]
 mod bignum_arena_tests;
-/// BOOL-VECTOR ARENA test suite: 64B slots with 128-bit inline storage and
+/// BOOL-VECTOR ARENA test suite: 128-bit inline storage and
 /// spilled `>128`-bit backing, page-span exactness, slot reuse, page release,
 /// concurrent leaf claims, and Miri inline/spill boundary coverage.
 #[cfg(test)]

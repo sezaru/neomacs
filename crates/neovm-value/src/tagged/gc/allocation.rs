@@ -414,8 +414,7 @@ impl TaggedHeap {
     }
 
     /// Allocate a macro as a Value vector, from the MACRO ARENA PAGES (task
-    /// 03/3b — same discipline as `alloc_lambda`, own arena at the shared
-    /// 128B stride; `drop_in_place` frees the slot `Vec` + cached params).
+    /// 03/3b — same discipline as `alloc_lambda`, own arena; `drop_in_place` frees the slot `Vec` + cached params).
     pub fn alloc_macro(&mut self, slots: Vec<TaggedValue>) -> TaggedValue {
         // SAFETY: the `ptr::write` immediately below initializes the slot header and payload.
         let ptr = unsafe { self.macro_arena.alloc_slot() };
@@ -573,7 +572,7 @@ impl TaggedHeap {
 
     /// Allocate a packed bool-vector (`BoolVectorObj`) of `nbits` bits from
     /// `words` (exactly `⌈nbits/64⌉` of them; bits past `nbits` are cleared)
-    /// out of the BOOL-VECTOR ARENA PAGES (64-byte slots, 128-bit inline storage).
+    /// out of the BOOL-VECTOR ARENA PAGES (128-bit inline storage).
     ///
     /// Page bool-vectors are owned via the page-span oracle (routed by
     /// `owns_veclike_object`) and are NOT `link_veclike`d: no intrusive-list

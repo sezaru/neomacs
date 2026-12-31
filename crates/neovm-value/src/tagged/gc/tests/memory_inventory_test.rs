@@ -131,10 +131,13 @@ fn memory_inventory_counts_arena_spares_and_partial_page_holes_once() {
     assert_eq!(string.occupied_slot_bytes, StringObj::SLOT_BYTES);
     assert_eq!(
         string.reclaimed_slot_bytes,
-        OBJECT_PAGE_BYTES - StringObj::SLOT_BYTES
+        (ObjectPage::<StringObj>::SLOTS - 1) * StringObj::SLOT_BYTES
     );
     assert_eq!(string.never_bumped_slot_bytes, 0);
-    assert_eq!(string.page_tail_bytes, 0);
+    assert_eq!(
+        string.page_tail_bytes,
+        OBJECT_PAGE_BYTES % StringObj::SLOT_BYTES
+    );
     let capacity = unsafe { (*(survivor.as_string_ptr().unwrap())).data.owned_capacity() };
     assert_eq!(string.known_owned_payload_capacity_bytes, capacity);
     assert_eq!(

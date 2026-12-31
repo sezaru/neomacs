@@ -77,17 +77,10 @@ fn bignum_layout(heap: &mut TaggedHeap) -> ArenaLayoutStats {
         .expect("layout stats report the bignum class")
 }
 
-/// The slot fit (56 bytes of object, the free link in 56..64) and the
-/// payload: unlike markers or symbols-with-pos, a bignum is NOT POD — its
+/// Unlike markers or symbols-with-pos, a bignum is NOT POD — its
 /// `Integer` owns the limb vector the sweep's `drop_in_place` frees.
 #[test]
-fn bignum_obj_fits_64b_slot_and_owns_payload() {
-    assert!(
-        size_of::<BignumObj>() <= 56,
-        "BignumObj outgrew its 64B slot"
-    );
-    assert_eq!(<BignumObj as PagedObject>::SLOT_BYTES, 64);
-    assert_eq!(BIGNUM_PAGE_SLOTS, 1024);
+fn bignum_obj_owns_payload() {
     assert!(
         std::mem::needs_drop::<BignumObj>(),
         "BignumObj owns its limb Vec: the sweep must drop_in_place it",
@@ -158,7 +151,10 @@ fn bignum_alloc_leaves_registry_untouched() {
         heap.all_objects, list_before,
         "no bignum joined all_objects"
     );
-    assert_eq!(heap.bignum_arena.pages.len(), 10);
+    assert_eq!(
+        heap.bignum_arena.pages.len(),
+        10_000usize.div_ceil(BIGNUM_PAGE_SLOTS)
+    );
     heap.collect_rooted(keep.iter().copied());
     for (n, v) in keep.iter().enumerate() {
         assert_big(*v, n as i64 * 1000);
@@ -370,9 +366,8 @@ fn bignum_freed_slot_garbage_never_read_body(verify: bool) {
     for &p in &dead_ptrs {
         assert!(!heap.owns_non_cons_object(p as *const u8));
     }
-    // The object bytes only: the free-list link word (56..64) stays intact.
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<BignumObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
     heap.assert_object_arenas_coherent();
 

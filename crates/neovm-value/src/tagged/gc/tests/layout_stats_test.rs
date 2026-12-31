@@ -92,7 +92,7 @@ fn layout_stats_report_bignum_slots_and_limb_payload() {
         .find(|arena| arena.class == "bignum")
         .unwrap();
     assert_eq!(bignum.pages, 1);
-    assert_eq!(bignum.slot_bytes, 64);
+    assert_eq!(bignum.slot_bytes, 56);
     assert_eq!(bignum.allocated_slots, 2);
     assert_eq!(bignum.young_slots, 2);
     assert_eq!(bignum.payload_logical_bytes, 4 * size_of::<u64>());
@@ -102,4 +102,25 @@ fn layout_stats_report_bignum_slots_and_limb_payload() {
         0,
         "arena bignums never enter the residual Box registry",
     );
+}
+
+#[test]
+fn freed_slots_are_reused_without_room_beside_the_object() {
+    let slots = OBJECT_PAGE_BYTES / size_of::<StringObj>();
+    let mut heap = TaggedHeap::new();
+    let strings: Vec<TaggedValue> = (0..slots)
+        .map(|_| heap.alloc_string(crate::heap_types::LispString::from_utf8("kept")))
+        .collect();
+    assert_eq!(heap.string_arena.pages.len(), 1);
+
+    let kept: Vec<TaggedValue> = strings.into_iter().step_by(3).collect();
+    heap.collect_rooted(kept.iter().copied());
+    for _ in kept.len()..slots {
+        heap.alloc_string(crate::heap_types::LispString::from_utf8("new"));
+    }
+    assert_eq!(heap.string_arena.pages.len(), 1);
+    for value in kept {
+        let string = unsafe { &(*value.as_string_ptr().unwrap()).data };
+        assert_eq!(string.as_bytes(), b"kept");
+    }
 }

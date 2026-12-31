@@ -53,7 +53,7 @@ fn mac_slot(v: TaggedValue, i: usize) -> TaggedValue {
     obj.data.as_slice()[i]
 }
 
-/// (a) PAGE-SPAN ORACLE EXACTNESS for the 128B stride: owned for a live
+/// (a) PAGE-SPAN ORACLE EXACTNESS for closures: owned for a live
 /// slot base ONLY — false for freed slots, interior/unaligned addresses,
 /// and never-bumped slots. Cross-class registries never collide.
 #[test]
@@ -91,7 +91,7 @@ fn lambda_page_span_oracle_freed_slot_exactness() {
     let beyond_bump = page_base + 400 * <LambdaObj as PagedObject>::SLOT_BYTES;
     assert!(!heap.lambda_arena.owns(beyond_bump as *const u8));
     // Cross-class registries: never merged, never colliding — including
-    // the SIBLING 128B macro arena (same stride, distinct registry).
+    // the SIBLING macro arena (same stride, distinct registry).
     let f_addr = f.as_float_ptr().unwrap() as usize;
     assert!(!heap.lambda_arena.owns(f_addr as *const u8));
     assert!(!heap.float_arena.owns(b_addr as *const u8));
@@ -343,9 +343,9 @@ fn lambda_freed_slot_garbage_never_read_body(verify: bool) {
     }
 
     // ADVERSARY: scribble every freed slot's object bytes with 0xFF
-    // (everything but the trailing link word at 120..128).
+    // (everything but the free-list link word).
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<LambdaObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
     heap.assert_object_arenas_coherent();
 
@@ -764,7 +764,7 @@ fn tenured_page_lambda_keeps_young_cons_child_alive_verified() {
     tenured_page_lambda_keeps_young_cons_child_alive_body(true);
 }
 
-// ---- MACRO arena: an independent battery proving its own 128B arena ----
+// ---- MACRO arena: an independent battery proving its own arena ----
 
 /// Macro page-span oracle exactness + ownership-tracks-sweep + payload
 /// intact + no cross-class collision with the sibling lambda arena.

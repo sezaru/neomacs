@@ -2570,7 +2570,7 @@ impl TaggedHeap {
     /// the allocation bitmaps, occupancy counts, page-local free lists,
     /// partial-page chains, page-base registries, retirement invariants, the
     /// page-span ownership oracle, and the residual addr-set must all agree.
-    /// Free lists are walked via the trailing link words only — a freed
+    /// Free lists are walked via the link words only — a freed
     /// slot's header bytes are never read (allocated-bit-first applies to
     /// verifiers too). Page slots must NOT be in `non_cons_object_addrs`
     /// (the page-span oracle is their sole ownership authority — the

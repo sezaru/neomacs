@@ -128,7 +128,7 @@ fn treesit_node_keeps_its_parser_graph_through_concurrent_collection() {
     assert_treesit_gc_graph(&heap, live, 73);
 }
 
-/// (a) PAGE-SPAN ORACLE EXACTNESS for the 64B record class + cross-class
+/// (a) PAGE-SPAN ORACLE EXACTNESS for records + cross-class
 /// no-collision (incl. the same-stride string/vector arenas).
 #[test]
 fn record_page_span_oracle_freed_slot_exactness() {
@@ -159,7 +159,7 @@ fn record_page_span_oracle_freed_slot_exactness() {
     let page_base = ObjectPage::<RecordObj>::page_base_for_ptr(b_addr as *const RecordObj);
     let beyond_bump = page_base + 800 * <RecordObj as PagedObject>::SLOT_BYTES;
     assert!(!heap.record_arena.owns(beyond_bump as *const u8));
-    // Same-stride sibling arenas (vector/string 64B) never collide.
+    // Same-stride sibling arenas (vector) never collide.
     let v_addr = v.as_veclike_ptr().unwrap() as usize;
     assert!(!heap.record_arena.owns(v_addr as *const u8));
     assert!(!heap.vector_arena.owns(b_addr as *const u8));
@@ -386,7 +386,7 @@ fn record_freed_slot_garbage_never_read_body(verify: bool) {
         assert!(!heap.owns_non_cons_object(p as *const u8));
     }
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<RecordObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
     heap.assert_object_arenas_coherent();
 

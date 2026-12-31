@@ -155,8 +155,8 @@ mod tests {
     /// - Borrows a `&'h LispValueSlice` directly from a `VectorObj` arena slot
     ///   (no integer-to-pointer cast, so Stacked Borrows and Tree Borrows check
     ///   strict non-wildcard provenance).
-    /// - Allocates >1,024 vectors through `with_tagged_heap` (a 64 KiB vector
-    ///   page holds 1,024 64-byte slots), asserting `vector_arena_page_count`
+    /// - Allocates more vectors than a page holds through `with_tagged_heap`,
+    ///   asserting `vector_arena_page_count`
     ///   strictly increases (1 -> >=2) while `items` is live.
     /// - Re-reads `items` after real arena page growth.
     ///
@@ -196,7 +196,7 @@ mod tests {
             // force at least one new vector arena page to be opened while
             // `items` stays borrowed.
             let mut allocated = 0usize;
-            for i in 0..1100_i64 {
+            for i in 0..1500_i64 {
                 let _v = unsafe {
                     crate::tagged::gc::with_tagged_heap(|th| {
                         th.alloc_vector(vec![Value::fixnum(i), items.at(1)])
@@ -204,13 +204,13 @@ mod tests {
                 };
                 allocated += 1;
             }
-            assert_eq!(allocated, 1100);
+            assert_eq!(allocated, 1500);
 
             let pages_after =
                 unsafe { crate::tagged::gc::with_tagged_heap(|th| th.vector_arena_page_count()) };
             assert!(
                 pages_after > pages_before,
-                "expected vector arena page growth (>1024 slots): before={pages_before}, after={pages_after}"
+                "expected vector arena page growth: before={pages_before}, after={pages_after}"
             );
 
             // Re-read the strict-provenance slice after page growth.

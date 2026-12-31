@@ -54,7 +54,7 @@ fn marker_is_pod() {
          field was added and the sweep must drop_in_place it",
     );
 }
-/// (a) PAGE-SPAN ORACLE EXACTNESS for the 64B class + cross-class
+/// (a) PAGE-SPAN ORACLE EXACTNESS for markers + cross-class
 /// no-collision with the same-stride macro arena.
 #[test]
 fn marker_page_span_oracle_freed_slot_exactness() {
@@ -82,7 +82,7 @@ fn marker_page_span_oracle_freed_slot_exactness() {
     let page_base = ObjectPage::<MarkerObj>::page_base_for_ptr(b_addr as *const MarkerObj);
     let beyond_bump = page_base + (MARKER_PAGE_SLOTS - 12) * <MarkerObj as PagedObject>::SLOT_BYTES;
     assert!(!heap.marker_arena.owns(beyond_bump as *const u8));
-    // Same-stride sibling arena (macro, 128B) never collides.
+    // Same-stride sibling arena (macro) never collides.
     let m_addr = m.as_veclike_ptr().unwrap() as usize;
     assert!(!heap.marker_arena.owns(m_addr as *const u8));
     assert!(!heap.macro_arena.owns(b_addr as *const u8));

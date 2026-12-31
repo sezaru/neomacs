@@ -690,8 +690,8 @@ fn concurrent_mid_cycle_bytecode_in_reused_slot_keeps_child_alive() {
 /// garbage scribbled into freed slots' object bytes (a junk kind would
 /// Drop-dispatch garbage `Vec` pointers if any reader trusted it) is
 /// never read by the sweep, verifiers, or teardown; reallocation
-/// FULL-HEADER-WRITEs every stale byte away. The trailing link word
-/// (bytes 280..288) is arena metadata the adversary leaves alone.
+/// FULL-HEADER-WRITEs every stale byte away. The link word
+/// is arena metadata the adversary leaves alone.
 fn bytecode_freed_slot_garbage_never_read_body(verify: bool) {
     crate::test_utils::init_test_tracing();
     let mut heap = TaggedHeap::new();
@@ -721,9 +721,9 @@ fn bytecode_freed_slot_garbage_never_read_body(verify: bool) {
     // ADVERSARY: scribble every freed slot's object bytes with 0xFF
     // (kind, type tag, vec pointers — everything but the link word).
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<ByteCodeObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
-    // The free list (trailing link words) survived the scribble.
+    // The free list (link words) survived the scribble.
     heap.assert_object_arenas_coherent();
 
     // A full cycle re-sweeps the page: the scribbled slots' bits are

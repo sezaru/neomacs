@@ -681,9 +681,8 @@ fn mapped_and_page_floats_coexist_verified() {
 /// into freed slots' OBJECT bytes (header + value — an invalid kind, a
 /// tenured-looking flag, a junk next pointer) must never be read by the
 /// sweep, the verifiers, or teardown; reallocation must FULL-HEADER-WRITE
-/// every stale byte away. The trailing free-list link word (bytes 24..32)
-/// is arena metadata, not object bytes, and is untouched by the
-/// adversary.
+/// every stale byte away. The free-list link word is arena metadata and is
+/// untouched by the adversary.
 fn freed_slot_garbage_headers_are_never_read_body(verify: bool) {
     crate::test_utils::init_test_tracing();
     let mut heap = TaggedHeap::new();
@@ -710,11 +709,11 @@ fn freed_slot_garbage_headers_are_never_read_body(verify: bool) {
         assert!(!heap.owns_non_cons_object(p as *const u8));
     }
 
-    // ADVERSARY: scribble every freed slot's first 24 bytes with 0xFF.
+    // ADVERSARY: scribble every freed slot's object bytes with 0xFF.
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<FloatObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
-    // The free list (trailing link words) survived the scribble.
+    // The free list (link words) survived the scribble.
     heap.assert_object_arenas_coherent();
 
     // A full cycle re-sweeps the page: the scribbled slots' bits are

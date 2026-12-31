@@ -56,7 +56,7 @@ fn symbol_with_pos_is_pod() {
     );
 }
 
-/// (a) PAGE-SPAN ORACLE EXACTNESS for the 64B class + cross-class
+/// (a) PAGE-SPAN ORACLE EXACTNESS for symbols-with-pos + cross-class
 /// no-collision (incl. the same-stride record/vector/string arenas).
 #[test]
 fn symbol_with_pos_page_span_oracle_freed_slot_exactness() {
@@ -88,7 +88,7 @@ fn symbol_with_pos_page_span_oracle_freed_slot_exactness() {
         ObjectPage::<SymbolWithPosObj>::page_base_for_ptr(b_addr as *const SymbolWithPosObj);
     let beyond_bump = page_base + 900 * <SymbolWithPosObj as PagedObject>::SLOT_BYTES;
     assert!(!heap.symbol_with_pos_arena.owns(beyond_bump as *const u8));
-    // Same-stride sibling arenas (record/vector/string 64B) never collide.
+    // Sibling arenas never collide.
     let r_addr = r.as_veclike_ptr().unwrap() as usize;
     assert!(!heap.symbol_with_pos_arena.owns(r_addr as *const u8));
     assert!(!heap.record_arena.owns(b_addr as *const u8));
@@ -322,7 +322,7 @@ fn symbol_with_pos_freed_slot_garbage_never_read_body(verify: bool) {
         assert!(!heap.owns_non_cons_object(p as *const u8));
     }
     for &p in &dead_ptrs {
-        unsafe { std::ptr::write_bytes(p as *mut u8, 0xFF, size_of::<SymbolWithPosObj>()) };
+        unsafe { scribble_free_slot(p) };
     }
     heap.assert_object_arenas_coherent();
 
