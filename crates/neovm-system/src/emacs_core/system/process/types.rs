@@ -3961,6 +3961,7 @@ pub trait SystemProcessExt {
     fn retire_pipe_process_at_read_eof(&mut self, id: ProcessId);
     fn retire_process_at_read_failure(&mut self, id: ProcessId);
     fn stop_pty_process_read_monitoring(&mut self, id: ProcessId);
+    fn stop_child_stdout_monitoring(&mut self, id: ProcessId);
     fn deactivate_pty_process_read_io(&mut self, id: ProcessId);
     fn kill_process(&mut self, id: ProcessId) -> bool;
     fn stamp_process_for_delete(&mut self, id: ProcessId) -> bool;
@@ -4248,7 +4249,7 @@ impl SystemProcessExt for ProcessManager {
             return;
         };
 
-        // EOF/EIO removed this PTY from the read set independently of its
+        // EOF/EIO removed this output from the read set independently of its
         // filter. A filter change must not rearm a drain-only descriptor.
         // Nor may anything rearm a stopped connection: GNU adds a read
         // descriptor only while `p->command' is not t (src/process.c:1393-1397,
@@ -4260,10 +4261,7 @@ impl SystemProcessExt for ProcessManager {
         let enabled = enabled
             && !withheld
             && !process_stopped_for_io(proc)
-            && proc
-                .live_io()
-                .pty_reader()
-                .is_none_or(PtyOutputReader::is_monitored);
+            && proc.live_io().output_is_monitored();
 
         if self.refresh_pending_tls_interest(id) {
             return;
@@ -5570,6 +5568,18 @@ impl SystemProcessExt for ProcessManager {
         // GNU's `XPROCESS (proc)->tick = ++process_tick;` at src/process.c:6084,
         // on the line above the same `deactivate_process`.
         self.record_status_change(StatusChangeSite::SubprocessReadFailure, id);
+    }
+
+    /// GNU `delete_read_fd` at the end of a child's pipe: a child that closed
+    /// its output may live on, and a level-triggered poller would report the
+    /// closed pipe until it exits.
+    fn stop_child_stdout_monitoring(&mut self, id: ProcessId) {
+        if let Some(proc) = self.get_mut(id) {
+            if let Some(stdout) = proc.live_io().child_stdout() {
+                stdout.unregister();
+            }
+            proc.live_io_mut().mark_child_stdout_ended();
+        }
     }
 
     /// GNU `delete_read_fd` on PTY EOF/EIO (process.c:6038-6061) stops
@@ -9519,7 +9529,7 @@ impl ProcessContextInternalExt for neovm_eval::emacs_core::eval::Context {
                 self.read_process_output_recording_coding(pid, sink)?
             };
             let mut saw_output = false;
-            let mut saw_pty_eof = false;
+            let mut saw_eof = false;
             let mut handled_terminal_eof = false;
             match read_result {
                 ProcessOutputRead::Data { data, bytes_read } => {
@@ -9617,7 +9627,7 @@ impl ProcessContextInternalExt for neovm_eval::emacs_core::eval::Context {
                     handled_terminal_eof = true;
                 }
                 ProcessOutputRead::Eof => {
-                    saw_pty_eof = true;
+                    saw_eof = true;
                 }
                 ProcessOutputRead::WouldBlock | ProcessOutputRead::NoSource => {}
             }
@@ -9626,12 +9636,16 @@ impl ProcessContextInternalExt for neovm_eval::emacs_core::eval::Context {
                 continue;
             }
 
-            if saw_pty_eof
-                && self.processes().get(pid).is_some_and(|process| {
-                    process_output_source(process) == Some(ProcessOutputSource::Pty)
-                })
-            {
-                self.processes_mut().stop_pty_process_read_monitoring(pid);
+            if saw_eof {
+                match self.processes().get(pid).and_then(process_output_source) {
+                    Some(ProcessOutputSource::Pty) => {
+                        self.processes_mut().stop_pty_process_read_monitoring(pid);
+                    }
+                    Some(ProcessOutputSource::ChildStdout) => {
+                        self.processes_mut().stop_child_stdout_monitoring(pid);
+                    }
+                    _ => {}
+                }
             }
 
             if saw_output {
@@ -9686,7 +9700,7 @@ impl ProcessContextInternalExt for neovm_eval::emacs_core::eval::Context {
                 // (accept-process-output p 1))` idiom, 60 runs: the sentinel is
                 // lost 0/60 in GNU and was lost 4/60 here until this follow-up
                 // covered the initial poll too.
-                let publish_same_pass_after_output = (child_status_poll_needed() || saw_pty_eof)
+                let publish_same_pass_after_output = (child_status_poll_needed() || saw_eof)
                     && self
                         .processes()
                         .get(pid)
@@ -9740,9 +9754,7 @@ impl ProcessContextInternalExt for neovm_eval::emacs_core::eval::Context {
             // ordering only when bytes are actually pending, not for no-output
             // exits such as `sh -c "exit 7"`.
             if (!publish_status_before_readable_output || has_readable_process_io)
-                && (child_status_poll_needed()
-                    || saw_pty_eof
-                    || !publish_status_before_readable_output)
+                && (child_status_poll_needed() || saw_eof || !publish_status_before_readable_output)
                 && self.processes_mut().check_child_status_change(pid)
             {
                 if self

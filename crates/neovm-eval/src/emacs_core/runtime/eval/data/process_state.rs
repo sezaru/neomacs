@@ -579,6 +579,9 @@ pub struct LiveProcessIo {
     /// True once `child_stdout`'s fd has been placed in `O_NONBLOCK` mode, so
     /// subsequent reads skip redundant `fcntl(F_GETFL/F_SETFL)` syscalls.
     child_stdout_nonblocking: bool,
+    /// The other end of `child_stdout` was closed. The descriptor stays open
+    /// for the last read before the sentinel, but nothing waits for it.
+    child_stdout_ended: bool,
     /// Writable endpoint owned by a `make-pipe-process` connection.
     module_pipe_writer: Option<os_pipe::PipeWriter>,
     /// Real process that received this pipe's writer as its `:stderr`.
@@ -2033,17 +2036,32 @@ impl LiveProcessIo {
         self.child_stdout_nonblocking = true;
     }
 
+    pub fn mark_child_stdout_ended(&mut self) {
+        self.child_stdout_ended = true;
+    }
+
+    /// Whether a wait may still wake up for output of the process.
+    pub fn output_is_monitored(&self) -> bool {
+        !self.child_stdout_ended
+            && self
+                .pty_reader
+                .as_ref()
+                .is_none_or(PtyOutputReader::is_monitored)
+    }
+
     /// Replace `child_stdout`, automatically unregistering any previously
     /// registered reader on drop.
     pub fn set_child_stdout(&mut self, stdout: Option<ChildOutputReader>) {
         self.child_stdout = stdout.map(PollRegistration::new);
         self.child_stdout_nonblocking = false;
+        self.child_stdout_ended = false;
     }
 
     /// Take `child_stdout`, unregistering it from its poller before returning
     /// the inner reader.
     pub fn take_child_stdout(&mut self) -> Option<ChildOutputReader> {
         self.child_stdout_nonblocking = false;
+        self.child_stdout_ended = false;
         self.child_stdout.take().map(PollRegistration::into_inner)
     }
 
@@ -2585,11 +2603,7 @@ pub(crate) fn process_has_observable_child_status(proc: &Process) -> bool {
 
 pub fn process_has_readable_process_io(proc: &Process) -> bool {
     !process_stopped_for_io(proc)
-        && proc
-            .live_io
-            .pty_reader
-            .as_ref()
-            .is_none_or(PtyOutputReader::is_monitored)
+        && proc.live_io.output_is_monitored()
         && process_filter_accepts_output(proc)
         && process_status_has_readable_process_io(&proc.status)
 }

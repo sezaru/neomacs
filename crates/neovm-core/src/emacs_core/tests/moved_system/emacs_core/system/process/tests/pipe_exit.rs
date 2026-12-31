@@ -153,3 +153,64 @@ fn accept_process_output_pipe_recorded_status_drains_data_and_eof_before_sentine
         }
     }
 }
+
+/// A child may close its output and live on. The closed pipe stays readable
+/// forever, so a wait that watched it would never sleep.
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_of_a_living_child_wakes_no_wait() {
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(let* (events
+                      (p (make-process :name "closed" :connection-type 'pipe
+                                       :command '("sh" "-c" "echo x; exec >&- 2>&-; read line; exit 3")
+                                       :filter (lambda (_ s) (push s events))
+                                       :sentinel (lambda (_ s) (push s events)))))
+                 (while (not events) (accept-process-output p 1))
+                 (accept-process-output p 0.1)
+                 (setq closed-pipe-child p closed-pipe-events (lambda () (reverse events)))
+                 (list (process-status p) (funcall closed-pipe-events)))"#,
+        )
+        .expect("a child without output");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        r#"(run ("x
+"))"#
+    );
+    let child = eval
+        .eval_str("closed-pipe-child")
+        .expect("child")
+        .as_process_id()
+        .expect("process");
+    let monitored = |eval: &Context| {
+        eval.processes()
+            .get(child)
+            .expect("record")
+            .live_io()
+            .output_is_monitored()
+    };
+    assert!(!monitored(&eval));
+    // A new filter changes nothing about it.
+    eval.eval_str(
+        "(let ((f (process-filter closed-pipe-child)))
+           (set-process-filter closed-pipe-child t)
+           (set-process-filter closed-pipe-child f))",
+    )
+    .expect("filter");
+    assert!(!monitored(&eval));
+    let result = eval
+        .eval_str(
+            r#"(progn
+                 (process-send-string closed-pipe-child "go\n")
+                 (while (process-live-p closed-pipe-child) (accept-process-output closed-pipe-child 1))
+                 (list (process-exit-status closed-pipe-child) (funcall closed-pipe-events)))"#,
+        )
+        .expect("the end of the child");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        r#"(3 ("x
+" "exited abnormally with code 3
+"))"#
+    );
+}
