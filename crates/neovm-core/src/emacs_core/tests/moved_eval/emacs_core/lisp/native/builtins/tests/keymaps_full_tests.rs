@@ -320,3 +320,28 @@ fn lookup_key_of_one_event_answers_like_gnu() {
         ]
     );
 }
+
+#[test]
+fn keymap_prompt_is_the_first_string_of_the_spine_and_its_maps() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_all(
+        r#"(let ((plain (make-keymap)) (named (make-sparse-keymap "Named")) (child (make-sparse-keymap))
+                 (symbol (make-symbol "prefix")))
+             (define-key plain "a" 'ignore)
+             (define-key plain [menu-bar edit] (cons "Edit" (make-sparse-keymap "Inner")))
+             (define-key child [menu-bar] (make-sparse-keymap "Menu"))
+             (set-keymap-parent child named)
+             (fset symbol named)
+             (list (keymap-prompt plain) (keymap-prompt named) (keymap-prompt child)
+                   (keymap-prompt symbol) (keymap-prompt nil) (keymap-prompt 'ignore)
+                   (keymap-prompt (make-composed-keymap (list plain child) (make-sparse-keymap "Last")))
+                   (keymap-prompt (make-composed-keymap (list plain symbol)))
+                   (keymap-prompt (list 'keymap plain "Own" named))
+                   (keymap-prompt (cons 'keymap symbol))
+                   (keymap-prompt (list 'keymap '(?a "Item" . ignore)))))"#,
+    );
+    assert_eq!(
+        result,
+        [r#"OK (nil "Named" "Named" "Named" nil nil "Named" "Named" "Own" nil nil)"#]
+    );
+}
