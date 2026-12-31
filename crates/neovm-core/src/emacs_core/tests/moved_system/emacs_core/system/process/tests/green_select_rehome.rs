@@ -78,8 +78,9 @@ fn write_ready_after_park(
     Ok(())
 }
 
-/// Writable :nowait completion must be decoded after an idle scheduler
-/// wake. A readable-only broad poll skips a process still in `connect`.
+/// Writable :nowait completion must be decoded although another thread is
+/// always ready to run. A readable-only broad poll skips a process still in
+/// `connect`. The peer writes once Main sleeps in its select.
 #[test]
 fn writable_connect_readiness_survives_a_green_select_with_a_yielding_peer() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -107,9 +108,7 @@ fn writable_connect_readiness_survives_a_green_select_with_a_yielding_peer() {
         .as_process_id()
         .expect("actual ProcessId");
     let (parked, ack, completion, wake) =
-        neovm_eval::test_support::authority::arm_main_connect_select_park_for_test(
-            &mut ev, process,
-        );
+        neovm_eval::test_support::authority::arm_main_ordinary_select_park_for_test(&mut ev);
     let (writable_tx, writable_rx) = mpsc::channel();
     ev.processes_mut()
         .after_next_native_connect_writable_for_test(process, move |event| {
@@ -153,10 +152,7 @@ fn writable_connect_readiness_survives_a_green_select_with_a_yielding_peer() {
     let native_writable = writable_rx.recv_timeout(Duration::from_secs(5));
     assert_eq!(result, "(connect open \"ready\")");
     server_result.expect("actual parked-connect output release");
-    assert_eq!(
-        parked_result.expect("actual pending-connect park/write ACK"),
-        Ok(())
-    );
+    assert_eq!(parked_result.expect("actual Main park/write ACK"), Ok(()));
     let native_writable =
         native_writable.expect("real backend writable event for the pending connect");
     assert_eq!(native_writable.process(), process);

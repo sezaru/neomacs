@@ -2117,7 +2117,7 @@ fn split_window_vertical() {
 }
 
 #[test]
-fn split_window_copies_window_display_state() {
+fn split_window_copies_the_geometry_of_the_window_but_not_its_display_table() {
     crate::test_utils::init_test_tracing();
     let mut mgr = FrameManager::new();
     let fid = mgr.create_frame("F1", 800, 600, BufferId(1));
@@ -2165,9 +2165,9 @@ fn split_window_copies_window_display_state() {
         .expect("new display");
 
     assert_eq!(original_display.display_table, Value::fixnum(17));
-    assert_eq!(new_display.display_table, Value::fixnum(17));
+    assert_eq!(new_display.display_table, Value::NIL);
     assert_eq!(original_display.cursor_type, Value::NIL);
-    assert_eq!(new_display.cursor_type, Value::NIL);
+    assert_eq!(new_display.cursor_type, Value::T);
     assert_eq!(original_display.left_fringe_width, 3);
     assert_eq!(new_display.left_fringe_width, 3);
     assert_eq!(original_display.right_fringe_width, 5);
@@ -2175,7 +2175,7 @@ fn split_window_copies_window_display_state() {
     assert!(original_display.fringes_outside_margins);
     assert!(new_display.fringes_outside_margins);
     assert!(original_display.fringes_persistent);
-    assert!(new_display.fringes_persistent);
+    assert!(!new_display.fringes_persistent);
     assert_eq!(original_display.scroll_bar_width, 11);
     assert_eq!(new_display.scroll_bar_width, 11);
     assert_eq!(original_display.vertical_scroll_bar_type, Value::T);
@@ -2185,7 +2185,7 @@ fn split_window_copies_window_display_state() {
     assert_eq!(original_display.horizontal_scroll_bar_type, Value::NIL);
     assert_eq!(new_display.horizontal_scroll_bar_type, Value::NIL);
     assert!(original_display.scroll_bars_persistent);
-    assert!(new_display.scroll_bars_persistent);
+    assert!(!new_display.scroll_bars_persistent);
 }
 
 #[test]

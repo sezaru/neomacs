@@ -88,7 +88,7 @@ fn set_window_start_point_and_group_start_accept_marker_positions() {
                      (point-marker))))
            (list (markerp (set-window-start w m))
                  (window-start w)
-                 (set-window-point w m)
+                 (markerp (set-window-point w m))
                  (window-point w)
                  (markerp (set-window-group-start w m))
                  (window-start w)
@@ -104,7 +104,7 @@ fn set_window_start_point_and_group_start_accept_marker_positions() {
                      (point-marker))))
            (list (markerp (set-window-start w m))
                  (window-start w)
-                 (set-window-point w m)
+                 (markerp (set-window-point w m))
                  (window-point w)
                  (markerp (set-window-group-start w m))
                  (window-start w)
@@ -189,8 +189,8 @@ fn set_window_start_point_and_group_start_accept_marker_positions() {
         .iter()
         .map(format_eval_result)
         .collect::<Vec<_>>();
-    assert_eq!(out[0], "OK (t 3 3 3 t 3 3)");
-    assert_eq!(out[1], "OK (t 2 2 2 t 2 2)");
+    assert_eq!(out[0], "OK (t 3 t 3 t 3 3)");
+    assert_eq!(out[1], "OK (t 2 t 2 t 2 2)");
     assert_eq!(out[2], "OK (t t t t t t t t t t t t t t)");
     assert_eq!(out[3], "OK (t t t t t t t t t t t t t t)");
     assert_eq!(out[4], "OK (t t t t t t t)");

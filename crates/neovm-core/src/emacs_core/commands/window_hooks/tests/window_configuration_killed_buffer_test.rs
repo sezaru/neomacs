@@ -109,7 +109,10 @@ fn a_window_deleted_alone_or_with_a_dead_last_buffer_gets_a_substitute() {
         "OK (t 1 (nil))"
     );
     assert_eq!(
-        restored_after("(delete-other-windows-internal wk-w1) (kill-buffer wk-other)"),
+        restored_after(
+            "(get-buffer-create \"wk-spare\")
+             (delete-other-windows-internal wk-w1) (kill-buffer wk-other)"
+        ),
         "OK (nil 1 (nil))"
     );
 }
