@@ -2785,7 +2785,7 @@ impl Context {
         );
         let args = args.into();
         if self.named_bytecode_cell(function).is_some() {
-            return self.apply_named_bytecode(function, args);
+            return self.apply_named_bytecode(function, &args);
         }
         self.apply_internal(function, args, true)
     }
@@ -4532,24 +4532,23 @@ impl Context {
     /// the value's kind a second time. A cell that is no longer byte-code
     /// takes that generic path.
     #[inline(never)]
-    pub(crate) fn apply_named_bytecode(
-        &mut self,
-        designator: Value,
-        args: LispArgVec,
-    ) -> EvalResult {
+    pub(crate) fn apply_named_bytecode(&mut self, designator: Value, args: &[Value]) -> EvalResult {
         self.apply_named_bytecode_inner(designator, args)
     }
 
-    fn apply_named_bytecode_inner(&mut self, designator: Value, args: LispArgVec) -> EvalResult {
+    #[inline(always)]
+    fn apply_named_bytecode_inner(&mut self, designator: Value, args: &[Value]) -> EvalResult {
         debug_assert!(
             !self.is_native_main_job_forbidding_lisp(),
             "production NativeMainJob must never invoke Lisp functions (#21549 Condition 4)"
         );
         crate::emacs_core::subr::leaf::debug_assert_no_leaf_active!("apply");
-        self.maybe_quit_before_gc()?;
+        if !self.attention_clear(super::AttentionMask::CALLBACK_ENTRY) {
+            self.maybe_quit_before_gc()?;
+        }
         self.enter_interpreted_eval_depth()?;
         let bt_count = self.specpdl.len();
-        self.push_backtrace_frame(designator, &args);
+        self.push_backtrace_frame(designator, args);
         let result = {
             if self.gc_safe_point_exact_should_collect()
                 && let Err(flow) = self.gc_collect_from_current_roots_flow()
@@ -4563,21 +4562,49 @@ impl Context {
             };
             match entered {
                 Err(flow) => Err(flow),
-                Ok(()) => self.maybe_grow_eval_stack(|ctx| {
-                    match ctx.named_bytecode_cell(designator) {
-                        // As `funcall_general_untraced`: fetched after the
-                        // safe point (it may materialize a dump stub).
-                        Some(function) => {
-                            let bc_data = function.get_bytecode_data().unwrap();
-                            ctx.execute_bytecode_call(bc_data, args, function)
-                        }
-                        None => ctx.funcall_general_untraced(designator, args),
-                    }
-                }),
+                Ok(())
+                    if self.depth < STACK_GROWTH_PROBE_START_DEPTH
+                        || !self.depth.is_multiple_of(STACK_GROWTH_PROBE_INTERVAL) =>
+                {
+                    self.call_named_bytecode_cell(designator, args)
+                }
+                Ok(()) => {
+                    self.maybe_grow_eval_stack(|ctx| ctx.call_named_bytecode_cell(designator, args))
+                }
             }
         };
         self.depth -= 1;
         self.finish_traced_call(bt_count, result)
+    }
+
+    /// The call of [`Self::apply_named_bytecode`] once its frame stands. The
+    /// cell is read here, as `funcall_general_untraced` reads it, after the
+    /// safe point (it may materialize a dump stub).
+    #[inline(always)]
+    fn call_named_bytecode_cell(&mut self, designator: Value, args: &[Value]) -> EvalResult {
+        let Some(function) = self.named_bytecode_cell(designator) else {
+            return self.funcall_general_untraced(designator, LispArgVec::from_slice(args));
+        };
+        let bc_data = function.get_bytecode_data().unwrap();
+        #[cfg(feature = "jit")]
+        if let [arg0] = *args {
+            // The frame roots the argument and the symbol, but the call may
+            // redefine the symbol while its byte-code runs.
+            let saved_roots = save_scratch_gc_roots();
+            push_scratch_gc_root(function);
+            let result = self.execute_bytecode_call_1(bc_data, arg0, function);
+            restore_scratch_gc_roots(saved_roots);
+            return result;
+        }
+        #[cfg(feature = "jit")]
+        if let Ok(args) = <&[Value; 2]>::try_from(args) {
+            let saved_roots = save_scratch_gc_roots();
+            push_scratch_gc_root(function);
+            let result = self.execute_bytecode_call_2(bc_data, args, function);
+            restore_scratch_gc_roots(saved_roots);
+            return result;
+        }
+        self.execute_bytecode_call(bc_data, LispArgVec::from_slice(args), function)
     }
 
     /// For a mapping builtin's callback: when FUNCTION is a canonical symbol

@@ -624,6 +624,9 @@ mod emacs_core_lisp_native_builtins_tests_map_resume_redefine_test_rs;
 #[path = "emacs_core/lisp/native/builtins/tests/mapcar_debug_entry_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_mapcar_debug_entry_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/named_bytecode_call_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_named_bytecode_call_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/runtime/bytecode/tests/primitive_opcode_cells_test.rs"]
 mod emacs_core_runtime_bytecode_tests_primitive_opcode_cells_test_rs;
 #[cfg(all(test, feature = "jit"))]

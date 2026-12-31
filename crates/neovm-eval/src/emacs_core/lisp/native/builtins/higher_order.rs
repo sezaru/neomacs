@@ -169,7 +169,7 @@ impl MapCallee {
             #[cfg(feature = "jit")]
             MapCallee::UnobservedByteCode(func) => eval.apply1_bytecode_unobserved(func, item),
             MapCallee::NamedByteCode(designator) => {
-                eval.apply_named_bytecode(designator, LispArgVec::from_slice(&[item]))
+                eval.apply_named_bytecode(designator, std::slice::from_ref(&item))
             }
             MapCallee::Subr {
                 designator,
