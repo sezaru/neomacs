@@ -86,7 +86,7 @@ impl LayoutEngine {
         if let Some(known) = &self.plain_message
             && known.inputs.same_but_for_text(&message.inputs)
         {
-            line.adopt_widths(&known.line);
+            line.adopt_characters(&known.line);
         }
         self.plain_message = Some(ShownPlainMessage {
             line,

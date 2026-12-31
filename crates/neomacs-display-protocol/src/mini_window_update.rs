@@ -6,7 +6,9 @@
 //! has already changed the buffers it shows.
 
 use crate::face::FrameFaceMap;
-use crate::font::{CharFontTable, FontCatalogGeneration, ResolvedFontTable, ShapedClusterTable};
+use crate::font::{
+    CharFontTable, FontCatalogGeneration, ResolvedCharGlyph, ResolvedFontTable, ShapedClusterTable,
+};
 use crate::frame_glyphs::GlyphRowRole;
 use crate::glyph_matrix::{
     FaceFillItem, FrameDisplayState, Glyph, GlyphProvenance, GlyphType, MatrixRow, RowDamage,
@@ -81,6 +83,16 @@ impl MiniWindowUpdate {
     pub fn entry(&self) -> &WindowMatrixEntry {
         &self.entry
     }
+
+    #[must_use]
+    pub fn char_fonts(&self) -> &CharFontTable {
+        &self.char_fonts
+    }
+
+    #[must_use]
+    pub fn fonts(&self) -> &ResolvedFontTable {
+        &self.fonts
+    }
 }
 
 /// Printable ASCII, the characters a [`PlainLine`] may hold.
@@ -88,26 +100,36 @@ fn plain_character(ch: char) -> Option<usize> {
     (' '..='~').contains(&ch).then_some(ch as usize)
 }
 
+/// How a character of a [`PlainLine`] looks.
+#[derive(Clone, Copy, Debug)]
+struct PlainGlyph {
+    width: f32,
+    font: Option<ResolvedCharGlyph>,
+}
+
 /// A mini-window that shows one line of printable ASCII in one face. The next
 /// line of that kind differs from it only in its characters, so it needs no
-/// layout once the width of each of them has been seen.
+/// layout once each of them has been seen.
 ///
 /// The caller has to know that nothing else changed what the window shows, and
 /// that no rule displays some of these characters in another way.
 #[derive(Clone, Debug)]
 pub struct PlainLine {
+    /// What shows the line, without `char_fonts`.
     update: MiniWindowUpdate,
+    /// The fonts of the blanks behind the line.
+    end_fonts: CharFontTable,
     row: usize,
     start: usize,
     len: usize,
-    widths: [Option<f32>; 128],
+    seen: [Option<PlainGlyph>; 128],
 }
 
 impl PlainLine {
     /// UPDATE as such a line, if TEXT is all it shows.
     #[must_use]
     pub fn new(update: &MiniWindowUpdate, text: &str) -> Option<Self> {
-        if !update.char_fonts.is_empty() || !update.shaped_clusters.is_empty() {
+        if !update.shaped_clusters.is_empty() {
             return None;
         }
         let mut rows = update.entry.matrix.rows.iter().enumerate();
@@ -125,11 +147,12 @@ impl PlainLine {
         let (line, end) = glyphs.split_at_checked(len)?;
         let first = line.first()?;
         let start = first.provenance.buffer_charpos()?;
-        let mut widths = [None; 128];
+        let font = |face: FaceId, ch| update.char_fonts.get(&face)?.get(&ch).copied();
+        let mut seen: [Option<PlainGlyph>; 128] = [None; 128];
         for (offset, (glyph, ch)) in line.iter().zip(text.chars()).enumerate() {
-            let known = &mut widths[plain_character(ch)?];
+            let known = &mut seen[plain_character(ch)?];
             let expected = Glyph {
-                pixel_width: known.unwrap_or(glyph.pixel_width),
+                pixel_width: known.map_or(glyph.pixel_width, |known| known.width),
                 provenance: GlyphProvenance::buffer(start + offset),
                 glyph_type: GlyphType::Char { ch },
                 ..first.clone()
@@ -137,18 +160,44 @@ impl PlainLine {
             if *glyph != expected {
                 return None;
             }
-            *known = Some(glyph.pixel_width);
+            *known = Some(PlainGlyph {
+                width: glyph.pixel_width,
+                font: font(first.face_id, ch),
+            });
         }
         let blank = |glyph: &Glyph| glyph.glyph_type == GlyphType::Char { ch: ' ' };
         if !left.is_empty() || !right.is_empty() || !end.iter().all(blank) {
             return None;
         }
-        Some(Self {
-            update: update.clone(),
+        let mut end_fonts = CharFontTable::default();
+        for glyph in end {
+            if let Some(font) = font(glyph.face_id, ' ') {
+                end_fonts
+                    .entry(glyph.face_id)
+                    .or_default()
+                    .insert(' ', font);
+            }
+        }
+        let known = |face: FaceId, ch| {
+            face == first.face_id && plain_character(ch).is_some_and(|index| seen[index].is_some())
+                || end_fonts
+                    .get(&face)
+                    .is_some_and(|fonts| fonts.contains_key(&ch))
+        };
+        let complete = update
+            .char_fonts
+            .iter()
+            .all(|(face, fonts)| fonts.keys().all(|ch| known(*face, *ch)));
+        complete.then(|| Self {
+            update: MiniWindowUpdate {
+                char_fonts: CharFontTable::default(),
+                ..update.clone()
+            },
+            end_fonts,
             row: index,
             start,
             len,
-            widths,
+            seen,
         })
     }
 
@@ -157,10 +206,13 @@ impl PlainLine {
         self.update.font_catalog_generation
     }
 
-    /// Adopt the widths that OTHER, a line in the same window, has seen.
-    pub fn adopt_widths(&mut self, other: &Self) {
-        for (known, seen) in self.widths.iter_mut().zip(other.widths) {
+    /// Adopt the characters that OTHER, a line in the same window, has seen.
+    pub fn adopt_characters(&mut self, other: &Self) {
+        for (known, seen) in self.seen.iter_mut().zip(other.seen) {
             *known = known.or(seen);
+        }
+        for (id, font) in &other.update.fonts {
+            self.update.fonts.entry(*id).or_insert_with(|| font.clone());
         }
     }
 
@@ -172,18 +224,25 @@ impl PlainLine {
         let (line, end) = shown.glyphs[1].split_at(self.len);
         let mut width = 0.0;
         let mut glyphs = Vec::with_capacity(text.len() + end.len());
+        let mut char_fonts = self.end_fonts.clone();
+        let mut fonts = char_fonts.remove(&line[0].face_id).unwrap_or_default();
         for (offset, ch) in text.chars().enumerate() {
+            let known = self.seen[plain_character(ch)?]?;
+            if let Some(font) = known.font {
+                fonts.insert(ch, font);
+            }
             let glyph = Glyph {
                 glyph_type: GlyphType::Char { ch },
                 provenance: GlyphProvenance::buffer(self.start + offset),
-                pixel_width: self.widths[plain_character(ch)?]?,
+                pixel_width: known.width,
                 ..line[0].clone()
             };
             width += glyph.pixel_width;
             glyphs.push(glyph);
         }
         let room = self.update.entry.text_pixel_bounds.width;
-        let widest = self.widths.iter().flatten().fold(1.0_f32, |a, b| a.max(*b));
+        let widths = self.seen.iter().flatten().map(|known| known.width);
+        let widest = widths.fold(1.0, f32::max);
         if glyphs.is_empty()
             || width + widest * (end.len() + 1) as f32 > room
             || glyphs.len() + end.len() >= self.update.entry.matrix.ncols
@@ -204,7 +263,13 @@ impl PlainLine {
             };
             glyph
         }));
-        let mut update = self.update.clone();
+        if !fonts.is_empty() {
+            char_fonts.insert(line[0].face_id, fonts);
+        }
+        let mut update = MiniWindowUpdate {
+            char_fonts,
+            ..self.update.clone()
+        };
         let row = MatrixRow::make_mut(&mut update.entry.matrix.rows[self.row]);
         row.glyphs[1] = glyphs;
         row.end_charpos = moved(row.end_charpos);

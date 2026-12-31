@@ -30,10 +30,15 @@ impl Messages {
         eval.set_variable("inhibit-redisplay", Value::NIL);
         let frame = test_frame(&mut eval, graphical);
         let mut engine = if graphical {
-            crate::font::metrics::test_catalog::layout_engine()
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+            engine
         } else {
             LayoutEngine::new_without_font_metrics()
         };
+        if graphical {
+            super::realize_test_gui_frame(&mut eval, frame);
+        }
         engine.layout_frame_rust(&mut eval, frame);
         let forget = Rc::new(Cell::new(false));
         let shown = Rc::new(RefCell::new(None));
@@ -100,9 +105,13 @@ fn test_frame(eval: &mut Context, graphical: bool) -> FrameId {
     id
 }
 
-/// UPDATE without the identities that every new row gets.
+/// UPDATE without the identities that every new row gets, and without the
+/// fonts, whose order means nothing.
 fn description(update: &MiniWindowUpdate) -> String {
     let text = format!("{update:?}");
+    let (start, rest) = text.split_once(", fonts: ").unwrap();
+    let (_, end) = rest.split_once("shaped_clusters: ").unwrap();
+    let text = [start, end].concat();
     let mut parts = text.split("RowAppearance(");
     let first = parts.next().unwrap_or_default().to_owned();
     parts.fold(first, |mut all, part| {
@@ -134,6 +143,12 @@ fn a_plain_message_follows_from_the_last_one_without_a_layout() {
                 description(&complete.update),
                 "{graphical} {text:?}"
             );
+            let (shown, expected) = (&followed.update, &complete.update);
+            assert_eq!(shown.char_fonts(), expected.char_fonts(), "{text:?}");
+            assert_eq!(expected.char_fonts().is_empty(), !graphical);
+            for (id, font) in expected.fonts() {
+                assert_eq!(shown.fonts().get(id), Some(font), "{text:?}");
+            }
             messages.send(ALPHABET);
         }
     }

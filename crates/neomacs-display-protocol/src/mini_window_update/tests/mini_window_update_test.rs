@@ -1,5 +1,6 @@
 use super::*;
 use crate::face::Face;
+use crate::font::{ResolvedFontId, ResolvedGlyphId};
 use crate::glyph_matrix::{Glyph, GlyphMatrix, GlyphRow};
 use crate::types::{Color, DisplayWindowId, Rect};
 
@@ -165,10 +166,22 @@ fn a_plain_line_gives_each_character_the_width_it_was_seen_with() {
     {
         glyph.pixel_width = width;
     }
-    let first = update(bounds, vec![shown], 0);
+    let mut first = update(bounds, vec![shown], 0);
+    let face = first.entry.matrix.rows[0].glyphs[1][0].face_id;
+    let font = |ch: char| ResolvedCharGlyph {
+        resolved_font_id: ResolvedFontId(1),
+        glyph_id: ResolvedGlyphId::new(ch as u32),
+        advance_px: 5.0,
+    };
+    let fonts = |text: &str| -> CharFontTable {
+        let fonts = text.chars().map(|ch| (ch, font(ch))).collect();
+        [(face, fonts)].into_iter().collect()
+    };
+    first.char_fonts = fonts("abc");
     let line = PlainLine::new(&first, "abc").unwrap();
     let row = |text| {
         let update = line.with_text(text)?;
+        assert_eq!(update.char_fonts, fonts(text));
         let row = &update.entry.matrix.rows[0];
         let glyphs = row.glyphs[1].iter().enumerate().map(|(index, glyph)| {
             assert_eq!(glyph.provenance, GlyphProvenance::buffer(index));
@@ -190,4 +203,9 @@ fn a_plain_line_gives_each_character_the_width_it_was_seen_with() {
     assert_eq!(row("abd"), None, "an unknown character");
     assert_eq!(row("cccccc"), None, "nearly as wide as the window");
     assert!(PlainLine::new(&first, "abx").is_none());
+    first.char_fonts = fonts("abcd");
+    assert!(
+        PlainLine::new(&first, "abc").is_none(),
+        "more than the line"
+    );
 }
