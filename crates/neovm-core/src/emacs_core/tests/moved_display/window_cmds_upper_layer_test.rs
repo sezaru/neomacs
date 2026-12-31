@@ -771,6 +771,82 @@ def
 }
 
 #[test]
+fn window_positions_go_to_the_accessible_text_of_every_window() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    eval.eval_str(
+        r#"(progn (switch-to-buffer "t") (insert "0123456789\nabcdefghij\n") (split-window))"#,
+    )
+    .expect("two windows");
+    for (form, expected) in [
+        (
+            "(let ((w (selected-window)))
+               (list (set-window-point w 0) (point) (window-point w)
+                     (set-window-point w 500) (point) (window-point w)))",
+            "(0 1 1 500 23 23)",
+        ),
+        (
+            "(let ((w (next-window)))
+               (list (set-window-point w 5) (point) (window-point w) (set-window-point w -1)
+                     (window-point w) (set-window-point w 500) (window-point w)))",
+            "(5 23 5 -1 1 500 23)",
+        ),
+        (
+            "(save-restriction
+               (narrow-to-region 5 9)
+               (let ((w (selected-window)) (o (next-window)))
+                 (list (set-window-point w 2) (point) (set-window-point w 20) (point)
+                       (set-window-point o 2) (window-point o)
+                       (set-window-point o 20) (window-point o)
+                       (set-window-start w 2) (window-start w)
+                       (set-window-start w 20) (window-start w)
+                       (set-window-start o 0) (window-start o))))",
+            "(2 5 20 9 2 5 20 9 2 5 20 9 0 5)",
+        ),
+        (
+            "(let ((w (selected-window)) (o (next-window)) (m (copy-marker 7)))
+               (list (eq m (set-window-point w m)) (point) (eq m (set-window-point o m))
+                     (window-point o) (eq m (set-window-start o m)) (window-start o)))",
+            "(t 7 t 7 t 7)",
+        ),
+        (
+            "(condition-case e (set-window-point nil (make-marker)) (error e))",
+            r#"(error "Marker does not point anywhere")"#,
+        ),
+        ("(set-window-point (next-window) nil)", "nil"),
+        ("(set-window-start nil nil)", "nil"),
+        (
+            "(progn (goto-char 3)
+                    (list (with-temp-buffer (insert \"abc\") (set-window-point nil 6) (point))
+                          (window-point) (point)))",
+            "(4 6 6)",
+        ),
+        (
+            "(let ((m (minibuffer-window)))
+               (with-current-buffer (window-buffer m)
+                 (let ((inhibit-read-only t)) (erase-buffer) (insert \"hello there\"))
+                 (list (window-point m) (point) (set-window-point m 5) (window-point m) (point)
+                       (set-window-start m 3) (window-start m))))",
+            "(1 12 5 5 12 3 3)",
+        ),
+        (
+            "(let ((m (minibuffer-window)))
+               (select-window m)
+               (list (point) (set-window-point m 7) (window-point m) (point)
+                     (set-window-point nil 2) (point) (set-window-point nil 100) (point)))",
+            "(5 7 7 7 2 2 100 12)",
+        ),
+    ] {
+        let value = eval.eval_str(form).expect("window positions");
+        assert_eq!(
+            crate::emacs_core::print::print_value(&value),
+            expected,
+            "{form}"
+        );
+    }
+}
+
+#[test]
 fn set_window_point_preserves_window_old_point_like_gnu() {
     crate::test_utils::init_test_tracing();
     let r = eval_one_with_frame(

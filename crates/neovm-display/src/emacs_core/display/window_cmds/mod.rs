@@ -1119,23 +1119,12 @@ fn frame_ids_for_all_frames_scope(
     ids
 }
 
-#[derive(Clone, Debug)]
-enum IntegerOrMarkerArg {
-    Int(i64),
-    Marker { raw: Value, position: Option<i64> },
-}
-
-fn parse_integer_or_marker_arg(value: &Value) -> Result<IntegerOrMarkerArg, Flow> {
+/// The position of an integer or a marker, `None` for a marker without a place.
+fn integer_or_marker_position(value: &Value) -> Result<Option<i64>, Flow> {
     match value.kind() {
-        ValueKind::Fixnum(n) => Ok(IntegerOrMarkerArg::Int(n)),
-        _ if value.is_marker() => {
-            let position = neovm_edit::emacs_core::marker::marker_logical_fields(value)
-                .and_then(|(_, position, _)| position.map(|pos| pos.as_i64()));
-            Ok(IntegerOrMarkerArg::Marker {
-                raw: *value,
-                position,
-            })
-        }
+        ValueKind::Fixnum(position) => Ok(Some(position)),
+        _ if value.is_marker() => Ok(neovm_edit::emacs_core::marker::marker_logical_fields(value)
+            .and_then(|(_, position, _)| position.map(|pos| pos.as_i64()))),
         _ => Err(signal(
             LispCondition::WrongTypeArgument,
             vec![Value::symbol("integer-or-marker-p"), *value],
@@ -1143,6 +1132,8 @@ fn parse_integer_or_marker_arg(value: &Value) -> Result<IntegerOrMarkerArg, Flow
     }
 }
 
+/// POS in the accessible part of the buffer that window WID shows, which is
+/// where `set_marker_restricted` puts a window's markers.
 fn clamped_window_position_in_state(
     frames: &FrameManager,
     buffers: &BufferManager,
@@ -1150,22 +1141,22 @@ fn clamped_window_position_in_state(
     wid: WindowId,
     pos: i64,
 ) -> Option<LispCharPos1> {
-    if pos <= 0 {
-        return None;
+    let buffer_id = frames.get(fid)?.find_window(wid)?.buffer_id()?;
+    let buffer = buffers.get(buffer_id)?;
+    Some(
+        LispCharPos1::new(pos)
+            .min(buffer.point_max_lisp_char_pos())
+            .max(buffer.point_min_lisp_char_pos()),
+    )
+}
+
+/// The position POS names for a window's marker. Nil and a marker without a
+/// place name none.
+fn window_marker_position(pos: &Value) -> Result<Option<i64>, Flow> {
+    if pos.is_nil() {
+        return Ok(None);
     }
-    let requested = pos as usize;
-    let Some(Window::Leaf { buffer_id, .. }) =
-        frames.get(fid).and_then(|frame| frame.find_window(wid))
-    else {
-        return Some(LispCharPos1::from_one_based_usize(requested));
-    };
-    let buffer_end = buffers
-        .get(*buffer_id)
-        .map(|buf| buf.total_char_len().get().saturating_add(1))
-        .unwrap_or(requested);
-    Some(LispCharPos1::from_one_based_usize(
-        requested.min(buffer_end.max(1)),
-    ))
+    integer_or_marker_position(pos)
 }
 
 /// Extract a number-or-marker argument as f64.
@@ -3472,8 +3463,7 @@ pub fn builtin_set_window_start(
 ) -> EvalResult {
     expect_min_args("set-window-start", &args, 2)?;
     expect_max_args("set-window-start", &args, 3)?;
-    let chrome_dirty_window;
-    let result = {
+    let wid = {
         let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
         let (fid, wid) = resolve_window_id_with_pred_in_state(
             frames,
@@ -3481,61 +3471,31 @@ pub fn builtin_set_window_start(
             args.first(),
             WindowDomain::Live,
         )?;
-        let pos = parse_integer_or_marker_arg(&args[1])?;
         // An explicit start is honored by the next redisplay (point moves into
         // the window if needed) unless NOFORCE asks for the soft mode, which
         // leaves a start forced earlier forced.
         let force_start_p = args.get(2).is_none_or(|noforce| noforce.is_nil());
-        // GNU `Fset_window_start` calls `wset_update_mode_line (w)`
-        // (window.c:1969): a moved window start changes `%p`/`%l`, and it is
-        // window-scoped, not buffer-scoped.
-        chrome_dirty_window = Some(wid);
-        let is_minibuffer = frames
-            .get(fid)
-            .is_some_and(|frame| frame.minibuffer_window == Some(wid));
-        match pos {
-            IntegerOrMarkerArg::Int(pos) => {
-                if !is_minibuffer
-                    && let Some(clamped) =
-                        clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
-                    && let Some(window) = frames
-                        .get_mut(fid)
-                        .and_then(|frame| frame.find_window_mut(wid))
-                {
-                    crate::window::window_markers::set_window_start_with_marker(
-                        &mut buffers,
-                        window,
-                        clamped,
-                    );
-                    set_window_force_start(window, force_start_p);
-                }
-                Value::fixnum(pos)
-            }
-            IntegerOrMarkerArg::Marker { raw, position } => {
-                if !is_minibuffer
-                    && let Some(pos) = position
-                    && let Some(clamped) =
-                        clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
-                    && let Some(window) = frames
-                        .get_mut(fid)
-                        .and_then(|frame| frame.find_window_mut(wid))
-                {
-                    crate::window::window_markers::set_window_start_with_marker(
-                        &mut buffers,
-                        window,
-                        clamped,
-                    );
-                    set_window_force_start(window, force_start_p);
-                }
-                raw
-            }
+        if let Some(pos) = window_marker_position(&args[1])?
+            && let Some(clamped) = clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
+            && let Some(window) = frames
+                .get_mut(fid)
+                .and_then(|frame| frame.find_window_mut(wid))
+        {
+            crate::window::window_markers::set_window_start_with_marker(
+                &mut buffers,
+                window,
+                clamped,
+            );
+            set_window_force_start(window, force_start_p);
         }
+        wid
     };
-    if let Some(window) = chrome_dirty_window {
-        eval.mark_chrome_dirty_window(window);
-        eval.gnu_mark_window_mode_line(window);
-    }
-    Ok(result)
+    // GNU `Fset_window_start` calls `wset_update_mode_line (w)`
+    // (window.c:1969): a moved window start changes `%p`/`%l`, and it is
+    // window-scoped, not buffer-scoped.
+    eval.mark_chrome_dirty_window(wid);
+    eval.gnu_mark_window_mode_line(wid);
+    Ok(args[1])
 }
 fn set_window_force_start(window: &mut Window, force: bool) {
     if let Window::Leaf { force_start, .. } = window {
@@ -3558,97 +3518,65 @@ pub fn builtin_set_window_point(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
-    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
     expect_args("set-window-point", &args, 2)?;
-    let (fid, wid) = resolve_window_id_with_pred_in_state(
-        frames,
-        &mut buffers,
-        args.first(),
-        WindowDomain::Live,
-    )?;
-    let globally_selected = frames.selected_frame().map(|frame| frame.selected_window);
-    let pos = parse_integer_or_marker_arg(&args[1])?;
-    let is_minibuffer = frames
-        .get(fid)
-        .is_some_and(|frame| frame.minibuffer_window == Some(wid));
-    let result = match pos {
-        IntegerOrMarkerArg::Int(pos) => {
-            if !is_minibuffer
-                && let Some(clamped) =
-                    clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
-            {
-                let selected_live_window = globally_selected == Some(wid);
-                let mut buffer_to_move = None;
-                if let Some(window) = frames
-                    .get_mut(fid)
-                    .and_then(|frame| frame.find_window_mut(wid))
-                {
-                    let buffer_id = window.buffer_id();
-                    crate::window::window_markers::set_window_point_with_marker(
-                        &mut buffers,
-                        window,
-                        clamped,
-                    );
-                    if selected_live_window
-                        && let Some(buffer_id) = buffer_id
-                        && let Some(buffer) = buffers.get(buffer_id)
-                    {
-                        buffer_to_move =
-                            Some((buffer_id, buffer.lisp_pos_to_emacs_byte_pos(clamped)));
-                    }
-                }
-                if let Some((buffer_id, byte_pos)) = buffer_to_move {
-                    let _ = buffers.goto_buffer_emacs_byte_pos(buffer_id, byte_pos);
-                }
-            }
-            Ok(Value::fixnum(pos))
-        }
-        IntegerOrMarkerArg::Marker { raw, position } => {
-            if is_minibuffer {
-                return Ok(raw);
-            }
-            let pos = position.ok_or_else(|| {
-                signal(
+    let (fid, wid, selected, shown_buffer) = {
+        let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+        let (fid, wid) = resolve_window_id_with_pred_in_state(
+            frames,
+            &mut buffers,
+            args.first(),
+            WindowDomain::Live,
+        )?;
+        let selected = frames
+            .selected_frame()
+            .is_some_and(|frame| frame.id == fid && frame.selected_window == wid);
+        let shown_buffer = get_leaf(frames, fid, wid)?.buffer_id();
+        (fid, wid, selected, shown_buffer)
+    };
+    let pos = if selected {
+        let caller_buffer = eval.edit.buffers.current_buffer_id();
+        let elsewhere = shown_buffer.filter(|shown| caller_buffer != Some(*shown));
+        if let Some(shown) = elsewhere {
+            if integer_or_marker_position(&args[1])?.is_none() {
+                return Err(signal(
                     "error",
                     vec![Value::string("Marker does not point anywhere")],
-                )
-            })?;
-            if let Some(clamped) = clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
-            {
-                let selected_live_window = globally_selected == Some(wid);
-                let mut buffer_to_move = None;
-                if let Some(window) = frames
-                    .get_mut(fid)
-                    .and_then(|frame| frame.find_window_mut(wid))
-                {
-                    let buffer_id = window.buffer_id();
-                    crate::window::window_markers::set_window_point_with_marker(
-                        &mut buffers,
-                        window,
-                        clamped,
-                    );
-                    if selected_live_window
-                        && let Some(buffer_id) = buffer_id
-                        && let Some(buffer) = buffers.get(buffer_id)
-                    {
-                        buffer_to_move =
-                            Some((buffer_id, buffer.lisp_pos_to_emacs_byte_pos(clamped)));
-                    }
-                }
-                if let Some((buffer_id, byte_pos)) = buffer_to_move {
-                    let _ = buffers.goto_buffer_emacs_byte_pos(buffer_id, byte_pos);
-                }
-                Ok(Value::fixnum(clamped.as_i64()))
-            } else {
-                Ok(Value::fixnum(1))
+                ));
             }
+            let _ =
+                eval.select_current_buffer(shown, neovm_edit::buffer::BufferRecording::Unrecorded);
         }
+        let moved = neovm_edit::emacs_core::buffer::builtin_goto_char_1(eval, args[1]);
+        let point = eval
+            .edit
+            .buffers
+            .current_buffer()
+            .map(|buffer| buffer.point_lisp_char_pos().as_i64());
+        if elsewhere.is_some()
+            && let Some(caller) = caller_buffer
+        {
+            let _ =
+                eval.select_current_buffer(caller, neovm_edit::buffer::BufferRecording::Unrecorded);
+        }
+        moved?;
+        point
+    } else {
+        window_marker_position(&args[1])?
     };
+    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+    if let Some(pos) = pos
+        && let Some(clamped) = clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
+        && let Some(window) = frames
+            .get_mut(fid)
+            .and_then(|frame| frame.find_window_mut(wid))
+    {
+        crate::window::window_markers::set_window_point_with_marker(&mut buffers, window, clamped);
+    }
     // GNU window.c:1929-1933 publishes only the nonselected marker path.
-    if globally_selected != Some(wid) {
+    if !selected {
         eval.gnu_mark_window_redisplay(wid);
     }
-    result
+    Ok(args[1])
 }
 /// `(window-use-time &optional WINDOW)` -> integer.
 #[doc(hidden)]
