@@ -925,6 +925,57 @@ fn positions_can_be_markers() {
 }
 
 #[test]
+fn positions_are_relative_to_the_part_that_was_parsed() {
+    let printed = printed_values(
+        "[11, \"\u{e9}\", 33, 44, [55, 66]]",
+        &[
+            "(progn (fset 'ts-one '(lambda (n)
+                      (and n (list (treesit-node-type n) (treesit-node-start n)
+                                   (treesit-node-end n)))))
+                    (fset 'ts-caps '(lambda (n q &optional beg end)
+                      (mapcar '(lambda (c) (treesit-node-start (cdr c)))
+                              (treesit-query-capture n q beg end))))
+                    (setq ts-a (treesit-node-child (treesit-parser-root-node ts-p) 0)) nil)",
+            "(ts-caps ts-a \"(number) @n\" 15 3)",
+            "(progn (narrow-to-region 6 18)
+                    (list (ts-one (treesit-node-first-child-for-pos ts-a 11))
+                          (ts-one (treesit-node-first-child-for-pos ts-a 11 t))
+                          (ts-one (treesit-node-descendant-for-range ts-a 11 12))
+                          (ts-one (treesit-node-descendant-for-range ts-a 6 9 t))))",
+            "(list (ts-caps ts-a \"(number) @n\" 11 13) (ts-caps ts-a \"(number) @n\" 6 9)
+                   (ts-caps ts-a \"(_) @n\" 6 6))",
+            "(list (ts-caps ts-a '(((number) @n (:match \"3\" @n))))
+                   (ts-caps ts-a '(((number) @n (:match \"5\" @n))))
+                   (ts-caps ts-a '(((number) @n (:equal @n \"33\"))) 11 13))",
+            "(condition-case e (ts-caps ts-a '(((number) @n (:equal @n \"33\"))))
+               (error (cons (car e) (nthcdr 2 e))))",
+            "(progn (setq ts-r (treesit-parser-root-node ts-p)) (widen)
+                    (list (ts-one ts-r)
+                          (ts-one (treesit-node-first-child-for-pos ts-r 2))
+                          (ts-one (treesit-node-first-child-for-pos ts-r 11))
+                          (ts-one (treesit-node-descendant-for-range ts-r 2 3))
+                          (ts-one (treesit-node-descendant-for-range ts-r 2 12))
+                          (ts-one (treesit-node-descendant-for-range ts-r 11 12))))",
+            "(list (ts-caps ts-r \"(number) @n\" 1 3) (ts-caps ts-r \"(number) @n\" 1 12)
+                   (ts-caps ts-r \"(number) @n\" 11 12))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "(2 11 15 20 24)",
+            "((\"number\" 11 13) (\"number\" 11 13) (\"number\" 11 13) (\"string\" 6 9))",
+            "((11) nil (1))",
+            "((11) (20) (11))",
+            "(args-out-of-range 2 4)",
+            "((\"document\" 6 18) (\"string\" 6 9) (\"number\" 11 13) (\"document\" 6 18) nil (\"number\" 11 13))",
+            "(nil (11 15) (11))",
+        ]
+    );
+}
+
+#[test]
 fn lines_and_columns_are_counted_from_the_cache() {
     let cache = "(treesit--linecol-cache)";
     let printed = printed_values(

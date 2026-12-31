@@ -851,19 +851,27 @@ fn treesit_check_position(
     Ok(pos)
 }
 
-fn lisp_pos_to_relative_byte(buf: &Buffer, pos: i64) -> usize {
-    buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos))
-        .saturating_offset_from(buf.accessible_emacs_byte_region().start())
-        .get()
+/// Where POS is in a tree whose text begins at VISIBLE_START.  Negative when
+/// the buffer was widened after the tree was made.
+fn lisp_pos_to_tree_byte(buf: &Buffer, visible_start: EmacsBytePos, pos: i64) -> i64 {
+    let byte = buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos));
+    byte.get() as i64 - visible_start.get() as i64
 }
 
-fn treesit_position_to_relative_byte(
+fn treesit_position_to_tree_byte(
     buffers: &BufferManager,
     buf: &Buffer,
+    visible_start: EmacsBytePos,
     value: Value,
-) -> Result<usize, Flow> {
+) -> Result<i64, Flow> {
     let pos = treesit_check_position(buffers, buf, value)?;
-    Ok(lisp_pos_to_relative_byte(buf, pos))
+    Ok(lisp_pos_to_tree_byte(buf, visible_start, pos))
+}
+
+/// GNU converts such an offset to `uint32_t`, so a negative one is far behind
+/// the end of the tree.
+fn tree_byte_as_unsigned(byte: i64) -> usize {
+    byte as u32 as usize
 }
 
 fn treesit_invalid_range(ranges: Value) -> Flow {
@@ -1091,9 +1099,10 @@ fn sync_included_ranges(
 
 /// GNU `treesit_make_ts_ranges`: the points are dummies.
 fn included_ts_range(buffer: &Buffer, beg: i64, end: i64) -> TSRange {
+    let begv = buffer.accessible_emacs_byte_region().start();
     TSRange {
-        start_byte: lisp_pos_to_relative_byte(buffer, beg),
-        end_byte: lisp_pos_to_relative_byte(buffer, end),
+        start_byte: tree_byte_as_unsigned(lisp_pos_to_tree_byte(buffer, begv, beg)),
+        end_byte: tree_byte_as_unsigned(lisp_pos_to_tree_byte(buffer, begv, end)),
         start_point: Point { row: 0, column: 0 },
         end_point: Point { row: 0, column: 0 },
     }
@@ -1321,6 +1330,7 @@ fn expand_patterns(patterns: &[Value], mode: SymbolMode) -> Result<String, Flow>
 fn query_range_bytes(
     buffers: &BufferManager,
     buf: &Buffer,
+    visible_start: EmacsBytePos,
     args: &[Value],
     beg_index: usize,
     end_index: usize,
@@ -1334,9 +1344,11 @@ fn query_range_bytes(
     if beg.is_nil() || end.is_nil() {
         return Ok(None);
     }
-    let start = treesit_position_to_relative_byte(buffers, buf, beg)?;
-    let finish = treesit_position_to_relative_byte(buffers, buf, end)?;
-    Ok(Some(start..finish))
+    let start = treesit_position_to_tree_byte(buffers, buf, visible_start, beg)?;
+    let finish = treesit_position_to_tree_byte(buffers, buf, visible_start, end)?;
+    Ok(Some(
+        tree_byte_as_unsigned(start)..tree_byte_as_unsigned(finish),
+    ))
 }
 
 fn changed_ranges_to_lisp(
@@ -2994,8 +3006,11 @@ pub fn builtin_treesit_node_descendant_for_range(
         .buffers
         .get(parser.orig_buffer_id())
         .ok_or_else(|| node_buffer_killed_error(args[0]))?;
-    let start_byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[1])?;
-    let end_byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[2])?;
+    let visible_start = parser_visible_start(parser).ok_or_else(|| node_outdated_error(args[0]))?;
+    let start = treesit_position_to_tree_byte(&eval.edit.buffers, buf, visible_start, args[1])?;
+    let end = treesit_position_to_tree_byte(&eval.edit.buffers, buf, visible_start, args[2])?;
+    let start_byte = tree_byte_as_unsigned(start);
+    let end_byte = tree_byte_as_unsigned(end);
     let named = args.get(3).is_some_and(|value| !value.is_nil());
     let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
     let descendant = if named {
@@ -3099,7 +3114,9 @@ pub fn builtin_treesit_node_first_child_for_pos(
         .buffers
         .get(parser.orig_buffer_id())
         .ok_or_else(|| node_buffer_killed_error(args[0]))?;
-    let byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[1])?;
+    let visible_start = parser_visible_start(parser).ok_or_else(|| node_outdated_error(args[0]))?;
+    let byte = treesit_position_to_tree_byte(&eval.edit.buffers, buf, visible_start, args[1])?;
+    let byte = byte.max(0) as usize;
     let named = args.get(2).is_some_and(|value| !value.is_nil());
     let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
     let child = if named {
@@ -3731,9 +3748,7 @@ fn query_predicate_capture_text(
 ) -> Result<LispString, Flow> {
     let capture = query_predicate_capture(query_match, capture_index, capture_names)?;
     let node = unsafe { tree_sitter::Node::from_raw(capture.node) };
-    source
-        .slice(node.start_byte(), node.end_byte())
-        .ok_or_else(|| treesit_query_error("Captured node falls outside the parser source"))
+    source.slice(node.start_byte(), node.end_byte())
 }
 
 /// The text a predicate compares: the parser's buffer plus the visible-window
@@ -3746,19 +3761,26 @@ struct QueryPredicateSource<'a> {
 
 impl QueryPredicateSource<'_> {
     #[doc(hidden)]
-    pub fn slice(&self, start: usize, end: usize) -> Option<LispString> {
-        let start = self.visible_start.get().checked_add(start)?;
-        let end = self.visible_start.get().checked_add(end)?;
-        if start > end || end > self.buffer.full_emacs_byte_range().end().get() {
-            return None;
+    pub fn slice(&self, start: usize, end: usize) -> Result<LispString, Flow> {
+        let accessible = self.buffer.accessible_emacs_byte_range();
+        let from = self.visible_start.get().saturating_add(start);
+        let to = self.visible_start.get().saturating_add(end);
+        if from > to || from < accessible.start().get() || to > accessible.end().get() {
+            return Err(signal(
+                LispCondition::ArgsOutOfRange,
+                vec![
+                    Value::make_buffer(self.buffer.id()),
+                    byte_offset_to_lisp_pos(self.buffer, self.visible_start, start),
+                    byte_offset_to_lisp_pos(self.buffer, self.visible_start, end),
+                ],
+            ));
         }
-        Some(
-            self.buffer
-                .buffer_substring_lisp_string_no_properties_range(EmacsByteRange::new(
-                    EmacsBytePos::new(start),
-                    EmacsBytePos::new(end),
-                )),
-        )
+        Ok(self
+            .buffer
+            .buffer_substring_lisp_string_no_properties_range(EmacsByteRange::new(
+                EmacsBytePos::new(from),
+                EmacsBytePos::new(to),
+            )))
     }
 }
 
@@ -4063,7 +4085,9 @@ pub fn builtin_treesit_query_capture(
                     vec![Value::string("Parser buffer has been killed")],
                 )
             })?;
-        query_range_bytes(&eval.edit.buffers, buf, &args, 2, 3)?
+        let visible_start =
+            parser_visible_start(parser).ok_or_else(|| treesit_parse_error(input.parser_value))?;
+        query_range_bytes(&eval.edit.buffers, buf, visible_start, &args, 2, 3)?
     };
     if byte_range
         .as_ref()
@@ -4118,12 +4142,7 @@ pub fn builtin_treesit_query_capture(
             predicates,
             raw_matches,
             parser.orig_buffer_id(),
-            eval.edit
-                .buffers
-                .get(parser.orig_buffer_id())
-                .expect("parser buffer checked above")
-                .accessible_emacs_byte_range()
-                .start(),
+            parser_visible_start(parser).ok_or_else(|| treesit_parse_error(input.parser_value))?,
         )
     };
 

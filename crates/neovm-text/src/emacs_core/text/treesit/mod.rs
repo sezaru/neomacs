@@ -711,9 +711,9 @@ impl RawQueryCursor {
                 .map_err(|_| "tree-sitter query range exceeds 32-bit byte offsets")?;
             let end = u32::try_from(range.end)
                 .map_err(|_| "tree-sitter query range exceeds 32-bit byte offsets")?;
-            if !unsafe { ffi::ts_query_cursor_set_byte_range(cursor.raw.as_ptr(), start, end) } {
-                return Err("invalid tree-sitter query byte range");
-            }
+            // An end before the start leaves the cursor without a range, and
+            // GNU searches the whole node then.
+            unsafe { ffi::ts_query_cursor_set_byte_range(cursor.raw.as_ptr(), start, end) };
         }
         unsafe { ffi::ts_query_cursor_exec(cursor.raw.as_ptr(), query.as_ptr(), node) };
         Ok(cursor)
