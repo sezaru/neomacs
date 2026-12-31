@@ -79,13 +79,15 @@ cfg_select! {
         // jemalloc reads this symbol before main. Two arenas for the main and
         // render workloads; _RJEM_MALLOC_CONF still overrides these defaults.
         //
-        // Decay is DEFERRED (jemalloc's stock 10s), not immediate: with
+        // Decay is DEFERRED, not immediate: with
         // decay 0 the pdump-load/startup churn issued 157 madvise
         // (MADV_DONTNEED) calls discarding 20.6 MiB that startup promptly
         // re-touched — ~1.4K extra minor faults per launch (measured
         // 11,200 -> ~9,780 with purging deferred). Startup's transient peak
         // is bounded by the explicit one-shot purge in
-        // `jemalloc_release_startup_slack` once the evaluator is up.
+        // `jemalloc_release_startup_slack` once the evaluator is up. Two
+        // seconds outlast the pause between two commands. The second, "muzzy"
+        // stage is off: its pages count as used until the system runs short.
         //
         // Slabs are 16 pages for every small size class. At the stock sizes a
         // bignum loop's limb vectors (malachite's) emptied and refilled slabs
@@ -101,7 +103,7 @@ cfg_select! {
         #[unsafe(export_name = "_rjem_malloc_conf")]
         pub static JEMALLOC_CONFIG: Option<&'static libc::c_char> = Some(unsafe {
             JemallocConfigPointer {
-                byte: &b"dirty_decay_ms:10000,muzzy_decay_ms:10000,narenas:2,slab_sizes:1-4096:16\0"[0],
+                byte: &b"dirty_decay_ms:2000,muzzy_decay_ms:0,narenas:2,slab_sizes:1-4096:16\0"[0],
             }
             .c_char
         });
