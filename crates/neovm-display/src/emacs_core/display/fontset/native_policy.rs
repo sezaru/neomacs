@@ -92,9 +92,22 @@ pub enum FontsetRenderingEntry {
     ExplicitNone,
 }
 
+/// One font of a chain. An addition to a fontset makes a new chain for every
+/// one it touches, and they all hold the same entries.
+#[derive(Clone, Debug)]
+pub(super) struct StoredFontsetEntry(Arc<EntryViews>);
+
+impl PartialEq for StoredFontsetEntry {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for StoredFontsetEntry {}
+
 /// The original and detached views can only be constructed together.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct StoredFontsetEntry {
+#[derive(Debug, PartialEq, Eq)]
+struct EntryViews {
     original: FontSpecEntry,
     rendering: FontsetRenderingEntry,
     /// Canonical `FontRepertory::Charset` symbol captured on the owner thread
@@ -129,25 +142,25 @@ impl From<FontSpecEntry> for StoredFontsetEntry {
             }
             FontSpecEntry::ExplicitNone => FontsetRenderingEntry::ExplicitNone,
         };
-        Self {
+        Self(Arc::new(EntryViews {
             original,
             rendering,
             canonical_repertory,
-        }
+        }))
     }
 }
 
 impl StoredFontsetEntry {
     pub(super) fn original(&self) -> &FontSpecEntry {
-        &self.original
+        &self.0.original
     }
 
     fn rendering(&self) -> &FontsetRenderingEntry {
-        &self.rendering
+        &self.0.rendering
     }
 
     fn canonical_repertory(&self) -> Option<SymId> {
-        self.canonical_repertory
+        self.0.canonical_repertory
     }
 }
 
@@ -483,7 +496,7 @@ impl SharedFontsetEntries {
         self.0
             .entries
             .iter()
-            .map(|entry| entry.original.clone())
+            .map(|entry| entry.original().clone())
             .collect()
     }
 }

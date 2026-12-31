@@ -59,6 +59,29 @@ fn shared_capture_preserves_long_specific_and_fallback_chains() {
     assert_eq!(names[159], Some("fallback-79"));
 }
 
+/// A font put in front of every script makes a new chain for each of them.
+#[test]
+fn chains_share_the_font_added_to_all_of_them() {
+    let mut data = FontsetData::default();
+    for (code, name) in [('α', "greek"), ('я', "cyrillic")] {
+        data.update_target(
+            FontsetTarget::Range(code as u32, code as u32),
+            family_entry(name),
+            FontsetAddMode::Append,
+        );
+    }
+    data.update_target(
+        FontsetTarget::Range(0x300, 0x4ff),
+        family_entry("both"),
+        FontsetAddMode::Prepend,
+    );
+    let greek = data.raw_specific_entries('α' as u32);
+    let cyrillic = data.raw_specific_entries('я' as u32);
+    assert_eq!((greek.len(), cyrillic.len()), (2, 2));
+    assert!(Arc::ptr_eq(&greek[0].0, &cyrillic[0].0));
+    assert_ne!(greek[1], cyrillic[1]);
+}
+
 #[test]
 fn shared_capture_exposes_stop_after_more_than_thirty_two_entries() {
     let mut data = FontsetData::default();
