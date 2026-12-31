@@ -289,23 +289,22 @@ fn replace_range<H: crate::emacs_core::edit_host::EditHost>(
     let longer = replacement
         .schars()
         .saturating_sub(replaced.char_len().get());
-    let kept = (properties == ReplacementProperties::OfReplaced)
-        .then(|| {
-            let buf = host.edit_and_vars().0.buffers.get(buffer_id)?;
-            if buf.text_props_is_empty() {
-                return None;
-            }
-            let from = buf.char_pos_to_emacs_byte_pos_clamped(
-                replaced.char_start().add_len(CharLen::new(shorter)),
-            );
-            Some(
-                buf.text_props_slice_emacs_byte_range(EmacsByteRange::new(
+    let kept =
+        (properties == ReplacementProperties::OfReplaced)
+            .then(|| {
+                let buf = host.edit_and_vars().0.buffers.get(buffer_id)?;
+                if buf.text_props_is_empty() {
+                    return None;
+                }
+                let from = buf.char_pos_to_emacs_byte_pos_clamped(
+                    replaced.char_start().add_len(CharLen::new(shorter)),
+                );
+                Some(buf.text_props_slice_emacs_byte_range(EmacsByteRange::new(
                     from,
                     replaced.byte_end(),
-                )),
-            )
-        })
-        .flatten();
+                )))
+            })
+            .flatten();
     let new_extent = prepared
         .lease(&mut host.edit_and_vars().0.buffers)
         .and_then(|lease| lease.replace(replacement))
@@ -3195,6 +3194,7 @@ pub(crate) fn erase_buffer_impl<'a, Vars: EditVariableRead<'a>>(
     if let Some(buf) = buffers.get_mut(current_id) {
         buf.set_buffer_local("buffer-saved-size", Value::fixnum(0));
     }
+    let _ = buffers.set_buffer_last_window_start(current_id, LispCharPos1::ONE);
     let _ = buffers.goto_buffer_emacs_byte_pos(current_id, EmacsBytePos::new(0));
     Ok(Value::NIL)
 }

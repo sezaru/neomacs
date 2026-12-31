@@ -83,6 +83,10 @@ fn erase_buffer_widens_before_deleting_current_contents() {
         let buf = buffers.get_mut(current).expect("buffer");
         buf.narrow_to_emacs_byte_range(neovm_edit::buffer::EmacsByteRange::from_usize(2, 4));
         buf.goto_emacs_byte_pos(neovm_edit::buffer::EmacsBytePos::new(4));
+        neovm_edit::test_support::authority::set_last_window_start_for_test(
+            buf,
+            neovm_edit::buffer::LispCharPos1::new(3),
+        );
     }
 
     let permit = neovm_edit::buffer::ModificationPermit::fixture(current);
@@ -100,6 +104,10 @@ fn erase_buffer_widens_before_deleting_current_contents() {
 
     let buf = buffers.get(current).expect("buffer after erase");
     assert_eq!(buf.buffer_string(), "");
+    assert_eq!(
+        buf.last_window_start_for_test(),
+        neovm_edit::buffer::LispCharPos1::ONE
+    );
     assert_eq!(buf.accessible_char_len().get(), 0);
     assert_eq!(buf.point_emacs_byte_pos().get(), 0);
     assert_eq!(buf.point_min_emacs_byte_pos().get(), 0);
