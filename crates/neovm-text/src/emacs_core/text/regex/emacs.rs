@@ -5340,7 +5340,7 @@ impl WordBoundaryLookup {
         default_result
     }
 
-    fn script_at_emacs(&self, c: emacs_char::EmacsChar) -> Value {
+    pub(crate) fn script_at_emacs(&self, c: emacs_char::EmacsChar) -> Value {
         self.char_script_table
             .and_then(|table| {
                 crate::emacs_core::chartable::ct_lookup_with_symbols(
@@ -5390,11 +5390,27 @@ impl WordBoundaryLookup {
         &self,
         c1: emacs_char::EmacsChar,
         c2: emacs_char::EmacsChar,
-        syntax: &BufferSyntaxLookup,
+        category_table: impl FnOnce() -> Option<Value>,
+    ) -> bool {
+        self.boundary_between_scripts(
+            (c1, self.script_at_emacs(c1)),
+            (c2, self.script_at_emacs(c2)),
+            category_table,
+        )
+    }
+
+    /// [`Self::boundary_between_emacs_characters`] for characters whose scripts
+    /// the caller has already looked up.
+    #[inline]
+    pub(crate) fn boundary_between_scripts(
+        &self,
+        (c1, script1): (emacs_char::EmacsChar, Value),
+        (c2, script2): (emacs_char::EmacsChar, Value),
+        category_table: impl FnOnce() -> Option<Value>,
     ) -> bool {
         let same_script = neovm_value::value::eq_value_swp(
-            &self.script_at_emacs(c1),
-            &self.script_at_emacs(c2),
+            &script1,
+            &script2,
             self.symbol_mode == SymbolMode::Positioned,
         );
         let mut categories = if same_script {
@@ -5406,7 +5422,7 @@ impl WordBoundaryLookup {
         if !categories.is_cons() {
             return default_result;
         }
-        let Some(table) = syntax.category_table else {
+        let Some(table) = category_table() else {
             return default_result;
         };
         let set1 = crate::emacs_core::chartable::ct_lookup_with_symbols(
@@ -5904,7 +5920,7 @@ impl SyntaxLookup for BufferSyntaxLookup {
         (c1.code() >= 0x100 || c2.code() >= 0x100)
             && self
                 .word_boundary
-                .boundary_between_emacs_characters(c1, c2, self)
+                .boundary_between_emacs_characters(c1, c2, || self.category_table)
     }
 
     fn char_syntax(&self, c: char) -> SyntaxClass {

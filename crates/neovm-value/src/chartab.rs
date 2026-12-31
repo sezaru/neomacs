@@ -886,6 +886,24 @@ fn ct_lookup_ascii_cached(root: &crate::tagged::header::CharTableObj, ch: i64) -
     }
 }
 
+/// Whether `table`, its default and all its parents say nothing about any ASCII
+/// character. False for tables where some of them may have a value.
+pub fn ct_is_empty_for_ascii(table: &Value) -> bool {
+    let mut held = *table;
+    loop {
+        let parent = {
+            let Some(obj) = held.as_char_table_obj() else {
+                return true;
+            };
+            if !obj.ascii.get().is_nil() || !obj.defalt.get().is_nil() {
+                return false;
+            }
+            obj.parent.get()
+        };
+        held = parent;
+    }
+}
+
 /// Batch form of [`ct_lookup_ascii_cached`] for the 128 ASCII codes: fill
 /// `out[cp]` with exactly the raw value `ct_lookup (table, cp)` resolves, in
 /// one walk of the ascii-slot/default/parent chain (GNU

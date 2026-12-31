@@ -162,3 +162,52 @@ const EMACS_CHARACTER_CODES_FORM: &str = r#"(mapcar (lambda (shape)
       (list (list t (unibyte-string #x80 ?a) #x3fff80)
             (list nil (string-to-multibyte (unibyte-string #x80 ?a)) #x3fff80)
             (list nil (string #x110000 ?a) #x110000)))"#;
+
+#[test]
+fn word_motion_counts_escapes_when_asked_to() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(progn
+  (defalias 'word-step
+    (lambda (from limit) (if (< limit from) (1- from) (1+ from))))
+  (format "%S" (mapcar
+   (lambda (case)
+     (with-temp-buffer
+       (let ((words-include-escapes (car case))
+             (find-word-boundary-function-table
+              (if (nth 1 case)
+                  (let ((table (make-char-table nil)))
+                    (set-char-table-range table ?\\ 'word-step)
+                    (set-char-table-range table ?a 'ignore)
+                    table)
+                find-word-boundary-function-table))
+             (syntax (make-syntax-table))
+             forward backward)
+         (modify-syntax-entry ?\\ "\\" syntax)
+         (modify-syntax-entry ?% "/" syntax)
+         (modify-syntax-entry ?- "." syntax)
+         (set-syntax-table syntax)
+         (insert "\\emph{ab} a\\-B \\\\ %x é\\ü 1")
+         (goto-char (point-min))
+         (while (forward-word 1) (push (point) forward))
+         (while (backward-word 1) (push (point) backward))
+         (goto-char (point-min))
+         (capitalize-word 1)
+         (list (nreverse forward) (nreverse backward)
+               (buffer-substring 1 (point))
+               (progn (goto-char 1) (re-search-forward "\\w+") (match-string 0))))))
+   '((nil nil) (t nil) (nil t) (t t)))))"#,
+        )
+        .expect("word motion");
+    assert_eq!(
+        result.as_utf8_str(),
+        Some(concat!(
+            r#"(((6 9 12 15 21 23 25 27) (26 24 22 20 14 11 7 2) "\\Emph" "Emph") "#,
+            r#"((6 9 13 15 18 21 25 27) (26 22 19 16 14 11 7 1) "\\Emph" "Emph") "#,
+            r#"((6 8 9 12 15 21 23 25 27) (26 24 22 20 14 11 7 2) "\\Emph" "Emph") "#,
+            r#"((2 6 8 9 12 13 15 17 18 21 25 27) (26 22 19 16 14 11 7 1) "\\" "emph"))"#,
+        ))
+    );
+}

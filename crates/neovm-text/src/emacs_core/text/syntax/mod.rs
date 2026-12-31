@@ -19,7 +19,7 @@ use super::text_host::TextHost;
 use neovm_edit::buffer::buffer::DirectSyntaxScan;
 use neovm_edit::buffer::{
     Buffer, BufferManager, CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, LispCharPos1,
-    TextPropertyTable,
+    TextPositionAnchor, TextPropertyTable,
 };
 use neovm_edit::emacs_core::edit_host::EditVariableRead;
 use neovm_edit::emacs_core::textprop::CharPropertyResolver;
@@ -937,6 +937,7 @@ pub(crate) fn forward_word(buf: &Buffer, table: &SyntaxTable, count: i64) -> Ema
         WordEscapes::default(),
     )
     .0
+    .emacs_byte_pos()
 }
 
 /// On-demand syntax-char accessor over a buffer.
@@ -1134,6 +1135,18 @@ impl<'a> BufferChars<'a> {
         Some(idx - skipped)
     }
 
+    /// Where character `idx` begins, without a conversion when the scan has
+    /// just read it or the one before it.
+    fn anchor_at(&self, idx: usize) -> TextPositionAnchor {
+        let char_pos = offset_char_pos(self.base_char, idx);
+        let byte_pos = match self.cursor {
+            Some((read, byte, _)) if idx == read => byte,
+            Some((read, byte, width)) if idx == read + 1 => byte.add_len(width),
+            _ => buffer_char_to_emacs_byte_pos(self.buf, char_pos),
+        };
+        TextPositionAnchor::new(char_pos, byte_pos)
+    }
+
     #[inline(never)]
     fn char_at_outlined(&mut self, idx: usize) -> EmacsChar {
         // For a forward step (or re-read of the same char) advance the byte
@@ -1326,33 +1339,26 @@ pub fn forward_word_with_options(
     props: SyntaxProperties<'_>,
     boundaries: super::regex_emacs::WordBoundaryLookup,
     escapes: WordEscapes,
-) -> (EmacsBytePos, bool) {
+) -> (TextPositionAnchor, bool) {
     // Per-scan syntax-table property cache (GNU gl_state); one
     // interval lookup per property RUN instead of per character.
     let prop_cache = SyntaxPropRange::new(props);
     let prop_cache = &prop_cache;
-    let category_table = super::category::active_category_table_for_buffer(Some(buf)).ok();
-    let boundary_syntax = super::regex_emacs::BufferSyntaxLookup {
-        syntax_table: *table,
-        category_table,
-        word_boundary: boundaries,
-        case_table: super::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(
-            buf,
-            boundaries.symbol_mode(),
-        ),
-    };
+    let categories = || super::category::active_category_table_for_buffer(Some(buf)).ok();
 
     if count < 0 {
         return backward_word_with_options(buf, table, -count, props, boundaries, escapes);
     }
 
-    let accessible_bytes = buf.accessible_emacs_byte_region();
     let accessible_chars = buf.accessible_char_region();
     let mut chars = BufferChars::new(buf, accessible_chars.start());
     let accessible_char_start = accessible_chars.start().get();
     let accessible_len = accessible_chars.len().get();
-    let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(buf.point_emacs_byte_pos()))
-        .saturating_sub(accessible_char_start);
+    let mut idx = buf
+        .point_char_pos()
+        .get()
+        .clamp(accessible_char_start, accessible_chars.end().get())
+        - accessible_char_start;
 
     for _ in 0..count {
         // Skip non-word characters
@@ -1371,8 +1377,7 @@ pub fn forward_word_with_options(
             idx += 1;
         }
         if idx == accessible_len {
-            let abs_char = offset_char_pos(accessible_chars.start(), idx);
-            return (buffer_char_to_emacs_byte_pos(buf, abs_char), false);
+            return (chars.anchor_at(idx), false);
         }
         // Skip word characters
         let mut adjacent = None;
@@ -1390,19 +1395,18 @@ pub fn forward_word_with_options(
             ) {
                 break;
             }
+            let reached = (ch, boundaries.script_at_emacs(ch));
             if let Some(adjacent) = adjacent
-                && boundaries.boundary_between_emacs_characters(adjacent, ch, &boundary_syntax)
+                && boundaries.boundary_between_scripts(adjacent, reached, categories)
             {
                 break;
             }
-            adjacent = Some(ch);
+            adjacent = Some(reached);
             idx += 1;
         }
     }
 
-    // Convert char index back to byte position (absolute).
-    let abs_char = offset_char_pos(accessible_chars.start(), idx);
-    (buffer_char_to_emacs_byte_pos(buf, abs_char), true)
+    (chars.anchor_at(idx), true)
 }
 
 #[cfg(test)]
@@ -1417,6 +1421,7 @@ pub(crate) fn backward_word(buf: &Buffer, table: &SyntaxTable, count: i64) -> Em
         WordEscapes::default(),
     )
     .0
+    .emacs_byte_pos()
 }
 
 /// Whether `find-word-boundary-function-table` has any binding (i.e. some mode
@@ -1424,7 +1429,8 @@ pub(crate) fn backward_word(buf: &Buffer, table: &SyntaxTable, count: i64) -> Em
 /// common case) word motion uses the plain syntax scan unchanged.
 #[doc(hidden)]
 pub fn word_boundary_table_active(table: &Value, mode: neovm_value::tagged::SymbolMode) -> bool {
-    if !super::chartable::is_char_table(table) {
+    if !super::chartable::is_char_table(table) || neovm_value::chartab::ct_is_empty_for_ascii(table)
+    {
         return false;
     }
     // Probe a few representative word constituents; subword/superword install
@@ -1440,9 +1446,10 @@ pub fn word_boundary_table_active(table: &Value, mode: neovm_value::tagged::Symb
 /// Move over `count` words honoring `find-word-boundary-function-table`
 /// (GNU `scan_words`, syntax.c): after locating the character that begins (or,
 /// going backward, ends) the next word, if that character has a bound boundary
-/// function call it with (pos, limit) and jump to the returned boundary;
-/// otherwise fall back to a one-word syntax scan. Returns the destination byte
-/// position and whether all `count` motions completed.
+/// function call it with (pos, limit) and jump to the returned boundary, or
+/// over that one character when it returns none; otherwise fall back to a
+/// one-word syntax scan. Returns the destination
+/// and whether all `count` motions completed.
 /// `honor` rather than a snapshot: the boundary callback below is arbitrary
 /// Lisp, so each probe takes its own [`SyntaxProperties::for_scan`] snapshot,
 /// just as it already builds its own property-run cache.
@@ -1452,14 +1459,15 @@ pub fn word_motion_with_table<H: TextHost>(
     count: i64,
     honor: bool,
     wbtable: Value,
-) -> (EmacsBytePos, bool) {
+) -> Result<(TextPositionAnchor, bool), Flow> {
     let symbol_mode = eval.symbol_mode();
+    let boundaries = super::regex_emacs::current_word_boundary_lookup(eval);
     let forward = count > 0;
     let n = count.unsigned_abs();
     let mut completed = true;
     let current_id = match eval.buffers().current_buffer_id() {
         Some(id) => id,
-        None => return (EmacsBytePos::new(0), false),
+        None => return Ok((TextPositionAnchor::ZERO, false)),
     };
 
     let escapes = WordEscapes::for_context(eval);
@@ -1479,7 +1487,7 @@ pub fn word_motion_with_table<H: TextHost>(
             let prop_cache = &prop_cache;
             let buf = match eval.buffers().get(current_id) {
                 Some(b) => b,
-                None => return (EmacsBytePos::new(0), false),
+                None => return Ok((TextPositionAnchor::ZERO, false)),
             };
             let table = SyntaxTable::for_buffer(buf);
             let acc_chars = buf.accessible_char_region();
@@ -1559,37 +1567,28 @@ pub fn word_motion_with_table<H: TextHost>(
         )
         .map(|(v, _, _)| v)
         .unwrap_or(Value::NIL);
-        let mut handled = false;
         let callable = match func.as_symbol_id(symbol_mode) {
             Some(id) => eval.variables().obarray().fboundp_id(id),
             None => eval.subr_is_callable_function_value(&func),
         };
-        if callable
-            && let Ok(result) =
-                eval.funcall_general(func, &[Value::fixnum(pos1), Value::fixnum(limit1)])
-            && let ValueKind::Fixnum(new_pos1) = result.kind()
-        {
-            let valid = if forward {
-                new_pos1 > pos1 && new_pos1 <= limit1
-            } else {
-                new_pos1 < pos1 && new_pos1 >= limit1
+        if callable {
+            let result =
+                eval.funcall_general(func, &[Value::fixnum(pos1), Value::fixnum(limit1)])?;
+            let reached = match result.kind() {
+                ValueKind::Fixnum(end1) if forward && end1 > pos1 && end1 <= limit1 => end1,
+                ValueKind::Fixnum(end1) if !forward && end1 < pos1 && end1 >= limit1 => end1,
+                _ => pos1 + i64::from(forward),
             };
-            if valid {
-                let zero_based = (new_pos1 - 1).max(0) as usize;
-                let byte = {
-                    let buf = eval.buffers().get(current_id).expect("buffer");
-                    buffer_char_to_emacs_byte_pos(buf, CharPos0::new(zero_based))
-                };
-                let _ = eval
-                    .buffers_view_mut()
-                    .goto_buffer_emacs_byte_pos(current_id, byte);
-                handled = true;
-            }
-        }
-
-        if !handled {
+            let Some(buf) = eval.buffers().get(current_id) else {
+                return Ok((TextPositionAnchor::ZERO, false));
+            };
+            let byte = buffer_char_to_emacs_byte_pos(buf, CharPos0::new((reached - 1) as usize));
+            let _ = eval
+                .buffers_view_mut()
+                .goto_buffer_emacs_byte_pos(current_id, byte);
+        } else {
             // Plain syntax scan of a single word from the current point.
-            let (byte, ok) = {
+            let (end, ok) = {
                 let props = SyntaxProperties::for_scan_with_symbols(
                     honor,
                     eval.variables(),
@@ -1609,7 +1608,7 @@ pub fn word_motion_with_table<H: TextHost>(
             };
             let _ = eval
                 .buffers_view_mut()
-                .goto_buffer_emacs_byte_pos(current_id, byte);
+                .goto_buffer_emacs_byte_pos(current_id, end.emacs_byte_pos());
             if !ok {
                 completed = false;
                 break;
@@ -1617,12 +1616,11 @@ pub fn word_motion_with_table<H: TextHost>(
         }
     }
 
-    let byte = eval
+    let end = eval
         .buffers()
         .get(current_id)
-        .map(|b| b.point_emacs_byte_pos())
-        .unwrap_or(EmacsBytePos::new(0));
-    (byte, completed)
+        .map_or(TextPositionAnchor::ZERO, |b| b.point_anchor());
+    Ok((end, completed))
 }
 
 /// Compute where `forward-word`/`backward-word` over `count` words would land,
@@ -1642,7 +1640,8 @@ pub fn forward_word_destination<H: TextHost>(
         let current_id = eval.buffers().current_buffer_id();
         let saved =
             current_id.and_then(|id| eval.buffers().get(id).map(|b| b.point_emacs_byte_pos()));
-        let (dest, _) = word_motion_with_table(eval, count, honor, wbtable);
+        let dest = word_motion_with_table(eval, count, honor, wbtable)
+            .map_or(EmacsBytePos::ZERO, |(dest, _)| dest.emacs_byte_pos());
         // word_motion_with_table moves point as it scans; restore it.
         if let (Some(id), Some(saved)) = (current_id, saved) {
             let _ = eval
@@ -1671,6 +1670,7 @@ pub fn forward_word_destination<H: TextHost>(
             WordEscapes::for_context(eval),
         )
         .0
+        .emacs_byte_pos()
     }
 }
 
@@ -1681,32 +1681,25 @@ fn backward_word_with_options(
     props: SyntaxProperties<'_>,
     boundaries: super::regex_emacs::WordBoundaryLookup,
     escapes: WordEscapes,
-) -> (EmacsBytePos, bool) {
+) -> (TextPositionAnchor, bool) {
     // Per-scan syntax-table property cache (GNU gl_state); one
     // interval lookup per property RUN instead of per character.
     let prop_cache = SyntaxPropRange::new(props);
     let prop_cache = &prop_cache;
-    let category_table = super::category::active_category_table_for_buffer(Some(buf)).ok();
-    let boundary_syntax = super::regex_emacs::BufferSyntaxLookup {
-        syntax_table: *table,
-        category_table,
-        word_boundary: boundaries,
-        case_table: super::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(
-            buf,
-            boundaries.symbol_mode(),
-        ),
-    };
+    let categories = || super::category::active_category_table_for_buffer(Some(buf)).ok();
 
     if count < 0 {
         return forward_word_with_options(buf, table, -count, props, boundaries, escapes);
     }
 
-    let accessible_bytes = buf.accessible_emacs_byte_region();
     let accessible_chars = buf.accessible_char_region();
     let mut chars = BufferChars::new(buf, accessible_chars.start());
     let accessible_char_start = accessible_chars.start().get();
-    let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(buf.point_emacs_byte_pos()))
-        .saturating_sub(accessible_char_start);
+    let mut idx = buf
+        .point_char_pos()
+        .get()
+        .clamp(accessible_char_start, accessible_chars.end().get())
+        - accessible_char_start;
 
     for _ in 0..count {
         // Skip non-word characters backward
@@ -1725,8 +1718,7 @@ fn backward_word_with_options(
             idx -= 1;
         }
         if idx == 0 {
-            let abs_char = offset_char_pos(accessible_chars.start(), idx);
-            return (buffer_char_to_emacs_byte_pos(buf, abs_char), false);
+            return (chars.anchor_at(idx), false);
         }
         // Skip word characters backward
         let mut adjacent = None;
@@ -1744,18 +1736,18 @@ fn backward_word_with_options(
             ) {
                 break;
             }
+            let reached = (ch, boundaries.script_at_emacs(ch));
             if let Some(adjacent) = adjacent
-                && boundaries.boundary_between_emacs_characters(ch, adjacent, &boundary_syntax)
+                && boundaries.boundary_between_scripts(reached, adjacent, categories)
             {
                 break;
             }
-            adjacent = Some(ch);
+            adjacent = Some(reached);
             idx -= 1;
         }
     }
 
-    let abs_char = offset_char_pos(accessible_chars.start(), idx);
-    (buffer_char_to_emacs_byte_pos(buf, abs_char), true)
+    (chars.anchor_at(idx), true)
 }
 
 #[cfg(test)]
