@@ -752,9 +752,20 @@ impl MinibufferInvocationRestoration {
         // so this final step is distinct from configuration restoration.
         if let Some(calling_frame) = self.calling_frame
             && eval.frame_manager().get(calling_frame.0).is_some()
+            && eval
+                .frame_manager()
+                .selected_frame()
+                .is_none_or(|frame| frame.id != calling_frame.0)
         {
-            super::redisplay::publish_frame_switch(eval, calling_frame.0);
-            let _ = eval.frame_manager_mut().select_frame(calling_frame.0);
+            let select = if eval.obarray().fboundp("select-frame-set-input-focus") {
+                "select-frame-set-input-focus"
+            } else {
+                "select-frame"
+            };
+            eval.apply(
+                Value::symbol(select),
+                vec![Value::make_frame(calling_frame.0.0)],
+            )?;
         }
         crate::emacs_core::frame::sync_gui_frame_focus_redirects(eval)
     }

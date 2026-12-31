@@ -225,6 +225,7 @@ pub(crate) fn restore_minibuffer_window_in_state(
         minibuffer_selected_window,
         active_minibuffer_window,
         saved,
+        saved.calling_frame.0,
     );
     window_restore
 }
@@ -234,6 +235,7 @@ pub(crate) fn restore_minibuffer_selection_in_state(
     minibuffer_selected_window: &mut Option<neovm_edit::emacs_core::display_metrics::WindowId>,
     active_minibuffer_window: &mut Option<neovm_edit::emacs_core::display_metrics::WindowId>,
     saved: ActiveMinibufferWindowState,
+    resumed_frame: neovm_value::display_vocab::FrameId,
 ) {
     if let Some(frame) = frames.get_mut(saved.minibuffer_frame.0) {
         let _ = frame.select_window(saved.previous_minibuffer_frame_selected_window);
@@ -241,12 +243,12 @@ pub(crate) fn restore_minibuffer_selection_in_state(
     if let Some(frame) = frames.get_mut(saved.calling_frame.0) {
         let _ = frame.select_window(saved.calling_selected_window);
     }
-    if frames.get(saved.calling_frame.0).is_some()
+    if frames.get(resumed_frame).is_some()
         && frames
             .selected_frame()
-            .is_none_or(|frame| frame.id != saved.calling_frame.0)
+            .is_none_or(|frame| frame.id != resumed_frame)
     {
-        let _ = frames.select_frame(saved.calling_frame.0);
+        let _ = frames.select_frame(resumed_frame);
     }
     *minibuffer_selected_window = saved.previous_minibuffer_selected_window;
     *active_minibuffer_window = saved.previous_active_minibuffer_window;
@@ -308,14 +310,23 @@ pub(crate) fn teardown_expired_minibuffer_phased(
 
 pub(crate) fn unwind_minibuffer_session(
     shared: &mut crate::emacs_core::eval::Context,
-    state: MinibufferSessionUnwind,
+    mut state: MinibufferSessionUnwind,
 ) -> EvalResult {
-    let restored_calling_selection = state.active_window_state;
     let exit_hook_result = match shared.run_hook_if_bound("minibuffer-exit-hook").kinded() {
         Ok(value) => Ok(value),
         Err(FlowKind::Signal(_)) => Ok(Value::NIL),
         Err(flow) => Err(Flow::from_kind(flow)),
     };
+
+    // The hook may have selected another frame, which takes the minibuffer.
+    if let Some(saved) = &mut state.active_window_state
+        && let Some(window) = *shared.active_minibuffer_window()
+        && window != saved.minibuffer_window_id
+        && let Some(to) = shared.minibuffer_destination(window)
+    {
+        saved.follow_minibuffers(saved.minibuffer_window_id, to);
+    }
+    let restored_calling_selection = state.active_window_state;
 
     if shared.minibuffers().depth() > state.depth_before_entry {
         match state.disposition {

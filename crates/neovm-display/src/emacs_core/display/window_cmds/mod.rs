@@ -6032,6 +6032,9 @@ pub(crate) fn select_window(
             reset_input_frame,
         )
     };
+    if let Some(left_frame) = left_frame {
+        eval.move_minibuffers_onto_frame(left_frame, fid, false);
+    }
     // The buffer switch and the window's point, through the Context seam.
     // Neither the selected-window note nor record_buffer above reads the
     // current buffer, and no Lisp runs between them and this switch.
@@ -10840,6 +10843,7 @@ pub(crate) fn delete_frame_owned(
                     vec![Value::string("Cannot select replacement frame")],
                 ));
             }
+            eval.move_minibuffers_onto_frame(fid, replacement, true);
             if let Some(selected_wid) = eval
                 .frame_manager()
                 .get(replacement)
@@ -10849,6 +10853,8 @@ pub(crate) fn delete_frame_owned(
             }
             select_selected_window_buffer(eval, replacement);
         }
+    } else if let Some(selected) = selected_frame_before_delete {
+        eval.move_minibuffers_onto_frame(fid, selected, true);
     }
     // Once the frame is deleted the AppKit side may never report a discard
     // for its menu items, so the dispatch table displayed for it goes here.

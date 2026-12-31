@@ -1797,6 +1797,142 @@ fn undo_in_a_minibuffer_leaves_the_prompt_and_the_initial_input() {
     );
 }
 
+const TWO_FRAME_READ: &str = r##"(progn
+(defun two-frame-read (a b command)
+  (let* ((log nil)
+         (state (lambda ()
+                  (push (list (cond ((eq (selected-frame) a) 'a) ((eq (selected-frame) b) 'b))
+                              (mapcar (lambda (f)
+                                        (and (frame-live-p f)
+                                             (let ((mini (minibuffer-window f)))
+                                               (list (minibuffer-depth-of (window-buffer mini))
+                                                     (eq mini (active-minibuffer-window))
+                                                     (eq mini (frame-selected-window f))))))
+                                      (list a b)))
+                        log)))
+         (map (make-sparse-keymap)))
+    (define-key map " " (lambda () (interactive) (funcall command a b state map)))
+    (push (condition-case nil (read-from-minibuffer "P: " "in" map) (quit 'quit)) log)
+    (funcall state)
+    (nreverse log)))
+(defun minibuffer-depth-of (buffer)
+  (string-to-number (substring (buffer-name buffer) 10)))
+(defun leave-read () (select-window (active-minibuffer-window)) (exit-minibuffer)))"##;
+
+/// Reads in a frame `a`, runs COMMAND there, and answers what it noted: the
+/// selected frame and, of each frame, the depth of the minibuffer it shows and
+/// whether its mini-window is active and selected.
+fn two_frame_read(command: &str) -> String {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let calling_frame = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut ev);
+    let buffer = ev.edit.buffers.create_buffer("*other-frame*");
+    let other_frame = ev
+        .frame_manager_mut()
+        .create_frame("other-frame", 80, 24, buffer);
+    ev.obarray_mut()
+        .set_symbol_value("test-frame-a", Value::make_frame(calling_frame.0));
+    ev.obarray_mut()
+        .set_symbol_value("test-frame-b", Value::make_frame(other_frame.0));
+    let empty = ev
+        .eval_str("(window-buffer (minibuffer-window test-frame-a))")
+        .expect("the inactive minibuffer")
+        .as_buffer_id()
+        .expect("a buffer");
+    let mini = ev
+        .frame_manager()
+        .get(other_frame)
+        .and_then(|frame| frame.minibuffer_window)
+        .expect("the other frame has a mini-window");
+    ev.frame_manager_mut()
+        .get_mut(other_frame)
+        .and_then(|frame| frame.find_window_mut(mini))
+        .expect("mini-window")
+        .set_buffer(empty);
+    let tx = HostInputPublisher::install(&mut ev);
+    for _ in 0..2 {
+        tx.send(crate::keyboard::InputEvent::key_press(
+            crate::keyboard::KeyEvent::char(' '),
+        ))
+        .expect("queue minibuffer command");
+    }
+    ev.eval_str(TWO_FRAME_READ).expect("define the read");
+    let result = ev
+        .eval_str(&format!(
+            "(let ((minibuffer-setup-hook nil) (minibuffer-exit-hook nil))
+               (prin1-to-string (two-frame-read test-frame-a test-frame-b {command})))"
+        ))
+        .expect("the read ends");
+    result.as_utf8_str().expect("a string").to_owned()
+}
+
+#[test]
+fn an_open_minibuffer_follows_the_selected_frame() {
+    for (name, command, expected) in [
+        (
+            "accepted in the other frame",
+            "(lambda (_a b state _map) (select-frame b) (funcall state) (leave-read))",
+            r#"((b ((0 nil t) (1 t nil))) "in" (a ((0 nil nil) (0 nil nil))))"#,
+        ),
+        (
+            "aborted in the other frame",
+            "(lambda (_a b state _map)
+               (select-frame b) (funcall state) (abort-recursive-edit))",
+            "((b ((0 nil t) (1 t nil))) quit (b ((0 nil nil) (0 nil nil))))",
+        ),
+        (
+            "the other frame is selected for a moment",
+            "(lambda (_a b state _map)
+               (with-selected-frame b (funcall state)) (funcall state) (leave-read))",
+            r#"((b ((0 nil t) (1 t nil))) (a ((1 t t) (0 nil nil))) "in" (a ((0 nil nil) (0 nil nil))))"#,
+        ),
+        (
+            "a nested read",
+            "(lambda (_a b state map)
+               (let ((enable-recursive-minibuffers t) (outer (lookup-key map \" \")))
+                 (define-key map \" \"
+                   (lambda () (interactive) (select-frame b) (funcall state) (leave-read)))
+                 (read-from-minibuffer \"Q: \" \"inner\" map)
+                 (define-key map \" \" outer)
+                 (funcall state)
+                 (leave-read)))",
+            r#"((b ((0 nil t) (2 t nil))) (a ((1 t t) (0 nil nil))) "in" (a ((0 nil nil) (0 nil nil))))"#,
+        ),
+    ] {
+        assert_eq!(two_frame_read(command), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_open_minibuffer_stays_when_it_does_not_follow_the_selected_frame() {
+    assert_eq!(
+        two_frame_read(
+            "(lambda (_a b state _map)
+               (setq-default minibuffer-follows-selected-frame nil)
+               (select-frame b)
+               (funcall state)
+               (setq-default minibuffer-follows-selected-frame t)
+               (abort-recursive-edit))"
+        ),
+        "((b ((1 t t) (0 nil nil))) quit (b ((0 nil nil) (0 nil nil))))"
+    );
+}
+
+#[test]
+fn a_read_goes_on_when_its_frame_is_deleted() {
+    for command in [
+        "(lambda (a b state _map)
+           (select-frame b) (delete-frame a) (funcall state) (leave-read))",
+        "(lambda (a _b state _map) (delete-frame a) (funcall state) (leave-read))",
+    ] {
+        assert_eq!(
+            two_frame_read(command),
+            r#"((b (nil (1 t nil))) "in" (b (nil (0 nil nil))))"#,
+            "{command}"
+        );
+    }
+}
+
 type FocusProjection = Vec<(crate::window::FrameId, Option<crate::window::FrameId>)>;
 
 #[derive(Clone, Default)]

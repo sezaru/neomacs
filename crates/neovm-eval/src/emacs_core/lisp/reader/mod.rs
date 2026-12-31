@@ -294,6 +294,34 @@ pub struct ActiveMinibufferWindowState {
         Option<neovm_edit::emacs_core::display_metrics::WindowId>,
 }
 
+/// The mini-window that open minibuffers moved to.
+#[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
+pub struct MinibufferDestination {
+    pub window: neovm_edit::emacs_core::display_metrics::WindowId,
+    pub frame: MinibufferOwnerFrame,
+    /// The window to select in the frame when the minibuffer is gone.
+    pub selected_window: neovm_edit::emacs_core::display_metrics::WindowId,
+}
+
+impl ActiveMinibufferWindowState {
+    #[doc(hidden)]
+    pub fn follow_minibuffers(
+        &mut self,
+        from: neovm_edit::emacs_core::display_metrics::WindowId,
+        to: MinibufferDestination,
+    ) {
+        if self.minibuffer_window_id == from {
+            self.minibuffer_window_id = to.window;
+            self.minibuffer_frame = to.frame;
+            self.previous_minibuffer_frame_selected_window = to.selected_window;
+        }
+        if self.previous_active_minibuffer_window == Some(from) {
+            self.previous_active_minibuffer_window = Some(to.window);
+        }
+    }
+}
+
 /// Display-side effect produced when GNU's `minibuffer_unwind` restores the
 /// inactive minibuffer buffer.
 ///

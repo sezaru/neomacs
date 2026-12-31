@@ -79,6 +79,135 @@ impl Context {
         })
     }
 
+    /// GNU `move_minibuffers_onto_frame`: the open minibuffers go along to the
+    /// frame that is selected, if `minibuffer-follows-selected-frame` is t or
+    /// their frame is deleted. Answers `None` when nothing moved.
+    pub fn move_minibuffers_onto_frame(
+        &mut self,
+        old: FrameId,
+        new: FrameId,
+        for_deletion: bool,
+    ) -> Option<()> {
+        if !self.minibuffer_is_active() || !(for_deletion || self.minibuffers_follow_frame()) {
+            return None;
+        }
+        let from = self.frames.get(old)?.minibuffer_window?;
+        let from_frame = self.frames.find_window_frame_id(from)?;
+        if for_deletion && from_frame != old {
+            return None;
+        }
+        let to = self.minibuffer_destination(self.frames.get(new)?.minibuffer_window?)?;
+        let to_frame = to.frame.0;
+        if from == to.window {
+            return None;
+        }
+        let depth = self.minibuffers.innermost_depth();
+        let live = |buffer| self.edit.buffers.is_live_minibuffer(buffer, depth);
+        let (buffer, start, point) = match self.frames.get(from_frame)?.find_window(from)? {
+            crate::emacs_core::eval::data::window_state::Window::Leaf {
+                buffer_id,
+                window_start,
+                point,
+                ..
+            } => (*buffer_id, *window_start, *point),
+            _ => return None,
+        };
+        let shown = self
+            .frames
+            .get(to_frame)?
+            .find_window(to.window)?
+            .buffer_id()?;
+        if !live(buffer) || live(shown) {
+            return None;
+        }
+        let empty = self
+            .edit
+            .buffers
+            .minibuffer_at(neovm_edit::buffer::MinibufferDepth::new(0))
+            .map_or(shown, |minibuffer| minibuffer.buffer());
+        self.show_in_mini_window(to_frame, to.window, buffer, start, point);
+        self.show_in_mini_window(
+            from_frame,
+            from,
+            empty,
+            LispCharPos1::ONE,
+            LispCharPos1::ONE,
+        );
+        for binding in self.specpdl.iter_mut() {
+            let SpecBinding::NativeUnwind { action } = binding else {
+                continue;
+            };
+            let saved = match action {
+                NativeUnwindAction::MinibufferSession { state } => &mut state.active_window_state,
+                NativeUnwindAction::MinibufferBuffer { state } => &mut state.saved,
+                _ => continue,
+            };
+            if let Some(saved) = saved {
+                saved.follow_minibuffers(from, to);
+            }
+        }
+        if *self.active_minibuffer_window == Some(from) {
+            *self.active_minibuffer_window = Some(to.window);
+        }
+        for window in [from, to.window] {
+            self.gnu_mark_window_mode_line(window);
+            self.mark_chrome_dirty_window(window);
+        }
+        Some(())
+    }
+
+    fn minibuffers_follow_frame(&mut self) -> bool {
+        super::default_toplevel_value(self, &[Value::symbol("minibuffer-follows-selected-frame")])
+            .is_ok_and(|value| value == Value::T)
+    }
+
+    /// What a saved minibuffer entry needs to know of the mini-window WINDOW.
+    #[doc(hidden)]
+    pub fn minibuffer_destination(
+        &self,
+        window: WindowId,
+    ) -> Option<crate::emacs_core::reader::MinibufferDestination> {
+        let owner = self.frames.find_window_frame_id(window)?;
+        let frame = self.frames.get(owner)?;
+        let selected_window = if frame.selected_window != window {
+            frame.selected_window
+        } else {
+            frame
+                .window_list()
+                .into_iter()
+                .rfind(|other| *other != window)
+                .unwrap_or(window)
+        };
+        Some(crate::emacs_core::reader::MinibufferDestination {
+            window,
+            frame: crate::emacs_core::reader::MinibufferOwnerFrame(owner),
+            selected_window,
+        })
+    }
+
+    fn show_in_mini_window(
+        &mut self,
+        frame: FrameId,
+        window: WindowId,
+        buffer: BufferId,
+        start: LispCharPos1,
+        point: LispCharPos1,
+    ) {
+        use crate::emacs_core::eval::data::window_markers;
+        let mut buffers = neovm_edit::buffer::BufferManagerMut::new(&mut self.edit.buffers);
+        let Some(window) = self
+            .frames
+            .get_mut(frame)
+            .and_then(|frame| frame.find_window_mut(window))
+        else {
+            return;
+        };
+        window.set_buffer(buffer);
+        window_markers::attach_window_position_markers(&mut buffers, window);
+        window_markers::set_window_start_with_marker(&mut buffers, window, start);
+        window_markers::set_window_point_with_marker(&mut buffers, window, point);
+    }
+
     /// Window that invoked the currently active minibuffer.
     ///
     /// GNU keeps this window's mode/header line active while the minibuffer

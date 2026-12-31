@@ -143,8 +143,15 @@ pub(crate) fn publish_expired_buffer(
 #[inline(never)]
 fn restore_selection(
     eval: &mut crate::emacs_core::eval::Context,
-    saved: ActiveMinibufferWindowState,
+    mut saved: ActiveMinibufferWindowState,
+    resumed_frame: neovm_value::display_vocab::FrameId,
 ) {
+    if saved.minibuffer_frame.0 != saved.calling_frame.0
+        && let Some(frame) = eval.frame_manager().get(saved.minibuffer_frame.0)
+        && frame.selected_window != saved.minibuffer_window_id
+    {
+        saved.previous_minibuffer_frame_selected_window = frame.selected_window;
+    }
     // Nonselected frame-selected-window assignments are pure fset operations;
     // only assignments on the globally selected frame invoke Fselect_window.
     let selected = eval
@@ -175,11 +182,17 @@ fn restore_selection(
     {
         eval.gnu_mark_selection(old, saved.calling_selected_window, true);
     }
-    if selected.is_none_or(|(frame, _)| frame != saved.calling_frame.0)
-        && eval.frame_manager().get(saved.calling_frame.0).is_some()
+    if selected.is_none_or(|(frame, _)| frame != resumed_frame)
+        && let Some(window) = eval.frame_manager().get(resumed_frame).map(|frame| {
+            if resumed_frame == saved.calling_frame.0 {
+                saved.calling_selected_window
+            } else {
+                frame.selected_window
+            }
+        })
     {
-        eval.gnu_mark_selection(old, saved.calling_selected_window, false);
-        publish_tty_top_change(eval, saved.calling_frame.0);
+        eval.gnu_mark_selection(old, window, false);
+        publish_tty_top_change(eval, resumed_frame);
     }
     let (frames, minibuffer_selected_window, active_minibuffer_window) =
         eval.frame_manager_and_minibuffer_selection_mut();
@@ -188,6 +201,7 @@ fn restore_selection(
         minibuffer_selected_window,
         active_minibuffer_window,
         saved,
+        resumed_frame,
     );
     // Lisp run by the prompt may have moved the buffer's point while it had
     // another window of the same buffer selected.
@@ -198,6 +212,30 @@ fn restore_selection(
             .is_some_and(|frame| frame.selected_window == saved.calling_selected_window)
     {
         crate::emacs_core::window_cmds::select_selected_window_buffer(eval, saved.calling_frame.0);
+    }
+}
+
+/// The frame that is selected once the read SAVED belongs to has ended. A
+/// read in the mini-window of the frame that called it, or in a separate
+/// minibuffer frame, goes back to its caller. Otherwise the user went to
+/// another frame and stays there.
+fn frame_after_read(
+    eval: &crate::emacs_core::eval::Context,
+    saved: ActiveMinibufferWindowState,
+) -> neovm_value::display_vocab::FrameId {
+    let calling = saved.calling_frame.0;
+    let frames = eval.frame_manager();
+    match frames.selected_frame().map(|frame| frame.id) {
+        Some(selected)
+            if selected != calling
+                && (selected != saved.minibuffer_frame.0
+                    || frames.get(calling).is_none_or(|frame| {
+                        frame.minibuffer_window != Some(saved.minibuffer_window_id)
+                    })) =>
+        {
+            selected
+        }
+        _ => calling,
     }
 }
 
@@ -247,6 +285,7 @@ pub(super) fn teardown(
     depth_after_pop: usize,
     saved: ActiveMinibufferWindowState,
 ) -> MinibufferTeardownOutcome {
+    let resumed_frame = frame_after_read(eval, saved);
     // Exit hooks may have selected another frame. GNU locates the expired
     // minibuffer and switches back to its owner before resetting its buffer
     // (minibuf.c:1131-1140), with NORECORD=t publication.
@@ -266,7 +305,7 @@ pub(super) fn teardown(
     let inactive_mode_result = resize_empty(eval, buffer, depth_after_pop, saved)
         .and_then(|_| run_minibuffer_mode_if_bound(eval, "minibuffer-inactive-mode"));
     if inactive_mode_result.is_ok() {
-        restore_selection(eval, saved);
+        restore_selection(eval, saved, resumed_frame);
     } else {
         // A transfer skips the remaining read-unwind selection statements.
         // The independent final buffer action and configurations still run.
