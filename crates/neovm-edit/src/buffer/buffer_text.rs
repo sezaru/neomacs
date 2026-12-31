@@ -3107,7 +3107,14 @@ impl BufferText {
         let char_pos = if pos >= storage.metrics.emacs_byte_end() {
             storage.metrics.char_end()
         } else {
-            storage.backend.emacs_byte_pos_to_char_pos(pos)
+            let mut start = pos;
+            while storage.backend.is_multibyte()
+                && start.get() > 0
+                && storage.backend.byte_at_emacs_byte_pos(start) & 0xC0 == 0x80
+            {
+                start = EmacsBytePos::new(start.get() - 1);
+            }
+            storage.backend.emacs_byte_pos_to_char_pos(start)
         };
         TextPositionAnchor::new(
             char_pos,
