@@ -63,6 +63,7 @@ let
         test -x ${checkedPackage}/bin/neomacsclient
         test -L ${checkedPackage}/bin/emacs
         test -L ${checkedPackage}/bin/emacsclient
+        test -x ${checkedPackage}/bin/hexl
         ${versionedEmacsContract {
           executable = "${checkedPackage}/bin/emacs-${checkedPackage.gnuEmacsVersion}";
           compatibilityVersion = checkedPackage.gnuEmacsVersion;

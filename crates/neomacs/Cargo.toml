@@ -78,6 +78,10 @@ path = "src/bin/neomacsclient.rs"
 test = false
 
 [[bin]]
+name = "hexl"
+path = "src/bin/hexl/main.rs"
+
+[[bin]]
 name = "cmdproxy"
 path = "src/bin/cmdproxy/main.rs"
 required-features = ["windows-tools"]
