@@ -685,6 +685,14 @@ pub fn display_message_nolog(
                     write_message_to_stderr(ctx, Some(&lisp_msg));
                 }
             }
+            MessageOutputTarget::EchoArea if lisp_msg.as_bytes().is_empty() => {
+                if ctx.clear_echo_area_message_with_hook(false)?
+                    == super::eval::EchoMessageClearResult::ClearEchoArea
+                {
+                    ctx.do_pending_window_change(false);
+                    ctx.gnu_display_message_geometry_flow()?;
+                }
+            }
             MessageOutputTarget::EchoArea => {
                 // Interactive display path (GNU `set_message`): consult
                 // `set-message-function`, then materialize the echo-area buffers and

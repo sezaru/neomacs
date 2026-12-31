@@ -15784,6 +15784,31 @@ fn message_nil_runs_clear_message_function_after_suppressed_minibuffer_message()
     );
 }
 
+/// Emacs 31.2: the function that sets messages gets only "b", and
+/// `current-message` is nil after `(message "%s" "")`.
+#[test]
+fn a_message_that_formats_to_nothing_clears_the_echo_area() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    eval.set_variable("noninteractive", Value::NIL);
+    let rendered = format_eval_result(&eval.eval_str(
+        r#"(progn
+             (defvar neomacs-test-set nil)
+             (defvar neomacs-test-cleared nil)
+             (setq set-message-function
+                   (lambda (message)
+                     (setq neomacs-test-set (cons message neomacs-test-set))
+                     nil)
+                   clear-message-function
+                   (lambda () (setq neomacs-test-cleared t) nil))
+             (message "%s" "b")
+             (setq neomacs-test-cleared nil)
+             (list (message "%s%s" "" "")
+                   (current-message) neomacs-test-set neomacs-test-cleared))"#,
+    ));
+    assert_eq!(rendered, r#"OK ("" nil ("b") t)"#);
+}
+
 #[test]
 fn message_ignores_non_function_set_message_function_like_gnu() {
     crate::test_utils::init_test_tracing();
