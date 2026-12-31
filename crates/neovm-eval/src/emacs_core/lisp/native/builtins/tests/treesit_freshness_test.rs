@@ -1052,3 +1052,129 @@ fn nodes_print_with_their_type_and_place() {
         ]
     );
 }
+
+/// Defines `ts-err`, which calls a function and returns its value or error.
+const TS_ERR: &str = "(progn (setq ts-r (treesit-parser-root-node ts-p))
+    (fset 'ts-err '(lambda (f &rest args) (condition-case e (apply f args) (error e)))) nil)";
+
+#[test]
+fn an_invalid_predicate_is_reported_with_its_message_in_a_list() {
+    let printed = printed_values(
+        "[1, 2]",
+        &[
+            TS_ERR,
+            "(cdr (ts-err 'treesit-search-subtree ts-r '(foo)))",
+            "(cdr (ts-err 'treesit-search-forward ts-r '(not)))",
+            "(cdr (ts-err 'treesit-node-match-p ts-r '(not \"a\" \"b\")))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "((\"Invalid predicate, see `treesit-thing-settings' for valid forms of predicate\" (foo)))",
+            "((\"Invalid `not' predicate\" (not)))",
+            "((\"`not' can only have one argument\" (not \"a\" \"b\")))",
+        ]
+    );
+}
+
+#[test]
+fn arguments_of_the_wrong_kind_are_told_apart() {
+    let printed = printed_values(
+        "[1, 2]",
+        &[
+            TS_ERR,
+            "(ts-err 'treesit-search-subtree ts-r \"x\" \"back\" \"all\")",
+            "(ts-err 'treesit-search-subtree ts-r \"x\" \"back\")",
+            "(ts-err 'treesit-search-forward ts-r \"x\" nil 5)",
+            "(ts-err 'treesit-parser-set-embed-level ts-p \"1\")",
+            "(ts-err 'treesit-parser-set-embed-level ts-p -1)",
+            "(ts-err 'treesit-parser-set-embed-level ts-p 3)",
+            "(ts-err 'treesit-parser-list nil \"json\")",
+            "(ts-err 'treesit-parser-list nil nil \"json\")",
+            "(ts-err 'treesit-node-eq ts-r \"x\")",
+            "(ts-err 'treesit-query-expand '(1 . 5))",
+            "(ts-err 'treesit-pattern-expand '((a) . 7))",
+            "(ts-err 'treesit-query-expand [\"a\" (b)])",
+            "(ts-err 'treesit-query-expand \"(b\")",
+            "(ts-err 'treesit-query-expand 5)",
+            "(ts-err 'treesit-node-check ts-r 'nothing)",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "(wrong-type-argument symbolp \"all\")",
+            "(wrong-type-argument symbolp \"back\")",
+            "(wrong-type-argument symbolp 5)",
+            "(wrong-type-argument numberp \"1\")",
+            "(args-out-of-range -1)",
+            "3",
+            "nil",
+            "nil",
+            "(wrong-type-argument treesit-node-p \"x\")",
+            "(wrong-type-argument listp 5)",
+            "(wrong-type-argument listp 7)",
+            "\"\\\"a\\\" (b)\"",
+            "\"40 98\"",
+            "(wrong-type-argument sequencep 5)",
+            "(error \"Expecting `named', `missing', `extra', `outdated', `has-error', or `live', but got\" nothing)",
+        ]
+    );
+}
+
+#[test]
+fn outdated_nodes_can_be_compared_but_not_read() {
+    let printed = printed_values(
+        "[1, 2]",
+        &[
+            TS_ERR,
+            "(progn (setq ts-a (treesit-node-child ts-r 0) ts-b (treesit-node-child ts-r 0))
+                    (goto-char 2) (insert \"3\") (treesit-parser-root-node ts-p)
+                    (list (treesit-node-eq ts-a ts-b) (treesit-node-eq ts-a ts-r)))",
+            "(ts-err 'treesit-node-eq ts-a \"x\")",
+            "(car (ts-err 'treesit-node-check ts-a 'nothing))",
+            "(car (ts-err 'treesit-node-check ts-a 'named))",
+            "(ts-err 'treesit-node-check ts-a 'outdated)",
+            "(progn (treesit-parser-delete ts-p)
+                    (ts-err 'treesit-parser-tracking-line-column-p ts-p))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "(t nil)",
+            "(wrong-type-argument treesit-node-p \"x\")",
+            "treesit-node-outdated",
+            "treesit-node-outdated",
+            "t",
+            "nil",
+        ]
+    );
+}
+
+#[test]
+fn grammars_are_tried_from_the_plain_name_to_the_oldest_version() {
+    let printed = printed_values(
+        "",
+        &[
+            "(progn (setq treesit-extra-load-path '(\"/ts-none\") dynamic-library-suffixes '(\".so\" \".x\"))
+                    (let ((files nil) (rest (nthcdr 2 (treesit-language-available-p 'none t))))
+                      (while rest
+                        (if (string-match \"\\\\`/ts-none/libtree-sitter-none\\\\([^:]*\\\\):\" (car rest))
+                            (setq files (cons (substring (car rest) (match-beginning 1) (match-end 1)) files)))
+                        (setq rest (cdr rest)))
+                      (nreverse files)))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "(\".x\" \".x.15.0\" \".x.14.0\" \".x.13.0\" \".x.0\" \".x.0.0\" \
+              \".so\" \".so.15.0\" \".so.14.0\" \".so.13.0\" \".so.0\" \".so.0.0\")"
+        ]
+    );
+}

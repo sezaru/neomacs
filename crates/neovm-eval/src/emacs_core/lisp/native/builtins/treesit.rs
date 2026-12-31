@@ -217,11 +217,11 @@ fn posix_versioned_candidates(base: &str, suffix: &str) -> Vec<String> {
     #[cfg(unix)]
     {
         let mut out = vec![format!("{base}{suffix}")];
-        out.push(format!("{base}{suffix}.0"));
-        out.push(format!("{base}{suffix}.0.0"));
-        for version in MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION {
+        for version in (MIN_COMPATIBLE_LANGUAGE_VERSION..=LANGUAGE_VERSION).rev() {
             out.push(format!("{base}{suffix}.{version}.0"));
         }
+        out.push(format!("{base}{suffix}.0"));
+        out.push(format!("{base}{suffix}.0.0"));
         out
     }
     #[cfg(not(unix))]
@@ -527,7 +527,8 @@ pub(crate) fn treesit_candidate_paths(eval: &super::eval::Context, language: Sym
         treesit_override_names(eval, language).unwrap_or((default_lib_base, default_c_symbol));
 
     let mut candidates = Vec::new();
-    let suffixes = dynamic_library_suffixes_for_eval(eval);
+    let mut suffixes = dynamic_library_suffixes_for_eval(eval);
+    suffixes.reverse();
 
     // GNU 31.1 searches explicit paths, then the user directory, then the system loader.
     for dir in list_value_to_strings(super::misc_eval::dynamic_or_global_symbol_value(
@@ -601,14 +602,9 @@ fn load_language_from_path(
         .map_err(|_| GrammarLoadError::IncompatibleLanguage {
             abi_version: language.abi_version(),
         })?;
-    let filename =
-        neovm_value::system_vocab::host_path::canonicalize_host_path(std::path::Path::new(path))
-            .ok()
-            .map(|resolved| resolved.to_string_lossy().into_owned())
-            .or_else(|| Some(path.to_owned()));
     Ok(runtime::LoadedLanguage::from_loaded_parts(
         language,
-        filename,
+        Some(path.to_owned()),
         Some(runtime::RetainedLibrary::from_native_library(Box::new(
             LoadedGrammarLibrary(library),
         ))),
@@ -1285,9 +1281,8 @@ fn expand_pattern_value(pattern: Value, mode: SymbolMode) -> Result<String, Flow
     // expands to `nil` (the anonymous node marker). Treating nil as an
     // empty list produced `()`, a node pattern with no type name that
     // matches nothing (issue #416).
-    if let Some(items) = neovm_value::value::list_to_vec(&pattern)
-        && !pattern.is_nil()
-    {
+    if pattern.is_cons() {
+        let items = neovm_value::list_scan::collect_proper_list_items(pattern)?;
         let mut pieces = Vec::with_capacity(items.len());
         for item in items {
             pieces.push(expand_pattern_value(item, mode)?);
@@ -1306,14 +1301,21 @@ fn expand_query_value(
     if let Some(source) = query.as_str_owned() {
         return Ok(source);
     }
-    if let Some(items) = neovm_value::value::list_to_vec(&query) {
-        let mut pieces = Vec::with_capacity(items.len());
-        for item in items {
-            pieces.push(expand_pattern_value(item, mode)?);
-        }
-        return Ok(pieces.join(" "));
+    if query.is_nil() || query.is_cons() {
+        return expand_patterns(
+            &neovm_value::list_scan::collect_proper_list_items(query)?,
+            mode,
+        );
     }
     Err(query_type_error(caller, query))
+}
+
+fn expand_patterns(patterns: &[Value], mode: SymbolMode) -> Result<String, Flow> {
+    let pieces = patterns
+        .iter()
+        .map(|&pattern| expand_pattern_value(pattern, mode))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(pieces.join(" "))
 }
 
 fn query_range_bytes(
@@ -1463,7 +1465,7 @@ fn treesit_predicate_not_found(predicate: Value) -> Flow {
 fn treesit_invalid_predicate(message: impl Into<String>, predicate: Value) -> Flow {
     signal(
         "treesit-invalid-predicate",
-        vec![Value::string(message.into()), predicate],
+        vec![Value::list(vec![Value::string(message.into()), predicate])],
     )
 }
 
@@ -2854,12 +2856,16 @@ pub fn builtin_treesit_node_check(eval: &mut super::eval::Context, args: &[Value
             vec![Value::symbol("symbolp"), args[1]],
         )
     })?;
-    let Some(property) = TreesitNodeProperty::from_symbol_name(property_name) else {
+    let property = TreesitNodeProperty::from_symbol_name(property_name);
+    if property != Some(TreesitNodeProperty::Outdated) {
+        ensure_current_node(eval, "treesit-node-check", args[0])?;
+    }
+    let Some(property) = property else {
         return Err(signal(
             "error",
             vec![
                 Value::string(
-                    "Expecting `named', `missing', `extra', `outdated', `has-error', or `live'",
+                    "Expecting `named', `missing', `extra', `outdated', `has-error', or `live', but got",
                 ),
                 args[1],
             ],
@@ -3029,13 +3035,22 @@ pub fn builtin_treesit_node_eq(eval: &mut super::eval::Context, args: &[Value]) 
     if args[0].is_nil() || args[1].is_nil() {
         return Ok(Value::NIL);
     }
-    let left = ensure_current_node(eval, "treesit-node-eq", args[0])?;
-    let right = ensure_current_node(eval, "treesit-node-eq", args[1])?;
-    let equal = left.parser_id == right.parser_id
-        && left.reparse_epoch == right.reparse_epoch
-        && unsafe {
-            tree_sitter::Node::from_raw(left.raw) == tree_sitter::Node::from_raw(right.raw)
-        };
+    for node in args {
+        if !runtime::is_node(*node) {
+            return Err(node_type_error("treesit-node-eq", *node));
+        }
+    }
+    let current = |node| expect_node_handle(eval, "treesit-node-eq", node).ok();
+    let equal = match (current(args[0]), current(args[1])) {
+        (Some(left), Some(right)) => {
+            left.parser_id == right.parser_id
+                && left.reparse_epoch == right.reparse_epoch
+                && unsafe {
+                    tree_sitter::Node::from_raw(left.raw) == tree_sitter::Node::from_raw(right.raw)
+                }
+        }
+        _ => equal_value(&args[0], &args[1], 0),
+    };
     Ok(if equal { Value::T } else { Value::NIL })
 }
 
@@ -3432,17 +3447,15 @@ pub fn builtin_treesit_parser_list(eval: &mut super::eval::Context, args: &[Valu
     let (orig_buffer_id, root_buffer_id, _) = resolve_buffer_ids(eval, args.first())?;
     let language = match args.get(1).copied().unwrap_or(Value::NIL) {
         value if value.is_nil() => None,
-        value => Some(parse_symbol_arg(
-            "treesit-parser-list",
-            &value,
-            eval.symbol_mode(),
-        )?),
+        value => match value.as_symbol_id(eval.symbol_mode()) {
+            Some(language) => Some(language),
+            None => return Ok(Value::NIL),
+        },
     };
     let tag = args.get(2).copied().unwrap_or(Value::NIL);
     let tag_filter = if tag.is_t() {
         ParserTagFilter::Any
     } else {
-        expect_symbol_or_nil("treesit-parser-list", tag, eval.symbol_mode())?;
         ParserTagFilter::Exact(tag)
     };
     let items =
@@ -4269,15 +4282,22 @@ pub fn builtin_treesit_query_expand_in_state(
 
 fn builtin_treesit_query_expand_with_symbols(args: &[Value], mode: SymbolMode) -> EvalResult {
     expect_args("treesit-query-expand", &args, 1)?;
-    let source = match args[0] {
-        value if runtime::is_compiled_query(value) => query_record_slot(value, QUERY_SLOT_SOURCE)?,
-        value => value,
+    let query = args[0];
+    let patterns: Vec<Value> = if let Some(items) = query.as_vector_data() {
+        items.iter().collect()
+    } else if let Some(text) = query.as_str_owned() {
+        text.chars()
+            .map(|character| Value::fixnum(i64::from(u32::from(character))))
+            .collect()
+    } else if query.is_nil() || query.is_cons() {
+        neovm_value::list_scan::collect_proper_list_items(query)?
+    } else {
+        return Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("sequencep"), query],
+        ));
     };
-    Ok(Value::string(expand_query_value(
-        "treesit-query-expand",
-        source,
-        mode,
-    )?))
+    Ok(Value::string(expand_patterns(&patterns, mode)?))
 }
 
 #[doc(hidden)]
@@ -4306,6 +4326,15 @@ pub fn builtin_treesit_query_source(args: &[Value]) -> EvalResult {
     query_record_slot(args[0], QUERY_SLOT_SOURCE)
 }
 
+/// ALL and BACKWARD of the search functions.
+fn expect_direction_symbols(eval: &super::eval::Context, args: &[Value]) -> Result<(), Flow> {
+    for index in [3, 2] {
+        let flag = args.get(index).copied().unwrap_or(Value::NIL);
+        expect_symbol_or_nil("treesit-search-forward", flag, eval.symbol_mode())?;
+    }
+    Ok(())
+}
+
 #[doc(hidden)]
 pub fn builtin_treesit_search_forward(
     eval: &mut super::eval::Context,
@@ -4313,6 +4342,7 @@ pub fn builtin_treesit_search_forward(
 ) -> EvalResult {
     expect_args_range("treesit-search-forward", &args, 2, 4)?;
     let handle = ensure_current_node(eval, "treesit-search-forward", args[0])?;
+    expect_direction_symbols(eval, args)?;
     let parser_value = eval
         .treesit
         .parser(handle.parser_id)
@@ -4377,6 +4407,7 @@ pub fn builtin_treesit_search_subtree(
 ) -> EvalResult {
     expect_args_range("treesit-search-subtree", &args, 2, 5)?;
     let handle = ensure_current_node(eval, "treesit-search-subtree", args[0])?;
+    expect_direction_symbols(eval, args)?;
     let parser_value = eval
         .treesit
         .parser(handle.parser_id)
@@ -4488,7 +4519,7 @@ pub fn builtin_treesit_parser_tracking_line_column_p(
     args: &[Value],
 ) -> EvalResult {
     expect_args("treesit-parser-tracking-line-column-p", &args, 1)?;
-    let parser_id = expect_live_parser_id(eval, "treesit-parser-tracking-line-column-p", args[0])?;
+    let parser_id = expect_parser_id("treesit-parser-tracking-line-column-p", args[0])?;
     let tracking = eval
         .treesit
         .parser(parser_id)
@@ -4517,8 +4548,10 @@ pub fn builtin_treesit_parser_set_embed_level(
     let level = if args[1].is_nil() {
         Value::NIL
     } else {
-        let level = expect_wholenump(&args[1])?;
-        Value::fixnum(level)
+        if expect_number(&args[1])? < 0.0 {
+            return Err(signal(LispCondition::ArgsOutOfRange, vec![args[1]]));
+        }
+        args[1]
     };
     if !args[0].set_record_slot(PARSER_SLOT_EMBED_LEVEL, level) {
         return Err(signal(
