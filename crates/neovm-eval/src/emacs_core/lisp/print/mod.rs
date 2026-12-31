@@ -145,7 +145,7 @@ impl StatefulPrintOutput {
 /// Format an `i64` in base 10 directly into `out` via a stack buffer, avoiding
 /// `core::fmt::Formatter` dispatch and heap allocation.
 #[inline]
-pub(super) fn push_i64_decimal(out: &mut Vec<u8>, value: i64) {
+pub(crate) fn push_i64_decimal(out: &mut Vec<u8>, value: i64) {
     let mut buf = [0u8; 20];
     let mut pos = buf.len();
     let negative = value < 0;
@@ -2370,7 +2370,10 @@ impl PrintScalar {
 /// Format a standalone scalar or property-free string directly without
 /// constructing a `PrintState` or touching `specpdl`.
 #[inline]
-fn try_format_standalone_leaf_bytes(value: &Value, options: PrintOptions) -> Option<Vec<u8>> {
+pub(crate) fn try_format_standalone_leaf_bytes(
+    value: &Value,
+    options: PrintOptions,
+) -> Option<Vec<u8>> {
     if let Some(scalar) = PrintScalar::from_value(value) {
         let mut out = StatefulPrintOutput::default();
         scalar.write_to(&mut out, options);

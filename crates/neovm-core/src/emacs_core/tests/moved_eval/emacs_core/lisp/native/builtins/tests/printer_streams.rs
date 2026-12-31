@@ -208,3 +208,27 @@ fn print_prepare_saves_buffer_after_overrides_before_escape_bindings() {
     (kill-buffer other)))"#,
     );
 }
+
+#[test]
+fn strings_into_a_unibyte_and_a_multibyte_buffer() {
+    let test_spawn =
+        crate::test_utils::CanonicalTestSpawn::new("strings_into_a_unibyte_and_a_multibyte_buffer");
+    assert_gnu(
+        &test_spawn,
+        "strings-into-buffer",
+        r#"(with-temp-buffer
+  (let ((b (current-buffer)) (taken nil))
+    (princ "a\300b" b)
+    (setq taken (list (string-to-list (buffer-string))))
+    (erase-buffer)
+    (set-buffer-multibyte nil)
+    (princ "a\300b" b)
+    (prin1 "é" b)
+    (setq taken (cons (string-to-list (buffer-string)) taken))
+    (erase-buffer)
+    (set-buffer-multibyte t)
+    (prin1 "é\300\n" b)
+    (princ "é\300" b)
+    (nreverse (cons (string-to-list (buffer-string)) taken))))"#,
+    );
+}

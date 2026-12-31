@@ -658,6 +658,15 @@ impl Context {
         WorldPrintAccess { context: self }
     }
 
+    /// Whether a print is in progress on the World's `print_buffer`.
+    #[inline]
+    pub(crate) fn world_print_is_active(&self) -> bool {
+        matches!(
+            self.global_state().print_state.buffer,
+            super::print_buffer::WorldPrintBuffer::Active { .. }
+        )
+    }
+
     /// GNU's `face_change_count`: bumped on every face change.
     #[inline]
     pub fn face_change_count(&self) -> u64 {

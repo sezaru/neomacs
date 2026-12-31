@@ -2080,10 +2080,96 @@ fn prin1_to_lisp_string_value_in_state_with_overrides(
     scope.finish(result)
 }
 
+/// Print OBJECT into TARGET when TARGET is a live buffer and the text needs no
+/// Lisp: a number, a symbol, or a string without properties to show. `None`
+/// leaves the whole print to the caller.
+///
+/// Nothing runs between reading the settings and having the text, so the
+/// accumulator and the implicit `print-escape-*` binding of GNU's
+/// `print_prepare` have no observer here.
+fn print_leaf_into_buffer(
+    ctx: &mut crate::emacs_core::eval::Context,
+    object: Value,
+    target: Value,
+    escaping: ObjectEscaping,
+) -> Option<Result<(), Flow>> {
+    let buffer_id = target.as_buffer_id()?;
+    let buffer = ctx.edit.buffers.get(buffer_id)?;
+    if ctx.world_print_is_active() {
+        return None;
+    }
+    let multibyte = buffer.get_multibyte();
+    let variables = ctx.variables();
+    let is_set = |name| {
+        variables
+            .value_in_buffer(Some(buffer), name)
+            .is_some_and(|value| value.is_truthy())
+    };
+    // GNU Fprinc copies such a string without entering the printer, which
+    // leaves print-number-table alone.
+    if escaping.is_unescaped()
+        && let Some(string) = object.as_lisp_string()
+        && (multibyte || string.as_bytes().is_ascii())
+        && !neovm_value::value::string_has_text_properties_for_value(object)
+        && !is_set(symbol_id!("print-continuous-numbering"))
+    {
+        let text =
+            super::print::princ_string_bytes(string, super::print::PrincStringOutput::OctalByte8);
+        let mut owned = Vec::with_capacity(text.len() + 1);
+        owned.extend_from_slice(&text);
+        return Some(insert_leaf_text(ctx, buffer_id, owned));
+    }
+    if is_set(symbol_id!("print-number-table")) {
+        return None;
+    }
+    let text = match object.kind() {
+        ValueKind::Fixnum(number) if !is_set(symbol_id!("print-integers-as-characters")) => {
+            let mut digits = Vec::with_capacity(24);
+            super::print::push_i64_decimal(&mut digits, number);
+            digits
+        }
+        ValueKind::Nil
+        | ValueKind::T
+        | ValueKind::Fixnum(_)
+        | ValueKind::Float
+        | ValueKind::Symbol(_)
+        | ValueKind::String => {
+            let mut options =
+                crate::emacs_core::print::print_options_from_state(variables, Some(buffer));
+            if options.print_circle {
+                return None;
+            }
+            options.print_noescape = escaping.is_unescaped();
+            if multibyte {
+                options.print_escape_nonascii = true;
+            } else {
+                options.print_escape_multibyte = true;
+            }
+            super::print::try_format_standalone_leaf_bytes(&object, options)?
+        }
+        _ => return None,
+    };
+    ctx.world_print().reset_number_index();
+    Some(insert_leaf_text(ctx, buffer_id, text))
+}
+
+fn insert_leaf_text(
+    ctx: &mut crate::emacs_core::eval::Context,
+    buffer_id: neovm_edit::buffer::BufferId,
+    bytes: Vec<u8>,
+) -> Result<(), Flow> {
+    let text = neovm_value::heap_types::LispString::from_emacs_bytes(bytes);
+    insert_print_lisp_string_to_buffer_target(ctx, buffer_id, &text)
+}
+
 #[doc(hidden)]
 pub fn builtin_princ(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_min_args("princ", &args, 1)?;
     let target = resolve_print_target(eval, args.get(1));
+    if let Some(printed) = print_leaf_into_buffer(eval, args[0], target, ObjectEscaping::Unescaped)
+    {
+        return printed.map(|()| args[0]);
+    }
     if print_target_is_direct(target) {
         return builtin_princ_impl(eval, args);
     }
@@ -2177,6 +2263,12 @@ pub(crate) fn builtin_princ_impl(
 pub fn builtin_prin1(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_min_args("prin1", &args, 1)?;
     let target = resolve_print_target(eval, args.get(1));
+    if args.get(2).is_none_or(|overrides| overrides.is_nil())
+        && let Some(printed) =
+            print_leaf_into_buffer(eval, args[0], target, ObjectEscaping::Escaped)
+    {
+        return printed.map(|()| args[0]);
+    }
     if print_target_is_direct(target) {
         return builtin_prin1_impl(eval, args);
     }
@@ -2793,6 +2885,10 @@ mod print_binding_scope_test;
 #[cfg(test)]
 #[path = "tests/prin1_string_leaf_test.rs"]
 mod prin1_string_leaf_test;
+
+#[cfg(test)]
+#[path = "tests/print_leaf_buffer_test.rs"]
+mod print_leaf_buffer_test;
 
 #[cfg(test)]
 #[path = "misc_eval/tests/declared_propertize.rs"]
