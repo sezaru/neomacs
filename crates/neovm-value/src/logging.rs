@@ -416,6 +416,10 @@ fn rust_log_configures_cranelift(spec: &str) -> bool {
 /// comparable, so it is kept at ERROR unless `RUST_LOG` names `fontdb`.
 const FONTDB_CRATES: &[&str] = &["fontdb"];
 
+/// `winit_wayland` warns at every start about window icons and minimizing,
+/// which some compositors do not have. Kept at ERROR like [`FONTDB_CRATES`].
+const WINDOWING_CRATES: &[&str] = &["winit_wayland"];
+
 /// Whether SPEC has a directive for one of CRATES (or a module inside one),
 /// including the `-target` form that silences it.
 fn rust_log_names_any(spec: &str, crates: &[&str]) -> bool {
@@ -438,7 +442,7 @@ fn rust_log_names_any(spec: &str, crates: &[&str]) -> bool {
 /// - The base is the user's `RUST_LOG`, or `warn` when it is unset.
 /// - Every Cranelift crate is pinned at WARN unless `RUST_LOG` names one. With no `RUST_LOG` the base already is
 ///   `warn`, so nothing is appended for them.
-/// - `fontdb` is pinned at ERROR unless `RUST_LOG` names it, also with no `RUST_LOG` (#883).
+/// - `fontdb` and `winit_wayland` are pinned at ERROR unless `RUST_LOG` names them, also with no `RUST_LOG` (#883).
 /// - Each pin is appended after the user's directives, and only for a group the user did not name, so an explicit
 ///   directive is never overridden.
 fn env_filter_spec(rust_log: Option<&str>) -> String {
@@ -452,8 +456,11 @@ fn env_filter_spec(rust_log: Option<&str>) -> String {
             out.push_str("=warn");
         }
     }
-    if !rust_log.is_some_and(|spec| rust_log_names_any(spec, FONTDB_CRATES)) {
-        for crate_name in FONTDB_CRATES {
+    for crates in [WINDOWING_CRATES, FONTDB_CRATES] {
+        if rust_log.is_some_and(|spec| rust_log_names_any(spec, crates)) {
+            continue;
+        }
+        for crate_name in crates {
             out.push(',');
             out.push_str(crate_name);
             out.push_str("=error");
@@ -774,7 +781,10 @@ mod env_filter_tests {
     /// No `RUST_LOG`: `warn` for everything, which already covers Cranelift, and `fontdb` kept at ERROR (#883).
     #[test]
     fn absent_rust_log_is_warn_with_fontdb_at_error() {
-        assert_eq!(env_filter_spec(None), "warn,fontdb=error");
+        assert_eq!(
+            env_filter_spec(None),
+            "warn,winit_wayland=error,fontdb=error"
+        );
     }
 
     /// #883: `fontdb`'s per-font WARN lines stay off under a plain `RUST_LOG` too, and a user who names `fontdb`
@@ -832,8 +842,8 @@ mod env_filter_tests {
         ] {
             assert_eq!(
                 env_filter_spec(Some(spec)),
-                format!("{spec},fontdb=error"),
-                "`{spec}` must be respected unchanged; only the fontdb pin is appended"
+                format!("{spec},winit_wayland=error,fontdb=error"),
+                "`{spec}` must be respected unchanged; only the other pins are appended"
             );
         }
     }
