@@ -1221,37 +1221,23 @@ fn treesit_parser_set_included_ranges_rejects_out_of_range_endpoint() {
 }
 
 #[test]
-fn treesit_node_position_apis_reject_markers_like_gnu() {
+fn positions_that_are_no_numbers_or_markers_are_rejected() {
     let (mut eval, parser) = eval_with_json_parser("{}");
     let root =
         builtin_treesit_parser_root_node(&mut eval, &[parser]).expect("root node for json parser");
-    let buffer_id = eval
-        .edit
-        .buffers
-        .current_buffer_id()
-        .expect("current buffer");
-    let marker = neovm_edit::emacs_core::marker::make_registered_buffer_marker(
-        &mut eval.edit.buffers,
-        buffer_id,
-        LispCharPos1::new(1),
-        false,
-    );
-
-    let sig = expect_signal(
-        builtin_treesit_node_first_child_for_pos(&mut eval, &[root, marker]),
-        "wrong-type-argument",
-    );
-    assert_eq!(sig.data, vec![Value::symbol("integerp"), marker]);
-
-    let sig = expect_signal(
-        builtin_treesit_node_descendant_for_range(&mut eval, &[root, marker, Value::fixnum(2)]),
-        "wrong-type-argument",
-    );
-    assert_eq!(sig.data, vec![Value::symbol("integerp"), marker]);
+    let bad = Value::symbol("a");
+    for result in [
+        builtin_treesit_node_first_child_for_pos(&mut eval, &[root, bad]),
+        builtin_treesit_node_descendant_for_range(&mut eval, &[root, bad, Value::fixnum(2)]),
+        builtin_treesit_linecol_at(&mut eval, &[bad]),
+    ] {
+        let sig = expect_signal(result, "wrong-type-argument");
+        assert_eq!(sig.data, vec![Value::symbol("integer-or-marker-p"), bad]);
+    }
 }
 
 #[test]
-fn treesit_linecol_at_rejects_markers_like_gnu() {
+fn the_line_and_column_of_a_marker_are_those_of_its_position() {
     let (mut eval, _parser) = eval_with_json_parser("{}");
     let buffer_id = eval
         .edit
@@ -1261,15 +1247,13 @@ fn treesit_linecol_at_rejects_markers_like_gnu() {
     let marker = neovm_edit::emacs_core::marker::make_registered_buffer_marker(
         &mut eval.edit.buffers,
         buffer_id,
-        LispCharPos1::new(1),
+        LispCharPos1::new(2),
         false,
     );
 
-    let sig = expect_signal(
-        builtin_treesit_linecol_at(&mut eval, &[marker]),
-        "wrong-type-argument",
-    );
-    assert_eq!(sig.data, vec![Value::symbol("numberp"), marker]);
+    let linecol = builtin_treesit_linecol_at(&mut eval, &[marker]).expect("line and column");
+    assert_eq!(linecol.cons_car(), Value::fixnum(1));
+    assert_eq!(linecol.cons_cdr(), Value::fixnum(1));
 }
 
 #[test]

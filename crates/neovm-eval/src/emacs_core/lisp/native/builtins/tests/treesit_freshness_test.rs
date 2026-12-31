@@ -895,3 +895,31 @@ fn a_quoted_lambda_is_a_predicate() {
         ["\"1\"", "\"1\"", "\"[1, 2]\"", "\"1\"", "nil"]
     );
 }
+
+#[test]
+fn positions_can_be_markers() {
+    let printed = printed_values(
+        "[1, [2, 3], 4]",
+        &[
+            "(progn (setq ts-a (treesit-node-child (treesit-parser-root-node ts-p) 0)) nil)",
+            "(treesit-node-start (treesit-node-first-child-for-pos ts-a (copy-marker 6)))",
+            "(treesit-node-end
+               (treesit-node-descendant-for-range ts-a (copy-marker 6) (copy-marker 9)))",
+            "(mapcar '(lambda (c) (treesit-node-start (cdr c)))
+               (treesit-query-capture ts-a \"(number) @n\" (copy-marker 6) (copy-marker 9)))",
+            "(condition-case e (treesit-node-first-child-for-pos ts-a \"x\") (error e))",
+            "(condition-case e (treesit-node-first-child-for-pos ts-a (make-marker)) (error e))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "5",
+            "11",
+            "(6)",
+            "(wrong-type-argument integer-or-marker-p \"x\")",
+            "(error \"Marker does not point anywhere\")",
+        ]
+    );
+}
