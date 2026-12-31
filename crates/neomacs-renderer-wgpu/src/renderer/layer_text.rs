@@ -1728,6 +1728,7 @@ impl WgpuRenderer {
                         &mut rounded_border_vertices,
                         span,
                         face,
+                        ctx.params.frame_glyphs.background,
                         ctx.params.device_scale,
                         0.0,
                         0.0,

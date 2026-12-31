@@ -7,10 +7,12 @@
 use neomacs_display_protocol::DeviceScale;
 use neomacs_display_protocol::face::{BoxType, Face};
 use neomacs_display_protocol::types::{Color, Rect};
+use neomacs_display_protocol::{PointerReliefCornerErase, PointerReliefEdges};
 
 use super::super::vertex::{RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use super::frame_pass::{BoxPaintPolicy, BoxSpan};
+use super::pointer_override::ReliefFrame;
 
 fn offset_clip(clip: Option<Rect>, offset_x: f32, offset_y: f32) -> Option<Rect> {
     clip.map(|clip| Rect {
@@ -19,26 +21,6 @@ fn offset_clip(clip: Option<Rect>, offset_x: f32, offset_y: f32) -> Option<Rect>
         width: clip.width,
         height: clip.height,
     })
-}
-
-fn sharp_edge_colors(face: &Face, box_color: Color) -> (Color, Color) {
-    let light = Color {
-        r: (box_color.r * 1.4).min(1.0),
-        g: (box_color.g * 1.4).min(1.0),
-        b: (box_color.b * 1.4).min(1.0),
-        a: box_color.a,
-    };
-    let dark = Color {
-        r: box_color.r * 0.6,
-        g: box_color.g * 0.6,
-        b: box_color.b * 0.6,
-        a: box_color.a,
-    };
-    match face.box_type {
-        BoxType::Raised3D => (light, dark),
-        BoxType::Sunken3D => (dark, light),
-        _ => (box_color, box_color),
-    }
 }
 
 impl WgpuRenderer {
@@ -114,6 +96,7 @@ impl WgpuRenderer {
         rounded: &mut Vec<RoundedRectVertex>,
         span: &BoxSpan,
         face: &Face,
+        frame_background: Color,
         device_scale: DeviceScale,
         offset_x: f32,
         offset_y: f32,
@@ -150,22 +133,52 @@ impl WgpuRenderer {
             return face.box_border_style.is_fancy();
         }
 
+        if matches!(face.box_type, BoxType::Raised3D | BoxType::Sunken3D) {
+            let (light, dark) = face.box_color.unwrap_or(face.background).relief_shades();
+            let (top_left, bottom_right) = if face.box_type == BoxType::Raised3D {
+                (light, dark)
+            } else {
+                (dark, light)
+            };
+            let edges = PointerReliefEdges::new(
+                true,
+                span.box_vertical_edges.owns_left(),
+                true,
+                span.box_vertical_edges.owns_right(),
+            );
+            let relief = ReliefFrame {
+                bounds: Rect::new(x, y, span.width, span.height),
+                horizontal: horizontal_border,
+                vertical: vertical_border,
+                outline: 1.0 / device_scale.get(),
+                top_left,
+                bottom_right,
+                edges,
+            };
+            let background = Color {
+                a: 1.0,
+                ..frame_background
+            };
+            let erase = PointerReliefCornerErase::new(background, 6.0, 1.0);
+            relief.append(sharp, erase, clip.as_ref());
+            return false;
+        }
+
         let start = sharp.len();
-        let (top_left, bottom_right) = sharp_edge_colors(face, box_color);
         if horizontal_border > 0.0 {
-            self.add_rect(sharp, x, y, span.width, horizontal_border, &top_left);
+            self.add_rect(sharp, x, y, span.width, horizontal_border, &box_color);
             self.add_rect(
                 sharp,
                 x,
                 y + span.height - horizontal_border,
                 span.width,
                 horizontal_border,
-                &bottom_right,
+                &box_color,
             );
         }
         if vertical_border > 0.0 {
             if span.box_vertical_edges.owns_left() {
-                self.add_rect(sharp, x, y, vertical_border, span.height, &top_left);
+                self.add_rect(sharp, x, y, vertical_border, span.height, &box_color);
             }
             if span.box_vertical_edges.owns_right() {
                 self.add_rect(
@@ -174,7 +187,7 @@ impl WgpuRenderer {
                     y,
                     vertical_border,
                     span.height,
-                    &bottom_right,
+                    &box_color,
                 );
             }
         }

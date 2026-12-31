@@ -1301,6 +1301,7 @@ impl WgpuRenderer {
                     &mut rounded_border_vertices,
                     &span,
                     face,
+                    frame.background,
                     device_scale,
                     offset_x,
                     offset_y,

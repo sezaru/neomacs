@@ -428,6 +428,29 @@ pub struct Color {
     pub a: f32,
 }
 
+fn relief_shade(channels: [i64; 3], factor: f64, delta: i64) -> Color {
+    const DARK_BOOST_LIMIT: i64 = 48_000;
+    const MAX: i64 = u16::MAX as i64;
+    let [red, green, blue] = channels;
+    let brightness = (2 * red + 3 * green + blue) / 6;
+    let mut boost = 0;
+    if brightness < DARK_BOOST_LIMIT {
+        let dimness = 1.0 - brightness as f64 / DARK_BOOST_LIMIT as f64;
+        boost = (delta as f64 * dimness * factor / 2.0) as i64;
+        if factor < 1.0 {
+            boost = -boost;
+        }
+    }
+    let bytes = |channels: [i64; 3]| channels.map(|channel| (channel >> 8) as u8);
+    let mut shade = bytes(
+        channels.map(|channel| (((channel as f64 * factor) as i64).min(MAX) + boost).clamp(0, MAX)),
+    );
+    if shade == bytes(channels) {
+        shade = bytes(channels.map(|channel| (channel + delta).min(MAX)));
+    }
+    Color::from_u8(shade[0], shade[1], shade[2], 255).srgb_to_linear()
+}
+
 impl Color {
     pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
@@ -516,6 +539,18 @@ impl Color {
             b: Self::linear_component_to_srgb(self.b),
             a: self.a,
         }
+    }
+
+    /// The light and the dark shade that GNU Emacs draws a relief on this
+    /// background with.
+    pub fn relief_shades(self) -> (Self, Self) {
+        let channels =
+            [self.r, self.g, self.b].map(|c| i64::from(Self::linear_component_to_srgb_u8(c)) * 257);
+        let shade = |factor, delta| Self {
+            a: self.a,
+            ..relief_shade(channels, factor, delta)
+        };
+        (shade(1.2, 0x8000), shade(0.6, 0x4000))
     }
 
     /// Quantize a linear component directly to its 8-bit sRGB value:

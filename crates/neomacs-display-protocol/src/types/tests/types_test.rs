@@ -973,3 +973,32 @@ fn live_window_id_displays_as_its_number() {
     let live = LiveDisplayWindowId::try_from(DisplayWindowId::new(19)).expect("live");
     assert_eq!(live.to_string(), "19");
 }
+
+/// Pixels of raised buttons in GNU Emacs 31 (pgtk).
+#[test]
+fn relief_shades_are_those_of_gnu_emacs() {
+    let pixel = |color: Color| {
+        let color = color.linear_to_srgb();
+        [color.r, color.g, color.b]
+            .iter()
+            .fold(0, |pixel, c| pixel << 8 | (c * 255.0).round() as u32)
+    };
+    for (background, light, dark) in [
+        (0xffffff, 0xffffff, 0x999999),
+        (0xffff00, 0xffff80, 0x999900),
+        (0xcccccc, 0xf5f5f5, 0x7a7a7a),
+        (0xb3b3b3, 0xdadada, 0x6b6b6b),
+        (0x333333, 0x757575, 0x101010),
+        (0x000000, 0x4c4c4c, 0x404040),
+        (0x282c34, 0x6a6f79, 0x090b10),
+        (0x0000cc, 0x3e3eff, 0x00006b),
+        (0x3a7050, 0x6eaf88, 0x183926),
+    ] {
+        let shades = Color::from_pixel(background).relief_shades();
+        assert_eq!(
+            [shades.0, shades.1].map(pixel),
+            [light, dark],
+            "{background:06x}"
+        );
+    }
+}

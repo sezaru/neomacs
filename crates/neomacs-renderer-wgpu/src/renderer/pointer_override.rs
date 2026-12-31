@@ -5,7 +5,8 @@ use neomacs_display_protocol::Color;
 use neomacs_display_protocol::types::Rect;
 use neomacs_display_protocol::{
     FaceId, FrameGlyphBuffer, FrameRect, PointerAppearancePhase, PointerAppearanceSelection,
-    PointerDrawMode, PointerImageRelief, PresentedPrimitiveKind,
+    PointerDrawMode, PointerImageRelief, PointerReliefCornerErase, PointerReliefEdges,
+    PresentedPrimitiveKind,
 };
 #[cfg(test)]
 use neomacs_display_protocol::{FrameGlyph, MaterializedFaceData};
@@ -763,10 +764,153 @@ impl ReliefEdge {
     }
 }
 
-/// GNU pgtk relief outside the original image content rectangle. Side rectangles draw
-/// first; horizontal edges then select the top-right and bottom-left corner
-/// pixels. Top tapers only into a right edge and bottom only out of a left
-/// edge. Thick relief finishes with the dark one-pixel top/left outer lines.
+/// A relief drawn just inside `bounds`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReliefFrame {
+    pub(super) bounds: Rect,
+    /// Thickness of the top and bottom edges.
+    pub(super) horizontal: f32,
+    /// Thickness of the left and right edges.
+    pub(super) vertical: f32,
+    /// Thickness of the outer line of a thick relief.
+    pub(super) outline: f32,
+    pub(super) top_left: Color,
+    pub(super) bottom_right: Color,
+    pub(super) edges: PointerReliefEdges,
+}
+
+impl ReliefFrame {
+    /// Side rectangles draw first; horizontal edges then select the top-right
+    /// and bottom-left corner pixels. Top tapers only into a right edge and
+    /// bottom only out of a left edge. Thick relief finishes with the dark
+    /// top/left outer lines.
+    fn edge_plan(self) -> ReliefEdgePlan {
+        let (x, y) = (self.bounds.x, self.bounds.y);
+        let right = x + self.bounds.width;
+        let bottom = y + self.bounds.height;
+        let horizontal = self.horizontal.min(self.bounds.height * 0.5);
+        let vertical = self.vertical.min(self.bounds.width * 0.5);
+        let taper = horizontal.min(self.bounds.width * 0.5);
+        let rectangle = |left: f32, top: f32, right: f32, bottom: f32, color| ReliefEdge {
+            corners: [[left, top], [right, top], [right, bottom], [left, bottom]],
+            color,
+        };
+        let (top_left, bottom_right) = (self.top_left, self.bottom_right);
+        let top = if self.edges.right() {
+            ReliefEdge {
+                corners: [
+                    [x, y],
+                    [right, y],
+                    [right - taper, y + horizontal],
+                    [x, y + horizontal],
+                ],
+                color: top_left,
+            }
+        } else {
+            rectangle(x, y, right, y + horizontal, top_left)
+        };
+        let bottom_edge = if self.edges.left() {
+            ReliefEdge {
+                corners: [
+                    [x + taper, bottom - horizontal],
+                    [right, bottom - horizontal],
+                    [right, bottom],
+                    [x, bottom],
+                ],
+                color: bottom_right,
+            }
+        } else {
+            rectangle(x, bottom - horizontal, right, bottom, bottom_right)
+        };
+        let left_edge = self.edges.left() && vertical > 0.0;
+        let right_edge = self.edges.right() && vertical > 0.0;
+        let top_edge = self.edges.top() && horizontal > 0.0;
+        ReliefEdgePlan([
+            left_edge.then_some(rectangle(x, y, x + vertical, bottom, top_left)),
+            right_edge.then_some(rectangle(right - vertical, y, right, bottom, bottom_right)),
+            top_edge.then_some(top),
+            (self.edges.bottom() && horizontal > 0.0).then_some(bottom_edge),
+            (left_edge && vertical > self.outline).then_some(rectangle(
+                x,
+                y,
+                x + self.outline,
+                bottom,
+                bottom_right,
+            )),
+            (top_edge && horizontal > self.outline).then_some(rectangle(
+                x,
+                y,
+                right,
+                y + self.outline,
+                bottom_right,
+            )),
+        ])
+    }
+
+    /// GNU pgtk erases rounded corners only where a horizontal and vertical
+    /// relief edge meet. The order matches its `enum corners` iteration order.
+    fn corner_erase_plan(self, erase: PointerReliefCornerErase) -> ReliefCornerErasePlan {
+        let edges = self.edges;
+        let make = |corner| ReliefCornerErase {
+            corner,
+            bounds: self.bounds,
+            color: erase.color(),
+            radius: erase.radius(),
+            margin: erase.margin(),
+        };
+        ReliefCornerErasePlan([
+            (edges.bottom() && edges.right()).then(|| make(ReliefCorner::BottomRight)),
+            (edges.bottom() && edges.left()).then(|| make(ReliefCorner::BottomLeft)),
+            (edges.top() && edges.left()).then(|| make(ReliefCorner::TopLeft)),
+            (edges.top() && edges.right()).then(|| make(ReliefCorner::TopRight)),
+        ])
+    }
+
+    /// Append the complete relief in GNU paint order: edges, thick-edge
+    /// corrections, then background-colored corner erasure.
+    pub(super) fn append(
+        self,
+        vertices: &mut Vec<RectVertex>,
+        erase: PointerReliefCornerErase,
+        clip: Option<&Rect>,
+    ) {
+        for edge in self.edge_plan() {
+            append_clipped_relief_edge(vertices, edge, clip);
+        }
+        for erase in self.corner_erase_plan(erase) {
+            append_clipped_relief_corner_erase(vertices, erase, clip);
+        }
+    }
+}
+
+fn image_relief_frame(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    relief: PointerImageRelief,
+) -> Option<ReliefFrame> {
+    if relief.thickness() <= 0.0 {
+        return None;
+    }
+    let bounds = resolved_relief_rect(x, y, width, height, relief)?;
+    let edge = relief
+        .thickness()
+        .min(bounds.width * 0.5)
+        .min(bounds.height * 0.5);
+    Some(ReliefFrame {
+        bounds,
+        horizontal: edge,
+        vertical: edge,
+        outline: 1.0,
+        top_left: relief.top_left_color(),
+        bottom_right: relief.bottom_right_color(),
+        edges: relief.edges(),
+    })
+}
+
+/// GNU pgtk relief outside the original image content rectangle.
+#[cfg(test)]
 pub(super) fn relief_edges(
     x: f32,
     y: f32,
@@ -774,61 +918,7 @@ pub(super) fn relief_edges(
     height: f32,
     relief: PointerImageRelief,
 ) -> Option<ReliefEdgePlan> {
-    if relief.thickness() <= 0.0 {
-        return None;
-    }
-    let bounds = resolved_relief_rect(x, y, width, height, relief)?;
-    let (x, y, width, height) = (bounds.x, bounds.y, bounds.width, bounds.height);
-    let top_left = relief.top_left_color();
-    let bottom_right = relief.bottom_right_color();
-    let edge = relief.thickness().min(width * 0.5).min(height * 0.5);
-    let enabled = relief.edges();
-    let right = x + width;
-    let bottom = y + height;
-    let rectangle = |left: f32, top: f32, right: f32, bottom: f32, color| ReliefEdge {
-        corners: [[left, top], [right, top], [right, bottom], [left, bottom]],
-        color,
-    };
-    let top = if enabled.right() {
-        ReliefEdge {
-            corners: [[x, y], [right, y], [right - edge, y + edge], [x, y + edge]],
-            color: top_left,
-        }
-    } else {
-        rectangle(x, y, right, y + edge, top_left)
-    };
-    let bottom_edge = if enabled.left() {
-        ReliefEdge {
-            corners: [
-                [x + edge, bottom - edge],
-                [right, bottom - edge],
-                [right, bottom],
-                [x, bottom],
-            ],
-            color: bottom_right,
-        }
-    } else {
-        rectangle(x, bottom - edge, right, bottom, bottom_right)
-    };
-    Some(ReliefEdgePlan([
-        enabled.left().then_some(ReliefEdge {
-            corners: [[x, y], [x + edge, y], [x + edge, bottom], [x, bottom]],
-            color: top_left,
-        }),
-        enabled.right().then_some(ReliefEdge {
-            corners: [
-                [right - edge, y],
-                [right, y],
-                [right, bottom],
-                [right - edge, bottom],
-            ],
-            color: bottom_right,
-        }),
-        enabled.top().then_some(top),
-        enabled.bottom().then_some(bottom_edge),
-        (enabled.left() && edge > 1.0).then_some(rectangle(x, y, x + 1.0, bottom, bottom_right)),
-        (enabled.top() && edge > 1.0).then_some(rectangle(x, y, right, y + 1.0, bottom_right)),
-    ]))
+    image_relief_frame(x, y, width, height, relief).map(ReliefFrame::edge_plan)
 }
 
 fn resolved_relief_rect(
@@ -848,8 +938,7 @@ fn resolved_relief_rect(
     (bounds.width > 0.0 && bounds.height > 0.0).then_some(bounds)
 }
 
-/// GNU pgtk erases rounded corners only where a horizontal and vertical relief
-/// edge meet. The order matches its `enum corners` iteration order.
+#[cfg(test)]
 pub(super) fn relief_corner_erases(
     x: f32,
     y: f32,
@@ -857,31 +946,12 @@ pub(super) fn relief_corner_erases(
     height: f32,
     relief: PointerImageRelief,
 ) -> ReliefCornerErasePlan {
-    if relief.thickness() <= 0.0 {
-        return ReliefCornerErasePlan([None; 4]);
-    }
-    let Some(bounds) = resolved_relief_rect(x, y, width, height, relief) else {
-        return ReliefCornerErasePlan([None; 4]);
-    };
-    let enabled = relief.edges();
-    let erase = relief.corner_erase();
-    let make = |corner| ReliefCornerErase {
-        corner,
-        bounds,
-        color: erase.color(),
-        radius: erase.radius(),
-        margin: erase.margin(),
-    };
-    ReliefCornerErasePlan([
-        (enabled.bottom() && enabled.right()).then(|| make(ReliefCorner::BottomRight)),
-        (enabled.bottom() && enabled.left()).then(|| make(ReliefCorner::BottomLeft)),
-        (enabled.top() && enabled.left()).then(|| make(ReliefCorner::TopLeft)),
-        (enabled.top() && enabled.right()).then(|| make(ReliefCorner::TopRight)),
-    ])
+    image_relief_frame(x, y, width, height, relief)
+        .map_or(ReliefCornerErasePlan([None; 4]), |frame| {
+            frame.corner_erase_plan(relief.corner_erase())
+        })
 }
 
-/// Append the complete resolved relief in GNU paint order: edges, thick-edge
-/// corrections, then background-colored corner erasure.
 pub(super) fn append_clipped_relief(
     vertices: &mut Vec<RectVertex>,
     x: f32,
@@ -891,13 +961,8 @@ pub(super) fn append_clipped_relief(
     relief: PointerImageRelief,
     clip: Option<&Rect>,
 ) {
-    if let Some(edges) = relief_edges(x, y, width, height, relief) {
-        for edge in edges {
-            append_clipped_relief_edge(vertices, edge, clip);
-        }
-    }
-    for erase in relief_corner_erases(x, y, width, height, relief) {
-        append_clipped_relief_corner_erase(vertices, erase, clip);
+    if let Some(frame) = image_relief_frame(x, y, width, height, relief) {
+        frame.append(vertices, relief.corner_erase(), clip);
     }
 }
 

@@ -2696,39 +2696,6 @@ impl TabBarPointerAppearanceStyle {
     }
 }
 
-fn gnu_relief_color(background: u32, factor: f64, delta: u16) -> Color {
-    const DARK_BOOST_LIMIT: f64 = 48_000.0;
-    let channels = [
-        ((background >> 16) & 0xff) as u16 * 257,
-        ((background >> 8) & 0xff) as u16 * 257,
-        (background & 0xff) as u16 * 257,
-    ];
-    let brightness =
-        (2 * u32::from(channels[0]) + 3 * u32::from(channels[1]) + u32::from(channels[2])) as f64
-            / 6.0;
-    let dimness = if brightness < DARK_BOOST_LIMIT {
-        1.0 - brightness / DARK_BOOST_LIMIT
-    } else {
-        0.0
-    };
-    let adjustment = f64::from(delta) * dimness * factor / 2.0;
-    let mut output = channels.map(|channel| {
-        let scaled = f64::from(channel) * factor;
-        if factor < 1.0 {
-            (scaled - adjustment).clamp(0.0, f64::from(u16::MAX)) as u16
-        } else {
-            (scaled + adjustment).clamp(0.0, f64::from(u16::MAX)) as u16
-        }
-    });
-    if output == channels {
-        output = channels.map(|channel| channel.saturating_add(delta));
-    }
-    let pixel = (u32::from(output[0] >> 8) << 16)
-        | (u32::from(output[1] >> 8) << 8)
-        | u32::from(output[2] >> 8);
-    Color::from_pixel(pixel)
-}
-
 pub(crate) fn gnu_tab_bar_pointer_appearance_style(
     relief_background: u32,
     frame_background: u32,
@@ -2736,8 +2703,7 @@ pub(crate) fn gnu_tab_bar_pointer_appearance_style(
     vertical_margin: f32,
     thickness: f32,
 ) -> TabBarPointerAppearanceStyle {
-    let light = gnu_relief_color(relief_background, 1.2, 0x8000);
-    let dark = gnu_relief_color(relief_background, 0.6, 0x4000);
+    let (light, dark) = Color::from_pixel(relief_background).relief_shades();
     let margins = neomacs_display_protocol::PointerReliefMargins::new(
         horizontal_margin,
         vertical_margin,
