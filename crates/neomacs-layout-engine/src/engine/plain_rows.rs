@@ -338,7 +338,11 @@ impl PlainRunFace {
         with_tabs: bool,
         others: &[char],
     ) -> Option<Self> {
-        if face.box_type != 0 || face.preferred_charset.is_some() {
+        // A box with lines inside its characters takes no room.
+        let box_takes_room = face.box_type != 0
+            && (face.box_line_width.horizontal_gnu_value() > 0
+                || face.box_line_width.vertical_gnu_value() > 0);
+        if box_takes_room || face.preferred_charset.is_some() {
             return None;
         }
         let metrics = resolve_gui_ascii_face_metrics(

@@ -38,7 +38,7 @@ const WORDS: [&str; 10] = [
     "naïve—«Ø»",
 ];
 
-const FACES: [&str; 8] = [
+const FACES: [&str; 9] = [
     "bold",
     "'(:height 1.5)",
     "'(:height 0.7 :slant italic)",
@@ -47,6 +47,7 @@ const FACES: [&str; 8] = [
     "'(:overline t)",
     "'(:background \"#223344\" :height 1.2 :extend t)",
     "'(:underline t)",
+    "'(:box (:line-width (-1 . -1) :color \"red\"))",
 ];
 
 fn face(rng: &mut Lcg) -> String {
@@ -564,6 +565,8 @@ fn rows_of_other_lines_match_the_full_layout() {
          (aset buffer-display-table ?a [?a ?a])",
         "(set (make-local-variable 'selective-display) 4)",
         "(put-text-property 10 30 'face '(:box t))",
+        "(put-text-property 10 30 'face '(:box (:line-width (2 . -1))))",
+        "(put-text-property 10 30 'face '(:box (:line-width -2)))",
         "(progn (put 'hidden-link 'invisible t) (put-text-property 30 90 'category 'hidden-link))",
         "(put-text-property 20 60 'display '(raise 0.3))",
         "(put-text-property 30 34 'display '(space :width 3))",
