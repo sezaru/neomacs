@@ -5275,8 +5275,7 @@ fn try_format_mode_line_display_with_policy(
         buffer.goto_emacs_byte_pos(saved);
     }
     if let Some(saved) = saved_window_selection {
-        eval.frame_manager_mut()
-            .restore_selected_window_for_mode_line(saved);
+        mode_line_flow_policy::restore_selection_after_mode_line(eval, saved);
     }
     if let Some(selection) = title_selection {
         selection.restore(eval);

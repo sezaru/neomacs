@@ -126,9 +126,10 @@ fn run_with_frame_display_context<R>(
                 buffer.goto_emacs_byte_pos(point);
             }
             if let Some(selection) = self.saved_window_selection.take() {
-                self.context
-                    .frame_manager_mut()
-                    .restore_selected_window_for_mode_line(selection);
+                crate::emacs_core::xdisp::mode_line_flow_policy::restore_selection_after_mode_line(
+                    self.context,
+                    selection,
+                );
             }
             if let Some(buffer_id) = self.saved_buffer_id.take() {
                 self.context.restore_current_buffer_if_live(buffer_id);

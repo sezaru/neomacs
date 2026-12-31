@@ -5992,6 +5992,24 @@ pub(crate) fn select_window(
     norecord: Value,
     focus_tracking: FrameFocusTracking,
 ) -> EvalResult {
+    select_window_with_minibuffers(eval, wid, norecord, focus_tracking, OpenMinibuffers::Follow)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenMinibuffers {
+    /// They go along to the frame of the window.
+    Follow,
+    /// They stay, because the window is only selected to format its mode line.
+    Stay,
+}
+
+pub(crate) fn select_window_with_minibuffers(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    wid: WindowId,
+    norecord: Value,
+    focus_tracking: FrameFocusTracking,
+    minibuffers: OpenMinibuffers,
+) -> EvalResult {
     let symbol_mode = eval.symbol_mode();
     // GNU `Fselect_window' does `CHECK_LIVE_WINDOW(window)': an internal
     // (non-leaf) window such as `(window-parent W)' is a valid window but not a
@@ -6083,7 +6101,9 @@ pub(crate) fn select_window(
             reset_input_frame,
         )
     };
-    if let Some(left_frame) = left_frame {
+    if let Some(left_frame) = left_frame
+        && minibuffers == OpenMinibuffers::Follow
+    {
         eval.move_minibuffers_onto_frame(left_frame, fid, false);
     }
     // The buffer switch and the window's point, through the Context seam.

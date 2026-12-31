@@ -149,11 +149,12 @@ impl FormatSelection {
                     .map(|buffer| (bid, buffer.point_emacs_byte_pos()))
             });
         if let Some(wid) = target.filter(|wid| Some(*wid) != original_window) {
-            super::super::window_cmds::select_window(
+            super::super::window_cmds::select_window_with_minibuffers(
                 eval,
                 wid,
                 Value::T,
                 crate::window::FrameFocusTracking::FollowSelection,
+                super::super::window_cmds::OpenMinibuffers::Stay,
             )?;
         }
         let root_scope = eval.save_specpdl_roots();
@@ -202,8 +203,7 @@ impl FormatSelection {
             return;
         }
         let frame_before = eval.frame_manager().selected_frame().map(|frame| frame.id);
-        eval.frame_manager_mut()
-            .restore_selected_window_for_mode_line(self.target_selection);
+        restore_selection_after_mode_line(eval, self.target_selection);
         if let Some(wid) = self
             .original_window
             .filter(|wid| eval.frame_manager().is_live_window_id(*wid))
@@ -244,5 +244,22 @@ impl FormatSelection {
             neovm_edit::emacs_core::marker::unchain_marker(&mut eval.edit.buffers, &marker);
         }
         eval.restore_specpdl_roots(self.root_scope);
+    }
+}
+
+/// Restores the selection SAVED before a mode line was formatted. Lisp in the
+/// mode line may have taken the open minibuffers to another frame.
+pub(crate) fn restore_selection_after_mode_line(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    saved: (Option<FrameId>, Option<(FrameId, WindowId)>),
+) {
+    let left = eval.frame_manager().selected_frame().map(|frame| frame.id);
+    eval.frame_manager_mut()
+        .restore_selected_window_for_mode_line(saved);
+    let selected = eval.frame_manager().selected_frame().map(|frame| frame.id);
+    if let (Some(left), Some(selected)) = (left, selected)
+        && left != selected
+    {
+        eval.move_minibuffers_onto_frame(left, selected, false);
     }
 }

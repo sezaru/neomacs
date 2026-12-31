@@ -1987,6 +1987,18 @@ fn an_open_minibuffer_follows_the_selected_frame() {
             r#"((b ((0 nil t) (1 t nil))) (a ((1 t t) (0 nil nil))) "in" (a ((0 nil nil) (0 nil nil))))"#,
         ),
         (
+            "a mode line of the other frame is formatted",
+            "(lambda (a b state _map)
+               (format-mode-line \"%b\" nil (frame-first-window b))
+               (funcall state)
+               (format-mode-line
+                (list :eval (list 'with-selected-window (frame-first-window a) \"\"))
+                nil (frame-first-window b))
+               (funcall state)
+               (leave-read))",
+            r#"((a ((1 t t) (0 nil nil))) (a ((1 t t) (0 nil nil))) "in" (a ((0 nil nil) (0 nil nil))))"#,
+        ),
+        (
             "a nested read",
             "(lambda (_a b state map)
                (let ((enable-recursive-minibuffers t) (outer (lookup-key map \" \")))
