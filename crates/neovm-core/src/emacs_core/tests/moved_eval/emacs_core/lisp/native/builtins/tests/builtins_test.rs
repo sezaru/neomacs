@@ -15888,7 +15888,7 @@ fn terpri_with_ensure_knows_the_line_of_batch_output() {
     let result = eval
         .eval_str(
             "(mapcar (lambda (print) (funcall print) (list (terpri nil t) (terpri t t)))
-                     (list #'ignore #'terpri
+                     (list (lambda () nil) #'terpri
                            (lambda () (princ 'a))
                            (lambda () (princ '(1 \"s\")))
                            (lambda () (princ [1]))
