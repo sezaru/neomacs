@@ -799,7 +799,7 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         // Such an item cannot inspect or grow an earlier cluster. With an
         // authoritative source pen its width can be probed by the canonical
         // renderer on an empty row, avoiding a copy of the growing output row
-        // for every cluster. Tabs, contextual text, replacement items and
+        // for every cluster. Contextual text, replacement items and
         // row-tail-relative clients keep the full probe.
         if self.start_policy == DisplayRowAppendStartPolicy::SourcePosition
             && !item.layout.break_after_row
@@ -837,7 +837,9 @@ fn stands_apart_from_the_text_before(kind: &DisplayItemKind) -> bool {
     use crate::display_item::DisplayTextComposition;
     match kind {
         DisplayItemKind::TextRun(run) => match run.composition {
-            DisplayTextComposition::Independent => is_one_printable_scalar(&run.text),
+            DisplayTextComposition::Independent => {
+                *run.text == *"\t" || is_one_printable_scalar(&run.text)
+            }
             DisplayTextComposition::Automatic(_) => true,
             DisplayTextComposition::UnicodeFallback => false,
         },
@@ -848,7 +850,10 @@ fn stands_apart_from_the_text_before(kind: &DisplayItemKind) -> bool {
                     .bytes()
                     .all(|byte| byte == b' ' || byte.is_ascii_graphic())
         }
-        _ => false,
+        DisplayItemKind::ControlChar { .. } | DisplayItemKind::Glyphless(_) => true,
+        DisplayItemKind::Stretch(_)
+        | DisplayItemKind::MediaReplacement(_)
+        | DisplayItemKind::RowBreak(_) => false,
     }
 }
 

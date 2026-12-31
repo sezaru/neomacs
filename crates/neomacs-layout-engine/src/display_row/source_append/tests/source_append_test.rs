@@ -14205,9 +14205,11 @@ fn live_buffer_display_property_mapped_text_replacement_matrix() {
 }
 
 #[test]
-fn a_composed_or_escaped_character_is_measured_without_copying_the_row() {
+fn a_composed_escaped_or_tab_character_is_measured_without_copying_the_row() {
     use crate::display_current_row_output::SCRATCH_GLYPHS_COPIED;
-    use crate::display_item::{DisplaySourceMappedText, DisplayTextRun, SourceSpan};
+    use crate::display_item::{
+        DisplayGlyphless, DisplaySourceMappedText, DisplayTextRun, GlyphlessMethod, SourceSpan,
+    };
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let table = FaceTable::new();
     let resolver = FaceResolver::new(&table, 0xffffff, 0, 14.0, None);
@@ -14222,6 +14224,12 @@ fn a_composed_or_escaped_character_is_measured_without_copying_the_row() {
         test_append_frame(8.0, 8.0, DisplayTabPolicy::every(8)),
     );
     let pen = DisplayRowPosition::new(647.25, 83);
+    let glyphless = |method| {
+        DisplayItemKind::Glyphless(DisplayGlyphless {
+            ch: '\u{85}',
+            method,
+        })
+    };
     let kinds = [
         DisplayItemKind::TextRun(DisplayTextRun::automatic("e\u{301}\u{302}")),
         DisplayItemKind::TextRun(DisplayTextRun::automatic("\u{1f1e7}\u{1f1f7}")),
@@ -14231,6 +14239,12 @@ fn a_composed_or_escaped_character_is_measured_without_copying_the_row() {
         DisplayItemKind::TextRun(DisplayTextRun::automatic_with_advance("fi", Some(13.0))),
         DisplayItemKind::TextRun(DisplayTextRun::stacked("ox")),
         DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new("\\233")),
+        DisplayItemKind::ControlChar { ch: '\u{1}' },
+        DisplayItemKind::ControlChar { ch: '\u{7f}' },
+        DisplayItemKind::TextRun(DisplayTextRun::independent("\t")),
+        glyphless(GlyphlessMethod::HexCode),
+        glyphless(GlyphlessMethod::ThinSpace),
+        glyphless(GlyphlessMethod::EmptyBox),
     ];
     for prefix in ['W', '\u{1f1e7}', '\u{200d}', '\u{301}'] {
         builder

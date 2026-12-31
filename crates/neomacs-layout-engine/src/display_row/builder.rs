@@ -4315,8 +4315,22 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             char_state,
             face_id,
             provenance,
-            self.current_text_position(),
+            self.position_for_tab(char_state),
         );
+    }
+
+    /// The end of the row, which only the width of a TAB depends on. To find it
+    /// the widths of all glyphs are added up.
+    fn position_for_tab(&self, char_state: DisplayRowTextCharState) -> DisplayRowPosition {
+        match char_state.kind() {
+            DisplayRowTextNaturalAdvanceKind::Tab => self.current_text_position(),
+            DisplayRowTextNaturalAdvanceKind::ClusterContinuation
+            | DisplayRowTextNaturalAdvanceKind::ComplexRunMember
+            | DisplayRowTextNaturalAdvanceKind::FaceColumns { .. }
+            | DisplayRowTextNaturalAdvanceKind::StandaloneZeroWidth => {
+                DisplayRowPosition::new(0.0, 0)
+            }
+        }
     }
 
     fn push_text_char_with_measurement(
@@ -4333,7 +4347,7 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             DisplayRowTextCharAdvanceRequest::new(
                 char_state,
                 face_id,
-                self.current_text_position(),
+                self.position_for_tab(char_state),
                 char_offset,
                 byte_offset,
                 measurement,
