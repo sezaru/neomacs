@@ -10,6 +10,8 @@
 //!   suppressed until a non-momentum event arrives.
 //! - On non-NS surfaces (`PlatformScrollPolicy::X11` / `Generic`), NS momentum
 //!   suppression and `ns-scroll-event-delta-factor` are statically inactive.
+//! - On Wayland the fingers leaving the touchpad are a [`ScrollOutcome::TouchEnd`],
+//!   like the scroll stop event of GTK (`src/pgtkterm.c`, `scroll_event`).
 
 use crate::thread_comm::ScrollDelta;
 use neomacs_display_protocol::{DisplayWindowId, ScrollInputPolicy};
@@ -50,8 +52,9 @@ enum MomentumPhaseState {
 pub(super) enum ScrollOutcome {
     /// Emit a converted scroll delta to the evaluator.
     Emit(ScrollDelta),
-    /// Emit a single GNU `TOUCH_END_EVENT` (`touch-end`) on the transition into
-    /// a suppressed NS momentum phase (`src/nsterm.m:7803-7813`).
+    /// Emit a single GNU `TOUCH_END_EVENT` (`touch-end`): the end of a gesture
+    /// on a Wayland touchpad, or the transition into a suppressed NS momentum
+    /// phase (`src/nsterm.m:7803-7813`).
     TouchEnd,
     /// Valid scroll sample whose Lisp displacement rounded to zero and was
     /// retained in fractional debt. No Lisp event is emitted.
@@ -86,6 +89,15 @@ impl ScrollInput {
         phase: TouchPhase,
         source: ScrollSource,
     ) -> ScrollOutcome {
+        // The axes stop independently: a stop of one while the other still
+        // moves doesn't end the gesture.
+        if target.wayland
+            && phase == TouchPhase::Ended
+            && matches!(delta, MouseScrollDelta::PixelDelta(p) if p.x == 0.0 && p.y == 0.0)
+        {
+            self.reset();
+            return ScrollOutcome::TouchEnd;
+        }
         let is_momentum = source == ScrollSource::Momentum;
         if target.policy.suppresses_momentum_as_touch_end() && is_momentum {
             let previous = self.momentum;

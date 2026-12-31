@@ -163,6 +163,33 @@ fn fractional_debt_cannot_leak_across_input_targets() {
 }
 
 #[test]
+fn a_wayland_touchpad_reports_the_end_of_a_gesture() {
+    let mut input = ScrollInput::default();
+    let mut t = target();
+    t.wayland = true;
+    let pixels = |x, y| MouseScrollDelta::PixelDelta(PhysicalPosition::new(x, y));
+    for (delta, phase, outcome) in [
+        (
+            pixels(0.0, -4.0),
+            TouchPhase::Started,
+            ScrollOutcome::Emit(ScrollDelta::Pixels { x: 0.0, y: -2.0 }),
+        ),
+        (
+            pixels(0.0, -4.0),
+            TouchPhase::Ended,
+            ScrollOutcome::Emit(ScrollDelta::Pixels { x: 0.0, y: -2.0 }),
+        ),
+        (pixels(0.0, 0.0), TouchPhase::Ended, ScrollOutcome::TouchEnd),
+        (pixels(0.0, 0.0), TouchPhase::Moved, ScrollOutcome::Buffered),
+    ] {
+        assert_eq!(
+            input.convert(delta, t, phase, ScrollSource::Finger),
+            outcome
+        );
+    }
+}
+
+#[test]
 fn gesture_end_and_invalid_input_discard_fractional_debt() {
     for end in [TouchPhase::Ended, TouchPhase::Cancelled] {
         let mut input = ScrollInput::default();
