@@ -3784,8 +3784,7 @@ A file name is handled if one of the regular expressions in
 If OPERATION equals `inhibit-file-name-operation', then ignore
 any handlers that are members of `inhibit-file-name-handlers',
 but still do run any other handlers.  This lets handlers
-#[doc(hidden)]
-pub use the standard functions without calling themselves recursively.
+use the standard functions without calling themselves recursively.
 
 (fn FILENAME OPERATION)"#),
     (r#"find-font"#, r#"Return a font-entity matching with FONT-SPEC on the current frame.
@@ -6154,8 +6153,7 @@ The "call" to `interactive' is actually a declaration rather than a
 
 Usually the argument of `interactive' is a string containing a code
  letter followed optionally by a prompt.  (Some code letters do not
- #[doc(hidden)]
- pub use I/O to get the argument and do not use prompts.)  To pass several
+ use I/O to get the argument and do not use prompts.)  To pass several
  arguments to the command, concatenate the individual strings,
  separating them by newline characters.
 
@@ -8754,8 +8752,7 @@ windows, eventually ending up back at the window you started with.
 (fn &optional WINDOW MINIBUF ALL-FRAMES)"#),
     (r#"ngettext"#, r#"Return the translation of MSGID (plural MSGID-PLURAL) depending on N.
 MSGID is the singular form of the string to be converted;
-#[doc(hidden)]
-pub use it as the key for the search in the translation catalog.
+use it as the key for the search in the translation catalog.
 MSGID-PLURAL is the plural form.  Use N to select the proper translation.
 If no message catalog is found, MSGID is returned if N is equal to 1,
 otherwise MSGID-PLURAL.
@@ -9579,8 +9576,7 @@ Anything else means consider all windows on WINDOW's frame and no
 others.
 
 If you use consistent values for MINIBUF and ALL-FRAMES, you can
-#[doc(hidden)]
-pub use `previous-window' to iterate through the entire cycle of
+use `previous-window' to iterate through the entire cycle of
 acceptable windows, eventually ending up back at the window you
 started with.  `next-window' traverses the same cycle, in the
 reverse order.
@@ -10900,8 +10896,7 @@ The old restrictions settings are restored even in case of abnormal exit
 The value returned is the value of the last form in BODY.
 
 Note: if you are using both `save-excursion' and `save-restriction',
-#[doc(hidden)]
-pub use `save-excursion' outermost:
+use `save-excursion' outermost:
     (save-excursion (save-restriction ...))
 
 (fn &rest BODY)"#),

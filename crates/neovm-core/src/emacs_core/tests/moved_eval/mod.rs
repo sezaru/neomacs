@@ -50,6 +50,9 @@ mod emacs_core_runtime_eval_tests_eval_test_rs;
 mod emacs_core_lisp_load_tests_load_progress_test_rs;
 
 #[cfg(test)]
+#[path = "emacs_core/lisp/docs/tests/primitive_doc_text_test.rs"]
+mod emacs_core_lisp_docs_tests_primitive_doc_text_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/load/tests/load_buffer_point_test.rs"]
 mod emacs_core_lisp_load_tests_load_buffer_point_test_rs;
 #[cfg(test)]
