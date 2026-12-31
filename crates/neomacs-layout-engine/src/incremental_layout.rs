@@ -813,6 +813,28 @@ impl RetainedWindowKey {
             && !delta.other_changed
     }
 
+    /// Whether only the bottom of the window moved, apart from the window
+    /// start, point and the look of the cursor: the echo area or a window below
+    /// takes or returns lines.
+    pub(crate) fn bottom_eligible(prev: &Self, curr: &Self) -> bool {
+        if prev.partition == curr.partition
+            || !prev.partition.matches_above_bottom(curr.partition)
+            || !Self::trailing_whitespace_unchanged_by_point_motion(prev, curr)
+        {
+            return false;
+        }
+        let mut aligned = prev.clone();
+        aligned.partition = curr.partition;
+        aligned.viewport_rows = curr.viewport_rows;
+        aligned.glyph_matrix_rows = curr.glyph_matrix_rows;
+        let delta = WindowDelta::between(&aligned, curr);
+        delta.vscroll_change.is_unchanged()
+            && !delta.text_changed
+            && !delta.properties_changed
+            && !delta.overlays_changed
+            && !delta.other_changed
+    }
+
     /// Whether a window may take the localized-edit fast path: the CHARS tick
     /// (a plain text edit) and/or the PROPS tick (a text-property write —
     /// font-lock re-fontifying the edited region) moved, while overlay/face
@@ -2634,8 +2656,13 @@ impl RetainedWindowMatrix {
         }
         let vscroll_change = self.key.vscroll.delta_to(curr.vscroll);
         let vscroll_shift = vscroll_change.content_shift_px();
+        let bottom_moved =
+            projected_y.is_none() && RetainedWindowKey::bottom_eligible(&self.key, curr);
         let eligible = if projected_y.is_some() {
             RetainedWindowKey::row_content_eligible(&self.key, curr)
+        } else if bottom_moved {
+            self.display_snapshot.regions_materialized
+                && (curr.window_start != self.key.window_start || self.point_stays_in_window(curr))
         } else {
             // Changing `vscroll` requires a guaranteed GUI
             // non-minibuffer `VscrollChange::ContentShift` and materialized
@@ -2686,6 +2713,9 @@ impl RetainedWindowMatrix {
         // so `vscroll_shift` (`prev.pixels - curr.pixels`) shifts the row-0 origin.
         let vscroll_delta = vscroll_shift.map_or(0.0, |shift| shift.get() as f32);
         if curr.window_start < body[0].1.start_charpos as i64 && edit_sync::scroll_back_enabled() {
+            if bottom_moved {
+                return None;
+            }
             if vscroll_shift.is_some() && body.last().is_some_and(|(_, row)| row.ends_at_zv) {
                 // Near EOB with changing `vscroll`, backward sync cannot
                 // synthesize newly exposed `indicate-empty-lines` fillers below
@@ -2785,7 +2815,7 @@ impl RetainedWindowMatrix {
             row.start_charpos as i64 == curr.window_start
                 && (row.displays_text || !row.ends_at_zv && curr.window_start < curr.buffer_size)
         })?;
-        if s == 0 && vscroll_shift.is_none() && projected_y.is_none() {
+        if s == 0 && vscroll_shift.is_none() && projected_y.is_none() && !bottom_moved {
             return None;
         }
         if Self::line_first_row(&body, s) != s
@@ -2820,8 +2850,11 @@ impl RetainedWindowMatrix {
             Some(start) => Self::first_row_reaching(&body, s, start.saturating_sub(1)),
             None => body.len(),
         };
-        let visible_bottom = self.display_snapshot.regions.text_body.bottom()
-            - self.display_snapshot.regions.outer.y;
+        let visible_bottom = if bottom_moved {
+            curr.partition.text_bottom_in_window()
+        } else {
+            self.display_snapshot.regions.text_body.bottom() - self.display_snapshot.regions.outer.y
+        };
         if vscroll_shift.is_some() && projected_y.is_none() {
             // Let the partial walk's tail loop regenerate empty-line fillers
             // (`!displays_text`) up to `visible_bottom` so `indicate-empty-lines`
@@ -2857,6 +2890,11 @@ impl RetainedWindowMatrix {
             // The walk ends the buffer, with its overlay strings, wherever it
             // starts: leave it the row that already does.
             while reuse_end > s && body[reuse_end - 1].1.ends_at_zv {
+                reuse_end -= 1;
+            }
+        }
+        if bottom_moved {
+            while reuse_end > s && body[reuse_end - 1].1.pixel_y + dvpos >= visible_bottom - 0.001 {
                 reuse_end -= 1;
             }
         }
@@ -2906,7 +2944,7 @@ impl RetainedWindowMatrix {
                 self.next_buffer_row_start_for_matrix_row(last_idx, last_row)? as i64
             }
         };
-        if vscroll_shift.is_some() && projected_y.is_none() {
+        if (vscroll_shift.is_some() || bottom_moved) && projected_y.is_none() {
             // 1. If the last reused row already rendered ZV (e.g. an EOB
             //    `after-string` overlay or a buffer without a trailing newline),
             //    starting the partial walk at `end_charpos + 1` clamps to ZV and
@@ -2936,7 +2974,7 @@ impl RetainedWindowMatrix {
             };
             let prefix_at_zv = walk_start_pos >= curr.buffer_size
                 && (!curr.line_prefix.is_empty() || curr.prefixes.is_any_active());
-            if last_row.ends_at_zv || prefix_at_zv || capacity_exceeded {
+            if capacity_exceeded || !bottom_moved && (last_row.ends_at_zv || prefix_at_zv) {
                 return None;
             }
         }
@@ -2948,12 +2986,35 @@ impl RetainedWindowMatrix {
             dvpos,
             walk_start_pos,
             exposed_text_y,
-            vscroll_shift.is_some()
+            (vscroll_shift.is_some() || bottom_moved)
                 && projected_y.is_none()
                 && exposed_text_y < visible_bottom - 0.001,
             visible_bottom,
             false,
         )
+    }
+
+    /// Whether the row point is on is whole, and outside the scroll margin, in
+    /// a window that ends where that of `curr` does.
+    fn point_stays_in_window(&self, curr: &RetainedWindowKey) -> bool {
+        let Some(row) = usize::try_from(curr.point).ok().and_then(|point| {
+            crate::output::window_state::find_cursor_row_in_matrix(
+                &self.matrix.rows,
+                point,
+                crate::output::window_state::CursorRowBidiPolicy::from_paragraph_direction(
+                    self.key.bidi_paragraph_directions.text,
+                ),
+                |_| false,
+            )
+        }) else {
+            return false;
+        };
+        let row = self.matrix.rows[row].as_ref();
+        let height = curr.partition.text_body().height.max(0.0).round() as i64;
+        let margin = curr
+            .scroll_margin
+            .pixels(height, curr.default_line_pixel_height.max(1)) as f32;
+        row.pixel_y + row.height_px <= curr.partition.text_bottom_in_window() - margin
     }
 
     /// Materialize a shifted leading prefix `body[s..=last]` into a

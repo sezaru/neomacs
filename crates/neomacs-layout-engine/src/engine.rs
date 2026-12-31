@@ -10921,8 +10921,8 @@ impl LayoutEngine {
 
     /// Phase 2: if this window's previous-frame matrix can be reused after a
     /// whole-row scroll (overlapping rows shifted, only newly-exposed rows
-    /// walked), return the scroll replay; else `None`. Selected window only, for
-    /// the same reason as [`Self::build_cursor_only_replay`].
+    /// walked), or after the bottom of the window moved, return the scroll
+    /// replay; else `None`.
     fn build_scroll_replay(
         &self,
         params: &WindowParams,
@@ -10930,11 +10930,12 @@ impl LayoutEngine {
         look_damage: Option<LookDamage>,
         evaluator: &neovm_core::emacs_core::Context,
     ) -> Option<ScrollReplay> {
-        if !params.selected {
-            return None;
-        }
         let window_id = DisplayWindowId::new(params.window_id);
         let prev = self.retained_window_matrices.get(&window_id)?;
+        let bottom_moved = prev.key.partition != curr_key.partition;
+        if !params.selected && !bottom_moved {
+            return None;
+        }
         if curr_key.window_start < prev.key.window_start
             && (!crate::incremental_layout::edit_sync::scroll_back_enabled()
                 || !Self::small_backward_scroll(prev, curr_key, window_id, evaluator))
@@ -10973,7 +10974,7 @@ impl LayoutEngine {
         };
         // P3.5 E2: the scrolled chrome is evaluated; it may still render the
         // string it showed (the `%p` of a long buffer rarely moves).
-        if crate::incremental_layout::chrome_memo::chrome_memo_mode().enabled() {
+        if !bottom_moved && crate::incremental_layout::chrome_memo::chrome_memo_mode().enabled() {
             replay.chrome_memo = prev.chrome_memo();
         }
         replay.line_numbers = prev.kept_line_numbers(None);

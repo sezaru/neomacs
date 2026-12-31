@@ -261,17 +261,17 @@ pub(super) fn assert_matches_full_layout_from(
     }
     // A walk that starts at the end of the buffer does not know the face of
     // the character before it, and neither does GNU's cursor there.
-    for (point, reference) in trace
-        .points
-        .iter_mut()
-        .zip(&reference_trace.points)
-        .rev()
-        .take(1)
+    let alone_in_its_row = match trace.points.as_slice() {
+        [.., before, last] => before.row != last.row,
+        _ => true,
+    };
+    if alone_in_its_row
+        && let (Some(point), Some(reference)) =
+            (trace.points.last_mut(), reference_trace.points.last())
+        && point.buffer_pos == reference.buffer_pos
     {
-        if point.buffer_pos == reference.buffer_pos && point.x == 0 {
-            point.width = reference.width;
-            point.height = reference.height;
-        }
+        point.width = reference.width;
+        point.height = reference.height;
     }
     // A walk draws no cursor for a point right of a truncated row's edge, and
     // the command loop moves point out of text that is hidden or replaced.

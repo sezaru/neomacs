@@ -420,6 +420,16 @@ impl Session {
         format!("(progn (set-window-start nil {to}) (goto-char {to}) (vertical-motion 3))")
     }
 
+    /// Take lines from the bottom of the window, or give them back.
+    fn bottom(&mut self) -> String {
+        let height = [37, 80, 200, 400][self.rng.below(4)];
+        format!(
+            "(progn (if (eq (next-window nil 'none) (selected-window)) {} \
+                     (delete-other-windows-internal)) nil)",
+            window_below(height)
+        )
+    }
+
     /// Move the window, point and the highlighted line by some lines.
     fn page(&mut self) -> String {
         let lines = [3, 9, 17][self.rng.below(3)];
@@ -507,6 +517,7 @@ enum Step {
     EditAndHighlight,
     Move,
     Conditions,
+    Bottom,
 }
 
 const TEXT: &[Step] = &{
@@ -616,6 +627,7 @@ fn random_sessions(setup: &str, steps: &[Step], queries: bool) -> (usize, usize,
                 Step::ScrollRows => session.scroll_rows(),
                 Step::Properties => session.properties(),
                 Step::Conditions => session.conditions(),
+                Step::Bottom => session.bottom(),
                 Step::PropertiesAndScroll => {
                     format!("(progn {} {})", session.properties(), session.scroll_rows())
                 }
@@ -1308,6 +1320,84 @@ fn a_change_in_another_window_keeps_the_rows_below_a_start_inside_a_line() {
             "{change}"
         );
         assert_matches_full_layout(&mut eval, &mut engine, frame, change);
+    }
+}
+
+const BOTTOMS: &[Step] = &{
+    use Step::*;
+    [
+        Bottom, Bottom, Bottom, Bottom, Edit, Highlight, Move, ScrollRows, Page, Overlays,
+        Properties,
+    ]
+};
+
+#[test]
+fn random_changes_with_a_bottom_that_moves_match_a_full_layout() {
+    for setup in [
+        "(setq word-wrap nil)",
+        "(setq word-wrap t)",
+        "(setq word-wrap t line-prefix \"> \" wrap-prefix \"    \")",
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        "(setq truncate-lines t auto-hscroll-mode nil scroll-margin 3)",
+        "(goto-char (point-max)) (forward-line -12) (set-window-start nil (point))",
+        &format!("(setq word-wrap t {RELATIVE})"),
+        &format!("(setq truncate-lines t auto-hscroll-mode nil {RELATIVE})"),
+    ] {
+        random_session(setup, BOTTOMS, 25);
+    }
+}
+
+/// The echo area or a window below takes lines from a window and gives them
+/// back. The rows above stay where they are.
+#[test]
+fn a_window_whose_bottom_moves_keeps_its_rows() {
+    for setup in [
+        "(setq word-wrap t)",
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+        &format!("(setq truncate-lines t auto-hscroll-mode nil {RELATIVE})"),
+    ] {
+        let mut session = Session::new(5, setup);
+        session.number("(progn (forward-line 3) (setq shown (selected-window)) 0)");
+        session.step("point", "nil");
+        let window = session
+            .eval
+            .frame_manager()
+            .get(session.frame)
+            .expect("frame")
+            .selected_window;
+        let below = window_below(150);
+        for form in [
+            below.clone(),
+            "(delete-other-windows-internal)".to_owned(),
+            format!("(progn {below} (select-window (next-window nil 'none)))"),
+            "(progn (select-window shown) (delete-other-windows-internal))".to_owned(),
+        ] {
+            session
+                .eval
+                .eval_str(&form)
+                .unwrap_or_else(|error| panic!("{form}: {error:?}"));
+            session
+                .engine
+                .layout_frame_rust(&mut session.eval, session.frame);
+            let stats = session.engine.last_layout_stats().clone();
+            assert_eq!(
+                stats
+                    .window_classes
+                    .get(&DisplayWindowId::new(window.0 as i64)),
+                Some(&LayoutClass::Scroll),
+                "{setup}: {form}: {stats:?}"
+            );
+            assert!(
+                stats.reused_rows + stats.reused_shifted_rows >= 20,
+                "{setup}: {form}: {stats:?}"
+            );
+            assert_matches_full_layout(
+                &mut session.eval,
+                &mut session.engine,
+                session.frame,
+                &format!("{setup}: {form}"),
+            );
+        }
     }
 }
 

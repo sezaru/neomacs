@@ -157,6 +157,36 @@ impl WindowPartitionSignature {
         self.regions.text_body
     }
 
+    pub(crate) fn text_bottom_in_window(self) -> f32 {
+        self.regions.text_body.bottom() - self.regions.outer.y
+    }
+
+    /// Whether at most the bottom of the window is somewhere else, with what is
+    /// drawn there: the text rows start at the same place.
+    pub(crate) fn matches_above_bottom(self, other: Self) -> bool {
+        let mut regions = self.regions;
+        let target = other.regions;
+        regions.outer.height = target.outer.height;
+        regions.text_body.height = target.text_body.height;
+        regions.mode_line = target.mode_line;
+        regions.horizontal_scroll_bar = target.horizontal_scroll_bar;
+        regions.bottom_divider = target.bottom_divider;
+        for (side, target) in [
+            (&mut regions.left_margin, target.left_margin),
+            (&mut regions.right_margin, target.right_margin),
+            (&mut regions.left_fringe, target.left_fringe),
+            (&mut regions.right_fringe, target.right_fringe),
+            (&mut regions.left_scroll_bar, target.left_scroll_bar),
+            (&mut regions.right_scroll_bar, target.right_scroll_bar),
+            (&mut regions.right_divider, target.right_divider),
+        ] {
+            if let (Some(side), Some(target)) = (side, target) {
+                side.height = target.height;
+            }
+        }
+        regions == target
+    }
+
     /// Whether two window partitions share identical outer bounds, dividers,
     /// margins, fringes, scrollbars, and horizontal text-body geometry,
     /// ignoring vertical chrome height differences (header/tab/mode line).
