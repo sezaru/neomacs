@@ -529,7 +529,27 @@ fn message_echo_result(
     {
         return Ok(EchoMessageSetResult::Inhibited);
     }
+    set_message_result(ctx, msg)
+}
 
+/// Show the keys read so far, as GNU `echo_now` does with `message3_nolog`:
+/// `set-message-function` may take them, `inhibit-message` does not count.
+pub(crate) fn display_key_echo(
+    ctx: &mut super::eval::Context,
+    echo: neovm_value::heap_types::LispString,
+) -> Result<(), neovm_value::error::Flow> {
+    if let EchoMessageSetResult::EchoArea(displayed) = set_message_result(ctx, &echo)? {
+        ctx.set_current_message(Some(displayed));
+    } else {
+        ctx.discard_current_message_without_clear_hook();
+    }
+    Ok(())
+}
+
+fn set_message_result(
+    ctx: &mut super::eval::Context,
+    msg: &neovm_value::heap_types::LispString,
+) -> Result<EchoMessageSetResult, neovm_value::error::Flow> {
     let set_message_function = ctx.visible_variable_value_or_nil("set-message-function");
     if set_message_function.is_nil()
         || ctx.gc_inhibit_depth > 0

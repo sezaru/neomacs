@@ -1096,7 +1096,7 @@ impl CommandLoopHost for Context {
             // boundary: the rendered key sequence remains visible, but the
             // next ordinary input no longer treats it as keyboard-owned and
             // cannot append another command's events to it.
-            self.cancel_key_echo_state();
+            self.finish_command_key_echo()?;
 
             // Keyboard audit Finding 9: auto-save-interval check.
             // GNU `keyboard.c:1491-1506`:

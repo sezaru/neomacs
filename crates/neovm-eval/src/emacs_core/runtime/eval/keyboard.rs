@@ -4478,7 +4478,7 @@ impl crate::emacs_core::eval::Context {
     /// echo starts: the key description plus `echo_dash`'s decorations.
     #[doc(hidden)]
     pub fn prefix_echo_message(&mut self, translated_events: &[Value]) -> Option<LispString> {
-        self.key_echo_message(translated_events, KeyEchoDecoration::Start)
+        self.key_echo_message(None, translated_events, KeyEchoDecoration::Start)
     }
 
     /// The key string as GNU `echo_update` rebuilds it when a key arrives
@@ -4487,23 +4487,65 @@ impl crate::emacs_core::eval::Context {
     /// clears them until the next idle period starts a fresh echo.
     #[doc(hidden)]
     pub fn prefix_echo_plain_message(&mut self, translated_events: &[Value]) -> Option<LispString> {
-        self.key_echo_message(translated_events, KeyEchoDecoration::Refresh)
+        self.key_echo_message(None, translated_events, KeyEchoDecoration::Refresh)
+    }
+
+    /// What earlier prefix commands left for the echo, such as `C-u 3`.
+    fn command_prefix_echo(&mut self) -> Option<LispString> {
+        let function = Value::symbol("internal-echo-keystrokes-prefix");
+        if !self.function_value_is_callable(&function) {
+            return None;
+        }
+        self.funcall_general(function, vec![])
+            .ok()?
+            .as_lisp_string()
+            .filter(|echo| !echo.is_empty())
+            .cloned()
+    }
+
+    /// GNU `echo_add_key`: a character is described, a symbol gives its name.
+    fn echoed_key(&self, event: Value) -> Option<LispString> {
+        let head = if event.is_cons() {
+            event.cons_car()
+        } else {
+            event
+        };
+        if let Some(name) = head.as_symbol_id(self.symbol_mode()) {
+            return Some(neovm_value::intern::resolve_sym_lisp_string(name).clone());
+        }
+        crate::emacs_core::builtins::keymaps::builtin_key_description(
+            &vec![Value::vector(vec![head])],
+            self.symbol_mode(),
+        )
+        .ok()?
+        .as_lisp_string()
+        .cloned()
     }
 
     #[doc(hidden)]
     pub(crate) fn key_echo_message(
         &mut self,
+        prompt: Option<&LispString>,
         translated_events: &[Value],
         decoration: KeyEchoDecoration,
     ) -> Option<LispString> {
-        let key_vec = Value::vector(translated_events.to_vec());
-        let desc = crate::emacs_core::builtins::keymaps::builtin_key_description(
-            &vec![key_vec],
-            self.symbol_mode(),
-        )
-        .ok()?;
-        let mut message = desc.as_lisp_string()?.clone();
-        if translated_events.len() == 1
+        let prefix = self.command_prefix_echo();
+        if prefix.is_none() && translated_events.is_empty() {
+            return None;
+        }
+        let mut message = LispString::from_utf8("");
+        for part in [prompt, prefix.as_ref()].into_iter().flatten() {
+            message = message.concat(part);
+        }
+        let starts_with_keys = message.is_empty();
+        for event in translated_events.iter().copied() {
+            if !message.is_empty() {
+                message = message.concat(&LispString::from_utf8(" "));
+            }
+            message = message.concat(&self.echoed_key(event)?);
+        }
+        if starts_with_keys
+            && translated_events.len() == 1
             && translated_events
                 .first()
                 .is_some_and(|event| self.event_matches_help_char(event))
@@ -4580,16 +4622,33 @@ impl crate::emacs_core::eval::Context {
         events: &[Value],
         prompt: Option<LispString>,
         decoration: KeyEchoDecoration,
-    ) {
-        let Some(echo) = self.key_echo_message(events, decoration) else {
-            return;
+    ) -> Result<(), neovm_value::error::Flow> {
+        let Some(message) = self.key_echo_message(prompt.as_ref(), events, decoration) else {
+            return Ok(());
         };
-        let message = match prompt.as_ref() {
-            Some(prompt) => prompt.concat(&echo),
-            None => echo,
-        };
-        self.set_current_message(Some(message));
+        self.show_key_echo(message, prompt)
+    }
+
+    fn show_key_echo(
+        &mut self,
+        message: LispString,
+        prompt: Option<LispString>,
+    ) -> Result<(), neovm_value::error::Flow> {
+        crate::emacs_core::builtins::display_key_echo(self, message)?;
         self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate { prompt };
+        Ok(())
+    }
+
+    /// End the key echo at the end of a command. GNU `command_loop_1` keeps it
+    /// going over prefix commands, whose argument the next command continues.
+    #[doc(hidden)]
+    pub fn finish_command_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
+        let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
+            KeyEchoState::Inactive => return Ok(()),
+            KeyEchoState::Immediate { prompt } => prompt.clone(),
+        };
+        self.cancel_key_echo_state();
+        self.publish_key_echo_message(&[], prompt, KeyEchoDecoration::Start)
     }
 
     /// Rebuild the complete pending keyboard echo after GNU `read_char` has
@@ -4597,16 +4656,13 @@ impl crate::emacs_core::eval::Context {
     /// `echo_update` rebuilds the key string without `echo_dash`'s dash and
     /// help hint, so this uses the `Refresh` shape.
     #[doc(hidden)]
-    pub fn refresh_immediate_key_echo(&mut self) {
+    pub fn refresh_immediate_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
         let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
-            KeyEchoState::Inactive => return,
+            KeyEchoState::Inactive => return Ok(()),
             KeyEchoState::Immediate { prompt } => prompt.clone(),
         };
         let events = self.command_loop.read_command_keys().to_vec();
-        if events.is_empty() {
-            return;
-        }
-        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Refresh);
+        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Refresh)
     }
 
     /// Re-apply the start decoration when a read begins while the pending
@@ -4619,16 +4675,13 @@ impl crate::emacs_core::eval::Context {
     /// a pending sub-read shows `C-q 1 0 1- (<f1> for help)` while the
     /// completed command keeps the plain `C-q 1 0 1 RET` on screen.
     #[doc(hidden)]
-    pub fn redecorate_immediate_key_echo(&mut self) {
+    pub fn redecorate_immediate_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
         let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
-            KeyEchoState::Inactive => return,
+            KeyEchoState::Inactive => return Ok(()),
             KeyEchoState::Immediate { prompt } => prompt.clone(),
         };
         let events = self.command_loop.read_command_keys().to_vec();
-        if events.is_empty() {
-            return;
-        }
-        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Start);
+        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Start)
     }
 
     /// Arm GNU's delayed key echo only for an unbounded interactive read that
@@ -4637,7 +4690,7 @@ impl crate::emacs_core::eval::Context {
     /// construction.
     #[doc(hidden)]
     pub fn delayed_key_echo_deadline(
-        &self,
+        &mut self,
         timeout: Option<std::time::Duration>,
     ) -> Option<std::time::Instant> {
         if timeout.is_some()
@@ -4646,14 +4699,17 @@ impl crate::emacs_core::eval::Context {
                 self.command_loop.keyboard.kboard.key_echo_state,
                 KeyEchoState::Inactive
             )
-            || self.current_message_value().is_some()
-            || self.command_loop.read_command_keys().is_empty()
+            || self.minibuffer_is_active()
+            || self.has_current_message()
         {
             return None;
         }
         let seconds = self
             .lisp_echo_keystrokes_seconds()
             .filter(|seconds| seconds.is_finite() && *seconds > 0.0)?;
+        if self.command_loop.read_command_keys().is_empty() {
+            self.command_prefix_echo()?;
+        }
         std::time::Instant::now().checked_add(std::time::Duration::from_secs_f64(seconds))
     }
 
@@ -6456,10 +6512,7 @@ impl crate::emacs_core::eval::Context {
         if self.keyboard_input_is_interactive()
             && let Some(prompt) = key_sequence_prompt.as_ref()
         {
-            self.set_current_message(Some(prompt.clone()));
-            self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate {
-                prompt: key_sequence_prompt.clone(),
-            };
+            self.show_key_echo(prompt.clone(), key_sequence_prompt.clone())?;
         }
 
         self.assign_by_id(THIS_COMMAND_KEYS_SHIFT_TRANSLATED.id(), Value::NIL);
@@ -8808,7 +8861,7 @@ impl crate::emacs_core::eval::Context {
         let idle_policy = wait_mode.idle_policy();
         // GNU read_char re-decorates an echo that is already up before it
         // starts waiting (keyboard.c:2759-2768).
-        self.redecorate_immediate_key_echo();
+        self.redecorate_immediate_key_echo()?;
         let mut idle_auto_save_deadline = None;
         let mut key_echo_deadline = self.delayed_key_echo_deadline(timeout);
         const MAX_CONSECUTIVE_BACKGROUND_SPECIAL_EVENTS: usize = 8;
@@ -9156,14 +9209,14 @@ impl crate::emacs_core::eval::Context {
                             )
                         {
                             let events = self.command_loop.read_command_keys().to_vec();
-                            if !events.is_empty() {
-                                self.publish_key_echo_message(
+                            self.run_main_lisp_in_read_char(|ctx| {
+                                ctx.publish_key_echo_message(
                                     &events,
                                     None,
                                     KeyEchoDecoration::Start,
-                                );
-                                self.run_main_lisp_in_read_char(|ctx| ctx.redisplay())?;
-                            }
+                                )?;
+                                ctx.redisplay()
+                            })?;
                         }
                     }
                     if idle_auto_save_deadline.is_some_and(|deadline| now >= deadline) {
@@ -9350,7 +9403,10 @@ impl crate::emacs_core::eval::Context {
                     }
                     CommandKeyRecording::AppendIfEmpty => {}
                 }
-                this.refresh_immediate_key_echo();
+                if let Err(flow) = this.refresh_immediate_key_echo() {
+                    this.restore_vm_roots(roots);
+                    return Err(flow);
+                }
             }
             // GNU `read_char` (src/keyboard.c:3385) updates `last_input_event` for
             // every accepted event — including `executing_kbd_macro` (`from_macro:`),

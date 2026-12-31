@@ -23,6 +23,7 @@ use crate::emacs_core::eval::data::command_loop::{
     KeyEchoState, KeyboardRuntime, PrefixArg, PresentedInteractions, PresentedMouseArea,
     PresentedMouseObservation, PresentedMouseTarget, ReadKeySequenceState,
 };
+use crate::emacs_core::eval::data::minibuffer_entry::MinibufferManagerExt;
 use crate::emacs_core::eval::protocol::tty_host::TERMINAL_ID;
 use crate::emacs_core::eval::*;
 use crate::emacs_core::keyboard::{self, CommandLoopHost, builtin_input_pending_p};
@@ -847,6 +848,96 @@ fn pending_key_echo_drops_the_start_decoration_when_the_next_key_arrives() {
         refresh.as_utf8_str().expect("UTF-8 refresh echo"),
         "C-q 1",
         "`echo_update` rebuilds the pending keys without the dash and hint"
+    );
+}
+
+#[test]
+fn the_key_echo_starts_with_the_prefix_argument_and_names_symbols() {
+    let mut eval = crate::test_utils::new_context();
+    eval.assign("help-char", Value::fixnum(8));
+    eval.assign("echo-keystrokes-help", Value::NIL);
+    assert_eq!(eval.prefix_echo_message(&[]), None);
+
+    eval.eval_str("(fset 'internal-echo-keystrokes-prefix (lambda () \"C-u 5\"))")
+        .expect("a pending prefix argument");
+    let space = Value::fixnum(32);
+    for (events, start, plain) in [
+        (vec![], "C-u 5-", "C-u 5"),
+        (vec![space], "C-u 5 SPC-", "C-u 5 SPC"),
+        (
+            vec![space, Value::symbol("return")],
+            "C-u 5 SPC return-",
+            "C-u 5 SPC return",
+        ),
+        (vec![Value::fixnum(8)], "C-u 5 C-h-", "C-u 5 C-h"),
+    ] {
+        let echo = eval.prefix_echo_message(&events).expect("start echo");
+        assert_eq!(echo.as_utf8_str(), Some(start));
+        let echo = eval.prefix_echo_plain_message(&events).expect("echo");
+        assert_eq!(echo.as_utf8_str(), Some(plain));
+    }
+}
+
+#[test]
+fn the_delayed_key_echo_waits_for_keys_or_a_prefix_argument_outside_the_minibuffer() {
+    let mut eval = crate::test_utils::runtime_startup_context();
+    eval.set_variable("noninteractive", Value::NIL);
+    eval.assign("echo-keystrokes", Value::fixnum(1));
+    assert!(eval.delayed_key_echo_deadline(None).is_none());
+
+    eval.eval_str(
+        "(progn (setq prefix-arg 3)
+                (prefix-command-update))",
+    )
+    .expect("a pending prefix argument");
+    assert!(eval.delayed_key_echo_deadline(None).is_some());
+    eval.eval_str("(progn (setq prefix-arg nil) (prefix-command-update))")
+        .expect("no prefix argument");
+    assert!(eval.delayed_key_echo_deadline(None).is_none());
+
+    eval.set_read_command_keys(vec![Value::fixnum(24)]);
+    assert!(eval.delayed_key_echo_deadline(None).is_some());
+    let minibuffer = eval.edit.buffers.create_buffer(" *Minibuf-1*");
+    let minibuffer = eval
+        .edit
+        .buffers
+        .install_minibuffer_for_test(neovm_edit::buffer::MinibufferDepth::new(1), minibuffer);
+    eval.minibuffers_mut()
+        .read_from_minibuffer(minibuffer, "P: ", None, None)
+        .expect("enter the minibuffer");
+    assert!(eval.delayed_key_echo_deadline(None).is_none());
+}
+
+#[test]
+fn set_message_function_gets_the_key_echo_with_its_prompt() {
+    let mut eval = crate::test_utils::new_context();
+    eval.assign("echo-keystrokes-help", Value::NIL);
+    eval.eval_str(
+        "(progn (setq neo-shown nil)
+                (setq set-message-function (lambda (text) (push text neo-shown) t)))",
+    )
+    .expect("a function that shows messages");
+    let prompt = eval
+        .eval_str("\"Press key: \"")
+        .expect("prompt")
+        .as_lisp_string()
+        .expect("string")
+        .clone();
+    neovm_eval::test_support::authority::set_key_echo_state_for_test(
+        &mut eval,
+        KeyEchoState::Immediate {
+            prompt: Some(prompt),
+        },
+    );
+    eval.set_read_command_keys(vec![Value::fixnum(24)]);
+    eval.refresh_immediate_key_echo().expect("echo");
+    eval.redecorate_immediate_key_echo().expect("echo");
+
+    assert_eq!(eval.current_message_text(), None);
+    let shown = eval.eval_str("neo-shown").expect("messages");
+    assert_eq!(
+        crate::emacs_core::print_value(&shown),
+        r#"("Press key:  C-x-" "Press key:  C-x")"#
     );
 }
 
