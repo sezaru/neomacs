@@ -87,8 +87,9 @@ pub enum MatrixValidity {
 /// Encoding the GUI vs TTY/minibuffer distinction in the key itself guarantees
 /// that no caller (`build_scroll_replay`, `PreparedViewports::scroll_replay`,
 /// `face_overlay_scroll_replay`) can shift a TTY or minibuffer window's rows
-/// vertically when `vscroll` changes (on TTY/minibuffer windows `vscroll`
-/// shrinks `text_height` instead of shifting `row_origin_y`).
+/// vertically when `vscroll` changes (on TTY windows `vscroll` shrinks
+/// `text_height` instead of shifting `row_origin_y`, and a minibuffer window
+/// may get another height with it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VscrollMode {
     /// Ordinary graphical window: GNU stores `w->vscroll <= 0`, shifting row 0

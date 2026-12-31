@@ -57,7 +57,7 @@ pub(crate) struct BufferWindowGeometryRequest {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum WindowWalkOrigin {
     /// Full window walk starting at `text_y - vscroll_px` (GNU `w->vscroll`
-    /// content-up shift; zero for minibuffer/TTY windows).
+    /// content-up shift; zero for TTY windows).
     Full { vscroll_px: f32 },
     /// Partial scroll/edit replay starting at an explicit frame-absolute Y
     /// (`params.bounds.y + scroll.exposed_text_y`), which already incorporates
@@ -261,14 +261,11 @@ impl BufferWindowGeometryRequest {
 
         // In Emacs, w->vscroll is negative when content is shifted up.
         let vscroll = (-params.vscroll).max(0) as f32;
-        // GNU vscroll content-up shift applies to ordinary GUI windows only.
-        // Minibuffer windows repurpose vscroll to *hide* content by shrinking the
-        // visible area (e.g. vertico-posframe), and TTY frames are a char-cell
-        // grid; both keep the historical shrink. Ordinary GUI windows shift the
-        // content UP by `vscroll` pixels while retaining the full text height (the
-        // offset is applied to the row-walk origin in `into_geometry`).
-        let uses_shift = params.window_system && !params.kind.is_minibuffer();
-        let text_height = if uses_shift {
+        // TTY frames are a char-cell grid and keep the historical shrink. GUI
+        // windows shift the content UP by `vscroll` pixels while retaining the
+        // full text height (the offset is applied to the row-walk origin in
+        // `into_geometry`).
+        let text_height = if params.window_system {
             text_height
         } else {
             (text_height - vscroll).max(0.0)
@@ -301,10 +298,10 @@ impl BufferWindowGeometryRequest {
     }
 
     /// Whether this window applies the GNU vscroll content-up shift (the fix for
-    /// task #64): ordinary GUI windows with an active vscroll.  Minibuffers and
-    /// TTY frames keep the historical shrink-based behavior.
+    /// task #64): GUI windows with an active vscroll.  TTY frames keep the
+    /// historical shrink-based behavior.
     fn uses_vscroll_shift(self) -> bool {
-        self.window_system && !self.kind.is_minibuffer() && self.vscroll > 0.0
+        self.window_system && self.vscroll > 0.0
     }
 
     /// Record the `max-mini-window-height` ceiling (in display rows) so the
@@ -423,9 +420,9 @@ impl BufferWindowGeometryRequest {
             GlyphMatrixColumnCapacity::for_text_area(width_policy, self.matrix_width);
         let content_x = self.text_x + line_number_pixel_width;
 
-        // Content-up shift applied to the body row-walk origin. Minibuffers and
-        // TTY frames keep vscroll baked into `text_height` (the shrink above), so
-        // their origin is not shifted; ordinary GUI windows shift up by `vscroll`.
+        // Content-up shift applied to the body row-walk origin. TTY frames keep
+        // vscroll baked into `text_height` (the shrink above), so their origin is
+        // not shifted; GUI windows shift up by `vscroll`.
         let row_shift = if self.uses_vscroll_shift() {
             self.vscroll
         } else {
@@ -451,7 +448,7 @@ impl BufferWindowGeometryRequest {
             // bound a row query; the independent row budget bounds this walk.
             f32::INFINITY
         } else if self.kind.is_minibuffer() {
-            physical_bottom_y.max(self.text_y + max_rows as f32 * self.char_height)
+            physical_bottom_y.max(self.text_y - row_shift + max_rows as f32 * self.char_height)
         } else if row_shift > 0.0 {
             (self.text_y - row_shift) + max_rows as f32 * self.char_height
         } else {
@@ -504,30 +501,31 @@ impl BufferWindowGeometryRequest {
         // height with an unclamped `move_it_to(ZV)` and clips it only to the
         // `max-mini-window-height` ceiling.  Mirror that: when the ceiling is
         // known, let the walk emit up to that many rows (not just the rows that
-        // physically fit the current, often one-row, window).  vscroll != 0
-        // means content is intentionally hidden (e.g. vertico-posframe), so
-        // fall back to the physical row count there.
+        // physically fit the current, often one-row, window), below those that
+        // vscroll moves out of a GUI window.
         if self.kind.is_minibuffer()
-            && self.vscroll == 0.0
+            && (self.window_system || self.vscroll == 0.0)
             && self.text_height > 0.0
             && let Some(ceiling) = self.max_mini_window_rows
         {
-            return ceiling.max(1);
+            let above = (self.vscroll / self.char_height).ceil() as usize;
+            return ceiling.max(1) + above;
         }
 
         // Ordinary GUI windows include the partially visible bottom row,
         // even at zero vscroll. Rounding down there leaves a blank strip that
         // flashes as a pixel gesture crosses a whole-row boundary.
-        if self.window_system && !self.kind.is_minibuffer() && self.text_height > 0.0 {
+        if self.window_system
+            && (!self.kind.is_minibuffer() || self.vscroll > 0.0)
+            && self.text_height > 0.0
+        {
             return ((self.vscroll + self.text_height) / self.char_height).ceil() as usize;
         }
 
         let max_rows = self.base_max_rows();
         // The minibuffer must always render at least 1 row.  Its pixel
         // height may be fractionally smaller than char_height (e.g. 24px vs
-        // 24.15 with line-spacing) causing floor() to yield 0.  Exception:
-        // when vscroll is active, don't force 1 row -- vscroll is used (e.g.
-        // by vertico-posframe) to intentionally hide content.
+        // 24.15 with line-spacing) causing floor() to yield 0.
         if self.kind.is_minibuffer()
             && max_rows == 0
             && self.text_height > 0.0

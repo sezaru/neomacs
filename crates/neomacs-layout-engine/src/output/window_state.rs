@@ -861,13 +861,11 @@ impl OutputWindowRowGrid {
             .iter()
             .filter(|row| row.enabled && row.height_px > 0.0)
             .map(|row| row.pixel_y + row.height_px)
-            .fold(0.0_f32, f32::max);
+            .reduce(f32::max);
 
-        if measured_bottom > 0.0 {
-            measured_bottom
-        } else {
+        measured_bottom.unwrap_or_else(|| {
             self.matrix.rows.iter().filter(|row| row.enabled).count() as f32 * fallback_row_height
-        }
+        })
     }
 
     pub(crate) fn cursor_rows(&self) -> CursorVisualColumnRows<'_> {

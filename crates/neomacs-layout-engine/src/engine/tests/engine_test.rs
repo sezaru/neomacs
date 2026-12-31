@@ -12531,6 +12531,35 @@ fn assert_multiline_echo_message_resizes_minibuffer_rows(use_gui_metrics: bool) 
     );
 }
 
+#[test]
+fn a_mini_window_is_as_high_as_the_part_of_the_message_below_its_top() {
+    let heights = [0.0, 0.5, 1.5, 5.0].map(|scrolled_lines: f64| {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        eval.store_variable_by_name("resize-mini-windows", Value::symbol("grow-only"));
+        eval.store_variable_by_name("max-mini-window-height", Value::fixnum(10));
+        let buffer = eval.buffer_manager().current_buffer().unwrap().id();
+        let frame = eval
+            .frame_manager_mut()
+            .create_frame("scrolled-message", 640, 400, buffer);
+        let frame_data = eval.frame_manager_mut().get_mut(frame).unwrap();
+        frame_data.set_window_system(Some(Value::symbol("neo")));
+        let mini = frame_data.minibuffer_window.unwrap();
+        // The first layout sets the height of the frame's lines.
+        let mut engine = LayoutEngine::new_without_font_metrics();
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.frame_manager_mut()
+            .set_window_vscroll(mini, scrolled_lines, false, true)
+            .unwrap();
+        eval.set_current_message(Some(LispString::from_utf8("one\ntwo\nthree")));
+        engine.layout_frame_rust(&mut eval, frame);
+        let frame = eval.frame_manager().get(frame).unwrap();
+        let height = frame.find_window(mini).unwrap().bounds().height;
+        // Half a line of an odd height is a whole number of pixels.
+        (height / frame.char_height * 10.0).round() / 10.0
+    });
+    assert_eq!(heights, [3.0, 2.5, 1.5, 1.0]);
+}
+
 /// GNU `set_message_1` decides for every message whether its lines wrap and
 /// where they begin, whatever the defaults are. The rows are from GNU 31.2 in
 /// a frame of 80 columns.

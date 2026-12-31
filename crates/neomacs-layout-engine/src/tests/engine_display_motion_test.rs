@@ -1657,6 +1657,47 @@ fn backward_pixel_measurement_takes_multi_line_strings_whole() {
 }
 
 #[test]
+fn positions_in_a_mini_window_scrolled_by_pixels() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("mini-vscroll", 400, 320, buffer);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .window_system = Some(Value::symbol("neomacs"));
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let result = eval
+        .eval_str(
+            r#"(let ((noninteractive nil)
+                     (mini (minibuffer-window)))
+                 (set-buffer (window-buffer mini))
+                 (mapcar
+                  (lambda (scrolled)
+                    (erase-buffer)
+                    (insert (car scrolled))
+                    (set-window-point mini 1)
+                    (set-window-vscroll mini (cdr scrolled) t t)
+                    (let ((posn (posn-at-x-y 0 4 mini)))
+                      (list (nth 5 posn) (nth 2 posn) (cdr (nth 8 posn)))))
+                  '(("" . 8) ("" . 24) ("abc" . 8) ("abc" . 24))))"#,
+        )
+        .unwrap();
+    assert_eq!(
+        neovm_core::emacs_core::print::print_value(&result),
+        "((1 (0 . 4) 12) (1 (0 . 4) 28) (1 (0 . 4) 12) (4 (0 . 4) 28))"
+    );
+}
+
+#[test]
 fn backward_pixel_measurement_walks_once_across_folded_sections() {
     use std::{cell::RefCell, rc::Rc};
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();

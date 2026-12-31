@@ -286,26 +286,33 @@ fn ordinary_window_vscroll_shifts_row_origin_and_keeps_full_height() {
 }
 
 #[test]
-fn minibuffer_vscroll_preserves_shrink_and_unshifted_origin() {
-    // A minibuffer repurposes vscroll to HIDE content by shrinking the visible
-    // area (vertico-posframe): the historical shrink is preserved and the origin
-    // is NOT shifted (row_origin_y == text_y).
+fn minibuffer_vscroll_moves_the_text_up() {
     let mut params = window_params();
     params.kind = WindowKind::Minibuffer;
     params.vscroll = -8;
-    let request = geometry_request(&params, 8.0, 16.0, 8.0, 0.0, 0.0);
-    let geometry = request.into_geometry(
-        crate::display_row::walk_state::LineNumberFieldLayout::new(0, 8.0),
-    );
+    let line_numbers = || crate::display_row::walk_state::LineNumberFieldLayout::new(0, 8.0);
+    let geometry =
+        geometry_request(&params, 8.0, 16.0, 8.0, 0.0, 0.0).into_geometry(line_numbers());
 
-    // Height IS shrunk by vscroll for a minibuffer: 112 - 8 = 104.
     assert_eq!(geometry.text_y, 8.0);
-    assert_eq!(geometry.text_height, 104.0);
-    // No content-up shift applied to the origin.
-    assert_eq!(geometry.vscroll_px(), 0.0);
-    assert_eq!(geometry.row_origin_y(), 8.0);
-    // floor(104 / 16) = 6 physical rows.
-    assert_eq!(geometry.max_rows, 6);
+    assert_eq!(geometry.text_height, 112.0);
+    assert_eq!(geometry.vscroll_px(), 8.0);
+    assert_eq!(geometry.row_origin_y(), 0.0);
+    assert_eq!(geometry.max_rows, 8);
+    assert_eq!(geometry.walk_bottom_y, 128.0);
+
+    // Measuring the text for the height of the window takes all rows it may
+    // show, and those above it.
+    let measured = geometry_request(&params, 8.0, 16.0, 8.0, 0.0, 0.0)
+        .with_max_mini_window_rows(10)
+        .into_geometry(line_numbers());
+    assert_eq!(measured.max_rows, 11);
+    assert_eq!(measured.walk_bottom_y, 176.0);
+
+    params.vscroll = 0;
+    let still = geometry_request(&params, 8.0, 16.0, 8.0, 0.0, 0.0).into_geometry(line_numbers());
+    assert_eq!(still.row_origin_y(), 8.0);
+    assert_eq!(still.max_rows, 7);
 }
 
 #[test]
