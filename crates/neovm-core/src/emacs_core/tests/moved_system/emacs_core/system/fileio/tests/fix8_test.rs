@@ -774,3 +774,49 @@ fn a_quit_ends_the_wait_for_the_other_end_of_a_fifo() {
         assert_eq!(value, Value::symbol("quit"));
     }
 }
+
+#[test]
+fn a_file_name_that_needs_no_encoding_takes_no_lisp_string() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let plain = neovm_value::heap_types::LispString::from_utf8("/x/plain");
+    let accented = neovm_value::heap_types::LispString::from_utf8("/x/caf\u{e9}");
+    let with_nul = neovm_value::heap_types::LispString::from_unibyte(b"/x/a\0b".to_vec());
+    let consed = |ev: &mut crate::emacs_core::eval::Context| {
+        ev.eval_str("strings-consed").unwrap().as_fixnum().unwrap()
+    };
+    // What regular Emacs calls the file for each coding system.
+    for (coding, accented_bytes) in [
+        ("nil", b"/x/caf\xC3\xA9".as_slice()),
+        ("'utf-8-unix", b"/x/caf\xC3\xA9"),
+        ("'utf-8-dos", b"/x/caf\xC3\xA9"),
+        ("'iso-latin-1-unix", b"/x/caf\xE9"),
+    ] {
+        ev.eval_str(&format!(
+            "(setq file-name-coding-system {coding} default-file-name-coding-system nil)"
+        ))
+        .unwrap();
+        let path = |ev: &mut crate::emacs_core::eval::Context,
+                    name: &neovm_value::heap_types::LispString| {
+            let encoded = encode_file_name_lisp(ev, name).unwrap();
+            assert_eq!(
+                encode_file_path(ev, name)
+                    .unwrap()
+                    .as_os_str()
+                    .as_encoded_bytes(),
+                encoded.as_bytes()
+            );
+            encoded.as_bytes().to_vec()
+        };
+        assert_eq!(path(&mut ev, &accented), accented_bytes, "{coding}");
+        let before = consed(&mut ev);
+        for _ in 0..50 {
+            assert_eq!(path(&mut ev, &plain), b"/x/plain", "{coding}");
+        }
+        assert!(consed(&mut ev) - before < 10, "{coding}");
+        assert!(encode_file_path(&mut ev, &with_nul).is_err(), "{coding}");
+    }
+    ev.eval_str("(setq file-name-coding-system 'utf-16le-unix)")
+        .unwrap();
+    assert!(encode_file_path(&mut ev, &plain).is_err());
+}

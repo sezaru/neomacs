@@ -8408,6 +8408,27 @@ pub fn decode_file_name_in_context<H: TextHost>(
     }
 }
 
+/// Whether [`encode_file_name_in_context`] would return FILENAME unchanged, so
+/// a caller that has no Lisp object for the name need not make one.
+#[doc(hidden)]
+pub fn file_name_encodes_to_itself<H: TextHost>(
+    ctx: &H,
+    filename: &neovm_value::heap_types::LispString,
+) -> bool {
+    let bytes = filename.as_bytes();
+    if bytes.contains(&0) {
+        return false;
+    }
+    if !filename.is_multibyte() {
+        return true;
+    }
+    let coding = file_name_coding_system(ctx);
+    coding.is_nil()
+        || context_coding_name(ctx, coding).is_ok_and(|name| {
+            coding_ascii_identity_fast_path(ctx, name, bytes, true, ctx.eol_conversion())
+        })
+}
+
 /// GNU ENCODE_FILE: retain the filename object when conversion is unnecessary,
 /// use the complete runtime coding engine without recording its coding result,
 /// and validate NUL only after encoding (coding.c:10454-10490).

@@ -70,6 +70,9 @@ pub fn encode_file_name_lisp(
     eval: &mut crate::emacs_core::eval::Context,
     filename: &neovm_value::heap_types::LispString,
 ) -> Result<neovm_value::heap_types::LispString, neovm_value::error::Flow> {
+    if neovm_text::encoding::file_name_encodes_to_itself(eval, filename) {
+        return Ok(filename.clone());
+    }
     let encoded = neovm_text::encoding::encode_file_name_in_context(
         eval,
         Value::heap_string(filename.clone()),
@@ -85,6 +88,9 @@ pub fn encode_file_path(
     eval: &mut crate::emacs_core::eval::Context,
     filename: &neovm_value::heap_types::LispString,
 ) -> Result<std::path::PathBuf, neovm_value::error::Flow> {
+    if neovm_text::encoding::file_name_encodes_to_itself(eval, filename) {
+        return Ok(neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf(filename));
+    }
     encode_file_name_lisp(eval, filename)
         .map(|encoded| neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf(&encoded))
 }
