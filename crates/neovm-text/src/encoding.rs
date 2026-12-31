@@ -3870,7 +3870,18 @@ fn decode_via_euc(
                 sink.push(ch, register);
                 Ok(())
             }
-            None => invalid_code(unit, sink),
+            // A well-formed code that the charset does not have is all raw bytes.
+            None => {
+                unit.rewind();
+                for &byte in unit.take(shift_bytes + width)? {
+                    if byte < 0x80 {
+                        sink.push(u32::from(byte), None);
+                    } else {
+                        sink.push_raw(byte);
+                    }
+                }
+                Ok(())
+            }
         }
     })
 }
