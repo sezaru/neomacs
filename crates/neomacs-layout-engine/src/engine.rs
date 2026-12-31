@@ -1563,7 +1563,14 @@ fn collect_live_window_layout_inputs(
                 super::neovm_bridge::WindowParamsScope::TextExtentOnly,
             ),
             _ => (
-                live_window.buffer_id()?,
+                (live_frame.minibuffer_window == Some(window_id))
+                    .then(|| {
+                        window_input_ownership::shown_echo_area_buffer(
+                            evaluator, window_id, purpose,
+                        )
+                    })
+                    .flatten()
+                    .or_else(|| live_window.buffer_id())?,
                 super::neovm_bridge::WindowParamsScope::FullWindow,
             ),
         };
@@ -5328,12 +5335,24 @@ impl LayoutEngine {
                 } else {
                     super::neovm_bridge::WindowParamsFaceResolver::VerifyShared(&face_resolver)
                 };
+                let message_buffer = evaluator
+                    .frame_manager()
+                    .get(frame_id)
+                    .and_then(|frame| frame.minibuffer_window)
+                    .and_then(|window| {
+                        window_input_ownership::shown_echo_area_buffer(
+                            evaluator,
+                            window,
+                            layout_walk_purpose,
+                        )
+                    });
                 match super::neovm_bridge::collect_layout_params_with_font_sizing_and_resolver(
                     evaluator,
                     frame_id,
                     default_metrics.map(|metrics| metrics.ascent),
                     self.font_sizing,
                     resolver_source,
+                    message_buffer,
                 ) {
                     Some((frame, windows)) => (frame, windows, None, None),
                     None => {

@@ -1680,6 +1680,7 @@ impl Context {
                 // Clear first (with the flag still matching the existing
                 // content), then toggle on the now-empty buffer, then insert.
                 let _ = self.edit.buffers.clear_echo_area(id);
+                self.reset_echo_area_line_display(id);
                 let buffer_is_multibyte = self
                     .edit
                     .buffers
@@ -1705,6 +1706,36 @@ impl Context {
                 let _ = self.edit.buffers.clear_echo_area(id);
                 None
             }
+        }
+    }
+
+    /// The two variables GNU `set_message_1` and `setup_echo_area_for_printing`
+    /// set in the echo buffer each time (src/xdisp.c:13119, 13631-13633),
+    /// whatever their defaults are: long lines wrap, unless they are part of a
+    /// message and `message-truncate-lines` is set, and begin at the left.
+    fn reset_echo_area_line_display(&mut self, id: neovm_edit::buffer::BufferId) {
+        let truncate = !self.message_buf_print()
+            && self
+                .visible_variable_value_or_nil("message-truncate-lines")
+                .is_truthy();
+        let Some(buffer) = self.edit.buffers.get(id) else {
+            return;
+        };
+        let is = |name: &str, value: Value| {
+            buffer
+                .buffer_local_value(name)
+                .is_some_and(|current| current == value)
+        };
+        let left_to_right = Value::symbol("left-to-right");
+        let changes = [
+            (buffer.truncate_lines_p() != truncate)
+                .then_some(("truncate-lines", Value::bool(truncate))),
+            (!is("bidi-display-reordering", Value::NIL)
+                && !is("bidi-paragraph-direction", left_to_right))
+            .then_some(("bidi-paragraph-direction", left_to_right)),
+        ];
+        for (name, value) in changes.into_iter().flatten() {
+            let _ = self.edit.buffers.set_buffer_local_property(id, name, value);
         }
     }
 

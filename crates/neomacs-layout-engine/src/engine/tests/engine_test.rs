@@ -12252,6 +12252,61 @@ fn assert_multiline_echo_message_resizes_minibuffer_rows(use_gui_metrics: bool) 
     );
 }
 
+/// GNU `set_message_1` decides for every message whether its lines wrap and
+/// where they begin, whatever the defaults are. The rows are from GNU 31.2 in
+/// a frame of 80 columns.
+#[test]
+fn a_message_wraps_and_begins_at_the_left_whatever_the_defaults_are() {
+    let long = "x".repeat(300);
+    for (setup, message, rows, start) in [
+        ("(set-default 'truncate-lines t)", long.as_str(), 4, 'x'),
+        ("(setq message-truncate-lines t)", long.as_str(), 1, 'x'),
+        (
+            "(set-default 'bidi-paragraph-direction nil)",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc",
+            1,
+            '\u{5dd}',
+        ),
+    ] {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let buffer = eval.buffer_manager().current_buffer().unwrap().id();
+        let frame = eval
+            .frame_manager_mut()
+            .create_frame("long-message", 640, 400, buffer);
+        eval.set_current_message(Some(LispString::from_utf8("short")));
+        eval.eval_str(&format!(
+            "(let ((buffers (buffer-list))) \
+               (while buffers \
+                 (save-current-buffer \
+                   (set-buffer (car buffers)) (kill-local-variable 'truncate-lines)) \
+                 (setq buffers (cdr buffers))) \
+               {setup})"
+        ))
+        .unwrap();
+        eval.set_current_message(Some(LispString::from_utf8(message)));
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame);
+        let state = engine.last_frame_display_state.as_ref().unwrap();
+        let mini = state
+            .window_infos
+            .iter()
+            .find(|info| info.is_minibuffer)
+            .unwrap()
+            .window_id;
+        let entry = state
+            .window_matrices
+            .iter()
+            .find(|entry| entry.window_id == mini)
+            .unwrap();
+        let shown: Vec<_> = enabled_window_row_texts(entry)
+            .into_iter()
+            .filter(|row| !row.trim().is_empty())
+            .collect();
+        assert_eq!(shown.len(), rows, "{setup}: {shown:?}");
+        assert!(shown[0].starts_with(start), "{setup}: {shown:?}");
+    }
+}
+
 #[test]
 fn layout_frame_rust_publishes_increasing_display_positions() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();

@@ -263,6 +263,27 @@ fn keep_row_cursor_for_text_overlay_arrows(
     }
 }
 
+/// The buffer of the message that a redisplay shows in the mini-window WINDOW
+/// while it is not active. How its lines look follows from the variables of
+/// that buffer, not from those of the buffer the window goes back to.
+pub(super) fn shown_echo_area_buffer(
+    evaluator: &neovm_core::emacs_core::Context,
+    window: neovm_core::window::WindowId,
+    purpose: WindowLayoutWalkPurpose,
+) -> Option<neovm_core::buffer::BufferId> {
+    let shows_message = !matches!(
+        purpose,
+        WindowLayoutWalkPurpose::SynchronousQuery(_) | WindowLayoutWalkPurpose::MiniPreparation
+    ) && !evaluator.minibuffer_window_is_active(window)
+        && matches!(
+            InactiveMiniWindowSource::for_window(evaluator, window),
+            InactiveMiniWindowSource::EchoMessage
+        );
+    shows_message
+        .then(|| evaluator.echo_area_display_buffer())
+        .flatten()
+}
+
 pub(super) fn resolve_window_display_source_params(
     evaluator: &mut neovm_core::emacs_core::Context,
     params: &mut WindowParams,

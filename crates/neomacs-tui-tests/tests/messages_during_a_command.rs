@@ -11,7 +11,10 @@ const SETUP: &str = "--eval=(progn\
 (global-set-key(kbd\"<f5>\")(lambda()(interactive)(insert\"HALF\")(message\"BEGIN\")(parity-busy'6)(message\"END\")))\
 (global-set-key(kbd\"<f6>\")(lambda()(interactive)(message\"FIRST\")(message\"SECOND\")(parity-busy'6)))\
 (global-set-key(kbd\"<f7>\")(lambda()(interactive)(message\"GONE\")(sit-for'0)(message'nil)(parity-busy'6)))\
-(global-set-key(kbd\"<f8>\")(lambda()(interactive)(with-temp-message\"TEMPORARY\"(parity-busy'6)))))";
+(global-set-key(kbd\"<f8>\")(lambda()(interactive)(with-temp-message\"TEMPORARY\"(parity-busy'6))))\
+(global-set-key(kbd\"<f9>\")(lambda()(interactive)\
+(dolist(b(buffer-list))(with-current-buffer(or(or)b)(kill-local-variable'truncate-lines)))\
+(setq-default'truncate-lines't)(message(make-string'300?x)))))";
 
 fn shows(text: &'static str) -> impl Fn(&[String]) -> bool {
     move |grid: &[String]| grid.iter().any(|row| row.contains(text))
@@ -33,6 +36,7 @@ const F5: &str = "\x1b[15~";
 const F6: &str = "\x1b[17~";
 const F7: &str = "\x1b[18~";
 const F8: &str = "\x1b[19~";
+const F9: &str = "\x1b[20~";
 
 #[test]
 fn a_message_is_shown_while_its_command_runs_and_the_edit_is_not() {
@@ -59,4 +63,14 @@ fn a_cleared_message_is_gone_while_the_command_runs() {
     }
     assert_pair_exact_display("cleared_message_during_a_busy_command", &gnu, &neo);
     assert!(!shows("GONE")(&neo.text_grid()));
+}
+
+#[test]
+fn a_long_message_wraps_when_the_default_is_to_truncate_lines() {
+    let (mut gnu, mut neo) = boot_pair(SETUP);
+    send_both_raw(&mut gnu, &mut neo, F9.as_bytes());
+    for session in [&mut gnu, &mut neo] {
+        session.read_until(Duration::from_secs(3), shows("xxxx"));
+    }
+    assert_pair_exact_display("long_message_with_truncate_lines", &gnu, &neo);
 }

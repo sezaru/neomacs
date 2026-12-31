@@ -3363,6 +3363,7 @@ pub(crate) fn collect_layout_params_with_font_sizing_and_cache(
         default_font_ascent,
         font_sizing,
         WindowParamsFaceResolver::BuildFresh { gui_distant_cache },
+        None,
     )
 }
 
@@ -3372,6 +3373,7 @@ pub(crate) fn collect_layout_params_with_font_sizing_and_resolver(
     default_font_ascent: Option<f32>,
     font_sizing: FontSizing,
     resolver_source: WindowParamsFaceResolver<'_>,
+    message_buffer: Option<neovm_core::buffer::BufferId>,
 ) -> Option<(FrameParams, Vec<WindowParams>)> {
     let frame = evaluator.frame_manager().get(frame_id)?;
     let frame_is_selected = evaluator
@@ -3459,7 +3461,7 @@ pub(crate) fn collect_layout_params_with_font_sizing_and_resolver(
 
     // Add minibuffer window if present.
     if let Some(mini_leaf) = &frame.minibuffer_leaf {
-        let buf_id = mini_leaf.buffer_id();
+        let buf_id = message_buffer.or_else(|| mini_leaf.buffer_id());
         let buffer = buf_id.and_then(|id| evaluator.buffer_manager().get(id));
         if let Some(buffer) = buffer {
             let is_selected = frame_is_selected && frame.selected_window == mini_leaf.id();
