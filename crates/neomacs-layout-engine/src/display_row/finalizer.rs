@@ -156,22 +156,20 @@ impl DisplayRowLineEndFinalizer {
         // Lisp strings, whose glyphs can never satisfy that test — the step
         // could not fire. NoNamedLineEndFaces relies on both flags staying
         // off (its lookups are unreachable!()).
-        let extend_face = faces
+        let newline_face = faces
             .iter()
-            .find(|face| face.face_id == self.row_break_face_id && face.extend);
-        let newline_look = faces
-            .iter()
-            .find(|face| face.face_id == self.row_break_face_id)
-            .map_or(
-                NewlineCellLook {
-                    bg: self.base_background,
-                    lined: false,
-                },
-                |face| NewlineCellLook {
-                    bg: face.background,
-                    lined: face.is_drawn_on_any_background(),
-                },
-            );
+            .find(|face| face.face_id == self.row_break_face_id);
+        let extend_face = newline_face.filter(|face| face.extend);
+        let newline_look = newline_face.map_or(
+            NewlineCellLook {
+                bg: self.base_background,
+                lined: false,
+            },
+            |face| NewlineCellLook {
+                bg: face.background,
+                lined: face.is_drawn_on_any_background(),
+            },
+        );
         let ctx = LineEndContext {
             newline_face_id: self.row_break_face_id,
             newline_look,
@@ -179,7 +177,14 @@ impl DisplayRowLineEndFinalizer {
             pen_x: 0.0,
             pen_col: 0,
             right_edge_x: self.remaining_width_px,
-            char_width: self.fallback_metrics.char_width().max(1.0),
+            char_width: newline_face
+                .map_or(self.fallback_metrics.char_width(), |face| {
+                    face.metrics.char_width_for_mode(
+                        self.fallback_metrics.char_width(),
+                        self.measurement_mode,
+                    )
+                })
+                .max(1.0),
             indicator: None,
             // Unfiltered on purpose -- see line_end::extend_fill_runs: the
             // frame-background skip is GNU's FRAME_WINDOW_P-guarded early
