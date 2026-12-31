@@ -121,3 +121,31 @@ fn another_pixel_offset_keeps_the_rows() {
         }
     }
 }
+
+#[test]
+fn the_cursor_of_a_line_scrolled_out_by_pixels_is_not_drawn() {
+    let (mut eval, frame, mut engine) = session(&"some line\n".repeat(60));
+    eval.eval_str("(progn (goto-char 3) (set-window-vscroll nil 45 t t))")
+        .expect("offset");
+    engine.layout_frame_rust(&mut eval, frame);
+    engine.layout_frame_rust(&mut eval, frame);
+    for form in [
+        "(goto-char 5)",
+        "(save-excursion (goto-char 52) (insert \"more\"))",
+        "(goto-char 2)",
+        "(save-excursion (goto-char 82) (delete-char 3))",
+    ] {
+        eval.eval_str(form).expect("form");
+        engine.layout_frame_rust(&mut eval, frame);
+        let shown = engine.last_frame_display_state.as_ref().expect("frame");
+        assert!(
+            shown.phys_cursor.is_none(),
+            "{form}: {:?}",
+            shown.phys_cursor
+        );
+        if form.starts_with("(goto-char") {
+            assert_eq!(engine.last_layout_stats().full_windows, 0, "{form}");
+        }
+        assert_matches_full_layout(&mut eval, &mut engine, frame, form);
+    }
+}

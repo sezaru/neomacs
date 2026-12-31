@@ -547,12 +547,27 @@ fn try_decorate_window_cursor(
     params: &WindowParams,
     text_area_left: f32,
     window_top: f32,
+    (text_y, text_height): (f32, f32),
     frame_char_width: f32,
     default_face_char_width: f32,
     default_height: f32,
     default_ascent: f32,
     measurement: DisplayRowMeasurementPolicy,
 ) -> bool {
+    if output
+        .builder()
+        .current_window_row(cursor_row)
+        .is_some_and(|row| {
+            crate::display_cursor::is_cursor_vertically_clipped(
+                window_top + row.pixel_y,
+                row.height_px,
+                text_y,
+                text_height,
+            )
+        })
+    {
+        return true;
+    }
     let (row_pixel_y, row_height, row_ascent, cursor_width) = match output
         .builder()
         .current_window_row(cursor_row)
@@ -1146,7 +1161,8 @@ impl BufferSourceOutputSetup {
             let mut cursor_row_pixel_y = 0.0_f32;
             // Body rows are in matrix (top-to-bottom) order; track the bottom
             // edge of the row above the cursor row.
-            let mut prev_row_bottom = 0.0_f32;
+            let mut prev_row_bottom: Option<f32> = None;
+            let mut cursor_row_visible = true;
             for (idx, row) in &replay.body_rows {
                 if *idx == replay.new_cursor_row_index {
                     // The retained empty end-of-buffer placeholder row (point at
@@ -1156,10 +1172,18 @@ impl BufferSourceOutputSetup {
                     // cursor at `window_top` — the whole "C-p then C-n at the last
                     // line jumps the cursor to line 1" bug. Clamp to the bottom of
                     // the row above so the cursor lands on its real line; a genuine
-                    // top row (no row above) keeps `pixel_y` via `prev_row_bottom`
-                    // starting at 0. The full-rebuild path is unaffected: it
-                    // captures the cursor y during emission from `row_geometry`.
-                    cursor_row_pixel_y = row.pixel_y.max(prev_row_bottom);
+                    // top row (no row above) keeps `pixel_y`, which is negative when
+                    // the window is scrolled by pixels. The full-rebuild path is
+                    // unaffected: it captures the cursor y during emission from
+                    // `row_geometry`.
+                    cursor_row_pixel_y =
+                        prev_row_bottom.map_or(row.pixel_y, |bottom| row.pixel_y.max(bottom));
+                    cursor_row_visible = !crate::display_cursor::is_cursor_vertically_clipped(
+                        walk_setup.window_top + cursor_row_pixel_y,
+                        row.height_px,
+                        geometry.text_y,
+                        geometry.text_height,
+                    );
                     if let Some(glyph) =
                         crate::display_cursor::CursorVisualColumnResolutionRequest::point_glyph(
                             row,
@@ -1199,7 +1223,7 @@ impl BufferSourceOutputSetup {
                         cursor_ascent = ascent;
                     }
                 }
-                prev_row_bottom = row.pixel_y + row.height_px;
+                prev_row_bottom = Some(row.pixel_y + row.height_px);
             }
 
             let (mut output, evaluator) = output.into_parts();
@@ -1295,7 +1319,7 @@ impl BufferSourceOutputSetup {
                 );
                 return replay_mispredicted();
             }
-            if let Some(style) = cursor_style_for_window(params) {
+            if let Some(style) = cursor_style_for_window(params).filter(|_| cursor_row_visible) {
                 let cursor = if let Some(retained) = replay.retained_cursor.as_ref() {
                     FastPathCursorPlacement::Retained(retained.clone())
                 } else {
@@ -2175,6 +2199,7 @@ impl BufferSourceOutputSetup {
                     params,
                     walk_setup.text_area_left,
                     walk_setup.window_top,
+                    (geometry.text_y, geometry.text_height),
                     geometry.char_width,
                     default_face.char_width(),
                     geometry.char_height,
@@ -2749,6 +2774,7 @@ impl BufferSourceOutputSetup {
                         params,
                         walk_setup.text_area_left,
                         walk_setup.window_top,
+                        (geometry.text_y, geometry.text_height),
                         geometry.char_width,
                         default_face.char_width(),
                         geometry.char_height,

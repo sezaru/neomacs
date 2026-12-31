@@ -2066,7 +2066,12 @@ impl<'a> CapturedTextWindowCursorPublishContext<'a> {
 /// extends into the text area). Actual painting is clipped to `text_body` at
 /// the renderer (`x_clip_to_row`).
 #[inline]
-fn is_cursor_vertically_clipped(y: f32, height: f32, text_y: f32, text_height: f32) -> bool {
+pub(crate) fn is_cursor_vertically_clipped(
+    y: f32,
+    height: f32,
+    text_y: f32,
+    text_height: f32,
+) -> bool {
     let text_bottom = text_y + text_height;
     y + height <= text_y || y >= text_bottom
 }
