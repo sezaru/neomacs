@@ -1,6 +1,6 @@
 //! Immutable lookup of transient paint overrides for one presented frame.
 
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+use super::super::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 use neomacs_display_protocol::Color;
 use neomacs_display_protocol::types::Rect;
 use neomacs_display_protocol::{
@@ -638,26 +638,25 @@ pub(super) fn clip_glyph_quad(
     ])
 }
 
-pub(super) fn clip_subpixel_quad(
-    quad: [CoverageGlyphVertex; 6],
+pub(super) fn clip_coverage_glyph(
+    glyph: CoverageGlyph,
     clip: Option<&Rect>,
-) -> Option<[CoverageGlyphVertex; 6]> {
-    let glyph_quad = quad.map(|vertex| GlyphVertex {
-        position: vertex.position,
-        tex_coords: vertex.tex_coords,
-        color: vertex.fg_color,
-    });
-    let clipped = clip_glyph_quad(glyph_quad, clip)?;
-    let fg_color = quad[0].fg_color;
-    let bg_color = quad[0].bg_color;
-    let blend_params = quad[0].blend_params;
-    Some(clipped.map(|vertex| CoverageGlyphVertex {
-        position: vertex.position,
-        tex_coords: vertex.tex_coords,
-        fg_color,
-        bg_color,
-        blend_params,
-    }))
+) -> Option<CoverageGlyph> {
+    let Some(clip) = clip else { return Some(glyph) };
+    let [left, top, right, bottom] = glyph.rect;
+    let (width, height) = (right - left, bottom - top);
+    let (x, y, draw_width, draw_height) = clip_geometry(left, top, width, height, Some(clip))?;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let [u_min, v_min, u_max, v_max] = glyph.tex_rect;
+    let u = |x: f32| u_min + (u_max - u_min) * ((x - left) / width);
+    let v = |y: f32| v_min + (v_max - v_min) * ((y - top) / height);
+    Some(CoverageGlyph {
+        rect: [x, y, x + draw_width, y + draw_height],
+        tex_rect: [u(x), v(y), u(x + draw_width), v(y + draw_height)],
+        ..glyph
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

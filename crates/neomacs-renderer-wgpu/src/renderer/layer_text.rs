@@ -17,10 +17,10 @@ use super::super::glyph_atlas::{
     AnyAtlasEntry, CachedFaceFontIdentity, ComposedGlyphKey, GlyphAtlasHandle, GlyphKey,
     SubpixelRequest, WgpuGlyphAtlas,
 };
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+use super::super::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 use super::frame_pass::{BehindTextBackdrop, BoxSpanSet, FrameParams, FramePassCtx};
 use super::glyphs::{
-    CHAR_OVERLAP_MIN_AXIS, RenderedCharBounds, RenderedGlyphGeometry, build_coverage_vertices,
+    CHAR_OVERLAP_MIN_AXIS, RenderedCharBounds, RenderedGlyphGeometry, build_coverage_glyph,
     color_is_grayscale, coverage_background_color, coverage_foreground_color,
     log_cursor_glyph_alignment, log_rendered_char_overlaps, trace_face_debug_enabled,
 };
@@ -77,9 +77,9 @@ pub(super) enum TextBlendMode {
 /// together with the ordered text/media draw segments for left-to-right row
 /// painting.
 pub(super) struct TextGlyphBatches {
-    mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    transparent_mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
+    mask_data: Vec<(AnyAtlasEntry, CoverageGlyph)>,
+    transparent_mask_data: Vec<(AnyAtlasEntry, CoverageGlyph)>,
+    subpixel_data: Vec<(AnyAtlasEntry, CoverageGlyph)>,
     color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
     segments: Vec<row_reuse::RowOrderDrawSegment>,
     rendered_char_bounds: Vec<RenderedCharBounds>,
@@ -832,8 +832,8 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                         };
 
                         let blend_params = entry.blend().to_shader_params();
-                        let subpixel_vertices = super::pointer_override::clip_subpixel_quad(
-                            build_coverage_vertices(
+                        let coverage_glyph = super::pointer_override::clip_coverage_glyph(
+                            build_coverage_glyph(
                                 glyph_x,
                                 glyph_y,
                                 glyph_w,
@@ -849,10 +849,10 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                             effective_clip.as_ref(),
                         );
 
-                        let overstrike_subpixel_vertices = if overstrike {
+                        let overstrike_coverage_glyph = if overstrike {
                             let ox = 1.0 / self.renderer.scale_factor;
-                            super::pointer_override::clip_subpixel_quad(
-                                build_coverage_vertices(
+                            super::pointer_override::clip_coverage_glyph(
+                                build_coverage_glyph(
                                     glyph_x + ox,
                                     glyph_y,
                                     glyph_w,
@@ -877,24 +877,24 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                                 out.color.push((entry, ov));
                             }
                         } else if over_behind_text_backdrop {
-                            if let Some(vertices) = subpixel_vertices {
+                            if let Some(vertices) = coverage_glyph {
                                 out.transparent_mask.push((entry, vertices));
                             }
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 out.transparent_mask.push((entry, ov));
                             }
                         } else if matches!(entry, AnyAtlasEntry::Subpixel(_)) {
-                            if let Some(vertices) = subpixel_vertices {
+                            if let Some(vertices) = coverage_glyph {
                                 out.subpixel.push((entry, vertices));
                             }
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 out.subpixel.push((entry, ov));
                             }
                         } else {
-                            if let Some(vertices) = subpixel_vertices {
+                            if let Some(vertices) = coverage_glyph {
                                 out.mask.push((entry, vertices));
                             }
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 out.mask.push((entry, ov));
                             }
                         }
@@ -951,9 +951,9 @@ impl WgpuRenderer {
         }
         // Debug: dump first few glyph positions
         if !mask_data.is_empty() && !want_overlay {
-            for (i, (entry, verts)) in mask_data.iter().take(3).enumerate() {
-                let p0 = verts[0].position;
-                let c0 = verts[0].fg_color;
+            for (i, (entry, glyph)) in mask_data.iter().take(3).enumerate() {
+                let p0 = glyph.rect;
+                let c0 = glyph.fg_color;
                 tracing::trace!(
                     "  glyph[{}]: page={:?} pos=({:.1},{:.1}) color=({:.3},{:.3},{:.3},{:.3}) logical_w={:.1}",
                     i,
@@ -974,49 +974,47 @@ impl WgpuRenderer {
         // uploads, interleaved with `Media` segments in left-to-right row order.
         let mask_upload = if !mask_data.is_empty() {
             if trace_face_debug_enabled() {
-                let all_vertices: Vec<CoverageGlyphVertex> = mask_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-                for (idx, vertex) in all_vertices.iter().take(6).enumerate() {
-                    let raw = bytemuck::bytes_of(vertex);
+                for (idx, (_, glyph)) in mask_data.iter().take(6).enumerate() {
+                    let raw = bytemuck::bytes_of(glyph);
                     tracing::info!(
-                        "face-debug call={} mask-vertex idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
+                        "face-debug call={} mask-glyph idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
                         face_debug_call_id,
                         idx,
-                        vertex.position[0],
-                        vertex.position[1],
-                        vertex.tex_coords[0],
-                        vertex.tex_coords[1],
-                        vertex.fg_color[0],
-                        vertex.fg_color[1],
-                        vertex.fg_color[2],
-                        vertex.fg_color[3],
+                        glyph.rect[0],
+                        glyph.rect[1],
+                        glyph.tex_rect[0],
+                        glyph.tex_rect[1],
+                        glyph.fg_color[0],
+                        glyph.fg_color[1],
+                        glyph.fg_color[2],
+                        glyph.fg_color[3],
                         raw,
                     );
                 }
-                if let Some((idx, vertex)) = all_vertices.iter().enumerate().find(|(_, v)| {
-                    let [r, g, b, _] = v.fg_color;
-                    (r - g).abs() > 0.001 || (g - b).abs() > 0.001
-                }) {
-                    let raw = bytemuck::bytes_of(vertex);
+                if let Some((idx, (_, glyph))) =
+                    mask_data.iter().enumerate().find(|(_, (_, glyph))| {
+                        let [r, g, b, _] = glyph.fg_color;
+                        (r - g).abs() > 0.001 || (g - b).abs() > 0.001
+                    })
+                {
+                    let raw = bytemuck::bytes_of(glyph);
                     tracing::info!(
-                        "face-debug call={} mask-vertex-colored idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
+                        "face-debug call={} mask-glyph-colored idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
                         face_debug_call_id,
                         idx,
-                        vertex.position[0],
-                        vertex.position[1],
-                        vertex.tex_coords[0],
-                        vertex.tex_coords[1],
-                        vertex.fg_color[0],
-                        vertex.fg_color[1],
-                        vertex.fg_color[2],
-                        vertex.fg_color[3],
+                        glyph.rect[0],
+                        glyph.rect[1],
+                        glyph.tex_rect[0],
+                        glyph.tex_rect[1],
+                        glyph.fg_color[0],
+                        glyph.fg_color[1],
+                        glyph.fg_color[2],
+                        glyph.fg_color[3],
                         raw,
                     );
                 } else {
                     tracing::info!(
-                        "face-debug call={} mask-vertex-colored none",
+                        "face-debug call={} mask-glyph-colored none",
                         face_debug_call_id
                     );
                 }
@@ -1118,13 +1116,13 @@ impl WgpuRenderer {
         background_alpha: f32,
         blend_mode: TextBlendMode,
         glyph_atlas: &WgpuGlyphAtlas,
-        mask_data: &[(AnyAtlasEntry, [CoverageGlyphVertex; 6])],
+        mask_data: &[(AnyAtlasEntry, CoverageGlyph)],
         mask_upload: Option<&super::dynamic_buffer::VertexUpload>,
         mask_range: Range<usize>,
-        transparent_mask_data: &[(AnyAtlasEntry, [CoverageGlyphVertex; 6])],
+        transparent_mask_data: &[(AnyAtlasEntry, CoverageGlyph)],
         transparent_mask_upload: Option<&super::dynamic_buffer::VertexUpload>,
         transparent_mask_range: Range<usize>,
-        subpixel_data: &[(AnyAtlasEntry, [CoverageGlyphVertex; 6])],
+        subpixel_data: &[(AnyAtlasEntry, CoverageGlyph)],
         subpixel_upload: Option<&super::dynamic_buffer::VertexUpload>,
         subpixel_range: Range<usize>,
         color_data: &[(AnyAtlasEntry, [GlyphVertex; 6])],
@@ -1164,11 +1162,9 @@ impl WgpuRenderer {
                         continue;
                     }
                 };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
                 render_pass.set_bind_group(1, bg, &[]);
                 stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
+                render_pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                 stats.glyph_draw_calls += 1;
             }
         }
@@ -1194,11 +1190,9 @@ impl WgpuRenderer {
                         continue;
                     }
                 };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
                 render_pass.set_bind_group(1, bg, &[]);
                 stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
+                render_pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                 stats.glyph_draw_calls += 1;
             }
         }
@@ -1229,11 +1223,9 @@ impl WgpuRenderer {
                         continue;
                     }
                 };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
                 render_pass.set_bind_group(1, bg, &[]);
                 stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
+                render_pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                 stats.glyph_draw_calls += 1;
             }
         }

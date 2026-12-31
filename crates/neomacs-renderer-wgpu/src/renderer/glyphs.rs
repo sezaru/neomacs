@@ -1,7 +1,7 @@
 //! Glyphs methods for WgpuRenderer.
 
 use super::super::glyph_atlas::{ComposedGlyphKey, GlyphKey, WgpuGlyphAtlas};
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, Uniforms};
+use super::super::vertex::{CoverageGlyph, GlyphVertex, RectVertex, Uniforms};
 use super::GlyphRenderStats;
 use super::ModeLineFadeEntry;
 use super::WgpuRenderer;
@@ -755,7 +755,7 @@ pub(super) fn coverage_background_color(bg: Color) -> [f32; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_coverage_vertices(
+pub(super) fn build_coverage_glyph(
     glyph_x: f32,
     glyph_y: f32,
     glyph_w: f32,
@@ -767,51 +767,14 @@ pub(super) fn build_coverage_vertices(
     fg_color: [f32; 4],
     bg_color: [f32; 4],
     blend_params: [f32; 4],
-) -> [CoverageGlyphVertex; 6] {
-    [
-        CoverageGlyphVertex {
-            position: [glyph_x, glyph_y],
-            tex_coords: [tex_u_min, tex_v_min],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-        CoverageGlyphVertex {
-            position: [glyph_x + glyph_w, glyph_y],
-            tex_coords: [tex_u_max, tex_v_min],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-        CoverageGlyphVertex {
-            position: [glyph_x + glyph_w, glyph_y + glyph_h],
-            tex_coords: [tex_u_max, tex_v_max],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-        CoverageGlyphVertex {
-            position: [glyph_x, glyph_y],
-            tex_coords: [tex_u_min, tex_v_min],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-        CoverageGlyphVertex {
-            position: [glyph_x + glyph_w, glyph_y + glyph_h],
-            tex_coords: [tex_u_max, tex_v_max],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-        CoverageGlyphVertex {
-            position: [glyph_x, glyph_y + glyph_h],
-            tex_coords: [tex_u_min, tex_v_max],
-            fg_color,
-            bg_color,
-            blend_params,
-        },
-    ]
+) -> CoverageGlyph {
+    CoverageGlyph {
+        rect: [glyph_x, glyph_y, glyph_x + glyph_w, glyph_y + glyph_h],
+        tex_rect: [tex_u_min, tex_v_min, tex_u_max, tex_v_max],
+        fg_color,
+        bg_color,
+        blend_params,
+    }
 }
 
 pub(super) fn trace_face_debug_enabled() -> bool {

@@ -1,12 +1,13 @@
 // Background-aware glyph rendering for grayscale and LCD masks.
 //
 // The glyph texture stores per-channel coverage in RGB. We composite the glyph
-// against the per-vertex background color directly in the shader so black text
+// against the background color of the glyph directly in the shader so black text
 // can preserve colored subpixel fringes instead of collapsing back to grayscale.
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) tex_coords: vec2<f32>,
+struct GlyphInput {
+    // Left, top, right, bottom.
+    @location(0) rect: vec4<f32>,
+    @location(1) tex_rect: vec4<f32>,
     @location(2) fg_color: vec4<f32>,
     @location(3) bg_color: vec4<f32>,
     // [mode (0 = Standard, 1 = DirectWrite), enhanced_contrast, contrast_boost, clear_type_level]
@@ -52,13 +53,23 @@ var glyph_texture: texture_2d<f32>;
 var glyph_sampler: sampler;
 
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32, in: GlyphInput) -> VertexOutput {
     var out: VertexOutput;
-    let scaled = scale_position(in.position);
+    // Two triangles: left top, right top, right bottom; left top, right bottom, left bottom.
+    let right = index == 1u || index == 2u || index == 4u;
+    let bottom = index == 2u || index == 4u || index == 5u;
+    let position = vec2<f32>(
+        select(in.rect.x, in.rect.z, right),
+        select(in.rect.y, in.rect.w, bottom),
+    );
+    let scaled = scale_position(position);
     let x = (scaled.x / uniforms.screen_size.x) * 2.0 - 1.0;
     let y = 1.0 - (scaled.y / uniforms.screen_size.y) * 2.0;
     out.clip_position = vec4<f32>(x, y, 0.0, 1.0);
-    out.tex_coords = in.tex_coords;
+    out.tex_coords = vec2<f32>(
+        select(in.tex_rect.x, in.tex_rect.z, right),
+        select(in.tex_rect.y, in.tex_rect.w, bottom),
+    );
     out.fg_color = in.fg_color;
     out.bg_color = in.bg_color;
     out.blend_params = in.blend_params;

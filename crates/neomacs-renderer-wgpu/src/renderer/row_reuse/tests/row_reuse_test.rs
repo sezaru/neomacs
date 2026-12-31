@@ -21,7 +21,7 @@ use super::super::super::glyph_atlas::types::{
     AlphaMask, AnyAtlasEntry, AtlasContentRect, AtlasEntry, ColorRgba, GlyphMaterialKind,
     GlyphMetrics, PageId, SubpixelMask, UvRect,
 };
-use super::super::super::vertex::{CoverageGlyphVertex, GlyphVertex};
+use super::super::super::vertex::{CoverageGlyph, GlyphVertex};
 use super::super::glyphs::{RenderedCharBounds, RenderedGlyphGeometry};
 use super::*;
 
@@ -178,6 +178,21 @@ fn fake_glyph_quad(c: char, x: f32, y: f32, color: [f32; 4]) -> [GlyphVertex; 6]
     ]
 }
 
+fn fake_coverage_glyph(c: char, x: f32, y: f32, fg_color: [f32; 4]) -> CoverageGlyph {
+    let quad = fake_glyph_quad(c, x, y, fg_color);
+    let corners = |at: fn(&GlyphVertex) -> [f32; 2]| {
+        let ([left, top], [right, bottom]) = (at(&quad[0]), at(&quad[2]));
+        [left, top, right, bottom]
+    };
+    CoverageGlyph {
+        rect: corners(|vertex| vertex.position),
+        tex_rect: corners(|vertex| vertex.tex_coords),
+        fg_color,
+        bg_color: [0.0, 0.0, 0.0, 1.0],
+        blend_params: [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
 /// Test knobs for the fake tessellator, mirroring the conditions the live
 /// tessellator detects (gradient faces, clip-band trims).
 #[derive(Default, Clone)]
@@ -245,30 +260,14 @@ impl RowTessellator for FakeTessellator<'_> {
             let fg = [face_id.get() as f32 / 255.0, 0.25, 0.5, 1.0];
             match entry {
                 AnyAtlasEntry::Subpixel(_) => {
-                    let quad = fake_glyph_quad(*c, *x, *y, fg);
-                    let sub = quad.map(|v| CoverageGlyphVertex {
-                        position: v.position,
-                        tex_coords: v.tex_coords,
-                        fg_color: v.color,
-                        bg_color: [0.0, 0.0, 0.0, 1.0],
-                        blend_params: [0.0, 0.0, 0.0, 1.0],
-                    });
-                    out.subpixel.push((entry, sub));
+                    out.subpixel
+                        .push((entry, fake_coverage_glyph(*c, *x, *y, fg)));
                 }
                 AnyAtlasEntry::Color(_) => {
                     out.color.push((entry, fake_glyph_quad(*c, *x, *y, fg)));
                 }
                 AnyAtlasEntry::Alpha(_) => {
-                    out.mask.push((
-                        entry,
-                        fake_glyph_quad(*c, *x, *y, fg).map(|v| CoverageGlyphVertex {
-                            position: v.position,
-                            tex_coords: v.tex_coords,
-                            fg_color: v.color,
-                            bg_color: [0.0, 0.0, 0.0, 1.0],
-                            blend_params: [0.0, 0.0, 0.0, 1.0],
-                        }),
-                    ));
+                    out.mask.push((entry, fake_coverage_glyph(*c, *x, *y, fg)));
                 }
             }
             out.bounds.push(RenderedCharBounds {
@@ -511,12 +510,12 @@ type Fingerprint = (
 
 fn fingerprint(streams: &RowStreams) -> Fingerprint {
     let mut mask = Vec::new();
-    for (_, verts) in &streams.mask {
-        mask.extend_from_slice(bytemuck::cast_slice(&verts[..]));
+    for (_, glyph) in &streams.mask {
+        mask.extend_from_slice(bytemuck::bytes_of(glyph));
     }
     let mut subpixel = Vec::new();
-    for (_, verts) in &streams.subpixel {
-        subpixel.extend_from_slice(bytemuck::cast_slice(&verts[..]));
+    for (_, glyph) in &streams.subpixel {
+        subpixel.extend_from_slice(bytemuck::bytes_of(glyph));
     }
     let mut color = Vec::new();
     for (_, verts) in &streams.color {

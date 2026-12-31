@@ -118,13 +118,13 @@ impl<T: Pod> FrameVertexArena<T> {
 
     /// Upload QUADS one after another, writing them straight into the
     /// transfer memory.
-    pub fn upload_quads<'q, const N: usize>(
+    pub fn upload_quads<'q, Q: Pod>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        quads: impl ExactSizeIterator<Item = &'q [T; N]>,
+        quads: impl ExactSizeIterator<Item = &'q Q>,
     ) -> Option<VertexUpload> {
-        let quad_bytes = std::mem::size_of::<[T; N]>();
+        let quad_bytes = std::mem::size_of::<Q>();
         let len = (quads.len() * quad_bytes) as wgpu::BufferAddress;
         let size = wgpu::BufferSize::new(len)?;
         let offset = align_up(self.cursor_bytes, ALIGN);
@@ -136,7 +136,7 @@ impl<T: Pod> FrameVertexArena<T> {
         for (index, quad) in quads.enumerate() {
             let start = index * quad_bytes;
             view.slice(start..start + quad_bytes)
-                .copy_from_slice(bytemuck::cast_slice(quad));
+                .copy_from_slice(bytemuck::bytes_of(quad));
         }
         self.cursor_bytes = offset + len;
 

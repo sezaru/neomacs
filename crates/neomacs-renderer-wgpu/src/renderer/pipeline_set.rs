@@ -17,7 +17,7 @@ use super::super::image_cache::ImageCache;
 #[cfg(feature = "video")]
 use super::resources::VideoPipelines;
 use super::{GlyphCoverageMask, Pipelines, background_blend};
-use crate::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+use crate::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 
 /// The compiled pipelines and every bind group layout they were compiled
 /// against. The renderer's caches bind with these same layouts.
@@ -1224,7 +1224,7 @@ impl<'device> PipelineInputs<'device> {
                 vertex: wgpu::VertexState {
                     module: &self.coverage_glyph_shader,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(CoverageGlyphVertex::desc())],
+                    buffers: &[Some(CoverageGlyph::desc())],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {

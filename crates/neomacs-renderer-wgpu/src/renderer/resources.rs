@@ -11,7 +11,7 @@ use super::dynamic_buffer::FrameVertexArena;
 use super::full_frame_texture::FullFrameTexture;
 use super::gpu_budget::UnpooledTexture;
 use super::snapshot_pool::SnapshotSize;
-use crate::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+use crate::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 
 #[cfg(feature = "video")]
 pub(crate) struct VideoPipelines {
@@ -148,7 +148,7 @@ pub(crate) struct RenderCaches {
 /// queue is in-order, so a reset can never clobber an unconsumed region.
 pub(crate) struct VertexArenas {
     pub(crate) glyph: FrameVertexArena<GlyphVertex>,
-    pub(crate) coverage: FrameVertexArena<CoverageGlyphVertex>,
+    pub(crate) coverage: FrameVertexArena<CoverageGlyph>,
     /// Textured quads drawn through the image pipelines (inline/floating
     /// images, videos, WebViews, blits, transition quads).
     pub(crate) image: FrameVertexArena<GlyphVertex>,

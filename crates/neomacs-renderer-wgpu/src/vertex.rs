@@ -97,16 +97,17 @@ impl GlyphVertex {
     }
 }
 
-/// Linear foreground/background paint required by grayscale and LCD coverage.
-/// Unlike image quads, a coverage quad cannot omit its background.
-/// Lossless blend parameters increase this vertex from 48 to 64 bytes on every
-/// platform: +96 bytes per six-vertex glyph (+33.33% coverage upload/cache size).
-/// The GUI scroll/redisplay board measures that cost before landing (#942 D4).
+/// A glyph mask with the paint of its cell, one instance of a draw of six
+/// vertices. The vertex shader makes the two triangles.
+///
+/// The colors are linear. Unlike an image, a mask cannot omit its background.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct CoverageGlyphVertex {
-    pub position: [f32; 2],
-    pub tex_coords: [f32; 2],
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct CoverageGlyph {
+    /// Left, top, right and bottom in logical pixels.
+    pub rect: [f32; 4],
+    /// Left, top, right and bottom in the atlas page.
+    pub tex_rect: [f32; 4],
     pub fg_color: [f32; 4],
     pub bg_color: [f32; 4],
     /// Per-glyph coverage blend parameters packed by
@@ -115,46 +116,17 @@ pub struct CoverageGlyphVertex {
     pub blend_params: [f32; 4],
 }
 
-impl CoverageGlyphVertex {
+impl CoverageGlyph {
+    pub const VERTICES: std::ops::Range<u32> = 0..6;
+
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
+        ];
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<CoverageGlyphVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: (std::mem::size_of::<[f32; 2]>() + std::mem::size_of::<[f32; 2]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                wgpu::VertexAttribute {
-                    offset: (std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 4]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                wgpu::VertexAttribute {
-                    offset: (std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 4]>()
-                        + std::mem::size_of::<[f32; 4]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 4,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-            ],
+            array_stride: std::mem::size_of::<CoverageGlyph>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
         }
     }
 }

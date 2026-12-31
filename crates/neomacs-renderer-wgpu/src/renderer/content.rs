@@ -11,7 +11,7 @@
 use super::super::glyph_atlas::{
     AnyAtlasEntry, ComposedGlyphKey, GlyphKey, SubpixelRequest, WgpuGlyphAtlas,
 };
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+use super::super::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 use super::GlyphRenderStats;
 use super::WgpuRenderer;
 use super::cursor_presentation::{
@@ -19,9 +19,7 @@ use super::cursor_presentation::{
     ResolvedCursorPaint,
 };
 use super::frame_pass::{BoxSpan, collect_frame_box_spans};
-use super::glyphs::{
-    build_coverage_vertices, coverage_background_color, coverage_foreground_color,
-};
+use super::glyphs::{build_coverage_glyph, coverage_background_color, coverage_foreground_color};
 #[cfg(all(feature = "webview", target_os = "linux"))]
 use super::layer_media::inline_webview_quad;
 use super::layer_media::{
@@ -590,9 +588,9 @@ impl WgpuRenderer {
         }
 
         // --- Step 2: Collect text glyphs (with overstrike and composed) ---
-        let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
-        let mut transparent_mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
-        let mut subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
+        let mut mask_data: Vec<(AnyAtlasEntry, CoverageGlyph)> = Vec::new();
+        let mut transparent_mask_data: Vec<(AnyAtlasEntry, CoverageGlyph)> = Vec::new();
+        let mut subpixel_data: Vec<(AnyAtlasEntry, CoverageGlyph)> = Vec::new();
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
         let enable_subpixel = glyph_atlas.subpixel_enabled() && frame.background_alpha == 1.0;
 
@@ -859,8 +857,8 @@ impl WgpuRenderer {
                         };
 
                         let blend_params = entry.blend().to_shader_params();
-                        let Some(subpixel_vertices) = super::pointer_override::clip_subpixel_quad(
-                            build_coverage_vertices(
+                        let Some(coverage_glyph) = super::pointer_override::clip_coverage_glyph(
+                            build_coverage_glyph(
                                 glyph_x,
                                 glyph_y,
                                 glyph_w,
@@ -878,10 +876,10 @@ impl WgpuRenderer {
                             continue;
                         };
 
-                        let overstrike_subpixel_vertices = if overstrike {
+                        let overstrike_coverage_glyph = if overstrike {
                             let ox = 1.0 / sf;
-                            super::pointer_override::clip_subpixel_quad(
-                                build_coverage_vertices(
+                            super::pointer_override::clip_coverage_glyph(
+                                build_coverage_glyph(
                                     glyph_x + ox,
                                     glyph_y,
                                     glyph_w,
@@ -906,18 +904,18 @@ impl WgpuRenderer {
                                 color_data.push((entry, ov));
                             }
                         } else if over_behind_text_backdrop {
-                            transparent_mask_data.push((entry, subpixel_vertices));
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            transparent_mask_data.push((entry, coverage_glyph));
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 transparent_mask_data.push((entry, ov));
                             }
                         } else if matches!(entry, AnyAtlasEntry::Subpixel(_)) {
-                            subpixel_data.push((entry, subpixel_vertices));
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            subpixel_data.push((entry, coverage_glyph));
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 subpixel_data.push((entry, ov));
                             }
                         } else {
-                            mask_data.push((entry, subpixel_vertices));
-                            if let Some(ov) = overstrike_subpixel_vertices {
+                            mask_data.push((entry, coverage_glyph));
+                            if let Some(ov) = overstrike_coverage_glyph {
                                 mask_data.push((entry, ov));
                             }
                         }
@@ -1237,11 +1235,9 @@ impl WgpuRenderer {
                             continue;
                         }
                     };
-                    let vert_start = (batch_start * 6) as u32;
-                    let vert_end = (i * 6) as u32;
                     pass.set_bind_group(1, bg, &[]);
                     stats.glyph_bind_group_changes += 1;
-                    pass.draw(vert_start..vert_end, 0..1);
+                    pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                     stats.glyph_draw_calls += 1;
                 }
             }
@@ -1279,11 +1275,9 @@ impl WgpuRenderer {
                             continue;
                         }
                     };
-                    let vert_start = (batch_start * 6) as u32;
-                    let vert_end = (i * 6) as u32;
                     pass.set_bind_group(1, bg, &[]);
                     stats.glyph_bind_group_changes += 1;
-                    pass.draw(vert_start..vert_end, 0..1);
+                    pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                     stats.glyph_draw_calls += 1;
                 }
             }
@@ -1326,11 +1320,9 @@ impl WgpuRenderer {
                             continue;
                         }
                     };
-                    let vert_start = (batch_start * 6) as u32;
-                    let vert_end = (i * 6) as u32;
                     pass.set_bind_group(1, bg, &[]);
                     stats.glyph_bind_group_changes += 1;
-                    pass.draw(vert_start..vert_end, 0..1);
+                    pass.draw(CoverageGlyph::VERTICES, batch_start as u32..i as u32);
                     stats.glyph_draw_calls += 1;
                 }
             }

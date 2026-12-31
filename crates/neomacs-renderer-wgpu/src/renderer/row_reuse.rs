@@ -53,7 +53,7 @@ use neomacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use neomacs_display_protocol::glyph_matrix::{FrameDisplayState, RowDamage};
 
 use super::super::glyph_atlas::AnyAtlasEntry;
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex};
+use super::super::vertex::{CoverageGlyph, GlyphVertex};
 use super::font_binding_history::{FontBindingHistory, FontBindingStamp};
 use super::glyphs::RenderedCharBounds;
 
@@ -331,9 +331,9 @@ pub(super) fn chunk_text_rows(
 /// The four text tessellation output streams plus the diagnostic bounds.
 #[derive(Default)]
 pub(super) struct RowStreams {
-    pub(super) mask: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    pub(super) transparent_mask: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    pub(super) subpixel: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
+    pub(super) mask: Vec<(AnyAtlasEntry, CoverageGlyph)>,
+    pub(super) transparent_mask: Vec<(AnyAtlasEntry, CoverageGlyph)>,
+    pub(super) subpixel: Vec<(AnyAtlasEntry, CoverageGlyph)>,
     pub(super) color: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
     pub(super) bounds: Vec<RenderedCharBounds>,
 }
@@ -385,15 +385,15 @@ impl RowStreams {
             }
             return;
         }
-        for &(entry, verts) in &row.mask {
-            self.mask.push((entry, shift_subpixel_quad(verts, dy)));
+        for &(entry, glyph) in &row.mask {
+            self.mask.push((entry, shift_coverage_glyph(glyph, dy)));
         }
-        for &(entry, verts) in &row.transparent_mask {
+        for &(entry, glyph) in &row.transparent_mask {
             self.transparent_mask
-                .push((entry, shift_subpixel_quad(verts, dy)));
+                .push((entry, shift_coverage_glyph(glyph, dy)));
         }
-        for &(entry, verts) in &row.subpixel {
-            self.subpixel.push((entry, shift_subpixel_quad(verts, dy)));
+        for &(entry, glyph) in &row.subpixel {
+            self.subpixel.push((entry, shift_coverage_glyph(glyph, dy)));
         }
         for &(entry, verts) in &row.color {
             self.color.push((entry, shift_glyph_quad(verts, dy)));
@@ -424,11 +424,10 @@ fn shift_glyph_quad(mut verts: [GlyphVertex; 6], dy: f32) -> [GlyphVertex; 6] {
     verts
 }
 
-fn shift_subpixel_quad(mut verts: [CoverageGlyphVertex; 6], dy: f32) -> [CoverageGlyphVertex; 6] {
-    for v in &mut verts {
-        v.position[1] += dy;
-    }
-    verts
+fn shift_coverage_glyph(mut glyph: CoverageGlyph, dy: f32) -> CoverageGlyph {
+    glyph.rect[1] += dy;
+    glyph.rect[3] += dy;
+    glyph
 }
 
 pub(super) struct CachedRow {

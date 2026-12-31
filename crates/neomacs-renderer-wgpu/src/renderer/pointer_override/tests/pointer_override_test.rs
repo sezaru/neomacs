@@ -1,14 +1,15 @@
 use super::{
     FacePaint, PointerOverrideResolver, PrimitivePaintPlan, ReliefCorner, append_clipped_relief,
-    append_clipped_relief_edge, clip_glyph_quad, clip_new_rect_vertices, clip_new_rounded_vertices,
-    relief_corner_erases, relief_edges,
+    append_clipped_relief_edge, clip_coverage_glyph, clip_glyph_quad, clip_new_rect_vertices,
+    clip_new_rounded_vertices, relief_corner_erases, relief_edges,
 };
-use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
+use crate::vertex::{CoverageGlyph, GlyphVertex, RectVertex, RoundedRectVertex};
 use neomacs_display_protocol::{
     Color, DisplayWindowId, Face, FaceId, FrameGlyph, FrameGlyphBuffer, FrameRect, GlyphRowRole,
     PointerAppearanceId, PointerAppearancePhase, PointerAppearanceSelection, PointerDrawMode,
     PointerImageRelief, PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins,
     PresentedPaintSpan, PresentedPointerAppearance, PresentedPointerRegion, PresentedPrimitiveKind,
+    Rect,
 };
 use neomacs_display_protocol::{ColorStop, Gradient};
 
@@ -794,4 +795,27 @@ fn subpixel_background_sampling_uses_immutable_paint_domain_not_output_clip() {
     );
     assert_eq!(sampled, domain_sample);
     assert_ne!(sampled, reanchored);
+}
+
+#[test]
+fn a_clipped_glyph_shows_the_matching_part_of_its_mask() {
+    let glyph = CoverageGlyph {
+        rect: [10.0, 20.0, 18.0, 36.0],
+        tex_rect: [0.25, 0.5, 0.5, 1.0],
+        fg_color: [1.0; 4],
+        bg_color: [0.0; 4],
+        blend_params: [0.0; 4],
+    };
+    assert_eq!(clip_coverage_glyph(glyph, None), Some(glyph));
+    let clip = Rect::new(12.0, 0.0, 100.0, 24.0);
+    assert_eq!(
+        clip_coverage_glyph(glyph, Some(&clip)),
+        Some(CoverageGlyph {
+            rect: [12.0, 20.0, 18.0, 24.0],
+            tex_rect: [0.3125, 0.5, 0.5, 0.625],
+            ..glyph
+        })
+    );
+    let elsewhere = Rect::new(50.0, 0.0, 10.0, 100.0);
+    assert_eq!(clip_coverage_glyph(glyph, Some(&elsewhere)), None);
 }
