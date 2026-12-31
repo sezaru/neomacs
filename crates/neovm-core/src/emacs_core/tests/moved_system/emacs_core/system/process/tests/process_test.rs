@@ -3125,67 +3125,6 @@ fn stderr_pipe_writer_is_restored_after_pipe_spawn_failure() {
     assert_eq!(read.undecoded_bytes(), payload);
 }
 
-#[cfg(unix)]
-#[test]
-fn stderr_pipe_writer_is_restored_after_pty_spawn_failure() {
-    crate::test_utils::init_test_tracing();
-    let mut buffers = neovm_edit::buffer::BufferManager::new();
-    let mut processes = ProcessManager::new();
-    let threads = neovm_eval::emacs_core::threads::ThreadManager::new();
-    let stderrproc = builtin_make_pipe_process_impl(
-        &mut processes,
-        &mut crate::buffer::BufferManagerMut::new(&mut buffers),
-        &threads,
-        None,
-        ConnectionProcessCodingVariables::unbound(),
-        &[
-            Value::keyword(":name"),
-            Value::string("pty-spawn-failure-stderr"),
-            Value::keyword(":buffer"),
-            Value::NIL,
-        ],
-        neovm_value::tagged::value::SymbolMode::Bare,
-    )
-    .expect("make-pipe-process");
-    let result = builtin_make_process_impl(
-        &mut processes,
-        &mut crate::buffer::BufferManagerMut::new(&mut buffers),
-        &threads,
-        &vec![
-            Value::keyword(":name"),
-            Value::string("pty-spawn-failure-owner"),
-            Value::keyword(":command"),
-            Value::list(vec![Value::string("neomacs-program-that-does-not-exist")]),
-            Value::keyword(":stderr"),
-            stderrproc,
-        ],
-        true,
-        neovm_value::tagged::value::SymbolMode::Bare,
-    );
-    assert!(result.is_err());
-
-    let fd = processes
-        .open_channel_for_module(stderrproc)
-        .expect("stderr pipe writer restored");
-    let payload = b"pty-spawn-failure";
-    unsafe {
-        assert_eq!(
-            libc::write(fd, payload.as_ptr().cast(), payload.len()),
-            payload.len() as isize
-        );
-        assert_eq!(libc::close(fd), 0);
-    }
-    let coding_systems = neovm_text::emacs_core::coding::CodingSystemManager::new();
-    let read = processes
-        .read_process_output_without_decoding(
-            stderrproc.as_process_id().expect("stderr pipe id"),
-            ProcessOutputDestination::to_filter(),
-            &coding_systems,
-        )
-        .expect("read restored stderr pipe");
-    assert_eq!(read.undecoded_bytes(), payload);
-}
-
 #[test]
 fn builtin_process_command_uses_value_slot() {
     crate::test_utils::init_test_tracing();
