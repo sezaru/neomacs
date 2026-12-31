@@ -349,12 +349,28 @@ fn multibyte_string_has_non_ascii_non_raw_byte(s: &neovm_value::heap_types::Lisp
 
 /// Find the first occurrence of `needle` in `haystack` (byte slice search).
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
+    let Some((&first, rest)) = needle.split_first() else {
         return Some(0);
+    };
+    if rest.is_empty() {
+        return memchr::memchr(first, haystack);
     }
-    // GNU `Fstring_search' uses `memmem'; the naive window scan was ~19 Ir a
-    // byte against its ~0.2.
-    memchr::memmem::find(haystack, needle)
+    // Preparing `memmem' takes longer than a look at the next few hundred
+    // bytes, where a caller that replaces every match finds most of them.
+    let near = haystack.len().min(256);
+    let mut start = 0;
+    for _ in 0..8 {
+        let Some(offset) = memchr::memchr(first, &haystack[start..near]) else {
+            start = near;
+            break;
+        };
+        start += offset;
+        if haystack[start + 1..].starts_with(rest) {
+            return Some(start);
+        }
+        start += 1;
+    }
+    memchr::memmem::find(&haystack[start..], needle).map(|offset| start + offset)
 }
 
 // ---------------------------------------------------------------------------

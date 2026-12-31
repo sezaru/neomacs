@@ -25,6 +25,30 @@ fn string_search() {
     assert!(result.is_nil());
 }
 
+/// The first match is found wherever it is, behind few or many places which
+/// begin like it.
+#[test]
+fn find_subsequence_finds_the_first_match() {
+    let naive = |haystack: &[u8], needle: &[u8]| {
+        (0..=haystack.len()).find(|&start| haystack[start..].starts_with(needle))
+    };
+    for needle in ["", "a", "ab", "abc", "aab", "b\u{e9}a", "abababac"] {
+        for period in ["x", "ab", "aab", "xab", "xyzzyx-a"] {
+            for length in [0, 1, 5, 60, 250, 254, 255, 256, 257, 300, 700] {
+                let filler: Vec<u8> = period.bytes().cycle().take(length).collect();
+                for tail in ["", "a", "abc", "aabcabababacb\u{e9}a"] {
+                    let haystack = [&filler, tail.as_bytes()].concat();
+                    assert_eq!(
+                        find_subsequence(&haystack, needle.as_bytes()),
+                        naive(&haystack, needle.as_bytes()),
+                        "{needle:?} in {length} bytes of {period:?} and {tail:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn string_search_explicit_nil_start_defaults_to_zero_like_gnu() {
     crate::test_utils::init_test_tracing();
