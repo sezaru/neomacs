@@ -5248,6 +5248,40 @@ pub fn builtin_internal_event_symbol_parse_modifiers(
         .unwrap_or(Value::NIL))
 }
 
+/// GNU searches the keymaps for every event it reads, which leaves the base,
+/// the modifiers and the kind of the event on its head (`parse_modifiers` and
+/// `apply_modifiers`, keyboard.c). `event-basic-type` only looks there.
+pub(crate) fn note_event_head(eval: &mut crate::emacs_core::eval::Context, event: Value) {
+    let mode = eval.symbol_mode();
+    let head = if event.is_cons() {
+        event.cons_car()
+    } else {
+        event
+    };
+    let Some(symbol) = symbol_id(&head, mode) else {
+        return;
+    };
+    // SAFETY: writes properties of symbols only; calls no Lisp and leaves no
+    // reference outside this phase.
+    unsafe {
+        eval.obarray.with_legacy_value_write(|obarray| {
+            let _ = cache_event_symbol_properties_in_obarray(obarray, symbol);
+            let kind = intern("event-kind");
+            if obarray
+                .get_property_id(symbol, kind)
+                .is_none_or(|value| value.is_nil())
+                && let Some(of_base) = obarray
+                    .get_property_id(symbol, intern("event-symbol-elements"))
+                    .filter(|elements| elements.is_cons())
+                    .and_then(|elements| symbol_id(&elements.cons_car(), SymbolMode::Bare))
+                    .and_then(|base| obarray.get_property_id(base, kind))
+            {
+                let _ = obarray.put_property_id(symbol, kind, of_base);
+            }
+        })
+    }
+}
+
 #[doc(hidden)]
 pub fn cache_event_symbol_value_properties_in_obarray(
     obarray: &mut Obarray,

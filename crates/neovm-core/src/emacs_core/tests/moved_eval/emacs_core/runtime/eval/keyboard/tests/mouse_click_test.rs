@@ -475,6 +475,53 @@ fn the_pointer_selects_a_window_that_it_enters() {
 }
 
 #[test]
+fn an_event_that_was_read_knows_its_base_modifiers_and_kind() {
+    let mut pointer = Pointer::new();
+    let turn = |modifiers| InputEvent::MouseScroll {
+        delta_x: 0.0,
+        delta_y: 1.0,
+        x: 22.0,
+        y: 12.0,
+        modifiers,
+        target_frame_id: pointer.frame.0,
+    };
+    let control_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::none()
+    };
+    let events = [
+        turn(Modifiers::ctrl()),
+        turn(Modifiers::ctrl()),
+        InputEvent::key_press(KeyEvent::named_with_mods(NamedKey::F(6), control_shift)),
+    ];
+    for event in events {
+        let queue = &mut pointer
+            .eval
+            .command_loop_mut()
+            .keyboard
+            .pending_input_events;
+        queue.push_back(event);
+        let read = pointer
+            .eval
+            .read_char_with_timeout(Some(std::time::Duration::ZERO));
+        assert!(read.unwrap().is_some());
+    }
+    let known = pointer
+        .eval
+        .eval_str(
+            "(mapcar (lambda (head) (cons (get head 'event-kind) (get head 'event-symbol-elements)))
+                     '(C-wheel-up C-double-wheel-up C-S-f6))",
+        )
+        .unwrap();
+    assert_eq!(
+        print_value(&known),
+        "((mouse-click wheel-up control click) (mouse-click wheel-up control double) \
+         (function-key f6 control shift))"
+    );
+}
+
+#[test]
 fn every_button_works_on_the_tab_bar_and_a_tab_can_be_dragged() {
     let mut pointer = Pointer::new();
     let presentation = pointer.eval.begin_interaction_presentation();

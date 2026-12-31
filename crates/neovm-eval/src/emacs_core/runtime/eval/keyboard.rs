@@ -6391,6 +6391,12 @@ impl crate::emacs_core::eval::Context {
         {
             return;
         }
+        for event in events
+            .iter()
+            .filter(|event| !old_translated.contains(event))
+        {
+            crate::emacs_core::builtins::symbols::note_event_head(self, *event);
+        }
         if let Some(published) = self
             .key_reader_scopes
             .rewrite_published_command_keys(&old_translated, &events)
@@ -11382,6 +11388,7 @@ impl crate::emacs_core::eval::Context {
     /// last-input-event until `read_char` accepts their translated result.
     #[doc(hidden)]
     pub fn record_input_event_history(&mut self, event: Value) {
+        crate::emacs_core::builtins::symbols::note_event_head(self, event);
         match self.command_loop.record_input_event(event) {
             NonmacroInputEvent::Counted => self.advance_num_nonmacro_input_events(),
             NonmacroInputEvent::SuppressedByMacroPlayback => {}
