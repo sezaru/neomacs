@@ -462,15 +462,25 @@ impl BufferSourceEndOfBufferCursorAction {
         }
         capture_cursor_approximation(
             target,
-            CapturedCursorInfo::from_active_face_state(
-                active_face_state,
-                CapturedCursorPlacement::from_row_text_position(
-                    row_geometry.text_position(x, self.byte_idx, col),
-                    CapturedCursorSlotWidth::FaceChar,
-                    false,
-                ),
-            ),
+            self.cursor_at(active_face_state, row_geometry, x, col),
         );
+    }
+
+    fn cursor_at(
+        self,
+        active_face_state: &DisplayRowActiveFaceState,
+        row_geometry: &DisplayRowGeometryState,
+        x: f32,
+        col: usize,
+    ) -> CapturedCursorInfo {
+        CapturedCursorInfo::from_active_face_state(
+            active_face_state,
+            CapturedCursorPlacement::from_row_text_position(
+                row_geometry.text_position(x, self.byte_idx, col),
+                CapturedCursorSlotWidth::FaceChar,
+                false,
+            ),
+        )
     }
 }
 
@@ -502,6 +512,17 @@ impl BufferSourceEndOfBufferTailAction {
 
     fn is_at_accessible_end(self) -> bool {
         self.cursor.is_at_accessible_end()
+    }
+
+    fn cursor_at(
+        self,
+        active_face_state: &DisplayRowActiveFaceState,
+        row_geometry: &DisplayRowGeometryState,
+        x: f32,
+        col: usize,
+    ) -> CapturedCursorInfo {
+        self.cursor
+            .cursor_at(active_face_state, row_geometry, x, col)
     }
 
     pub(crate) fn capture_cursor_if_point(
@@ -672,11 +693,15 @@ impl<'a> BufferSourceEndOfBufferTailRenderContext<'a> {
         }
         if is_at_walk_end && eob_overlay_continuation == DisplayRowTransitionContinuation::Continue
         {
-            if cursor_is_missing && row_geometry.row() == row_before_eob_overlay {
+            if cursor_is_missing {
                 cursor_info.advance_approximation(
-                    row_geometry.row(),
-                    row_progress.x().get(),
-                    row_progress.col().get(),
+                    row_before_eob_overlay,
+                    tail.cursor_at(
+                        self.active_face_state,
+                        row_geometry,
+                        row_progress.x().get(),
+                        row_progress.col().get(),
+                    ),
                 );
             }
             let face_metrics = self.active_face_state.metrics();

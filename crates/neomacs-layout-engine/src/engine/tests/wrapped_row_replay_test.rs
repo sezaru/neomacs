@@ -682,6 +682,44 @@ fn queries_after_scrolls_to_continued_rows_match_a_full_layout() {
     }
 }
 
+/// The rows and columns are those of `window-cursor-info` in GNU Emacs.
+#[test]
+fn the_cursor_at_the_end_of_the_buffer_is_behind_all_rows_of_its_strings() {
+    for (text, string, row, col) in [
+        ("three", "above\\n", 3, 0),
+        ("three", "a\\nb", 3, 1),
+        ("three", "x\\ny\\n", 4, 0),
+        ("three", "\\n\\nz", 4, 1),
+        ("three", "ab", 2, 7),
+        ("three\\n", "above\\n", 4, 0),
+        ("three\\n", "a\\nb", 4, 1),
+        ("three\\n", "\\n\\nz", 5, 1),
+    ] {
+        for property in ["before-string", "after-string"] {
+            for truncate in ["nil", "t"] {
+                let mut session = Session::new(3, &format!("(setq truncate-lines {truncate})"));
+                let form = format!(
+                    "(progn (erase-buffer) (insert \"one\\ntwo\\n{text}\")
+                       (overlay-put (make-overlay (point-max) (point-max)) '{property} \"{string}\")
+                       (goto-char (point-max)))"
+                );
+                session.eval.eval_str(&form).expect("text");
+                session
+                    .engine
+                    .layout_frame_rust(&mut session.eval, session.frame);
+                let trace =
+                    selected_window_layout_trace(&session.eval, &session.engine, session.frame);
+                let cursor = trace.phys_cursor.as_ref().expect("cursor");
+                assert_eq!(
+                    (cursor.row as usize, cursor.col as usize),
+                    (row, col),
+                    "{form}, truncate-lines {truncate}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn random_changes_in_truncated_lines_match_a_full_layout() {
     random_session("(setq truncate-lines t auto-hscroll-mode nil)", TEXT, 20);

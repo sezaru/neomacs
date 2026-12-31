@@ -449,6 +449,16 @@ fn replay_cursor_paint(
     )
 }
 
+/// Height and ascent of the row of the cursor. The empty row below the last
+/// newline of a string has no glyph that would set them.
+fn cursor_row_metrics(row: &GlyphRow, default_height: f32, default_ascent: f32) -> (f32, f32) {
+    if row.height_px <= 0.0 {
+        (default_height, default_ascent)
+    } else {
+        (row.height_px, row.ascent_px)
+    }
+}
+
 /// Retained point glyphs keep their measured descent; a real newline is the
 /// synthetic full-row glyph from GNU append_space_for_newline, including spacing.
 fn retained_point_cursor_metrics(
@@ -613,13 +623,14 @@ fn try_decorate_window_cursor(
             else {
                 return false;
             };
+            let (row_height, row_ascent) = cursor_row_metrics(row, default_height, default_ascent);
             let (y, height, ascent) = crate::display_cursor::resolve_cursor_vertical_metrics(
                 style,
                 row.pixel_y,
                 face_height,
                 face_ascent,
-                row.height_px,
-                row.ascent_px,
+                row_height,
+                row_ascent,
                 default_height,
                 row.ends_at_zv,
             );
@@ -1235,14 +1246,16 @@ impl BufferSourceOutputSetup {
                             output.restore_retry_checkpoint(retry_checkpoint);
                             return replay_mispredicted();
                         };
+                        let (row_height, row_ascent) =
+                            cursor_row_metrics(row, geometry.char_height, window_metrics.ascent());
                         let (y, height, ascent) =
                             crate::display_cursor::resolve_cursor_vertical_metrics(
                                 style,
                                 cursor_row_pixel_y,
                                 face_height,
                                 face_ascent,
-                                row.height_px,
-                                row.ascent_px,
+                                row_height,
+                                row_ascent,
                                 geometry.char_height,
                                 row.ends_at_zv,
                             );
