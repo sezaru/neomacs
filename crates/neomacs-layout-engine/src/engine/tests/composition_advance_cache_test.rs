@@ -1432,6 +1432,146 @@ fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
     assert_eq!(resolved, [10]);
 }
 
+/// A graphical frame whose `auto-compose-chars` counts its calls in `calls` and
+/// refuses every composition that REFUSED, a form over `from` and `to`, holds
+/// for.
+fn context_with_composer(refused: &str) -> neovm_core::emacs_core::eval::Context {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_display_host(Box::new(CompositionQueryFontHost));
+    crate::test_composition::install_rules(&mut eval);
+    eval.eval_str(&format!(
+        "(progn
+           (setq calls 0)
+           (fset 'save-match-data
+                 (cons 'macro (lambda (&rest body) (cons 'progn body))))
+           (fset 'auto-compose-chars
+                 (lambda (_func from to font-object string &rest _rest)
+                   (setq calls (1+ calls))
+                   (if {refused} nil
+                     (let ((gs (composition-get-gstring from to font-object string)))
+                       (aset gs 2 (vector 0 (- to from 1) 101 101 10 0 10 8 2 nil))
+                       gs)))))"
+    ))
+    .expect("composer");
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("counting-composer", 640, 240, buffer);
+    realize_test_gui_frame(&mut eval, frame);
+    eval
+}
+
+fn resolved_starts(
+    eval: &mut neovm_core::emacs_core::eval::Context,
+    targets: &[usize],
+) -> Vec<(usize, usize)> {
+    let mut resolved = Vec::new();
+    let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
+    neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
+        eval,
+        &mut pass,
+        targets,
+        |_, start, gstring| {
+            let header = gstring.as_vector_data().expect("gstring").at(0);
+            resolved.push((start, header.as_vector_data().expect("header").len() - 1));
+        },
+    );
+    resolved
+}
+
+#[test]
+fn the_compositions_of_a_line_are_composed_once_each() {
+    for (refused, found) in [("nil", 200), ("t", 0)] {
+        let mut eval = context_with_composer(refused);
+        eval.eval_str(
+            "(let ((i 0))
+               (while (< i 200)
+                 (insert (+ #x100 (/ i 2)) (+ #x300 (% i 2)))
+                 (setq i (1+ i))))",
+        )
+        .expect("text");
+        let targets: Vec<usize> = (0..200).map(|index| index * 2).collect();
+        let resolved = resolved_starts(&mut eval, &targets);
+        let expected: Vec<(usize, usize)> = targets
+            .iter()
+            .take(found)
+            .map(|&start| (start, 2))
+            .collect();
+        assert_eq!(resolved, expected, "{refused}");
+        let calls = eval.eval_str("calls").expect("calls").as_int();
+        assert_eq!(calls, Some(200), "{refused}");
+    }
+}
+
+#[test]
+fn a_line_is_resolved_as_its_characters_one_by_one() {
+    let mut eval = context_with_composer("(= 0 (% (+ (char-after from) (* 3 (- to from))) 4))");
+    eval.eval_str(
+        "(progn
+           (aset composition-function-table ?b (list (vector \"ab+\" 1 'f) (vector \"b.c\" 0 'f)))
+           (aset composition-function-table ?c (list (vector \"..c\" 2 'f) (vector nil 0 'f)))
+           (aset composition-function-table ?d (list (vector \".d\" 1 'f) (vector \"...d\" 3 'f)
+                                                     (vector \"d[^e]+\" 0 'f))))",
+    )
+    .expect("rules");
+    let alphabet = ["a", "b", "c", "d", "e", "e\u{301}", "\u{301}", "\u{1}"];
+    let mut seed = 1u32;
+    for round in 0..300 {
+        let mut text = String::new();
+        for _ in 0..24 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            text.push_str(alphabet[(seed >> 16) as usize % alphabet.len()]);
+        }
+        eval.eval_str(&format!(
+            "(progn (erase-buffer) (insert \"{}\"))",
+            text.replace('\u{1}', "\\1")
+        ))
+        .expect("text");
+        let targets: Vec<usize> = (0..text.chars().count()).collect();
+        let mut expected = Vec::new();
+        for &start in &targets {
+            let found = eval
+                .eval_str(&format!(
+                    "(let ((found (find-composition-internal {0} nil nil nil)))
+                       (and (eql (car found) {0}) (- (nth 1 found) {0})))",
+                    start + 1
+                ))
+                .expect("composition");
+            if let Some(chars) = found.as_int() {
+                expected.push((start, chars as usize));
+            }
+        }
+        assert_eq!(
+            resolved_starts(&mut eval, &targets),
+            expected,
+            "round {round}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_composition_function_may_change_the_text() {
+    for change in [
+        "(progn (goto-char 1) (insert \"x\") nil)",
+        "(erase-buffer)",
+        "(progn (narrow-to-region 1 3) nil)",
+        "(progn (setq composition-function-table (make-char-table nil)) nil)",
+    ] {
+        let mut eval = context_with_composer(change);
+        eval.eval_str(
+            "(let ((i 0)) (while (< i 50) (insert \"e\" #x301 \"u\" #x302) (setq i (1+ i))))",
+        )
+        .expect("text");
+        let targets: Vec<usize> = (0..100).map(|index| index * 2).collect();
+        resolved_starts(&mut eval, &targets);
+        let calls = eval.eval_str("calls").expect("calls").as_int();
+        assert!(
+            calls.is_some_and(|calls| calls <= 100),
+            "{change}: {calls:?}"
+        );
+    }
+}
+
 /// GNU Emacs 31.2 composes each of these pairs and shows the text behind them.
 #[test]
 fn the_text_after_a_composed_special_character_is_displayed() {
