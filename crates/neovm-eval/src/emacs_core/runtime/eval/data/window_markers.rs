@@ -243,6 +243,7 @@ pub fn set_window_start_with_marker(
     let Window::Leaf {
         buffer_id,
         window_start,
+        start_placed,
         position_markers,
         ..
     } = window
@@ -250,6 +251,7 @@ pub fn set_window_start_with_marker(
         return;
     };
     *window_start = lisp_position.max(LispCharPos1::ONE);
+    *start_placed = true;
     move_marker(
         bm,
         *buffer_id,

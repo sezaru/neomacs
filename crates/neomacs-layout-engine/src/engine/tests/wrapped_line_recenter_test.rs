@@ -1648,6 +1648,34 @@ fn a_window_start_that_lost_its_newline_is_recentered() {
     );
 }
 
+#[test]
+fn a_start_placed_in_new_text_goes_to_the_nearest_line() {
+    for (point, placed, start) in [
+        (60, 30, 29),
+        (60, 33, 36),
+        (1000, 950, 946),
+        (1000, 953, 955),
+    ] {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame("", 640, 400);
+        eval.eval_str("(set-window-buffer nil (current-buffer))")
+            .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame);
+        eval.settle_gnu_redisplay_marks_for_test();
+        eval.eval_str(&format!(
+            "(progn (let ((n 0)) (while (< n 200) (insert (format \"line %d\\n\" (setq n (1+ n))))))
+                    (goto-char {point}) (set-window-start nil {placed} t))"
+        ))
+        .unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        let shown = (
+            window_start(&eval, frame, window),
+            eval.eval_str("(point)").unwrap().as_fixnum().unwrap(),
+        );
+        assert_eq!(shown, (start, point), "placed at {placed}");
+    }
+}
+
 /// GNU `redisplay_window` avoids a start at the end of the buffer, but takes
 /// the one `recenter` asked for (src/xdisp.c, `optional_new_start`).
 #[test]

@@ -12007,6 +12007,38 @@ impl LayoutEngine {
         }
     }
 
+    /// GNU `w->start_at_line_beg`: whether the last redisplay began at a line,
+    /// and Lisp has not placed the start or another buffer since.
+    fn window_began_at_line(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+        params: &WindowParams,
+    ) -> bool {
+        use neovm_core::window::{Window, WindowId};
+
+        let id = WindowId(params.window_id as u64);
+        let frames = evaluator.frame_manager();
+        let placed = frames
+            .find_window_frame_id(id)
+            .and_then(|frame| frames.get(frame)?.find_window(id))
+            .is_some_and(|window| {
+                matches!(
+                    window,
+                    Window::Leaf {
+                        start_placed: true,
+                        ..
+                    }
+                )
+            });
+        !placed
+            && self
+                .retained_window_matrices
+                .get(&DisplayWindowId::new(params.window_id))
+                .is_some_and(|prev| {
+                    prev.key.buffer_id == params.buffer_id && prev.start_at_line_beg
+                })
+    }
+
     /// Whether an edit removed the newline before the window start. GNU
     /// `redisplay_window` recenters then (`w->start_at_line_beg`), unless
     /// `compute_window_start_on_continuation_line` gets to it first.
@@ -12022,10 +12054,7 @@ impl LayoutEngine {
         {
             return false;
         }
-        let began_a_line = self
-            .retained_window_matrices
-            .get(&DisplayWindowId::new(params.window_id))
-            .is_some_and(|prev| prev.key.buffer_id == params.buffer_id && prev.start_at_line_beg);
+        let began_a_line = self.window_began_at_line(evaluator, params);
         let edited_at_start = || {
             self.pre_fontify_dirty_spans
                 .get(&params.buffer_id)
@@ -12118,14 +12147,7 @@ impl LayoutEngine {
         }
 
         let point_char = CharPos0::new(params.point.max(0) as usize).clamp(begv, zv);
-        let wid = DisplayWindowId::new(params.window_id);
-        // GNU `set_window_buffer` resets `w->start_at_line_beg = false`; a
-        // missing retained matrix or one from a different buffer starts false.
-        let prev_start_at_line_beg = self
-            .retained_window_matrices
-            .get(&wid)
-            .filter(|prev| prev.key.buffer_id == params.buffer_id)
-            .is_some_and(|prev| prev.start_at_line_beg);
+        let prev_start_at_line_beg = self.window_began_at_line(evaluator, params);
         let modified_gate = if !params.force_start
             && !prev_start_at_line_beg
             && !evaluator

@@ -1178,6 +1178,10 @@ pub enum Window {
         /// Window margins in columns.
         margins: WindowMargins,
         /// Window-local display settings mirrored from GNU `struct window`.
+        /// Lisp has placed the window start since the last redisplay, so
+        /// whether that redisplay began at a line says nothing about it. GNU
+        /// clears `w->start_at_line_beg` then.
+        start_placed: bool,
         display: WindowDisplayState,
         /// Pending pixel size queued by `set-window-new-pixel`. GNU
         /// stores this as `w->new_pixel`
@@ -2688,6 +2692,7 @@ impl Window {
             display: WindowDisplayState::default(),
             // GNU `make_window` initializes all five of these together
             // (`src/window.c:4607-4611`) -- `normal_lines`/`normal_cols` to
+            start_placed: false,
             // 1.0 and the three pending-size slots to 0, explicitly because
             // `allocate_window` has already nil'd everything and these are the
             // slots "which should not be nil".  `new_pixel`/`new_total` are

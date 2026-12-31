@@ -894,8 +894,14 @@ impl WindowDisplayContextExt for neovm_eval::emacs_core::eval::Context {
             );
             // GNU clears `w->force_start` once redisplay has consumed it
             // (redisplay_window force_start branch) — one-shot semantics.
-            if let Window::Leaf { force_start, .. } = window {
+            if let Window::Leaf {
+                force_start,
+                start_placed,
+                ..
+            } = window
+            {
                 *force_start = false;
+                *start_placed = false;
             }
         };
 
