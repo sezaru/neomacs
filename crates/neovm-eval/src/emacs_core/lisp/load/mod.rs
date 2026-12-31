@@ -3127,6 +3127,9 @@ pub(crate) fn load_file_with_requested_and_found_options(
             saved: (*eval.loads_in_progress).clone(),
         });
     eval.loads_in_progress.push(found.clone());
+    let unescaped_literals = intern(UNESCAPED_CHARACTER_LITERALS);
+    eval.try_specbind_or_unwind_to(spec_entry, unescaped_literals, Value::NIL)
+        .map_err(map_flow)?;
     eval.try_specbind_or_unwind_to(spec_entry, intern("load-in-progress"), Value::T)
         .map_err(map_flow)?;
 
@@ -3138,12 +3141,46 @@ pub(crate) fn load_file_with_requested_and_found_options(
         2 * 1024 * 1024,
         |eval| load_file_body(eval, path, requested, found, options),
     );
+    let mut result = result.map_err(neovm_value::error::flow_from_eval_error);
+    if eval
+        .visible_runtime_variable_value_by_id(unescaped_literals)
+        .is_ok_and(|literals| literals.is_some_and(|literals| literals.is_truthy()))
+    {
+        let roots = eval.save_specpdl_roots();
+        if let Ok(value) = result {
+            eval.push_specpdl_root(value);
+        }
+        if let Err(flow) = warn_unescaped_character_literals(eval, requested) {
+            result = Err(flow);
+        }
+        eval.restore_specpdl_roots(roots);
+    }
 
-    eval.unbind_to_with_result(
-        spec_entry,
-        result.map_err(neovm_value::error::flow_from_eval_error),
-    )
-    .map_err(map_flow)
+    eval.unbind_to_with_result(spec_entry, result)
+        .map_err(map_flow)
+}
+
+/// The variable that collects the literals such as `?(` a read met.
+pub(crate) const UNESCAPED_CHARACTER_LITERALS: &str = "lread--unescaped-character-literals";
+
+/// GNU `load_warn_unescaped_character_literals` (`src/lread.c`): one message
+/// for all the character literals of REQUESTED that lack their backslash.
+#[cold]
+fn warn_unescaped_character_literals(
+    eval: &mut super::eval::Context,
+    requested: &LispString,
+) -> Result<(), Flow> {
+    let describe = Value::symbol("byte-run--unescaped-character-literals-warning");
+    if super::builtins::builtin_fboundp(eval, &[describe])?.is_nil() {
+        return Ok(());
+    }
+    let warning = eval.funcall_general(describe, vec![])?;
+    if warning.is_truthy() {
+        let format = Value::string("Loading `%s': %s");
+        let file = Value::heap_string(requested.clone());
+        super::builtins::builtin_message(eval, &[format, file, warning])?;
+    }
+    Ok(())
 }
 
 /// Whether a `.elc` still implements the `.el` it was compiled from.

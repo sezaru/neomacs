@@ -2936,6 +2936,11 @@ impl<'a> Reader<'a> {
             self.bump();
             return Ok(Value::fixnum(ch as i64));
         }
+        if let Some(ch) = self.current_code()
+            && is_misleading_char_literal_code(ch)
+        {
+            self.note_unescaped_char_literal(ch)?;
+        }
 
         let value = self.parse_char_value()?;
         let following = self.current_code();
@@ -2952,6 +2957,30 @@ impl<'a> Reader<'a> {
         // range.  Emit them as fixnums, matching GNU Emacs where characters
         // are integers.
         Ok(Value::fixnum(i64::from(code | modifiers.bits())))
+    }
+
+    /// Collect CH for the warning of the byte compiler and of `load`: such a
+    /// literal reads as one character, but confuses editing commands.
+    #[cold]
+    fn note_unescaped_char_literal(&mut self, ch: u32) -> Result<(), ReadError> {
+        self.call_lisp_at_parse_boundary(BoundaryPosition::InsideToken, |ctx| {
+            let variable = intern(super::load::UNESCAPED_CHARACTER_LITERALS);
+            let noted = ctx
+                .visible_runtime_variable_value_by_id(variable)?
+                .unwrap_or(Value::NIL);
+            if !noted.is_list() {
+                return Err(signal(
+                    "wrong-type-argument",
+                    vec![Value::symbol("listp"), noted],
+                ));
+            }
+            let character = Value::fixnum(i64::from(ch));
+            if super::builtins::builtin_memq_2(ctx, character, noted)?.is_nil() {
+                ctx.try_set_runtime_binding_by_id(variable, Value::cons(character, noted))?;
+            }
+            Ok(())
+        })
+        .map(|_| ())
     }
 
     /// Character and string literals share GNU's escape decoder. Only the
@@ -5234,6 +5263,10 @@ fn self_contained_escape_code(esc: u32) -> Option<u32> {
         Some(entry) => entry.map(u32::from),
         None => Some(esc),
     }
+}
+
+const fn is_misleading_char_literal_code(code: u32) -> bool {
+    matches!(code, 34 | 40 | 41 | 59 | 91 | 93)
 }
 
 fn is_char_literal_delimiter_code(code: u32) -> bool {
