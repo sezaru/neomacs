@@ -40,7 +40,7 @@ impl RenderApp {
                 ..
             } => {
                 if primary {
-                    self.handle_cursor_moved(window_id, position);
+                    self.handle_cursor_at_button(window_id, position);
                     if let Some(button) = button.mouse_button() {
                         self.handle_mouse_input(window_id, state, button);
                     }

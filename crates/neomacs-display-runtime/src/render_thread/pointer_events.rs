@@ -1459,11 +1459,34 @@ impl RenderApp {
         }
     }
 
+    /// A button was used at `position`. Lisp takes a motion while a button is
+    /// down for a drag, so it hears of one only when the pointer did move, as
+    /// a finger that touches the screen does.
+    pub(super) fn handle_cursor_at_button(
+        &mut self,
+        window_id: WindowId,
+        position: PhysicalPosition<f64>,
+    ) {
+        let moved = self
+            .frame_windows
+            .get_by_winit(window_id)
+            .is_none_or(|window| {
+                let scale = window.scale_factor();
+                let at = ((position.x / scale) as f32, (position.y / scale) as f32);
+                !window.render.pointer_inside || window.render.mouse_pos != at
+            });
+        self.track_cursor(window_id, position, moved);
+    }
+
     pub(super) fn handle_cursor_moved(
         &mut self,
         window_id: WindowId,
         position: PhysicalPosition<f64>,
     ) {
+        self.track_cursor(window_id, position, true);
+    }
+
+    fn track_cursor(&mut self, window_id: WindowId, position: PhysicalPosition<f64>, moved: bool) {
         self.record_idle_dim_activity(window_id);
         let modifiers = self.modifiers;
         #[cfg(feature = "webview")]
@@ -1659,7 +1682,7 @@ impl RenderApp {
             if dirty {
                 window_state.render.mark_dirty();
             }
-            if event.is_none() {
+            if event.is_none() && moved {
                 let position = PointerPosition {
                     x: ev_x,
                     y: ev_y,
