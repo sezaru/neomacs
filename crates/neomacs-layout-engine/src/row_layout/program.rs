@@ -49,6 +49,7 @@ pub(crate) struct RowProgramGeometry {
     pub word_wrap: bool,
     pub word_wrap_policy: neovm_core::window::WordWrapPolicy,
     pub fringe: Option<crate::buffer_source::fringe_arrows::TruncationContinuationFringeRequest>,
+    pub right_fringe: bool,
     pub width: f32,
     pub text_origin: DisplayRowTextAreaOrigin,
     pub metrics: DisplayRowFallbackMetrics,
@@ -94,6 +95,7 @@ impl RowProgramGeometry {
             },
             self.word_wrap,
         )
+        .keeping_cut_glyph(self.right_fringe)
     }
 
     fn layout(&self) -> DisplayRowLayout {
@@ -1540,6 +1542,13 @@ impl RowProgram {
                 .into_iter()
                 .map(|slot| slot.into_window_local(self.geometry.text_origin))
                 .collect(),
+        if self
+            .geometry
+            .line_wrap()
+            .cuts_row_ending_at(position.x_px(), self.geometry.right_edge())
+        {
+            return Err(RowProgramError::Overflow);
+        }
             slot_heights,
             slot_overlay_anchors,
             source: SourceSpan::new(

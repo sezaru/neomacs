@@ -7,7 +7,7 @@
 use crate::buffer_source::item_append::BufferSourceRowAppendContext;
 use crate::buffer_source::loop_state::BufferSourceLoopMutableState;
 use crate::buffer_source::walk::{BufferSourceRewind, BufferSourceWalk};
-use crate::display_row::append_context::RightEdgeMarkerColumn;
+use crate::display_row::append_context::{DisplayRowLineWrap, RightEdgeMarkerColumn};
 #[cfg(test)]
 use crate::display_row::builder::DisplayRowGlyphCheckpoint;
 use crate::display_row::builder::DisplayRowPosition;
@@ -33,7 +33,7 @@ use crate::display_source_overflow::{
     DisplaySourceSpecialCharOverflowAction, DisplaySourceTextCharOverflowAction,
 };
 use crate::neovm_bridge::LayoutBufferView;
-use crate::types::{LayoutCharPos0, LineWrapMode};
+use crate::types::LayoutCharPos0;
 use crate::window_output::{DisplayTextRowTransition, WindowOutputEmitter};
 use neomacs_display_protocol::types::Color;
 use neovm_core::buffer::EmacsBytePos;
@@ -51,7 +51,7 @@ pub(crate) struct BufferSourceOverflowRenderContext {
     ch: char,
     right_edge_px: f32,
     right_edge_marker_column: RightEdgeMarkerColumn,
-    wrap_mode: LineWrapMode,
+    line_wrap: DisplayRowLineWrap,
     word_wrap: Option<crate::display_row::walk_state::WordWrapBreakCandidate>,
     row_visibility_limit: DisplayRowVisibilityLimit,
     content_x: f32,
@@ -71,7 +71,7 @@ impl BufferSourceOverflowRenderContext {
         ch: char,
         right_edge_px: f32,
         right_edge_marker_column: RightEdgeMarkerColumn,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
         word_wrap: Option<crate::display_row::walk_state::WordWrapBreakCandidate>,
         row_visibility_limit: DisplayRowVisibilityLimit,
         content_x: f32,
@@ -88,7 +88,7 @@ impl BufferSourceOverflowRenderContext {
             ch,
             right_edge_px,
             right_edge_marker_column,
-            wrap_mode,
+            line_wrap,
             word_wrap,
             row_visibility_limit,
             content_x,
@@ -212,7 +212,7 @@ impl<'a> BufferSourceOverflowRenderRequest<'a> {
         match self.prepared_append.overflow_action(
             context.ch,
             context.right_edge_px,
-            context.wrap_mode,
+            context.line_wrap,
             context.word_wrap,
         ) {
             DisplaySourceTextCharOverflowAction::Fits => BufferSourceOverflowRenderOutcome::Fits,
@@ -1055,7 +1055,7 @@ pub(crate) struct BufferSourceSpecialOverflowRenderContext<'a> {
     text_start_byte: usize,
     x_px: f32,
     right_edge_px: f32,
-    wrap_mode: LineWrapMode,
+    line_wrap: DisplayRowLineWrap,
     row_visibility_limit: DisplayRowVisibilityLimit,
     content_x: f32,
     has_prefix: bool,
@@ -1072,7 +1072,7 @@ impl<'a> BufferSourceSpecialOverflowRenderContext<'a> {
         text_start_byte: usize,
         x_px: f32,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
         row_visibility_limit: DisplayRowVisibilityLimit,
         content_x: f32,
         has_prefix: bool,
@@ -1086,7 +1086,7 @@ impl<'a> BufferSourceSpecialOverflowRenderContext<'a> {
             text_start_byte,
             x_px,
             right_edge_px,
-            wrap_mode,
+            line_wrap,
             row_visibility_limit,
             content_x,
             has_prefix,
@@ -1162,7 +1162,7 @@ impl<'a> BufferSourceSpecialOverflowRenderRequest<'a> {
         match self.prepared_append.overflow_action(
             context.x_px,
             context.right_edge_px,
-            context.wrap_mode,
+            context.line_wrap,
         ) {
             None | Some(DisplaySourceSpecialCharOverflowAction::Fits) => {
                 BufferSourceSpecialOverflowRenderOutcome::Fits

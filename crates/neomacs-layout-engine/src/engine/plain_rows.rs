@@ -708,7 +708,10 @@ impl PlainRowWalk {
                     }
                     _ => return Err(()),
                 };
-                let clipped_tab = byte == b'\t' && self.edge.is_some_and(|edge| !edge.wraps());
+                let clipped_tab = byte == b'\t'
+                    && self
+                        .edge
+                        .is_some_and(|edge| !edge.wraps() && self.x < edge.width);
                 if self.x + advance > self.max_width && !clipped_tab {
                     let Some(edge) = self
                         .edge
@@ -716,15 +719,22 @@ impl PlainRowWalk {
                     else {
                         return Err(());
                     };
-                    if self.x + advance > edge.width {
-                        // A sum of fractions could round to either side.
-                        if self.x + advance < edge.width + 0.01 {
-                            return Err(());
-                        }
-                        if !edge.wraps() {
+                    // The glyph that reaches the edge stays on a cut line.
+                    let end = if edge.wraps() {
+                        self.x + advance
+                    } else {
+                        self.x
+                    };
+                    // A sum of fractions could round to either side.
+                    if end != edge.width && (end - edge.width).abs() < 0.01 {
+                        return Err(());
+                    }
+                    if !edge.wraps() {
+                        if end >= edge.width {
                             self.cut = Some(CharPos0::new(pos));
                             return Err(());
                         }
+                    } else if end > edge.width {
                         self.wrap_row(CharPos0::new(pos), breaks_words)?;
                         included = false;
                     }
@@ -808,7 +818,7 @@ impl PlainRowWalk {
         }
         // The place behind the text could need a row of its own.
         let room = match self.edge {
-            Some(edge) if !edge.wraps() => edge.width,
+            Some(edge) if !edge.wraps() => f32::INFINITY,
             _ => self.max_width,
         };
         if self.x > room {
@@ -819,7 +829,13 @@ impl PlainRowWalk {
         }
         self.push_row(end, source);
         if self.with_points {
-            let row = self.rows.last().expect("the row just ended");
+        let sticks_out = self
+            .edge
+            .is_some_and(|edge| !edge.wraps() && self.x > edge.width);
+        let row = self.rows.last_mut().expect("the row just ended");
+        if sticks_out {
+            row.truncated_end_buffer_pos = Some(end.to_lisp());
+        }
             self.points.push(DisplayPointSnapshot {
                 buffer_pos: end.to_lisp(),
                 role: DisplayPointRole::Glyph,

@@ -290,10 +290,7 @@ fn kept_rows_take_the_property_tick_when_no_write_reached_them() {
         .expect("append");
     let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
     let current = Some(buf.text_props_mutation_tick());
-    for (kept, tick) in [
-        (Some((0, 5)), current),
-        (Some((27, 37)), old),
-    ] {
+    for (kept, tick) in [(Some((0, 5)), current), (Some((27, 37)), old)] {
         assert_eq!(
             retained.property_tick_of_kept_rows(buf, kept),
             tick,

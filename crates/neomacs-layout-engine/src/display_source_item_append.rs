@@ -3,6 +3,7 @@ use crate::display_cursor::{
     capture_cursor_approximation, capture_cursor_info, update_cursor_info_for_main_char,
 };
 use crate::display_item::DisplayItem;
+use crate::display_row::append_context::DisplayRowLineWrap;
 use crate::display_row::append_context::{DisplayRowAppendFrame, DisplayRowAppendKind};
 use crate::display_row::builder::{DisplayRowAppendProgress, DisplayRowPosition};
 use crate::display_row::face_state::{DisplayRowActiveFaceState, DisplayRowExtendFace};
@@ -31,7 +32,7 @@ use crate::display_source_progress::DisplaySourceProgressState;
 use crate::display_text_run_measurement::ComplexTextRunAdvanceResolver;
 use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::ResolvedFace;
-use crate::types::{LineWrapMode, WindowParams};
+use crate::types::WindowParams;
 use neomacs_display_protocol::types::FaceId;
 
 pub(crate) trait DisplaySourceCharAppendContext {
@@ -234,7 +235,7 @@ impl DisplaySourceTextCharPreparedAppend {
         &self,
         ch: char,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
         word_wrap: Option<crate::display_row::walk_state::WordWrapBreakCandidate>,
     ) -> DisplayRowTextOverflowDecision {
         DisplayRowTextOverflowDecision::for_char(
@@ -242,7 +243,7 @@ impl DisplaySourceTextCharPreparedAppend {
             self.plan.position.x_px(),
             self.advance_px(),
             right_edge_px,
-            wrap_mode,
+            line_wrap,
             word_wrap,
         )
     }
@@ -251,13 +252,13 @@ impl DisplaySourceTextCharPreparedAppend {
         &self,
         ch: char,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
         word_wrap: Option<crate::display_row::walk_state::WordWrapBreakCandidate>,
     ) -> DisplaySourceTextCharOverflowAction {
         DisplaySourceTextCharOverflowAction::for_decision(self.overflow_decision(
             ch,
             right_edge_px,
-            wrap_mode,
+            line_wrap,
             word_wrap,
         ))
     }
@@ -542,13 +543,13 @@ impl DisplaySourceSpecialCharPreparedAppend {
         &self,
         x_px: f32,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
     ) -> Option<SpecialTextRowOverflowDecision> {
         Some(SpecialTextRowOverflowDecision::for_width(
             x_px,
             self.measured_width_px()?,
             right_edge_px,
-            wrap_mode,
+            line_wrap,
         ))
     }
 
@@ -556,10 +557,10 @@ impl DisplaySourceSpecialCharPreparedAppend {
         &self,
         x_px: f32,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
     ) -> Option<DisplaySourceSpecialCharOverflowAction> {
         Some(DisplaySourceSpecialCharOverflowAction::for_decision(
-            self.overflow_decision(x_px, right_edge_px, wrap_mode)?,
+            self.overflow_decision(x_px, right_edge_px, line_wrap)?,
         ))
     }
 

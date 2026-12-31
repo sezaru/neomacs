@@ -2947,7 +2947,11 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     .any(|glyph| matches!(glyph.glyph_type, GlyphType::Stretch { .. }));
                 let mut status = DisplayRowAppendStatus::Complete;
                 if written.has_positive_width()
-                    && self.position.x_px() + written.width_px() > self.max_x_px
+                    && self.writer.overflows(
+                        self.position.x_px(),
+                        written.width_px(),
+                        self.max_x_px,
+                    )
                     && right_edge_admission == DisplayItemRightEdgeAdmission::EnforceRowBoundary
                 {
                     let available_px = (self.max_x_px - self.position.x_px()).max(0.0);
@@ -2963,7 +2967,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     // (`EEEE-000FF$` where GNU shows `EEEE-000  $`).
                     let stretch_overflows_truncating_row = appended_is_stretch
                         && self.writer.layout.role == GlyphRowRole::Text
-                        && self.writer.layout.line_wrap == DisplayRowLineWrap::Truncate;
+                        && !self.writer.layout.line_wrap.wraps();
                     if stretch_overflows_truncating_row {
                         // Keep the appended glyph: its cells are cropped at
                         // the window by the raster, and the pen advances by
@@ -3321,7 +3325,9 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     );
                     let overflowing = !(self.buffer_tab_admission && ch == '\t')
                         && advance > 0.0
-                        && self.position.x_px + advance > self.max_x_px;
+                        && self
+                            .writer
+                            .overflows(self.position.x_px, advance, self.max_x_px);
                     if overflowing
                         && (self.writer.overflow_policy()
                             == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3505,7 +3511,9 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             );
             let overflowing = !(self.buffer_tab_admission && ch == '\t')
                 && advance > 0.0
-                && self.position.x_px + advance > self.max_x_px;
+                && self
+                    .writer
+                    .overflows(self.position.x_px, advance, self.max_x_px);
             if overflowing
                 && (self.writer.overflow_policy()
                     == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3686,7 +3694,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 Some((u_adv, _, _)) => u_adv,
                 None => sanitize_advance(ascii_metrics.advances.advance_for_byte(byte)),
             };
-            let overflowing = adv > 0.0 && cur_x + adv > self.max_x_px;
+            let overflowing = adv > 0.0 && self.writer.overflows(cur_x, adv, self.max_x_px);
             if overflowing && (overflow_rejects || cur_x >= self.max_x_px) {
                 status = DisplayRowAppendStatus::Clipped;
                 break;
@@ -3797,7 +3805,11 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             self.text_run_measurement.clone(),
             automatic_advance_px,
         );
-        if advance > 0.0 && self.position.x_px() + advance > self.max_x_px {
+        if advance > 0.0
+            && self
+                .writer
+                .overflows(self.position.x_px(), advance, self.max_x_px)
+        {
             return DisplayRowAppendStatus::Clipped;
         }
 
@@ -3969,6 +3981,14 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         row: &'row mut GlyphRow,
         glyph_measurer: &'measurer mut dyn DisplayGlyphMeasurer,
         area: GlyphArea,
+    /// Is there no room left for a glyph of `width` at `x` before `right_edge`?
+    fn overflows(&self, x: f32, width: f32, right_edge: f32) -> bool {
+        match self.area {
+            GlyphArea::Text => self.layout.line_wrap.overflows(x, width, right_edge),
+            GlyphArea::LeftMargin | GlyphArea::RightMargin => x + width > right_edge,
+        }
+    }
+
     ) -> Self {
         layout.apply_to_row(row);
         Self {

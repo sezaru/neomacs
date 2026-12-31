@@ -125,6 +125,7 @@ fn unseen_row_worker_glyphs_match_canonical_window_body() {
             word_wrap: false,
             word_wrap_policy: Default::default(),
             fringe: None,
+            right_fringe: false,
             width: key.partition.text_body().width,
             text_origin: crate::display_row::geometry::DisplayRowTextAreaOrigin::at_frame_x(
                 key.partition.text_body().x,

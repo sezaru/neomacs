@@ -619,15 +619,15 @@ fn text_row_transition_state_policy_applies_character_wrap_state_updates() {
 #[test]
 fn special_text_row_overflow_decision_names_fit_truncate_and_wrap() {
     assert_eq!(
-        SpecialTextRowOverflowDecision::for_width(4.0, 6.0, 10.0, LineWrapMode::Truncate),
+        SpecialTextRowOverflowDecision::for_width(4.0, 6.0, 10.0, DisplayRowLineWrap::Truncate),
         SpecialTextRowOverflowDecision::Fits
     );
     assert_eq!(
-        SpecialTextRowOverflowDecision::for_width(5.0, 6.0, 10.0, LineWrapMode::Truncate),
+        SpecialTextRowOverflowDecision::for_width(5.0, 6.0, 10.0, DisplayRowLineWrap::Truncate),
         SpecialTextRowOverflowDecision::Truncate
     );
     assert_eq!(
-        SpecialTextRowOverflowDecision::for_width(5.0, 6.0, 10.0, LineWrapMode::Wrap),
+        SpecialTextRowOverflowDecision::for_width(5.0, 6.0, 10.0, DisplayRowLineWrap::WindowWrap),
         SpecialTextRowOverflowDecision::Wrap
     );
 }
@@ -642,7 +642,7 @@ fn buffer_text_row_overflow_decision_names_main_text_wrap_policy() {
             4.0,
             6.0,
             10.0,
-            LineWrapMode::Truncate,
+            DisplayRowLineWrap::Truncate,
             empty_wrap.checkpoint()
         ),
         DisplayRowTextOverflowDecision::Fits
@@ -653,7 +653,7 @@ fn buffer_text_row_overflow_decision_names_main_text_wrap_policy() {
             12.0,
             16.0,
             10.0,
-            LineWrapMode::Truncate,
+            DisplayRowLineWrap::Truncate,
             empty_wrap.checkpoint()
         ),
         DisplayRowTextOverflowDecision::Fits
@@ -664,7 +664,7 @@ fn buffer_text_row_overflow_decision_names_main_text_wrap_policy() {
             5.0,
             6.0,
             10.0,
-            LineWrapMode::Truncate,
+            DisplayRowLineWrap::Truncate,
             empty_wrap.checkpoint()
         ),
         DisplayRowTextOverflowDecision::Truncate
@@ -675,7 +675,7 @@ fn buffer_text_row_overflow_decision_names_main_text_wrap_policy() {
             5.0,
             6.0,
             10.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             empty_wrap.checkpoint()
         ),
         DisplayRowTextOverflowDecision::CharacterWrap
@@ -698,7 +698,7 @@ fn buffer_text_row_overflow_decision_names_main_text_wrap_policy() {
             5.0,
             6.0,
             10.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             word_wrap.checkpoint()
         ),
         DisplayRowTextOverflowDecision::WordWrap {
@@ -42093,6 +42093,8 @@ mod edits_below_window_test;
 #[cfg(test)]
 #[path = "freshness_spans_engine_test.rs"]
 mod freshness_spans_engine_test;
+#[path = "right_edge_test.rs"]
+mod right_edge_test;
 #[path = "switched_back_test.rs"]
 mod switched_back_test;
 

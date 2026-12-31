@@ -211,6 +211,11 @@ impl DisplayRowMarginAreas {
 pub(crate) enum DisplayRowLineWrap {
     /// GNU `TRUNCATE`: text past the right edge is dropped.
     Truncate,
+    /// GNU `TRUNCATE` on a graphical frame, in a mode line or in text with a
+    /// fringe behind it: the row ends with the first glyph that reaches the
+    /// edge, and that glyph is kept whole although only a part of it may be
+    /// visible.
+    Cut,
     /// GNU `WINDOW_WRAP`: text wraps at the edge, whatever it lands on.
     WindowWrap,
     /// GNU `WORD_WRAP`: text wraps at a recorded word boundary, and an
@@ -243,9 +248,33 @@ impl DisplayRowLineWrap {
         Self::Truncate
     }
 
+    /// Tell a truncating row whether it keeps the glyph at its edge.
+    pub(crate) const fn keeping_cut_glyph(self, kept: bool) -> Self {
+        match self {
+            Self::Truncate if kept => Self::Cut,
+            other => other,
+        }
+    }
+
     /// Does this row continue past its right edge at all?
     pub(crate) const fn wraps(self) -> bool {
-        !matches!(self, Self::Truncate)
+        !matches!(self, Self::Truncate | Self::Cut)
+    }
+
+    /// Is there no room on this row for a glyph of `width` at `x`?
+    pub(crate) fn overflows(self, x: f32, width: f32, right_edge: f32) -> bool {
+        match self {
+            Self::Cut => width > 0.0 && x >= right_edge,
+            _ => x + width > right_edge,
+        }
+    }
+
+    /// Is a row that ends at `pen_x` cut, although no text follows on its line?
+    ///
+    /// Only a row that ends at the edge itself leaves the newline to the
+    /// fringe; a glyph that reaches past the edge is marked as cut.
+    pub(crate) fn cuts_row_ending_at(self, pen_x: f32, right_edge: f32) -> bool {
+        self == Self::Cut && pen_x > right_edge
     }
 
     /// GNU `it->line_wrap == WORD_WRAP`: the row may be moved back to a
@@ -312,6 +341,10 @@ impl DisplayRowAppendSurface {
 
     pub(crate) fn line_wrap(&self) -> DisplayRowLineWrap {
         self.line_wrap
+    }
+
+    pub(crate) fn cuts_row_ending_at(&self, pen_x: f32) -> bool {
+        self.line_wrap.cuts_row_ending_at(pen_x, self.right_edge())
     }
 
     pub(crate) fn with_right_edge_marker_column(

@@ -115,7 +115,8 @@ impl<'row> TextRowGeometry<'row> {
                         .filter(|glyph| !glyph.padding)
                         .map(|glyph| glyph.materialized_pixel_advance(char_width))
                         .sum();
-                    (text_bounds.width - used_width).max(0.0)
+                    // The last glyph of a cut line sticks out on the left.
+                    text_bounds.width - used_width
                 }
             }
         } else {

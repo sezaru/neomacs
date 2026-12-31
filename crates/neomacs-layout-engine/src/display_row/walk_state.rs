@@ -1,4 +1,5 @@
 use crate::coords::lisp_char_pos_to_layout_i64;
+use crate::display_row::append_context::DisplayRowLineWrap;
 use crate::display_row::builder::{DisplayRowGlyphCheckpoint, DisplayRowPosition};
 use crate::display_row::face_state::DisplayRowExtendFace;
 #[cfg(test)]
@@ -604,14 +605,14 @@ impl SpecialTextRowOverflowDecision {
         x_px: f32,
         width_px: f32,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
     ) -> Self {
-        if x_px + width_px <= right_edge_px {
+        if !line_wrap.overflows(x_px, width_px, right_edge_px) {
             Self::Fits
-        } else if wrap_mode == LineWrapMode::Truncate {
-            Self::Truncate
-        } else {
+        } else if line_wrap.wraps() {
             Self::Wrap
+        } else {
+            Self::Truncate
         }
     }
 }
@@ -622,14 +623,19 @@ impl DisplayRowTextOverflowDecision {
         x_px: f32,
         advance_px: f32,
         right_edge_px: f32,
-        wrap_mode: LineWrapMode,
+        line_wrap: DisplayRowLineWrap,
         word_wrap: Option<WordWrapBreakCandidate>,
     ) -> Self {
         // A tab past the edge fills the row, unless its line can break earlier.
-        let fills_row = ch == '\t' && (wrap_mode == LineWrapMode::Truncate || word_wrap.is_none());
-        if fills_row || x_px + advance_px <= right_edge_px {
+        let fills_row = ch == '\t'
+            && match line_wrap {
+                DisplayRowLineWrap::Truncate => true,
+                DisplayRowLineWrap::Cut => false,
+                _ => word_wrap.is_none(),
+            };
+        if fills_row || !line_wrap.overflows(x_px, advance_px, right_edge_px) {
             Self::Fits
-        } else if wrap_mode == LineWrapMode::Truncate {
+        } else if !line_wrap.wraps() {
             // Wide-glyph cut case (issue #446 wide-name): a wide character
             // whose first cell fits is still refused here, but the truncation
             // arm records the cut as the row's WideCut flag (overflow.rs),

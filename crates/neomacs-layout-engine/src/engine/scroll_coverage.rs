@@ -1629,6 +1629,12 @@ impl LayoutEngine {
             word_wrap: key.word_wrap,
             word_wrap_policy: key.word_wrap_policy.clone(),
             fringe: capture.fringe.clone(),
+            right_fringe: capture
+                .retained
+                .display_snapshot
+                .regions
+                .right_fringe
+                .is_some_and(|rect| rect.width > 0.0),
             width: key.partition.text_body().width,
             text_origin: crate::display_row::geometry::DisplayRowTextAreaOrigin::at_frame_x(
                 key.partition.text_body().x,

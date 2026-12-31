@@ -734,6 +734,10 @@ impl<'a> BufferOverlayStringTextRowRenderContext<'a> {
                 .is_none_or(|limit| row_geometry.current_row_is_visible(limit))
     }
 
+    pub(crate) fn append_surface(self) -> &'a DisplayRowAppendSurface {
+        self.append_surface
+    }
+
     #[inline]
     pub(crate) fn row_limit_for_eob_proof(self) -> DisplayRowLimit {
         self.row_context_row_limit()

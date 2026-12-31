@@ -1306,6 +1306,13 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
                     platform_colors: context.face_resolver.platform_colors_arc(),
                     pending_sync_images: context.pending_sync_images.cloned(),
                 });
+        let line_wrap = line_wrap.keeping_cut_glyph(
+            self.measurement_mode.uses_concrete_font_geometry()
+                && matches!(
+                    role,
+                    GlyphRowRole::ModeLine | GlyphRowRole::HeaderLine | GlyphRowRole::TabLine
+                ),
+        );
         let mut row_layout = geometry.to_layout(
             role,
             char_width,

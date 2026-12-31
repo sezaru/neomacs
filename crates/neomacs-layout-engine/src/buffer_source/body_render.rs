@@ -86,6 +86,7 @@ pub(crate) struct BufferSourceWalkSetupRequest {
     has_line_default_prefix: bool,
     reserve_right_border_col: bool,
     reserve_right_special_col: bool,
+    right_fringe: bool,
     tab_width: i32,
     line_spacing: f32,
     trailing_whitespace_enabled: bool,
@@ -201,6 +202,7 @@ impl BufferSourceWalkSetupRequest {
             has_line_default_prefix,
             reserve_right_border_col,
             reserve_right_special_col,
+            right_fringe: false,
             tab_width,
             line_spacing: 0.0,
             trailing_whitespace_enabled,
@@ -291,6 +293,7 @@ impl BufferSourceWalkSetupRequest {
         )
         .with_image_scale_environment(params.image_scale_environment);
         request.line_spacing = params.extra_line_spacing;
+        request.right_fringe = params.right_fringe_width > 0.0;
         request.source_extent = params.source_extent;
         request.growing_rows = params.measurement_pixels.is_some();
         request.initial_rows = geometry.display_text_rows;
@@ -359,7 +362,9 @@ impl BufferSourceWalkSetupRequest {
                 // truncate/wrap decision and `word-wrap` picks between GNU's
                 // word-wrap and window-wrap (`init_iterator`,
                 // src/xdisp.c:3414-3426).
-                DisplayRowLineWrap::for_window(self.wrap_mode, self.word_wrap),
+                DisplayRowLineWrap::for_window(self.wrap_mode, self.word_wrap).keeping_cut_glyph(
+                    self.right_fringe && self.measurement_mode.uses_concrete_font_geometry(),
+                ),
             )
             .into_surface()
             .with_margin_areas(

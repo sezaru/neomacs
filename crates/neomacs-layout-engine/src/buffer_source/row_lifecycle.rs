@@ -17,8 +17,8 @@ use crate::display_row::append_context::DisplayRowAppendSurface;
 use crate::display_row::builder::{DisplayRowAppendStatus, DisplayRowPosition};
 use crate::display_row::face_state::DisplayRowActiveFaceState;
 use crate::display_row::geometry::{
-    DisplayRowExtendState, DisplayRowFlags, DisplayRowGeometryDefaults, DisplayRowGeometryState,
-    DisplayRowLimit, DisplayRowYPositions,
+    DisplayRowExtendState, DisplayRowFlagKind, DisplayRowFlags, DisplayRowGeometryDefaults,
+    DisplayRowGeometryState, DisplayRowLimit, DisplayRowYPositions,
 };
 use crate::display_row::line_end::{
     LineEndContext, LineEndExtend, LineEndFillGeometry, LineEndIndicator,
@@ -655,6 +655,20 @@ impl<'a> BufferSourceEndOfBufferTailRenderContext<'a> {
         // (preserving `resize_mini_window`, `TextExtent`, and
         // `motion_overlay_eob_test`) while still resolving `(posn-at-point
         // (point-max))` and `pos-visible-in-window-p` even after trailing `\n`.
+        if self
+            .overlay_context
+            .append_surface()
+            .cuts_row_ending_at(row_progress.x().get())
+        {
+            row_geometry.mark_current_row_flag_kind(
+                row_flags,
+                DisplayRowFlagKind::Truncated,
+                self.overlay_context.row_limit_for_eob_proof(),
+            );
+            source_render
+                .output_emitter()
+                .note_truncated_end(layout_i64_char_pos_to_lisp_char_pos(self.charpos));
+        }
         if is_at_walk_end && eob_overlay_continuation == DisplayRowTransitionContinuation::Continue
         {
             if cursor_is_missing && row_geometry.row() == row_before_eob_overlay {
@@ -2790,6 +2804,25 @@ pub(crate) struct BufferSourceLineBreakRenderContext<'a> {
 }
 
 impl<'a> BufferSourceLineBreakRenderContext<'a> {
+    fn mark_cut_row(
+        &self,
+        progress: &crate::display_source_progress::DisplaySourceProgressState<'_>,
+        row_geometry: &DisplayRowGeometryState,
+        row_flags: &mut DisplayRowFlags,
+    ) -> bool {
+        let cut = self
+            .append_surface
+            .cuts_row_ending_at(progress.row_position().x_px());
+        if cut {
+            row_geometry.mark_current_row_flag_kind(
+                row_flags,
+                DisplayRowFlagKind::Truncated,
+                self.row_limit,
+            );
+        }
+        cut
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         text: &'a [u8],
@@ -2973,6 +3006,11 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                 self.line_spacing
             },
         );
+        if context.mark_cut_row(&progress, row_build.row_geometry, row_build.row_flags) {
+            source_render
+                .output_emitter()
+                .note_truncated_end(layout_i64_char_pos_to_lisp_char_pos(progress.charpos()));
+        }
         // Strings anchored at the newline position are emitted by the producer's
         // element arm before this line-break step runs (P4.6), in the same order
         // this call used to produce them.
@@ -3256,6 +3294,7 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                 .map(|line_break| line_break.line_spacing(context.extra_line_spacing))
                 .unwrap_or(context.extra_line_spacing),
         );
+        context.mark_cut_row(&progress, row_build.row_geometry, row_build.row_flags);
 
         {
             let metrics = self

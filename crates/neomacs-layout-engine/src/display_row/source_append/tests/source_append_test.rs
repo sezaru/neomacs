@@ -3931,7 +3931,7 @@ fn buffer_text_special_overflow_render_request_wraps_then_keeps_prepared_append(
             0,
             x,
             80.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             DisplayRowVisibilityLimit {
                 allow_partial: false,
                 max_rows: 4,
@@ -4220,7 +4220,7 @@ fn buffer_text_overflow_render_request_handles_character_wrap_transition() {
             'a',
             80.0,
             crate::display_row::append_context::RightEdgeMarkerColumn::NotReserved,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             word_wrap.checkpoint(),
             DisplayRowVisibilityLimit {
                 allow_partial: false,
@@ -7165,7 +7165,7 @@ fn buffer_text_source_append_context_appends_source_char() {
         prepared_append.overflow_decision(
             'a',
             80.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             WordWrapRenderState::new(false).checkpoint()
         ),
         DisplayRowTextOverflowDecision::Fits
@@ -7174,7 +7174,7 @@ fn buffer_text_source_append_context_appends_source_char() {
         prepared_append.overflow_action(
             'a',
             80.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             WordWrapRenderState::new(false).checkpoint()
         ),
         DisplaySourceTextCharOverflowAction::Fits
@@ -7183,7 +7183,7 @@ fn buffer_text_source_append_context_appends_source_char() {
         prepared_append.overflow_action(
             'a',
             4.0,
-            LineWrapMode::Truncate,
+            DisplayRowLineWrap::Truncate,
             WordWrapRenderState::new(false).checkpoint()
         ),
         DisplaySourceTextCharOverflowAction::Truncate { .. }
@@ -7192,7 +7192,7 @@ fn buffer_text_source_append_context_appends_source_char() {
         prepared_append.overflow_action(
             'a',
             4.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             WordWrapRenderState::new(false).checkpoint()
         ),
         DisplaySourceTextCharOverflowAction::CharacterWrap { .. }
@@ -7208,7 +7208,7 @@ fn buffer_text_source_append_context_appends_source_char() {
         DisplayRowGlyphCheckpoint::default(),
     );
     assert!(matches!(
-        prepared_append.overflow_action('a', 4.0, LineWrapMode::Wrap, word_wrap.checkpoint()),
+        prepared_append.overflow_action('a', 4.0, DisplayRowLineWrap::WindowWrap, word_wrap.checkpoint()),
         DisplaySourceTextCharOverflowAction::WordWrap { break_candidate, .. }
             if break_candidate.byte_idx() == 0
                 && break_candidate.charpos() == 0
@@ -8009,7 +8009,7 @@ fn buffer_text_source_append_context_prepares_current_text_row_source_char() {
         prepared_append.overflow_decision(
             'a',
             80.0,
-            LineWrapMode::Wrap,
+            DisplayRowLineWrap::WindowWrap,
             WordWrapRenderState::new(false).checkpoint()
         ),
         DisplayRowTextOverflowDecision::Fits
@@ -10221,11 +10221,11 @@ fn buffer_text_item_append_context_builds_mapped_item() {
         DisplaySourceSpecialDisplayKind::Nobreak
     );
     assert_eq!(
-        prepared_append.overflow_decision(0.0, 80.0, LineWrapMode::Wrap),
+        prepared_append.overflow_decision(0.0, 80.0, DisplayRowLineWrap::WindowWrap),
         None
     );
     assert_eq!(
-        prepared_append.overflow_action(0.0, 80.0, LineWrapMode::Wrap),
+        prepared_append.overflow_action(0.0, 80.0, DisplayRowLineWrap::WindowWrap),
         None
     );
     let mut params = test_display_space_window_params();
@@ -10445,11 +10445,11 @@ fn buffer_text_item_append_context_builds_glyphless_item() {
         DisplaySourceSpecialDisplayKind::Glyphless
     );
     assert_eq!(
-        prepared_append.overflow_decision(0.0, 80.0, LineWrapMode::Wrap),
+        prepared_append.overflow_decision(0.0, 80.0, DisplayRowLineWrap::WindowWrap),
         None
     );
     assert_eq!(
-        prepared_append.overflow_action(0.0, 80.0, LineWrapMode::Wrap),
+        prepared_append.overflow_action(0.0, 80.0, DisplayRowLineWrap::WindowWrap),
         None
     );
     let mut policy_face_ids = FrameFaceAttempt::for_test_with_next_id(30);

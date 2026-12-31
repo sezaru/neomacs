@@ -162,7 +162,7 @@ pub(crate) fn render_source_char_and_apply<
             let overflow = special_prepared_append.overflow_decision(
                 state.progress.row_progress().x(),
                 state.surface.append_surface.full_text_right_edge(),
-                params.wrap_mode,
+                state.surface.append_surface.line_wrap(),
             );
             if overflow == Some(SpecialTextRowOverflowDecision::Wrap)
                 && let Some(break_candidate) = state.row_carryover.word_wrap.checkpoint()
@@ -186,7 +186,7 @@ pub(crate) fn render_source_char_and_apply<
                     text_start_byte,
                     state.progress.row_progress().x(),
                     state.surface.append_surface.full_text_right_edge(),
-                    params.wrap_mode,
+                    state.surface.append_surface.line_wrap(),
                     loop_context.row_visibility_limit(),
                     loop_context.content_x(),
                     loop_context.has_prefix(),
@@ -314,7 +314,7 @@ pub(crate) fn render_source_char_and_apply<
             ch,
             state.surface.append_surface.right_edge(),
             state.surface.append_surface.right_edge_marker_column(),
-            params.wrap_mode,
+            state.surface.append_surface.line_wrap(),
             state.row_carryover.word_wrap.checkpoint(),
             loop_context.row_visibility_limit(),
             loop_context.content_x(),
@@ -877,7 +877,7 @@ fn render_display_table_vector_and_apply<
                             source_step_char.ch(),
                             state.surface.append_surface.right_edge(),
                             state.surface.append_surface.right_edge_marker_column(),
-                            params.wrap_mode,
+                            state.surface.append_surface.line_wrap(),
                             state.row_carryover.word_wrap.checkpoint(),
                             loop_context.row_visibility_limit(),
                             loop_context.content_x(),

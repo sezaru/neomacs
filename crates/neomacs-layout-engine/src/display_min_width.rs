@@ -137,7 +137,7 @@ impl ActiveMinWidthRun {
                 let current_x = f64::from(current_x_offset_px);
                 let max_x = f64::from(max_x_offset_px);
                 match line_wrap {
-                    DisplayRowLineWrap::Truncate => {
+                    DisplayRowLineWrap::Truncate | DisplayRowLineWrap::Cut => {
                         // GNU `xdisp.c:5816-5818`: suppress stretch entirely if it
                         // would extend beyond `last_visible_x` on a truncating line.
                         if current_x + remaining_px > max_x {
@@ -182,7 +182,7 @@ impl ActiveMinWidthRun {
                 let current_cols = f64::from(current_x_offset_px) / cw;
                 let max_cols = f64::from(max_x_offset_px) / cw;
                 match line_wrap {
-                    DisplayRowLineWrap::Truncate => {
+                    DisplayRowLineWrap::Truncate | DisplayRowLineWrap::Cut => {
                         if current_cols + remaining_cols > max_cols {
                             return MinWidthStretchDecision::None;
                         }

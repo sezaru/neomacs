@@ -1910,7 +1910,7 @@ impl GlyphRow {
             .map(|glyph| glyph.materialized_pixel_advance(char_width))
             .sum::<f32>();
         let mut x = if self.reversed_p {
-            (row_width - used_width).max(0.0)
+            row_width - used_width
         } else {
             0.0
         };
