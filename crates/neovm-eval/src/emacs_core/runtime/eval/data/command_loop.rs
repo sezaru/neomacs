@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
+use neomacs_display_protocol::PresentedRegionKind;
 use neovm_edit::emacs_core::display_metrics::WindowId;
 use neovm_value::display_vocab::FrameId;
 use neovm_value::heap_types::LispString;
@@ -20,8 +21,8 @@ use crate::emacs_core::eval::frontend_events::FrontendEventQueue;
 use crate::emacs_core::eval::keyboard::KeyEvent;
 use crate::emacs_core::eval::keyboard::{InputEvent, MouseButton};
 use crate::emacs_core::eval::keyboard_input::KeyboardInputDecoder;
-use neovm_edit::buffer::{CharLen, CharPos0, CharRange, TextPropertyTable};
 use crate::emacs_core::eval::mouse_scroll_bar::ScrollBarGrab;
+use neovm_edit::buffer::{CharLen, CharPos0, CharRange, TextPropertyTable};
 use neovm_value::intern::{WellKnown, intern};
 use neovm_value::tagged::value::SymbolMode;
 use neovm_value::value::Value;
@@ -39,9 +40,19 @@ pub struct PresentedMouseTarget {
     pub posn_string: Value,
 }
 
+/// The help of an item in a bar of the frame, and the pixels of the bar that the
+/// item takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresentedBarHelp {
+    pub bar: PresentedRegionKind,
+    pub pixels: std::ops::Range<f32>,
+    pub help: Value,
+}
+
 #[derive(Default)]
 struct InteractionPresentation {
     targets: Vec<PresentedMouseTarget>,
+    help: Vec<PresentedBarHelp>,
 }
 
 /// Retains the Lisp meaning paired with immutable displayed frame snapshots.
@@ -92,6 +103,28 @@ impl PresentedInteractions {
             .copied()
     }
 
+    pub fn register_bar_help(&mut self, presentation: u64, help: PresentedBarHelp) {
+        self.presentations
+            .entry(presentation)
+            .or_default()
+            .help
+            .push(help);
+    }
+
+    pub fn bar_help_at(
+        &self,
+        presentation: u64,
+        bar: PresentedRegionKind,
+        x: f32,
+    ) -> Option<Value> {
+        self.presentations
+            .get(&presentation)?
+            .help
+            .iter()
+            .find(|item| item.bar == bar && item.pixels.contains(&x))
+            .map(|item| item.help)
+    }
+
     pub fn retire(&mut self, presentation: u64) {
         self.presentations.remove(&presentation);
     }
@@ -101,6 +134,7 @@ impl neovm_value::gc_trace::GcTrace for PresentedInteractions {
     fn trace_roots(&self, roots: &mut Vec<Value>) {
         for presentation in self.presentations.values() {
             roots.extend(presentation.targets.iter().map(|target| target.posn_string));
+            roots.extend(presentation.help.iter().map(|item| item.help));
         }
     }
 }
@@ -661,6 +695,7 @@ pub(crate) struct PointerHistory {
     pub(crate) last_click: Option<LastMouseClick>,
     /// The window that the pointer was in last, for `mouse-autoselect-window`.
     pub(crate) window: Option<WindowId>,
+    pub(crate) scroll_bar: Option<ScrollBarGrab>,
     /// Scrolled in x and y, but not yet a whole line.
     pub(crate) scrolled: (f32, f32),
     /// When the event that is being handled happened, if that is known.
@@ -695,7 +730,6 @@ pub(crate) struct LastMouseClick {
     /// Sequential click count: 1 = single, 2 = double, and so on.
     pub(crate) click_count: u32,
 }
-    pub(crate) scroll_bar: Option<ScrollBarGrab>,
 
 /// One entry of GNU's `button_down_location` table: the down event's
 /// position while its button is held.  The entry is taken on the matching

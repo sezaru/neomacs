@@ -78,7 +78,7 @@ pub(crate) use crate::emacs_core::eval::data::command_loop::{
     num_input_keys_symbol, num_nonmacro_input_events_symbol,
 };
 pub use crate::emacs_core::eval::data::command_loop::{
-    CommandLoop, KBoard, PrefixArg, PresentedMouseArea, PresentedMouseTarget,
+    CommandLoop, KBoard, PrefixArg, PresentedBarHelp, PresentedMouseArea, PresentedMouseTarget,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3879,6 +3879,12 @@ impl crate::emacs_core::eval::Context {
         self.command_loop
             .presented_interactions
             .resolve(presentation, interaction)
+    }
+
+    pub fn register_presented_bar_help(&mut self, presentation: u64, help: PresentedBarHelp) {
+        self.command_loop
+            .presented_interactions
+            .register_bar_help(presentation, help);
     }
 
     pub fn retire_interaction_presentation(&mut self, presentation: u64) {
@@ -9624,9 +9630,27 @@ impl crate::emacs_core::eval::Context {
                 }
                 _ => return None,
             },
-            PresentedHitLookup::FrameRegion { .. } | PresentedHitLookup::DeletedWindow => {
-                return None;
+            PresentedHitLookup::FrameRegion { presentation, hit } => {
+                let pointer = self
+                    .command_loop
+                    .keyboard
+                    .kboard
+                    .presented_mouse_observation?;
+                let bar = hit.region();
+                let help = self.command_loop.presented_interactions.bar_help_at(
+                    presentation,
+                    bar.kind(),
+                    pointer.x - bar.bounds().x(),
+                )?;
+                return Some(Self::make_help_echo_event(
+                    Value::make_frame(frame_id.0),
+                    help,
+                    Value::NIL,
+                    Value::NIL,
+                    Value::fixnum(-1),
+                ));
             }
+            PresentedHitLookup::DeletedWindow => return None,
             PresentedHitLookup::Absent => {
                 if frame.effective_window_system().is_some()
                     && frame.active_presentation().is_some()

@@ -463,6 +463,7 @@ fn tab_bar_hit_regions_preserve_body_close_and_add_item_meaning() {
             key: Value::symbol("tab-1"),
             binding: Value::symbol("tab-bar-select-tab"),
             enabled: true,
+            help: Value::NIL,
             char_range: 0..2,
         },
         TabBarSourceItem {
@@ -470,6 +471,7 @@ fn tab_bar_hit_regions_preserve_body_close_and_add_item_meaning() {
             key: Value::symbol("add-tab"),
             binding: Value::symbol("tab-bar-new-tab"),
             enabled: true,
+            help: Value::NIL,
             char_range: 2..4,
         },
     ];
@@ -792,6 +794,7 @@ fn tab_bar_pointer_counts_compositions_as_one_primitive_not_one_per_source_chara
             key: Value::symbol("tab-1"),
             binding: Value::symbol("tab-bar-select-tab"),
             enabled: true,
+            help: Value::NIL,
             char_range: 0..source_chars + 2,
         }];
         assert!(matches!(&measured.rendered().row().glyphs[1][0].glyph_type,
@@ -884,6 +887,7 @@ fn tab_bar_pointer_appearance_body_and_close_share_whole_tab_mouse_face() {
         key: Value::symbol("tab-1"),
         binding: Value::symbol("tab-bar-select-tab"),
         enabled: true,
+        help: Value::NIL,
         char_range: 0..2,
     }];
     let highlight = FaceId::new(33);
@@ -956,6 +960,7 @@ fn tab_bar_pointer_appearance_add_image_uses_resolved_raised_and_sunken_relief()
         key: Value::symbol("add-tab"),
         binding: Value::symbol("tab-bar-new-tab"),
         enabled: true,
+        help: Value::NIL,
         char_range: 0..1,
     }];
     let raised = test_tab_pointer_relief(true);
@@ -1040,12 +1045,14 @@ fn built_tab_bar_preserves_concatenated_caption_ranges() {
                 key: Value::symbol("tab-1"),
                 binding: Value::symbol("ignore"),
                 enabled: true,
+                help: Value::NIL,
             },
             TabBarDisplayEntry {
                 caption: Value::string("cde"),
                 key: Value::symbol("add-tab"),
                 binding: Value::symbol("tab-bar-new-tab"),
                 enabled: true,
+                help: Value::NIL,
             },
         ],
     };
@@ -1263,6 +1270,7 @@ fn tab_bar_pointer_appearance_uses_each_effective_mouse_face_and_skips_invalid_f
         binding: Value::symbol("ignore"),
         char_range: 0..3,
         enabled: true,
+        help: Value::NIL,
     }];
     let face_a = FaceId::new(40);
     let face_b = FaceId::new(41);
@@ -1336,6 +1344,7 @@ fn tab_bar_mouse_face_coalesces_adjacent_wide_source_characters_not_display_colu
         binding: Value::symbol("ignore"),
         char_range: 0..2,
         enabled: true,
+        help: Value::NIL,
     }];
     let slots = tab_bar_pointer_slot_plan(&mut eval, &rendered, text, &items);
     let presentation = eval.begin_interaction_presentation();
@@ -1387,6 +1396,7 @@ fn disabled_tab_bar_item_publishes_no_pointer_behavior() {
         binding: Value::symbol("tab-bar-new-tab"),
         char_range: 0..1,
         enabled: false,
+        help: Value::NIL,
     }];
     let presentation = eval.begin_interaction_presentation();
     let slots = tab_bar_pointer_slot_plan(&mut eval, &rendered, text, &items);
@@ -1421,12 +1431,14 @@ fn tab_bar_display_source_builds_concat_text_and_preserves_items() {
                 key: Value::symbol("tab-1"),
                 binding: Value::symbol("ignore"),
                 enabled: true,
+                help: Value::NIL,
             },
             TabBarDisplayEntry {
                 caption: Value::string("Two"),
                 key: Value::symbol("tab-2"),
                 binding: Value::symbol("ignore"),
                 enabled: true,
+                help: Value::NIL,
             },
         ],
     };
@@ -1609,4 +1621,23 @@ fn tab_bar_row_height_includes_positive_box_line_width_of_inner_tab_span() {
     );
     assert_eq!(asym_pos_h, plain_h + 4.0);
     assert_eq!(asym_pos_ascent, plain_ascent + 2.0);
+}
+
+#[test]
+fn a_tab_has_the_help_of_its_menu_item() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.setup_thread_locals();
+    let keymap = eval
+        .eval_str(
+            r#"'(keymap (x menu-item "ab" ignore) (y menu-item "cd" ignore :help "help of c")
+                        (z menu-item "ef" ignore :help nil))"#,
+        )
+        .unwrap();
+    let source = TabBarDisplaySource::from_keymap(&mut eval, keymap).expect("tab bar");
+    let help: Vec<_> = source
+        .entries
+        .iter()
+        .map(|entry| entry.help.as_runtime_string_owned())
+        .collect();
+    assert_eq!(help, [None, Some("help of c".to_string()), None]);
 }

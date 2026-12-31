@@ -211,3 +211,51 @@ fn a_hot_spot_of_an_image_has_its_own_help() {
     assert_eq!(shown.help((77, 82)), None);
     assert_eq!(shown.help((47, 10)), None);
 }
+
+#[test]
+fn items_of_the_bars_of_a_frame_have_help() {
+    use crate::emacs_core::eval::data::command_loop::PresentedBarHelp;
+    let mut shown = Shown::new("", &[(1, 0, 0, 8, 16)]);
+    for (bar, pixels, help) in [
+        (PresentedRegionKind::TabBar, 0.0..60.0, "first tab"),
+        (PresentedRegionKind::TabBar, 80.0..120.0, "second tab"),
+        (PresentedRegionKind::ToolBar, 0.0..60.0, "a button"),
+    ] {
+        shown.eval.register_presented_bar_help(
+            1,
+            PresentedBarHelp {
+                bar,
+                pixels,
+                help: Value::string(help),
+            },
+        );
+    }
+    let mut help_at = |bar: PresentedRegionKind, x: f32| {
+        let band = FrameRect::new(10.0, 0.0, 180.0, 10.0).unwrap();
+        shown.hits = PresentedHitIndex::from_parts(
+            PresentationId::new(1),
+            vec![PresentedHitRegion::new(None, bar, band, 0)],
+            Vec::new(),
+        )
+        .unwrap();
+        let (x, y) = shown.point_at(((x - BODY.0) as i64, (5.0 - BODY.1) as i64));
+        shown
+            .eval
+            .resolve_text_area_help_echo_event(shown.frame, x as i64, y as i64)
+            .map(|event| print_value(&Value::list(list_to_vec(&event).unwrap()[2..].to_vec())))
+    };
+    let help = |text: &str| Some(format!("(\"{text}\" nil nil -1)"));
+    assert_eq!(
+        help_at(PresentedRegionKind::TabBar, 15.0),
+        help("first tab")
+    );
+    assert_eq!(help_at(PresentedRegionKind::TabBar, 75.0), None);
+    assert_eq!(
+        help_at(PresentedRegionKind::TabBar, 95.0),
+        help("second tab")
+    );
+    assert_eq!(
+        help_at(PresentedRegionKind::ToolBar, 15.0),
+        help("a button")
+    );
+}

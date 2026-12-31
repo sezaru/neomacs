@@ -77,7 +77,7 @@ use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
 use neovm_core::emacs_core::keymap::{KeymapMarker, MenuItemProperty, is_list_keymap};
 use neovm_core::emacs_core::value::{eq_value, list_to_vec};
 use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
-use neovm_core::keyboard::{PresentedMouseArea, PresentedMouseTarget};
+use neovm_core::keyboard::{PresentedBarHelp, PresentedMouseArea, PresentedMouseTarget};
 use neovm_core::window::DisplayFrameManagerExt;
 use neovm_core::window::DisplayRowSnapshot;
 use neovm_core::window::{FrameId, WindowId};
@@ -2371,6 +2371,14 @@ fn tab_bar_menu_item(
     })
 }
 
+fn tab_bar_item_help(evaluator: &Context, plist: Value) -> Value {
+    list_to_vec(&plist)
+        .unwrap_or_default()
+        .chunks_exact(2)
+        .find(|pair| MenuItemProperty::Help.is_value(pair[0], evaluator.symbol_mode()))
+        .map_or(Value::NIL, |pair| pair[1])
+}
+
 fn tab_bar_item_enabled(evaluator: &mut Context, plist: Value) -> bool {
     let Some(items) = list_to_vec(&plist) else {
         return true;
@@ -2393,6 +2401,7 @@ pub(crate) struct TabBarSourceItem {
     pub(crate) binding: Value,
     pub(crate) char_range: Range<usize>,
     pub(crate) enabled: bool,
+    pub(crate) help: Value,
 }
 
 #[derive(Clone)]
@@ -2436,6 +2445,7 @@ impl TabBarDisplayBuildRequest {
                 gc_roots.root(item.caption);
                 gc_roots.root(item.key);
                 gc_roots.root(item.binding);
+                gc_roots.root(item.help);
             }
         }
         result
@@ -2459,6 +2469,7 @@ struct TabBarDisplayEntry {
     key: Value,
     binding: Value,
     enabled: bool,
+    help: Value,
 }
 
 impl TabBarDisplaySource {
@@ -2482,6 +2493,7 @@ impl TabBarDisplaySource {
                     key,
                     binding,
                     enabled: tab_bar_item_enabled(evaluator, plist),
+                    help: tab_bar_item_help(evaluator, plist),
                 });
             }
         }
@@ -2515,6 +2527,7 @@ impl TabBarDisplaySource {
                 binding: entry.binding,
                 char_range,
                 enabled: entry.enabled,
+                help: entry.help,
             })
             .collect();
         let mut concat_form = Vec::with_capacity(self.entries.len() + 1);
@@ -2609,6 +2622,29 @@ pub(crate) fn tab_bar_pointer_slot_plan(
         });
     }
     slots
+}
+
+pub(crate) fn register_tab_bar_help(
+    evaluator: &mut Context,
+    presentation: u64,
+    slots: &[TabBarPointerSlotPlan],
+    items: &[TabBarSourceItem],
+) {
+    for item in slots.chunk_by(|a, b| a.item_index == b.item_index) {
+        let (first, last) = (item[0], item[item.len() - 1]);
+        let help = items[first.item_index].help;
+        if help.is_nil() {
+            continue;
+        }
+        evaluator.register_presented_bar_help(
+            presentation,
+            PresentedBarHelp {
+                bar: neomacs_display_protocol::PresentedRegionKind::TabBar,
+                pixels: first.x..last.x + last.width,
+                help,
+            },
+        );
+    }
 }
 
 pub(crate) fn tab_bar_effective_mouse_faces(slots: &[TabBarPointerSlotPlan]) -> Vec<Value> {

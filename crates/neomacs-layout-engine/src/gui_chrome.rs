@@ -12,7 +12,8 @@ use neomacs_display_protocol::frame_chrome::{
 };
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::{
-    MenuBarItem, ToolBarImageSource, ToolBarItem, ToolBarItemType, ToolBarKeyKind,
+    MenuBarItem, PresentedRegionKind, ToolBarImageSource, ToolBarItem, ToolBarItemType,
+    ToolBarKeyKind,
 };
 use neovm_core::emacs_core::image::{ImageSpecKey, ImageType};
 use neovm_core::emacs_core::intern::intern;
@@ -20,6 +21,7 @@ use neovm_core::emacs_core::keymap::{
     KeymapMarker, MenuButtonKind, MenuItemProperty, list_keymap_for_each_binding,
 };
 use neovm_core::emacs_core::{Context, Value};
+use neovm_core::keyboard::PresentedBarHelp;
 #[cfg(test)]
 use neovm_core::window::DisplayFrameManagerExt;
 use neovm_core::window::FrameId;
@@ -407,6 +409,33 @@ pub(crate) fn layout_gui_menu_bar_content(
         horizontal_padding,
     );
     MenuBarContent::new(items, foreground, background)
+}
+
+pub(crate) fn register_tool_bar_help(
+    eval: &mut Context,
+    presentation: u64,
+    content: &ToolBarContent,
+) {
+    for positioned in content.items() {
+        let item = positioned.item();
+        let help = if item.has_help {
+            &item.help
+        } else {
+            &item.caption
+        };
+        if item.is_separator() || help.is_empty() {
+            continue;
+        }
+        let bounds = positioned.local_bounds().raw();
+        eval.register_presented_bar_help(
+            presentation,
+            PresentedBarHelp {
+                bar: PresentedRegionKind::ToolBar,
+                pixels: bounds.x..bounds.x + bounds.width,
+                help: Value::string(help),
+            },
+        );
+    }
 }
 
 pub(crate) fn layout_gui_tool_bar_content(

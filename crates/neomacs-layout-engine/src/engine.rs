@@ -57,12 +57,12 @@ use super::display_status_line::{
     BuiltTabBar, ChromeRowRenderServices, FrameTabBarDisplayRowRender,
     FrameTabBarDisplayRowRequest, ResizeMiniWindowsMode, ScratchGcRootScope, TabBarBuild,
     TabBarPresentedPointerPlan, build_tab_bar_display, gnu_tab_bar_pointer_appearance_style,
-    max_mini_window_lines_from_value, tab_bar_effective_mouse_faces, tab_bar_image_relief_styles,
-    tab_bar_pointer_slot_plan, tab_bar_presented_pointer_plan,
+    max_mini_window_lines_from_value, register_tab_bar_help, tab_bar_effective_mouse_faces,
+    tab_bar_image_relief_styles, tab_bar_pointer_slot_plan, tab_bar_presented_pointer_plan,
 };
 use super::gui_chrome::{
     BarItemCaches, layout_gui_compact_bar_content, layout_gui_menu_bar_content,
-    layout_gui_tool_bar_content,
+    layout_gui_tool_bar_content, register_tool_bar_help,
 };
 use super::types::*;
 #[cfg(test)]
@@ -8384,6 +8384,7 @@ impl LayoutEngine {
                             pixel_to_color(face.fg),
                             pixel_to_color(face.bg),
                         );
+                        register_tool_bar_help(evaluator, presentation_id, &content);
                         self.frame_output
                             .add_frame_chrome_band(ChromeBandRequest::new(
                                 ProtocolFrameChromeKind::ToolBar,
@@ -15129,6 +15130,12 @@ impl LayoutEngine {
             pointer_style,
             &image_styles,
             &realized_mouse_faces,
+        );
+        register_tab_bar_help(
+            evaluator,
+            presentation_id,
+            &pointer_slots,
+            &tab_bar.source_items,
         );
         let hit_regions = pointer_plan.hit_regions().to_vec();
         self.frame_output.add_frame_chrome_band(
