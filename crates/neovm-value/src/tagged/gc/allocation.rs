@@ -841,7 +841,7 @@ impl TaggedHeap {
     /// born-at-parity store — all
     /// before the value exists, so no barrier is needed and the concurrent
     /// claim arm, which reads only pre-cycle objects, never sees the slot
-    /// half-written. Same accounting.
+    /// half-written. Charged for what the instance does not share.
     #[inline(never)]
     pub fn alloc_bytecode_instance(
         &mut self,
@@ -883,7 +883,7 @@ impl TaggedHeap {
             alloc_probe::record(ptr as *const GcHeader, self.non_cons_object_addrs.len())
         };
         self.current_mutator_gc_mut().allocated_count += 1;
-        self.note_allocation_bytes(unsafe { Self::bytecode_object_bytes(&*ptr) });
+        self.note_allocation_bytes(unsafe { Self::bytecode_instance_bytes(&*ptr) });
         unsafe { TaggedValue::from_veclike_ptr(ptr as *const VecLikeHeader) }
     }
 

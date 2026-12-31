@@ -47,8 +47,25 @@ impl super::TaggedHeap {
 
     pub(super) fn bytecode_object_bytes(obj: &ByteCodeObj) -> usize {
         let data = &obj.data;
+        Self::bytecode_instance_bytes(obj)
+            .saturating_add(if data.has_deferred_decode() {
+                Self::bytecode_ops_bytes(data)
+            } else {
+                0
+            })
+            .saturating_add(
+                data.gnu_bytecode_bytes()
+                    .map_or(0, |bytes| bytes.owned_bytes()),
+            )
+            .saturating_add(data.docstring.as_ref().map_or(0, |doc| doc.sbytes()))
+    }
+
+    /// What a `make-closure` instance takes for itself. Its byte string,
+    /// its docstring and a deferred decode are the prototype's: charging them
+    /// again would collect every few thousand closures.
+    pub(super) fn bytecode_instance_bytes(obj: &ByteCodeObj) -> usize {
+        let data = &obj.data;
         size_of::<ByteCodeObj>()
-            .saturating_add(data.resident_ops_capacity().saturating_mul(size_of::<Op>()))
             .saturating_add(
                 data.constants()
                     .owned_capacity()
@@ -61,16 +78,21 @@ impl super::TaggedHeap {
                     .saturating_add(params.optional.capacity())
                     .saturating_mul(size_of::<SymId>())
             }))
+            .saturating_add(data.extra_slots.owned_bytes())
+            .saturating_add(if data.has_deferred_decode() {
+                0
+            } else {
+                Self::bytecode_ops_bytes(data)
+            })
+    }
+
+    fn bytecode_ops_bytes(data: &crate::tagged::bytecode::chunk::ByteCodeFunction) -> usize {
+        data.resident_ops_capacity()
+            .saturating_mul(size_of::<Op>())
             .saturating_add(
                 data.resident_gnu_byte_offset_map_capacity()
                     .saturating_mul(size_of::<GnuByteOffsetMapEntry>()),
             )
-            .saturating_add(
-                data.gnu_bytecode_bytes()
-                    .map_or(0, |bytes| bytes.owned_bytes()),
-            )
-            .saturating_add(data.extra_slots.owned_bytes())
-            .saturating_add(data.docstring.as_ref().map_or(0, |doc| doc.sbytes()))
     }
 
     pub(super) fn record_object_bytes(obj: &RecordObj) -> usize {

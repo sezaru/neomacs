@@ -1368,8 +1368,8 @@ fn full_prototype_fn(constants: Vec<TaggedValue>) -> ByteCodeFunction {
 }
 
 /// `alloc_bytecode_instance` (`make-closure`'s in-place writer): a page
-/// slot born at parity, accounted exactly as `alloc_bytecode` of a clone
-/// with the same pool, reading back every prototype field but the pool.
+/// slot born at parity, charged for all but the byte string and docstring it
+/// shares, reading back every prototype field but the pool.
 #[test]
 fn bytecode_instance_reads_back_as_the_prototype_with_its_own_pool() {
     crate::test_utils::init_test_tracing();
@@ -1400,7 +1400,12 @@ fn bytecode_instance_reads_back_as_the_prototype_with_its_own_pool() {
     clone.set_constants(LispValueVec::owned(pool.clone()));
     let before = heap.bytes_since_gc();
     let cloned = heap.alloc_bytecode(clone);
-    assert_eq!(instance_bytes, heap.bytes_since_gc() - before);
+    let shared_bytes =
+        p.gnu_bytecode_bytes().unwrap().owned_bytes() + p.docstring.as_ref().unwrap().sbytes();
+    assert_eq!(
+        instance_bytes + shared_bytes,
+        heap.bytes_since_gc() - before
+    );
     assert_eq!(
         unsafe { TaggedHeap::object_bytes_from_header(bc_ptr(instance) as *const GcHeader) },
         unsafe { TaggedHeap::object_bytes_from_header(bc_ptr(cloned) as *const GcHeader) },
