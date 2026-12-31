@@ -2125,7 +2125,7 @@ impl Context {
                         // has drained, run the (short) stop-the-world termination; else
                         // return immediately and keep mutating — this is the pause win.
                         // A hard cap forces termination if allocation outruns marking.
-                        let cap = (*heap_ptr).gc_threshold().saturating_mul(4);
+                        let cap = (*heap_ptr).concurrent_mark_allocation_cap();
                         let must_finish = (*heap_ptr).bytes_since_gc() > cap;
                         let mark_done = (*heap_ptr).concurrent_mark_done();
                         // A tentative done flag is sufficient to stop now. The
@@ -3491,8 +3491,7 @@ impl Context {
         if self.tagged_heap.concurrent_mark_done() {
             return false;
         }
-        let cap = self.tagged_heap.gc_threshold().saturating_mul(4);
-        self.tagged_heap.bytes_since_gc() <= cap
+        self.tagged_heap.bytes_since_gc() <= self.tagged_heap.concurrent_mark_allocation_cap()
     }
 
     #[inline(always)]

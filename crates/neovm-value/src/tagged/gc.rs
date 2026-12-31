@@ -774,8 +774,8 @@ pub struct TaggedHeap {
     live_bytes: usize,
 
     /// Mark-start pacing state — INSTRUMENTATION ONLY. The reactive
-    /// `must_finish` cap (`bytes_since_gc > gc_threshold*4`, checked by the
-    /// evaluator while a concurrent mark runs) force-terminates a mark
+    /// `must_finish` cap ([`Self::concurrent_mark_allocation_cap`], checked by
+    /// the evaluator while a concurrent mark runs) force-terminates a mark
     /// synchronously — a full STW residual drain. Each terminated mark
     /// measures its window's allocation rate and wall duration into EWMAs;
     /// `pace_lead_bytes` (rate x duration) projects the next window's
@@ -1528,8 +1528,22 @@ impl TaggedHeap {
         self.bytes_since_gc() >= self.gc_threshold
     }
 
+    /// `bytes_since_gc` past which a running concurrent mark is finished at
+    /// once, so that one falling behind cannot let the heap grow without end:
+    /// three thresholds of allocation from where it started.
+    ///
+    /// Counted from the last collection, a burst that ran under a raised
+    /// `gc-cons-threshold' had used all of it up before the mark began, and
+    /// the whole mark became one pause.
+    #[doc(hidden)]
+    pub fn concurrent_mark_allocation_cap(&self) -> usize {
+        self.pace_mark_start_bytes
+            .max(self.gc_threshold)
+            .saturating_add(self.gc_threshold.saturating_mul(3))
+    }
+
     /// Record that the in-flight concurrent mark is being force-terminated by
-    /// the allocation cap (`bytes_since_gc > gc_threshold*4`). Called by the
+    /// [`Self::concurrent_mark_allocation_cap`]. Called by the
     /// evaluator right before the forced `terminate_concurrent_mark`, so
     /// `incremental_finish` can treat the truncated mark window accordingly.
     #[doc(hidden)]

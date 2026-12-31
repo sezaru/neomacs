@@ -47,6 +47,24 @@ fn pacer_lead_escalates_on_forced_termination_and_recovers_on_clean() {
     );
 }
 
+/// A mark that starts late, after a burst that ran under a raised threshold,
+/// gets as much allocation to finish in as one that starts on time.
+#[test]
+fn a_mark_that_starts_late_gets_the_same_allowance() {
+    let mut heap = TaggedHeap::new();
+    heap.gc_threshold = 1_000_000;
+
+    heap.pace_mark_start_bytes = 1_000_100;
+    assert_eq!(heap.concurrent_mark_allocation_cap(), 4_000_100);
+
+    heap.pace_mark_start_bytes = 48_000_000;
+    assert_eq!(heap.concurrent_mark_allocation_cap(), 51_000_000);
+
+    // A mark forced before the threshold was reached.
+    heap.pace_mark_start_bytes = 10;
+    assert_eq!(heap.concurrent_mark_allocation_cap(), 4_000_000);
+}
+
 /// Objects allocated while a cycle is marking or sweeping are born marked,
 /// so the deferred sweep's bitmaps count them as survivors. They must not
 /// reach `live_bytes`, which the next threshold is derived from: counted,
