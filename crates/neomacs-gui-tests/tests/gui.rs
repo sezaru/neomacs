@@ -481,6 +481,9 @@ mod printer_quit;
 #[path = "line_number_scaled_cursor.rs"]
 mod line_number_scaled_cursor;
 
+#[path = "device_loss_later_frame.rs"]
+mod device_loss_later_frame;
+
 #[path = "desktop_text_scaling.rs"]
 mod desktop_text_scaling;
 
