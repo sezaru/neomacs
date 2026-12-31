@@ -1362,13 +1362,15 @@ pub fn open_tty_main_job_on_main(
         device,
         terminal_type,
     )?;
-    let opened = eval
+    let mut opened = eval
         .tty_frame_host_factory
         .as_mut()
         .expect("tty_frame_host_factory presence checked above")
         .open_tty(request.clone())?;
     let erase_char = opened.erase_char();
+    let function_keys = std::mem::take(&mut opened.function_keys);
     let size = super::terminal::pure::install_opened_tty(&request, opened)?;
+    eval.define_terminal_function_keys(eval.terminal_kboard(terminal_id), &function_keys);
     eval.frame_manager_mut()
         .move_frame_to_terminal(frame_id, terminal_id);
     // GNU `init_tty` (`src/term.c:4789-4793`): "Don't let the initial kboard

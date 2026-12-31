@@ -202,6 +202,9 @@ pub struct OpenedTtyFrameHost {
     /// (src/sysdep.c:1130) — a daemon must not keep the answer it read from
     /// its own stdin.
     pub erase_char: u8,
+    /// The byte sequences of this terminal type's function keys with the
+    /// names of the keys, in definition order.
+    pub function_keys: Vec<(Vec<u8>, String)>,
     pub host: Box<dyn TerminalHost>,
 }
 
@@ -216,8 +219,14 @@ impl OpenedTtyFrameHost {
             size,
             attribute_capabilities,
             erase_char,
+            function_keys: Vec::new(),
             host,
         }
+    }
+
+    pub fn with_function_keys(mut self, function_keys: Vec<(Vec<u8>, String)>) -> Self {
+        self.function_keys = function_keys;
+        self
     }
 
     pub fn erase_char(&self) -> u8 {

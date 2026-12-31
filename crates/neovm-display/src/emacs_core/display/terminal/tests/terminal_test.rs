@@ -30,7 +30,11 @@ impl TtyFrameHostFactory for RecordingTtyFrameHostFactory {
             Box::new(RecordingTerminalHost {
                 log: Rc::clone(&self.lifecycle),
             }),
-        ))
+        )
+        .with_function_keys(vec![
+            (b"\x1b[3~".to_vec(), "deletechar".to_owned()),
+            (b"\x1bOA".to_vec(), "up".to_owned()),
+        ]))
     }
 }
 
@@ -2328,3 +2332,52 @@ fn tty_mode_strings_circular_list_terminates_without_hanging() {
 
 #[path = "gc_heap_ownership_test.rs"]
 mod gc_heap_ownership;
+
+#[test]
+fn make_terminal_frame_names_the_function_keys_of_the_new_terminal_only() {
+    use neovm_eval::emacs_core::eval::keymap_lookup::lookup_key_in_obarray;
+    use neovm_value::forward::KeyboardVariable;
+
+    crate::test_utils::init_test_tracing();
+    reset_terminal_thread_locals();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    let scratch = eval.edit.buffers.create_buffer("*scratch*");
+    eval.edit.buffers.set_current(scratch);
+    eval.set_tty_frame_host_factory(Box::new(RecordingTtyFrameHostFactory {
+        requests: Rc::new(RefCell::new(Vec::new())),
+        lifecycle: Rc::new(RefCell::new(Vec::new())),
+    }));
+    let parameters = Value::list(vec![
+        Value::cons(Value::symbol("tty"), Value::string("/dev/pts/42")),
+        Value::cons(Value::symbol("tty-type"), Value::string("xterm-256color")),
+    ]);
+    let frame = crate::emacs_core::frame::builtin_make_terminal_frame(&mut eval, &[parameters])
+        .expect("open terminal");
+    let frame = crate::window::FrameId(frame.as_frame_id().expect("frame id"));
+
+    let key = |kboard, sequence: &[u8]| {
+        let map = eval
+            .kvar(kboard, KeyboardVariable::InputDecodeMap)
+            .expect("input-decode-map");
+        let events: Vec<Value> = sequence
+            .iter()
+            .map(|byte| Value::fixnum(i64::from(*byte)))
+            .collect();
+        lookup_key_in_obarray(eval.obarray(), &map, &events, false, eval.symbol_mode())
+    };
+    let named = |name| Value::vector(vec![Value::symbol(name)]);
+    let new = eval.frame_kboard(frame).expect("keyboard of the new frame");
+    let first = eval.terminal_kboard(TERMINAL_ID);
+    assert_ne!(new, first);
+    assert!(neovm_value::value::equal_value(
+        &key(new, b"\x1b[3~"),
+        &named("deletechar"),
+        0
+    ));
+    assert!(neovm_value::value::equal_value(
+        &key(new, b"\x1bOA"),
+        &named("up"),
+        0
+    ));
+    assert!(key(first, b"\x1b[3~").as_vector_data().is_none());
+}

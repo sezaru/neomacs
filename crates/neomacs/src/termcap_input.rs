@@ -13,9 +13,7 @@
 use super::terminal_capabilities::{
     StringCapability, TerminalCapabilityDatabase, open_terminal_capability_database,
 };
-use neovm_core::emacs_core::intern::intern;
-use neovm_core::emacs_core::keymap::list_keymap_define_seq_in_obarray_ex;
-use neovm_core::emacs_core::{Context, Value};
+use neovm_core::emacs_core::Context;
 
 const FKEY_TABLE: &[(&str, &str)] = &[
     ("kh", "home"),
@@ -78,25 +76,6 @@ const FKEY_TABLE: &[(&str, &str)] = &[
     ("!3", "S-undo"),
 ];
 
-const XTERM_COMPAT_TERMS: &[&str] = &["xterm", "screen", "tmux", "st", "konsole"];
-
-const XTERM_FALLBACK_KEYS: &[(&[u8], &str)] = &[
-    (b"\x1b[A", "up"),
-    (b"\x1b[B", "down"),
-    (b"\x1b[C", "right"),
-    (b"\x1b[D", "left"),
-    (b"\x1b[2~", "insert"),
-    (b"\x1b[3~", "delete"),
-    (b"\x1b[5~", "prior"),
-    (b"\x1b[6~", "next"),
-    (b"\x1b[15~", "f5"),
-    (b"\x1b[17~", "f6"),
-    (b"\x1b[18~", "f7"),
-    (b"\x1b[19~", "f8"),
-    (b"\x1b[20~", "f9"),
-    (b"\x1b[21~", "f10"),
-];
-
 /// Names to snapshot before native terminal selection can change. Reuse the
 /// same key table and numbered-key generator as input-decode-map population.
 pub(crate) fn terminal_key_capabilities() -> Vec<String> {
@@ -112,127 +91,62 @@ pub(crate) fn terminal_key_capabilities() -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn seed_input_decode_map_from_terminal(eval: &mut Context) {
-    let Some(term) = std::env::var("TERM")
-        .ok()
-        .filter(|term| !term.is_empty() && term != "dumb")
-    else {
-        return;
-    };
-    let Some(mut db) = open_terminal_capability_database(&term) else {
+/// The function keys of terminal type `term`, in the order GNU's
+/// `term_get_fkeys` defines them: a later key may replace an earlier one.
+pub(crate) fn terminal_function_keys(term: &str) -> Vec<(Vec<u8>, String)> {
+    if term.is_empty() || term == "dumb" {
+        return Vec::new();
+    }
+    let Some(mut db) = open_terminal_capability_database(term) else {
         tracing::debug!("term_get_fkeys: no termcap/terminfo database for TERM={term:?}");
-        return;
+        return Vec::new();
     };
-    // GNU reads KVAR (current_kboard, Vinput_decode_map) (keyboard.c:11028);
-    // the visible read resolves the current terminal's kboard binding.
-    let Some(input_decode_map) = eval.builtin_var_value_by_name("input-decode-map") else {
-        return;
-    };
+    function_keys(db.as_mut())
+}
 
+pub(crate) fn seed_input_decode_map_from_terminal(eval: &mut Context) {
+    let keys = terminal_function_keys(&std::env::var("TERM").unwrap_or_default());
+    eval.define_terminal_function_keys(eval.current_kboard(), &keys);
+}
+
+fn function_keys(db: &mut dyn TerminalCapabilityDatabase) -> Vec<(Vec<u8>, String)> {
+    let mut sequence = |cap: &str| db.get_string(StringCapability::Termcap(cap));
+    let mut keys = Vec::new();
     for (cap, name) in FKEY_TABLE {
-        if let Some(sequence) = db.get_string(StringCapability::Termcap(cap))
-            && !define_terminal_key(eval, input_decode_map, &sequence, name)
+        if let Some(sequence) = sequence(cap) {
+            keys.push((sequence, (*name).to_owned()));
+        }
+    }
+
+    match (sequence("k;"), sequence("k0")) {
+        (Some(k_semi), k0) => {
+            keys.extend(k0.map(|sequence| (sequence, "f0".to_owned())));
+            keys.push((k_semi, "f10".to_owned()));
+        }
+        (None, k0) => keys.extend(k0.map(|sequence| (sequence, "f10".to_owned()))),
+    }
+
+    for number in 11..64 {
+        if let Some(sequence) =
+            numbered_function_key_capability(number).and_then(|cap| sequence(&cap))
         {
-            return;
+            keys.push((sequence, format!("f{number}")));
         }
     }
 
-    let k_semi = db.get_string(StringCapability::Termcap("k;"));
-    let k0 = db.get_string(StringCapability::Termcap("k0"));
-    if let Some(sequence) = k_semi {
-        if let Some(k0_sequence) = k0
-            && !define_terminal_key(eval, input_decode_map, &k0_sequence, "f0")
+    for (missing, fallback, name) in [
+        ("%5", "kN", "next"),
+        ("%8", "kP", "prior"),
+        ("kD", "kI", "insert"),
+        ("@7", "kH", "end"),
+    ] {
+        if sequence(missing).is_none()
+            && let Some(sequence) = sequence(fallback)
         {
-            return;
-        }
-        if !define_terminal_key(eval, input_decode_map, &sequence, "f10") {
-            return;
-        }
-    } else if let Some(sequence) = k0
-        && !define_terminal_key(eval, input_decode_map, &sequence, "f10")
-    {
-        return;
-    }
-
-    for i in 11..64 {
-        let Some(cap) = numbered_function_key_capability(i) else {
-            continue;
-        };
-        if let Some(sequence) = db.get_string(StringCapability::Termcap(&cap)) {
-            let name = format!("f{i}");
-            if !define_terminal_key(eval, input_decode_map, &sequence, &name) {
-                return;
-            }
+            keys.push((sequence, name.to_owned()));
         }
     }
-
-    conditional_reassign(eval, input_decode_map, db.as_mut(), "%5", "kN", "next");
-    conditional_reassign(eval, input_decode_map, db.as_mut(), "%8", "kP", "prior");
-    conditional_reassign(eval, input_decode_map, db.as_mut(), "kD", "kI", "insert");
-    conditional_reassign(eval, input_decode_map, db.as_mut(), "@7", "kH", "end");
-
-    if xterm_compatible_term(&term) {
-        seed_xterm_fallback_keys(eval, input_decode_map);
-    }
-}
-
-fn xterm_compatible_term(term: &str) -> bool {
-    XTERM_COMPAT_TERMS
-        .iter()
-        .any(|prefix| term == *prefix || term.starts_with(&format!("{prefix}-")))
-}
-
-fn seed_xterm_fallback_keys(eval: &mut Context, input_decode_map: Value) {
-    for (sequence, name) in XTERM_FALLBACK_KEYS {
-        if !define_terminal_key(eval, input_decode_map, sequence, name) {
-            return;
-        }
-    }
-}
-
-fn define_terminal_key(eval: &mut Context, keymap: Value, sequence: &[u8], name: &str) -> bool {
-    let events = sequence
-        .iter()
-        .map(|byte| Value::fixnum(i64::from(*byte)))
-        .collect::<Vec<_>>();
-    let definition = Value::vector(vec![Value::symbol(intern(name))]);
-    // `define-key' with REMOVE nil, which is what the deleted wrapper was
-    // (DIVERGENCES.md 152).
-    match list_keymap_define_seq_in_obarray_ex(
-        eval.obarray(),
-        keymap,
-        &events,
-        definition,
-        false,
-        eval.symbol_mode(),
-    ) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::debug!(
-                "term_get_fkeys: ignoring terminal key definition error for {name}: {err}"
-            );
-            false
-        }
-    }
-}
-
-fn conditional_reassign(
-    eval: &mut Context,
-    keymap: Value,
-    db: &mut dyn TerminalCapabilityDatabase,
-    missing_cap: &str,
-    fallback_cap: &str,
-    name: &str,
-) {
-    if db
-        .get_string(StringCapability::Termcap(missing_cap))
-        .is_some()
-    {
-        return;
-    }
-    if let Some(sequence) = db.get_string(StringCapability::Termcap(fallback_cap)) {
-        define_terminal_key(eval, keymap, &sequence, name);
-    }
+    keys
 }
 
 fn numbered_function_key_capability(number: u8) -> Option<String> {

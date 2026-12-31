@@ -575,7 +575,13 @@ fn secondary_tty_registry_isolates_mode_strings_across_suspend_resume_remove_and
     .expect("request B");
 
     let mut host_a = factory.open_tty(req_a).expect("open A").host;
-    let _host_b = factory.open_tty(req_b).expect("open B").host;
+    let opened_b = factory.open_tty(req_b).expect("open B");
+    assert!(
+        opened_b
+            .function_keys
+            .contains(&(b"\x1b[3~".to_vec(), "deletechar".to_owned()))
+    );
+    let _host_b = opened_b.host;
     let _ = pty_a.drain();
     let _ = pty_b.drain();
 

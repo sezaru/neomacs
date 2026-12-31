@@ -4,8 +4,10 @@ use neovm_value::forward::{KeyboardSlotInit, KeyboardVariable};
 
 use neovm_value::display_vocab::{DisplayTerminalId, FrameId};
 use neovm_value::error::{Flow, LispCondition};
+use neovm_value::intern::intern;
 
 use super::data::command_loop::{KboardInputLock, StackedKboard};
+use super::keymap_lookup::list_keymap_define_seq_in_obarray_ex;
 use super::{Context, NativeUnwindAction, Value, list_keymap_set_parent, make_sparse_list_keymap};
 
 /// One terminal's keyboard: GNU `struct kboard *`.
@@ -253,6 +255,32 @@ impl Context {
     pub fn kset(&self, kb: Kboard, variable: KeyboardVariable, value: Value) {
         if let Some(forwarder) = self.keyboard_forwarder(variable) {
             forwarder.store_for_keyboard(kb.terminal.get(), value);
+        }
+    }
+
+    /// GNU `term_get_fkeys` (`src/term.c`): name the function keys of a
+    /// terminal in its `input-decode-map`.  The first key that can't be
+    /// defined ends it.
+    pub fn define_terminal_function_keys(&mut self, kb: Kboard, keys: &[(Vec<u8>, String)]) {
+        let Some(map) = self.kvar(kb, KeyboardVariable::InputDecodeMap) else {
+            return;
+        };
+        for (sequence, name) in keys {
+            let events = sequence
+                .iter()
+                .map(|byte| Value::fixnum(i64::from(*byte)))
+                .collect::<Vec<_>>();
+            if let Err(error) = list_keymap_define_seq_in_obarray_ex(
+                self.obarray(),
+                map,
+                &events,
+                Value::vector(vec![Value::symbol(intern(name))]),
+                false,
+                self.symbol_mode(),
+            ) {
+                tracing::debug!("term_get_fkeys: {name} can't be defined: {error}");
+                return;
+            }
         }
     }
 

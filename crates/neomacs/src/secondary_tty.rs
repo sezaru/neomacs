@@ -277,7 +277,10 @@ impl TtyFrameHostFactory for SecondaryTtyFactory {
                 registry: self.registry.clone(),
                 terminal_id,
             }),
-        ))
+        )
+        .with_function_keys(super::termcap_input::terminal_function_keys(
+            request.terminal_type(),
+        )))
     }
 }
 
