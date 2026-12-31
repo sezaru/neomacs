@@ -463,12 +463,12 @@ impl IntervalBPlusTree {
         overlay: Value,
         range: EmacsByteRange,
     ) -> Option<EmacsByteRange> {
-        let identity = OverlayIdentity::of(overlay);
-        let current = self.records.record(identity)?;
-        debug_assert_eq!(current.range.start(), range.start());
         let previous = self
             .records
-            .replace_same_key(IntervalRecord { range, ..current })?;
+            .update_same_key(OverlayIdentity::of(overlay), |current| {
+                debug_assert_eq!(current.range.start(), range.start());
+                IntervalRecord { range, ..current }
+            })?;
         Some(previous.range)
     }
 

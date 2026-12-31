@@ -179,7 +179,7 @@ fn a_new_layout_after_a_deletion_equals_moving_each_overlay() {
 }
 
 #[test]
-fn taking_an_overlay_out_builds_each_summary_above_it_once() {
+fn taking_an_overlay_out_builds_each_summary_it_changes_once() {
     crate::test_utils::init_test_tracing();
     let mut index = OverlayIndex::new();
     let entries: Vec<_> = (0..200)
@@ -197,7 +197,13 @@ fn taking_an_overlay_out_builds_each_summary_above_it_once() {
         .records()
         .reset_summary_refresh_count();
     index.detach(entries[7].0);
-    assert_eq!(index.intervals.read().records().summary_refresh_count(), 2);
+    assert_eq!(
+        index.intervals.read().records().summary_refresh_count(),
+        1,
+        "its leaf still starts and ends where it did"
+    );
+    index.detach(entries[0].0);
+    assert_eq!(index.intervals.read().records().summary_refresh_count(), 3);
     index.assert_invariants();
 }
 

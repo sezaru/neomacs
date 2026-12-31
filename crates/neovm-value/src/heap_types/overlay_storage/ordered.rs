@@ -151,24 +151,18 @@ struct OrderedSummary<K> {
     max_position: EmacsBytePos,
     max_end: EmacsBytePos,
     filter_mask: OrderedFilterMask,
-    count: usize,
     non_overlapping: bool,
 }
 
 impl<K: Copy> OrderedSummary<K> {
-    fn shifted<R: OrderedShiftRecord<Key = K>>(self, delta: EmacsByteDelta) -> Self {
+    fn shift<R: OrderedShiftRecord<Key = K>>(&mut self, delta: EmacsByteDelta) {
         #[cfg(any(test, feature = "test-support"))]
         super::instrumentation::record_endpoint_search_summary_shift();
-        Self {
-            first_key: R::shifted_key(self.first_key, delta),
-            last_key: R::shifted_key(self.last_key, delta),
-            min_position: delta.apply_to_pos(self.min_position),
-            max_position: delta.apply_to_pos(self.max_position),
-            max_end: delta.apply_to_pos(self.max_end),
-            filter_mask: self.filter_mask,
-            count: self.count,
-            non_overlapping: self.non_overlapping,
-        }
+        self.first_key = R::shifted_key(self.first_key, delta);
+        self.last_key = R::shifted_key(self.last_key, delta);
+        self.min_position = delta.apply_to_pos(self.min_position);
+        self.max_position = delta.apply_to_pos(self.max_position);
+        self.max_end = delta.apply_to_pos(self.max_end);
     }
 }
 
@@ -188,7 +182,8 @@ struct OrderedNode<R: OrderedShiftRecord> {
     /// A high-fanout node cannot prune a point query efficiently from each
     /// child's independent `max_end`: those values are not ordered.  Prefix
     /// maxima turn the lower edge of a query into one binary search while the
-    /// ordinary start ordering supplies the upper edge.
+    /// ordinary start ordering supplies the upper edge.  Like the records,
+    /// these do not include this node's own pending shift.
     prefix_max_end: SmallVec<[EmacsBytePos; INLINE_ENTRIES]>,
     /// First start position for each branch child, stored beside the branch.
     /// B+ separator searches must stay contiguous instead of dereferencing an
@@ -258,7 +253,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
     #[doc(hidden)]
     pub fn filter_mask(&self) -> OrderedFilterMask {
         self.root
-            .map(|root| self.summary(root).filter_mask)
+            .map(|root| self.summary_ref(root).filter_mask)
             .unwrap_or(OrderedFilterMask::EMPTY)
     }
 
@@ -383,43 +378,29 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
             return true;
         };
 
-        if record.key() > self.summary(root).last_key {
-            self.insert_at_right_edge(record);
-            return true;
-        }
-
-        let split = self.insert_node(root, record);
-        if let Some(right) = split {
-            let mut children = SmallVec::new();
-            children.push(root);
-            children.push(right);
-            let new_root = self.allocate(OrderedNode::branch(children, None));
-            self.node_mut(root).parent = Some(new_root);
-            self.node_mut(right).parent = Some(new_root);
-            self.refresh(new_root);
-            self.root = Some(new_root);
-        }
-        true
-    }
-
-    /// Insert a new greatest key through the cached right edge.
-    ///
-    /// Fontification and Dired normally attach overlays in buffer order.  A
-    /// B+ tree should make that workload an append plus one scalar summary
-    /// update per level, rather than repeating binary searches at every node.
-    fn insert_at_right_edge(&mut self, record: R) {
-        let leaf = self
-            .rightmost_leaf
-            .expect("nonempty overlay B+ tree has a rightmost leaf");
-        self.normalize_path(leaf);
-        let insertion = self.leaf_records(leaf).len();
-        self.leaf_records_mut(leaf).push(record);
+        // Fontification and Dired attach overlays in buffer order.
+        let leaf = if record.key() > self.summary_ref(root).last_key {
+            let leaf = self
+                .rightmost_leaf
+                .expect("nonempty overlay B+ tree has a rightmost leaf");
+            self.normalize_path(leaf);
+            leaf
+        } else {
+            self.normalize_path_to_key(root, record.key())
+        };
+        let insertion = self
+            .leaf_records(leaf)
+            .partition_point(|candidate| candidate.key() < record.key());
+        self.leaf_records_mut(leaf).insert(insertion, record);
         self.by_identity.insert(record.identity(), leaf);
-        self.refresh_after_insert(leaf, insertion);
+        let mut changed = self.refresh_after_insert(leaf, insertion);
 
         let mut current = leaf;
         loop {
             let split = (self.node_len(current) > MAX_ENTRIES).then(|| self.split(current));
+            if split.is_none() && !changed {
+                return true;
+            }
             let Some(parent) = self.node(current).parent else {
                 if let Some(right) = split {
                     let mut children = SmallVec::new();
@@ -431,43 +412,35 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                     self.refresh(new_root);
                     self.root = Some(new_root);
                 }
-                return;
+                return true;
             };
-
-            let changed = self.branch_children(parent).len() - 1;
-            debug_assert_eq!(self.branch_children(parent)[changed], current);
+            let index = self.child_index(parent, current);
             if let Some(right) = split {
-                self.branch_children_mut(parent).push(right);
+                self.branch_children_mut(parent).insert(index + 1, right);
                 self.node_mut(right).parent = Some(parent);
             }
-            self.refresh_after_insert(parent, changed);
+            changed = self.refresh_after_insert(parent, index);
             current = parent;
         }
     }
 
-    fn insert_node(&mut self, id: OrderedNodeId, record: R) -> Option<OrderedNodeId> {
-        self.push(id);
-        match &self.node(id).kind {
-            OrderedNodeKind::Leaf(_) => {
-                let insertion = self
-                    .leaf_records(id)
-                    .binary_search_by_key(&record.key(), |candidate| candidate.key())
-                    .unwrap_err();
-                self.leaf_records_mut(id).insert(insertion, record);
-                self.by_identity.insert(record.identity(), id);
-                self.refresh_after_insert(id, insertion);
+    /// Resolve the pending shifts from `id` down to the leaf where `key`
+    /// belongs, and return that leaf.
+    fn normalize_path_to_key(&mut self, mut id: OrderedNodeId, key: R::Key) -> OrderedNodeId {
+        loop {
+            self.push(id);
+            if matches!(self.node(id).kind, OrderedNodeKind::Leaf(_)) {
+                return id;
             }
-            OrderedNodeKind::Branch(_) => {
-                let child_index = self.child_index_for_key(id, record.key());
-                let child = self.branch_children(id)[child_index];
-                if let Some(right) = self.insert_node(child, record) {
-                    self.branch_children_mut(id).insert(child_index + 1, right);
-                    self.node_mut(right).parent = Some(id);
-                }
-                self.refresh_after_insert(id, child_index);
-            }
+            id = self.branch_children(id)[self.child_index_for_key(id, key)];
         }
-        (self.node_len(id) > MAX_ENTRIES).then(|| self.split(id))
+    }
+
+    fn child_index(&self, parent: OrderedNodeId, child: OrderedNodeId) -> usize {
+        self.branch_children(parent)
+            .iter()
+            .rposition(|candidate| *candidate == child)
+            .expect("B+ parent lost its child")
     }
 
     fn split(&mut self, id: OrderedNodeId) -> OrderedNodeId {
@@ -533,14 +506,16 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         Some(removed)
     }
 
-    /// Replace a record whose ordered key is unchanged.
+    /// Update a record whose ordered key is unchanged.
     ///
     /// This is the mutation analogue of GNU itree's end-only region update:
     /// interval augmentation changes, but membership and equal-start order do
-    /// not.  Requiring the complete replacement record lets the record and key
-    /// types enforce identity/key preservation at this single seam.
-    pub(crate) fn replace_same_key(&mut self, replacement: R) -> Option<R> {
-        let identity = replacement.identity();
+    /// not.
+    pub(crate) fn update_same_key(
+        &mut self,
+        identity: R::Identity,
+        update: impl FnOnce(R) -> R,
+    ) -> Option<R> {
         let leaf = *self.by_identity.get(&identity)?;
         self.normalize_path(leaf);
         let index = self
@@ -549,14 +524,13 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
             .position(|record| record.identity() == identity)
             .expect("overlay B+ identity map pointed to the wrong leaf");
         let previous = self.leaf_records(leaf)[index];
-        assert_eq!(
-            previous.key(),
-            replacement.key(),
+        let replacement = update(previous);
+        assert!(
+            previous.key() == replacement.key() && identity == replacement.identity(),
             "same-key replacement changed ordered position"
         );
         self.leaf_records_mut(leaf)[index] = replacement;
-        self.refresh(leaf);
-        self.refresh_ancestors(self.node(leaf).parent);
+        self.refresh_with_ancestors(leaf);
         Some(previous)
     }
 
@@ -602,12 +576,12 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 if lower.is_none() {
                     lower = index
                         .checked_sub(1)
-                        .map(|index| self.summary(children[index]).last_key);
+                        .map(|index| self.summary_ref(children[index]).last_key);
                 }
                 if upper.is_none() {
                     upper = children
                         .get(index + 1)
-                        .map(|child| self.summary(*child).first_key);
+                        .map(|child| self.summary_ref(*child).first_key);
                 }
                 if lower.is_some() && upper.is_some() {
                     break;
@@ -621,8 +595,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         }
 
         self.leaf_records_mut(leaf)[index] = replacement;
-        self.refresh(leaf);
-        self.refresh_ancestors(self.node(leaf).parent);
+        self.refresh_with_ancestors(leaf);
         OrderedRecordRelocation::Replaced { previous }
     }
 
@@ -755,32 +728,34 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
     ) {
         #[cfg(any(test, feature = "test-support"))]
         super::instrumentation::record_overlay_shift_node_visit();
-        let summary = self.summary(id);
-        let wholly_affected =
-            summary.min_position > position || (inclusive && summary.min_position == position);
-        if wholly_affected {
+        let affected = |place: EmacsBytePos| place > position || (inclusive && place == position);
+        let summary = self.summary_ref(id);
+        if affected(summary.min_position) {
             self.apply_shift(id, delta);
             return;
         }
-        let wholly_before =
-            summary.max_position < position || (!inclusive && summary.max_position == position);
-        if wholly_before {
+        if !affected(summary.max_position) {
             return;
         }
 
         self.push(id);
-        match &self.node(id).kind {
-            OrderedNodeKind::Leaf(_) => {
-                for record in self.leaf_records_mut(id) {
-                    let affected = record.key_position() > position
-                        || (inclusive && record.key_position() == position);
-                    if affected {
-                        *record = record.shifted(delta);
-                    }
+        let node = self.node_mut(id);
+        match &mut node.kind {
+            OrderedNodeKind::Leaf(records) => {
+                let first = records.partition_point(|record| !affected(record.key_position()));
+                for record in &mut records[first..] {
+                    *record = record.shifted(delta);
                 }
             }
-            OrderedNodeKind::Branch(_) => {
-                let children = self.branch_children(id).clone();
+            OrderedNodeKind::Branch(children) => {
+                let first = node
+                    .branch_min_positions
+                    .partition_point(|minimum| !affected(*minimum));
+                // Of the children that start before the place only the last
+                // can reach past it.
+                let children = SmallVec::<[_; INLINE_ENTRIES]>::from_slice(
+                    &children[first.saturating_sub(1)..],
+                );
                 for child in children {
                     self.shift_node(child, position, inclusive, delta);
                 }
@@ -834,7 +809,8 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         F: FnMut(R),
     {
         if let Some(root) = self.root {
-            if query.can_use_non_overlapping_single_path() && self.summary(root).non_overlapping {
+            if query.can_use_non_overlapping_single_path() && self.summary_ref(root).non_overlapping
+            {
                 if let Some(record) = self.match_in_non_overlapping_tree(root, query) {
                     visit(record);
                 }
@@ -892,7 +868,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
     {
         #[cfg(any(test, feature = "test-support"))]
         query.record_subtree_visit();
-        let summary = self.summary(id);
+        let summary = self.summary_ref(id);
         if !query.subtree_may_match(
             inherited.apply_to_pos(summary.min_position),
             inherited.apply_to_pos(summary.max_position),
@@ -905,7 +881,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         let node = self.node(id);
         let record_delta = inherited.combine(node.pending_shift);
         let cursor = node.prefix_max_end.partition_point(|maximum_end| {
-            query.maximum_end_is_too_small(inherited.apply_to_pos(*maximum_end))
+            query.maximum_end_is_too_small(record_delta.apply_to_pos(*maximum_end))
         });
         match &node.kind {
             OrderedNodeKind::Leaf(records) => {
@@ -971,10 +947,10 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                     // already include their own shifts, while record_delta
                     // supplies this node's and all ancestors' pending shifts.
                     let first_candidate = children.partition_point(|child| {
-                        record_delta.apply_to_pos(self.summary(*child).max_position) <= position
+                        record_delta.apply_to_pos(self.summary_ref(*child).max_position) <= position
                     });
                     let child = *children.get(first_candidate)?;
-                    if record_delta.apply_to_pos(self.summary(child).min_position) > limit {
+                    if record_delta.apply_to_pos(self.summary_ref(child).min_position) > limit {
                         return None;
                     }
                     id = child;
@@ -1020,11 +996,10 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                     // The prefix maxima are contiguous branch separators.  A
                     // full child-summary lookup here defeats the cache-local
                     // B+ shape and shifts fields the endpoint search does not
-                    // need.  This node's pending shift is already reflected
-                    // in the prefix cache, so only the inherited delta applies.
+                    // need.
                     let first_candidate = node
                         .prefix_max_end
-                        .partition_point(|maximum| inherited.apply_to_pos(*maximum) <= position);
+                        .partition_point(|maximum| record_delta.apply_to_pos(*maximum) <= position);
                     let child = *children.get(first_candidate)?;
                     id = child;
                     inherited = record_delta;
@@ -1067,10 +1042,10 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 }
                 OrderedNodeKind::Branch(children) => {
                     let past_last_candidate = children.partition_point(|child| {
-                        record_delta.apply_to_pos(self.summary(*child).min_position) < position
+                        record_delta.apply_to_pos(self.summary_ref(*child).min_position) < position
                     });
                     let child = *children.get(past_last_candidate.checked_sub(1)?)?;
-                    if record_delta.apply_to_pos(self.summary(child).max_position) < limit {
+                    if record_delta.apply_to_pos(self.summary_ref(child).max_position) < limit {
                         return None;
                     }
                     id = child;
@@ -1099,8 +1074,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 return;
             }
             if self.node_len(id) >= MIN_ENTRIES {
-                self.refresh(id);
-                self.refresh_ancestors(self.node(id).parent);
+                self.refresh_with_ancestors(id);
                 return;
             }
 
@@ -1122,7 +1096,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 self.borrow_from_left(left, id);
                 self.refresh(left);
                 self.refresh(id);
-                self.refresh_ancestors(Some(parent));
+                self.refresh_with_ancestors(parent);
                 return;
             }
             if let Some(right) = right.filter(|right| self.node_len(*right) > MIN_ENTRIES) {
@@ -1130,7 +1104,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 self.borrow_from_right(id, right);
                 self.refresh(id);
                 self.refresh(right);
-                self.refresh_ancestors(Some(parent));
+                self.refresh_with_ancestors(parent);
                 return;
             }
 
@@ -1153,7 +1127,6 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 self.release(right);
                 self.refresh(id);
             }
-            self.refresh(parent);
             id = parent;
         }
     }
@@ -1172,7 +1145,9 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 self.release(root);
                 self.root = Some(child);
             }
-            _ => self.refresh(root),
+            _ => {
+                self.refresh(root);
+            }
         }
     }
 
@@ -1231,9 +1206,13 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         }
     }
 
-    fn refresh_ancestors(&mut self, mut current: Option<OrderedNodeId>) {
+    /// Rebuild `id` and every ancestor that this changes.
+    fn refresh_with_ancestors(&mut self, id: OrderedNodeId) {
+        let mut current = Some(id);
         while let Some(id) = current {
-            self.refresh(id);
+            if !self.refresh(id) {
+                return;
+            }
             current = self.node(id).parent;
         }
     }
@@ -1241,15 +1220,14 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
     fn child_index_for_key(&self, id: OrderedNodeId, key: R::Key) -> usize {
         let children = self.branch_children(id);
         children
-            .partition_point(|child| self.summary(*child).last_key < key)
+            .partition_point(|child| self.summary_ref(*child).last_key < key)
             .min(children.len() - 1)
     }
 
     fn apply_shift(&mut self, id: OrderedNodeId, delta: EmacsByteDelta) {
         let node = self.node_mut(id);
-        node.summary = node.summary.map(|summary| summary.shifted::<R>(delta));
-        for maximum_end in &mut node.prefix_max_end {
-            *maximum_end = delta.apply_to_pos(*maximum_end);
+        if let Some(summary) = &mut node.summary {
+            summary.shift::<R>(delta);
         }
         node.pending_shift = node.pending_shift.combine(delta);
     }
@@ -1259,9 +1237,17 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         if shift.is_zero() {
             return;
         }
-        match &self.node(id).kind {
-            OrderedNodeKind::Leaf(_) => {
-                for record in self.leaf_records_mut(id) {
+        let node = self.node_mut(id);
+        node.pending_shift = EmacsByteDelta::ZERO;
+        for maximum_end in &mut node.prefix_max_end {
+            *maximum_end = shift.apply_to_pos(*maximum_end);
+        }
+        for minimum in &mut node.branch_min_positions {
+            *minimum = shift.apply_to_pos(*minimum);
+        }
+        match &mut node.kind {
+            OrderedNodeKind::Leaf(records) => {
+                for record in records {
                     *record = record.shifted(shift);
                 }
             }
@@ -1270,192 +1256,129 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 for child in children {
                     self.apply_shift(child, shift);
                 }
-                for minimum in &mut self.node_mut(id).branch_min_positions {
-                    *minimum = shift.apply_to_pos(*minimum);
-                }
             }
         }
-        self.node_mut(id).pending_shift = EmacsByteDelta::ZERO;
     }
 
-    fn refresh(&mut self, id: OrderedNodeId) {
-        debug_assert!(self.node(id).pending_shift.is_zero());
+    /// Rebuild the summary of `id`. Returns whether that changed it.
+    fn refresh(&mut self, id: OrderedNodeId) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         self.summary_refreshes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (summary, prefix_max_end, branch_min_positions) = match &self.node(id).kind {
-            OrderedNodeKind::Leaf(records) => {
-                let mut prefix = SmallVec::with_capacity(records.len());
-                let mut maximum: Option<EmacsBytePos> = None;
-                let mut non_overlapping = true;
-                for record in records {
-                    if maximum.is_some_and(|previous_end| previous_end > record.key_position()) {
-                        non_overlapping = false;
-                    }
-                    maximum = Some(maximum.map_or(record.end_position(), |current| {
-                        current.max(record.end_position())
+        self.refresh_from(id, 0, true, OrderedFilterMask::EMPTY)
+    }
+
+    /// Update the summary after one entry was inserted at `changed`, or the
+    /// child there gained a record. The entries before it did not change.
+    /// Returns whether the summary is another one now.
+    fn refresh_after_insert(&mut self, id: OrderedNodeId, changed: usize) -> bool {
+        let previous = self.summary_ref(id);
+        self.refresh_from(id, changed, previous.non_overlapping, previous.filter_mask)
+    }
+
+    /// Rebuild what the entries from `first` on decide, on top of what is
+    /// known about those before it.
+    fn refresh_from(
+        &mut self,
+        id: OrderedNodeId,
+        first: usize,
+        mut non_overlapping: bool,
+        mut filter_mask: OrderedFilterMask,
+    ) -> bool {
+        debug_assert!(self.node(id).pending_shift.is_zero());
+        let maximum_before = |node: &OrderedNode<R>| {
+            first
+                .checked_sub(1)
+                .map_or(EmacsBytePos::ZERO, |last| node.prefix_max_end[last])
+        };
+        let summary = match &self.node(id).kind {
+            OrderedNodeKind::Leaf(_) => {
+                let node = self.node_mut(id);
+                let mut maximum = maximum_before(node);
+                let OrderedNodeKind::Leaf(records) = &node.kind else {
+                    unreachable!("node kind was checked above")
+                };
+                node.prefix_max_end.truncate(first);
+                node.prefix_max_end
+                    .extend(records[first..].iter().map(|record| {
+                        non_overlapping &= maximum <= record.key_position();
+                        maximum = maximum.max(record.end_position());
+                        filter_mask = filter_mask | record.filter_mask();
+                        maximum
                     }));
-                    prefix.push(maximum.expect("record just established a maximum"));
-                }
-                let summary = records.first().map(|first| OrderedSummary {
-                    first_key: first.key(),
-                    last_key: records.last().expect("first record existed").key(),
-                    min_position: first.key_position(),
-                    max_position: records.last().expect("first record existed").key_position(),
-                    max_end: *prefix.last().expect("first record existed"),
-                    filter_mask: records
-                        .iter()
-                        .fold(OrderedFilterMask::EMPTY, |mask, record| {
-                            mask | record.filter_mask()
-                        }),
-                    count: records.len(),
-                    non_overlapping,
-                });
-                (summary, prefix, SmallVec::new())
+                records
+                    .first()
+                    .zip(records.last())
+                    .map(|(first, last)| OrderedSummary {
+                        first_key: first.key(),
+                        last_key: last.key(),
+                        min_position: first.key_position(),
+                        max_position: last.key_position(),
+                        max_end: maximum,
+                        filter_mask,
+                        non_overlapping,
+                    })
             }
             OrderedNodeKind::Branch(children) => {
-                let mut prefix = SmallVec::with_capacity(children.len());
-                let mut minimums = SmallVec::with_capacity(children.len());
-                let mut maximum: Option<EmacsBytePos> = None;
-                let mut non_overlapping = true;
-                for child in children {
-                    let child_summary = self.summary(*child);
-                    if !child_summary.non_overlapping
-                        || maximum
-                            .is_some_and(|previous_end| previous_end > child_summary.min_position)
-                    {
-                        non_overlapping = false;
-                    }
-                    minimums.push(child_summary.min_position);
-                    let child_end = child_summary.max_end;
-                    maximum = Some(maximum.map_or(child_end, |current| current.max(child_end)));
-                    prefix.push(maximum.expect("child just established a maximum"));
+                let mut maximum = maximum_before(self.node(id));
+                let mut entries = [(EmacsBytePos::ZERO, EmacsBytePos::ZERO); INLINE_ENTRIES];
+                let changed = &children[first..];
+                for (child, entry) in changed.iter().zip(&mut entries) {
+                    let child = self.summary_ref(*child);
+                    non_overlapping &= child.non_overlapping && maximum <= child.min_position;
+                    maximum = maximum.max(child.max_end);
+                    filter_mask = filter_mask | child.filter_mask;
+                    *entry = (child.min_position, maximum);
                 }
-                let summary = children.first().map(|first| OrderedSummary {
-                    first_key: self.summary(*first).first_key,
-                    last_key: self
-                        .summary(*children.last().expect("first child existed"))
-                        .last_key,
-                    min_position: self.summary(*first).min_position,
-                    max_position: self
-                        .summary(*children.last().expect("first child existed"))
-                        .max_position,
-                    max_end: *prefix.last().expect("first child existed"),
-                    filter_mask: children
-                        .iter()
-                        .fold(OrderedFilterMask::EMPTY, |mask, child| {
-                            mask | self.summary(*child).filter_mask
-                        }),
-                    count: children
-                        .iter()
-                        .map(|child| self.summary(*child).count)
-                        .sum(),
-                    non_overlapping,
+                let entries = &entries[..changed.len()];
+                let summary = children.first().zip(children.last()).map(|(first, last)| {
+                    let (first, last) = (self.summary_ref(*first), self.summary_ref(*last));
+                    OrderedSummary {
+                        first_key: first.first_key,
+                        last_key: last.last_key,
+                        min_position: first.min_position,
+                        max_position: last.max_position,
+                        max_end: maximum,
+                        filter_mask,
+                        non_overlapping,
+                    }
                 });
-                (summary, prefix, minimums)
+                let node = self.node_mut(id);
+                node.branch_min_positions.truncate(first);
+                node.branch_min_positions
+                    .extend(entries.iter().map(|entry| entry.0));
+                node.prefix_max_end.truncate(first);
+                node.prefix_max_end
+                    .extend(entries.iter().map(|entry| entry.1));
+                summary
             }
         };
         let node = self.node_mut(id);
+        let changed = node.summary != summary;
         node.summary = summary;
-        node.prefix_max_end = prefix_max_end;
-        node.branch_min_positions = branch_min_positions;
+        changed
     }
 
-    /// Update the summary after one record was inserted below `changed`.
-    ///
-    /// Recomputing all entries in every ancestor turns high fanout into extra
-    /// work.  Prefix maxima before the changed slot remain valid, so the
-    /// monotonic append workload used by Dired/fontification touches one slot
-    /// per level except when a node actually splits.
-    fn refresh_after_insert(&mut self, id: OrderedNodeId, changed: usize) {
-        debug_assert!(self.node(id).pending_shift.is_zero());
-        if matches!(self.node(id).kind, OrderedNodeKind::Leaf(_)) {
-            let node = self.node_mut(id);
-            let old_summary = node.summary.expect("live B+ leaf has a summary");
-            let OrderedNodeKind::Leaf(records) = &node.kind else {
-                unreachable!("node kind was checked above")
-            };
-            node.prefix_max_end.truncate(changed);
-            let mut maximum = node.prefix_max_end.last().copied();
-            let mut non_overlapping = old_summary.non_overlapping;
-            for record in &records[changed..] {
-                if maximum.is_some_and(|previous_end| previous_end > record.key_position()) {
-                    non_overlapping = false;
-                }
-                let end = record.end_position();
-                maximum = Some(maximum.map_or(end, |current| current.max(end)));
-                node.prefix_max_end
-                    .push(maximum.expect("record just established a maximum"));
-            }
-            let first = records.first().expect("inserted B+ leaf is nonempty");
-            let last = records.last().expect("inserted B+ leaf is nonempty");
-            node.summary = Some(OrderedSummary {
-                first_key: first.key(),
-                last_key: last.key(),
-                min_position: first.key_position(),
-                max_position: last.key_position(),
-                max_end: *node
-                    .prefix_max_end
-                    .last()
-                    .expect("inserted B+ leaf is nonempty"),
-                filter_mask: old_summary.filter_mask | records[changed].filter_mask(),
-                count: old_summary.count + 1,
-                non_overlapping,
-            });
-            return;
+    fn collect_filter_mask(&self, id: OrderedNodeId) -> OrderedFilterMask {
+        match &self.node(id).kind {
+            OrderedNodeKind::Leaf(records) => records
+                .iter()
+                .fold(OrderedFilterMask::EMPTY, |mask, record| {
+                    mask | record.filter_mask()
+                }),
+            OrderedNodeKind::Branch(children) => children
+                .iter()
+                .fold(OrderedFilterMask::EMPTY, |mask, child| {
+                    mask | self.summary_ref(*child).filter_mask
+                }),
         }
-
-        // Branch summaries live in separate arena slots, so copy only the
-        // changed suffix's scalar maxima before mutably borrowing this node.
-        let old_summary = self.summary(id);
-        let children = self.branch_children(id);
-        let first = self.summary(*children.first().expect("B+ branch is nonempty"));
-        let last = self.summary(*children.last().expect("B+ branch is nonempty"));
-        let changed_summaries = children[changed..]
-            .iter()
-            .map(|child| self.summary(*child))
-            .collect::<SmallVec<[_; INLINE_ENTRIES]>>();
-        let changed_filter_mask = changed_summaries
-            .iter()
-            .fold(OrderedFilterMask::EMPTY, |mask, summary| {
-                mask | summary.filter_mask
-            });
-        let node = self.node_mut(id);
-        node.prefix_max_end.truncate(changed);
-        node.branch_min_positions.truncate(changed);
-        let mut maximum = node.prefix_max_end.last().copied();
-        let mut non_overlapping = old_summary.non_overlapping;
-        for summary in changed_summaries {
-            if !summary.non_overlapping
-                || maximum.is_some_and(|previous_end| previous_end > summary.min_position)
-            {
-                non_overlapping = false;
-            }
-            node.branch_min_positions.push(summary.min_position);
-            let end = summary.max_end;
-            maximum = Some(maximum.map_or(end, |current| current.max(end)));
-            node.prefix_max_end
-                .push(maximum.expect("child just established a maximum"));
-        }
-        node.summary = Some(OrderedSummary {
-            first_key: first.first_key,
-            last_key: last.last_key,
-            min_position: first.min_position,
-            max_position: last.max_position,
-            max_end: *node
-                .prefix_max_end
-                .last()
-                .expect("inserted B+ branch is nonempty"),
-            filter_mask: old_summary.filter_mask | changed_filter_mask,
-            count: old_summary.count + 1,
-            non_overlapping,
-        });
     }
 
     #[inline(always)]
-    fn summary(&self, id: OrderedNodeId) -> OrderedSummary<R::Key> {
+    fn summary_ref(&self, id: OrderedNodeId) -> &OrderedSummary<R::Key> {
         self.node(id)
             .summary
+            .as_ref()
             .expect("nonempty overlay B+ node has a summary")
     }
 
@@ -1603,7 +1526,7 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
         let mut records = Vec::new();
         let mut reachable_nodes = FxHashSet::default();
         let mut leaf_depth = None;
-        let summary = self.assert_node_invariants(
+        self.assert_node_invariants(
             root,
             None,
             1,
@@ -1612,7 +1535,6 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
             &mut records,
             &mut reachable_nodes,
         );
-        assert_eq!(summary.count, self.by_identity.len());
         assert_eq!(records.len(), self.by_identity.len());
         for pair in records.windows(2) {
             assert!(pair[0].key() < pair[1].key(), "B+ record ordering drifted");
@@ -1704,7 +1626,6 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                             .fold(OrderedFilterMask::EMPTY, |mask, record| {
                                 mask | record.filter_mask()
                             }),
-                        count: logical.len(),
                         non_overlapping,
                     },
                     prefix,
@@ -1765,7 +1686,6 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                             .fold(OrderedFilterMask::EMPTY, |mask, summary| {
                                 mask | summary.filter_mask
                             }),
-                        count: child_summaries.iter().map(|summary| summary.count).sum(),
                         non_overlapping,
                     },
                     prefix,
@@ -1774,14 +1694,17 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
             }
         };
         assert_eq!(
-            node.summary.map(|summary| summary.shifted::<R>(inherited)),
+            node.summary.map(|mut summary| {
+                summary.shift::<R>(inherited);
+                summary
+            }),
             Some(expected),
             "B+ subtree summary drifted"
         );
         let stored_prefix = node
             .prefix_max_end
             .iter()
-            .map(|maximum_end| inherited.apply_to_pos(*maximum_end))
+            .map(|maximum_end| record_delta.apply_to_pos(*maximum_end))
             .collect::<SmallVec<[_; INLINE_ENTRIES]>>();
         assert_eq!(
             stored_prefix, expected_prefix,
@@ -1807,7 +1730,7 @@ impl<R: OrderedFilteredRecord> OrderedShiftTree<R> {
     /// A class change moves no record and no position, so pending lazy shifts
     /// stay pending and the position summaries (`prefix_max_end`, separators,
     /// key extremes) stay valid: a full `refresh` of the leaf and every
-    /// ancestor, as `replace_same_key` performs, would only recompute them.
+    /// ancestor, as `update_same_key` performs, would only recompute them.
     /// Ancestor classes are unions of their children's, so the walk stops at
     /// the first node whose union is unchanged. Returns the previous class,
     /// or `None` when `identity` is not indexed. The caller holds the owning
@@ -1855,7 +1778,7 @@ impl<R: OrderedFilteredRecord> OrderedShiftTree<R> {
     fn republish_filter_masks(&mut self, leaf: OrderedNodeId, change: FilterMaskChange) {
         let mut current = Some(leaf);
         while let Some(id) = current {
-            let published = self.summary(id).filter_mask;
+            let published = self.summary_ref(id).filter_mask;
             let mask = match change {
                 // A union that only gains classes gains exactly these.
                 FilterMaskChange::Grown(added) => published | added,
@@ -1870,21 +1793,6 @@ impl<R: OrderedFilteredRecord> OrderedShiftTree<R> {
                 .expect("nonempty overlay B+ node has a summary")
                 .filter_mask = mask;
             current = node.parent;
-        }
-    }
-
-    fn collect_filter_mask(&self, id: OrderedNodeId) -> OrderedFilterMask {
-        match &self.node(id).kind {
-            OrderedNodeKind::Leaf(records) => records
-                .iter()
-                .fold(OrderedFilterMask::EMPTY, |mask, record| {
-                    mask | record.filter_mask()
-                }),
-            OrderedNodeKind::Branch(children) => children
-                .iter()
-                .fold(OrderedFilterMask::EMPTY, |mask, child| {
-                    mask | self.summary(*child).filter_mask
-                }),
         }
     }
 }
@@ -2064,7 +1972,7 @@ where
         super::instrumentation::record_overlay_iterator_frame_push();
         #[cfg(any(test, feature = "test-support"))]
         query.record_subtree_visit();
-        let summary = tree.summary(id);
+        let summary = tree.summary_ref(id);
         if !query.subtree_may_match(
             inherited.apply_to_pos(summary.min_position),
             inherited.apply_to_pos(summary.max_position),
@@ -2079,11 +1987,8 @@ where
         );
         let node = tree.node(id);
         let record_delta = inherited.combine(node.pending_shift);
-        // `prefix_max_end` already includes this node's pending shift (it is
-        // updated with the summary), so only the shift inherited from parents
-        // is applied to it here.
         let cursor = node.prefix_max_end.partition_point(|maximum_end| {
-            query.maximum_end_is_too_small(inherited.apply_to_pos(*maximum_end))
+            query.maximum_end_is_too_small(record_delta.apply_to_pos(*maximum_end))
         });
         let end = match &node.kind {
             OrderedNodeKind::Leaf(records) => records.partition_point(|record| {
@@ -2180,3 +2085,7 @@ mod traversal_storage_tests;
 #[cfg(test)]
 #[path = "tests/overlay_bplus_adaptive_arena_test.rs"]
 mod adaptive_arena_tests;
+
+#[cfg(test)]
+#[path = "tests/overlay_bplus_random_operations_test.rs"]
+mod random_operations_tests;
