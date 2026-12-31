@@ -7,6 +7,9 @@ use super::face_overlay_replay_test::{
 };
 use super::*;
 
+#[path = "mixed_display_replay_test.rs"]
+mod mixed_display_replay_test;
+
 struct Lcg(u64);
 
 impl Lcg {
