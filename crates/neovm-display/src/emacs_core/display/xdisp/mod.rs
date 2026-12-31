@@ -5718,7 +5718,8 @@ fn build_mode_line_percent_context<T: TargetPolicy>(
                 ctx.window_end = window
                     .window_end_charpos(buffer_z)
                     .unwrap_or(buffer_z)
-                    .to_one_based_usize();
+                    .to_char_pos()
+                    .get();
                 // GNU displays a window's mode line with the buffer point set to
                 // that window's `w->pointm`, so `%l`/`%c` reflect THIS window.
                 // The selected window's point is the live buffer point; a

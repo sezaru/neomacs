@@ -2008,7 +2008,7 @@ fn test_format_mode_line_percentages_have_two_columns() {
             ],
         )
         .expect("mode-line percent specs");
-        assert_eq!(rendered, Value::string(expected), "{start}-{end}");
+        assert_eq!(rendered.as_utf8_str(), Some(expected), "{start}-{end}");
     }
 }
 
