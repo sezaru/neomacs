@@ -9173,6 +9173,9 @@ impl crate::emacs_core::eval::Context {
             || self.command_loop.keyboard.has_pending_low_level_input()
             || self.has_pending_command_input_for_query()
             || self.host_input_queued()
+            // Every motion of a drag changes the region, and so the rows that
+            // would be laid out here for a later scroll.
+            || self.command_loop.keyboard.kboard.button_down.iter().any(Option::is_some)
         {
             return Ok(None);
         }

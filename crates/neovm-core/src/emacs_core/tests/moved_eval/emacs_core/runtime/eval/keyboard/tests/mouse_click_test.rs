@@ -545,3 +545,27 @@ fn a_dropped_down_event_stays_among_the_raw_keys_of_a_click_in_the_fringe() {
         "((97) (97))"
     );
 }
+
+#[test]
+fn rows_for_a_later_scroll_are_not_laid_out_during_a_drag() {
+    let mut pointer = Pointer::new();
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = std::rc::Rc::clone(&runs);
+    pointer.eval.display_idle_maintenance_fn = Some(Box::new(move |_| {
+        counter.set(counter.get() + 1);
+        Default::default()
+    }));
+    let waits = |pointer: &mut Pointer| {
+        runs.set(0);
+        pointer
+            .eval
+            .display_idle_maintenance_deadline(true, false)
+            .unwrap();
+        runs.get()
+    };
+    assert_eq!(waits(&mut pointer), 1);
+    pointer.press(MouseButton::Left, (22.0, 12.0));
+    assert_eq!(waits(&mut pointer), 0);
+    pointer.release(MouseButton::Left, (60.0, 12.0));
+    assert_eq!(waits(&mut pointer), 1);
+}
