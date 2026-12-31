@@ -1065,13 +1065,14 @@ pub mod authority {
     /// P1-CLASSES-ALL-CRATES FENCE (peer 19:24Z wave3 condition): install the
     /// moved editfns line/column cache through a typed operation, so
     /// `Context::treesit_mut` keeps no test-support exposure.
-    pub fn set_linecol_cache_for_test(
+    pub fn track_linecol_from_for_test(
         context: &mut Context,
         buffer: neovm_edit::buffer::BufferId,
         line: i64,
         col: i64,
-        bytepos: usize,
+        bytepos: i64,
     ) {
+        context.treesit_mut().enable_linecol_tracking(buffer);
         context.treesit_mut().set_linecol_cache(
             buffer,
             neovm_text::emacs_core::treesit::LineColCache::from_parts(line, col, bytepos),

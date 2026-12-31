@@ -11954,18 +11954,18 @@ fn treesit_parse_string_and_linecol_cache_are_runtime_backed() {
     builtin_insert(&mut eval, &[Value::string("a\nbc")]).unwrap();
     crate::emacs_core::builtins::builtin_treesit_linecol_cache_set(
         &mut eval,
-        &[Value::fixnum(1), Value::fixnum(1), Value::fixnum(0)],
+        &[Value::fixnum(1), Value::fixnum(0), Value::fixnum(1)],
     )
     .unwrap();
     let linecol =
         crate::emacs_core::builtins::builtin_treesit_linecol_at(&mut eval, &[Value::fixnum(3)])
             .unwrap();
     assert_eq!(linecol.cons_car(), Value::fixnum(2));
-    assert_eq!(linecol.cons_cdr(), Value::fixnum(1));
+    assert_eq!(linecol.cons_cdr(), Value::fixnum(0));
     assert_eq!(
         crate::emacs_core::builtins::builtin_treesit_tracking_line_column_p(&mut eval, &[],)
             .unwrap(),
-        Value::T
+        Value::NIL
     );
 }
 
@@ -12029,7 +12029,7 @@ fn treesit_parser_create_enables_linecol_tracking_for_configured_languages() {
 }
 
 #[test]
-fn treesit_linecol_cache_invalidates_when_edit_moves_before_cached_point() {
+fn treesit_linecol_cache_stays_put_in_a_buffer_that_does_not_track() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
     let buffer = create_unique_test_buffer(&mut eval, "*treesit-linecol-edit*");
@@ -12041,7 +12041,7 @@ fn treesit_linecol_cache_invalidates_when_edit_moves_before_cached_point() {
 
     crate::emacs_core::builtins::builtin_treesit_linecol_cache_set(
         &mut eval,
-        &[Value::fixnum(2), Value::fixnum(2), Value::fixnum(3)],
+        &[Value::fixnum(2), Value::fixnum(1), Value::fixnum(4)],
     )
     .unwrap();
     builtin_goto_char_1(&mut eval, Value::fixnum(1)).unwrap();
@@ -12051,7 +12051,7 @@ fn treesit_linecol_cache_invalidates_when_edit_moves_before_cached_point() {
     assert_eq!(
         crate::emacs_core::builtins::builtin_plist_get(&[cache, Value::keyword(":bytepos")],)
             .unwrap(),
-        Value::fixnum(0)
+        Value::fixnum(4)
     );
 }
 

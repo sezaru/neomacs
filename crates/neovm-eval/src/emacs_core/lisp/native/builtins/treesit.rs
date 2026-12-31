@@ -1295,40 +1295,6 @@ fn expand_query_value(
     Err(query_type_error(caller, query))
 }
 
-/// Line and column (1-based; the column counts bytes) of `byte_offset`
-/// within the accessible region, advanced from `hint` when it lies at or
-/// before the target -- GNU `treesit_linecol_of_pos`.  Only the bytes
-/// between the hint and the target are read from the buffer.
-fn byte_offset_to_linecol(
-    buffer: &Buffer,
-    byte_offset: usize,
-    hint: runtime::LineColCache,
-) -> runtime::LineColCache {
-    let accessible = buffer.accessible_emacs_byte_range();
-    let target = byte_offset.min(accessible.len().get());
-    let (mut line, mut col, from) = if hint.bytepos() <= target && hint.line() > 0 && hint.col() > 0
-    {
-        (hint.line(), hint.col(), hint.bytepos())
-    } else {
-        (1, 1, 0)
-    };
-    let base = accessible.start().get();
-    let span = buffer.buffer_substring_bytes_range(EmacsByteRange::new(
-        EmacsBytePos::new(base + from),
-        EmacsBytePos::new(base + target),
-    ));
-    for byte in span {
-        if byte == b'\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-
-    runtime::LineColCache::from_parts(line, col, target)
-}
-
 fn query_range_bytes(
     buffers: &BufferManager,
     buf: &Buffer,
@@ -3358,10 +3324,9 @@ pub fn builtin_treesit_parser_create(
         .set_language(&loaded_language)
         .map_err(|err| signal("error", vec![Value::string(format!("ABI mismatch: {err}"))]))?;
 
-    let tracking_linecol = eval.treesit.linecol_cache(orig_buffer_id).is_some()
-        || language_requires_linecol_tracking(eval, remapped_language);
+    let tracking_linecol = language_requires_linecol_tracking(eval, remapped_language);
     if tracking_linecol {
-        eval.treesit.enable_linecol_tracking(orig_buffer_id);
+        eval.treesit.enable_linecol_tracking(root_buffer_id);
     }
     let placeholder = Value::NIL;
     let id = eval.treesit.insert_parser(
@@ -4489,7 +4454,7 @@ pub fn builtin_treesit_tracking_line_column_p(
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?,
         value => expect_buffer_id(&value)?,
     };
-    Ok(if eval.treesit.linecol_cache(buffer_id).is_some() {
+    Ok(if eval.treesit.tracks_linecol(buffer_id) {
         Value::T
     } else {
         Value::NIL
@@ -4601,7 +4566,6 @@ pub fn builtin_treesit_parser_changed_regions(
 #[doc(hidden)]
 pub fn builtin_treesit_linecol_at(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_args("treesit--linecol-at", &args, 1)?;
-    let pos = expect_number(&args[0])? as i64;
     let buffer_id = eval
         .edit
         .buffers
@@ -4612,12 +4576,11 @@ pub fn builtin_treesit_linecol_at(eval: &mut super::eval::Context, args: &[Value
         .buffers
         .get(buffer_id)
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let byte_offset = lisp_pos_to_relative_byte(buffer, pos);
-    let hint = eval
-        .treesit
-        .linecol_cache(buffer_id)
-        .unwrap_or(runtime::LineColCache::from_parts(1, 1, 0));
-    let linecol = byte_offset_to_linecol(buffer, byte_offset, hint);
+    let pos = treesit_check_position(&eval.edit.buffers, buffer, args[0])?;
+    let linecol = eval.treesit.linecol_cache(buffer_id).moved_to(
+        buffer,
+        buffer.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos)),
+    );
     Ok(Value::cons(
         Value::fixnum(linecol.line()),
         Value::fixnum(linecol.col()),
@@ -4640,7 +4603,7 @@ pub fn builtin_treesit_linecol_cache_set(
     let bytepos = expect_fixnum(&args[2])?;
     eval.treesit.set_linecol_cache(
         buffer_id,
-        runtime::LineColCache::from_parts(line, col, bytepos.max(0) as usize),
+        runtime::LineColCache::from_parts(line, col, bytepos),
     );
     Ok(Value::NIL)
 }
@@ -4656,28 +4619,14 @@ pub fn builtin_treesit_linecol_cache(
         .buffers
         .current_buffer_id()
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let Some(cache) = eval.treesit.linecol_cache(buffer_id) else {
-        return Ok(Value::NIL);
-    };
-    let buffer = eval
-        .edit
-        .buffers
-        .get(buffer_id)
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let pos = byte_offset_to_lisp_pos(
-        buffer,
-        buffer.accessible_emacs_byte_range().start(),
-        cache.bytepos(),
-    );
+    let cache = eval.treesit.linecol_cache(buffer_id);
     Ok(Value::list(vec![
         Value::keyword(":line"),
         Value::fixnum(cache.line()),
         Value::keyword(":col"),
         Value::fixnum(cache.col()),
-        Value::keyword(":pos"),
-        pos,
         Value::keyword(":bytepos"),
-        Value::fixnum(cache.bytepos() as i64),
+        Value::fixnum(cache.bytepos()),
     ]))
 }
 

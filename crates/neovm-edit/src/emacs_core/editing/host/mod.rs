@@ -319,7 +319,7 @@ pub trait EditHost {
     // the manager's methods 1:1; every type is value- or edit-owned. ---
 
     /// Whether any live parser still holds an editable tree for BUFFER.
-    fn treesit_has_editable_tree(&self, buffer: BufferId) -> bool;
+    fn treesit_records_edits(&self, buffer: BufferId) -> bool;
 
     /// Whether a parser edit began for BUFFER and has not finished.
     fn treesit_has_pending_edit(&self, buffer: BufferId) -> bool;

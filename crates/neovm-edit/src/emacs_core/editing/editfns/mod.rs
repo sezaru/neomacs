@@ -744,7 +744,7 @@ fn prepare_buffer_change<H: crate::emacs_core::edit_host::EditHost>(
     host.mark_buffer_redisplay(current_id);
     verify_change_text_read_only(host, range.byte_range())?;
 
-    if kind == BufferChangeKind::Characters && host.treesit_has_editable_tree(current_id) {
+    if kind == BufferChangeKind::Characters && host.treesit_records_edits(current_id) {
         host.treesit_begin_buffer_edit(current_id, range.byte_range());
     }
 

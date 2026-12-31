@@ -242,8 +242,8 @@ impl EditHost for Context {
         Some((columns + 0.5) as usize)
     }
 
-    fn treesit_has_editable_tree(&self, buffer: BufferId) -> bool {
-        self.treesit.has_editable_tree(buffer)
+    fn treesit_records_edits(&self, buffer: BufferId) -> bool {
+        self.treesit.records_edits(buffer)
     }
 
     fn treesit_has_pending_edit(&self, buffer: BufferId) -> bool {

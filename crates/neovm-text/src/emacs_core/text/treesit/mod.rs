@@ -87,12 +87,21 @@ pub struct LoadedLanguage {
     pub(crate) _library: Option<RetainedLibrary>,
 }
 
+/// A position with its line, counted from 1, and its column in bytes. The byte
+/// position counts from 1 at the start of the buffer, whatever the restriction.
 #[derive(Clone, Copy)]
 #[doc(hidden)]
 pub struct LineColCache {
     pub(crate) line: i64,
     pub(crate) col: i64,
-    pub(crate) bytepos: usize,
+    pub(crate) bytepos: i64,
+}
+
+/// The last position whose line and column are known in a buffer.
+struct BufferLineCol {
+    cache: LineColCache,
+    /// Edits keep the cache up to date and parsers get rows and columns.
+    tracks: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -779,6 +788,8 @@ struct PendingBufferEdit {
     /// while the old text is still present, is the same value without the
     /// incremental line/column bookkeeping.
     points: Vec<PendingEditPoints>,
+    /// Where the change starts, in a buffer that tracks lines and columns.
+    start_linecol: Option<LineColCache>,
 }
 
 struct PendingEditPoints {
@@ -807,6 +818,7 @@ impl PendingBufferEdit {
         byte_range: EmacsByteRange,
         point_tracking: ParserPointTracking,
         windows: impl Iterator<Item = (u64, EmacsByteRange)>,
+        start_linecol: Option<LineColCache>,
     ) -> Self {
         let points = if point_tracking == ParserPointTracking::LineAndColumn {
             windows
@@ -839,6 +851,7 @@ impl PendingBufferEdit {
                 .get()
                 .saturating_sub(byte_range.end().get()),
             points,
+            start_linecol,
         }
     }
 
@@ -941,7 +954,7 @@ pub struct TreeSitterManager {
     parsers: BTreeMap<u64, ParserEntry>,
     nodes: BTreeMap<u64, ParserNodes>,
     queries: BTreeMap<u64, QueryEntry>,
-    linecol_caches: HashMap<BufferId, LineColCache>,
+    linecols: HashMap<BufferId, BufferLineCol>,
     pending_edits: HashMap<BufferId, PendingBufferEdit>,
 }
 
@@ -955,7 +968,7 @@ impl TreeSitterManager {
             parsers: BTreeMap::new(),
             nodes: BTreeMap::new(),
             queries: BTreeMap::new(),
-            linecol_caches: HashMap::new(),
+            linecols: HashMap::new(),
             pending_edits: HashMap::new(),
         }
     }
@@ -1088,7 +1101,7 @@ impl TreeSitterManager {
                 }
             }
         }
-        self.linecol_caches.retain(|&id, _| buffer_live(id));
+        self.linecols.retain(|&id, _| buffer_live(id));
         self.pending_edits.retain(|&id, _| buffer_live(id));
     }
 
@@ -1109,7 +1122,7 @@ impl TreeSitterManager {
             }
         }
         for id in killed {
-            self.linecol_caches.remove(id);
+            self.linecols.remove(id);
             self.pending_edits.remove(id);
         }
     }
@@ -1363,47 +1376,60 @@ impl TreeSitterManager {
     }
 
     #[doc(hidden)]
-    pub fn linecol_cache(&self, buffer_id: BufferId) -> Option<LineColCache> {
-        self.linecol_caches.get(&buffer_id).copied()
+    pub fn linecol_cache(&self, buffer_id: BufferId) -> LineColCache {
+        self.linecols
+            .get(&buffer_id)
+            .map_or(LineColCache::UNKNOWN, |linecol| linecol.cache)
     }
 
     #[doc(hidden)]
     pub fn set_linecol_cache(&mut self, buffer_id: BufferId, cache: LineColCache) {
-        self.linecol_caches.insert(buffer_id, cache);
-        for parser in self.parsers.values_mut() {
-            if parser.orig_buffer_id == buffer_id && !parser.deleted {
-                parser.tracking_linecol = true;
-            }
-        }
+        self.linecols
+            .entry(buffer_id)
+            .or_insert(BufferLineCol {
+                cache,
+                tracks: false,
+            })
+            .cache = cache;
+    }
+
+    #[doc(hidden)]
+    pub fn tracks_linecol(&self, buffer_id: BufferId) -> bool {
+        self.linecols
+            .get(&buffer_id)
+            .is_some_and(|linecol| linecol.tracks)
     }
 
     #[doc(hidden)]
     pub fn enable_linecol_tracking(&mut self, buffer_id: BufferId) {
-        self.linecol_caches
-            .entry(buffer_id)
-            .or_insert(LineColCache {
-                line: 1,
-                col: 1,
-                bytepos: 0,
-            });
-        for parser in self.parsers.values_mut() {
-            if parser.orig_buffer_id == buffer_id && !parser.deleted {
-                parser.tracking_linecol = true;
-            }
+        if !self.tracks_linecol(buffer_id) {
+            self.linecols.insert(
+                buffer_id,
+                BufferLineCol {
+                    cache: LineColCache::BUFFER_START,
+                    tracks: true,
+                },
+            );
         }
     }
 
+    /// Whether an edit has to move the line and column cache of the buffer.
+    fn edits_move_linecol(&self, buffer_id: BufferId) -> bool {
+        self.tracks_linecol(buffer_id)
+            && self.parsers.values().any(|parser| {
+                parser.root_buffer_id == buffer_id && !parser.deleted && !parser.detached
+            })
+    }
+
+    /// Forget a tracked position behind a change that was not announced.
     #[doc(hidden)]
     pub fn note_buffer_change(&mut self, buffer_id: BufferId, start_byte: EmacsBytePos) {
-        let start_byte = start_byte.get();
-        if let Some(cache) = self.linecol_caches.get_mut(&buffer_id)
-            && cache.bytepos > start_byte
+        if !self.pending_edits.contains_key(&buffer_id)
+            && let Some(linecol) = self.linecols.get_mut(&buffer_id)
+            && linecol.tracks
+            && linecol.cache.bytepos > start_byte.get() as i64 + 1
         {
-            *cache = LineColCache {
-                line: 1,
-                col: 1,
-                bytepos: 0,
-            };
+            linecol.cache = LineColCache::BUFFER_START;
         }
     }
 
@@ -1508,8 +1534,13 @@ impl TreeSitterManager {
         }
     }
 
+    /// Whether the edits of the buffer have to be announced.
     #[doc(hidden)]
-    pub fn has_editable_tree(&self, buffer_id: BufferId) -> bool {
+    pub fn records_edits(&self, buffer_id: BufferId) -> bool {
+        self.has_editable_tree(buffer_id) || self.edits_move_linecol(buffer_id)
+    }
+
+    fn has_editable_tree(&self, buffer_id: BufferId) -> bool {
         self.parsers.values().any(|parser| {
             !parser.deleted && parser.orig_buffer_id == buffer_id && parser.tree.is_some()
         })
@@ -1527,10 +1558,16 @@ impl TreeSitterManager {
         buffer: &Buffer,
         byte_range: EmacsByteRange,
     ) {
-        if !self.has_editable_tree(buffer_id) {
+        let start_linecol = self.edits_move_linecol(buffer_id).then(|| {
+            self.linecol_cache(buffer_id)
+                .moved_to(buffer, byte_range.start())
+        });
+        if start_linecol.is_none() && !self.has_editable_tree(buffer_id) {
             return;
         }
-        let point_tracking = if self.linecol_caches.contains_key(&buffer_id) {
+        let point_tracking = if self.parsers.values().any(|parser| {
+            parser.tracking_linecol && parser.orig_buffer_id == buffer_id && !parser.deleted
+        }) {
             ParserPointTracking::LineAndColumn
         } else {
             // GNU passes its `(1, 0)` dummy TSPoint when this buffer did not opt
@@ -1541,7 +1578,13 @@ impl TreeSitterManager {
         let windows = self.parser_windows(buffer_id);
         self.pending_edits.insert(
             buffer_id,
-            PendingBufferEdit::for_buffer(buffer, byte_range, point_tracking, windows.into_iter()),
+            PendingBufferEdit::for_buffer(
+                buffer,
+                byte_range,
+                point_tracking,
+                windows.into_iter(),
+                start_linecol,
+            ),
         );
     }
 
@@ -1565,6 +1608,9 @@ impl TreeSitterManager {
             return;
         }
         let new_end_byte = edit.new_end_byte(buffer);
+        if let Some(start) = edit.start_linecol {
+            self.set_linecol_cache(buffer_id, start.moved_to(buffer, new_end_byte));
+        }
         for (&parser_id, parser) in &mut self.parsers {
             if parser.orig_buffer_id != buffer_id {
                 continue;
@@ -2047,6 +2093,49 @@ fn record_tag_is(value: Value, expected_tag: &str) -> bool {
 
 #[doc(hidden)]
 impl LineColCache {
+    pub const UNKNOWN: Self = Self {
+        line: 0,
+        col: 0,
+        bytepos: 0,
+    };
+    pub const BUFFER_START: Self = Self {
+        line: 1,
+        col: 0,
+        bytepos: 1,
+    };
+
+    /// The line and column of TARGET, from the line ends between here and
+    /// there.
+    #[doc(hidden)]
+    pub fn moved_to(self, buffer: &Buffer, target: EmacsBytePos) -> Self {
+        let buffer_end = buffer.total_emacs_byte_len().get() as i64 + 1;
+        let known = if (1..=buffer_end).contains(&self.bytepos) {
+            self
+        } else {
+            Self::BUFFER_START
+        };
+        let from = EmacsBytePos::new((known.bytepos - 1) as usize);
+        let bytepos = target.get() as i64 + 1;
+        let crossed = if from <= target {
+            buffer.count_newlines_emacs_byte(from, target) as i64
+        } else {
+            -(buffer.count_newlines_emacs_byte(target, from) as i64)
+        };
+        let col = if crossed == 0 {
+            known.col + bytepos - known.bytepos
+        } else {
+            let line_start = buffer
+                .prev_newline_emacs_byte(target, EmacsBytePos::new(0))
+                .map_or(0, |newline| newline.get() + 1);
+            (target.get() - line_start) as i64
+        };
+        Self {
+            line: known.line + crossed,
+            col,
+            bytepos,
+        }
+    }
+
     #[doc(hidden)]
     pub fn line(&self) -> i64 {
         self.line
@@ -2058,7 +2147,7 @@ impl LineColCache {
     }
 
     #[doc(hidden)]
-    pub fn bytepos(&self) -> usize {
+    pub fn bytepos(&self) -> i64 {
         self.bytepos
     }
 }
@@ -2282,7 +2371,7 @@ impl LoadedLanguage {
 #[doc(hidden)]
 impl LineColCache {
     #[doc(hidden)]
-    pub fn from_parts(line: i64, col: i64, bytepos: usize) -> Self {
+    pub fn from_parts(line: i64, col: i64, bytepos: i64) -> Self {
         Self { line, col, bytepos }
     }
 }
