@@ -2169,10 +2169,9 @@ impl OverlayList {
 
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn detach_overlay(&mut self, overlay: Value) -> bool {
-        let component = self.tracked_content_component(overlay, self.index.range(overlay));
-        if self.index_mut().detach(overlay).is_some() {
+        if let Some(range) = self.index_mut().detach(overlay) {
             self.forget_snapshot_copy(overlay);
-            if let Some(component) = component {
+            if let Some(component) = self.tracked_content_component(overlay, Some(range)) {
                 self.subtract_overlay_content_component(component);
             }
             true
@@ -2371,10 +2370,10 @@ impl OverlayList {
         overlay: Value,
         range: EmacsByteRange,
     ) {
-        let previous_component = self.tracked_content_component(overlay, self.index.range(overlay));
-        if self.index_mut().move_to(overlay, range).is_none() {
+        let Some(previous_range) = self.index_mut().move_to(overlay, range) else {
             return;
-        }
+        };
+        let previous_component = self.tracked_content_component(overlay, Some(previous_range));
         let _ = overlay.with_overlay_data_mut(|data| {
             data.start = range.start().get();
             data.end = range.end().get();
@@ -2382,7 +2381,10 @@ impl OverlayList {
         self.bump_snapshot_copy_revision(overlay);
         if let Some(previous_component) = previous_component {
             self.subtract_overlay_content_component(previous_component);
-            self.add_overlay_content_component(overlay);
+            self.add_computed_overlay_content_component(Self::overlay_content_component_at_range(
+                overlay,
+                Some(range),
+            ));
         }
         // GNU Emacs drops empty overlays created by move-overlay when
         // `evaporate' is non-nil. Minibuffer shadow overlays depend on this
