@@ -42,6 +42,7 @@ fn viewport() -> (Context, PreparedViewport) {
             glyphs: 0,
             computed: false,
             complete_viewport: true,
+            unconditional: true,
         },
     )
 }
@@ -363,6 +364,7 @@ fn historical_rows_keep_original_string_authority_after_a_newer_capture() {
         &[(entry.window, next)].into_iter().collect(),
         Some(&FrameFaceArena::default()),
         Some(&history),
+        None,
     );
     assert_eq!(prepared.entries.len(), 1);
     let (_, _, returned_sources) = prepared
@@ -453,6 +455,7 @@ fn history_without_an_original_certificate_is_not_cached() {
             &[(entry.window, next.clone())].into_iter().collect(),
             Some(&FrameFaceArena::default()),
             history.as_ref(),
+            None,
         );
         assert!(prepared.entries.is_empty());
     }
@@ -479,6 +482,7 @@ fn frame_only_original_certificate_is_not_cached_as_history() {
         &[(entry.window, next)].into_iter().collect(),
         Some(&FrameFaceArena::default()),
         Some(&history),
+        None,
     );
     assert!(prepared.entries.is_empty());
 }

@@ -17,6 +17,7 @@ mod certificate_tests;
 
 use super::*;
 use crate::cursor_source_dependencies::CursorSourceDependencies;
+use crate::display_when::DisplayWhenRecord;
 use crate::frame_face_arena::PreparedFaceSnapshot;
 use crate::frame_visual_history::FrameVisualHistory;
 use crate::incremental_layout::WindowDelta;
@@ -40,6 +41,8 @@ struct PreparedViewport {
     computed: bool,
     // Partial worker pages may extend coverage, but cannot replace a viewport.
     complete_viewport: bool,
+    // No `display (when ...)` decides about its rows.
+    unconditional: bool,
 }
 
 #[derive(Clone)]
@@ -231,6 +234,7 @@ impl PreparedViewports {
         self.entries.retain(|entry| {
             entry.frame != frame
                 || entry.window != window
+                || entry.retained.key.buffer_id != retained.key.buffer_id
                 || entry.retained.key.window_start != retained.key.window_start
         });
         let replaced = self.entries.len() != before;
@@ -247,6 +251,7 @@ impl PreparedViewports {
             glyphs,
             computed: true,
             complete_viewport,
+            unconditional: false,
         });
         self.trim();
         // Removing only the newly appended entry leaves both payloads and
@@ -708,6 +713,7 @@ impl PreparedViewports {
         next: &rustc_hash::FxHashMap<DisplayWindowId, RetainedWindowMatrix>,
         faces: Option<&FrameFaceArena>,
         previous_sources: Option<&FrameVisualHistory>,
+        mini_window: Option<DisplayWindowId>,
     ) {
         self.retire_invalid_dependencies();
         self.entries.retain(|entry| {
@@ -717,6 +723,9 @@ impl PreparedViewports {
             next.get(&entry.window).is_some_and(|current| {
                 if entry.computed {
                     RetainedWindowKey::row_content_eligible(&entry.retained.key, &current.key)
+                } else if entry.retained.key.buffer_id != current.key.buffer_id {
+                    // The window may go back to that buffer.
+                    entry.unconditional
                 } else {
                     let delta = WindowDelta::between(&entry.retained.key, &current.key);
                     !delta.text_changed
@@ -743,19 +752,24 @@ impl PreparedViewports {
             let Some(current) = next.get(&window) else {
                 continue;
             };
-            let delta = WindowDelta::between(&retained.key, &current.key);
-            if retained.validity != MatrixValidity::Valid
-                || !RetainedWindowKey::trailing_whitespace_unchanged_by_point_motion(
+            let unconditional = previous_sources
+                .and_then(|history| history.display_when_for(window))
+                .is_some_and(|retention| retention.record == DisplayWhenRecord::NoSites);
+            let worth_keeping = if retained.key.buffer_id != current.key.buffer_id {
+                unconditional && Some(window) != mini_window
+            } else {
+                let delta = WindowDelta::between(&retained.key, &current.key);
+                RetainedWindowKey::trailing_whitespace_unchanged_by_point_motion(
                     &retained.key,
                     &current.key,
-                )
-                || !delta.window_start_moved
-                || delta.text_changed
-                || delta.properties_changed
-                || delta.overlays_changed
-                || !delta.vscroll_change.is_unchanged()
-                || delta.other_changed
-            {
+                ) && delta.window_start_moved
+                    && !delta.text_changed
+                    && !delta.properties_changed
+                    && !delta.overlays_changed
+                    && delta.vscroll_change.is_unchanged()
+                    && !delta.other_changed
+            };
+            if retained.validity != MatrixValidity::Valid || !worth_keeping {
                 continue;
             }
             let rows = retained.matrix.rows.len();
@@ -788,6 +802,7 @@ impl PreparedViewports {
                 entry.computed
                     || entry.frame != frame
                     || entry.window != window
+                    || entry.retained.key.buffer_id != retained.key.buffer_id
                     || entry.retained.key.window_start != retained.key.window_start
             });
             self.entries.push_back(PreparedViewport {
@@ -803,6 +818,7 @@ impl PreparedViewports {
                 glyphs,
                 computed: false,
                 complete_viewport: true,
+                unconditional,
             });
         }
         self.trim();

@@ -1950,6 +1950,8 @@ pub struct LayoutEngine {
     kept_rows_hits: usize,
     #[cfg(test)]
     far_position_hits: usize,
+    #[cfg(test)]
+    returned_page_queries: usize,
     /// Last accepted layout per window, used by cursor, scroll, and edit
     /// replay. Speculative attempts never replace this state.
     retained_window_matrices: rustc_hash::FxHashMap<DisplayWindowId, RetainedWindowMatrix>,
@@ -3958,6 +3960,8 @@ impl LayoutEngine {
             kept_rows_hits: 0,
             #[cfg(test)]
             far_position_hits: 0,
+            #[cfg(test)]
+            returned_page_queries: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
             #[cfg(test)]
@@ -4086,6 +4090,8 @@ impl LayoutEngine {
             kept_rows_hits: 0,
             #[cfg(test)]
             far_position_hits: 0,
+            #[cfg(test)]
+            returned_page_queries: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
             #[cfg(test)]
@@ -5735,17 +5741,23 @@ impl LayoutEngine {
             {
                 let crate::buffer_source::render_attempt::WindowRetentionKey::Retained(key) = key
                 else {
-                    window_plans.push(
-                        self.plan_query_replay(
-                            frame_id,
-                            params,
-                            *layout_box,
-                            layout_walk_purpose,
-                            attempt_mode,
-                            evaluator,
-                        )
-                        .unwrap_or_else(IncrementalWindowPlan::full_walk),
+                    let plan = self.plan_query_replay(
+                        frame_id,
+                        params,
+                        *layout_box,
+                        layout_walk_purpose,
+                        attempt_mode,
+                        evaluator,
+                        lisp_ledger,
                     );
+                    #[cfg(test)]
+                    if plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.prepared_faces.is_some())
+                    {
+                        self.returned_page_queries += 1;
+                    }
+                    window_plans.push(plan.unwrap_or_else(IncrementalWindowPlan::full_walk));
                     continue;
                 };
                 if layout_walk_purpose == WindowLayoutWalkPurpose::Snapshot
@@ -9186,6 +9198,11 @@ impl LayoutEngine {
             &next_retained_window_matrices,
             self.frame_face_arenas.get(&frame_id),
             self.frame_visual_histories.get(frame_id),
+            evaluator
+                .frame_manager()
+                .get(frame_id)
+                .and_then(|frame| frame.minibuffer_window)
+                .map(|window| DisplayWindowId::new(window.0 as i64)),
         );
         self.retained_window_matrices = next_retained_window_matrices;
         // Composition advances are inserted per window while the attempt
@@ -10524,6 +10541,7 @@ impl LayoutEngine {
 
     /// The rows of the last frame that still answer a window query, so that
     /// only those that changed since are laid out.
+    #[allow(clippy::too_many_arguments)]
     fn plan_query_replay(
         &self,
         frame_id: neovm_core::window::FrameId,
@@ -10532,6 +10550,7 @@ impl LayoutEngine {
         purpose: WindowLayoutWalkPurpose,
         attempt_mode: FrameAttemptMode,
         evaluator: &neovm_core::emacs_core::Context,
+        lisp_ledger: &mut RedisplayLispLedger,
     ) -> Option<IncrementalWindowPlan> {
         use neovm_core::window::WindowLayoutQueryScope as Scope;
         if !matches!(
@@ -10548,6 +10567,20 @@ impl LayoutEngine {
         }
         let window_id = DisplayWindowId::new(params.window_id);
         let prev = self.retained_window_matrices.get(&window_id)?;
+        let mut plan = IncrementalWindowPlan::full_walk();
+        let key = RetainedWindowKey::from_params(params, layout_box, evaluator);
+        if prev.key.buffer_id != params.buffer_id {
+            // The window went back to a buffer and was not drawn since.
+            let (replay, faces, sources) =
+                self.prepared_viewports
+                    .replay(frame_id, window_id, &key, params.force_start)?;
+            lisp_ledger
+                .replay_sources
+                .extend(sources.map(|sources| (window_id, sources)));
+            plan.cursor_only = Some(replay);
+            plan.prepared_faces = Some(faces);
+            return Some(plan);
+        }
         if prev.display_snapshot.content_kind
             != neovm_core::window::SnapshotContentKind::FullPresentation
             || self
@@ -10559,11 +10592,9 @@ impl LayoutEngine {
         {
             return None;
         }
-        let key = RetainedWindowKey::from_params(params, layout_box, evaluator);
         let look = self.settle_look(params, &key, evaluator)?;
         let settled = look.key.as_ref().unwrap_or(&key);
         let unchanged_rows_key = if look.damage.is_some() { &key } else { settled };
-        let mut plan = IncrementalWindowPlan::full_walk();
         plan.cursor_only = self
             .build_cursor_only_replay(frame_id, params, unchanged_rows_key, evaluator)
             .or_else(|| {

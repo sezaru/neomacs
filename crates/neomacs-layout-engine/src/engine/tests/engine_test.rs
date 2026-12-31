@@ -42093,6 +42093,8 @@ mod edits_below_window_test;
 #[cfg(test)]
 #[path = "freshness_spans_engine_test.rs"]
 mod freshness_spans_engine_test;
+#[path = "switched_back_test.rs"]
+mod switched_back_test;
 
 /// Lay out a buffer whose `when` sites lie past the span the scan covers
 /// (behind 6000 invisible characters) and report the text rows, how many
