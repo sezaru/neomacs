@@ -70,10 +70,6 @@ fn load_string_text(value: &Value) -> Option<String> {
         .map(|ls| neovm_value::emacs_char::to_utf8_lossy(ls.as_bytes()))
 }
 
-fn load_display_string(value: &LispString) -> String {
-    neovm_value::emacs_char::to_utf8_lossy(value.as_bytes())
-}
-
 pub(crate) fn cannot_open_load_file_signal(file: &LispString) -> Flow {
     signal(
         LispCondition::FileMissing,
