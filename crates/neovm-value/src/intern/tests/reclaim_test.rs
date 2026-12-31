@@ -735,10 +735,14 @@ fn foreign_pin_mid_cycle_preserves_reader_atom_cell_value_across_sweep() {
     let mut heap = TestHeap::new();
     let heap_id = heap.tagged_heap_identity();
     let mut ob = crate::symbol::Obarray::new();
-    let sym = global_symbol_registry().write().intern_reader_name(
-        LispString::from_utf8("pin-mid-cycle-reader-atom"),
-        ReaderSymbolKind::Uninterned(SymbolLifetime::Collectable),
-    );
+    // A symbol keeps a spelling of its own only beside another symbol whose
+    // name has the same characters in the other representation.
+    let kind = ReaderSymbolKind::Uninterned(SymbolLifetime::Collectable);
+    let spelling = b"pin-mid-cycle-reader-atom".to_vec();
+    let mut registry = global_symbol_registry().write();
+    registry.intern_reader_name(LispString::from_unibyte(spelling.clone()), kind);
+    let sym = registry.intern_reader_name(LispString::from_emacs_bytes(spelling), kind);
+    drop(registry);
     assert_eq!(
         global_symbol_registry()
             .read()

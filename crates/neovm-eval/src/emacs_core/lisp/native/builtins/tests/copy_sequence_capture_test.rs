@@ -2,7 +2,7 @@ use super::*;
 use neovm_value::tagged::collection_reads::capture;
 
 #[test]
-fn copy_sequence_capture_keeps_every_source_cell_and_result_setter_dependency() {
+fn copy_sequence_capture_depends_on_every_source_cell_and_not_on_the_copy() {
     crate::test_utils::init_test_tracing();
     for changed_position in 0..3 {
         let source = Value::list(vec![Value::fixnum(1), Value::fixnum(2), Value::fixnum(3)]);
@@ -25,8 +25,8 @@ fn copy_sequence_capture_keeps_every_source_cell_and_result_setter_dependency() 
         let reads = reads.unwrap();
         copied.set_cdr(Value::NIL);
         assert!(
-            !reads.unchanged(),
-            "the existing first result setter projection is still observed"
+            reads.unchanged(),
+            "what happens to the copy later says nothing about the source"
         );
     }
 }

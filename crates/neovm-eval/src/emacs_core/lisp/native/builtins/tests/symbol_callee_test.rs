@@ -332,13 +332,10 @@ fn mapcar_symbol_callee_other_cell_kinds_keep_their_signals() {
     }
     assert_eq!(print_value(&input), "(1 2)");
     ctx.restore_vm_roots(roots);
-    // As on the generic path. GNU `funcall_general` names the symbol in a
-    // macro's `invalid-function` (eval.c); the cell value named here is the
-    // generic path's existing answer, kept unchanged.
+    // GNU `funcall_general` names the symbol in a macro's `invalid-function`.
     let missing = "signal file-missing [\"\\\"Cannot open load file\\\"\", \"\\\"No such file or directory\\\"\", \"\\\"symcallee-no-such-file\\\"\"]";
-    let macro_signal = "signal invalid-function [\"(macro . #[(x) (x) nil])\"]";
-    let bytecode_macro_signal =
-        "signal invalid-function [\"(macro . #[(symcallee-item) nil [] 8])\"]";
+    let macro_signal = "signal invalid-function [\"symcallee-macro\"]";
+    let bytecode_macro_signal = "signal invalid-function [\"symcallee-bytecode-macro\"]";
     let void_signal = "signal void-function [\"symcallee-void\"]";
     assert_eq!(
         observed,

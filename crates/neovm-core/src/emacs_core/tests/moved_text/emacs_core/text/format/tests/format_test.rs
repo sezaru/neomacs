@@ -864,9 +864,9 @@ fn format_time_string_rejects_what_gnu_rejects() {
     assert_eq!(
         results,
         [
-            r#"ERR (error "Invalid time specification")"#,
-            r#"ERR (error "Invalid time specification")"#,
-            "ERR (wrong-type-argument stringp 5)",
+            r#"ERR (error ("Invalid time specification"))"#,
+            r#"ERR (error ("Invalid time specification"))"#,
+            "ERR (wrong-type-argument (stringp 5))",
             r#"OK "-0000 -00:00""#,
             r#"OK "Thursday AM""#,
         ]

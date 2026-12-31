@@ -557,7 +557,7 @@ const EXPECTED: &[&str] = &[
     r#"dotted list=("a" . 5)"#,
     "order=((y . k) (x . k))",
     "throw=thrown",
-    "too many=(err (wrong-number-of-arguments plist-get 4))",
+    "too many=(err (wrong-number-of-arguments #<subr plist-get> 4))",
     "swp=(1 1)",
     "noswp=(nil nil)",
 ];
