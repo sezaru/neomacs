@@ -492,6 +492,45 @@ trait OptionalLiveCurrentBufferPoint {
     );
 }
 
+/// Move point of the current buffer to where a restored window shows it, unless
+/// it was already current when the configuration was saved
+/// (`src/window.c:7979-7984`). When several windows show it the last one counts.
+fn move_current_buffer_to_restored_point(
+    eval: &mut crate::emacs_core::eval::Context,
+    snapshot: &crate::emacs_core::builtins::hooks::WindowConfigurationSnapshot,
+    plan: &SavedWindowRestorePlan,
+) {
+    let Some(current) = eval.edit.buffers.current_buffer_id() else {
+        return;
+    };
+    if snapshot.current_buffer == Some(current) {
+        return;
+    }
+    let mut restored = None;
+    for leaf in snapshot.tree.leaf_ids() {
+        if let Some(crate::window::Window::Leaf {
+            id,
+            buffer_id,
+            point,
+            ..
+        }) = snapshot.tree.find(leaf)
+            && *buffer_id == current
+            && plan.killed.iter().all(|killed| killed.window != *id)
+        {
+            restored = Some(*point);
+        }
+    }
+    if let Some(point) = restored
+        && let Some(buffer) = eval.edit.buffers.get(current)
+    {
+        let position = buffer.lisp_pos_to_emacs_byte_pos(point);
+        let _ = eval
+            .edit
+            .buffers
+            .goto_buffer_emacs_byte_pos(current, position);
+    }
+}
+
 fn apply_saved_window_buffer_restoration(
     tree: &mut crate::window::WindowTree,
     current_buffers: &HashMap<
@@ -1436,6 +1475,7 @@ pub(crate) fn set_window_configuration_with_options(
             }
             eval.set_specpdl_root_slot(&reported_windows, entries);
         }
+        move_current_buffer_to_restored_point(eval, &snapshot, &restore_plan);
         window_configuration_redisplay::prepare(eval, &mut snapshot, options);
         // GNU fset_redisplay precedes restoring the window tree.
         eval.gnu_mark_frame_redisplay(snapshot.frame_id);

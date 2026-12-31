@@ -1975,3 +1975,35 @@ fn pure_scale_factor_resize_invalidates_redisplay_and_propagates_to_child_frames
         "steady-state resize with unchanged bounds and scale must not invalidate redisplay"
     );
 }
+
+/// Values of Emacs in batch mode.
+#[test]
+fn a_window_excursion_leaves_point_of_its_buffer_where_a_window_shows_it() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((shown (get-buffer-create "shown")) (other (get-buffer-create "other")))
+  (with-current-buffer shown (insert "0123456789"))
+  (with-current-buffer other (insert "0123456789"))
+  (switch-to-buffer other)
+  (let ((beside (split-window)))
+    (set-window-buffer beside shown)
+    (set-window-point beside 3)
+    (list
+     (progn (save-window-excursion (switch-to-buffer shown) (goto-char 8))
+            (list (with-current-buffer shown (point)) (window-point beside) (window-point) (buffer-name)))
+     (progn (save-window-excursion (switch-to-buffer shown) (goto-char 8) (set-buffer other) (goto-char 6))
+            (list (with-current-buffer shown (point)) (window-point beside) (window-point) (point)))
+     (let ((below (split-window beside)))
+       (set-window-point below 5)
+       (save-window-excursion (delete-other-windows) (switch-to-buffer shown) (goto-char 8))
+       (list (with-current-buffer shown (point)) (window-point beside) (window-point below)))
+     (progn (set-buffer shown)
+            (goto-char 9)
+            (save-window-excursion (select-window beside) (goto-char 7))
+            (list (with-current-buffer shown (point)) (window-point beside) (buffer-name))))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((3 3 11 \"other\") (8 3 6 6) (5 3 5) (7 3 \"shown\"))"
+    );
+}
