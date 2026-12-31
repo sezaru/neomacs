@@ -947,6 +947,7 @@ impl<'a> WindowFrameDecorationsRenderRequest<'a> {
         } else {
             if let Some(effective_default_face) = self.effective_default_face {
                 TextWindowTerminalRightBorderRequest::new(self.frame_params.char_width)
+                    .for_window(self.params)
                     .install_and_apply(
                         state.text_window_output_target(),
                         render_services,

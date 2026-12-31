@@ -298,3 +298,62 @@ fn tty_damage_path_keeps_rows_below_an_edit_by_appearance() {
         "{by_appearance:?} vs {by_address:?}"
     );
 }
+
+/// The expected rows are the ones GNU Emacs 31.2 draws.
+#[test]
+fn a_right_margin_beside_another_window_stands_before_the_border() {
+    let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
+        .expect("cached bootstrap evaluator");
+    let _bootstrap = bootstrap_buffers(
+        &mut eval,
+        COLS as u32,
+        ROWS as u32,
+        bootstrap_tty_display_config(Interactivity::Interactive),
+    );
+    super::super::frame_layout::disable_cosmic_metrics_for_test(&eval);
+    let mut r = Renderers::new(false, TtyRowIdentity::Address);
+    r.step(
+        &mut eval,
+        "margin",
+        r#"(progn
+             (switch-to-buffer "margins")
+             (setq truncate-lines t)
+             (setq mode-line-format (apply 'concat (make-list 7 "0123456789")))
+             (insert "one\n" (make-string 60 ?x) "\nthree\n")
+             (dolist (at '(1 5))
+               (overlay-put (make-overlay at at) 'before-string
+                 (propertize "o" 'display '((margin right-margin) "right"))))
+             (split-window-right)
+             (set-window-margins nil 4 12)
+             (goto-char 3))"#,
+    );
+    let border = |text: &str| format!("{text:<49}|");
+    let rows = |r: &Renderers| -> Vec<String> {
+        let screen = r.full.dump_desired();
+        let first = screen
+            .iter()
+            .position(|row| row.starts_with("    on"))
+            .expect("first row");
+        let mode_line = screen
+            .iter()
+            .position(|row| row.starts_with("0123"))
+            .expect("mode line");
+        [first, first + 1, first + 2, first + 3, mode_line]
+            .map(|row| screen[row].chars().take(50).collect())
+            .to_vec()
+    };
+    let expected = |first: &str| {
+        vec![
+            border(&format!("{first:<37}right")),
+            border(&format!("    {}$right", "x".repeat(32))),
+            border("    three"),
+            border(""),
+            border(&"0123456789".repeat(5)[..49]),
+        ]
+    };
+    assert_eq!(rows(&r), expected("    one"));
+    r.step(&mut eval, "type", "(insert \"y\")");
+    assert_eq!(rows(&r), expected("    onye"));
+    r.step(&mut eval, "move", "(forward-line 1)");
+    assert_eq!(rows(&r), expected("    onye"));
+}

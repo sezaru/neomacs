@@ -2627,7 +2627,7 @@ impl FrameDisplayState {
             row_bounds
         };
         let char_width = if entry.matrix.ncols > 0 {
-            row_bounds.width / entry.matrix.ncols as f32
+            entry.text_pixel_bounds.width / entry.matrix.ncols as f32
         } else {
             self.char_width
         };
@@ -2648,13 +2648,31 @@ impl FrameDisplayState {
             return GlyphRowAreaLayout::window_text(row_bounds, row_clip, None, None, char_width);
         };
 
-        GlyphRowAreaLayout::window_text(
+        let mut layout = GlyphRowAreaLayout::window_text(
             row_bounds,
             row_clip,
             regions.left_margin,
             regions.right_margin,
             char_width,
-        )
+        );
+        // Only a terminal leaves a column between the margin and the edge of
+        // the window: the border of the window is the margin's last glyph.
+        if let Some(margin) = regions.right_margin
+            && regions.right_fringe.is_none()
+            && regions.right_scroll_bar.is_none()
+            && regions.right_divider.is_none()
+            && margin.right() < regions.outer.right()
+        {
+            let clip = Rect::new(
+                margin.x,
+                margin.y,
+                regions.outer.right() - margin.x,
+                margin.height,
+            );
+            layout.right_margin =
+                GlyphAreaPlacement::Structural(GlyphAreaGeometry::new(margin, clip));
+        }
+        layout
     }
 
     /// Take away what only the mouse uses and doesn't fit this frame, and tell

@@ -215,6 +215,8 @@ pub(crate) struct TextWindowTerminalRightBorderRequest {
     ch: char,
     face_name: &'static str,
     char_width: f32,
+    margin_cols: usize,
+    chrome_cols: Option<usize>,
 }
 
 impl TextWindowTerminalRightBorderRequest {
@@ -223,7 +225,18 @@ impl TextWindowTerminalRightBorderRequest {
             ch: '|',
             face_name: "vertical-border",
             char_width,
+            margin_cols: 0,
+            chrome_cols: None,
         }
+    }
+
+    /// The border also stands behind a right margin, and the mode line, header
+    /// line and tab line are as wide as the window, not as its text.
+    pub(crate) fn for_window(mut self, params: &crate::types::WindowParams) -> Self {
+        let columns = |width: f32| (width / self.char_width.max(1.0)).round().max(0.0) as usize;
+        self.margin_cols = columns(params.right_margin_width);
+        self.chrome_cols = Some(columns(params.bounds.width));
+        self
     }
 
     pub(crate) fn install_and_apply(
@@ -238,6 +251,8 @@ impl TextWindowTerminalRightBorderRequest {
                 ch: self.ch,
                 face_name: self.face_name,
                 char_width: self.char_width,
+                margin_cols: self.margin_cols,
+                chrome_cols: self.chrome_cols,
             },
             render_services,
             effective_default_face,

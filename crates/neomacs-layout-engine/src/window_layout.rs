@@ -93,6 +93,8 @@ pub(crate) struct WindowDividerLayout {
     bottom_edge: f32,
     right_width: f32,
     bottom_height: f32,
+    /// Width of the last column of a terminal window, which shows its border.
+    terminal_border: f32,
     corner: DividerCornerPolicy,
 }
 
@@ -120,6 +122,11 @@ impl WindowDividerLayout {
             bottom_edge: geometry.bottom_edge,
             right_width,
             bottom_height,
+            terminal_border: if geometry.reserve_terminal_right_border_col {
+                frame_params.char_width.max(0.0)
+            } else {
+                0.0
+            },
             corner: geometry.divider_corner,
         }
     }
@@ -131,6 +138,7 @@ impl WindowDividerLayout {
             bottom_edge: params.bounds.y + params.bounds.height,
             right_width: 0.0,
             bottom_height: 0.0,
+            terminal_border: 0.0,
             corner: DividerCornerPolicy::Overlap,
         }
     }
@@ -288,6 +296,9 @@ impl WindowLayoutBox {
         };
 
         let mut right_x = body.x + body.width;
+        if params.right_margin_width > 0.0 {
+            right_x -= dividers.terminal_border;
+        }
         let (right_fringe, right_margin) = if params.fringes_outside_margins {
             let margin = band(right_x, params.right_margin_width);
             right_x += params.right_margin_width.max(0.0);

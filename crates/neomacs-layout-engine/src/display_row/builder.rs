@@ -921,7 +921,7 @@ pub(crate) struct DisplayRowWriteMetrics {
     width_cols: usize,
 }
 
-fn glyph_column_width(glyph: &Glyph, char_width_px: f32) -> usize {
+pub(crate) fn glyph_column_width(glyph: &Glyph, char_width_px: f32) -> usize {
     // A complex-run member's padding cell carries its own grapheme (a
     // non-blank Char or Composite) plus a POSITIVE `pixel_width` so the
     // GUI advances x and the TTY can decompose the run one cell each.

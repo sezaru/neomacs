@@ -6,8 +6,8 @@ use crate::display_item::{
     DisplayTextRun, RenderFaceRef, SourceSpan,
 };
 use crate::display_row::builder::{
-    DisplayRowColumnCount, DisplayRowPosition, pop_display_row_trailing_text_char,
-    trim_display_row_text_to_columns,
+    DisplayRowColumnCount, DisplayRowPosition, glyph_column_width,
+    pop_display_row_trailing_text_char, trim_display_row_text_to_columns,
 };
 use crate::display_row::geometry::{DisplayRowFlagKind, DisplayRowFlags};
 use crate::display_row::source_state::DisplayRowSourceState;
@@ -17,7 +17,7 @@ use crate::display_text_output_install::install_output_resolved_face;
 use crate::neovm_bridge::ResolvedFace;
 use crate::output::builder::DisplayOutputBuilder;
 use crate::output::row_request::{DisplayWindowRowMutation, DisplayWindowRowsMutation};
-use neomacs_display_protocol::glyph_matrix::{GlyphArea, GlyphRow, GlyphType};
+use neomacs_display_protocol::glyph_matrix::{Glyph, GlyphArea, GlyphRow, GlyphType};
 use neomacs_display_protocol::types::FaceId;
 
 const RIGHT_EDGE_MARKER_SOURCE_ID: u64 = 0x7265_6467;
@@ -46,6 +46,8 @@ pub(crate) struct TextWindowRightBorder {
     pub(crate) ch: char,
     pub(crate) face_id: FaceId,
     pub(crate) char_width: f32,
+    pub(crate) margin_cols: usize,
+    pub(crate) chrome_cols: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +55,8 @@ pub(crate) struct TextWindowTerminalRightBorder {
     pub(crate) ch: char,
     pub(crate) face_name: &'static str,
     pub(crate) char_width: f32,
+    pub(crate) margin_cols: usize,
+    pub(crate) chrome_cols: Option<usize>,
 }
 
 impl TextWindowRightEdgeMarkerColumn {
@@ -638,6 +642,22 @@ impl DisplayWindowRowMutation for TextWindowRightEdgeMarkerMutation<'_, '_, '_, 
     }
 }
 
+/// Drop the glyphs that end behind COLUMNS; the columns that are left.
+fn trim_glyphs_to_columns(glyphs: &mut Vec<Glyph>, columns: usize, char_width: f32) -> usize {
+    let mut used = 0;
+    let mut kept = 0;
+    for glyph in glyphs.iter() {
+        let next = used + glyph_column_width(glyph, char_width);
+        if next > columns {
+            break;
+        }
+        used = next;
+        kept += 1;
+    }
+    glyphs.truncate(kept);
+    used
+}
+
 struct RightBorderTextRenderRequest<'face> {
     text: String,
     area: GlyphArea,
@@ -685,13 +705,18 @@ fn install_right_border_from_source_request(
     let Some(target_col) = prepare_special_glyph_row(row, matrix_cols, target_col) else {
         return;
     };
-    // Clear any border glyph a previous redisplay pass left in the right margin
-    // before re-installing. This install is only reached for the TTY terminal
-    // right border (`reserve_terminal_right_border_col`), whose sole right-margin
-    // glyph is that border. Without this, a row reused by the cursor-only /
-    // scroll / edit fast paths already carries a `|` here and re-running the
-    // install would append a duplicate border glyph.
-    row.glyphs[GlyphArea::RightMargin.index()].clear();
+    // A row reused by the cursor-only, scroll and edit fast paths already
+    // carries the border of the previous pass behind its margin.
+    let margin_cols = if row.role.is_chrome() {
+        0
+    } else {
+        request.margin_cols
+    };
+    let margin_used = trim_glyphs_to_columns(
+        &mut row.glyphs[GlyphArea::RightMargin.index()],
+        margin_cols,
+        request.char_width,
+    );
     let prior_displays_text = row.displays_text;
     let preserved_trailing = pop_display_row_trailing_text_char(row, '$');
     let preserved_cols = usize::from(preserved_trailing.is_some());
@@ -759,6 +784,28 @@ fn install_right_border_from_source_request(
         source_offset = source_offset.saturating_add(trailing_padding);
     }
 
+    let mut border_col = target_col;
+    let mut border_cols = matrix_cols;
+    if margin_cols > 0 {
+        let padding = margin_cols.saturating_sub(margin_used);
+        render_right_border_text(
+            row,
+            render_services,
+            RightBorderTextRenderRequest {
+                text: " ".repeat(padding),
+                area: GlyphArea::RightMargin,
+                face_id: padding_face_id,
+                base_face: padding_face.face(),
+                char_width: request.char_width,
+                matrix_cols: margin_cols,
+                source_offset,
+                start_col: margin_used,
+            },
+        );
+        source_offset = source_offset.saturating_add(padding);
+        border_col = margin_cols;
+        border_cols = margin_cols + 1;
+    }
     render_right_border_text(
         row,
         render_services,
@@ -768,9 +815,9 @@ fn install_right_border_from_source_request(
             face_id: request.face_id,
             base_face: border_face,
             char_width: request.char_width,
-            matrix_cols,
+            matrix_cols: border_cols,
             source_offset,
-            start_col: target_col,
+            start_col: border_col,
         },
     );
     row.displays_text = prior_displays_text;
@@ -785,6 +832,11 @@ struct TextWindowRightBorderRowsMutation<'base, 'emit, 'face> {
 
 impl DisplayWindowRowsMutation for TextWindowRightBorderRowsMutation<'_, '_, '_> {
     fn apply(&mut self, row: &mut GlyphRow, matrix_cols: usize) {
+        let matrix_cols = self
+            .request
+            .chrome_cols
+            .filter(|_| row.role.is_chrome())
+            .unwrap_or(matrix_cols);
         install_right_border_from_source_request(
             row,
             matrix_cols.saturating_sub(1),
@@ -881,6 +933,8 @@ pub(crate) fn install_text_window_terminal_right_border(
             ch: request.ch,
             face_id: border_face_id,
             char_width: request.char_width,
+            margin_cols: request.margin_cols,
+            chrome_cols: request.chrome_cols,
         },
         &border_face,
         effective_default_face,

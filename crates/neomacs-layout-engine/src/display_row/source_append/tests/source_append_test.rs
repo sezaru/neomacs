@@ -8853,6 +8853,8 @@ fn terminal_right_border_padding_uses_the_effective_window_default_face() {
             ch: '|',
             face_id: border_face_id,
             char_width: 8.0,
+            margin_cols: 0,
+            chrome_cols: None,
         },
         &border_face,
         &effective_default_face,
