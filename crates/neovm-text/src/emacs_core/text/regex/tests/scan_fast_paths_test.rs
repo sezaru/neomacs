@@ -214,7 +214,7 @@ fn number_search_switches_to_teddy_and_finds_the_same_matches() {
         mid_gap += 1;
     }
     for case_fold in [false, true] {
-        let pattern = compile(r"[0-9]+\.[0-9]+", case_fold);
+        let pattern = compile("[0-9]+[^0-9 ][0-9]+", case_fold);
         for gap in [0, mid_gap] {
             let (left, right) = text.as_bytes().split_at(gap);
             let mut found = Vec::new();

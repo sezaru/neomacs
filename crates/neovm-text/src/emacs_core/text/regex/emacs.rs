@@ -420,6 +420,9 @@ pub struct CompiledPattern {
     /// passes ([`dot_reach`]).
     dot_reach: Option<usize>,
 
+    /// The byte that every match has near its start, derived like `prefilter`.
+    near_byte: TickedCache<Option<std::rc::Rc<near_byte::NearByte>>>,
+
     /// The existence DFA's slot (`NEOVM_REGEX_DFA`, [`dfa::DfaCell`]): built
     /// lazily by the searches that use it; a clone starts cold.
     pub(crate) dfa: dfa::DfaCell,
@@ -622,6 +625,9 @@ pub struct CompiledPattern {
     /// The most characters a match takes before the `\=` that every match
     /// passes ([`dot_reach`]).
     dot_reach: Option<usize>,
+
+    /// The byte that every match has near its start, derived like `prefilter`.
+    near_byte: TickedCache<Option<std::rc::Rc<near_byte::NearByte>>>,
 
     /// The existence DFA's slot (`NEOVM_REGEX_DFA`, [`dfa::DfaCell`]): built
     /// lazily by the searches that use it; a clone starts cold.
@@ -1405,6 +1411,7 @@ impl CompiledPattern {
             simple_char_class_run: None,
             start_anchor: StartAnchor::None,
             dot_reach: None,
+            near_byte: TickedCache::default(),
             dfa: dfa::DfaCell::default(),
         }
     }
@@ -11162,6 +11169,7 @@ fn fastmap_force_disabled() -> bool {
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn build_search_optimizations(pattern: &CompiledPattern) {
     let _ = pattern.literal_prefilter();
+    let _ = pattern.near_byte(PREFILTER_MIN_BUILD_SPAN);
     if let Some(table) = pattern.translate.as_ref() {
         let _ = pattern.folded_scan(table, true);
     }
@@ -11874,6 +11882,24 @@ pub(crate) fn re_search_with_quit(
                         None => break 'scan None,
                     }
                 }
+            }
+            if !fastmap_force_disabled()
+                && let Some(near) = pattern.near_byte(end.saturating_sub(start))
+            {
+                while let Some(starts) = near.next(text, pos, end, pattern.target_multibyte) {
+                    for candidate in starts.first..=starts.byte {
+                        if (pattern.target_multibyte && (text[candidate] & 0xC0) == 0x80)
+                            || !bol_first_byte_ok(pattern, text, candidate, use_fastmap, translate)
+                        {
+                            continue;
+                        }
+                        if let Some(result) = try_candidate!(candidate, end) {
+                            break 'scan Some((candidate, result.1));
+                        }
+                    }
+                    pos = starts.byte + 1;
+                }
+                break 'scan None;
             }
             if use_fastmap {
                 // Whether this search is long enough to build a lazily derived
@@ -12816,6 +12842,24 @@ fn re_search_haystack<H: Haystack + ?Sized>(
                 }
                 break 'scan None;
             }
+            if !fastmap_force_disabled()
+                && let Some(near) = pattern.near_byte(end.saturating_sub(start))
+            {
+                while let Some(starts) = near.next(text, pos, end, pattern.target_multibyte) {
+                    for candidate in starts.first..=starts.byte {
+                        if (pattern.target_multibyte && (text.byte(candidate) & 0xC0) == 0x80)
+                            || !bol_first_byte_ok(pattern, text, candidate, use_fastmap, translate)
+                        {
+                            continue;
+                        }
+                        if let Some(result) = try_candidate!(candidate, end) {
+                            break 'scan Some((candidate, result.1));
+                        }
+                    }
+                    pos = starts.byte + 1;
+                }
+                break 'scan None;
+            }
             if use_fastmap {
                 // Whether this search is long enough to build a lazily derived
                 // scanner it finds missing (it always uses one already built).
@@ -13445,6 +13489,9 @@ pub mod dfa;
 mod byte_set_scan;
 #[doc(hidden)]
 pub use byte_set_scan::ByteSetTable;
+#[path = "near_byte.rs"]
+mod near_byte;
+
 #[path = "suffix_literal.rs"]
 mod suffix_literal;
 
@@ -13480,6 +13527,10 @@ mod dot_reach_tests;
 #[cfg(test)]
 #[path = "tests/start_anchor_test.rs"]
 mod start_anchor_tests;
+
+#[cfg(test)]
+#[path = "tests/near_byte_test.rs"]
+mod near_byte_tests;
 
 #[cfg(test)]
 #[path = "tests/suffix_literal_test.rs"]
