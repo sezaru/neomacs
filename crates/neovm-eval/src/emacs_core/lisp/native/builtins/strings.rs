@@ -3132,10 +3132,11 @@ fn build_format_result(
     result
 }
 
-/// Return GNU `styled_format`'s exact `%s` identity result when it is a string.
+/// Return GNU `styled_format`'s exact `%s` identity result: the string argument
+/// itself, or the name string of a symbol argument.
 ///
 /// GNU short-circuits an unpropertized two-character format string `%s` after
-/// resolving the argument.  Reusing a string argument is observable through
+/// resolving the argument.  Reusing the string is observable through
 /// `eq`, and it preserves the interval plist verbatim instead of copying it
 /// through `add-text-properties`.  Keep that reuse decision outside
 /// `do_format`: `Some` is the complete result, while `None` requires the normal
@@ -3148,7 +3149,12 @@ fn exact_percent_s_string_result(args: &[Value]) -> Option<Value> {
     {
         return None;
     }
-    args.get(1).copied().filter(|value| value.is_string())
+    let argument = *args.get(1)?;
+    if argument.is_string() {
+        Some(argument)
+    } else {
+        super::misc_pure::symbol_name_string_for_format(argument)
+    }
 }
 
 pub(crate) fn builtin_format_wrapper_strict_slice(
