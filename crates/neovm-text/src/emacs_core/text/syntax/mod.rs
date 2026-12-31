@@ -844,27 +844,6 @@ impl SyntaxTable {
         self.char_syntax_code(ch as u32)
     }
 
-    /// Capture the owning evaluator's policy for a temporary table read.
-    pub(crate) fn char_syntax_with_symbols(
-        &self,
-        ch: char,
-        mode: neovm_value::tagged::SymbolMode,
-    ) -> SyntaxClass {
-        if mode == neovm_value::tagged::SymbolMode::Bare {
-            return self.char_syntax(ch);
-        }
-        syntax_entry_at_char_code_with_symbols(&self.chartable, ch as u32, mode).map_or_else(
-            || {
-                if ch as u32 >= 0x80 {
-                    SyntaxClass::Word
-                } else {
-                    SyntaxClass::Whitespace
-                }
-            },
-            |entry| entry.class,
-        )
-    }
-
     /// Return the syntax class for an Emacs character code — GNU
     /// `SYNTAX(c)`.
     pub fn char_syntax_code(&self, code: u32) -> SyntaxClass {
@@ -2079,7 +2058,7 @@ pub(crate) fn scan_sexps(
     Ok(buffer_char_to_emacs_byte_pos(buf, CharPos0::new(end)).get())
 }
 
-/// What [`scan_lists`] counts.
+/// What `scan_lists` counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScanKind {
     /// `scan-lists`: the places where the depth in parentheses, which starts
@@ -2100,6 +2079,7 @@ impl ScanKind {
 
 /// GNU `scan_lists`: over COUNT lists or sexps from the character FROM, or
 /// `None` when the text ends between two of them.
+#[cfg(test)]
 fn scan_lists(
     buf: &Buffer,
     table: &SyntaxTable,
@@ -2113,7 +2093,7 @@ fn scan_lists(
     scan_lists_on(buf, table, &mut progress, kind, props, policy, None)
 }
 
-/// How far a [`scan_lists`] has got between two lists or sexps.
+/// How far a `scan_lists` has got between two lists or sexps.
 #[derive(Clone, Copy, Debug)]
 struct ListScanProgress {
     at: usize,
@@ -2139,7 +2119,7 @@ impl ListScanProgress {
     }
 }
 
-/// Go on with a [`scan_lists`]. With KNOWN_END the text from there on is not
+/// Go on with a `scan_lists`. With KNOWN_END the text from there on is not
 /// known yet: the answer is good when it lies before KNOWN_END, and PROGRESS
 /// only counts the lists and sexps that end there.
 fn scan_lists_on(
@@ -2197,7 +2177,7 @@ fn scan_lists_on(
     Ok(Some(progress.at))
 }
 
-/// The state of one [`scan_lists`]. Positions are absolute character
+/// The state of one `scan_lists`. Positions are absolute character
 /// positions.
 struct ListScan<'a, 'p> {
     buf: &'a Buffer,
@@ -7225,7 +7205,7 @@ pub fn next_propertize_target(from: usize, window_end: usize) -> usize {
         .saturating_add(window_end.saturating_sub(from) / 4)
 }
 
-/// [`scan_lists`] in the current buffer, with the `syntax-table` properties the
+/// `scan_lists` in the current buffer, with the `syntax-table` properties the
 /// scan needs put on first.
 ///
 /// GNU asks `syntax-propertize` for the text up to the scan's position each
