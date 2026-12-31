@@ -215,7 +215,8 @@ fn array_sites_match_the_interpreter_natively() {
 }
 
 /// The shapes a loop indexes never leave the fast path: a plain vector or
-/// record slot, and a character of a unibyte or all-ASCII string.
+/// record slot, a character of a unibyte or all-ASCII string, and a bit of a
+/// bool-vector that is only read.
 #[test]
 fn indexing_loops_stay_on_the_fast_path() {
     use super::dispatch::ARRAY_SHIM_SLOW_CALLS;
@@ -245,7 +246,6 @@ fn indexing_loops_stay_on_the_fast_path() {
             "({array_src} {index_src} {value_src}) took the slow path"
         );
     }
-    // And a shape the fast path must refuse does reach the builtin.
     let args = [
         eval.eval_str("(make-bool-vector 3 nil)").expect("bv"),
         Value::make_int(1),
@@ -253,10 +253,20 @@ fn indexing_loops_stay_on_the_fast_path() {
     ];
     ARRAY_SHIM_SLOW_CALLS.with(|c| c.set(0));
     assert_eq!(native(ctx_ptr, &aset_leaf, &args, "bool-vector aset"), "t");
-    assert_eq!(
-        native(ctx_ptr, &aref_leaf, &args[..2], "bool-vector aref"),
-        "t"
-    );
+    let reads: Vec<_> = (0..3)
+        .map(|i| {
+            let args = [args[0], Value::make_int(i)];
+            native(ctx_ptr, &aref_leaf, &args, "bool-vector aref")
+        })
+        .collect();
+    assert_eq!(reads, ["nil", "t", "nil"]);
+    assert_eq!(ARRAY_SHIM_SLOW_CALLS.with(|c| c.get()), 1);
+    // And a shape the fast path must refuse does reach the builtin.
+    let args = [
+        eval.eval_str("(make-char-table 'foo 'x)").expect("table"),
+        Value::make_int(97),
+    ];
+    assert_eq!(native(ctx_ptr, &aref_leaf, &args, "char-table aref"), "x");
     assert_eq!(ARRAY_SHIM_SLOW_CALLS.with(|c| c.get()), 2);
 }
 

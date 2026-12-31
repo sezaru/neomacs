@@ -176,10 +176,10 @@ impl ArraySymbolPolicy for VmArraySymbolSource<'_, '_> {
 /// `(aref ARRAY INDEX)` on the shapes a loop indexes, answered without
 /// [`builtin_aref_values`]' `ValueKind` decode, its repeated pointer
 /// observations and its saved-register frame: a plain vector or record slot,
-/// or a character of a string whose characters are all one byte. `None` for
-/// everything else (and for every error), which `builtin_aref_values` then
-/// answers or signals exactly as before. Must agree with it wherever it
-/// answers.
+/// a bool-vector's bit, or a character of a string whose characters are all
+/// one byte. `None` for everything else (and for every error), which
+/// `builtin_aref_values` then answers or signals exactly as before. Must agree
+/// with it wherever it answers.
 ///
 /// Shared by the two `Baref` entries: run_loop's
 /// [`builtin_aref_values_in_vm_context_slot`] and the JIT's `neovm_jit_aref`.
@@ -217,6 +217,11 @@ pub(crate) fn aref_fast(array: Value, index: Value) -> Option<Value> {
                         .data
                         .as_slice()
                 },
+                VecLikeType::BoolVector => {
+                    let bits =
+                        unsafe { &*(header as *const neovm_value::tagged::header::BoolVectorObj) };
+                    return (idx < bits.nbits).then(|| Value::bool_val(bits.get(idx)));
+                }
                 _ => return None,
             };
             items.get(idx).copied()
