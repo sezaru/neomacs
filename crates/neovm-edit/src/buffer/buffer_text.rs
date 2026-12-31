@@ -4223,37 +4223,38 @@ impl BufferText {
     ) -> Vec<(neovm_value::value::Value, i64)> {
         let from1 = range.char_start().to_lisp().as_i64();
         let to1 = range.char_end().to_lisp().as_i64();
-        let in_range = |data: &LispMarker| {
+        let adjustment = |data: &LispMarker| {
             let charpos1 = marker_data_anchor(data).char_pos().to_lisp().as_i64();
-            (from1 <= charpos1 && charpos1 <= to1).then_some(charpos1)
+            let target = if data.insertion_type() { to1 } else { from1 };
+            (from1 <= charpos1 && charpos1 <= to1 && charpos1 != target)
+                .then_some(target - charpos1)
         };
         let storage = self.storage.borrow();
-        let mut adjustments = Vec::new();
-        // The entries follow the chain's order, so the tail only answers
-        // whether there are any.
+        // The entries follow the chain's order, which the tail does not have;
+        // it only answers how many there are.
         // SAFETY: a known tail holds live chain-owned pointers.
-        if let Some(markers) = storage.marker_tail.borrow().covering(range.byte_start())
-            && !markers
-                .iter()
-                .any(|&marker| unsafe { in_range(&(*marker).data).is_some() })
-        {
-            return adjustments;
-        }
+        let count = storage
+            .marker_tail
+            .borrow()
+            .covering(range.byte_start())
+            .map_or(usize::MAX, |markers| {
+                markers
+                    .iter()
+                    .filter(|&&marker| unsafe { adjustment(&(*marker).data).is_some() })
+                    .count()
+            });
+        let mut adjustments = Vec::new();
         let mut curr = storage.markers_head;
         unsafe {
-            while !curr.is_null() {
+            while !curr.is_null() && adjustments.len() < count {
                 let data = &(*curr).data;
-                if let Some(charpos1) = in_range(data) {
-                    let target = if data.insertion_type() { to1 } else { from1 };
-                    let adjustment = target - charpos1;
-                    if adjustment != 0 {
-                        adjustments.push((
-                            neovm_value::value::Value::from_veclike_ptr(
-                                curr as *const neovm_value::tagged::header::VecLikeHeader,
-                            ),
-                            adjustment,
-                        ));
-                    }
+                if let Some(adjustment) = adjustment(data) {
+                    adjustments.push((
+                        neovm_value::value::Value::from_veclike_ptr(
+                            curr as *const neovm_value::tagged::header::VecLikeHeader,
+                        ),
+                        adjustment,
+                    ));
                 }
                 curr = data.next_marker_ptr();
             }
