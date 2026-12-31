@@ -8130,6 +8130,21 @@ fn message_log_is_trimmed_at_a_line_wherever_its_gap_is() {
 }
 
 #[test]
+fn reversed_strings_are_whole_strings() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(list (reverse "") (reverse "a") (reverse "abc") (reverse "aéß")
+                     (multibyte-string-p (reverse (string-to-multibyte "ab")))
+                     (multibyte-string-p (reverse "é"))
+                     (concat (reverse "ab") "c")
+                     (text-properties-at 0 (reverse (propertize "ab" 'face 'bold))))"#
+        ),
+        r#"OK ("" "a" "cba" "ßéa" nil t "bac" nil)"#
+    );
+}
+
+#[test]
 fn printing_into_a_buffer_and_at_a_marker() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

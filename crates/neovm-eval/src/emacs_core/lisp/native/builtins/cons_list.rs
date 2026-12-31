@@ -934,8 +934,9 @@ pub fn builtin_reverse_1(seq: Value) -> EvalResult {
         // GNU Freverse (fns.c:2354): equal character/byte lengths select
         // unibyte output, including ASCII-only multibyte strings.
         if string.schars() == string.sbytes() {
-            let mut bytes = string.as_bytes().to_vec();
-            bytes.reverse();
+            // One more byte for the NUL the string ends with.
+            let mut bytes = Vec::with_capacity(string.sbytes() + 1);
+            bytes.extend(string.as_bytes().iter().rev());
             return Ok(Value::heap_string(
                 neovm_value::heap_types::LispString::from_unibyte(bytes),
             ));
@@ -944,7 +945,7 @@ pub fn builtin_reverse_1(seq: Value) -> EvalResult {
         let mut codes = super::lisp_string_char_codes(string);
         codes.reverse();
 
-        let mut data = Vec::with_capacity(string.sbytes());
+        let mut data = Vec::with_capacity(string.sbytes() + 1);
         let mut buf = [0u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
         for code in codes {
             let len = neovm_value::emacs_char::char_string(code, &mut buf);
