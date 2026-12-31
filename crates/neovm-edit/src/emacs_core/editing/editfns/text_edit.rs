@@ -18,6 +18,7 @@ use crate::buffer::{
     TextMeasurement,
 };
 use neovm_value::error::Flow;
+use neovm_value::value::Value;
 
 /// How a deletion or replacement range is re-measured once its modification
 /// callbacks returned.
@@ -237,7 +238,7 @@ pub fn delete_text_range<H: crate::emacs_core::edit_host::EditHost>(
     host: &mut H,
     range: TextEditRange,
     deleted: DeletedText,
-) -> Result<Option<neovm_value::heap_types::LispString>, Flow> {
+) -> Result<Option<Value>, Flow> {
     let Some(prepared) = PendingTextEdit::new(range, RemeasureRule::DeleteRange).prepare(host)?
     else {
         return Ok(None);
@@ -259,12 +260,16 @@ pub fn delete_text_range<H: crate::emacs_core::edit_host::EditHost>(
             None => None,
         }
     };
+    let roots = host.save_specpdl_roots();
+    let text = text.map(|text| host.push_specpdl_root_slot(text));
     super::signal_after_text_change(host, crate::buffer::TextChange::deletion(deleted_range))?;
+    let text = text.map(|slot| host.specpdl_root_value(&slot));
+    host.restore_specpdl_roots(roots);
     Ok(match deleted {
         DeletedText::Discard => None,
-        DeletedText::Return => {
-            Some(text.unwrap_or_else(|| empty_buffer_string(&host.edit_and_vars().0.buffers)))
-        }
+        DeletedText::Return => Some(text.unwrap_or_else(|| {
+            Value::heap_string(empty_buffer_string(&host.edit_and_vars().0.buffers))
+        })),
     })
 }
 

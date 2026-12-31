@@ -152,13 +152,13 @@ pub fn undo_list_record_delete(
     beg: CharPos0,
     text: LispString,
     pt: CharPos0,
-) {
+) -> Option<Value> {
     // GNU `record_delete` (undo.c) returns early only for a disabled undo
     // list; it never tests the string's length, so a zero-length deletion
     // still conses `("" . POS)`.  See [`undo_list_record_insert`] for why an
     // empty record matters.
     if undo_list_is_disabled(undo_list) {
-        return;
+        return None;
     }
 
     let pos1 = beg.to_lisp().as_i64();
@@ -176,6 +176,7 @@ pub fn undo_list_record_delete(
     push_scratch_gc_root(entry);
     *undo_list = Value::cons(entry, *undo_list);
     restore_scratch_gc_roots(saved);
+    Some(text)
 }
 
 /// Record a marker adjustment immediately before a deletion record.

@@ -17,6 +17,7 @@ use crate::buffer::{
     TextInsertion, TextReplacement, TextTransposition,
 };
 use neovm_value::heap_types::LispString;
+use neovm_value::value::Value;
 
 /// Preserve only GNU's MODIFF, CHARS_MODIFF and SAVE_MODIFF. Actual content,
 /// property and cache revisions continue to advance during physical edits.
@@ -279,7 +280,7 @@ impl Buffer {
     pub(in crate::buffer) fn delete_and_extract_measured_region(
         &mut self,
         range: TextEditRange,
-    ) -> (MeasuredDeleteEdit, LispString) {
+    ) -> (MeasuredDeleteEdit, Value) {
         let plan = self.delete_text_plan_for_range_extracting(range, DeletionString::Wanted);
         let (edit_range, text) = self.execute_delete_text_plan_extracting(plan);
         (
@@ -727,7 +728,7 @@ impl BufferManager {
         &mut self,
         id: BufferId,
         range: TextEditRange,
-    ) -> Option<LispString> {
+    ) -> Option<Value> {
         if range.is_empty() {
             return None;
         }

@@ -1460,3 +1460,36 @@ fn undo_list_length(eval: &mut Context, name: &str) -> i64 {
         other => panic!("length returned {other:?}"),
     }
 }
+
+#[test]
+fn the_killed_text_is_the_string_in_the_undo_list_and_outlives_it() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(format "%S"
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert "abc def é gh")
+    (undo-boundary)
+    (let* ((extracted (delete-and-extract-region 2 5))
+           (shared (eq extracted (car (car buffer-undo-list)))))
+      (undo-boundary)
+      (let ((kill-ring nil))
+        (kill-region 5 8)
+        (setq shared (list shared (eq (car kill-ring) (car (car buffer-undo-list)))
+                           (car kill-ring))))
+      (add-hook 'after-change-functions
+                (lambda (&rest _)
+                  (setq buffer-undo-list nil)
+                  (garbage-collect))
+                nil t)
+      (list shared extracted (delete-and-extract-region 1 5)
+            (delete-and-extract-region 1 1) (buffer-string)))))"#,
+        )
+        .expect("delete-and-extract-region");
+    assert_eq!(
+        result.as_utf8_str(),
+        Some(r#"((t t " é ") "bc " "adef" "" "gh")"#)
+    );
+}

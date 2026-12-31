@@ -162,7 +162,7 @@ impl<'a> PreparedBufferEdit<'a> {
     }
 
     #[inline]
-    pub(crate) fn delete_and_extract(self) -> Option<LispString> {
+    pub(crate) fn delete_and_extract(self) -> Option<Value> {
         self.buffers
             .delete_and_extract_buffer_measured_region(self.buffer, self.range)
     }
@@ -288,11 +288,17 @@ impl Buffer {
         self.set_point_anchor_unchecked(state.point());
     }
 
-    pub(in crate::buffer) fn buffer_region_lisp_string(&self, range: EmacsByteRange) -> LispString {
-        let mut bytes = Vec::new();
-        self.text.copy_emacs_byte_range_to(range, &mut bytes);
-        let string = lisp_string_from_buffer_bytes(bytes, self.get_multibyte());
-        let props = self.text.text_props_slice_emacs_byte_range(range);
+    pub(in crate::buffer) fn buffer_region_lisp_string(&self, range: TextEditRange) -> LispString {
+        let bytes_range = range.byte_range();
+        // One spare slot keeps the constructor's trailing NUL from reallocating.
+        let mut bytes = Vec::with_capacity(bytes_range.len().get() + 1);
+        self.text.copy_emacs_byte_range_to(bytes_range, &mut bytes);
+        let string = if self.get_multibyte() {
+            LispString::from_emacs_bytes_with_chars(bytes, range.char_len().get())
+        } else {
+            LispString::from_unibyte(bytes)
+        };
+        let props = self.text.text_props_slice_emacs_byte_range(bytes_range);
         if props.is_empty() {
             string
         } else {
@@ -321,10 +327,7 @@ impl Buffer {
     ) -> DeleteTextPlan {
         let build = matches!(want, DeletionString::Wanted)
             || !undo::undo_list_is_disabled(&self.get_undo_list());
-        DeleteTextPlan::new(
-            range,
-            build.then(|| self.buffer_region_lisp_string(range.byte_range())),
-        )
+        DeleteTextPlan::new(range, build.then(|| self.buffer_region_lisp_string(range)))
     }
 
     /// Execute a fully measured insertion plan.  The replacement path uses
@@ -394,30 +397,30 @@ impl Buffer {
         &mut self,
         mut plan: DeleteTextPlan,
     ) -> TextEditRange {
-        self.commit_delete_text_plan(&mut plan, DeletionString::IfRecorded)
+        self.commit_delete_text_plan(&mut plan);
+        plan.range()
     }
 
-    /// Execute a delete plan and hand back its deleted text (present when
-    /// the plan was built with [`DeletionString::Wanted`] or undo recorded
-    /// it) -- GNU `del_range_2`'s `deletion`, which is both recorded and
-    /// returned from one `make_buffer_string_both`.
+    /// Execute a delete plan built with [`DeletionString::Wanted`] and hand
+    /// back its deleted text -- GNU `del_range_2`'s `deletion`: the string
+    /// that the undo list got, when it records.
     pub(in crate::buffer) fn execute_delete_text_plan_extracting(
         &mut self,
         mut plan: DeleteTextPlan,
-    ) -> (TextEditRange, Option<LispString>) {
-        let range = self.commit_delete_text_plan(&mut plan, DeletionString::Wanted);
-        (range, plan.take_deleted_text())
+    ) -> (TextEditRange, Option<Value>) {
+        let deleted = self
+            .commit_delete_text_plan(&mut plan)
+            .or_else(|| plan.take_deleted_text().map(Value::heap_string));
+        (plan.range(), deleted)
     }
 
-    fn commit_delete_text_plan(
-        &mut self,
-        plan: &mut DeleteTextPlan,
-        deletion_string: DeletionString,
-    ) -> TextEditRange {
+    /// Returns the deleted text when the undo list holds it now.
+    fn commit_delete_text_plan(&mut self, plan: &mut DeleteTextPlan) -> Option<Value> {
         let edit = plan.edit();
         if edit.is_empty() {
-            return edit.range();
+            return None;
         }
+        let mut recorded = None;
 
         // GNU `record_delete` (undo.c) runs `record_point` FIRST, then the
         // marker adjustments, then conses the deletion, so the point entry
@@ -433,12 +436,10 @@ impl Buffer {
                 undo::undo_list_record_marker_adjustment(&mut ul, marker, adjustment);
             }
             // If undo became enabled after preparation, capture the text now.
-            let deleted = match deletion_string {
-                DeletionString::IfRecorded => plan.take_deleted_text(),
-                DeletionString::Wanted => plan.deleted_text().cloned(),
-            }
-            .unwrap_or_else(|| self.buffer_region_lisp_string(plan.range().byte_range()));
-            undo::undo_list_record_delete(
+            let deleted = plan
+                .take_deleted_text()
+                .unwrap_or_else(|| self.buffer_region_lisp_string(plan.range()));
+            recorded = undo::undo_list_record_delete(
                 &mut ul,
                 plan.range().char_start(),
                 deleted,
@@ -449,7 +450,7 @@ impl Buffer {
 
         self.text.delete_measured_range(plan.range());
         self.apply_byte_delete_side_effects(edit, DeleteSideEffectPolicy::current_buffer());
-        plan.range()
+        recorded
     }
 
     /// Execute a fully measured replacement plan.
@@ -584,7 +585,7 @@ impl Buffer {
         // GNU reads `deletion` and tests point before it touches the gap, so
         // both see the pre-edit buffer.
         let old_point = self.point_anchor();
-        let deleted_text = self.buffer_region_lisp_string(old_range.byte_range());
+        let deleted_text = self.buffer_region_lisp_string(old_range);
 
         // GNU `replace_range` (insdel.c:1638-1639) records the insertion
         // first, so the `record_point` prologue runs for the *insertion's*
@@ -640,7 +641,7 @@ impl Buffer {
             self.text
                 .prepare_casify_properties(old_range.char_start(), expansions, properties)?;
         let old_point = self.point_anchor();
-        let deleted_text = self.buffer_region_lisp_string(old_range.byte_range());
+        let deleted_text = self.buffer_region_lisp_string(old_range);
 
         self.undo_prepare_change(old_range.char_start());
         let mut ul = self.get_undo_list();
@@ -945,7 +946,7 @@ impl Buffer {
     ) {
         let first = transposition.first();
         let second = transposition.second();
-        let old_span = self.buffer_region_lisp_string(transposition.byte_span());
+        let old_span = self.buffer_region_lisp_string(transposition.span_edit_range());
 
         self.undo_prepare_change(first.char_start());
         let mut undo_list = self.get_undo_list();
@@ -972,13 +973,13 @@ impl Buffer {
                 record_change(
                     &mut undo_list,
                     first.char_start(),
-                    self.buffer_region_lisp_string(first.byte_range()),
+                    self.buffer_region_lisp_string(first),
                     self.point_char_pos(),
                 );
                 record_change(
                     &mut undo_list,
                     second.char_start(),
-                    self.buffer_region_lisp_string(second.byte_range()),
+                    self.buffer_region_lisp_string(second),
                     self.point_char_pos(),
                 );
             }
@@ -1992,10 +1993,6 @@ impl DeleteTextPlan {
 
     pub(in crate::buffer) const fn range(&self) -> TextEditRange {
         self.edit.range()
-    }
-
-    pub(in crate::buffer) fn deleted_text(&self) -> Option<&LispString> {
-        self.deleted_text.as_ref()
     }
 
     pub(in crate::buffer) fn take_deleted_text(&mut self) -> Option<LispString> {

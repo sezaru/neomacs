@@ -3015,7 +3015,7 @@ pub fn builtin_delete_and_extract_region<H: crate::emacs_core::edit_host::EditHo
     // hooks, and it is the same string `record_delete` gets -- one
     // `make_buffer_string_both`, not a substring plus a second copy for undo.
     Ok(delete_text_range(host, delete_range, DeletedText::Return)?
-        .map_or_else(|| Value::string(""), Value::heap_string))
+        .unwrap_or_else(|| Value::string("")))
 }
 
 /// `(erase-buffer)` — delete all text and remove any narrowing restriction.
