@@ -59,6 +59,8 @@ enum ClientError {
     GnuFatal(String),
     /// Neomacs diagnostics keep the historical `*ERROR*:` prefix.
     Message(String),
+    /// The server's own words are out already: exit 1 without more.
+    Reported,
 }
 
 impl From<String> for ClientError {
@@ -260,6 +262,7 @@ fn main() {
             eprintln!("*ERROR*: {message}");
             1
         }
+        Err(ClientError::Reported) => 1,
     };
     process::exit(code);
 }
@@ -619,6 +622,12 @@ fn run_tcp_client(prog: &str, options: Options, server_file: &str) -> Result<(),
                 .write_all(&request)
                 .map_err(|err| format!("failed to send request to server: {err}"))?;
         }
+        announce_waiting(
+            &options,
+            &attempt,
+            &mut io::stdout().lock(),
+            &mut skip_line_feed,
+        );
         match read_responses(
             &mut stream,
             &options,
@@ -628,6 +637,7 @@ fn run_tcp_client(prog: &str, options: Options, server_file: &str) -> Result<(),
             &mut skip_line_feed,
         )? {
             ReplyOutcome::Done => return Ok(()),
+            ReplyOutcome::Failed => return Err(ClientError::Reported),
             ReplyOutcome::WindowSystemUnsupported => retry = Some(FrameTransport::Tty),
         }
     }
@@ -1023,6 +1033,8 @@ impl ReplyWatch {
 enum ReplyOutcome {
     /// The request ran to completion.
     Done,
+    /// The server sent an error, which has been shown.
+    Failed,
     /// The server could not open a window-system frame and kept the
     /// connection open for a retry on this client's terminal — GNU's
     /// `-window-system-unsupported` token (`emacsclient.c:2275-2295`).
@@ -1031,6 +1043,21 @@ enum ReplyOutcome {
 
 fn stdout_allows_final_line_feed() -> bool {
     platform::stdout_allows_final_line_feed()
+}
+
+/// GNU says so when the client stays until the server lets it go.
+fn announce_waiting(
+    options: &Options,
+    attempt: &AttemptPlan,
+    out: &mut impl Write,
+    skip_line_feed: &mut bool,
+) {
+    let waits = !options.eval && attempt.transport != FrameTransport::Tty && !attempt.nowait;
+    if waits && !options.quiet && stdout_allows_final_line_feed() {
+        let _ = write!(out, "Waiting for Emacs...");
+        *skip_line_feed = false;
+    }
+    let _ = out.flush();
 }
 
 fn read_responses(
@@ -1097,7 +1124,7 @@ fn read_responses(
             if !*skip_line_feed {
                 let _ = writeln!(out);
             }
-            let _ = writeln!(err, "*ERROR*: {value}");
+            let _ = write!(err, "*ERROR*: {value}");
             if !value.is_empty() {
                 *skip_line_feed = value.ends_with('\n');
             }
@@ -1129,11 +1156,11 @@ fn read_responses(
         let _ = writeln!(out);
     }
 
-    if ok {
-        Ok(ReplyOutcome::Done)
+    Ok(if ok {
+        ReplyOutcome::Done
     } else {
-        Err("server reported an error".to_string())
-    }
+        ReplyOutcome::Failed
+    })
 }
 
 /// Split an alternate-editor command exactly as GNU's `fail()` does

@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    ClientError, FrameTransport, Options, ReplyOutcome, TtyIdentity, build_request,
-    effective_display, fail_or_alternate, quote_bytes, read_responses, resolve_attempt,
+    ClientError, FrameTransport, Options, ReplyOutcome, TtyIdentity, announce_waiting,
+    build_request, effective_display, fail_or_alternate, quote_bytes, read_responses,
+    resolve_attempt,
 };
 
 #[path = "../../../client_daemon.rs"]
@@ -115,6 +116,12 @@ pub(crate) fn run_default_client(prog: &str, options: Options) -> Result<(), Cli
                 .write_all(&plan.request)
                 .map_err(|err| format!("failed to send request to server: {err}"))?;
         }
+        announce_waiting(
+            &options,
+            &attempt,
+            &mut io::stdout().lock(),
+            &mut skip_line_feed,
+        );
         match read_responses(
             &mut stream,
             &options,
@@ -124,6 +131,7 @@ pub(crate) fn run_default_client(prog: &str, options: Options) -> Result<(), Cli
             &mut skip_line_feed,
         )? {
             ReplyOutcome::Done => return Ok(()),
+            ReplyOutcome::Failed => return Err(ClientError::Reported),
             // Retry on this terminal, on the same connection the server kept
             // open for it (GNU `nowait = false; tty = true; goto retry`).
             ReplyOutcome::WindowSystemUnsupported => retry = Some(FrameTransport::Tty),

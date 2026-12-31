@@ -120,3 +120,38 @@ fn a_missing_terminal_is_fatal_only_for_a_tty_request() {
     let request = String::from_utf8_lossy(&plan.request);
     assert!(!request.contains("-tty "), "{request}");
 }
+
+fn waiting_notice(args: &[&str]) -> String {
+    let options = options(args);
+    let attempt = resolve_attempt(&options, true, None);
+    let mut out = Vec::new();
+    let mut skip_line_feed = true;
+    announce_waiting(&options, &attempt, &mut out, &mut skip_line_feed);
+    assert_eq!(skip_line_feed, out.is_empty(), "{args:?}");
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_client_that_stays_says_it_waits() {
+    if !stdout_allows_final_line_feed() {
+        return;
+    }
+    assert_eq!(waiting_notice(&["FILE"]), "Waiting for Emacs...");
+    assert_eq!(waiting_notice(&["-c"]), "Waiting for Emacs...");
+    for args in [
+        &["-n", "FILE"][..],
+        &["-q", "FILE"],
+        &["-t"],
+        &["-e", "(+ 1 2)"],
+    ] {
+        assert_eq!(waiting_notice(args), "", "{args:?}");
+    }
+}
+
+#[test]
+fn an_error_of_the_server_is_shown_once_and_fails_the_client() {
+    let (outcome, _out, err) =
+        read_script([Step::Data(b"-error Wrong&_type\n")], &["-e", "(car 5)"]);
+    assert_eq!(outcome.unwrap(), ReplyOutcome::Failed);
+    assert_eq!(err, "*ERROR*: Wrong type");
+}
