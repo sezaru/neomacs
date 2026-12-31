@@ -370,6 +370,11 @@ impl<'a> DisplayRowLispStringSourceRenderRequest<'a> {
         self
     }
 
+    pub(crate) fn with_frame_cell_px(mut self, cell: (f32, f32)) -> Self {
+        self.row_request = self.row_request.with_frame_cell_px(cell);
+        self
+    }
+
     fn with_tty_glyphless_char_display(
         mut self,
         display: crate::neovm_bridge::TtyGlyphlessCharDisplay,
@@ -580,6 +585,7 @@ struct DisplayRowRenderPlan<'a> {
     base_face: &'a ResolvedFace,
     role: GlyphRowRole,
     chrome_text_area_left_px: f32,
+    frame_cell_px: Option<(f32, f32)>,
     symbol_values: std::collections::HashMap<String, Value>,
     image_scale_environment: ImageScaleEnvironment,
     line_wrap: DisplayRowLineWrap,
@@ -596,6 +602,7 @@ pub(crate) struct DisplayRowSourceRenderRequest<'a> {
     base_face: &'a ResolvedFace,
     role: GlyphRowRole,
     chrome_text_area_left_px: f32,
+    frame_cell_px: Option<(f32, f32)>,
     symbol_values: std::collections::HashMap<String, Value>,
     image_scale_environment: ImageScaleEnvironment,
     /// See [`DisplayRowLineWrap`]: the wrapping method of the row this request
@@ -624,6 +631,7 @@ impl<'a> DisplayRowSourceRenderRequest<'a> {
             base_face,
             role,
             chrome_text_area_left_px: 0.0,
+            frame_cell_px: None,
             symbol_values: std::collections::HashMap::new(),
             image_scale_environment: ImageScaleEnvironment::default(),
             line_wrap,
@@ -657,6 +665,7 @@ impl<'a> DisplayRowSourceRenderRequest<'a> {
             base_face,
             role,
             chrome_text_area_left_px: 0.0,
+            frame_cell_px: None,
             symbol_values,
             image_scale_environment,
             line_wrap,
@@ -739,6 +748,13 @@ impl<'a> DisplayRowSourceRenderRequest<'a> {
 
     pub(crate) fn with_chrome_text_area_left_px(mut self, text_area_left_px: f32) -> Self {
         self.chrome_text_area_left_px = text_area_left_px.max(0.0);
+        self
+    }
+
+    /// Numbers in a `space` display property count columns and lines of the
+    /// frame, not of the face that the row has.
+    pub(crate) fn with_frame_cell_px(mut self, cell: (f32, f32)) -> Self {
+        self.frame_cell_px = Some(cell);
         self
     }
 
@@ -928,6 +944,7 @@ impl<'a> DisplayRowSourceRenderRequest<'a> {
             base_face: self.base_face,
             role: self.role,
             chrome_text_area_left_px: self.chrome_text_area_left_px,
+            frame_cell_px: self.frame_cell_px,
             symbol_values: self.symbol_values,
             image_scale_environment: self.image_scale_environment,
             line_wrap: self.line_wrap,
@@ -1224,6 +1241,7 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
             base_face,
             role,
             chrome_text_area_left_px,
+            frame_cell_px,
             symbol_values,
             image_scale_environment,
             line_wrap,
@@ -1271,6 +1289,10 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
             GlyphRowRole::ModeLine | GlyphRowRole::HeaderLine | GlyphRowRole::TabLine
         ) {
             pixel_calc.text_area_left = f64::from(chrome_text_area_left_px.max(0.0));
+        }
+        if let Some((column_width, line_height)) = frame_cell_px {
+            pixel_calc.frame_column_width = f64::from(column_width.max(1.0));
+            pixel_calc.frame_line_height = f64::from(line_height.max(1.0));
         }
         let row_ascent = if geometry.height() < row_face.metrics.line_height_px() {
             geometry.ascent().max(0.0).min(geometry.height().max(0.0))
@@ -1706,6 +1728,28 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
         } else {
             None
         };
+        if matches!(
+            role,
+            GlyphRowRole::ModeLine | GlyphRowRole::HeaderLine | GlyphRowRole::TabLine
+        ) && position.x_px() < render_bounds.max_x().to_f32()
+        {
+            // GNU `display_mode_line` fills the rest of the line with spaces,
+            // which count for its height.
+            let mut measurer = DisplayRowGlyphMeasurer::with_mode(
+                &row_faces,
+                face_realizer.font_metrics_service_mut(),
+                char_width,
+                self.measurement_mode,
+                self.overline_margin,
+            );
+            if let Some(space) = builder::DisplayGlyphMeasurer::glyph_vertical_metrics_px(
+                &mut measurer,
+                ' ',
+                default_row_face_id,
+            ) {
+                space.include_in_row(row);
+            }
+        }
         let progress_height = if row.height_px > 0.0 {
             row.height_px
         } else {

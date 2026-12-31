@@ -288,7 +288,7 @@ fn classify_display_property_parses_space_width_height_and_ascent() {
         Some(DisplayReplacementProperty::Stretch(ParsedDisplaySpace {
             width: ParsedDisplaySpaceWidth::Length(DisplayLength::Em(3.0)),
             height: Some(DisplayLength::Em(2.0)),
-            ascent: Some(DisplayLength::Em(50.0)),
+            ascent: Some(DisplayLength::PercentOfHeight(50.0)),
         }))
     );
 }

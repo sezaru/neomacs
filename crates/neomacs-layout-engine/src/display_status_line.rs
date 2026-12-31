@@ -475,6 +475,8 @@ pub(crate) struct WindowChromeDisplayRowRequest<'face> {
     pub(crate) output: ChromeRowOutput,
     pub(crate) bounds: Rect,
     pub(crate) text_area_left_px: f32,
+    /// Width of a column and height of a line of the frame.
+    pub(crate) frame_cell_px: (f32, f32),
     pub(crate) metrics: DisplayRowFallbackMetrics,
     pub(crate) tab_policy: DisplayTabPolicy,
     pub(crate) base_face: &'face ResolvedFace,
@@ -792,6 +794,7 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                             self.tab_line_height,
                         ),
                         text_area_left_px,
+                        frame_cell_px: (params.char_width, params.char_height),
                         metrics: self.metrics,
                         tab_policy: chrome_tab_policy,
                         base_face: self
@@ -853,6 +856,7 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                             self.header_line_height,
                         ),
                         text_area_left_px,
+                        frame_cell_px: (params.char_width, params.char_height),
                         metrics: self.metrics,
                         tab_policy: chrome_tab_policy,
                         base_face: self.header_line_face.expect(
@@ -936,6 +940,7 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                             self.mode_line_height,
                         ),
                         text_area_left_px,
+                        frame_cell_px: (params.char_width, params.char_height),
                         metrics: self.metrics,
                         tab_policy: chrome_tab_policy,
                         base_face: self.mode_line_face.expect(
@@ -1334,6 +1339,7 @@ impl<'face> WindowChromeDisplayRowRequest<'face> {
             output: self.output,
             bounds: self.bounds,
             text_area_left_px: self.text_area_left_px,
+            frame_cell_px: self.frame_cell_px,
             metrics: self.metrics,
             tab_policy: self.tab_policy,
             base_face,
@@ -1427,6 +1433,7 @@ impl<'face> WindowChromeDisplayRowRequest<'face> {
             .into_render_request(face_ids)
             .with_append_start_policy(DisplayRowAppendStartPolicy::ExactIntegerFreshChrome)
             .with_chrome_text_area_left_px(self.text_area_left_px)
+            .with_frame_cell_px(self.frame_cell_px)
             .with_composition_source(
                 crate::display_source::LispStringCompositionSource::FormattedRegions(
                     composition_regions,

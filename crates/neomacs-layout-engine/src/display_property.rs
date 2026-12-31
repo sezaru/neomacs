@@ -669,6 +669,7 @@ fn parse_display_space(value: Value) -> Option<ParsedDisplaySpace> {
     let items = list_to_vec(&value)?;
     let mut width = None;
     let mut height = None;
+    let mut relative_height = None;
     let mut ascent = None;
     let mut i = 1usize;
     while i + 1 < items.len() {
@@ -695,11 +696,21 @@ fn parse_display_space(value: Value) -> Option<ParsedDisplaySpace> {
                     width = Some(ParsedDisplaySpaceWidth::AlignTo(val));
                 }
             }
-            Some(DisplaySpaceKey::Height | DisplaySpaceKey::RelativeHeight) => {
+            Some(DisplaySpaceKey::Height) => {
                 height = parse_display_length(val);
             }
+            Some(DisplaySpaceKey::RelativeHeight) => {
+                relative_height = lisp_number(val)
+                    .filter(|factor| *factor > 0.0)
+                    .map(DisplayLength::FontHeights);
+            }
             Some(DisplaySpaceKey::Ascent) => {
-                ascent = parse_display_length(val);
+                ascent = match lisp_number(val) {
+                    Some(percent) if percent > 0.0 && percent <= 100.0 => {
+                        Some(DisplayLength::PercentOfHeight(percent))
+                    }
+                    _ => parse_display_length(val),
+                };
             }
             None => {}
         }
@@ -708,7 +719,7 @@ fn parse_display_space(value: Value) -> Option<ParsedDisplaySpace> {
 
     Some(ParsedDisplaySpace {
         width: width.unwrap_or(ParsedDisplaySpaceWidth::Length(DisplayLength::Em(1.0))),
-        height,
+        height: height.or(relative_height),
         ascent,
     })
 }

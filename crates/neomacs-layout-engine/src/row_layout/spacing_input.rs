@@ -19,7 +19,9 @@ impl ResolvedLength {
         match length {
             DisplayLength::Pixels(value) => Some(Self::Pixels(*value)),
             DisplayLength::Em(value) => Some(Self::Em(*value)),
-            DisplayLength::Expr(_) => None,
+            DisplayLength::FontHeights(_)
+            | DisplayLength::PercentOfHeight(_)
+            | DisplayLength::Expr(_) => None,
         }
     }
 

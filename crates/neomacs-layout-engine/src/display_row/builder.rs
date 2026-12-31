@@ -4697,6 +4697,58 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             .unwrap_or(fallback)
     }
 
+    /// Height and ascent of a space that has a height or an ascent of its own
+    /// (GNU `produce_stretch_glyph`). On a terminal it is always one line high.
+    fn stretch_vertical_lengths(
+        &mut self,
+        stretch: &DisplayStretch,
+        face_id: FaceId,
+    ) -> Option<(f32, f32)> {
+        if stretch.height.is_none() && stretch.ascent.is_none() {
+            return None;
+        }
+        if let (Some(DisplayLength::Pixels(height)), ascent) = (&stretch.height, &stretch.ascent) {
+            match ascent {
+                None => return Some((*height, 0.0)),
+                Some(DisplayLength::Pixels(ascent)) => return Some((*height, *ascent)),
+                Some(_) => {}
+            }
+        }
+        if self.glyph_measurer.as_deref().is_some_and(|measurer| {
+            measurer.display_geometry_backend() == DisplayGeometryBackend::TerminalCells
+        }) {
+            return None;
+        }
+        let font = self
+            .glyph_measurer
+            .as_deref_mut()
+            .and_then(|measurer| measurer.face_vertical_metrics_px(face_id))
+            .filter(|font| font.height_px > 0.0)
+            .unwrap_or_else(|| {
+                DisplayRowVerticalMetrics::new(
+                    self.layout.height_px.max(1.0),
+                    self.layout.ascent_px,
+                )
+            });
+        let height = match &stretch.height {
+            Some(DisplayLength::FontHeights(factor)) => Some((factor * font.height_px).trunc()),
+            Some(length) => self
+                .length_pixels(length, PixelCalcAxis::Vertical, face_id)
+                .map(f32::trunc),
+            None => None,
+        }
+        .unwrap_or(font.height_px);
+        let ascent = match &stretch.ascent {
+            Some(DisplayLength::PercentOfHeight(percent)) => Some(height * percent / 100.0),
+            Some(length) => self
+                .length_pixels(length, PixelCalcAxis::Vertical, face_id)
+                .map(|ascent| ascent.min(height)),
+            None => None,
+        }
+        .unwrap_or(height * font.ascent_px / font.height_px);
+        Some((height, ascent.trunc()))
+    }
+
     fn push_stretch(
         &mut self,
         stretch: DisplayStretch,
@@ -4714,37 +4766,18 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         if pixel_width <= 0.0 {
             return None;
         }
-        let explicit_height = stretch.height.as_ref().and_then(|length| {
-            self.length_pixels(
-                length,
-                self.layout.height_px,
-                PixelCalcAxis::Vertical,
-                face_id,
-            )
-        });
+        let vertical = self.stretch_vertical_lengths(&stretch, face_id);
         // GNU `produce_stretch_glyph` (`src/xdisp.c:32970, 32994-33000`):
         // an explicit `:height 0` stretch appends no glyph (`height > 0` fails),
         // yet advances `it->current_x` by `pixel_width` without contributing
         // the active face's height.
-        if explicit_height.is_some_and(|height| height <= 0.0) {
+        if vertical.is_some_and(|(height, _)| height <= 0.0) {
             return Some(DisplayRowWriteMetrics {
                 width_px: pixel_width,
                 width_cols: usize::from(width_cols.max(1)),
             });
         }
-        let pixel_height = explicit_height.unwrap_or(0.0);
-        let pixel_ascent = stretch
-            .ascent
-            .as_ref()
-            .and_then(|length| {
-                self.length_pixels(
-                    length,
-                    self.layout.ascent_px,
-                    PixelCalcAxis::Vertical,
-                    face_id,
-                )
-            })
-            .unwrap_or(0.0);
+        let (pixel_height, pixel_ascent) = vertical.unwrap_or((0.0, 0.0));
         let provenance = self.resolve_item_provenance(span);
 
         glyph_row_writer::push_stretch_to_area(
@@ -4959,12 +4992,7 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
     ) -> Option<(u16, f32)> {
         match width {
             DisplayStretchWidth::Length(length) => {
-                let pixels = self.length_pixels(
-                    length,
-                    self.layout.char_width_px,
-                    PixelCalcAxis::Horizontal,
-                    face_id,
-                )?;
+                let pixels = self.length_pixels(length, PixelCalcAxis::Horizontal, face_id)?;
                 let cols = (pixels / self.layout.char_width_px.max(1.0))
                     .ceil()
                     .max(1.0) as u16;
@@ -5137,18 +5165,22 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
     fn length_pixels(
         &mut self,
         length: &DisplayLength,
-        em_px: f32,
         axis: PixelCalcAxis,
         face_id: FaceId,
     ) -> Option<f32> {
         match length {
             DisplayLength::Pixels(px) => Some(*px),
-            DisplayLength::Em(em) => Some(*em * em_px.max(1.0)),
+            DisplayLength::Em(em) => {
+                let unit = if axis.is_horizontal() {
+                    self.layout.pixel_calc.frame_column_width
+                } else {
+                    self.layout.pixel_calc.frame_line_height
+                };
+                Some(*em * unit.max(1.0) as f32)
+            }
+            DisplayLength::FontHeights(_) | DisplayLength::PercentOfHeight(_) => None,
             // `:width`/`:height` arithmetic forms route through the single
-            // GNU-faithful evaluator. `em_px` (the caller's base unit) is the
-            // frame column/line size in the pixel-calc context already, so the
-            // authority scales bare numbers consistently with the explicit
-            // `Em` arm above.
+            // GNU-faithful evaluator, with the same units as above.
             DisplayLength::Expr(prop) => {
                 let pixel_calc = self.pixel_calc_for_space_spec(prop, face_id)?;
                 calc_pixel_width_or_height(&pixel_calc, prop, axis.is_horizontal(), None)

@@ -5,10 +5,10 @@ use neovm_core::window::WindowLayoutQueryOutcome as Outcome;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-struct Screen {
-    eval: Context,
-    frame: neovm_core::window::FrameId,
-    engine: Rc<RefCell<LayoutEngine>>,
+pub(super) struct Screen {
+    pub(super) eval: Context,
+    pub(super) frame: neovm_core::window::FrameId,
+    pub(super) engine: Rc<RefCell<LayoutEngine>>,
     column: i64,
 }
 
@@ -28,7 +28,7 @@ impl Screen {
         screen
     }
 
-    fn framed(text: &str, width: u32) -> Self {
+    pub(super) fn framed(text: &str, width: u32) -> Self {
         let (mut eval, frame, _, _) = incr_editing_frame(text, width, 320);
         realize_test_gui_frame(&mut eval, frame);
         eval.set_variable("noninteractive", Value::NIL);
@@ -64,16 +64,16 @@ impl Screen {
         screen
     }
 
-    fn lisp(&mut self, form: &str) -> String {
+    pub(super) fn lisp(&mut self, form: &str) -> String {
         let value = self.eval.eval_str(form).expect(form);
         neovm_core::emacs_core::print::print_value(&value)
     }
 
-    fn number(&mut self, form: &str) -> i64 {
+    pub(super) fn number(&mut self, form: &str) -> i64 {
         self.lisp(form).parse().expect(form)
     }
 
-    fn redisplay(&mut self) {
+    pub(super) fn redisplay(&mut self) {
         self.engine
             .borrow_mut()
             .layout_frame_rust(&mut self.eval, self.frame);

@@ -42541,6 +42541,8 @@ mod mini_scroll_sites;
 #[path = "live_viewport_source_bound_engine_test.rs"]
 mod live_viewport_source_bound_tests;
 
+#[path = "chrome_space_test.rs"]
+mod chrome_space_test;
 #[path = "edits_below_window_test.rs"]
 mod edits_below_window_test;
 #[path = "frame_session_test.rs"]

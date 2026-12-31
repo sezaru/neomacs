@@ -1318,6 +1318,10 @@ fn is_non_ignorable_format_control(cp: u32) -> bool {
 pub(crate) enum DisplayLength {
     Pixels(f32),
     Em(f32),
+    /// `:relative-height`: a multiple of the height of the face's font.
+    FontHeights(f32),
+    /// `:ascent` from 0 to 100: a part of the height of the space.
+    PercentOfHeight(f32),
     /// A `(space :width/:height/:ascent …)` operand kept verbatim as Lisp.
     ///
     /// GNU stores the property object and evaluates it with
