@@ -193,3 +193,52 @@ fn a_message_is_laid_out_when_it_does_not_follow_from_the_last_one() {
         }
     }
 }
+
+#[test]
+fn a_message_fits_the_frame_that_showed_a_taller_mini_window() {
+    use super::FrameLayoutAttempt;
+    use neomacs_display_protocol::SealedFramePresentation;
+
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_variable("noninteractive", Value::NIL);
+    eval.set_variable("inhibit-redisplay", Value::NIL);
+    eval.set_variable("resize-mini-windows", Value::T);
+    let frame = test_frame(&mut eval, true);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+    super::realize_test_gui_frame(&mut eval, frame);
+    let engine = Rc::new(RefCell::new(engine));
+    let shown = Rc::new(RefCell::new(None));
+    let (preparing, seen) = (Rc::clone(&engine), Rc::clone(&shown));
+    eval.redisplay_fn = Some(neovm_core::emacs_core::eval::redisplay_painting(|_| {}));
+    eval.redisplay_prepare_fn = Some(Box::new(move |eval, request| {
+        let mut engine = preparing.borrow_mut();
+        let result = engine.prepare_minibuffer_geometry(eval, request);
+        *seen.borrow_mut() = engine.take_mini_window_update();
+        result
+    }));
+
+    eval.eval_str("(message \"A\\nB\\nC\\nD\")").unwrap();
+    let attempt = engine
+        .borrow_mut()
+        .redisplay_frame_attempt(&mut eval, frame);
+    let FrameLayoutAttempt::Prepared(mut on_screen) = attempt else {
+        panic!("the frame was not laid out");
+    };
+    let mini = |frame: &SealedFramePresentation| {
+        let mut infos = frame.state().window_infos.iter();
+        infos.find(|info| info.is_minibuffer).unwrap().bounds
+    };
+    let tall = mini(&on_screen);
+
+    // The end of a minibuffer session does this, and nothing is laid out yet.
+    let live = eval.frame_manager_mut().get_mut(frame).unwrap();
+    live.shrink_mini_window();
+    eval.eval_str("(message \"A\")").unwrap();
+    let update = shown.take().expect("the message is shown at once");
+    assert!(on_screen.update_mini_window(&update, true));
+    let short = mini(&on_screen);
+    assert!(short.height < tall.height, "{short:?} {tall:?}");
+    assert_eq!(short.bottom(), tall.bottom());
+    SealedFramePresentation::seal(on_screen.into_state()).unwrap();
+}

@@ -967,6 +967,33 @@ impl Default for PresentedHitIndex {
 }
 
 impl PresentedHitIndex {
+    /// Give WINDOW the regions that it has after it became smaller. Its edges
+    /// and strings answer again when the frame is laid out.
+    pub(crate) fn shorten_window(
+        &mut self,
+        window: DisplayWindowId,
+        regions: &crate::frame_glyphs::PresentedWindowRegions,
+    ) {
+        self.regions.retain_mut(|region| {
+            if region.window != Some(window) {
+                return true;
+            }
+            let Some(bounds) = regions
+                .region(region.kind)
+                .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+                .and_then(|rect| FrameRect::new(rect.x, rect.y, rect.width, rect.height).ok())
+            else {
+                return false;
+            };
+            region.bounds = bounds;
+            true
+        });
+        self.resize_handles.retain(|handle| handle.window != window);
+        self.string_positions
+            .retain(|position| position.window != window);
+        let _ = self.nontext_buckets.take();
+    }
+
     /// Build once for this immutable owner's current primary vectors. Only
     /// query paths (and private query-count tests) call this; stale public
     /// queries return before reaching it. Structural readers stay cold.

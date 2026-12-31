@@ -145,6 +145,109 @@ fn a_mini_window_that_became_shorter_keeps_its_bottom() {
 }
 
 #[test]
+fn the_regions_of_a_window_that_became_shorter_follow_its_rows() {
+    use crate::frame_glyphs::{PresentedCellOrigin, PresentedWindowRegions, WindowInfo};
+    use crate::presented_pointer::{PresentedResizeAxis, PresentedResizeEdge};
+    use crate::{
+        FrameRect, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,
+        PresentedResizeHandle, PresentedTextPosition,
+    };
+
+    let id = DisplayWindowId::new(MINI);
+    let rect = |rect: Rect| FrameRect::new(rect.x, rect.y, rect.width, rect.height).unwrap();
+    let mut frame = frame();
+    let outer = frame.window_matrices[1].pixel_bounds;
+    let text = Rect::new(8.0, outer.y, 624.0, outer.height);
+    let fringe = |x: f32| Rect::new(x, outer.y, 8.0, outer.height);
+    frame.window_matrices[1].text_pixel_bounds = text;
+    let regions = PresentedWindowRegions {
+        outer,
+        text_body: text,
+        left_fringe: Some(fringe(0.0)),
+        right_fringe: Some(fringe(632.0)),
+        ..PresentedWindowRegions::default()
+    };
+    frame.window_infos.push(WindowInfo {
+        window_id: id,
+        buffer_id: 1,
+        window_start: 1,
+        window_end: 1,
+        buffer_size: 1,
+        buffer_modiff: crate::presentation_origin::BufferModiff::default(),
+        bounds: outer,
+        geometry: PresentedWindowGeometry::Complete {
+            cell_origin: PresentedCellOrigin::default(),
+            regions,
+        },
+        line_number_field: None,
+        mode_line_height: 0.0,
+        header_line_height: 0.0,
+        tab_line_height: 0.0,
+        selected: true,
+        is_minibuffer: true,
+        char_height: 16.0,
+        buffer_name: String::new(),
+        buffer_file_name: String::new(),
+        modified: false,
+    });
+    let kinds = [
+        PresentedRegionKind::TextBody,
+        PresentedRegionKind::LeftFringe,
+        PresentedRegionKind::RightFringe,
+    ];
+    frame.presented_hit_index = PresentedHitIndex::from_parts(
+        frame.presentation_id,
+        kinds
+            .iter()
+            .map(|&kind| {
+                PresentedHitRegion::new(Some(id), kind, rect(regions.region(kind).unwrap()), 0)
+            })
+            .collect(),
+        vec![PresentedTextPosition::new(
+            id,
+            FrameRect::new(8.0, outer.y, 8.0, 16.0).unwrap(),
+            1,
+            0,
+            0,
+        )],
+    )
+    .and_then(|index| {
+        index.with_resize_handles(vec![PresentedResizeHandle::new(
+            id,
+            PresentedResizeAxis::Vertical,
+            PresentedResizeEdge::Leading,
+            FrameRect::new(0.0, outer.y, 640.0, 4.0).unwrap(),
+        )])
+    })
+    .unwrap();
+    frame.validate_spatial_projections().unwrap();
+
+    let shorter = Rect::new(0.0, 368.0, 640.0, 16.0);
+    let mut update = update(shorter, vec![row("new", 0.0, 40)], 0);
+    update.entry.text_pixel_bounds = Rect::new(8.0, 368.0, 624.0, 16.0);
+    assert!(frame.replace_mini_window(&update, true));
+
+    frame.validate_spatial_projections().unwrap();
+    assert_eq!(frame.window_infos[0].bounds, shorter);
+    let shown: Vec<_> = frame
+        .presented_hit_index
+        .regions()
+        .iter()
+        .map(|region| (region.kind(), region.bounds()))
+        .collect();
+    let expected = |x, width| FrameRect::new(x, 368.0, width, 16.0).unwrap();
+    assert_eq!(
+        shown,
+        [
+            (kinds[0], expected(8.0, 624.0)),
+            (kinds[1], expected(0.0, 8.0)),
+            (kinds[2], expected(632.0, 8.0)),
+        ]
+    );
+    assert!(frame.presented_hit_index.resize_handles().is_empty());
+}
+
+#[test]
 fn a_long_message_begins_with_the_first_row_that_fits() {
     let mut frame = frame();
     let bounds = frame.window_matrices[1].pixel_bounds;

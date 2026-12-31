@@ -1171,6 +1171,63 @@ impl BufferViewportRegion {
 }
 
 impl PresentedWindowRegions {
+    /// Where the region of KIND is, if a window has such regions at all and
+    /// this one shows it.
+    #[must_use]
+    pub fn region(&self, kind: crate::PresentedRegionKind) -> Option<Rect> {
+        use crate::PresentedRegionKind as Kind;
+        match kind {
+            Kind::TextBody => Some(self.text_body),
+            Kind::LeftMargin => self.left_margin,
+            Kind::RightMargin => self.right_margin,
+            Kind::LeftFringe => self.left_fringe,
+            Kind::RightFringe => self.right_fringe,
+            Kind::LeftScrollBar => self.left_scroll_bar,
+            Kind::RightScrollBar => self.right_scroll_bar,
+            Kind::HorizontalScrollBar => self.horizontal_scroll_bar,
+            Kind::TabLine => self.tab_line,
+            Kind::HeaderLine => self.header_line,
+            Kind::ModeLine => self.mode_line,
+            Kind::RightDivider => self.right_divider,
+            Kind::BottomDivider => self.bottom_divider,
+            Kind::MenuBar | Kind::ToolBar | Kind::CompactBar | Kind::TabBar => None,
+        }
+    }
+
+    /// The regions after the top of the window has moved down, so that it
+    /// covers OUTER and its text TEXT_BODY.
+    #[must_use]
+    pub(crate) fn shortened(self, outer: Rect, text_body: Rect) -> Self {
+        let below = |rect: Rect, top: f32| {
+            let y = rect.y.max(top);
+            Rect::new(rect.x, y, rect.width, rect.bottom() - y)
+        };
+        let chrome = |rect: Option<Rect>| {
+            rect.map(|rect| below(rect, outer.y))
+                .filter(|rect| rect.height > 0.0)
+        };
+        let band = |rect: Option<Rect>| {
+            rect.map(|rect| Rect::new(rect.x, text_body.y, rect.width, text_body.height))
+        };
+        Self {
+            outer,
+            text_body,
+            left_margin: band(self.left_margin),
+            right_margin: band(self.right_margin),
+            left_fringe: band(self.left_fringe),
+            right_fringe: band(self.right_fringe),
+            left_scroll_bar: band(self.left_scroll_bar),
+            right_scroll_bar: band(self.right_scroll_bar),
+            horizontal_scroll_bar: chrome(self.horizontal_scroll_bar),
+            tab_line: chrome(self.tab_line),
+            header_line: chrome(self.header_line),
+            mode_line: chrome(self.mode_line),
+            right_divider: chrome(self.right_divider),
+            bottom_divider: chrome(self.bottom_divider),
+            ..self
+        }
+    }
+
     /// Resolve the contiguous body band owned by the displayed buffer.
     ///
     /// Margins and fringes participate because their paint follows buffer

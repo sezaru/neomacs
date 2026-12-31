@@ -2667,26 +2667,7 @@ impl FrameDisplayState {
             let PresentedWindowGeometry::Complete { regions, .. } = info.geometry else {
                 return Ok(None);
             };
-            let rect = match kind {
-                PresentedRegionKind::TextBody => Some(regions.text_body),
-                PresentedRegionKind::LeftMargin => regions.left_margin,
-                PresentedRegionKind::RightMargin => regions.right_margin,
-                PresentedRegionKind::LeftFringe => regions.left_fringe,
-                PresentedRegionKind::RightFringe => regions.right_fringe,
-                PresentedRegionKind::LeftScrollBar => regions.left_scroll_bar,
-                PresentedRegionKind::RightScrollBar => regions.right_scroll_bar,
-                PresentedRegionKind::HorizontalScrollBar => regions.horizontal_scroll_bar,
-                PresentedRegionKind::TabLine => regions.tab_line,
-                PresentedRegionKind::HeaderLine => regions.header_line,
-                PresentedRegionKind::ModeLine => regions.mode_line,
-                PresentedRegionKind::RightDivider => regions.right_divider,
-                PresentedRegionKind::BottomDivider => regions.bottom_divider,
-                PresentedRegionKind::MenuBar
-                | PresentedRegionKind::ToolBar
-                | PresentedRegionKind::CompactBar
-                | PresentedRegionKind::TabBar => None,
-            };
-            let Some(rect) = rect else {
+            let Some(rect) = regions.region(kind) else {
                 return Ok(None);
             };
             if rect.width == 0.0 || rect.height == 0.0 {
@@ -3498,13 +3479,16 @@ impl FrameDisplayState {
             buf.install_presented_pointer_source_map(&self.presented_pointer_source)
                 .expect("FrameDisplayState pointer map must match its materialized primitives");
         }
-        if !self.presented_hit_index.is_empty() {
-            self.validate_spatial_projections()
-                .expect("FrameDisplayState spatial projections must share canonical geometry");
-        }
-        let hit_index = if self.presented_hit_index.is_empty()
-            && self.presented_hit_index.presentation() != self.presentation_id
-        {
+        let hit_index = if self.presented_hit_index.is_empty() {
+            if self.presented_hit_index.presentation() == self.presentation_id {
+                self.presented_hit_index.clone()
+            } else {
+                crate::PresentedHitIndex::empty(self.presentation_id)
+            }
+        } else if let Err(error) = self.validate_spatial_projections() {
+            // A frame without an index ignores the mouse until the next one.
+            debug_assert!(false, "a frame and its hit index disagree: {error}");
+            tracing::error!(%error, "a frame and its hit index disagree");
             crate::PresentedHitIndex::empty(self.presentation_id)
         } else {
             self.presented_hit_index.clone()

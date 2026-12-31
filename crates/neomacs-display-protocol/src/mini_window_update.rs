@@ -9,7 +9,7 @@ use crate::face::FrameFaceMap;
 use crate::font::{
     CharFontTable, FontCatalogGeneration, ResolvedCharGlyph, ResolvedFontTable, ShapedClusterTable,
 };
-use crate::frame_glyphs::GlyphRowRole;
+use crate::frame_glyphs::{GlyphRowRole, PresentedWindowGeometry};
 use crate::glyph_matrix::{
     FaceFillItem, FrameDisplayState, Glyph, GlyphProvenance, GlyphType, MatrixRow, RowDamage,
     WindowMatrixEntry,
@@ -317,6 +317,7 @@ impl FrameDisplayState {
         else {
             return false;
         };
+        let old_text = self.window_matrices[index].text_area_clip_rect();
         let (old, new) = (
             self.window_matrices[index].pixel_bounds,
             update.entry.pixel_bounds,
@@ -333,6 +334,9 @@ impl FrameDisplayState {
             self.mark_drawn();
         }
         self.window_matrices[index] = update.entry.clone();
+        if old != new || old_text != update.entry.text_area_clip_rect() {
+            self.shorten_window_regions(index);
+        }
         self.face_fills.retain(|fill| fill.window_id != window);
         self.face_fills.extend(update.face_fills.iter().cloned());
         self.cursors.retain(|cursor| cursor.window_id != window);
@@ -369,6 +373,25 @@ impl FrameDisplayState {
             );
         }
         true
+    }
+
+    /// Move the regions of a window to where its rows at INDEX are now.
+    fn shorten_window_regions(&mut self, index: usize) {
+        let entry = &self.window_matrices[index];
+        let (window, outer) = (entry.window_id, entry.pixel_bounds);
+        let text_body = entry.text_area_clip_rect();
+        let mut infos = self.window_infos.iter_mut();
+        let Some(info) = infos.find(|info| info.window_id == window) else {
+            return;
+        };
+        info.bounds = outer;
+        match &mut info.geometry {
+            PresentedWindowGeometry::Complete { regions, .. } => {
+                *regions = regions.shortened(outer, text_body);
+                self.presented_hit_index.shorten_window(window, regions);
+            }
+            PresentedWindowGeometry::Skipped { outer: shown, .. } => *shown = outer,
+        }
     }
 
     /// Describe this frame as a repetition of itself: its text rows are
