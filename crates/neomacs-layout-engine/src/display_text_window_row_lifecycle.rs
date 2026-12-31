@@ -1637,7 +1637,36 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             .map_or(self.point_charpos, LispCharPos1::as_i64);
         let (lines, _) =
             count_lines_bounded(first_hidden, self.point_charpos, MAX_ROWS, self.buf_access);
-        lines.saturating_add(1).min(MAX_ROWS) as usize
+        let by_lines = lines.saturating_add(1).min(MAX_ROWS) as usize;
+        by_lines.max(self.rows_of_a_long_line_to(first_hidden))
+    }
+
+    /// Half the rows between FIRST_HIDDEN and point, when a line there needs
+    /// many: a prefix or wide characters leave room for less text in a row than
+    /// the count behind the start assumed. The rows below can hold more text
+    /// than the ones measured, and point is to end up at the bottom.
+    fn rows_of_a_long_line_to(&self, first_hidden: i64) -> usize {
+        if !self.hidden_text_must_wrap(first_hidden, self.buf_access)
+            || self
+                .buf_access
+                .forward_scroll_measurement(first_hidden, self.point_charpos)
+                == ForwardScrollMeasurement::DisplayRowsRequired
+        {
+            return 0;
+        }
+        let chars_in_a_row = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                Some(row.end_buffer_pos?.as_i64() - row.start_buffer_pos?.as_i64() + 1)
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let rows = (self.point_charpos - first_hidden) / chars_in_a_row / 2;
+        usize::try_from(rows)
+            .unwrap_or(0)
+            .min(self.rows_shown_whole(self.rows))
     }
 
     /// Whether the text between the laid-out rows and point holds a line too

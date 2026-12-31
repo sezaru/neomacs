@@ -1749,3 +1749,42 @@ fn point_stays_in_the_window_among_rows_of_strings() {
         }
     }
 }
+
+/// A prefix leaves room for a few characters in each row, many less than the
+/// count behind the start assumed. The layout still has to arrive at point.
+#[test]
+fn point_far_down_a_line_with_a_wide_prefix_comes_into_the_window() {
+    for (prefix, length) in [(76, 3_000), (70, 9_000), (40, 9_000), (0, 9_000)] {
+        for policy in [0, 101] {
+            let what = format!("prefix {prefix}, {length} characters, {policy}");
+            let (mut eval, frame, _buffer, window) =
+                incr_editing_frame(&format!("k\n\n{}", "x".repeat(length)), 640, 400);
+            eval.eval_str(&format!(
+                "(setq scroll-conservatively {policy} wrap-prefix (make-string {prefix} ?p))"
+            ))
+            .unwrap();
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            for place in ["1", "(point-max)"] {
+                eval.eval_str(&format!("(goto-char {place})")).unwrap();
+                engine.layout_frame_rust(&mut eval, frame);
+            }
+            let snapshot = eval
+                .frame_manager()
+                .get(frame)
+                .unwrap()
+                .redisplay_snapshot(window)
+                .unwrap();
+            let start = window_start(&eval, frame, window);
+            let cursor = snapshot
+                .phys_cursor
+                .as_ref()
+                .unwrap_or_else(|| panic!("{what}: no cursor, start {start}"));
+            let bottom = snapshot.regions.text_body.height as i64;
+            assert!(
+                cursor.y >= bottom / 2 - 2 * cursor.height && cursor.y + cursor.height <= bottom,
+                "{what}: cursor at {}, start {start}",
+                cursor.y
+            );
+        }
+    }
+}
