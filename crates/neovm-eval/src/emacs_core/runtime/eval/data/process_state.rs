@@ -900,7 +900,9 @@ const _: () = {
 // and the -24 shift from dropping `KBoard`'s copies of the
 // `defining-kbd-macro` and `last-kbd-macro` slots, and the -24 shift from
 // #1297 replacing `named_call_cache: FxHashMap` (32B) with direct-mapped
-// `NamedCallCache` (`Box<[NamedCallSlot; 4096]>`, 8B)).
+// `NamedCallCache` (`Box<[NamedCallSlot; 4096]>`, 8B), and the +152 shift from
+// `CommandLoop`'s `PointerHistory`, two more buttons and an optional count of
+// macro iterations).
 #[cfg(all(
     target_arch = "x86_64",
     target_os = "linux",
@@ -908,8 +910,8 @@ const _: () = {
     not(any(test, feature = "test-support"))
 ))]
 const _: () = {
-    assert!(core::mem::offset_of!(super::super::Context, processes) == 4800);
-    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6472);
+    assert!(core::mem::offset_of!(super::super::Context, processes) == 4952);
+    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6624);
 };
 
 /// Process allocation and round-robin discovery share one manager lifetime.

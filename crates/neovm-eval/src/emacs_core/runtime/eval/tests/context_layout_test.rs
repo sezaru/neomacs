@@ -222,11 +222,13 @@ fn every_context_offset_is_mains() {
     // `kboard_stack: Vec<StackedKboard>`, and #840 folds `CommandLoop`'s two
     // `Option<Instant>` idle epochs into one `IdleClock`. Every field after
     // `command_loop` and both totals move +40. JIT Context offsets come from
-    // `offset_of!`, so no baked offset moves with them.
-    const COMMAND_LOOP_GROWTH: usize = 1176 - 1136;
+    // `offset_of!`, so no baked offset moves with them. What a pointer event is
+    // compared with, the buttons of a wheel that turns sideways and an optional
+    // count of macro iterations add another 152 bytes.
+    const COMMAND_LOOP_GROWTH: usize = 1328 - 1136;
     assert_eq!(
         size_of::<crate::emacs_core::eval::data::command_loop::CommandLoop>(),
-        1176,
+        1328,
         "CommandLoop size"
     );
     // #1211 replaces `automatic_retired_processes: Option<Vec<ProcessId>>`
