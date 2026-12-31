@@ -7,6 +7,8 @@ fn flexible(bounds: Rect) -> ChildExtent {
         fixed_height_lines: 0,
         normal_cols: None,
         normal_lines: None,
+        minimum_width: 0,
+        minimum_height: 0,
     }
 }
 
@@ -17,6 +19,8 @@ fn flexible_vertical_normal(bounds: Rect, normal_lines: f64) -> ChildExtent {
         fixed_height_lines: 0,
         normal_cols: None,
         normal_lines: Some(normal_lines),
+        minimum_width: 0,
+        minimum_height: 0,
     }
 }
 
@@ -27,6 +31,8 @@ fn fixed_width(bounds: Rect, cols: usize) -> ChildExtent {
         fixed_height_lines: 0,
         normal_cols: None,
         normal_lines: None,
+        minimum_width: 0,
+        minimum_height: 0,
     }
 }
 
@@ -37,6 +43,8 @@ fn fixed_height(bounds: Rect, lines: usize) -> ChildExtent {
         fixed_height_lines: lines,
         normal_cols: None,
         normal_lines: None,
+        minimum_width: 0,
+        minimum_height: 0,
     }
 }
 
@@ -282,4 +290,27 @@ fn gui_cell_step_moves_whole_lines_without_splitting_pixels() {
             .map(|r| r.height)
             .collect();
     assert_eq!(grown, vec![160.0, 176.0, 176.0]);
+}
+
+/// `(window--resize-root-window ROOT -951 t nil t)` in GNU Emacs 31.2 with
+/// windows 1492 and 84 pixels wide.
+#[test]
+fn shrinking_leaves_a_child_its_least_size() {
+    let children = [(0.0, 1492.0), (1492.0, 84.0)].map(|(x, width)| ChildExtent {
+        normal_cols: Some(f64::from(width) / 1576.0),
+        minimum_width: 80,
+        ..flexible(Rect::new(x, 0.0, width, 628.0))
+    });
+    let widths = |total: f32| {
+        sibling_bounds_with_step(
+            Rect::new(0.0, 0.0, total, 628.0),
+            &children,
+            AxisStepPx::from_cell_size(8.0, 18.0),
+        )
+        .iter()
+        .map(|r| r.width)
+        .collect::<Vec<f32>>()
+    };
+    assert_eq!(widths(625.0), vec![545.0, 80.0]);
+    assert_eq!(widths(120.0).iter().sum::<f32>(), 120.0);
 }

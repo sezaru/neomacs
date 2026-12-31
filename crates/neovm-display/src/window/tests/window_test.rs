@@ -3355,6 +3355,59 @@ fn frame_resize_pixelwise_preserves_flexible_window_proportions() {
     );
 }
 
+/// The sizes are those of GNU Emacs 31.2 after `set-frame-width` and
+/// `set-frame-height` with the same windows.
+#[test]
+fn frame_resize_pixelwise_keeps_the_least_size_of_a_window() {
+    crate::test_utils::init_test_tracing();
+    let sizes_after = |direction, new_size, frame_sizes: &[(u32, u32)]| {
+        let mut mgr = FrameManager::new();
+        let fid = mgr.create_frame("F1", 80, 40, BufferId(1));
+        let frame = mgr.get_mut(fid).unwrap();
+        frame.char_width = 1.0;
+        frame.char_height = 1.0;
+        frame.resize_pixelwise(80, 25);
+        let old = frame.window_list()[0];
+        let new = mgr
+            .split_window(
+                fid,
+                old,
+                direction,
+                BufferId(2),
+                Some(new_size),
+                SplitPlacement::AfterTarget,
+            )
+            .unwrap();
+        let frame = mgr.get_mut(fid).unwrap();
+        frame_sizes
+            .iter()
+            .map(|&(width, height)| {
+                frame.resize_pixelwise(width, height);
+                [old, new].map(|id| {
+                    let bounds = *frame.find_window(id).unwrap().bounds();
+                    (bounds.width as i64, bounds.height as i64)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sizes_after(
+            SplitDirection::Horizontal,
+            20,
+            &[(30, 25), (25, 25), (80, 25)]
+        ),
+        [
+            [(20, 24), (10, 24)],
+            [(15, 24), (10, 24)],
+            [(60, 24), (20, 24)]
+        ]
+    );
+    assert_eq!(
+        sizes_after(SplitDirection::Vertical, 6, &[(80, 14), (80, 10)]),
+        [[(80, 9), (80, 4)], [(80, 5), (80, 4)]]
+    );
+}
+
 #[test]
 fn completed_redisplay_syncs_live_window_cursor_state() {
     crate::test_utils::init_test_tracing();

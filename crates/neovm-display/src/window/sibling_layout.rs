@@ -63,6 +63,10 @@ pub(crate) struct ChildExtent {
     pub normal_cols: Option<f64>,
     /// GNU `w->normal_lines` (`window-normal-size w nil`), if known (`(0.0, 1.0]`).
     pub normal_lines: Option<f64>,
+    /// The least width in pixels to leave while a sibling has more to give.
+    pub minimum_width: i64,
+    /// The least height in pixels to leave while a sibling has more to give.
+    pub minimum_height: i64,
 }
 
 impl ChildExtent {
@@ -75,6 +79,13 @@ impl ChildExtent {
         }
         .round()
         .max(0.0) as i64
+    }
+
+    fn minimum(&self, direction: SplitDirection) -> i64 {
+        match direction {
+            SplitDirection::Horizontal => self.minimum_width,
+            SplitDirection::Vertical => self.minimum_height,
+        }
     }
 
     /// Whether this child refuses to flex along `direction`.
@@ -203,6 +214,14 @@ fn resolve_child_normals(
     }
 }
 
+/// What a shrinking child keeps, from the first choice to the last resort.
+#[derive(Clone, Copy)]
+enum Floor {
+    Minimum,
+    Step,
+    Nothing,
+}
+
 /// Split `total` along `direction`, holding every fixed-size child at the size
 /// it already has and distributing the delta among flexible children using GNU
 /// Emacs's `window--resize-child-windows` greedy normal-size algorithm
@@ -286,11 +305,16 @@ fn sizes_preserving_fixed(
         }
     } else {
         let mut remaining = -delta;
-        for min_floor in [step, 0] {
+        for floor in [Floor::Minimum, Floor::Step, Floor::Nothing] {
             while remaining > 0 {
                 let mut best: Option<(usize, f64, i64)> = None;
                 for &idx in flexible.iter().rev() {
-                    let room = (sizes[idx] - min_floor).max(0);
+                    let least = match floor {
+                        Floor::Minimum => children[idx].minimum(direction).max(step),
+                        Floor::Step => step,
+                        Floor::Nothing => 0,
+                    };
+                    let room = (sizes[idx] - least).max(0);
                     if room <= 0 {
                         continue;
                     }

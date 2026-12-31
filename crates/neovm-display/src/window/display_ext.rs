@@ -90,6 +90,7 @@ pub(crate) trait DisplayWindowTreeExt {
         parent: WindowId,
         bounds: Rect,
         step: AxisStepPx,
+        minimums: &WindowMinimums,
     ) -> Vec<Rect>;
     fn redistribute_bounds(&mut self, parent: WindowId, bounds: Rect);
 }
@@ -102,7 +103,12 @@ impl DisplayWindowTreeExt for WindowTree {
     /// no two nodes are borrowed at once.  The arithmetic itself lives in
     /// [`sibling_layout`], where it is testable without a window tree.
     fn sibling_bounds_of(&self, parent: WindowId, bounds: Rect) -> Vec<Rect> {
-        self.sibling_bounds_of_with_step(parent, bounds, AxisStepPx::PIXELWISE)
+        self.sibling_bounds_of_with_step(
+            parent,
+            bounds,
+            AxisStepPx::PIXELWISE,
+            &WindowMinimums::default(),
+        )
     }
 
     fn sibling_bounds_of_with_step(
@@ -110,6 +116,7 @@ impl DisplayWindowTreeExt for WindowTree {
         parent: WindowId,
         bounds: Rect,
         step: AxisStepPx,
+        minimums: &WindowMinimums,
     ) -> Vec<Rect> {
         let extents: Vec<ChildExtent> = self
             .child_ids(parent)
@@ -121,6 +128,8 @@ impl DisplayWindowTreeExt for WindowTree {
                 fixed_height_lines: child.fixed_height_lines(),
                 normal_cols: child.normal_cols().as_float(),
                 normal_lines: child.normal_lines().as_float(),
+                minimum_width: minimums.of(child.id(), SplitDirection::Horizontal),
+                minimum_height: minimums.of(child.id(), SplitDirection::Vertical),
             })
             .collect();
         sibling_bounds_with_step(bounds, &extents, step)
@@ -763,7 +772,8 @@ impl DisplayFrameExt for Frame {
         }
         let root = self.tree.root_id();
         let step = AxisStepPx::from_cell_size(char_width, char_height);
-        resize_window_subtree_with_step(&mut self.tree, root, root_bounds, step);
+        let minimums = WindowMinimums::for_resize(self, root_bounds);
+        resize_window_subtree_with_step(&mut self.tree, root, root_bounds, step, &minimums);
         self.root_window_mut().set_left_col(0);
         self.root_window_mut().set_top_line(top_margin);
         sync_window_character_edges_from_bounds(&mut self.tree, root, char_width, char_height);
@@ -790,7 +800,8 @@ impl DisplayFrameExt for Frame {
         let (char_width, char_height) = (self.char_width, self.char_height);
         let root = self.tree.root_id();
         let step = AxisStepPx::from_cell_size(char_width, char_height);
-        resize_window_subtree_with_step(&mut self.tree, root, root_bounds, step);
+        let minimums = WindowMinimums::for_resize(self, root_bounds);
+        resize_window_subtree_with_step(&mut self.tree, root, root_bounds, step, &minimums);
         self.root_window_mut().set_left_col(0);
         self.root_window_mut().set_top_line(top_margin);
         sync_window_character_edges_from_bounds(&mut self.tree, root, char_width, char_height);
@@ -2899,7 +2910,13 @@ impl DisplayFrameManagerExt for FrameManager {
 
         let (char_width, char_height) = (frame.char_width, frame.char_height);
         let step = AxisStepPx::from_cell_size(char_width, char_height);
-        resize_window_subtree_with_step(frame.tree_mut(), window_id, root_bounds, step);
+        resize_window_subtree_with_step(
+            frame.tree_mut(),
+            window_id,
+            root_bounds,
+            step,
+            &WindowMinimums::default(),
+        );
         sync_window_character_edges_from_bounds_at(
             frame.tree_mut(),
             window_id,
@@ -4392,7 +4409,8 @@ fn apply_window_area_bounds(frame: &mut Frame, root_bounds: Rect) {
     let step = AxisStepPx::from_cell_size(char_width, char_height);
     let expected_top = expected_tty_root_top_line(frame, root_bounds);
     let root = frame.tree.root_id();
-    resize_window_subtree_with_step(&mut frame.tree, root, root_bounds, step);
+    let minimums = WindowMinimums::for_resize(frame, root_bounds);
+    resize_window_subtree_with_step(&mut frame.tree, root, root_bounds, step, &minimums);
     if let Some(top_line) = expected_top {
         frame.root_window_mut().set_top_line(top_line);
     }

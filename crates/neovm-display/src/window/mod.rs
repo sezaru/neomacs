@@ -45,6 +45,7 @@ mod history;
 mod invisibility_input;
 pub use invisibility_input::LayoutInvisibilityInput;
 mod line_height;
+mod minimum_size;
 pub use line_height::{default_line_pixel_height, extra_line_spacing_px};
 mod parameters;
 pub mod part;
@@ -78,6 +79,7 @@ pub use neovm_edit::emacs_core::word_wrap::{
 pub use word_wrap::word_wrap_policy_for_buffer;
 pub mod window_markers;
 
+use minimum_size::WindowMinimums;
 pub use part::{
     PosnArea, TextAreaCoordinate, WindowChromeLine, WindowCoordinate, WindowPart,
     WindowPartGeometry,
@@ -1802,14 +1804,20 @@ fn window_subtree_bounds_match_with_step(
     children
         .iter()
         .copied()
-        .zip(tree.sibling_bounds_of_with_step(window, bounds, step))
+        .zip(tree.sibling_bounds_of_with_step(window, bounds, step, &WindowMinimums::default()))
         .all(|(child, child_bounds)| {
             window_subtree_bounds_match_with_step(tree, child, child_bounds, step)
         })
 }
 
 fn resize_window_subtree(tree: &mut WindowTree, window: WindowId, bounds: Rect) {
-    resize_window_subtree_with_step(tree, window, bounds, AxisStepPx::PIXELWISE);
+    resize_window_subtree_with_step(
+        tree,
+        window,
+        bounds,
+        AxisStepPx::PIXELWISE,
+        &WindowMinimums::default(),
+    );
 }
 
 fn resize_window_subtree_with_step(
@@ -1817,6 +1825,7 @@ fn resize_window_subtree_with_step(
     window: WindowId,
     bounds: Rect,
     step: AxisStepPx,
+    minimums: &WindowMinimums,
 ) {
     let Some(node) = tree.find_mut(window) else {
         return;
@@ -1828,9 +1837,9 @@ fn resize_window_subtree_with_step(
     }
     for (child, child_bounds) in children
         .into_iter()
-        .zip(tree.sibling_bounds_of_with_step(window, bounds, step))
+        .zip(tree.sibling_bounds_of_with_step(window, bounds, step, minimums))
     {
-        resize_window_subtree_with_step(tree, child, child_bounds, step);
+        resize_window_subtree_with_step(tree, child, child_bounds, step, minimums);
     }
 }
 
