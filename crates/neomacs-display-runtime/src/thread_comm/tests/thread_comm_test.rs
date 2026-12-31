@@ -292,19 +292,23 @@ fn a_mini_window_update_repeats_the_latest_revision_without_retiring_it() {
         comms
             .frame_tx
             .submit_mini_window(&mut latest, &mini_window_update(2)),
-        Ok(true)
+        Ok(MiniWindowSubmission::Joined)
     );
     assert!(!comms.frame_rx.try_recv().unwrap().skipped_predecessor);
     assert!(comms.frame_rx.try_recv().is_err());
 
     // Taken: a burst of updates leaves one repetition of the same revision.
     let address = std::sync::Arc::as_ptr(&latest);
-    for _ in 0..3 {
+    for expected in [
+        MiniWindowSubmission::Queued,
+        MiniWindowSubmission::Joined,
+        MiniWindowSubmission::Joined,
+    ] {
         assert_eq!(
             comms
                 .frame_tx
                 .submit_mini_window(&mut latest, &mini_window_update(2)),
-            Ok(true)
+            Ok(expected)
         );
     }
     assert_eq!(std::sync::Arc::as_ptr(&latest), address);
@@ -325,9 +329,54 @@ fn a_mini_window_update_repeats_the_latest_revision_without_retiring_it() {
         comms
             .frame_tx
             .submit_mini_window(&mut next, &mini_window_update(2)),
-        Ok(false)
+        Ok(MiniWindowSubmission::NoSuchWindow)
     );
     assert!(comms.frame_rx.try_recv().is_err());
+}
+
+#[test]
+fn a_repetition_can_be_left_in_the_mailbox_but_other_frames_cannot() {
+    let (emacs, render) = ThreadComms::new().split();
+    let mut state = FrameDisplayState::new(80, 24, 8.0, 16.0);
+    state.window_matrices = vec![mini_window(2)];
+    let mut latest = std::sync::Arc::new(sealed_test_state(state));
+    let (frames, taken) = (emacs.frame_tx, render.frame_rx);
+    frames.submit(std::sync::Arc::clone(&latest)).unwrap();
+    assert!(!taken.try_recv_with(false).unwrap().is_repetition());
+
+    let repeat = |latest: &mut _| {
+        frames
+            .submit_mini_window(latest, &mini_window_update(2))
+            .unwrap()
+    };
+    assert_eq!(repeat(&mut latest), MiniWindowSubmission::Queued);
+    assert!(matches!(
+        taken.try_recv_with(false),
+        Err(crossbeam_channel::TryRecvError::Empty)
+    ));
+    assert!(taken.try_recv_with(true).unwrap().is_repetition());
+
+    assert_eq!(repeat(&mut latest), MiniWindowSubmission::Queued);
+    frames
+        .submit(sealed_test_state(FrameDisplayState::new(80, 24, 8.0, 16.0)))
+        .unwrap();
+    assert!(!taken.try_recv_with(false).unwrap().is_repetition());
+
+    // Nobody can add to it any more.
+    let mut latest = std::sync::Arc::new(sealed_test_state({
+        let mut state = FrameDisplayState::new(80, 24, 8.0, 16.0);
+        state.window_matrices = vec![mini_window(2)];
+        state
+    }));
+    frames.submit(std::sync::Arc::clone(&latest)).unwrap();
+    assert!(taken.try_recv().is_ok());
+    repeat(&mut latest);
+    drop(frames);
+    assert!(taken.try_recv_with(false).unwrap().is_repetition());
+    assert!(matches!(
+        taken.try_recv_with(false),
+        Err(crossbeam_channel::TryRecvError::Disconnected)
+    ));
 }
 
 #[test]

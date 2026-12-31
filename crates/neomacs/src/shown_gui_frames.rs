@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use neomacs_display_protocol::SealedFramePresentation;
 use neomacs_display_protocol::mini_window_update::MiniWindowUpdate;
-use neomacs_display_runtime::thread_comm::FrameSender;
+use neomacs_display_runtime::thread_comm::{FrameSender, MiniWindowSubmission};
 use neovm_core::emacs_core::Context;
 use neovm_core::window::FrameId;
 
@@ -35,17 +35,16 @@ impl ShownGuiFrames {
     }
 
     /// Submit FRAME again with UPDATE in its mini-window. Returns whether the
-    /// renderer has something new to show.
+    /// renderer has to be told that a frame is waiting.
     pub(crate) fn update_mini_window(
         &self,
         frame_tx: &FrameSender,
         frame: FrameId,
         update: &MiniWindowUpdate,
     ) -> bool {
-        self.0
-            .borrow_mut()
-            .get_mut(&frame)
-            .is_some_and(|latest| frame_tx.submit_mini_window(latest, update) == Ok(true))
+        self.0.borrow_mut().get_mut(&frame).is_some_and(|latest| {
+            frame_tx.submit_mini_window(latest, update) == Ok(MiniWindowSubmission::Queued)
+        })
     }
 }
 

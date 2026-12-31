@@ -17,6 +17,21 @@ pub struct QueuedPresentation {
     acquired: bool,
 }
 
+impl QueuedPresentation {
+    pub(crate) fn is_repetition(&self) -> bool {
+        self.acquired
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MiniWindowSubmission {
+    /// The frame has no such window to update.
+    NoSuchWindow,
+    /// The frame was waiting already, and whoever takes it knows of it.
+    Joined,
+    Queued,
+}
+
 /// Proof that a revision was replaced while still in the mailbox. It was
 /// never acquired by the renderer and may be retired by the evaluator.
 #[must_use = "retire the superseded evaluator presentation with discard"]
@@ -108,44 +123,67 @@ impl FrameSender {
     /// last presentation submitted for its frame. The revision stays the
     /// same, because everything that is looked up by it does.
     ///
-    /// Returns false when the frame has no such window to update, and then
-    /// nothing is submitted.
+    /// A burst of updates therefore stays one frame until somebody takes it.
     pub fn submit_mini_window(
         &self,
         latest: &mut Arc<SealedFramePresentation>,
         update: &MiniWindowUpdate,
-    ) -> Result<bool, SendError<()>> {
+    ) -> Result<MiniWindowSubmission, SendError<()>> {
         let mut pending = self.pending.lock().unwrap();
-        match self.wake.try_send(()) {
-            Err(TrySendError::Disconnected(_)) => return Err(SendError(())),
-            Ok(()) | Err(TrySendError::Full(_)) => {}
-        }
         let queued = pending
             .iter()
             .position(|queued| Arc::ptr_eq(&queued.state, latest))
             .and_then(|index| pending.remove(index));
+        if queued.is_none()
+            && let Err(TrySendError::Disconnected(_)) = self.wake.try_send(())
+        {
+            return Err(SendError(()));
+        }
         // Dropping the queued handle leaves LATEST alone with its state, so a
         // burst of updates changes one state in place.
-        let was_queued = queued.is_some();
+        let submission = match queued {
+            Some(_) => MiniWindowSubmission::Joined,
+            None => MiniWindowSubmission::Queued,
+        };
         let (acquired, skipped_predecessor) = queued.map_or((true, false), |queued| {
             (queued.acquired, queued.skipped_predecessor)
         });
         let updated = Arc::make_mut(latest).update_mini_window(update, acquired);
-        if updated || was_queued {
+        if updated || submission == MiniWindowSubmission::Joined {
             pending.push_back(QueuedPresentation {
                 state: Arc::clone(latest),
                 skipped_predecessor,
                 acquired,
             });
         }
-        Ok(updated)
+        Ok(if updated {
+            submission
+        } else {
+            MiniWindowSubmission::NoSuchWindow
+        })
     }
 }
 
 impl FrameReceiver {
     pub fn try_recv(&self) -> Result<QueuedPresentation, TryRecvError> {
+        self.try_recv_with(true)
+    }
+
+    /// Like `try_recv`, but unless REPETITIONS leave a frame in the mailbox
+    /// that only has newer mini-window rows than the one taken before. There
+    /// it goes on collecting the messages of a busy command.
+    pub(crate) fn try_recv_with(
+        &self,
+        repetitions: bool,
+    ) -> Result<QueuedPresentation, TryRecvError> {
         let mut pending = self.pending.lock().unwrap();
-        if let Some(state) = pending.pop_front() {
+        let connected = self.wake.strong_count() > 0;
+        let next = if repetitions || !connected {
+            (!pending.is_empty()).then_some(0)
+        } else {
+            pending.iter().position(|queued| !queued.acquired)
+        };
+        if let Some(state) = next.and_then(|index| pending.remove(index)) {
             // More than one receiving handle may wait on the same mailbox.
             // Keep a notification available while any work remains. The weak
             // sender does not keep a disconnected producer artificially alive.
@@ -156,10 +194,10 @@ impl FrameReceiver {
             }
             return Ok(state);
         }
-        if self.wake.strong_count() == 0 {
-            Err(TryRecvError::Disconnected)
-        } else {
+        if connected {
             Err(TryRecvError::Empty)
+        } else {
+            Err(TryRecvError::Disconnected)
         }
     }
 

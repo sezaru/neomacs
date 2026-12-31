@@ -1844,6 +1844,81 @@ fn asynchronous_preparation_coalesces_bursts_and_preserves_frame_identity() {
     }
 }
 
+/// A frame whose only window is a mini-window that shows TEXT.
+fn message_state(text: &str) -> FrameDisplayState {
+    use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
+    use neomacs_display_protocol::glyph_matrix::{
+        Glyph, GlyphMatrix, GlyphRow, MatrixRow, WindowMatrixEntry,
+    };
+    let mut row = GlyphRow::new(GlyphRowRole::Text);
+    row.enabled = true;
+    row.height_px = 16.0;
+    row.glyphs[1] = text
+        .chars()
+        .enumerate()
+        .map(|(index, ch)| Glyph::char(ch, neomacs_display_protocol::FaceId::new(0), index))
+        .collect();
+    let mut matrix = GlyphMatrix::new(1, 10);
+    matrix.rows = vec![MatrixRow::new(row)];
+    let bounds = neomacs_display_protocol::Rect::new(0.0, 0.0, 80.0, 16.0);
+    let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
+    state.window_matrices = vec![WindowMatrixEntry {
+        window_id: DisplayWindowId::new(1),
+        matrix,
+        pixel_bounds: bounds,
+        text_pixel_bounds: bounds,
+        text_clip_bounds: None,
+        selected: false,
+    }];
+    state
+}
+
+#[test]
+fn a_burst_of_messages_is_prepared_a_few_times_and_ends_with_the_last_one() {
+    use super::frame_preparation::FramePreparation;
+    use neomacs_display_protocol::frame_time::observe_platform_now;
+    use neomacs_display_protocol::glyph_matrix::GlyphType;
+    use neomacs_display_protocol::mini_window_update::MiniWindowUpdate;
+    let (emacs, render) = ThreadComms::new().split();
+    let (frames, receive) = (emacs.frame_tx, render.frame_rx);
+    let (wake, wakes) = crossbeam_channel::unbounded();
+    let worker = FramePreparation::spawn(receive, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let timeout = std::time::Duration::from_secs(10);
+    let mut latest = Arc::new(seal_state(message_state("0")));
+    frames.submit(Arc::clone(&latest)).unwrap();
+    wakes.recv_timeout(timeout).unwrap();
+    assert_eq!(worker.ready().count(), 1);
+
+    let start = observe_platform_now();
+    for number in 1..=1000 {
+        let update = MiniWindowUpdate::from_state(message_state(&number.to_string()), 0).unwrap();
+        frames.submit_mini_window(&mut latest, &update).unwrap();
+    }
+    let mut prepared = 0;
+    let mut shown = String::new();
+    while shown != "1000" {
+        wakes.recv_timeout(timeout).unwrap();
+        for frame in worker.ready() {
+            prepared += 1;
+            shown = frame.state.window_matrices[0].matrix.rows[0].glyphs[1]
+                .iter()
+                .filter_map(|glyph| match glyph.glyph_type {
+                    GlyphType::Char { ch } => Some(ch),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+    let elapsed = observe_platform_now().saturating_since(start).as_millis() as usize;
+    assert!(
+        prepared <= elapsed / 8 + 2,
+        "{prepared} frames in {elapsed} ms"
+    );
+}
+
 #[test]
 fn asynchronous_preparation_stops_with_a_full_result_queue() {
     use super::frame_preparation::FramePreparation;

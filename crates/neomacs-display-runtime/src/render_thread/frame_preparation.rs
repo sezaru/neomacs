@@ -4,9 +4,16 @@
 //! The result owns glyphs, damage, and continuity metadata from one revision.
 
 use super::frame_compositor::{ReflowImprintsByWindow, ScrollAnchorsByWindow};
-use crossbeam_channel::{Receiver, Sender, bounded, select};
+use crossbeam_channel::{Receiver, Sender, after, bounded, never, select};
+use neomacs_display_protocol::frame_time::observe_platform_now;
 use neomacs_display_protocol::{FrameGlyphBuffer, FrameMediaInventory, SealedFramePresentation};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// A frame drawn again for a message alone waits this long after the last one.
+/// A command that sends messages all the time would otherwise keep this thread
+/// and the renderer busy with frames that nobody can see.
+const REPETITION_INTERVAL: Duration = Duration::from_millis(8);
 
 pub(super) struct PreparedFrame {
     pub state: Arc<SealedFramePresentation>,
@@ -40,7 +47,7 @@ impl PreparedFrame {
 
     pub(super) fn new(state: impl Into<Arc<SealedFramePresentation>>) -> Self {
         let state = state.into();
-        let received = neomacs_display_protocol::frame_time::observe_platform_now();
+        let received = observe_platform_now();
         let scroll = super::frame_compositor::continuity::scroll::anchors_by_window(&state);
         let reflow = super::frame_compositor::continuity::reflow::imprints_by_window(&state);
         let damage = neomacs_renderer_wgpu::FrameRowDamage::from_display_state(&state);
@@ -74,21 +81,32 @@ impl FramePreparation {
         std::thread::Builder::new()
             .name("neomacs-frame-prepare".into())
             .spawn(move || {
+                let mut next_repetition = observe_platform_now();
                 loop {
                     if stopped.try_recv().is_ok() {
                         break;
                     }
-                    let state = match incoming.try_recv() {
+                    let early = next_repetition.saturating_since(observe_platform_now());
+                    let state = match incoming.try_recv_with(early.is_zero()) {
                         Ok(state) => state,
                         Err(crossbeam_channel::TryRecvError::Disconnected) => break,
                         Err(crossbeam_channel::TryRecvError::Empty) => {
+                            let due = if early.is_zero() {
+                                never()
+                            } else {
+                                after(early)
+                            };
                             select! {
                                 recv(stopped) -> _ => break,
                                 recv(incoming.available()) -> _ => {},
+                                recv(due) -> _ => {},
                             }
                             continue;
                         }
                     };
+                    if state.is_repetition() {
+                        next_repetition = observe_platform_now().plus(REPETITION_INTERVAL);
+                    }
                     let prepared = PreparedFrame::from_queued(state);
                     select! {
                         recv(stopped) -> _ => break,

@@ -18,7 +18,9 @@ pub use command_projection::{RenderCommandSender, SendTimeoutOutcome};
 
 mod frame_mailbox;
 mod frame_opacity;
-pub use frame_mailbox::{FrameReceiver, FrameSender, QueuedPresentation, SupersededPresentation};
+pub use frame_mailbox::{
+    FrameReceiver, FrameSender, MiniWindowSubmission, QueuedPresentation, SupersededPresentation,
+};
 pub use frame_opacity::FrameOpacityState;
 use neomacs_display_protocol::{
     ImageColorContext, ImageId, ImageLoadToken, ImageMaskPolicy, ImageRealization, ImageRotation,
