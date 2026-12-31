@@ -648,6 +648,9 @@ mod emacs_core_lisp_native_builtins_tests_mapcar_debug_entry_test_rs;
 #[path = "emacs_core/lisp/native/builtins/tests/named_bytecode_call_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_named_bytecode_call_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/quit_restore_discard_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_quit_restore_discard_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/native/builtins/tests/unintern_shorthand_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_unintern_shorthand_test_rs;
 #[cfg(test)]

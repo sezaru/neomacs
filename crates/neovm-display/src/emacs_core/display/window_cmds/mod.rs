@@ -44,7 +44,7 @@ pub(crate) use neovm_value::error::{
     expect_args, expect_args_range, expect_fixnum, expect_max_args, expect_min_args,
 };
 use neovm_value::intern::{SymId, intern, resolve_sym};
-use neovm_value::value::{Value, ValueKind, VecLikeType, list_to_vec};
+use neovm_value::value::{Value, ValueKind, VecLikeType, eq_value, list_to_vec};
 use std::collections::HashSet;
 use strum::{EnumString, IntoStaticStr};
 
@@ -1936,6 +1936,32 @@ pub fn discard_buffers_from_window_history(
     let next = filtered_window_next_buffers(frames.window_next_buffers(wid), discarded_buffers)?;
     frames.set_window_next_buffers(wid, Value::list(next));
     Ok(())
+}
+
+/// The ALL half of GNU `window_discard_buffer_from_window`: drop the
+/// `quit-restore' parameters of WINDOW that would bring BUFFER back or that
+/// were made for it.
+fn discard_buffer_from_quit_restore(frames: &mut FrameManager, wid: WindowId, buffer: Value) {
+    let quit_restore = Value::symbol("quit-restore");
+    let quit_restore_prev = Value::symbol("quit-restore-prev");
+    let names_buffer = |frames: &FrameManager, key: Value| {
+        let entry = frames.window_parameter(wid, &key).unwrap_or(Value::NIL);
+        let mut items = neovm_value::value::list_iter(entry).skip(1);
+        items
+            .next()
+            .is_some_and(|quad| quad.is_cons() && eq_value(&quad.cons_car(), &buffer))
+            || items.nth(1).is_some_and(|shown| eq_value(&shown, &buffer))
+    };
+    if names_buffer(frames, quit_restore_prev) {
+        frames.set_window_parameter(wid, quit_restore_prev, Value::NIL);
+    }
+    if names_buffer(frames, quit_restore) {
+        let previous = frames
+            .window_parameter(wid, &quit_restore_prev)
+            .unwrap_or(Value::NIL);
+        frames.set_window_parameter(wid, quit_restore, previous);
+        frames.set_window_parameter(wid, quit_restore_prev, Value::NIL);
+    }
 }
 
 fn should_record_window_history_buffer(
@@ -3847,7 +3873,11 @@ pub fn builtin_window_discard_buffer_from_window(
         Some(wid) if frames.is_live_window_id(wid) => wid,
         _ => return Err(signal("error", vec![Value::string("Not a live window")])),
     };
-    discard_buffers_from_window_history(frames, wid, &[Value::make_buffer(buffer_id)])?;
+    let buffer = Value::make_buffer(buffer_id);
+    discard_buffers_from_window_history(frames, wid, &[buffer])?;
+    if args.get(2).is_some_and(|all| all.is_truthy()) {
+        discard_buffer_from_quit_restore(frames, wid, buffer);
+    }
     Ok(Value::NIL)
 }
 
