@@ -1319,6 +1319,35 @@ fn show_substitute_buffer(
     crate::window::window_markers::attach_window_position_markers(&mut buffers, window);
 }
 
+/// Record WINDOW, selected again on frame FRAME_ID, as `select-window` does:
+/// its buffer becomes the most recent one.
+pub(crate) fn record_restored_selection(
+    eval: &mut crate::emacs_core::eval::Context,
+    frame_id: neovm_value::display_vocab::FrameId,
+    window: neovm_edit::emacs_core::display_metrics::WindowId,
+) -> EvalResult {
+    let Some(buffer_id) = eval
+        .frame_manager()
+        .get(frame_id)
+        .and_then(|frame| frame.find_window(window))
+        .and_then(crate::window::Window::buffer_id)
+    else {
+        return Ok(Value::NIL);
+    };
+    let _ = eval.frame_manager_mut().note_window_selected(window);
+    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+    crate::emacs_core::window_cmds::record_buffer_in_state(
+        frames,
+        &mut buffers,
+        buffer_id,
+        frame_id,
+    )?;
+    if !eval.edit.buffers.buffer_hooks_inhibited(buffer_id) {
+        crate::emacs_core::builtins::run_buffer_list_update_hook(eval)?;
+    }
+    Ok(Value::NIL)
+}
+
 pub(crate) fn builtin_set_window_configuration(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
@@ -1589,6 +1618,7 @@ pub(crate) fn set_window_configuration_with_options(
             }
         }
 
+        record_restored_selection(eval, snapshot.frame_id, snapshot.selected_window)?;
         eval.gnu_mark_frame_window_change(snapshot.frame_id);
         let frame_to_select = match options.selected_frame {
             SelectedFrameRestoration::RestoreSaved => Some(snapshot.frame_id),

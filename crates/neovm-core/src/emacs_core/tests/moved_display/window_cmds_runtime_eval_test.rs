@@ -1661,6 +1661,52 @@ fn minibuffer_selected_window_requires_an_active_selected_minibuffer() {
     assert_eq!(result, "OK (nil (t t t) (t nil nil) t (0 nil))");
 }
 
+/// Values of Emacs in batch mode.
+#[test]
+fn only_selecting_a_window_makes_its_buffer_the_most_recent_one() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((names (lambda ()
+               (delq nil (mapcar (lambda (buffer)
+                                   (car (member (buffer-name buffer)
+                                                '("recent-a" "recent-b" "recent-c" "recent-d"))))
+                                 (buffer-list)))))
+      (updates 0)
+      (log nil))
+  (dolist (name '("recent-a" "recent-b" "recent-c" "recent-d"))
+    (get-buffer-create name))
+  (switch-to-buffer "recent-a")
+  (set-buffer-major-mode (get-buffer "recent-c"))
+  (push (funcall names) log)
+  (with-current-buffer "recent-d"
+    (let ((executing-kbd-macro t)
+          (minibuffer-setup-hook
+           (list (lambda ()
+                   (setq unread-command-events (listify-key-sequence "x\r"))))))
+      (read-from-minibuffer "Text: ")))
+  (push (funcall names) log)
+  (thread-join (make-thread (lambda () (set-buffer "recent-b") (thread-yield))))
+  (push (funcall names) log)
+  (save-window-excursion (switch-to-buffer "recent-d"))
+  (push (funcall names) log)
+  (let ((configuration (current-window-configuration)))
+    (switch-to-buffer "recent-b")
+    (setq buffer-list-update-hook (list (lambda () (setq updates (1+ updates)))))
+    (set-window-configuration configuration)
+    (setq buffer-list-update-hook nil))
+  (push (cons updates (funcall names)) log)
+  (nreverse log))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((\"recent-a\" \"recent-b\" \"recent-c\" \"recent-d\") \
+         (\"recent-a\" \"recent-b\" \"recent-c\" \"recent-d\") \
+         (\"recent-a\" \"recent-b\" \"recent-c\" \"recent-d\") \
+         (\"recent-a\" \"recent-d\" \"recent-b\" \"recent-c\") \
+         (2 \"recent-a\" \"recent-b\" \"recent-d\" \"recent-c\"))"
+    );
+}
+
 #[test]
 fn category_word_wrap_projection_tracks_inherited_sets_and_nested_observations() {
     use crate::window::WordWrapDirection;

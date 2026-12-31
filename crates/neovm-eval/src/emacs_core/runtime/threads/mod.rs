@@ -620,7 +620,7 @@ pub(crate) fn enter_thread_runtime(
         .or_else(|| eval.edit.buffers.current_buffer_id());
     if let Some(thread_buffer_id) = eval.threads.thread_current_buffer(thread_id) {
         if eval.edit.buffers.current_buffer_id() != Some(thread_buffer_id) {
-            if let Err(err) = eval.switch_current_buffer(thread_buffer_id) {
+            if let Err(err) = eval.set_current_buffer_unrecorded(thread_buffer_id) {
                 eval.threads.restore_thread(previous_thread_id);
                 return match eval
                     .resume_dynamic_bindings_for_thread_switch(previous_dynamic_bindings)

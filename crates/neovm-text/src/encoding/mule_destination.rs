@@ -231,10 +231,12 @@ impl Written {
         let current = self.text(ctx)?;
         let previous = ctx.buffers().current_buffer_id();
         let _ =
-            ctx.select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Recorded);
+            ctx.select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Unrecorded);
         let result = inhibit_hooks(ctx, |ctx| {
-            let _ = ctx
-                .select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Recorded);
+            let _ = ctx.select_current_buffer(
+                self.buffer,
+                neovm_edit::buffer::BufferRecording::Unrecorded,
+            );
             if matches!(self.production, ProductionUndo::OrdinaryFileGap) {
                 // No output has been committed in this mode, including LAST
                 // tails. Use a true insertion: replacing an empty range would
@@ -310,8 +312,8 @@ impl Written {
             Ok(())
         });
         if let Some(previous) = previous {
-            let _ =
-                ctx.select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Recorded);
+            let _ = ctx
+                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Unrecorded);
         }
         result
     }
@@ -373,7 +375,7 @@ impl Written {
             CharLen::new(usize::try_from(self.produced).map_err(|_| invalid_endpoint())?);
         let previous = ctx.buffers().current_buffer_id();
         let _ =
-            ctx.select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Recorded);
+            ctx.select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Unrecorded);
         // fileio.c:5133 notifies from PT after the live post-read hook;
         // decode_coding_object instead uses its original destination origin.
         let start = match self.destination {
@@ -418,8 +420,10 @@ impl Written {
             self.caller_restore_after_post_read = previous;
         } else if matches!(self.destination, Destination::Object) {
             if let Some(previous) = previous {
-                let _ = ctx
-                    .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Recorded);
+                let _ = ctx.select_current_buffer(
+                    previous,
+                    neovm_edit::buffer::BufferRecording::Unrecorded,
+                );
             }
         }
         result
@@ -443,8 +447,10 @@ impl Written {
         // was deferred. Selecting the destination here would undo a hook's
         // `set-buffer` before the post-read function runs.
         if !self.defer_caller_mark {
-            let _ = ctx
-                .select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Recorded);
+            let _ = ctx.select_current_buffer(
+                self.buffer,
+                neovm_edit::buffer::BufferRecording::Unrecorded,
+            );
         }
         // GNU measures and disables undo in the buffer that is current after
         // after-change, then moves that buffer's point to `dst_pos`
@@ -506,7 +512,7 @@ impl Written {
             if self.edit.reselect_destination_before_mark() {
                 let _ = ctx.select_current_buffer(
                     self.buffer,
-                    neovm_edit::buffer::BufferRecording::Recorded,
+                    neovm_edit::buffer::BufferRecording::Unrecorded,
                 );
             }
             self.publish_caller_deactivate_mark(ctx, false).err()
@@ -515,21 +521,21 @@ impl Written {
         };
         if let Some(caller) = self.caller_restore_after_post_read.take() {
             let _ =
-                ctx.select_current_buffer(caller, neovm_edit::buffer::BufferRecording::Recorded);
+                ctx.select_current_buffer(caller, neovm_edit::buffer::BufferRecording::Unrecorded);
         } else {
             match self.destination {
                 Destination::Object => {
                     if let Some(previous) = previous {
                         let _ = ctx.select_current_buffer(
                             previous,
-                            neovm_edit::buffer::BufferRecording::Recorded,
+                            neovm_edit::buffer::BufferRecording::Unrecorded,
                         );
                     }
                 }
                 Destination::FileGap => {
                     let _ = ctx.select_current_buffer(
                         self.buffer,
-                        neovm_edit::buffer::BufferRecording::Recorded,
+                        neovm_edit::buffer::BufferRecording::Unrecorded,
                     );
                 }
             }
@@ -620,8 +626,10 @@ impl Written {
         }
         let previous = if select_destination {
             let previous = ctx.buffers().current_buffer_id();
-            let _ = ctx
-                .select_current_buffer(self.buffer, neovm_edit::buffer::BufferRecording::Recorded);
+            let _ = ctx.select_current_buffer(
+                self.buffer,
+                neovm_edit::buffer::BufferRecording::Unrecorded,
+            );
             previous
         } else {
             None
@@ -631,8 +639,8 @@ impl Written {
             self.caller_deactivate_mark.current(),
         )?;
         if let Some(previous) = previous {
-            let _ =
-                ctx.select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Recorded);
+            let _ = ctx
+                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Unrecorded);
         }
         self.caller_mark_published = true;
         Ok(())
@@ -672,7 +680,7 @@ impl<'a, H: TextHost> Sink<'a, H> {
         let previous = ctx.buffers().current_buffer_id();
         let _ = ctx.select_current_buffer(
             request.buffer(),
-            neovm_edit::buffer::BufferRecording::Recorded,
+            neovm_edit::buffer::BufferRecording::Unrecorded,
         );
         let setup = (|| {
             let buffer = ctx.buffers().get(request.buffer()).ok_or_else(deleted)?;
@@ -745,7 +753,7 @@ impl<'a, H: TextHost> Sink<'a, H> {
                 // callbacks, and does not follow a callback's buffer switch.
                 let id = request.buffer();
                 let _ =
-                    ctx.select_current_buffer(id, neovm_edit::buffer::BufferRecording::Recorded);
+                    ctx.select_current_buffer(id, neovm_edit::buffer::BufferRecording::Unrecorded);
                 let buffer = ctx.buffers().get(id).ok_or_else(deleted)?;
                 saved_point = buffer.point_anchor();
                 let at = buffer.point_emacs_byte_pos();
@@ -843,7 +851,7 @@ impl<'a, H: TextHost> Sink<'a, H> {
                 if !leave_destination_current_on_error && let Some(previous) = previous {
                     let _ = ctx.select_current_buffer(
                         previous,
-                        neovm_edit::buffer::BufferRecording::Recorded,
+                        neovm_edit::buffer::BufferRecording::Unrecorded,
                     );
                 }
                 Err(flow)
@@ -955,10 +963,10 @@ impl<H: TextHost> emacs_mule::TranslationDestination for Sink<'_, H> {
         let previous = self.ctx.buffers().current_buffer_id();
         let _ = self
             .ctx
-            .select_current_buffer(target, neovm_edit::buffer::BufferRecording::Recorded);
+            .select_current_buffer(target, neovm_edit::buffer::BufferRecording::Unrecorded);
         let result = inhibit_hooks(self.ctx, |ctx| {
             let _ =
-                ctx.select_current_buffer(target, neovm_edit::buffer::BufferRecording::Recorded);
+                ctx.select_current_buffer(target, neovm_edit::buffer::BufferRecording::Unrecorded);
             neovm_edit::emacs_core::textprop::builtin_put_text_property_5(
                 ctx,
                 Value::fixnum(from),
@@ -972,7 +980,7 @@ impl<H: TextHost> emacs_mule::TranslationDestination for Sink<'_, H> {
         if let Some(previous) = previous {
             let _ = self
                 .ctx
-                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Recorded);
+                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Unrecorded);
         }
         result
     }
@@ -986,7 +994,7 @@ impl<H: TextHost> Drop for Sink<'_, H> {
         if let Some(previous) = self.previous {
             let _ = self
                 .ctx
-                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Recorded);
+                .select_current_buffer(previous, neovm_edit::buffer::BufferRecording::Unrecorded);
         }
     }
 }

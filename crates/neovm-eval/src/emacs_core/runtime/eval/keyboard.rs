@@ -6852,7 +6852,7 @@ impl crate::emacs_core::eval::Context {
                 && self.edit.buffers.current_buffer_id() != Some(target_buffer_id)
             {
                 saved_current_buffer = self.edit.buffers.current_buffer_id();
-                if let Err(err) = self.switch_current_buffer(target_buffer_id) {
+                if let Err(err) = self.set_current_buffer_unrecorded(target_buffer_id) {
                     self.restore_delayed_selection_event(&mut delayed_selection_event);
                     self.restore_key_sequence_current_buffer(&mut saved_current_buffer);
                     return Err(err);

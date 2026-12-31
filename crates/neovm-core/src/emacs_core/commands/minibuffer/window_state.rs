@@ -146,28 +146,11 @@ fn record_restored_calling_window_selection(
     eval: &mut crate::emacs_core::eval::Context,
     active: ActiveMinibufferWindowState,
 ) -> EvalResult {
-    let Some(buffer_id) = eval
-        .frame_manager()
-        .get(active.calling_frame.0)
-        .and_then(|frame| frame.find_window(active.calling_selected_window))
-        .and_then(crate::window::Window::buffer_id)
-    else {
-        return Ok(Value::NIL);
-    };
-    let _ = eval
-        .frame_manager_mut()
-        .note_window_selected(active.calling_selected_window);
-    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
-    crate::emacs_core::window_cmds::record_buffer_in_state(
-        frames,
-        &mut buffers,
-        buffer_id,
+    crate::emacs_core::window_hooks::record_restored_selection(
+        eval,
         active.calling_frame.0,
-    )?;
-    if !eval.edit.buffers.buffer_hooks_inhibited(buffer_id) {
-        crate::emacs_core::builtins::run_buffer_list_update_hook(eval)?;
-    }
-    Ok(Value::NIL)
+        active.calling_selected_window,
+    )
 }
 
 pub(crate) fn activate_minibuffer_window(
@@ -367,7 +350,7 @@ pub(crate) fn unwind_minibuffer_session(
     if let Some(buffer_id) = state.saved_buffer_id {
         let _ = shared.select_current_buffer(
             buffer_id,
-            crate::emacs_core::eval::BufferRecording::Recorded,
+            crate::emacs_core::eval::BufferRecording::Unrecorded,
         );
     }
     // A sizing/inactive-mode transfer skips the remaining read_minibuf_unwind

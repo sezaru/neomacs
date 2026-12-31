@@ -2868,7 +2868,7 @@ pub fn builtin_set_buffer_major_mode(
 
     let saved_current = eval.edit.buffers.current_buffer_id();
     let mode_result = (|| -> EvalResult {
-        eval.switch_current_buffer(buffer_id)?;
+        eval.set_current_buffer_unrecorded(buffer_id)?;
         let _ = eval.funcall_general(function, vec![])?;
         Ok(Value::NIL)
     })();

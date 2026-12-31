@@ -711,7 +711,7 @@ impl RecursiveEditBuffer {
         if let Self::Restore(buffer_id) = self {
             let _ = eval.select_current_buffer(
                 buffer_id,
-                crate::emacs_core::eval::BufferRecording::Recorded,
+                crate::emacs_core::eval::BufferRecording::Unrecorded,
             );
         }
     }
