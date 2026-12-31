@@ -1856,6 +1856,7 @@ pub(crate) fn next_window_start_for_tall_partially_visible_point_row(
         centering_position,
         text_area_height,
         line_h,
+        true,
         |_| true,
     );
     let recenter_idx = first_body_idx + rel_recenter_idx;

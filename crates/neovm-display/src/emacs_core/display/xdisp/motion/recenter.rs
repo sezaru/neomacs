@@ -227,21 +227,18 @@ fn measure(
                         .unwrap_or(0)
                 } else {
                     let row_refs: Vec<&crate::window::DisplayRowSnapshot> = rows.iter().collect();
-                    let starts_line = |row: usize| {
-                        rows[row].start_buffer_pos.is_none_or(|start| {
-                            source
-                                .char_before_emacs_byte_pos(
-                                    source.lisp_pos_to_emacs_byte_pos(start),
-                                )
-                                .is_none_or(|before| before == '\n')
-                        })
+                    let is_line_start = |position: LispCharPos1| {
+                        source
+                            .char_before_emacs_byte_pos(source.lisp_pos_to_emacs_byte_pos(position))
+                            .is_none_or(|before| before == '\n')
                     };
                     center_recenter_target_row(
                         &row_refs,
                         anchor,
                         body_height,
                         line_height,
-                        starts_line,
+                        is_line_start(origin),
+                        |row| rows[row].start_buffer_pos.is_none_or(is_line_start),
                     )
                 };
                 let position = source
@@ -277,6 +274,7 @@ fn center_recenter_target_row(
     anchor: usize,
     body_height: i64,
     default_line_height: i64,
+    from_line_start: bool,
     starts_line: impl Fn(usize) -> bool,
 ) -> usize {
     crate::window::geometry::move_it_vertically_backward_row_index(
@@ -285,6 +283,7 @@ fn center_recenter_target_row(
         body_height / 2,
         body_height,
         default_line_height,
+        from_line_start,
         starts_line,
     )
 }

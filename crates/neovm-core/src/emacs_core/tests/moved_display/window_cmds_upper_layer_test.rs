@@ -2443,19 +2443,23 @@ fn moving_back_by_pixels_counts_lines_not_rows() {
             ..Default::default()
         })
         .collect();
-    let back = |starts_line: &dyn Fn(usize) -> bool| {
+    let back = |from_line_start: bool, starts_line: &dyn Fn(usize) -> bool| {
         50 - crate::window::geometry::move_it_vertically_backward_row_index(
             &rows,
             50,
             494,
             988,
             18,
+            from_line_start,
             starts_line,
         )
     };
-    assert_eq!(back(&|_| true), 27);
-    assert_eq!(back(&|row| row != 40), 28);
-    assert_eq!(back(&|row| row == 0), 28);
+    assert_eq!(back(true, &|_| true), 27);
+    assert_eq!(back(true, &|row| row != 40), 28);
+    assert_eq!(back(true, &|row| row == 0), 28);
+    assert_eq!(back(false, &|_| true), 27);
+    assert_eq!(back(false, &|row| row != 40), 27);
+    assert_eq!(back(false, &|row| row == 0), 28);
 }
 
 /// GNU `select_window` makes the window's buffer current with `Fset_buffer`

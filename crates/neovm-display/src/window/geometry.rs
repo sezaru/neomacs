@@ -971,7 +971,8 @@ impl DisplayGeometryExt for PresentationGeometry {
 /// Shared by both interactive `(recenter)` (`Frecenter`, `src/window.c:7309`)
 /// and redisplay's `recenter:` fallback (`src/xdisp.c:21128-21245`). Steps
 /// backward `max(1, dy / default_line_height)` text lines at a time (a wrapped
-/// line is one, whatever its rows; `starts_line` tells where one begins), steps
+/// line is one, whatever its rows; `starts_line` tells where one begins). From
+/// inside a line the first step only leads to its start. It then steps
 /// further backward only when the remaining shortfall strictly exceeds
 /// `min(body_height, cur_row_height * 2 / 3)` (`src/xdisp.c:11386-11398`),
 /// and steps forward if the jump overshot by at least `cur_row_height`
@@ -982,6 +983,7 @@ pub fn move_it_vertically_backward_row_index<R>(
     distance_px: i64,
     body_height: i64,
     default_line_height: i64,
+    from_line_start: bool,
     starts_line: impl Fn(usize) -> bool,
 ) -> usize
 where
@@ -993,6 +995,7 @@ where
     }
     let step_unit = default_line_height.max(1);
     let mut idx = anchor;
+    let mut at_line_start = from_line_start;
     loop {
         let start_y = rows[idx].borrow().y;
         let nlines = usize::try_from((dy / step_unit).max(1)).unwrap_or(usize::MAX);
@@ -1000,7 +1003,10 @@ where
             if idx == 0 {
                 break;
             }
-            idx -= 1;
+            if at_line_start {
+                idx -= 1;
+            }
+            at_line_start = true;
             while idx > 0 && !starts_line(idx) {
                 idx -= 1;
             }

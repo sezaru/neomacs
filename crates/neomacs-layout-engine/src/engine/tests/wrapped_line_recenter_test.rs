@@ -531,6 +531,68 @@ fn a_jump_just_below_the_window_scrolls_or_recenters_like_emacs() {
     );
 }
 
+/// The heights are those of Emacs 31.2 for windows of 28.1 to 29.3 lines, with
+/// every tenth line in two rows.
+#[test]
+fn recentering_from_inside_a_line_counts_the_way_to_its_start() {
+    const BODY: i64 = 572;
+    let text = format!("{}\n{}", "x".repeat(120), "ab\n".repeat(9)).repeat(20);
+    let body = |height| {
+        let (mut eval, frame, _buffer, _window) = incr_editing_frame(&text, 808, height);
+        realize_test_gui_frame(&mut eval, frame);
+        let body = eval.eval_str("(window-body-height nil t)").unwrap();
+        body.as_fixnum().unwrap()
+    };
+    let height = (600 + BODY - body(600)) as u32;
+    assert_eq!(body(height), BODY);
+    let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 808, height);
+    realize_test_gui_frame(&mut eval, frame);
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::font::metrics::test_catalog::layout_engine(),
+    ));
+    let queries = engine.clone();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        use neovm_core::window::WindowLayoutQueryOutcome as Outcome;
+        let mut engine = queries.borrow_mut();
+        match engine.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => Outcome::Ready(query),
+            Err(error) => Outcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    for (column, expected) in [
+        (0, [300; 10]),
+        (1, [280, 300, 300, 300, 280, 280, 280, 280, 280, 280]),
+        (110, [300, 300, 300, 300, 280, 280, 280, 280, 280, 280]),
+    ] {
+        let above = (90..100).map(|line| {
+            eval.eval_str("(progn (goto-char 1) (set-window-start nil 1))")
+                .unwrap();
+            engine.borrow_mut().layout_frame_rust(&mut eval, frame);
+            let point = eval
+                .eval_str(&format!(
+                    "(progn (forward-line {line})
+                            (goto-char (min (+ (point) {column}) (line-end-position)))
+                            (let ((noninteractive nil)) (recenter)) (point))"
+                ))
+                .unwrap()
+                .as_fixnum()
+                .unwrap();
+            engine.borrow_mut().layout_frame_rust(&mut eval, frame);
+            let rows = text_rows(&eval, frame, window);
+            let row = rows
+                .iter()
+                .rposition(|row| {
+                    row.start_buffer_pos
+                        .is_some_and(|start| start.as_i64() <= point)
+                })
+                .unwrap();
+            rows[row].y - rows[0].y
+        });
+        assert_eq!(above.collect::<Vec<_>>(), expected, "column {column}");
+    }
+}
+
 /// Emacs keeps the start of a window when the text below or around point goes
 /// away, whatever else has to be drawn again.
 #[test]
