@@ -2000,7 +2000,7 @@ pub(crate) fn valid_static_composition_in_string(
     props: &neovm_core::buffer::text_props::TextPropertyReadView,
     char_pos: CharPos0,
     total_chars: usize,
-    text: impl FnOnce(usize, usize) -> String,
+    plain_text: impl FnOnce(usize, usize) -> Option<String>,
 ) -> Option<ValidStringComposition> {
     let comp_sym = Value::symbol(&crate::fixed_symbols::COMPOSITION);
     let prop = props.get_property_at_char_pos(char_pos, comp_sym)?;
@@ -2024,9 +2024,9 @@ pub(crate) fn valid_static_composition_in_string(
     if end_char.get().saturating_sub(start_char.get()) != declared_len {
         return None;
     }
-    let covered = text(start_char.get(), end_char.get());
-    let stacked = display.stacks(&covered);
-    if display.composes_covered_text() && !stacked {
+    let stacked =
+        plain_text(start_char.get(), end_char.get()).filter(|covered| display.stacks(covered));
+    if display.composes_covered_text() && stacked.is_none() {
         return None;
     }
     Some(ValidStringComposition {
@@ -2035,7 +2035,7 @@ pub(crate) fn valid_static_composition_in_string(
             end_char,
             display,
         },
-        stacked: stacked.then_some(covered),
+        stacked,
     })
 }
 

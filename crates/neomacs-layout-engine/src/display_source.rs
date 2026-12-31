@@ -4240,7 +4240,7 @@ impl LispStringSourceFrame {
                 props,
                 CharPos0::new(start),
                 self.char_count(),
-                |start, end| self.text_slice(start, end),
+                |start, end| self.plain_text(start, end),
             )
         {
             let end = composition.end_char.get().min(self.char_count());
@@ -4491,6 +4491,22 @@ impl LispStringSourceFrame {
         let start = self.byte_offset(char_index);
         let end = self.byte_offset(char_index + 1);
         decode_emacs_char(self.text.get(start..end)?, self.storage).map(|(character, _)| character)
+    }
+
+    /// The text of a range in which every character is drawn as itself.
+    fn plain_text(&self, start: usize, end: usize) -> Option<String> {
+        (start..end)
+            .map(|position| {
+                let character = self.char_at(position)?;
+                match classify_text_source_char(character) {
+                    TextSourceCharClassification::Text(character) => Some(character),
+                    TextSourceCharClassification::RowBreak
+                    | TextSourceCharClassification::ControlChar { .. }
+                    | TextSourceCharClassification::EscapeOctal { .. }
+                    | TextSourceCharClassification::Glyphless { .. } => None,
+                }
+            })
+            .collect()
     }
 
     fn text_slice(&self, start: usize, end: usize) -> String {

@@ -1588,6 +1588,43 @@ fn lisp_string_source_cursor_renders_explicit_composition_property_replacement()
 }
 
 #[test]
+fn a_composition_over_a_newline_in_a_string_is_no_text_run_without_text() {
+    let eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    for text in ["\n\n\n", "a\nb", "\nb", "a\u{1}b"] {
+        let len = text.chars().count();
+        let value = Value::string_with_text_properties(
+            text,
+            vec![StringTextPropertyRun {
+                start: 0,
+                end: len,
+                plist: Value::list(vec![
+                    Value::symbol("composition"),
+                    Value::list(vec![Value::list(vec![Value::fixnum(len as i64)])]),
+                ]),
+            }],
+        );
+        let mut source = LispStringSourceCursor::new(
+            6,
+            value,
+            RenderFaceRef::FaceId(FaceId::new(3)),
+            LispStringSourceOrigin::Normal,
+            StringSourceRootScope::Rooted(eval.owned_root_retainer()),
+        )
+        .expect("string source");
+
+        let items = collect_items(&mut source);
+
+        let runs = items.iter().filter_map(|item| match &item.kind {
+            DisplayItemKind::TextRun(run) => Some(run.text.to_string()),
+            _ => None,
+        });
+        assert!(runs.clone().all(|run| !run.is_empty()), "{text:?}");
+        let letters: String = text.chars().filter(char::is_ascii_alphabetic).collect();
+        assert_eq!(runs.collect::<String>(), letters, "{text:?}");
+    }
+}
+
+#[test]
 fn lisp_string_source_cursor_resolves_display_property_through_context() {
     let _eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let display_spec = Value::list(vec![Value::symbol("image")]);

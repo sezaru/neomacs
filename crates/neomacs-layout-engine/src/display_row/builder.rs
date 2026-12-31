@@ -3859,6 +3859,10 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         metrics: &mut DisplayRowWriteMetrics,
         slots: &mut Vec<DisplayRowGlyphSlot>,
     ) -> DisplayRowAppendStatus {
+        let Some(source_chars) = std::num::NonZeroUsize::new(text.chars().count()) else {
+            tracing::warn!("a composition without text is not drawn");
+            return DisplayRowAppendStatus::Complete;
+        };
         let face_id = self.writer.face_id(face);
         // The caller's whole-item measurement is authoritative when it exists:
         // a prepared worker row can only replay the advances it captured, and
@@ -3905,8 +3909,6 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             &self.writer.row.glyphs[area_index][before_len..],
             self.writer.layout.char_width_px,
         );
-        let source_chars = std::num::NonZeroUsize::new(text.chars().count())
-            .expect("a selected automatic composition contains source characters");
         // The characters of a display string stand for one buffer position.
         let positions = match source_mapping {
             DisplayTextSourceMapping::NaturalText => source_chars.get(),
