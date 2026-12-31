@@ -189,3 +189,45 @@ fn complex_text_run_advance_resolver_zeroes_cluster_continuations() {
     assert!(policy.measured_runs.is_empty());
     assert!(policy.fallback_requests.is_empty());
 }
+
+#[test]
+fn a_long_run_is_measured_in_spans_that_begin_at_a_cluster() {
+    struct Clusters {
+        measured: Vec<usize>,
+    }
+    impl ComplexTextRunAdvancePolicy for Clusters {
+        fn text_run_measurement(&mut self, text: &str) -> DisplayTextRunMeasurement {
+            self.measured.push(text.chars().count());
+            DisplayTextRunMeasurementPlan::from_shaped_glyphs(
+                text,
+                text.char_indices()
+                    .filter(|&(_, ch)| ch == '\u{0915}')
+                    .map(|(start, _)| shaped(start, 11.0)),
+                8.0,
+                8.0,
+                false,
+            )
+        }
+
+        fn advance_for_columns(&mut self, _ch: char, _columns: usize) -> f32 {
+            0.0
+        }
+    }
+
+    let line = "\u{0915}\u{094d}\u{0937}".repeat(3000);
+    let text = EmacsTextSlice::multibyte(line.as_bytes());
+    let mut policy = Clusters {
+        measured: Vec::new(),
+    };
+    let mut resolver = ComplexTextRunAdvanceResolver::default();
+    let mut width = 0.0;
+    for (byte_idx, ch) in line.char_indices() {
+        let advance =
+            resolver.advance_for_char(text, byte_idx, ch, is_cluster_extender(ch), &mut policy);
+        assert_eq!(advance, if ch == '\u{0915}' { 11.0 } else { 0.0 });
+        width += advance;
+    }
+    assert_eq!(width, 33_000.0);
+    assert!(policy.measured.iter().all(|&chars| chars <= 512));
+    assert!(policy.measured.iter().sum::<usize>() < 2 * 9000);
+}

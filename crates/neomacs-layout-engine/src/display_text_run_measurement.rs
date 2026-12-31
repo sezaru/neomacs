@@ -60,9 +60,9 @@ impl ComplexTextRunAdvanceCache {
 
     fn advance_for(&self, byte_idx: usize) -> Option<f32> {
         self.advances
-            .iter()
-            .find(|advance| advance.byte_offset == byte_idx)
-            .map(|advance| advance.advance_px)
+            .binary_search_by_key(&byte_idx, |advance| advance.byte_offset)
+            .ok()
+            .map(|index| self.advances[index].advance_px)
     }
 }
 
@@ -70,14 +70,23 @@ impl ComplexTextRunAdvanceCache {
 struct ComplexTextRunSpan {
     text: String,
     end_byte_idx: usize,
+    /// From here on the shape depends on the text behind the span.
+    open_from: Option<usize>,
 }
 
 impl ComplexTextRunSpan {
+    /// Every row begins a run of its own. Without a limit the whole rest of a
+    /// long line is shaped again for each of them.
+    const MAX_CHARS: usize = 512;
+    const CONTEXT_CHARS: usize = 32;
+
     fn from_text_at(text: EmacsTextSlice<'_>, start_byte_idx: usize, first_char: char) -> Self {
         let script = crate::composition::complex_script(first_char);
         let mut end_byte_idx = start_byte_idx;
         let mut run_text = String::new();
-        while end_byte_idx < text.len() {
+        let mut chars = 0;
+        let mut context_start = end_byte_idx;
+        while end_byte_idx < text.len() && chars < Self::MAX_CHARS {
             let Some((character, ch_len)) = text.decode_at(end_byte_idx) else {
                 break;
             };
@@ -89,6 +98,10 @@ impl ComplexTextRunSpan {
             {
                 run_text.push(ch);
                 end_byte_idx += ch_len;
+                chars += 1;
+                if chars == Self::MAX_CHARS - Self::CONTEXT_CHARS {
+                    context_start = end_byte_idx;
+                }
             } else {
                 break;
             }
@@ -97,6 +110,23 @@ impl ComplexTextRunSpan {
         Self {
             text: run_text,
             end_byte_idx,
+            open_from: (chars == Self::MAX_CHARS).then_some(context_start),
+        }
+    }
+
+    /// Drop the advances that depend on the text behind the span and return
+    /// where the next span begins.
+    fn close(&self, advances: &mut Vec<DisplayTextRunByteAdvance>) -> usize {
+        let Some(open_from) = self.open_from else {
+            return self.end_byte_idx;
+        };
+        let kept = advances.partition_point(|advance| advance.byte_offset < open_from);
+        match advances.get(kept).map(|advance| advance.byte_offset) {
+            Some(next) if kept > 0 => {
+                advances.truncate(kept);
+                next
+            }
+            _ => self.end_byte_idx,
         }
     }
 
@@ -104,6 +134,7 @@ impl ComplexTextRunSpan {
         &self.text
     }
 
+    #[cfg(test)]
     fn end_byte_idx(&self) -> usize {
         self.end_byte_idx
     }
@@ -136,11 +167,9 @@ impl ComplexTextRunAdvanceResolver {
         if !self.cache.contains(byte_idx) {
             let run_span = ComplexTextRunSpan::from_text_at(text, byte_idx, ch);
             let measurement = policy.text_run_measurement(run_span.text());
-            self.cache.record(
-                byte_idx,
-                run_span.end_byte_idx(),
-                measurement.base_char_byte_advances(run_span.text(), byte_idx),
-            );
+            let mut advances = measurement.base_char_byte_advances(run_span.text(), byte_idx);
+            let end_byte_idx = run_span.close(&mut advances);
+            self.cache.record(byte_idx, end_byte_idx, advances);
         }
 
         self.cache
