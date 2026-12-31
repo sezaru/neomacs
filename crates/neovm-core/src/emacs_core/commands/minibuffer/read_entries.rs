@@ -1397,20 +1397,30 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
     }
         });
 
-        // This is deliberately between the inner lifecycle scope and history:
-        // GNU restores both configurations, then reselects the caller, then
-        // calls `add-to-history` in the restored buffer-local environment.
-        let redirect_result = restoration.select_calling_frame(shared);
         // `with_unwind_scope` roots the tagged result while exit hooks and
         // window restoration allocate, so string properties cannot retain
         // otherwise-unreachable Lisp objects through an untraced Rust value.
-        let result_value = lifecycle_result?;
-        redirect_result?;
-        // `add-to-history` runs Lisp, and a nested read there would replace
-        // `last_minibuf_string`, so the result keeps its own root until it
-        // is returned.
+        let result_value = match lifecycle_result {
+            Ok(value) => value,
+            Err(flow) => {
+                // GNU leaves `read_minibuf` here, so a read that was aborted
+                // in another frame leaves that frame selected.
+                let _ = crate::emacs_core::frame::sync_gui_frame_focus_redirects(shared);
+                return Err(flow);
+            }
+        };
+        // Selecting the frame and `add-to-history` run Lisp, and a nested
+        // read there would replace `last_minibuf_string`, so the result keeps
+        // its own root until it is returned.
         let roots = shared.save_specpdl_roots();
         shared.push_specpdl_root(result_value);
+        // This is deliberately between the inner lifecycle scope and history:
+        // GNU restores both configurations, then reselects the caller, then
+        // calls `add-to-history` in the restored buffer-local environment.
+        if let Err(flow) = restoration.select_calling_frame(shared) {
+            shared.restore_specpdl_roots(roots);
+            return Err(flow);
+        }
         // GNU minibuf.c:973-974 records the result object itself (or the
         // default it fell back to) for any history variable, `t` included.
         let history = if history_add_new_input_enabled(
