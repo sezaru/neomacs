@@ -12281,17 +12281,26 @@ impl LayoutEngine {
             params.tab_width,
             distance_limit,
         )?;
-        if line_start > point_char {
+        let limit = match trigger {
+            ContinuationStartTrigger::WindowsOrBuffersChanged { .. } => {
+                buffer.point_char_pos().clamp(begv, zv)
+            }
+            ContinuationStartTrigger::ModifiedBeforeStart => point_char,
+        };
+        if line_start > limit {
             return None;
         }
 
-        Some(ContinuationStartMeasurement::new(
-            start_layout,
-            LayoutCharPos0::new(point_char.get() as i64),
-            LayoutCharPos0::new(zv.get() as i64),
-            LayoutCharPos0::new(line_start.get() as i64),
-            trigger,
-        ))
+        Some(
+            ContinuationStartMeasurement::new(
+                start_layout,
+                LayoutCharPos0::new(point_char.get() as i64),
+                LayoutCharPos0::new(zv.get() as i64),
+                LayoutCharPos0::new(line_start.get() as i64),
+                trigger,
+            )
+            .with_limit(LayoutCharPos0::new(limit.get() as i64)),
+        )
     }
 
     fn layout_window_rust<FS: crate::neovm_bridge::FaceServices>(

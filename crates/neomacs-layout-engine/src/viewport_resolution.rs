@@ -503,6 +503,9 @@ enum ContinuationMeasureStage {
 pub(crate) struct ContinuationStartMeasurement {
     target_start: LayoutCharPos0,
     point_char: LayoutCharPos0,
+    /// The start may not be behind this. GNU has the point of the buffer
+    /// here, not yet that of a window which is not selected.
+    limit: LayoutCharPos0,
     accessible_end: LayoutCharPos0,
     probe_start: LayoutCharPos0,
     stage: ContinuationMeasureStage,
@@ -528,6 +531,7 @@ impl ContinuationStartMeasurement {
         Self {
             target_start,
             point_char,
+            limit: point_char,
             accessible_end,
             probe_start: line_start,
             stage: ContinuationMeasureStage::FindStart(ContinuationFindState::new(line_start)),
@@ -536,6 +540,11 @@ impl ContinuationStartMeasurement {
             measured_rows: Vec::new(),
             accumulated_y: 0,
         }
+    }
+
+    pub(crate) const fn with_limit(mut self, limit: LayoutCharPos0) -> Self {
+        self.limit = limit;
+        self
     }
 
     pub(crate) const fn probe_start(&self) -> LayoutCharPos0 {
@@ -601,7 +610,7 @@ impl ContinuationStartMeasurement {
                     let start =
                         LayoutCharPos0::new(crate::coords::lisp_char_pos_to_layout_i64(start_lisp));
                     if progress == FindStartCandidateStep::Improved {
-                        progress = find.consider(start, self.target_start, self.point_char);
+                        progress = find.consider(start, self.target_start, self.limit);
                     }
                 }
                 if progress == FindStartCandidateStep::Improved
@@ -621,10 +630,10 @@ impl ContinuationStartMeasurement {
                         self.remaining_probes -= 1;
                         return ContinuationStartOutcome::NeedMore(self);
                     }
-                    let _ = find.consider(next_cand, self.target_start, self.point_char);
+                    let _ = find.consider(next_cand, self.target_start, self.limit);
                 }
 
-                let snapped = find.finish(self.point_char);
+                let snapped = find.finish(self.limit);
                 match self.trigger {
                     ContinuationStartTrigger::WindowsOrBuffersChanged {
                         then_modified_before_start: Some(gate),

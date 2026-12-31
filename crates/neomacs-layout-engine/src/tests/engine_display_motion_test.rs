@@ -2472,6 +2472,42 @@ fn redisplay_scrolls_a_window_that_starts_at_the_end_of_the_buffer() {
     }
 }
 
+/// GNU moves such a start to the beginning of a screen line only if point of
+/// the buffer, not that of the window, is behind the start of the text line.
+#[test]
+fn the_start_of_another_window_in_a_long_line_stays_when_point_is_before_it() {
+    let (mut eval, frame, selected) = position_query_fixture(&"x".repeat(300), 400, 320);
+    let buffer = eval.buffer_manager().current_buffer().unwrap().id();
+    let other = eval
+        .frame_manager_mut()
+        .split_window(
+            frame,
+            selected,
+            neovm_core::window::SplitDirection::Vertical,
+            buffer,
+            None,
+            neovm_core::window::SplitPlacement::AfterTarget,
+        )
+        .expect("split");
+    eval.eval_str("(progn (goto-char 1) (insert \"first\\n\"))")
+        .unwrap();
+    eval.set_variable("other", neovm_core::emacs_core::Value::make_window(other.0));
+    let mut display = crate::font::metrics::test_catalog::layout_engine();
+    let mut start_with_point_at = |point: &str| {
+        eval.eval_str(&format!(
+            "(progn (goto-char {point}) (set-window-point other (point-max))
+                    (set-window-start other 17))"
+        ))
+        .unwrap();
+        display.layout_frame_rust(&mut eval, frame);
+        activate_last_engine_presentation(&mut eval, &display, frame);
+        eval.eval_str("(window-start other)").unwrap().as_fixnum()
+    };
+    start_with_point_at("1");
+    assert_eq!(start_with_point_at("1"), Some(17));
+    assert_eq!(start_with_point_at("(point-max)"), Some(7));
+}
+
 /// The answers are GNU's.
 #[test]
 fn window_lines_are_counted_below_a_pixel_offset() {
