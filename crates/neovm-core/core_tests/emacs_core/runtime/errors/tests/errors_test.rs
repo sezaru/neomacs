@@ -732,6 +732,33 @@ fn builtin_error_message_string_peculiar_error_paths() {
 }
 
 #[test]
+fn builtin_error_message_string_prints_every_shape_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let mut evaluator = crate::test_utils::new_context();
+    init_runtime_errors(&mut evaluator);
+
+    let rendered = crate::emacs_core::format_eval_result(&evaluator.eval_str(
+        r#"(progn
+             (put 'ee 'error-conditions '(ee error))
+             (put 'ee 'error-message "")
+             (put 'locked 'error-conditions '(locked file-error error))
+             (put 'locked 'error-message "File is locked")
+             (put 'nomsg 'error-conditions '(nomsg file-error error))
+             (mapcar (lambda (x)
+                       (condition-case e (error-message-string x)
+                         (error e)))
+                     '((ee) (ee 1 "b") (error "" 2) (user-error "" 1)
+                       (locked) (locked "/a" "me") (locked "" "x" "y")
+                       (file-missing 1 "x" y) (nomsg) (nomsg "a" "b")
+                       (nil 1) (3 4) (("a") 4))))"#,
+    ));
+    assert_eq!(
+        rendered,
+        r#"OK ("" "1, \"b\"" "2" ", 1" "File is locked" "/a: me" "x, y" "peculiar error: x, y" "peculiar error" "a: b" "peculiar error: 1" (wrong-type-argument symbolp 3) (wrong-type-argument symbolp ("a")))"#
+    );
+}
+
+#[test]
 fn builtin_error_message_string_end_of_file_does_not_quote_string_payload() {
     crate::test_utils::init_test_tracing();
     let mut evaluator = crate::test_utils::new_context();

@@ -751,17 +751,10 @@ pub fn builtin_error_message_string(
     // `buffer-string'.  So the fast path is the *only* way a property reaches
     // the caller: a `user-error' message, a file-error, or an (error STRING
     // EXTRA) all come back plain even when their payload was propertized.
-    //
-    // Routing every other answer through one strip keeps that guarantee in a
-    // single place rather than leaving it to each of the branches below.
     if let Some(message) = single_error_string_payload(&args[0]) {
         return Ok(message);
     }
-    let rendered = error_message_string_rendered(eval, &args[0])?;
-    Ok(match eval.lisp_string(rendered) {
-        Some(string) => Value::heap_string(string.without_properties()),
-        None => rendered,
-    })
+    error_message_string_rendered(eval, &args[0])
 }
 
 /// The STRING of an error datum of exactly the shape `(error STRING)`, which
@@ -778,24 +771,15 @@ fn single_error_string_payload(error_data: &Value) -> Option<Value> {
     message.as_lisp_string().is_some().then_some(message)
 }
 
+/// GNU `print_error_message` (print.c), printing into a string.
 fn error_message_string_rendered(
     eval: &mut crate::emacs_core::eval::Context,
     error_data: &Value,
 ) -> EvalResult {
     let symbol_mode = eval.symbol_mode();
-    // Emacs expects ERROR-DATA to be a list (or nil).
-    let (symbol, data) = match error_data.kind() {
-        ValueKind::Cons => {
-            let pair_car = error_data.cons_car();
-            let pair_cdr = error_data.cons_cdr();
-            let symbol = match pair_car.as_symbol_id(symbol_mode) {
-                Some(symbol) => symbol,
-                None => return Ok(Value::string("peculiar error")),
-            };
-            let rest = error_data_tail_to_vec(pair_cdr)?;
-            (symbol, rest)
-        }
-        ValueKind::Nil => return Ok(Value::heap_string(lisp_lit("peculiar error"))),
+    let (name, tail) = match error_data.kind() {
+        ValueKind::Cons => (error_data.cons_car(), error_data.cons_cdr()),
+        ValueKind::Nil => (Value::NIL, Value::NIL),
         _ => {
             return Err(signal(
                 LispCondition::WrongTypeArgument,
@@ -803,189 +787,78 @@ fn error_message_string_rendered(
             ));
         }
     };
+    let symbol = name.as_symbol_id(symbol_mode).ok_or_else(|| {
+        signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("symbolp"), name],
+        )
+    })?;
+    let data = error_data_tail_to_vec(tail)?;
+    let mut data = data.as_slice();
 
-    // GNU `print_error_message` treats a signal as printable when its
-    // `error-message` property is a string.  This deliberately includes
-    // non-error conditions such as `quit` and `minibuffer-quit`, whose
-    // `error-conditions` do not include `error`.
-    let error_symbol = intern("error");
-    let user_error_symbol = intern("user-error");
-    let Some(base_message_value) = eval
-        .obarray
-        .get_property_id(symbol, intern("error-message"))
-    else {
-        if data.is_empty() {
-            return Ok(Value::heap_string(lisp_lit("peculiar error")));
-        }
-        let detail = join_lisp(
-            data.iter()
-                .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Prin1))
-                .collect(),
-            ", ",
-        );
-        return Ok(Value::heap_string(
-            lisp_lit("peculiar error: ").concat(&detail),
-        ));
-    };
-
-    // GNU `print_error_message` passes the `error-message` property of every
-    // condition other than plain `error` through `substitute-command-keys`.
-    // Besides command substitutions, this applies the user's
-    // `text-quoting-style`.  The callback is intentionally a safe funcall:
-    // error rendering must keep the original message if the Lisp helper
-    // itself signals.  A non-nil, non-string callback result is retained and
-    // consequently renders as a peculiar error, matching GNU's downstream
-    // printer behavior.
-    let base_message_value = if symbol != error_symbol
-        && eval
+    let (mut message, file_error) = if symbol == intern("error") {
+        (Value::NIL, false)
+    } else {
+        let message = eval
+            .obarray
+            .get_property_id(symbol, intern("error-message"))
+            .unwrap_or(Value::NIL);
+        // A signal in the Lisp helper must not hide the error being shown.
+        let substituted = if eval
             .obarray
             .symbol_function_id(intern("substitute-command-keys"))
             .is_some()
-    {
-        let substituted = eval.safe_funcall(
-            Value::symbol("substitute-command-keys"),
-            vec![base_message_value],
-        )?;
-        if substituted.is_nil() {
-            base_message_value
+        {
+            eval.safe_funcall(Value::symbol("substitute-command-keys"), vec![message])?
         } else {
-            substituted
-        }
-    } else {
-        base_message_value
-    };
-
-    let Some(_) = base_message_value.as_lisp_string() else {
-        if data.is_empty() {
-            return Ok(Value::heap_string(lisp_lit("peculiar error")));
-        }
-        let detail = join_lisp(
-            data.iter()
-                .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Prin1))
-                .collect(),
-            ", ",
+            Value::NIL
+        };
+        let file_error = signal_matches_condition_value_sym(
+            &eval.obarray,
+            symbol,
+            &Value::from_sym_id(intern("file-error")),
+            symbol_mode,
         );
-        return Ok(Value::heap_string(
-            lisp_lit("peculiar error: ").concat(&detail),
-        ));
-    };
-    let base_message = error_arg_lisp(eval, &base_message_value, ErrorDatumPrintMode::Princ);
-
-    if data.is_empty() {
-        if symbol == error_symbol {
-            return Ok(Value::heap_string(lisp_lit("peculiar error")));
-        }
-        if symbol == user_error_symbol {
-            return Ok(Value::heap_string(lisp_lit("")));
-        }
-        return Ok(Value::heap_string(base_message));
-    }
-
-    // `user-error` always renders payload data directly.
-    if symbol == user_error_symbol {
-        if let Some(first) = data.first().filter(|v| v.as_lisp_string().is_some()) {
-            let first_str = error_arg_lisp(eval, first, ErrorDatumPrintMode::Princ);
-            let rest = &data[1..];
-            if rest.is_empty() {
-                return Ok(Value::heap_string(first_str));
-            }
-            let rest_j = join_lisp(
-                rest.iter()
-                    .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Princ))
-                    .collect(),
-                ", ",
-            );
-            return Ok(Value::heap_string(
-                first_str.concat(&lisp_lit(", ")).concat(&rest_j),
-            ));
-        }
-        let detail = join_lisp(
-            data.iter()
-                .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Princ))
-                .collect(),
-            ", ",
-        );
-        return Ok(Value::heap_string(detail));
-    }
-
-    let is_file_error_family = signal_matches_condition_value_sym(
-        &eval.obarray,
-        symbol,
-        &Value::from_sym_id(intern("file-error")),
-        symbol_mode,
-    );
-    let is_file_locked = symbol == intern("file-locked");
-
-    // `file-locked` is an oddball in Emacs: it always reports "peculiar error"
-    // with all payload elements, even if the first datum is a string.
-    if is_file_locked {
-        let detail = join_lisp(
-            data.iter()
-                .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Prin1))
-                .collect(),
-            ", ",
-        );
-        return Ok(Value::heap_string(
-            lisp_lit("peculiar error: ").concat(&detail),
-        ));
-    }
-
-    // `error` and file-error-family conditions use a leading string for
-    // user-facing detail.
-    if symbol == error_symbol || is_file_error_family {
-        if let Some(first) = data.first().filter(|v| v.as_lisp_string().is_some()) {
-            let first_str = error_arg_lisp(eval, first, ErrorDatumPrintMode::Princ);
-            let rest = &data[1..];
-            if rest.is_empty() {
-                return Ok(Value::heap_string(first_str));
-            }
-            let print_mode = if symbol == error_symbol {
-                ErrorDatumPrintMode::Prin1
+        (
+            if substituted.is_nil() {
+                message
             } else {
-                ErrorDatumPrintMode::Princ
-            };
-            let rest_j = join_lisp(
-                rest.iter()
-                    .map(|v| error_arg_lisp(eval, v, print_mode))
-                    .collect(),
-                ", ",
-            );
-            return Ok(Value::heap_string(
-                first_str.concat(&lisp_lit(": ")).concat(&rest_j),
-            ));
-        }
-
-        // `error` and most file-error-family members render peculiar payload
-        // data from the second element onward when no leading message string
-        // is present.
-        if data.len() > 1 {
-            let detail = join_lisp(
-                data[1..]
-                    .iter()
-                    .map(|v| error_arg_lisp(eval, v, ErrorDatumPrintMode::Prin1))
-                    .collect(),
-                ", ",
-            );
-            return Ok(Value::heap_string(
-                lisp_lit("peculiar error: ").concat(&detail),
-            ));
-        }
-        return Ok(Value::heap_string(lisp_lit("peculiar error")));
+                substituted
+            },
+            file_error,
+        )
+    };
+    // The message of these is their first datum.
+    if (symbol == intern("error") || file_error)
+        && let Some((first, rest)) = data.split_first()
+    {
+        message = *first;
+        data = rest;
     }
 
-    let print_mode = if symbol == intern("end-of-file") {
+    let mode = if file_error || symbol == intern("end-of-file") || symbol == intern("user-error") {
         ErrorDatumPrintMode::Princ
     } else {
         ErrorDatumPrintMode::Prin1
     };
-    let detail = join_lisp(
-        data.iter()
-            .map(|v| error_arg_lisp(eval, v, print_mode))
-            .collect(),
-        ", ",
-    );
+    let mut text = Vec::new();
+    let mut separator: &[u8] = b": ";
+    match message.as_lisp_string() {
+        None => text.extend_from_slice(b"peculiar error"),
+        Some(string) if string.is_empty() => separator = b"",
+        Some(_) => text.extend(error_datum_bytes(
+            eval,
+            &message,
+            ErrorDatumPrintMode::Princ,
+        )),
+    }
+    for datum in data {
+        text.extend_from_slice(separator);
+        separator = b", ";
+        text.extend(error_datum_bytes(eval, datum, mode));
+    }
     Ok(Value::heap_string(
-        base_message.concat(&lisp_lit(": ")).concat(&detail),
+        neovm_value::heap_types::LispString::from_emacs_bytes(text),
     ))
 }
 
@@ -1015,42 +888,17 @@ enum ErrorDatumPrintMode {
 /// Both printer paths are shared with the public Lisp primitives, so buffers,
 /// nested strings, opaque handles, and raw unibyte data keep their GNU-visible
 /// `princ`/`prin1` distinctions.
-fn error_arg_lisp(
+fn error_datum_bytes(
     eval: &crate::emacs_core::eval::Context,
     value: &Value,
     mode: ErrorDatumPrintMode,
-) -> neovm_value::heap_types::LispString {
-    let bytes = match mode {
+) -> Vec<u8> {
+    match mode {
         ErrorDatumPrintMode::Princ => {
             crate::emacs_core::builtins::misc_eval::print_value_princ_bytes_to_multibyte_buffer(
                 eval, value,
             )
         }
         ErrorDatumPrintMode::Prin1 => print_value_bytes_escaped_with_eval(eval, value),
-    };
-    neovm_value::heap_types::LispString::from_emacs_bytes(bytes)
-}
-
-/// A static ASCII message literal as a LispString piece. Built unibyte so it
-/// does not force the concatenated result multibyte; `concat` promotes it when a
-/// multibyte piece is present.
-fn lisp_lit(s: &str) -> neovm_value::heap_types::LispString {
-    neovm_value::heap_types::LispString::from_unibyte(s.as_bytes().to_vec())
-}
-
-/// Concatenate LispString `items` with `sep` between them, using Emacs string
-/// concatenation (which unifies unibyte/multibyte pieces correctly).
-fn join_lisp(
-    items: Vec<neovm_value::heap_types::LispString>,
-    sep: &str,
-) -> neovm_value::heap_types::LispString {
-    let sep_ls = lisp_lit(sep);
-    let mut iter = items.into_iter();
-    let Some(mut acc) = iter.next() else {
-        return neovm_value::heap_types::LispString::from_unibyte(Vec::new());
-    };
-    for item in iter {
-        acc = acc.concat(&sep_ls).concat(&item);
     }
-    acc
 }
