@@ -123,7 +123,7 @@ fn execute_kbd_macro_events_with_runtime_state(
         eval.command_loop_mut()
             .keyboard
             .kboard
-            .forget_ended_kbd_macro();
+            .forget_kbd_macro_iterations();
     }
     result
 }

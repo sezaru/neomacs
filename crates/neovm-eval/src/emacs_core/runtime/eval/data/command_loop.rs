@@ -1138,6 +1138,13 @@ impl KBoard {
             self.executing_kbd_macro_iterations = None;
         }
     }
+
+    /// Errors that follow have nothing to do with a macro, not even with one
+    /// that is still executing.
+    #[doc(hidden)]
+    pub fn forget_kbd_macro_iterations(&mut self) {
+        self.executing_kbd_macro_iterations = None;
+    }
 }
 
 impl Default for KBoard {

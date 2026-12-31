@@ -26520,7 +26520,7 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
     ev.eval_str(
         r#"(progn
              (setq neo-contexts nil neo-left 0
-                   neo-keys '(f7 f8 f9 f10 ?q))
+                   neo-keys '(f7 f8 f9 f10 f11 f12 ?q))
              (set (make-local-variable 'command-error-function)
                   (lambda (_data context _caller)
                     (setq neo-contexts (cons context neo-contexts)
@@ -26539,6 +26539,12 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
                (define-key map [f9] (lambda () (interactive) (signal 'error '("boom"))))
                (define-key map [f10]
                  (lambda () (interactive) (neo-fail-at 9) (signal 'error '("boom"))))
+               (define-key map [f1] 'ignore)
+               (define-key map [f2] (lambda () (interactive) (execute-kbd-macro [f1])))
+               (define-key map [f3] (lambda () (interactive) (recursive-edit)))
+               (define-key map [f4] 'exit-recursive-edit)
+               (define-key map [f11] (lambda () (interactive) (execute-kbd-macro [f2 f9])))
+               (define-key map [f12] (lambda () (interactive) (execute-kbd-macro [f3 f4 f9])))
                (define-key map "q" 'neo-stop-command-loop-error-test-command)))"#,
     )
     .expect("install the commands");
@@ -26552,6 +26558,8 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
             Value::string("After 0 kbd macro iterations: "),
             Value::string("After 1 kbd macro iteration: "),
             Value::string("After 2 kbd macro iterations: "),
+            Value::string(""),
+            Value::string(""),
             Value::string(""),
             Value::string(""),
         ])

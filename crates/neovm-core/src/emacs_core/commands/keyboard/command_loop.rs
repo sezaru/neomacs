@@ -213,6 +213,10 @@ impl CommandLoopHost for Context {
                         && thrown.matches_tag(Value::symbol(&EXIT_TAG)) =>
                 {
                     let value = thrown.value;
+                    self.command_loop_mut()
+                        .keyboard
+                        .kboard
+                        .forget_kbd_macro_iterations();
                     match self.classify_command_loop_exit(value)? {
                         // abort-recursive-edit: throw 'exit t → signal quit
                         CommandLoopExit::Quit => {
