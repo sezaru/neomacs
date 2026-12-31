@@ -70,7 +70,7 @@ fn displayed_string_keymap_precedes_buffer_position_maps() {
 }
 
 #[test]
-fn chrome_string_without_maps_preserves_tab_line_but_clears_mode_line_maps() {
+fn chrome_string_without_maps_keeps_the_maps_of_the_buffer() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
     let buffer_id = eval
@@ -104,24 +104,13 @@ fn chrome_string_without_maps_preserves_tab_line_but_clears_mode_line_maps() {
             Value::NIL,
         ])
     };
-    let tab_line_position = position_for("tab-line");
-    let mode_line_position = position_for("mode-line");
-
-    let tab_line_maps = current_active_maps_for_position(
-        &mut eval,
-        OverridingMapPolicy::Obey,
-        Some(&tab_line_position),
-    )
-    .expect("resolve tab-line maps");
-    let mode_line_maps = current_active_maps_for_position(
-        &mut eval,
-        OverridingMapPolicy::Obey,
-        Some(&mode_line_position),
-    )
-    .expect("resolve mode-line maps");
-
-    assert!(tab_line_maps.contains(&buffer_local_map));
-    assert!(!mode_line_maps.contains(&buffer_local_map));
+    for area in ["tab-line", "mode-line", "header-line"] {
+        let position = position_for(area);
+        let maps =
+            current_active_maps_for_position(&mut eval, OverridingMapPolicy::Obey, Some(&position))
+                .expect("resolve the maps of the string");
+        assert!(maps.contains(&buffer_local_map), "{area}");
+    }
 }
 
 #[test]

@@ -3204,48 +3204,16 @@ struct ActiveMapPosition {
     displayed_string: Option<DisplayedStringPosition>,
 }
 
-/// The display area containing a string named by `POSN_STRING`.
-///
-/// GNU `current-active-maps` treats absent maps on mode/header-line strings
-/// differently from absent maps on tab-line and ordinary displayed strings.
-/// An enum keeps that semantic distinction out of raw symbol comparisons in
-/// the map-precedence code.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DisplayedStringArea {
-    ModeLine,
-    HeaderLine,
-    TabLine,
-    Other,
-}
-
-impl DisplayedStringArea {
-    #[doc(hidden)]
-    pub fn from_position_area(value: Value, symbol_mode: SymbolMode) -> Self {
-        match value.as_symbol_name(symbol_mode) {
-            Some("mode-line") => Self::ModeLine,
-            Some("header-line") => Self::HeaderLine,
-            Some("tab-line") => Self::TabLine,
-            _ => Self::Other,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn replaces_position_maps_when_absent(self) -> bool {
-        matches!(self, Self::ModeLine | Self::HeaderLine)
-    }
-}
-
 /// A validated `(STRING . CHARPOS)` from the fourth slot of a mouse position.
 #[derive(Clone, Copy, Debug)]
 struct DisplayedStringPosition {
     object: Value,
     char_pos: i64,
-    area: DisplayedStringArea,
 }
 
 impl DisplayedStringPosition {
     #[doc(hidden)]
-    pub fn from_position_slots(slots: &[Value], symbol_mode: SymbolMode) -> Option<Self> {
+    pub fn from_position_slots(slots: &[Value]) -> Option<Self> {
         let string_position = *slots.get(4)?;
         if !string_position.is_cons() {
             return None;
@@ -3258,43 +3226,16 @@ impl DisplayedStringPosition {
             return None;
         }
 
-        Some(Self {
-            object,
-            char_pos,
-            area: slots
-                .get(1)
-                .copied()
-                .map(|area| DisplayedStringArea::from_position_area(area, symbol_mode))
-                .unwrap_or(DisplayedStringArea::Other),
-        })
+        Some(Self { object, char_pos })
     }
 }
 
-/// Whether a displayed string participates in one active-map layer.
-///
-/// `ReplaceWith(nil)` is intentionally distinct from `PreservePositionMap`:
-/// GNU clears point-derived maps for mode/header-line strings even when those
-/// strings have no corresponding property.
-#[derive(Clone, Copy, Debug)]
-enum DisplayedStringMapOverride {
-    PreservePositionMap,
-    ReplaceWith(Value),
-}
-
-impl DisplayedStringMapOverride {
-    #[doc(hidden)]
-    pub fn apply(self, position_map: Value) -> Value {
-        match self {
-            Self::PreservePositionMap => position_map,
-            Self::ReplaceWith(string_map) => string_map,
-        }
-    }
-}
-
+/// The maps of a displayed string, `None` where it has no such property and
+/// the maps of the clicked position count.
 #[derive(Clone, Copy, Debug)]
 struct DisplayedStringMapOverrides {
-    local_map: DisplayedStringMapOverride,
-    keymap: DisplayedStringMapOverride,
+    local_map: Option<Value>,
+    keymap: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3331,7 +3272,7 @@ enum PositionDesignator {
 }
 
 impl PositionDesignator {
-    fn parse(position: Option<&Value>, symbol_mode: SymbolMode) -> Self {
+    fn parse(position: Option<&Value>) -> Self {
         let Some(position) = position else {
             return Self::CurrentPoint;
         };
@@ -3351,7 +3292,7 @@ impl PositionDesignator {
         // When absent or non-fixnum, GNU skips buffer text-property lookup and
         // falls back to the window buffer's local map (`src/keymap.c:1745-1764`).
         let buffer_posn = slots.get(5).copied().and_then(Value::as_int);
-        let displayed_string = DisplayedStringPosition::from_position_slots(&slots, symbol_mode);
+        let displayed_string = DisplayedStringPosition::from_position_slots(&slots);
         Self::ClickPosn {
             window_id: neovm_edit::emacs_core::display_metrics::WindowId(window_id),
             buffer_posn,
@@ -3572,7 +3513,7 @@ fn displayed_string_map_overrides(
     symbol_mode: SymbolMode,
 ) -> Result<DisplayedStringMapOverrides, Flow> {
     let obarray = vars.obarray();
-    let resolve = |property: LocalMapProperty| -> Result<DisplayedStringMapOverride, Flow> {
+    let resolve = |property: LocalMapProperty| -> Result<Option<Value>, Flow> {
         let found = neovm_edit::emacs_core::textprop::builtin_get_text_property_in_state(
             vars,
             buffers,
@@ -3582,13 +3523,8 @@ fn displayed_string_map_overrides(
                 displayed.object,
             ],
         )?;
-        if found.is_nil() && !displayed.area.replaces_position_maps_when_absent() {
-            return Ok(DisplayedStringMapOverride::PreservePositionMap);
-        }
-
-        Ok(DisplayedStringMapOverride::ReplaceWith(
-            maybe_keymap_in_obarray(obarray, &found, symbol_mode).unwrap_or(Value::NIL),
-        ))
+        Ok((!found.is_nil())
+            .then(|| maybe_keymap_in_obarray(obarray, &found, symbol_mode).unwrap_or(Value::NIL)))
     };
 
     Ok(DisplayedStringMapOverrides {
@@ -3641,8 +3577,8 @@ fn position_map_layers(
         // maps override the maps derived from the clicked buffer position.
         let overrides =
             displayed_string_map_overrides(vars, buffers, displayed_string, symbol_mode)?;
-        local_map = overrides.local_map.apply(local_map);
-        keymap = overrides.keymap.apply(keymap);
+        local_map = overrides.local_map.unwrap_or(local_map);
+        keymap = overrides.keymap.unwrap_or(keymap);
     }
 
     Ok(PositionMapLayers { local_map, keymap })
@@ -3665,7 +3601,7 @@ fn current_active_maps_from_parts(
     // the buffer targeted by `position` FIRST, then resolve overriding map
     // precedence in that buffer and short-circuit before range-checking an
     // integer/marker `position`.
-    let designator = PositionDesignator::parse(position, symbol_mode);
+    let designator = PositionDesignator::parse(position);
     let target_buffer_id = designator.target_buffer_id(frames, buffers);
     let overriding = ActiveOverridingMap::resolve(
         overriding_policy,
