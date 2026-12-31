@@ -303,11 +303,12 @@ struct ResolvedScreenLine {
 }
 
 /// Jump backward to the start of the logical line containing the start of the
-/// `'invisible` property run ending at `search_end_lisp` (whose initial sample
-/// character is `search_end_lisp - 1`).
-fn previous_invisible_run_line_start<H: EditHost>(
+/// PROPERTY run ending at `search_end_lisp` (whose initial sample character is
+/// `search_end_lisp - 1`).
+fn previous_run_line_start<H: EditHost>(
     host: &mut H,
     buffer_id: BufferId,
+    property: Value,
     search_end_lisp: i64,
     point_min: EmacsBytePos,
 ) -> Result<EmacsBytePos, Flow> {
@@ -326,7 +327,7 @@ fn previous_invisible_run_line_start<H: EditHost>(
             &edit.buffers,
             &[
                 Value::fixnum(search_end_lisp),
-                invisible_prop_symbol(),
+                property,
                 Value::make_buffer(buffer_id),
                 Value::fixnum(point_min_lisp),
             ],
@@ -339,15 +340,53 @@ fn previous_invisible_run_line_start<H: EditHost>(
     Ok(line_start_at_or_before(buf, run_start_byte).max(point_min))
 }
 
+/// Where the line begins that goes on at LINE_START, because a `display'
+/// property shows something else in place of the newline before it. GNU
+/// `back_to_previous_visible_line_start` (`src/xdisp.c`); `vmotion' does not
+/// look at the property.
+fn line_start_before_replaced_newline<H: EditHost>(
+    host: &mut H,
+    buffer_id: BufferId,
+    line_start: EmacsBytePos,
+    point_min: EmacsBytePos,
+) -> Result<Option<EmacsBytePos>, Flow> {
+    if host.motion_engine() != MotionEngine::DisplayIterator || line_start <= point_min {
+        return Ok(None);
+    }
+    let newline = line_start.saturating_sub_len(EmacsByteLen::new(1)).get();
+    if display_run_at(host, buffer_id, newline, 0).is_none_or(|(_, end)| end <= newline) {
+        return Ok(None);
+    }
+    let Some(line_start_lisp) = host
+        .edit_and_vars()
+        .0
+        .buffers
+        .get(buffer_id)
+        .map(|buf| buf.emacs_byte_pos_to_lisp_char_pos(line_start).as_i64())
+    else {
+        return Ok(None);
+    };
+    let start = previous_run_line_start(
+        host,
+        buffer_id,
+        display_prop_symbol(),
+        line_start_lisp,
+        point_min,
+    )?;
+    Ok((start < line_start).then_some(start))
+}
+
 /// Move backward by several displayed rows without restarting at `point-min`
 /// for every row.
 ///
 /// GNU's `move_it_by_lines` first backs up across approximately the requested
 /// number of logical lines, then scans forward once to correct for wrapping
-/// and display properties.  Do the same here.  When an anchor lands inside an
-/// `invisible` run, jump directly to that run's starting line via
-/// `previous-single-char-property-change` in `O(log N)` instead of stepping
-/// through hundreds of thousands of hidden lines.
+/// and display properties.  Here the lines are taken in parts, each scanned
+/// forward to where the part below it begins, so that lines which wrap over
+/// several rows are not scanned further up than the rows asked for.  When an
+/// anchor lands inside an `invisible` run, jump directly to that run's starting
+/// line via `previous-single-char-property-change` in `O(log N)` instead of
+/// stepping through hundreds of thousands of hidden lines.
 fn previous_screen_line_target<H: EditHost>(
     host: &mut H,
     buffer_id: crate::buffer::BufferId,
@@ -384,10 +423,21 @@ fn previous_screen_line_target<H: EditHost>(
             (anchor, anchor > line_start)
         })
         .unwrap_or((point_min, false));
-    let mut logical_lines_to_back = count.max(1);
+    // Row starts from UPPER, a line start, down to CURRENT.
+    let mut rows = VecDeque::from([current]);
+    let mut upper = current;
+    // The rows of a part of a long line depend on where its scan begins.
+    let mut in_parts = !has_long_lines;
+    let mut lines_back = 0usize;
+    let mut logical_lines_to_back = if in_parts {
+        usize::from(anchor == current)
+    } else {
+        count
+    };
 
     loop {
         if !inside_line && let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) {
+            lines_back = lines_back.saturating_add(logical_lines_to_back);
             for _ in 0..logical_lines_to_back {
                 let Some(previous) = previous_logical_line_start(buf, anchor) else {
                     anchor = point_min;
@@ -446,8 +496,13 @@ fn previous_screen_line_target<H: EditHost>(
                         anchor_lisp.saturating_add(1).min(point_max)
                     })
                     .unwrap_or(1);
-                anchor =
-                    previous_invisible_run_line_start(host, buffer_id, next_char_lisp, point_min)?;
+                anchor = previous_run_line_start(
+                    host,
+                    buffer_id,
+                    invisible_prop_symbol(),
+                    next_char_lisp,
+                    point_min,
+                )?;
                 if anchor >= prev_anchor {
                     anchor = host
                         .edit_and_vars()
@@ -480,8 +535,13 @@ fn previous_screen_line_target<H: EditHost>(
                     .get(buffer_id)
                     .map(|buf| buf.emacs_byte_pos_to_lisp_char_pos(anchor).as_i64())
                     .unwrap_or(1);
-                anchor =
-                    previous_invisible_run_line_start(host, buffer_id, anchor_lisp, point_min)?;
+                anchor = previous_run_line_start(
+                    host,
+                    buffer_id,
+                    invisible_prop_symbol(),
+                    anchor_lisp,
+                    point_min,
+                )?;
                 if anchor >= prev_anchor {
                     anchor = host
                         .edit_and_vars()
@@ -493,28 +553,51 @@ fn previous_screen_line_target<H: EditHost>(
                 }
                 continue;
             }
+            if let Some(start) =
+                line_start_before_replaced_newline(host, buffer_id, anchor, point_min)?
+            {
+                anchor = start;
+                continue;
+            }
             break;
         }
 
         let mut recent_rows = VecDeque::with_capacity(count.saturating_add(1));
-        recent_rows.push_back(anchor);
-        let mut cursor = anchor;
-        while cursor < current {
-            let Some(step) =
-                next_screen_line_start_from(host, buffer_id, cursor, screen_width, wrap)?
-            else {
-                break;
-            };
-            if step.next <= cursor || step.next > current {
-                break;
-            }
-            cursor = step.next;
-            if step.starts_a_row() {
-                recent_rows.push_back(cursor);
-                if recent_rows.len() > count.saturating_add(1) {
-                    recent_rows.pop_front();
+        loop {
+            recent_rows.clear();
+            recent_rows.push_back(anchor);
+            let mut cursor = anchor;
+            while cursor < upper {
+                let Some(step) =
+                    next_screen_line_start_from(host, buffer_id, cursor, screen_width, wrap)?
+                else {
+                    break;
+                };
+                if step.next <= cursor || step.next > upper {
+                    break;
+                }
+                cursor = step.next;
+                if step.starts_a_row() {
+                    recent_rows.push_back(cursor);
+                    if recent_rows.len() > count.saturating_add(1) {
+                        recent_rows.pop_front();
+                    }
                 }
             }
+            if upper == current {
+                break;
+            }
+            if recent_rows.back().copied() == Some(upper) {
+                recent_rows.extend(rows.iter().skip(1));
+                while recent_rows.len() > count.saturating_add(1) {
+                    recent_rows.pop_front();
+                }
+                break;
+            }
+            // Something on the way to UPPER reaches over it, so no row begins
+            // there after all.
+            in_parts = false;
+            upper = current;
         }
 
         // Rows counted from inside a long line need not meet the rows that
@@ -540,7 +623,23 @@ fn previous_screen_line_target<H: EditHost>(
                 anchor = line_start_at_or_before(buf, anchor);
             }
         }
-        logical_lines_to_back = logical_lines_to_back.saturating_mul(2);
+        if in_parts && recent_rows.back().copied() == Some(current) {
+            // Go on as if the lines further up had as many rows each, but not
+            // much further than that is known for.
+            let known = recent_rows.len() - 1;
+            let missing = count - known;
+            let limit = missing.min(lines_back.saturating_mul(2)).max(1);
+            logical_lines_to_back = missing
+                .saturating_mul(lines_back)
+                .div_ceil(known)
+                .clamp(1, limit);
+            upper = anchor;
+            rows = recent_rows;
+        } else {
+            in_parts = false;
+            upper = current;
+            logical_lines_to_back = lines_back.max(count);
+        }
     }
 }
 
@@ -754,7 +853,17 @@ fn current_screen_line_start_with_truncation<H: EditHost>(
                 )?
                 .is_none()
             {
-                break;
+                let Some(start) = line_start_before_replaced_newline(
+                    host,
+                    buffer_id,
+                    current,
+                    accessible.start(),
+                )?
+                else {
+                    break;
+                };
+                current = start;
+                continue;
             }
             let current_lisp = host
                 .edit_and_vars()
@@ -763,9 +872,10 @@ fn current_screen_line_start_with_truncation<H: EditHost>(
                 .get(buffer_id)
                 .map(|buf| buf.emacs_byte_pos_to_lisp_char_pos(current).as_i64())
                 .unwrap_or(1);
-            let jumped = previous_invisible_run_line_start(
+            let jumped = previous_run_line_start(
                 host,
                 buffer_id,
+                invisible_prop_symbol(),
                 current_lisp,
                 accessible.start(),
             )?;

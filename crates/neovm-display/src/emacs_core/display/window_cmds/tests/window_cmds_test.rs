@@ -7379,6 +7379,160 @@ fn screen_line_scan_enters_a_long_wrapped_line_near_the_origin() {
     }
 }
 
+/// A line goes on behind a newline that a `display' string replaces. The
+/// positions are those of Emacs 31.2.
+#[test]
+fn going_back_passes_a_replaced_newline_like_emacs() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ev, false);
+    let buffer_id = ev.edit.buffers.create_buffer("*replaced-newline*");
+    ev.edit.buffers.set_current(buffer_id);
+    let frame_id = ev
+        .frame_manager_mut()
+        .create_frame("replaced-newline", 800, 600, buffer_id);
+    let window_id = ev
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+    let window = Value::make_window(window_id.0);
+    let buffer = ev.edit.buffers.get_mut(buffer_id).expect("buffer");
+    buffer.insert("first\naaa\nbbb\nccc\nlast\n");
+    buffer.text_props_put_property_in_emacs_byte_range(
+        neovm_edit::buffer::EmacsByteRange::new(EmacsBytePos::new(9), EmacsBytePos::new(10)),
+        Value::symbol("display"),
+        Value::string("shown"),
+    );
+    let mut wrong = Vec::new();
+    for (origin, rows, expected) in [
+        (19, -1, (15, -1)),
+        (19, -2, (7, -2)),
+        (19, -3, (1, -3)),
+        (19, -4, (1, -3)),
+        (15, -1, (7, -1)),
+        (13, -1, (1, -1)),
+    ] {
+        let motion = neovm_edit::emacs_core::indent::scan_screen_line_motion_target(
+            &mut ev,
+            buffer_id,
+            EmacsBytePos::new(origin - 1),
+            Some(window),
+            rows,
+        )
+        .expect("scan");
+        let found = (motion.target().get() + 1, motion.moved());
+        if found != expected {
+            wrong.push((origin, rows, expected, found));
+        }
+    }
+    assert!(wrong.is_empty(), "(from, rows, expected, found): {wrong:?}");
+}
+
+/// Going back over rows leads to the row that counting from the beginning of the
+/// buffer gives, whatever lies between, and does not read much more than the
+/// rows in question.
+#[test]
+fn going_back_over_wrapped_lines_scans_little_more_than_their_rows() {
+    crate::test_utils::init_test_tracing();
+    let mut seed = 7u64;
+    let mut below = move |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for (word_wrap, hidden) in [(false, 0), (true, 0), (false, 30), (true, 30), (true, 150)] {
+        let mut ev = Context::new(crate::test_utils::unit_runtime());
+        neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ev, false);
+        let buffer_id = ev.edit.buffers.create_buffer("*back-over-rows*");
+        ev.edit.buffers.set_current(buffer_id);
+        let frame_id = ev
+            .frame_manager_mut()
+            .create_frame("back-over-rows", 800, 600, buffer_id);
+        let window_id = ev
+            .frame_manager()
+            .get(frame_id)
+            .expect("frame")
+            .selected_window;
+        let window = Value::make_window(window_id.0);
+        let mut text = String::new();
+        for _ in 0..120 {
+            for _ in 0..below(400) {
+                text.push_str(&"word"[below(4)..]);
+                text.push(' ');
+            }
+            text.push('\n');
+        }
+        let size = text.len();
+        let buffer = ev.edit.buffers.get_mut(buffer_id).expect("buffer");
+        buffer.insert(&text);
+        buffer.set_buffer_local("word-wrap", Value::bool_val(word_wrap));
+        for _ in 0..hidden {
+            let start = below(size);
+            let longest = [20, 900][below(2)];
+            let end = (start + 1 + below(longest)).min(size);
+            let (name, value) = if below(3) > 0 {
+                ("invisible", Value::T)
+            } else {
+                ("display", Value::string("shown instead"))
+            };
+            buffer.text_props_put_property_in_emacs_byte_range(
+                neovm_edit::buffer::EmacsByteRange::new(
+                    EmacsBytePos::new(start),
+                    EmacsBytePos::new(end),
+                ),
+                Value::symbol(name),
+                value,
+            );
+        }
+        let scan = |ev: &mut Context, origin: usize, rows: i64| {
+            neovm_edit::test_support::authority::reset_screen_line_scan_steps_for_test();
+            let motion = neovm_edit::emacs_core::indent::scan_screen_line_motion_target(
+                ev,
+                buffer_id,
+                EmacsBytePos::new(origin),
+                Some(window),
+                rows,
+            )
+            .expect("scan");
+            (
+                motion.target().get(),
+                neovm_edit::emacs_core::indent::screen_line_scan_steps_for_test(),
+            )
+        };
+
+        let mut starts = vec![0];
+        loop {
+            let last = *starts.last().unwrap();
+            let next = scan(&mut ev, last, 1).0;
+            if next <= last || next >= size {
+                break;
+            }
+            starts.push(next);
+        }
+        let mut wrong = Vec::new();
+        for _ in 0..200 {
+            let row = below(starts.len());
+            let count = 1 + below(40);
+            let (target, steps) = scan(&mut ev, starts[row], -(count as i64));
+            if target != starts[row.saturating_sub(count)] {
+                wrong.push((row, count, starts[row.saturating_sub(count)], target));
+            }
+            assert!(
+                hidden > 0 || steps <= 150 * count + 4_500,
+                "word-wrap {word_wrap}: {count} rows back from {row} visited {steps} characters"
+            );
+        }
+        assert!(
+            wrong.is_empty(),
+            "word-wrap {word_wrap}, {hidden} hidden, {} rows, (row, back, expected, found): \
+             {wrong:?}",
+            starts.len()
+        );
+    }
+}
+
 /// Page-up near the end of a large buffer must not restart display scanning at
 /// `point-min` for every requested screen row.  That made one `C-b` in a
 /// 149-KiB Org journal execute roughly `page_height * buffer_size` display
