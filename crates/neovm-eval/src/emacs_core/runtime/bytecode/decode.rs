@@ -684,6 +684,8 @@ pub(crate) fn seal_ops(mut ops: Vec<Op>, constants_len: usize) -> Vec<Op> {
             _ => {}
         }
     }
+    // The decoder reserves an instruction for every byte.
+    ops.shrink_to_fit();
     ops
 }
 
