@@ -1841,6 +1841,8 @@ impl Drop for FrameFontScope<'_> {
 /// neovm-core, resolves faces, computes layout, and publishes immutable
 /// display snapshots for the render thread and TTY backend.
 pub struct LayoutEngine {
+    #[cfg(test)]
+    frames_to_reject: u32,
     window_text: crate::window_text::WindowText,
     /// Hit-test data being built for current frame
     /// Authoritative visible glyph geometry published back into core state.
@@ -2301,14 +2303,20 @@ enum FrameAttemptMode {
 /// queries cannot clobber a redisplay attempt's NoSafe settlement decision.
 enum FrameLayoutInnerOutcome {
     Prepared(Option<neovm_core::window::WindowLayoutQuery>),
-    Aborted { settle_no_safe: bool },
+    Aborted {
+        settle_no_safe: bool,
+    },
+    /// The finished frame contradicts itself.
+    Rejected {
+        settle_no_safe: bool,
+    },
 }
 
 impl FrameLayoutInnerOutcome {
     fn into_query(self) -> Option<neovm_core::window::WindowLayoutQuery> {
         match self {
             Self::Prepared(query) => query,
-            Self::Aborted { .. } => None,
+            Self::Aborted { .. } | Self::Rejected { .. } => None,
         }
     }
 }
@@ -3800,6 +3808,13 @@ impl LayoutEngine {
         crate::display_frame_output::FrameOutputFinishError,
     > {
         let (mut state, seal) = self.frame_output.finish(frame_params, table)?;
+        if state
+            .frame_chrome
+            .band(ProtocolFrameChromeKind::TabBar)
+            .is_none()
+        {
+            self.pending_tab_bar_pointer = None;
+        }
         let mut window_body_id_map = rustc_hash::FxHashMap::default();
         let mut window_bodies = Vec::new();
         for entry in &state.window_matrices {
@@ -3917,6 +3932,8 @@ impl LayoutEngine {
     /// `new_without_font_metrics()` to skip the scan.
     pub fn new() -> Self {
         let mut engine = Self {
+            #[cfg(test)]
+            frames_to_reject: 0,
             window_text: crate::window_text::WindowText::new(),
             window_snapshots: Vec::new(),
             query_translation_proof:
@@ -4047,6 +4064,8 @@ impl LayoutEngine {
     /// should use `new()` instead.
     pub fn new_without_font_metrics() -> Self {
         Self {
+            #[cfg(test)]
+            frames_to_reject: 0,
             window_text: crate::window_text::WindowText::new(),
             window_snapshots: Vec::new(),
             query_translation_proof:
@@ -4429,18 +4448,30 @@ impl LayoutEngine {
         if evaluator.redisplay_hook_flow_pending() {
             return FrameLayoutAttempt::Aborted;
         }
-        let outcome = self.layout_frame_rust_with_face_services(
-            evaluator,
-            frame_id,
-            purpose,
-            None,
-            #[cfg(test)]
-            None,
-            &rows_face_services::NoopFaceServiceFactory,
-            None,
-            None,
-            None,
-        );
+        let layout = |engine: &mut Self, evaluator: &mut neovm_core::emacs_core::Context| {
+            engine.layout_frame_rust_with_face_services(
+                evaluator,
+                frame_id,
+                purpose,
+                None,
+                #[cfg(test)]
+                None,
+                &rows_face_services::NoopFaceServiceFactory,
+                None,
+                None,
+                None,
+            )
+        };
+        let mut outcome = layout(self, evaluator);
+        if matches!(outcome, FrameLayoutInnerOutcome::Rejected { .. })
+            && !evaluator.has_mode_line_display_flow()
+            && !evaluator.redisplay_hook_flow_pending()
+        {
+            // Something kept from an earlier frame may be what is wrong, and
+            // the next frame would keep it too.
+            self.invalidate_for_font_selection_change();
+            outcome = layout(self, evaluator);
+        }
         self.window_text.frame_done();
         self.retire_removed_frame_owners(evaluator);
         if evaluator.has_mode_line_display_flow() || evaluator.redisplay_hook_flow_pending() {
@@ -4452,7 +4483,11 @@ impl LayoutEngine {
             (FrameLayoutInnerOutcome::Prepared(_), Some(state)) => {
                 FrameLayoutAttempt::Prepared(state)
             }
-            (FrameLayoutInnerOutcome::Aborted { settle_no_safe }, _) => {
+            (
+                FrameLayoutInnerOutcome::Aborted { settle_no_safe }
+                | FrameLayoutInnerOutcome::Rejected { settle_no_safe },
+                _,
+            ) => {
                 if settle_no_safe && purpose == LayoutPurpose::Redisplay {
                     evaluator.note_no_safe_handled_frame(frame_id);
                 }
@@ -8426,7 +8461,7 @@ impl LayoutEngine {
                     tracing::error!(%error, "rejecting invalid frame chrome snapshot");
                     frame_window_end_attempts.reject_all(evaluator);
                     evaluator.retire_interaction_presentation(presentation_id);
-                    return FrameLayoutInnerOutcome::Aborted {
+                    return FrameLayoutInnerOutcome::Rejected {
                         settle_no_safe: purpose == LayoutPurpose::Redisplay,
                     };
                 }
@@ -8525,7 +8560,7 @@ impl LayoutEngine {
                 tracing::error!(?error, "rejecting incoherent frame face namespace");
                 frame_window_end_attempts.reject_all(evaluator);
                 evaluator.retire_interaction_presentation(presentation_id);
-                return FrameLayoutInnerOutcome::Aborted {
+                return FrameLayoutInnerOutcome::Rejected {
                     settle_no_safe: purpose == LayoutPurpose::Redisplay,
                 };
             }
@@ -9102,13 +9137,18 @@ impl LayoutEngine {
                 text_bounds = ?coverage.content.text_clip_bounds,
                 "exported compositor coverage");
         }
+        #[cfg(test)]
+        if self.frames_to_reject > 0 {
+            self.frames_to_reject -= 1;
+            frame_display_state.presentation_id = Default::default();
+        }
         let resolved = match crate::frame_presentation::ResolvedFrame::new(frame_display_state) {
             Ok(resolved) => resolved,
             Err(error) => {
                 tracing::error!(?error, "rejecting incoherent resolved frame");
                 frame_window_end_attempts.reject_all(evaluator);
                 evaluator.retire_interaction_presentation(presentation_id);
-                return FrameLayoutInnerOutcome::Aborted {
+                return FrameLayoutInnerOutcome::Rejected {
                     settle_no_safe: purpose == LayoutPurpose::Redisplay,
                 };
             }
@@ -9122,12 +9162,16 @@ impl LayoutEngine {
             resolved,
             presentation_inputs,
         ) {
-            Ok(sealed) => sealed,
+            Ok((sealed, faults)) => {
+                faults.log();
+                debug_assert!(faults.is_empty(), "invalid mouse data: {faults:?}");
+                sealed
+            }
             Err(error) => {
                 tracing::error!(?error, "rejecting invalid frame presentation");
                 frame_window_end_attempts.reject_all(evaluator);
                 evaluator.retire_interaction_presentation(presentation_id);
-                return FrameLayoutInnerOutcome::Aborted {
+                return FrameLayoutInnerOutcome::Rejected {
                     settle_no_safe: purpose == LayoutPurpose::Redisplay,
                 };
             }

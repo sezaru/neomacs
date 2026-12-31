@@ -660,7 +660,35 @@ impl FrameChrome {
         frame: FrameSize,
         requests: Vec<ChromeBandRequest>,
     ) -> Result<Self, ChromeLayoutError> {
-        validate_requests(&requests)?;
+        Self::layout_bands(frame, &requests)
+    }
+
+    /// The bands that can be drawn, and why the others can't. A frame may be
+    /// lower than its bars, and its windows are worth drawing all the same.
+    pub fn layout_what_fits(
+        frame: FrameSize,
+        mut requests: Vec<ChromeBandRequest>,
+    ) -> (Self, Vec<ChromeLayoutError>) {
+        let mut errors = Vec::new();
+        loop {
+            match Self::layout_bands(frame, &requests) {
+                Ok(chrome) => return (chrome, errors),
+                Err(error) => {
+                    errors.push(error);
+                    match error.band() {
+                        Some(kind) => requests.retain(|request| request.kind != kind),
+                        None => requests.clear(),
+                    }
+                }
+            }
+        }
+    }
+
+    fn layout_bands(
+        frame: FrameSize,
+        requests: &[ChromeBandRequest],
+    ) -> Result<Self, ChromeLayoutError> {
+        validate_requests(requests)?;
 
         let order = if requests
             .iter()
@@ -770,6 +798,21 @@ pub enum ChromeLayoutError {
     ContentExceedsFrame { kind: FrameChromeKind },
     ContentExceedsBand,
     ContentKindMismatch { kind: FrameChromeKind },
+}
+
+impl ChromeLayoutError {
+    fn band(self) -> Option<FrameChromeKind> {
+        match self {
+            Self::InvalidMeasuredHeight { kind }
+            | Self::DuplicateBand { kind }
+            | Self::ContentExceedsFrame { kind }
+            | Self::ContentKindMismatch { kind } => Some(kind),
+            Self::InvalidFrameSize
+            | Self::InvalidRect
+            | Self::ConflictingPresentation
+            | Self::ContentExceedsBand => None,
+        }
+    }
 }
 
 #[cfg(test)]

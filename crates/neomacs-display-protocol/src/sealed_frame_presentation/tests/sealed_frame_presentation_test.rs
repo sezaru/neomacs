@@ -120,3 +120,156 @@ fn sealing_accepts_ordinary_window_identities() {
     state.window_infos.push(presented_window(9));
     assert!(SealedFramePresentation::seal(state).is_ok());
 }
+
+// =======================================================================
+// Mistakes in the data for the mouse
+// =======================================================================
+
+fn window_at(id: i64, x: f32) -> crate::frame_glyphs::WindowInfo {
+    let bounds = crate::types::Rect::new(x, 0.0, 80.0, 16.0);
+    crate::frame_glyphs::WindowInfo {
+        bounds,
+        geometry: crate::PresentedWindowGeometry::Complete {
+            cell_origin: crate::PresentedCellOrigin::default(),
+            regions: crate::PresentedWindowRegions {
+                outer: bounds,
+                text_body: bounds,
+                ..crate::PresentedWindowRegions::default()
+            },
+        },
+        ..presented_window(id)
+    }
+}
+
+fn body_region(id: i64, x: f32) -> crate::PresentedHitRegion {
+    crate::PresentedHitRegion::new(
+        Some(crate::types::DisplayWindowId::new(id)),
+        crate::PresentedRegionKind::TextBody,
+        crate::FrameRect::new(x, 0.0, 80.0, 16.0).unwrap(),
+        0,
+    )
+}
+
+fn pointer_region(
+    owner: Option<crate::PresentedHitRegion>,
+    x: f32,
+) -> crate::PresentedPointerRegion {
+    let bounds = crate::FrameRect::new(x, 0.0, 8.0, 16.0).unwrap();
+    let interaction = Some(crate::InteractionId::new(5));
+    match owner {
+        Some(region) => {
+            crate::PresentedPointerRegion::new_owned(region.id(), bounds, interaction, None)
+        }
+        None => crate::PresentedPointerRegion::new(bounds, interaction, None),
+    }
+}
+
+#[test]
+fn a_window_with_wrong_regions_is_drawn_and_only_it_takes_no_mouse() {
+    let mut state = coherent_state(41);
+    state.window_infos = vec![window_at(4, 0.0), window_at(9, 80.0)];
+    state.presented_hit_index = PresentedHitIndex::from_parts(
+        state.presentation_id,
+        vec![body_region(4, 16.0), body_region(9, 80.0)],
+        vec![],
+    )
+    .unwrap();
+    state.presented_pointer_source = crate::PresentedPointerSourceMap::new(
+        vec![
+            pointer_region(Some(body_region(4, 16.0)), 24.0),
+            pointer_region(Some(body_region(9, 80.0)), 88.0),
+        ],
+        vec![],
+    );
+    let windows = state.window_infos.clone();
+    assert!(SealedFramePresentation::seal(state.clone()).is_err());
+
+    let (sealed, errors) = SealedFramePresentation::seal_for_drawing(state).unwrap();
+
+    assert_eq!(
+        errors,
+        [
+            crate::PresentedHitError::WindowGeometryMismatch {
+                window: crate::types::DisplayWindowId::new(4),
+                region: crate::PresentedRegionKind::TextBody,
+            },
+            crate::PresentedHitError::UnknownPointerSemanticOwner(body_region(4, 16.0).id()),
+        ]
+    );
+    assert_eq!(sealed.state().window_infos, windows);
+    let frame = sealed.materialize();
+    assert_eq!(
+        frame.presented_hit_index().regions(),
+        [body_region(9, 80.0)]
+    );
+    assert_eq!(frame.presented_pointer().regions().len(), 1);
+}
+
+#[test]
+fn a_pointer_region_without_a_place_is_left_out() {
+    let mut state = coherent_state(41);
+    state.window_infos = vec![window_at(4, 0.0)];
+    state.presented_hit_index =
+        PresentedHitIndex::from_parts(state.presentation_id, vec![body_region(4, 0.0)], vec![])
+            .unwrap();
+    let kept = pointer_region(Some(body_region(4, 0.0)), 8.0);
+    state.presented_pointer_source = crate::PresentedPointerSourceMap::new(
+        vec![
+            pointer_region(None, 0.0),
+            kept.clone(),
+            pointer_region(Some(body_region(4, 0.0)), 90.0),
+        ],
+        vec![],
+    );
+
+    let (sealed, errors) = SealedFramePresentation::seal_for_drawing(state).unwrap();
+
+    assert_eq!(
+        errors,
+        [crate::PresentedHitError::MissingPointerSemanticOwner]
+    );
+    assert_eq!(sealed.state().presented_pointer_source.regions(), [kept]);
+    assert_eq!(sealed.materialize().presented_pointer().regions().len(), 1);
+}
+
+#[test]
+fn a_hit_index_of_another_presentation_is_replaced_by_an_empty_one() {
+    let mut state = coherent_state(41);
+    state.window_infos = vec![window_at(4, 0.0)];
+    state.presented_hit_index =
+        PresentedHitIndex::from_parts(PresentationId::new(40), vec![body_region(4, 0.0)], vec![])
+            .unwrap();
+
+    let (sealed, errors) = SealedFramePresentation::seal_for_drawing(state).unwrap();
+
+    assert_eq!(
+        errors,
+        [crate::PresentedHitError::StalePresentation {
+            expected: PresentationId::new(41),
+            requested: PresentationId::new(40),
+        }]
+    );
+    assert!(sealed.state().presented_hit_index.is_empty());
+    assert_eq!(
+        sealed.materialize().presented_hit_index().presentation(),
+        PresentationId::new(41)
+    );
+}
+
+#[test]
+fn a_right_frame_is_sealed_for_drawing_as_it_is() {
+    let mut state = coherent_state(41);
+    state.window_infos = vec![window_at(4, 0.0), window_at(9, 80.0)];
+    state.presented_hit_index = PresentedHitIndex::from_parts(
+        state.presentation_id,
+        vec![body_region(4, 0.0), body_region(9, 80.0)],
+        vec![],
+    )
+    .unwrap();
+    let index = state.presented_hit_index.clone();
+
+    let (sealed, errors) = SealedFramePresentation::seal_for_drawing(state).unwrap();
+
+    assert_eq!(errors, []);
+    assert_eq!(sealed.state().presented_hit_index, index);
+}

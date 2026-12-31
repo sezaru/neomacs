@@ -21,6 +21,7 @@ use super::frame_glyphs::{
     MaterializedFaceData, PhysCursor, PresentedWindowGeometry, WindowCursor, WindowInfo,
 };
 use super::image::{ImageMargins, ImageOpaqueBackground, ImageSourceRect, RetainedImageSet};
+use super::logged_kinds::LoggedKinds;
 use super::presented_pointer::PresentedPrimitiveKind;
 use super::types::{
     Color, DisplayWindowId, FaceId, ImageId, Px, Rect, ResolvedBidiDirection, SurfaceId, VideoId,
@@ -2656,6 +2657,262 @@ impl FrameDisplayState {
         )
     }
 
+    /// Take away what only the mouse uses and doesn't fit this frame, and tell
+    /// what was wrong. The mouse then does nothing in a window, or in the
+    /// frame, until its next presentation; the frame itself is drawn.
+    #[must_use]
+    pub(crate) fn withdraw_invalid_mouse_data(&mut self) -> Vec<crate::PresentedHitError> {
+        let mut errors = Vec::new();
+        if self.validate_spatial_projections().is_err() {
+            for index in 0..self.window_infos.len() {
+                if let Err(error) = self.validate_window_projection(&self.window_infos[index]) {
+                    errors.push(error);
+                    self.presented_hit_index
+                        .silence_window(self.window_infos[index].window_id);
+                }
+            }
+            if let Err(error) = self.validate_spatial_projections() {
+                errors.push(error);
+                self.presented_hit_index.forget_resize_handles();
+            }
+            if self.validate_spatial_projections().is_err() {
+                self.presented_hit_index = crate::PresentedHitIndex::empty(self.presentation_id);
+            }
+        }
+        errors.extend(
+            self.presented_pointer_source
+                .keep_regions_of(&self.presented_hit_index),
+        );
+        errors
+    }
+
+    /// Where the hit index must have the region of KIND of WINDOW, or nothing
+    /// if it must not have it.
+    fn expected_region_bounds(
+        &self,
+        window: DisplayWindowId,
+        kind: crate::PresentedRegionKind,
+    ) -> Result<Option<crate::FrameRect>, crate::PresentedHitError> {
+        use crate::PresentedHitError;
+        use crate::frame_glyphs::PresentedWindowGeometry;
+
+        if self.presented_hit_index.is_silent(window) {
+            return Ok(None);
+        }
+        let Some(info) = self
+            .window_infos
+            .iter()
+            .find(|info| info.window_id == window)
+        else {
+            return Ok(None);
+        };
+        let PresentedWindowGeometry::Complete { regions, .. } = info.geometry else {
+            return Ok(None);
+        };
+        let Some(rect) = regions.region(kind) else {
+            return Ok(None);
+        };
+        if rect.width == 0.0 || rect.height == 0.0 {
+            return Ok(None);
+        }
+        crate::FrameRect::new(rect.x, rect.y, rect.width, rect.height)
+            .map(Some)
+            .map_err(|_| PresentedHitError::InvalidRegionGeometry)
+    }
+
+    /// Verify the geometry of one window and its regions in the hit index.
+    fn validate_window_projection(
+        &self,
+        info: &crate::frame_glyphs::WindowInfo,
+    ) -> Result<(), crate::PresentedHitError> {
+        use crate::frame_glyphs::PresentedWindowGeometry;
+        use crate::{PresentedHitError, PresentedRegionKind};
+
+        let PresentedWindowGeometry::Complete { regions, .. } = info.geometry else {
+            return Ok(());
+        };
+        if self.presented_hit_index.is_silent(info.window_id) {
+            return Ok(());
+        }
+        let valid_rect = |rect: crate::types::Rect| {
+            crate::FrameRect::new(rect.x, rect.y, rect.width, rect.height)
+                .map(|_| ())
+                .map_err(|_| PresentedHitError::InvalidRegionGeometry)
+        };
+        valid_rect(regions.outer)?;
+        let is_contained = |rect: crate::types::Rect| {
+            const EDGE_EPSILON: f32 = 0.01;
+            rect.x + EDGE_EPSILON >= regions.outer.x
+                && rect.y + EDGE_EPSILON >= regions.outer.y
+                && rect.x + rect.width <= regions.outer.x + regions.outer.width + EDGE_EPSILON
+                && rect.y + rect.height <= regions.outer.y + regions.outer.height + EDGE_EPSILON
+        };
+        for (kind, rect) in [
+            (PresentedRegionKind::TextBody, Some(regions.text_body)),
+            (PresentedRegionKind::LeftMargin, regions.left_margin),
+            (PresentedRegionKind::RightMargin, regions.right_margin),
+            (PresentedRegionKind::LeftFringe, regions.left_fringe),
+            (PresentedRegionKind::RightFringe, regions.right_fringe),
+            (PresentedRegionKind::LeftScrollBar, regions.left_scroll_bar),
+            (
+                PresentedRegionKind::RightScrollBar,
+                regions.right_scroll_bar,
+            ),
+            (
+                PresentedRegionKind::HorizontalScrollBar,
+                regions.horizontal_scroll_bar,
+            ),
+            (PresentedRegionKind::TabLine, regions.tab_line),
+            (PresentedRegionKind::HeaderLine, regions.header_line),
+            (PresentedRegionKind::ModeLine, regions.mode_line),
+            (PresentedRegionKind::RightDivider, regions.right_divider),
+            (PresentedRegionKind::BottomDivider, regions.bottom_divider),
+        ] {
+            let Some(rect) = rect else {
+                continue;
+            };
+            valid_rect(rect)?;
+            if !is_contained(rect) {
+                return Err(PresentedHitError::WindowGeometryMismatch {
+                    window: info.window_id,
+                    region: kind,
+                });
+            }
+        }
+
+        // A complete window geometry is a partition, not merely a set of
+        // rectangles that happen to fit inside `outer`. Enforce the same
+        // top-to-bottom ordering used by GNU redisplay so an internally
+        // consistent producer bug cannot seal overlapping chrome/body or
+        // divider geometry.
+        let mut previous_bottom = regions.outer.y;
+        for (kind, rect) in [
+            (PresentedRegionKind::TabLine, regions.tab_line),
+            (PresentedRegionKind::HeaderLine, regions.header_line),
+            (PresentedRegionKind::TextBody, Some(regions.text_body)),
+            (
+                PresentedRegionKind::HorizontalScrollBar,
+                regions.horizontal_scroll_bar,
+            ),
+            (PresentedRegionKind::ModeLine, regions.mode_line),
+            (PresentedRegionKind::BottomDivider, regions.bottom_divider),
+        ] {
+            let Some(rect) = rect else {
+                continue;
+            };
+            if rect.y < previous_bottom {
+                return Err(PresentedHitError::WindowGeometryMismatch {
+                    window: info.window_id,
+                    region: kind,
+                });
+            }
+            previous_bottom = rect.y + rect.height;
+        }
+
+        let overlaps = |left: crate::types::Rect, right: crate::types::Rect| {
+            left.x < right.x + right.width
+                && right.x < left.x + left.width
+                && left.y < right.y + right.height
+                && right.y < left.y + left.height
+        };
+        if let Some(right_divider) = regions.right_divider {
+            for (kind, rect) in [
+                (PresentedRegionKind::TabLine, regions.tab_line),
+                (PresentedRegionKind::HeaderLine, regions.header_line),
+                (PresentedRegionKind::TextBody, Some(regions.text_body)),
+                (
+                    PresentedRegionKind::HorizontalScrollBar,
+                    regions.horizontal_scroll_bar,
+                ),
+                (PresentedRegionKind::ModeLine, regions.mode_line),
+                (PresentedRegionKind::BottomDivider, regions.bottom_divider),
+            ] {
+                if rect.is_some_and(|rect| overlaps(rect, right_divider)) {
+                    return Err(PresentedHitError::WindowGeometryMismatch {
+                        window: info.window_id,
+                        region: kind,
+                    });
+                }
+            }
+        }
+        let mut horizontal_bands = [(PresentedRegionKind::TextBody, regions.text_body); 8];
+        let mut horizontal_len = 1usize;
+        for (kind, rect) in [
+            (PresentedRegionKind::LeftScrollBar, regions.left_scroll_bar),
+            (PresentedRegionKind::LeftMargin, regions.left_margin),
+            (PresentedRegionKind::LeftFringe, regions.left_fringe),
+            (PresentedRegionKind::RightFringe, regions.right_fringe),
+            (PresentedRegionKind::RightMargin, regions.right_margin),
+            (
+                PresentedRegionKind::RightScrollBar,
+                regions.right_scroll_bar,
+            ),
+            (PresentedRegionKind::RightDivider, regions.right_divider),
+        ] {
+            if let Some(rect) = rect {
+                horizontal_bands[horizontal_len] = (kind, rect);
+                horizontal_len += 1;
+            }
+        }
+        let horizontal_bands = &mut horizontal_bands[..horizontal_len];
+        horizontal_bands.sort_by(|(_, left), (_, right)| left.x.total_cmp(&right.x));
+        for pair in horizontal_bands.windows(2) {
+            let [(_, left), (right_kind, right)] = pair else {
+                unreachable!("windows(2) always yields two entries");
+            };
+            if overlaps(*left, *right) {
+                return Err(PresentedHitError::WindowGeometryMismatch {
+                    window: info.window_id,
+                    region: *right_kind,
+                });
+            }
+        }
+        if let Some(matrix) = self
+            .window_matrices
+            .iter()
+            .find(|matrix| matrix.window_id == info.window_id)
+            && (matrix.pixel_bounds != regions.outer
+                || matrix.text_area_clip_rect() != regions.text_body)
+        {
+            return Err(PresentedHitError::WindowGeometryMismatch {
+                window: info.window_id,
+                region: PresentedRegionKind::TextBody,
+            });
+        }
+        for kind in [
+            PresentedRegionKind::TextBody,
+            PresentedRegionKind::LeftMargin,
+            PresentedRegionKind::RightMargin,
+            PresentedRegionKind::LeftFringe,
+            PresentedRegionKind::RightFringe,
+            PresentedRegionKind::LeftScrollBar,
+            PresentedRegionKind::RightScrollBar,
+            PresentedRegionKind::HorizontalScrollBar,
+            PresentedRegionKind::TabLine,
+            PresentedRegionKind::HeaderLine,
+            PresentedRegionKind::ModeLine,
+            PresentedRegionKind::RightDivider,
+            PresentedRegionKind::BottomDivider,
+        ] {
+            let Some(expected) = self.expected_region_bounds(info.window_id, kind)? else {
+                continue;
+            };
+            let mut matching =
+                self.presented_hit_index.regions().iter().filter(|region| {
+                    region.window() == Some(info.window_id) && region.kind() == kind
+                });
+            if matching.next().map(|region| region.bounds()) != Some(expected)
+                || matching.next().is_some()
+            {
+                return Err(PresentedHitError::WindowGeometryMismatch {
+                    window: info.window_id,
+                    region: kind,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Verify that window metadata and semantic hit regions are projections of
     /// the same immutable presentation geometry.
     ///
@@ -2663,8 +2920,8 @@ impl FrameDisplayState {
     /// at the protocol boundary so another producer cannot publish internally
     /// coherent, but mutually divergent, spatial products.
     pub fn validate_spatial_projections(&self) -> Result<(), crate::PresentedHitError> {
+        use crate::PresentedHitError;
         use crate::frame_glyphs::PresentedWindowGeometry;
-        use crate::{PresentedHitError, PresentedRegionKind};
 
         if self.presented_hit_index.presentation() != self.presentation_id {
             return Err(PresentedHitError::StalePresentation {
@@ -2673,209 +2930,8 @@ impl FrameDisplayState {
             });
         }
 
-        let expected_bounds = |window: DisplayWindowId,
-                               kind: PresentedRegionKind|
-         -> Result<Option<crate::FrameRect>, PresentedHitError> {
-            let Some(info) = self
-                .window_infos
-                .iter()
-                .find(|info| info.window_id == window)
-            else {
-                return Ok(None);
-            };
-            let PresentedWindowGeometry::Complete { regions, .. } = info.geometry else {
-                return Ok(None);
-            };
-            let Some(rect) = regions.region(kind) else {
-                return Ok(None);
-            };
-            if rect.width == 0.0 || rect.height == 0.0 {
-                return Ok(None);
-            }
-            crate::FrameRect::new(rect.x, rect.y, rect.width, rect.height)
-                .map(Some)
-                .map_err(|_| PresentedHitError::InvalidRegionGeometry)
-        };
-
         for info in &self.window_infos {
-            let PresentedWindowGeometry::Complete { regions, .. } = info.geometry else {
-                continue;
-            };
-            let valid_rect = |rect: crate::types::Rect| {
-                crate::FrameRect::new(rect.x, rect.y, rect.width, rect.height)
-                    .map(|_| ())
-                    .map_err(|_| PresentedHitError::InvalidRegionGeometry)
-            };
-            valid_rect(regions.outer)?;
-            let is_contained = |rect: crate::types::Rect| {
-                const EDGE_EPSILON: f32 = 0.01;
-                rect.x + EDGE_EPSILON >= regions.outer.x
-                    && rect.y + EDGE_EPSILON >= regions.outer.y
-                    && rect.x + rect.width <= regions.outer.x + regions.outer.width + EDGE_EPSILON
-                    && rect.y + rect.height <= regions.outer.y + regions.outer.height + EDGE_EPSILON
-            };
-            for (kind, rect) in [
-                (PresentedRegionKind::TextBody, Some(regions.text_body)),
-                (PresentedRegionKind::LeftMargin, regions.left_margin),
-                (PresentedRegionKind::RightMargin, regions.right_margin),
-                (PresentedRegionKind::LeftFringe, regions.left_fringe),
-                (PresentedRegionKind::RightFringe, regions.right_fringe),
-                (PresentedRegionKind::LeftScrollBar, regions.left_scroll_bar),
-                (
-                    PresentedRegionKind::RightScrollBar,
-                    regions.right_scroll_bar,
-                ),
-                (
-                    PresentedRegionKind::HorizontalScrollBar,
-                    regions.horizontal_scroll_bar,
-                ),
-                (PresentedRegionKind::TabLine, regions.tab_line),
-                (PresentedRegionKind::HeaderLine, regions.header_line),
-                (PresentedRegionKind::ModeLine, regions.mode_line),
-                (PresentedRegionKind::RightDivider, regions.right_divider),
-                (PresentedRegionKind::BottomDivider, regions.bottom_divider),
-            ] {
-                let Some(rect) = rect else {
-                    continue;
-                };
-                valid_rect(rect)?;
-                if !is_contained(rect) {
-                    return Err(PresentedHitError::WindowGeometryMismatch {
-                        window: info.window_id,
-                        region: kind,
-                    });
-                }
-            }
-
-            // A complete window geometry is a partition, not merely a set of
-            // rectangles that happen to fit inside `outer`. Enforce the same
-            // top-to-bottom ordering used by GNU redisplay so an internally
-            // consistent producer bug cannot seal overlapping chrome/body or
-            // divider geometry.
-            let mut previous_bottom = regions.outer.y;
-            for (kind, rect) in [
-                (PresentedRegionKind::TabLine, regions.tab_line),
-                (PresentedRegionKind::HeaderLine, regions.header_line),
-                (PresentedRegionKind::TextBody, Some(regions.text_body)),
-                (
-                    PresentedRegionKind::HorizontalScrollBar,
-                    regions.horizontal_scroll_bar,
-                ),
-                (PresentedRegionKind::ModeLine, regions.mode_line),
-                (PresentedRegionKind::BottomDivider, regions.bottom_divider),
-            ] {
-                let Some(rect) = rect else {
-                    continue;
-                };
-                if rect.y < previous_bottom {
-                    return Err(PresentedHitError::WindowGeometryMismatch {
-                        window: info.window_id,
-                        region: kind,
-                    });
-                }
-                previous_bottom = rect.y + rect.height;
-            }
-
-            let overlaps = |left: crate::types::Rect, right: crate::types::Rect| {
-                left.x < right.x + right.width
-                    && right.x < left.x + left.width
-                    && left.y < right.y + right.height
-                    && right.y < left.y + left.height
-            };
-            if let Some(right_divider) = regions.right_divider {
-                for (kind, rect) in [
-                    (PresentedRegionKind::TabLine, regions.tab_line),
-                    (PresentedRegionKind::HeaderLine, regions.header_line),
-                    (PresentedRegionKind::TextBody, Some(regions.text_body)),
-                    (
-                        PresentedRegionKind::HorizontalScrollBar,
-                        regions.horizontal_scroll_bar,
-                    ),
-                    (PresentedRegionKind::ModeLine, regions.mode_line),
-                    (PresentedRegionKind::BottomDivider, regions.bottom_divider),
-                ] {
-                    if rect.is_some_and(|rect| overlaps(rect, right_divider)) {
-                        return Err(PresentedHitError::WindowGeometryMismatch {
-                            window: info.window_id,
-                            region: kind,
-                        });
-                    }
-                }
-            }
-            let mut horizontal_bands = [(PresentedRegionKind::TextBody, regions.text_body); 8];
-            let mut horizontal_len = 1usize;
-            for (kind, rect) in [
-                (PresentedRegionKind::LeftScrollBar, regions.left_scroll_bar),
-                (PresentedRegionKind::LeftMargin, regions.left_margin),
-                (PresentedRegionKind::LeftFringe, regions.left_fringe),
-                (PresentedRegionKind::RightFringe, regions.right_fringe),
-                (PresentedRegionKind::RightMargin, regions.right_margin),
-                (
-                    PresentedRegionKind::RightScrollBar,
-                    regions.right_scroll_bar,
-                ),
-                (PresentedRegionKind::RightDivider, regions.right_divider),
-            ] {
-                if let Some(rect) = rect {
-                    horizontal_bands[horizontal_len] = (kind, rect);
-                    horizontal_len += 1;
-                }
-            }
-            let horizontal_bands = &mut horizontal_bands[..horizontal_len];
-            horizontal_bands.sort_by(|(_, left), (_, right)| left.x.total_cmp(&right.x));
-            for pair in horizontal_bands.windows(2) {
-                let [(_, left), (right_kind, right)] = pair else {
-                    unreachable!("windows(2) always yields two entries");
-                };
-                if overlaps(*left, *right) {
-                    return Err(PresentedHitError::WindowGeometryMismatch {
-                        window: info.window_id,
-                        region: *right_kind,
-                    });
-                }
-            }
-            if let Some(matrix) = self
-                .window_matrices
-                .iter()
-                .find(|matrix| matrix.window_id == info.window_id)
-                && (matrix.pixel_bounds != regions.outer
-                    || matrix.text_area_clip_rect() != regions.text_body)
-            {
-                return Err(PresentedHitError::WindowGeometryMismatch {
-                    window: info.window_id,
-                    region: PresentedRegionKind::TextBody,
-                });
-            }
-            for kind in [
-                PresentedRegionKind::TextBody,
-                PresentedRegionKind::LeftMargin,
-                PresentedRegionKind::RightMargin,
-                PresentedRegionKind::LeftFringe,
-                PresentedRegionKind::RightFringe,
-                PresentedRegionKind::LeftScrollBar,
-                PresentedRegionKind::RightScrollBar,
-                PresentedRegionKind::HorizontalScrollBar,
-                PresentedRegionKind::TabLine,
-                PresentedRegionKind::HeaderLine,
-                PresentedRegionKind::ModeLine,
-                PresentedRegionKind::RightDivider,
-                PresentedRegionKind::BottomDivider,
-            ] {
-                let Some(expected) = expected_bounds(info.window_id, kind)? else {
-                    continue;
-                };
-                let mut matching = self.presented_hit_index.regions().iter().filter(|region| {
-                    region.window() == Some(info.window_id) && region.kind() == kind
-                });
-                if matching.next().map(|region| region.bounds()) != Some(expected)
-                    || matching.next().is_some()
-                {
-                    return Err(PresentedHitError::WindowGeometryMismatch {
-                        window: info.window_id,
-                        region: kind,
-                    });
-                }
-            }
+            self.validate_window_projection(info)?;
         }
 
         for region in self
@@ -2885,7 +2941,7 @@ impl FrameDisplayState {
             .filter(|region| region.window().is_some())
         {
             let window = region.window().expect("filtered window region");
-            if expected_bounds(window, region.kind())? != Some(region.bounds()) {
+            if self.expected_region_bounds(window, region.kind())? != Some(region.bounds()) {
                 return Err(PresentedHitError::WindowGeometryMismatch {
                     window,
                     region: region.kind(),
@@ -3494,12 +3550,17 @@ impl FrameDisplayState {
             }
         }
 
+        static LOGGED: LoggedKinds<crate::PresentedHitError> = LoggedKinds::new();
+        static LOGGED_POINTER_MAPS: LoggedKinds<crate::PresentedPointerMapError> =
+            LoggedKinds::new();
         if !self.presented_pointer_source.is_empty()
             && let Err(error) =
                 buf.install_presented_pointer_source_map(&self.presented_pointer_source)
         {
             debug_assert!(false, "a frame and its pointer map disagree: {error}");
-            tracing::error!(%error, "a frame and its pointer map disagree");
+            if LOGGED_POINTER_MAPS.is_first(&error) {
+                tracing::error!(%error, "a frame and its pointer map disagree");
+            }
         }
         let hit_index = if self.presented_hit_index.is_empty() {
             if self.presented_hit_index.presentation() == self.presentation_id {
@@ -3510,14 +3571,18 @@ impl FrameDisplayState {
         } else if let Err(error) = self.validate_spatial_projections() {
             // A frame without an index ignores the mouse until the next one.
             debug_assert!(false, "a frame and its hit index disagree: {error}");
-            tracing::error!(%error, "a frame and its hit index disagree");
+            if LOGGED.is_first(&error) {
+                tracing::error!(%error, "a frame and its hit index disagree");
+            }
             crate::PresentedHitIndex::empty(self.presentation_id)
         } else {
             self.presented_hit_index.clone()
         };
         if let Err(error) = buf.install_hit_index_with_or_without_pointer(hit_index) {
-            debug_assert!(false, "a frame and its mouse areas disagree: {error}");
-            tracing::error!(%error, "a frame and its mouse areas disagree");
+            debug_assert!(false, "a frame and its pointer regions disagree: {error}");
+            if LOGGED.is_first(&error) {
+                tracing::error!(%error, "a frame and its pointer regions disagree");
+            }
         }
 
         (buf, media)

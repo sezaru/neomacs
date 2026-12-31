@@ -259,3 +259,47 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_frame_lower_than_its_bars_has_the_bars_that_fit() {
+    let (chrome, errors) = FrameChrome::layout_what_fits(
+        FrameSize::new(624.0, 40.0).expect("valid frame"),
+        vec![
+            ChromeBandRequest::empty(FrameChromeKind::MenuBar, 18.0),
+            ChromeBandRequest::empty(FrameChromeKind::ToolBar, 34.0),
+            ChromeBandRequest::empty(FrameChromeKind::TabBar, 20.0),
+        ],
+    );
+
+    assert_eq!(
+        errors,
+        [ChromeLayoutError::ContentExceedsFrame {
+            kind: FrameChromeKind::ToolBar
+        }]
+    );
+    let bands: Vec<_> = chrome
+        .bands()
+        .iter()
+        .map(|band| (band.kind(), band.bounds().y()))
+        .collect();
+    assert_eq!(
+        bands,
+        [
+            (FrameChromeKind::MenuBar, 0.0),
+            (FrameChromeKind::TabBar, 18.0)
+        ]
+    );
+}
+
+#[test]
+fn bars_that_contradict_each_other_are_left_out() {
+    let (chrome, errors) = FrameChrome::layout_what_fits(
+        FrameSize::new(624.0, 648.0).expect("valid frame"),
+        vec![
+            ChromeBandRequest::empty(FrameChromeKind::CompactBar, 18.0),
+            ChromeBandRequest::empty(FrameChromeKind::MenuBar, 18.0),
+        ],
+    );
+    assert_eq!(errors, [ChromeLayoutError::ConflictingPresentation]);
+    assert!(chrome.bands().is_empty());
+}

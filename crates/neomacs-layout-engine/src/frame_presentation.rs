@@ -6,6 +6,7 @@
 //! and returns [`SealedFramePresentation`].  The sealed wrapper exposes no
 //! mutable transport access, so renderer and TTY adapters observe one revision.
 
+use neomacs_display_protocol::logged_kinds::LoggedKinds;
 use neomacs_display_protocol::{
     DisplayFrameId, FrameDisplayState, PresentationId, PresentedHitError, PresentedResizeEdge,
     SealFramePresentationError, SealedFramePresentation,
@@ -13,6 +14,7 @@ use neomacs_display_protocol::{
 use neovm_core::window::WindowPresentationSnapshot;
 
 use crate::display_status_line::TabBarPresentedPointerPlan;
+use crate::presentation::pointer::{PresentationPointerError, PresentationPointerPlan};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct FrameRevision(PresentationId);
@@ -58,26 +60,39 @@ pub(crate) enum PresentationComposeError {
         expected: PresentationId,
         available: PresentationId,
     },
-    Spatial(PresentedHitError),
-    Pointer(crate::presentation::pointer::PresentationPointerError),
     Seal(SealFramePresentationError),
-}
-
-impl From<PresentedHitError> for PresentationComposeError {
-    fn from(error: PresentedHitError) -> Self {
-        Self::Spatial(error)
-    }
-}
-
-impl From<crate::presentation::pointer::PresentationPointerError> for PresentationComposeError {
-    fn from(error: crate::presentation::pointer::PresentationPointerError) -> Self {
-        Self::Pointer(error)
-    }
 }
 
 impl From<SealFramePresentationError> for PresentationComposeError {
     fn from(error: SealFramePresentationError) -> Self {
         Self::Seal(error)
+    }
+}
+
+/// Mistakes in the data that only the mouse uses. The frame is drawn without
+/// the wrong part.
+#[derive(Debug, Default)]
+pub(crate) struct PresentationFaults {
+    spatial: Vec<PresentedHitError>,
+    pointer: Option<PresentationPointerError>,
+}
+
+impl PresentationFaults {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.spatial.is_empty() && self.pointer.is_none()
+    }
+
+    /// Every kind is logged once: such a mistake comes with each frame until
+    /// the window changes.
+    pub(crate) fn log(&self) {
+        static SPATIAL: LoggedKinds<PresentedHitError> = LoggedKinds::new();
+        static POINTER: LoggedKinds<PresentationPointerError> = LoggedKinds::new();
+        for error in self.spatial.iter().filter(|error| SPATIAL.is_first(error)) {
+            tracing::error!(?error, "a frame is drawn without some of its mouse data");
+        }
+        if let Some(error) = self.pointer.filter(|error| POINTER.is_first(error)) {
+            tracing::error!(?error, "a frame is drawn without its pointer map");
+        }
     }
 }
 
@@ -114,25 +129,30 @@ impl PresentationComposer {
     pub(crate) fn compose(
         resolved: ResolvedFrame,
         inputs: PresentationInputs<'_>,
-    ) -> Result<SealedFramePresentation, PresentationComposeError> {
+    ) -> Result<(SealedFramePresentation, PresentationFaults), PresentationComposeError> {
         let ResolvedFrame {
             revision,
             mut transport,
         } = resolved;
-        let spatial = crate::presentation::spatial::PresentationSpatialPlan::compile(
-            &transport,
-            inputs.window_snapshots,
-            inputs.zero_width_vertical_border_edge,
-        )?;
-        let pointer = crate::presentation::pointer::PresentationPointerPlan::compile(
-            &transport,
-            inputs.tab_bar_pointer,
-        )?;
+        let mut faults = PresentationFaults::default();
+        let (spatial, errors) =
+            crate::presentation::spatial::PresentationSpatialPlan::compile_valid(
+                &transport,
+                inputs.window_snapshots,
+                inputs.zero_width_vertical_border_edge,
+            );
+        faults.spatial.extend(errors);
+        let pointer = PresentationPointerPlan::compile(&transport, inputs.tab_bar_pointer)
+            .unwrap_or_else(|error| {
+                faults.pointer = Some(error);
+                PresentationPointerPlan::empty()
+            });
         spatial.install_for_seal(&mut transport);
         pointer.seal(&mut transport);
-        let sealed = SealedFramePresentation::seal(transport)?;
+        let (sealed, errors) = SealedFramePresentation::seal_for_drawing(transport)?;
+        faults.spatial.extend(errors);
         debug_assert_eq!(revision.presentation(), sealed.presentation());
-        Ok(sealed)
+        Ok((sealed, faults))
     }
 }
 

@@ -38,6 +38,12 @@ pub(crate) struct PresentationPointerPlan {
 }
 
 impl PresentationPointerPlan {
+    pub(crate) fn empty() -> Self {
+        Self {
+            source: PresentedPointerSourceMap::empty(),
+        }
+    }
+
     pub(crate) fn compile(
         state: &FrameDisplayState,
         tab_bar: Option<TabBarPresentedPointerPlan>,

@@ -1835,3 +1835,57 @@ fn a_pointer_span_ends_with_the_drawn_glyphs_of_its_row() {
         .collect();
     assert_eq!(spans, [(1, 2), (3, 2)]);
 }
+
+#[test]
+fn an_index_of_valid_parts_leaves_out_the_wrong_ones() {
+    use crate::{
+        DisplayWindowId, GlyphStringId, PresentedHitError, PresentedHitIndex, PresentedHitRegion,
+        PresentedRegionKind, PresentedStringPosition, PresentedWindowChromeArea,
+        frame_chrome::PresentationId,
+    };
+
+    let presentation = PresentationId::new(43);
+    let window = DisplayWindowId::new(7);
+    let region = PresentedHitRegion::new(
+        Some(window),
+        PresentedRegionKind::TabLine,
+        rect(0.0, 0.0, 100.0, 16.0),
+        20,
+    );
+    let position = |x: f32, area| {
+        PresentedStringPosition::new(
+            window,
+            area,
+            rect(x, 0.0, 8.0, 16.0),
+            GlyphStringId::new(3),
+            11,
+        )
+    };
+    let inside = position(80.0, PresentedWindowChromeArea::TabLine);
+    let (index, errors) = PresentedHitIndex::from_valid_parts(
+        presentation,
+        vec![region],
+        Vec::new(),
+        vec![
+            position(96.0, PresentedWindowChromeArea::TabLine),
+            inside,
+            position(80.0, PresentedWindowChromeArea::ModeLine),
+        ],
+        Vec::new(),
+    );
+
+    assert_eq!(
+        errors,
+        [PresentedHitError::StringPositionOutsideSemanticRegion]
+    );
+    assert_eq!(
+        index,
+        PresentedHitIndex::from_parts_with_strings(
+            presentation,
+            vec![region],
+            Vec::new(),
+            vec![inside],
+        )
+        .unwrap()
+    );
+}

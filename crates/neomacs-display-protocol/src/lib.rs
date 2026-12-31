@@ -120,3 +120,4 @@ pub use xwidget_extent::*;
 mod tests;
 
 pub mod input_latency;
+pub mod logged_kinds;

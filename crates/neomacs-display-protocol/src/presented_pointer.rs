@@ -817,6 +817,9 @@ pub struct PresentedHitIndex {
     nontext_buckets: std::sync::OnceLock<Box<NontextBuckets>>,
     #[serde(skip)]
     pointer_regions: Vec<PresentedPointerRegion>,
+    /// Windows that take no mouse because their data was wrong.
+    #[serde(skip)]
+    silent_windows: Vec<DisplayWindowId>,
 }
 
 /// One optional allocation replaces four eagerly owned bucket vectors. The
@@ -845,6 +848,7 @@ impl Clone for PresentedHitIndex {
             string_positions: self.string_positions.clone(),
             nontext_buckets: std::sync::OnceLock::new(),
             pointer_regions: self.pointer_regions.clone(),
+            silent_windows: self.silent_windows.clone(),
         }
     }
 }
@@ -864,6 +868,7 @@ impl std::fmt::Debug for PresentedHitIndex {
                 &self.nontext_buckets.get().is_some(),
             )
             .field("pointer_regions", &self.pointer_regions)
+            .field("silent_windows", &self.silent_windows)
             .finish()
     }
 }
@@ -898,6 +903,7 @@ impl PartialEq for PresentedHitIndex {
                 self.pointer_regions.iter().map(|region| region.bounds()),
                 other.pointer_regions.iter().map(|region| region.bounds()),
             )
+            && self.silent_windows == other.silent_windows
     }
 }
 
@@ -958,6 +964,18 @@ impl<'de> serde::Deserialize<'de> for PresentedHitIndex {
         .and_then(|index| index.with_resize_handles(raw.resize_handles))
         .map_err(serde::de::Error::custom)
     }
+}
+
+fn string_position_is_in_its_region(
+    position: &PresentedStringPosition,
+    regions: &[PresentedHitRegion],
+) -> bool {
+    regions
+        .iter()
+        .find(|region| {
+            region.window() == Some(position.window()) && region.kind() == position.region()
+        })
+        .is_some_and(|region| rect_contains_rect(region.bounds(), position.bounds()))
 }
 
 impl Default for PresentedHitIndex {
@@ -1043,6 +1061,7 @@ impl PresentedHitIndex {
             string_positions: Vec::new(),
             nontext_buckets: std::sync::OnceLock::new(),
             pointer_regions: Vec::new(),
+            silent_windows: Vec::new(),
         }
     }
 
@@ -1078,13 +1097,11 @@ impl PresentedHitIndex {
         {
             return Err(PresentedHitError::InvalidStringPositionGeometry);
         }
-        for position in &string_positions {
-            let owner = regions.iter().find(|region| {
-                region.window() == Some(position.window()) && region.kind() == position.region()
-            });
-            if !owner.is_some_and(|region| rect_contains_rect(region.bounds(), position.bounds())) {
-                return Err(PresentedHitError::StringPositionOutsideSemanticRegion);
-            }
+        if !string_positions
+            .iter()
+            .all(|position| string_position_is_in_its_region(position, &regions))
+        {
+            return Err(PresentedHitError::StringPositionOutsideSemanticRegion);
         }
         Ok(Self {
             presentation,
@@ -1094,7 +1111,110 @@ impl PresentedHitIndex {
             string_positions,
             nontext_buckets: std::sync::OnceLock::new(),
             pointer_regions: Vec::new(),
+            silent_windows: Vec::new(),
         })
+    }
+
+    /// The index of those parts that are valid, and what was wrong with the
+    /// others.
+    #[must_use]
+    pub fn from_valid_parts(
+        presentation: PresentationId,
+        mut regions: Vec<PresentedHitRegion>,
+        mut text_positions: Vec<PresentedTextPosition>,
+        mut string_positions: Vec<PresentedStringPosition>,
+        mut resize_handles: Vec<PresentedResizeHandle>,
+    ) -> (Self, Vec<PresentedHitError>) {
+        fn keep<T>(
+            parts: &mut Vec<T>,
+            errors: &mut Vec<PresentedHitError>,
+            error: PresentedHitError,
+            valid: impl Fn(&T) -> bool,
+        ) {
+            let before = parts.len();
+            parts.retain(valid);
+            if parts.len() != before {
+                errors.push(error);
+            }
+        }
+        let mut errors = Vec::new();
+        keep(
+            &mut regions,
+            &mut errors,
+            PresentedHitError::InvalidRegionGeometry,
+            |region| rect_has_valid_geometry(region.bounds),
+        );
+        keep(
+            &mut text_positions,
+            &mut errors,
+            PresentedHitError::InvalidTextPositionGeometry,
+            |position| rect_has_valid_geometry(position.bounds),
+        );
+        keep(
+            &mut string_positions,
+            &mut errors,
+            PresentedHitError::InvalidStringPositionGeometry,
+            |position| rect_has_valid_geometry(position.bounds),
+        );
+        keep(
+            &mut string_positions,
+            &mut errors,
+            PresentedHitError::StringPositionOutsideSemanticRegion,
+            |position| string_position_is_in_its_region(position, &regions),
+        );
+        keep(
+            &mut resize_handles,
+            &mut errors,
+            PresentedHitError::InvalidResizeHandleGeometry,
+            |handle| rect_has_valid_geometry(handle.bounds),
+        );
+        let index = Self {
+            regions,
+            resize_handles,
+            text: PresentedTextIndex::built(text_positions),
+            string_positions,
+            ..Self::empty(presentation)
+        };
+        (index, errors)
+    }
+
+    /// WINDOW takes no mouse in this presentation.
+    pub(crate) fn silence_window(&mut self, window: DisplayWindowId) {
+        self.regions.retain(|region| region.window != Some(window));
+        self.resize_handles.retain(|handle| handle.window != window);
+        self.string_positions
+            .retain(|position| position.window != window);
+        self.silent_windows.push(window);
+        let _ = self.nontext_buckets.take();
+    }
+
+    pub(crate) fn forget_resize_handles(&mut self) {
+        self.resize_handles.clear();
+        let _ = self.nontext_buckets.take();
+    }
+
+    pub(crate) fn is_silent(&self, window: DisplayWindowId) -> bool {
+        self.silent_windows.contains(&window)
+    }
+
+    /// What shows of POINTER in the region it belongs to.
+    fn pointer_region_bounds(
+        &self,
+        pointer: &PresentedPointerRegion,
+    ) -> Result<FrameRect, PresentedHitError> {
+        let owner = pointer
+            .owner()
+            .ok_or(PresentedHitError::MissingPointerSemanticOwner)?;
+        let semantic = self
+            .regions
+            .iter()
+            .find(|region| region.id() == owner)
+            .ok_or(PresentedHitError::UnknownPointerSemanticOwner(owner))?;
+        if rect_contains_rect(semantic.bounds(), pointer.bounds()) {
+            return Ok(pointer.bounds());
+        }
+        rect_intersection(semantic.bounds(), pointer.bounds())
+            .ok_or(PresentedHitError::PointerOutsideSemanticRegion)
     }
 
     /// Attach typed interaction overlays without weakening the structural
@@ -1123,22 +1243,8 @@ impl PresentedHitIndex {
     ) -> Result<(), PresentedHitError> {
         let mut bound = Vec::with_capacity(pointer_regions.len());
         for pointer in pointer_regions {
-            let owner = pointer
-                .owner()
-                .ok_or(PresentedHitError::MissingPointerSemanticOwner)?;
-            let semantic = self
-                .regions
-                .iter()
-                .find(|region| region.id() == owner)
-                .ok_or(PresentedHitError::UnknownPointerSemanticOwner(owner))?;
-            let bounds = if rect_contains_rect(semantic.bounds(), pointer.bounds()) {
-                pointer.bounds()
-            } else {
-                rect_intersection(semantic.bounds(), pointer.bounds())
-                    .ok_or(PresentedHitError::PointerOutsideSemanticRegion)?
-            };
             bound.push(PresentedPointerRegion {
-                bounds,
+                bounds: self.pointer_region_bounds(pointer)?,
                 ..pointer.clone()
             });
         }
@@ -2253,6 +2359,21 @@ impl PresentedPointerSourceMap {
     #[must_use]
     pub fn appearances(&self) -> &[PresentedPointerSourceAppearance] {
         &self.appearances
+    }
+
+    /// Take away the regions that INDEX has no place for, and tell what was
+    /// wrong with the first one.
+    pub(crate) fn keep_regions_of(
+        &mut self,
+        index: &PresentedHitIndex,
+    ) -> Option<PresentedHitError> {
+        let error = self
+            .regions
+            .iter()
+            .find_map(|region| index.pointer_region_bounds(region).err())?;
+        self.regions
+            .retain(|region| index.pointer_region_bounds(region).is_ok());
+        Some(error)
     }
 
     /// Stop painting pointer appearances in WINDOW, whose rows are being

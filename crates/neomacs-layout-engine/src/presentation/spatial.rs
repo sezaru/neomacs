@@ -25,11 +25,25 @@ pub(crate) struct PresentationSpatialPlan {
 }
 
 impl PresentationSpatialPlan {
+    #[cfg(test)]
     pub(crate) fn compile(
         state: &FrameDisplayState,
         snapshots: &[WindowPresentationSnapshot],
         zero_width_vertical_border_edge: PresentedResizeEdge,
     ) -> Result<Self, PresentedHitError> {
+        let (plan, errors) = Self::compile_valid(state, snapshots, zero_width_vertical_border_edge);
+        errors.first().map_or(Ok(plan), |error| Err(*error))
+    }
+
+    /// The plan without what is wrong in STATE and SNAPSHOTS, and the errors.
+    /// Only the mouse uses these products: a mistake in them is no reason to
+    /// show an old picture.
+    pub(crate) fn compile_valid(
+        state: &FrameDisplayState,
+        snapshots: &[WindowPresentationSnapshot],
+        zero_width_vertical_border_edge: PresentedResizeEdge,
+    ) -> (Self, Vec<PresentedHitError>) {
+        let mut errors = Vec::new();
         let mut windows = Vec::new();
         let mut regions = Vec::new();
         let mut resize_handles = Vec::new();
@@ -74,23 +88,29 @@ impl PresentationSpatialPlan {
             let base_z = i32::try_from(window_z)
                 .unwrap_or(i32::MAX)
                 .saturating_mul(100);
-            push_zero_width_horizontal_resize_handles(
-                &mut resize_handles,
-                info.window_id,
-                info.is_minibuffer,
-                snapshot,
-                snapshots,
-                state.char_width,
-                zero_width_vertical_border_edge,
-            )?;
+            errors.extend(
+                push_zero_width_horizontal_resize_handles(
+                    &mut resize_handles,
+                    info.window_id,
+                    info.is_minibuffer,
+                    snapshot,
+                    snapshots,
+                    state.char_width,
+                    zero_width_vertical_border_edge,
+                )
+                .err(),
+            );
             let window = Some(info.window_id);
-            push_region(
-                &mut regions,
-                window,
-                PresentedRegionKind::TextBody,
-                window_regions.text_body,
-                base_z,
-            )?;
+            errors.extend(
+                push_region(
+                    &mut regions,
+                    window,
+                    PresentedRegionKind::TextBody,
+                    window_regions.text_body,
+                    base_z,
+                )
+                .err(),
+            );
             for (kind, rect, priority) in [
                 (
                     PresentedRegionKind::LeftMargin,
@@ -146,17 +166,22 @@ impl PresentationSpatialPlan {
                 ),
             ] {
                 if let Some(rect) = rect {
-                    push_region(&mut regions, window, kind, rect, base_z + priority)?;
+                    errors.extend(
+                        push_region(&mut regions, window, kind, rect, base_z + priority).err(),
+                    );
                 }
             }
 
             match text_positions_mode {
-                PresentedTextPositionsMode::Eager => push_window_text_positions(
-                    &mut positions,
-                    info.window_id,
-                    snapshot,
-                    window_regions.text_body,
-                )?,
+                PresentedTextPositionsMode::Eager => errors.extend(
+                    push_window_text_positions(
+                        &mut positions,
+                        info.window_id,
+                        snapshot,
+                        window_regions.text_body,
+                    )
+                    .err(),
+                ),
                 PresentedTextPositionsMode::Lazy => {
                     if let Some(shared) = snapshots
                         .iter()
@@ -167,11 +192,17 @@ impl PresentationSpatialPlan {
                         .map(WindowPresentationSnapshot::shared_display_snapshot)
                     {
                         let row_text = if point_rows_enabled {
-                            row_text::RowWindowText::new(
+                            match row_text::RowWindowText::new(
                                 info.window_id,
                                 shared.clone(),
                                 window_regions.text_body,
-                            )?
+                            ) {
+                                Ok(row_text) => row_text,
+                                Err(error) => {
+                                    errors.push(error);
+                                    continue;
+                                }
+                            }
                         } else {
                             None
                         };
@@ -196,21 +227,28 @@ impl PresentationSpatialPlan {
             regions.push(PresentedHitRegion::new(None, kind, band.bounds(), i32::MAX));
         }
 
-        let string_positions = cut_to_regions(window_chrome_string_positions(state)?, &regions);
+        let string_positions = match window_chrome_string_positions(state) {
+            Ok(string_positions) => cut_to_regions(string_positions, &regions),
+            Err(error) => {
+                errors.push(error);
+                Vec::new()
+            }
+        };
 
-        let mut hit_index = PresentedHitIndex::from_parts_with_strings(
+        let (mut hit_index, invalid) = PresentedHitIndex::from_valid_parts(
             state.presentation_id,
             regions,
             positions,
             string_positions,
-        )?
-        .with_resize_handles(resize_handles)?;
+            resize_handles,
+        );
+        errors.extend(invalid);
         if text_positions_mode == PresentedTextPositionsMode::Lazy {
             hit_index = hit_index.with_deferred_text(std::sync::Arc::new(DeferredFrameText {
                 windows: deferred_text,
             }));
         }
-        Ok(Self { windows, hit_index })
+        (Self { windows, hit_index }, errors)
     }
 
     #[cfg(test)]
@@ -451,8 +489,7 @@ pub(crate) fn window_chrome_string_positions(
     }
 }
 
-/// A glyph that the edge of its window cuts off is found where it shows. One
-/// position beyond its region would make the whole frame invalid.
+/// A glyph that the edge of its window cuts off is found where it shows.
 fn cut_to_regions(
     positions: Vec<PresentedStringPosition>,
     regions: &[PresentedHitRegion],

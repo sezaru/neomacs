@@ -2879,6 +2879,7 @@ fn push_coalesced_tab_hit_region(hit_regions: &mut Vec<ChromeHitRegion>, next: C
     hit_regions.push(next);
 }
 
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct TabBarPresentedPointerPlan {
     runs: Vec<TabBarPointerRunPlan>,
     hit_regions: Vec<ChromeHitRegion>,

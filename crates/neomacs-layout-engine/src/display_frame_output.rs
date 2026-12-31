@@ -23,6 +23,7 @@ use neomacs_display_protocol::frame_glyphs::{
     PresentedWindowGeometry as ProtocolWindowGeometry, WindowInfo, derive_buffer_replacement_hint,
 };
 use neomacs_display_protocol::glyph_matrix::{FrameDisplayState, ScrollBarItem};
+use neomacs_display_protocol::logged_kinds::LoggedKinds;
 use neomacs_display_protocol::types::FaceId;
 use neomacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use neomacs_display_protocol::{ContentTransitionIntent, TransitionDirection};
@@ -458,10 +459,21 @@ impl<'builder, 'chrome> FrameOutputSession<'builder, 'chrome> {
             frame_params.height,
             table,
         )?;
-        frame_display_state.frame_chrome = FrameChrome::layout(
+        let (chrome, errors) = FrameChrome::layout_what_fits(
             FrameSize::new(frame_params.width, frame_params.height)?,
             std::mem::take(self.pending_frame_chrome),
-        )?;
+        );
+        frame_display_state.frame_chrome = chrome;
+        for error in errors {
+            static LOGGED: LoggedKinds<ChromeLayoutError> = LoggedKinds::new();
+            if LOGGED.is_first(&error) {
+                tracing::error!(?error, "a frame is drawn without one of its bars");
+            }
+            debug_assert!(
+                matches!(error, ChromeLayoutError::ContentExceedsFrame { .. }),
+                "invalid frame bar: {error:?}"
+            );
+        }
 
         Ok((frame_display_state, seal))
     }

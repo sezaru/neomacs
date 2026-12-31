@@ -45,6 +45,22 @@ impl From<PresentedHitError> for SealFramePresentationError {
 
 impl SealedFramePresentation {
     pub fn seal(state: FrameDisplayState) -> Result<Self, SealFramePresentationError> {
+        let sealed = Self::seal_identity(state)?;
+        sealed.state.validate_spatial_projections()?;
+        Ok(sealed)
+    }
+
+    /// Seal a frame although the data that only the mouse uses may be wrong.
+    /// The wrong part is taken away and told.
+    pub fn seal_for_drawing(
+        state: FrameDisplayState,
+    ) -> Result<(Self, Vec<PresentedHitError>), SealFramePresentationError> {
+        let mut sealed = Self::seal_identity(state)?;
+        let errors = sealed.state.withdraw_invalid_mouse_data();
+        Ok((sealed, errors))
+    }
+
+    fn seal_identity(state: FrameDisplayState) -> Result<Self, SealFramePresentationError> {
         let presentation = state.presentation_id;
         if presentation == PresentationId::default() {
             return Err(SealFramePresentationError::MissingRevision);
@@ -64,7 +80,6 @@ impl SealedFramePresentation {
         {
             return Err(SealFramePresentationError::PlaceholderWindowIdentity { index });
         }
-        state.validate_spatial_projections()?;
         Ok(Self {
             presentation,
             state,
