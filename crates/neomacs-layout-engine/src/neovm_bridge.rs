@@ -1142,6 +1142,7 @@ pub fn frame_params_from_neovm(
     FrameParams {
         width: frame.width as f32,
         height: frame.height as f32,
+        internal_border_width: frame.internal_border_width().max(0) as f32,
         menu_bar_height: frame.menu_bar_height as f32,
         tool_bar_height: frame.reserved_tool_bar_height() as f32,
         compact_bar_height: frame.compact_bar_height as f32,

@@ -521,7 +521,8 @@ impl<'a> WindowFrameGeometryRequest<'a> {
     pub(crate) fn resolve(self) -> WindowFrameGeometry {
         let right_edge = self.params.bounds.x + self.params.bounds.width;
         let bottom_edge = self.params.bounds.y + self.params.bounds.height;
-        let is_rightmost = right_edge >= self.frame_params.width - 1.0;
+        let is_rightmost =
+            right_edge >= self.frame_params.width - self.frame_params.internal_border_width - 1.0;
         let is_bottommost =
             self.params.is_minibuffer() || bottom_edge >= self.main_area_bottom - 1.0;
         let reserve_terminal_right_border_col = !self.frame_params.window_system

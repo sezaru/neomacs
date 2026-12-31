@@ -138,6 +138,7 @@ fn frame_params() -> FrameParams {
     FrameParams {
         width: 180.0,
         height: 140.0,
+        internal_border_width: 0.0,
         menu_bar_height: 0.0,
         tool_bar_height: 0.0,
         compact_bar_height: 0.0,
@@ -431,6 +432,24 @@ fn window_frame_geometry_reserves_terminal_border_column() {
     assert!(!geometry.is_rightmost);
     assert!(!geometry.is_bottommost);
     assert!(geometry.reserve_terminal_right_border_col);
+}
+
+#[test]
+fn the_window_beside_the_internal_border_is_the_rightmost_one() {
+    let mut params = window_params();
+    let mut frame = frame_params();
+    frame.internal_border_width = 10.0;
+    for (right_edge, rightmost) in [(170.0, true), (168.0, false), (90.0, false)] {
+        params.bounds.x = right_edge - params.bounds.width;
+        let geometry = WindowFrameGeometryRequest::new(
+            &params,
+            &frame,
+            200.0,
+            crate::neovm_bridge::DividerCornerPolicy::Overlap,
+        )
+        .resolve();
+        assert_eq!(geometry.is_rightmost, rightmost, "{right_edge}");
+    }
 }
 
 #[test]

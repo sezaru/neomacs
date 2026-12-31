@@ -477,6 +477,7 @@ fn frame_params_from_neovm_uses_effective_gui_divider_widths() {
         frame.set_window_system(Some(Value::symbol("neo")));
         frame.set_parameter(Value::symbol("right-divider-width"), Value::fixnum(6));
         frame.set_parameter(Value::symbol("bottom-divider-width"), Value::fixnum(4));
+        frame.set_parameter(Value::symbol("internal-border-width"), Value::fixnum(9));
     }
     let frame = frame_mgr.get(fid).unwrap();
 
@@ -484,6 +485,7 @@ fn frame_params_from_neovm_uses_effective_gui_divider_widths() {
     let fp = frame_params_from_neovm(frame, &face_table, runtime.variables());
     assert_eq!(fp.right_divider_width, 6);
     assert_eq!(fp.bottom_divider_width, 4);
+    assert_eq!(fp.internal_border_width, 9.0);
 }
 
 #[test]

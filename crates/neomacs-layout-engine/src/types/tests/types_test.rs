@@ -360,6 +360,7 @@ fn frame_params_construction() {
     let fp = FrameParams {
         width: 1920.0,
         height: 1080.0,
+        internal_border_width: 0.0,
         menu_bar_height: 0.0,
         tool_bar_height: 0.0,
         compact_bar_height: 0.0,
@@ -396,6 +397,7 @@ fn frame_params_no_dividers() {
     let fp = FrameParams {
         width: 800.0,
         height: 600.0,
+        internal_border_width: 0.0,
         menu_bar_height: 0.0,
         tool_bar_height: 0.0,
         compact_bar_height: 0.0,
@@ -426,6 +428,7 @@ fn frame_params_clone() {
     let fp = FrameParams {
         width: 1024.0,
         height: 768.0,
+        internal_border_width: 0.0,
         menu_bar_height: 0.0,
         tool_bar_height: 0.0,
         compact_bar_height: 0.0,
@@ -459,6 +462,7 @@ fn frame_params_debug() {
     let fp = FrameParams {
         width: 800.0,
         height: 600.0,
+        internal_border_width: 0.0,
         menu_bar_height: 0.0,
         tool_bar_height: 0.0,
         compact_bar_height: 0.0,

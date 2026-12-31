@@ -727,6 +727,8 @@ pub struct FrameParams {
     /// Frame pixel dimensions
     pub width: f32,
     pub height: f32,
+    /// Width of the border between the windows and the edge of the frame.
+    pub internal_border_width: f32,
     /// Frame-level menu-bar height in pixels.
     ///
     /// Mirrors GNU `FRAME_MENU_BAR_HEIGHT (f)`. On TTY frames this is
