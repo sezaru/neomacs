@@ -7196,6 +7196,25 @@ struct UndecidedScan {
     file_utf8: FileUtf8Evidence,
 }
 
+const SCAN_CHUNK: usize = 64;
+const CHUNK_CONTROL: u8 = 1;
+const CHUNK_LF: u8 = 2;
+const CHUNK_CR: u8 = 4;
+const CHUNK_EIGHT_BIT: u8 = 0x80;
+
+/// Which bytes that matter for the detection occur in CHUNK: `CHUNK_CONTROL`
+/// stands for a null byte or an ISO-2022 control.
+#[inline]
+fn scan_chunk(chunk: &[u8; SCAN_CHUNK]) -> u8 {
+    chunk.iter().fold(0, |seen, &c| {
+        let control = c == 0 || c == 0x1B || c & 0xFE == 0x0E;
+        seen | c & CHUNK_EIGHT_BIT
+            | u8::from(control)
+            | u8::from(c == b'\n') << 1
+            | u8::from(c == b'\r') << 2
+    })
+}
+
 /// The half of GNU's undecided detection that is literally the same code in
 /// both of its detectors: the ASCII / ISO-escape scan and the category priority
 /// walk.
@@ -7249,39 +7268,60 @@ fn scan_undecided<const CARRY_FILE_GAP: bool>(
     // ASCII skip loop (coding.c:8732).  ISO escape early-detection runs the ISO
     // detector when an ESC/SI/SO appears before any 8-bit byte.
     let mut i = 0usize;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c & 0x80 != 0 {
-            eight_bit_found = true;
-            if null_byte_found {
-                break;
-            }
-        } else if c < 0x20 {
-            if CARRY_FILE_GAP {
-                file_eol.note(c);
-            }
-            if (c == 0x1B || c == 0x0F || c == 0x0E) && di.checked == 0 {
-                if detect_iso_2022(bytes, 0, multibytep, &mut di) {
-                    if (di.rejected & cat_mask(CodingCat::Iso7Else)) == 0 {
-                        i = bytes.len();
-                        head_ascii = i;
+    'scan: while i < bytes.len() {
+        if let Some(chunk) = bytes[i..].first_chunk::<SCAN_CHUNK>() {
+            let seen = scan_chunk(chunk);
+            if seen & CHUNK_CONTROL == 0 && (eight_bit_found || seen & CHUNK_EIGHT_BIT == 0) {
+                if CARRY_FILE_GAP {
+                    if seen & CHUNK_LF != 0 {
+                        file_eol.note(b'\n');
                     }
-                    di.rejected |= !(MASK_ISO_7BIT | MASK_ISO_ELSE);
-                    break;
+                    if seen & CHUNK_CR != 0 {
+                        file_eol.note(b'\r');
+                    }
                 }
-            } else if c == 0 && !inhibit_null {
-                null_byte_found = true;
-                if eight_bit_found {
-                    break;
+                if !eight_bit_found {
+                    head_ascii += SCAN_CHUNK;
                 }
+                i += SCAN_CHUNK;
+                continue;
             }
-            if !eight_bit_found {
+        }
+        let end = bytes.len().min(i + SCAN_CHUNK);
+        while i < end {
+            let c = bytes[i];
+            if c & 0x80 != 0 {
+                eight_bit_found = true;
+                if null_byte_found {
+                    break 'scan;
+                }
+            } else if c < 0x20 {
+                if CARRY_FILE_GAP {
+                    file_eol.note(c);
+                }
+                if (c == 0x1B || c == 0x0F || c == 0x0E) && di.checked == 0 {
+                    if detect_iso_2022(bytes, 0, multibytep, &mut di) {
+                        if (di.rejected & cat_mask(CodingCat::Iso7Else)) == 0 {
+                            i = bytes.len();
+                            head_ascii = i;
+                        }
+                        di.rejected |= !(MASK_ISO_7BIT | MASK_ISO_ELSE);
+                        break 'scan;
+                    }
+                } else if c == 0 && !inhibit_null {
+                    null_byte_found = true;
+                    if eight_bit_found {
+                        break 'scan;
+                    }
+                }
+                if !eight_bit_found {
+                    head_ascii += 1;
+                }
+            } else if !eight_bit_found {
                 head_ascii += 1;
             }
-        } else if !eight_bit_found {
-            head_ascii += 1;
+            i += 1;
         }
-        i += 1;
     }
 
     let mut found_at = None;

@@ -339,3 +339,51 @@ fn file_gap_generated_large_payload_carries_late_unicode_count_without_another_s
         }
     );
 }
+
+#[test]
+fn detection_finds_a_byte_at_any_place_of_a_long_text() {
+    crate::test_utils::init_test_tracing();
+    for before in (0..140).chain([1000]) {
+        for after in [0, 1, 63, 64, 200] {
+            let text = |middle: &[u8]| {
+                let mut bytes = vec![b'a'; before];
+                bytes.extend_from_slice(middle);
+                bytes.resize(bytes.len() + after, b'b');
+                bytes
+            };
+            let decision = |bytes: &[u8]| {
+                let scan = scan(bytes, SourceBlock::Last);
+                (scan.needs_decision, scan.null_byte_found)
+            };
+            assert_eq!(
+                decision(&text(b"x\ty\n")),
+                (false, false),
+                "{before} {after}"
+            );
+            assert_eq!(decision(&text(b"\0")), (true, true), "{before} {after}");
+            assert_eq!(
+                decision(&text("é".as_bytes())),
+                (true, false),
+                "{before} {after}"
+            );
+            for null_and_letter in ["\0é", "é\0"] {
+                assert_eq!(decision(&text(null_and_letter.as_bytes())), (true, true));
+            }
+            assert_ne!(scan(&text(b"\x1b$B"), SourceBlock::Last).di.checked, 0);
+            let chars = before + 2 + after;
+            for (middle, eol) in [
+                ("éa", FileUtf8Eol::None),
+                ("é\n", FileUtf8Eol::Lf),
+                ("\né", FileUtf8Eol::Lf),
+                ("é\r", FileUtf8Eol::CarriageReturn),
+                ("\ré", FileUtf8Eol::CarriageReturn),
+            ] {
+                assert_eq!(
+                    scan(&text(middle.as_bytes()), SourceBlock::Last).file_utf8,
+                    FileUtf8Evidence::Complete { chars, eol },
+                    "{before} {middle:?} {after}"
+                );
+            }
+        }
+    }
+}
