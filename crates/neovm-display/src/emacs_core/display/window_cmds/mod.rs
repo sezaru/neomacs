@@ -484,6 +484,17 @@ pub fn builtin_coordinates_in_window_p(
     ))
 }
 
+/// A size of WINDOW when the window change functions last ran, zero for a
+/// window they have not seen yet.
+fn recorded_window_size(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    window: WindowId,
+    size: impl FnOnce(&neovm_eval::emacs_core::eval::redisplay_hooks::HookWindowDimensions) -> i64,
+) -> Value {
+    let recorded = &eval.gnu_redisplay_hooks().dimensions;
+    Value::fixnum(recorded.get(&window).map_or(0, size))
+}
+
 /// `(window-old-body-pixel-width &optional WINDOW)`; GNU `decode_live_window`.
 #[doc(hidden)]
 pub fn builtin_window_old_body_pixel_width(
@@ -491,8 +502,8 @@ pub fn builtin_window_old_body_pixel_width(
     args: &[Value],
 ) -> EvalResult {
     expect_max_args("window-old-body-pixel-width", &args, 1)?;
-    let _ = decode_live_window_id(eval, args.first())?;
-    Ok(Value::fixnum(0))
+    let window = decode_live_window_id(eval, args.first())?;
+    Ok(recorded_window_size(eval, window, |size| size.body_width))
 }
 
 /// `(window-old-body-pixel-height &optional WINDOW)`; GNU `decode_live_window`.
@@ -502,8 +513,8 @@ pub fn builtin_window_old_body_pixel_height(
     args: &[Value],
 ) -> EvalResult {
     expect_max_args("window-old-body-pixel-height", &args, 1)?;
-    let _ = decode_live_window_id(eval, args.first())?;
-    Ok(Value::fixnum(0))
+    let window = decode_live_window_id(eval, args.first())?;
+    Ok(recorded_window_size(eval, window, |size| size.body_height))
 }
 
 /// `(window-old-pixel-width &optional WINDOW)`; GNU `decode_valid_window`, so
@@ -514,8 +525,10 @@ pub fn builtin_window_old_pixel_width(
     args: &[Value],
 ) -> EvalResult {
     expect_max_args("window-old-pixel-width", &args, 1)?;
-    let _ = decode_valid_window_id(eval, args.first())?;
-    Ok(Value::fixnum(0))
+    let window = decode_valid_window_id(eval, args.first())?;
+    Ok(recorded_window_size(eval, window, |size| {
+        size.total_width as i64
+    }))
 }
 
 /// `(window-old-pixel-height &optional WINDOW)`; GNU `decode_valid_window`.
@@ -525,8 +538,10 @@ pub fn builtin_window_old_pixel_height(
     args: &[Value],
 ) -> EvalResult {
     expect_max_args("window-old-pixel-height", &args, 1)?;
-    let _ = decode_valid_window_id(eval, args.first())?;
-    Ok(Value::fixnum(0))
+    let window = decode_valid_window_id(eval, args.first())?;
+    Ok(recorded_window_size(eval, window, |size| {
+        size.total_height as i64
+    }))
 }
 
 /// `(window-lines-pixel-dimensions &optional WINDOW FIRST LAST BODY INVERSE LEFT)`

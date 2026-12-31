@@ -439,3 +439,41 @@ fn change_pass_end_to_end_mini_display_panic_does_not_run_watcher_in_drop() {
     );
     assert_eq!(crate::emacs_core::eval::specpdl_guard_drop_leak_count(), 0);
 }
+
+/// What Emacs 31 answers in a graphical frame of 934 pixels: 0 before the
+/// first redisplay, 934 after it, and still 934 right after a split.
+#[test]
+fn window_sizes_of_the_last_pass_stay_readable_until_the_next_one() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+    let frame =
+        crate::emacs_core::window_cmds::ensure_selected_frame_id_in_state(frames, &mut buffers);
+    let old = "(list (window-old-pixel-width) (window-old-pixel-height)
+                     (window-old-body-pixel-width) (window-old-body-pixel-height))";
+    let now = "(list (window-pixel-width) (window-pixel-height)
+                     (window-body-width nil t) (window-body-height nil t))";
+    let read = |eval: &mut crate::emacs_core::eval::Context, form: &str| {
+        let value = eval.eval_str(form).expect("window sizes");
+        crate::emacs_core::print::print_value(&value)
+    };
+    let pass = |eval: &mut crate::emacs_core::eval::Context| {
+        eval.gnu_redisplay_hooks_mut()
+            .frame_window_change
+            .insert(frame);
+        run(eval).expect("change pass");
+    };
+    assert_eq!(read(&mut eval, old), "(0 0 0 0)");
+    pass(&mut eval);
+    let first = read(&mut eval, now);
+    assert_eq!(read(&mut eval, old), first);
+
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .expect("live frame")
+        .resize_pixelwise(100, 40);
+    assert_ne!(read(&mut eval, now), first);
+    assert_eq!(read(&mut eval, old), first);
+    pass(&mut eval);
+    assert_eq!(read(&mut eval, old), read(&mut eval, now));
+}
