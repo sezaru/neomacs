@@ -28881,6 +28881,39 @@ fn plain_route_refuses_static_composition_row_and_pipeline_replaces() {
 }
 
 #[test]
+fn a_composition_that_starts_with_a_special_character_shows_its_components() {
+    for (special, expected) in [
+        ("\u{2067}x", "apqb "),
+        ("\u{200b}x", "apqb "),
+        ("\u{1}x", "apqb "),
+        ("\u{a0}x", "apqb "),
+        ("\u{2067}", "apb "),
+    ] {
+        let covered = special.chars().count();
+        let (_, _, _, rows, _, _) =
+            layout_main_text_rows_with(&format!("a{special}b\nnext\n"), |eval, buf_id| {
+                eval.buffer_manager_mut().set_current(buf_id);
+                eval.eval_str(&format!(
+                    "(put-text-property 2 {} 'composition '(({covered} . {:?})))",
+                    2 + covered,
+                    &"pq"[..covered]
+                ))
+                .expect("static composition prop");
+            });
+        assert_eq!(
+            glyphs_logical_text(&rows[0].glyphs[1]),
+            expected,
+            "{special:?}"
+        );
+        assert_eq!(
+            glyphs_logical_text(&rows[1].glyphs[1]),
+            "next ",
+            "{special:?}"
+        );
+    }
+}
+
+#[test]
 fn plain_item_source_shadow_matches_inert_composition_prop_row() {
     // A `composition` prop the pipeline's replacement predicate does NOT
     // parse renders literally: the row routes and must match glyph-for-glyph.

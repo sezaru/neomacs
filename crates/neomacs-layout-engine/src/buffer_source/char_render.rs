@@ -233,6 +233,7 @@ pub(crate) fn render_source_char_and_apply<
             state
                 .source_render
                 .advance_current_row_source_end(consumed_end.max(0) as usize);
+            state.progress.set_charpos(consumed_end);
             if let Some(end_byte_idx) = source_end_byte_idx {
                 state.progress.set_byte_idx(end_byte_idx);
             }

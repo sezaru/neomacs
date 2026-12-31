@@ -354,11 +354,15 @@ impl<'source, 'surface, B: LayoutBufferView + ?Sized>
     ) -> DisplaySourcePreparedCharAppend {
         // GNU looks for characters to display in another way only outside of a
         // composition (xdisp.c, `get_next_display_element`).
-        let composed = matches!(
-            &source_item.kind,
-            DisplayItemKind::TextRun(run)
-                if matches!(run.composition, DisplayTextComposition::Automatic(_))
-        );
+        let composed = match &source_item.kind {
+            DisplayItemKind::TextRun(run) => {
+                matches!(run.composition, DisplayTextComposition::Automatic(_))
+            }
+            // Without a face of its own the text comes from a `composition`
+            // property, not from an escape for this character.
+            DisplayItemKind::SourceMappedText(mapped) => mapped.semantic_face_overlay().is_none(),
+            _ => false,
+        };
         if !composed && let Some(request) = source_char.special_request(cluster_tail) {
             return DisplaySourcePreparedCharAppend::Special(self.prepare_special_source_char_at(
                 geometry,
