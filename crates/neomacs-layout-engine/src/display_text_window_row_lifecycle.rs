@@ -1616,7 +1616,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             .rows
             .iter()
             .rev()
-            .find_map(|row| row.end_buffer_pos)
+            .find_map(|row| row.truncated_end_buffer_pos.or(row.end_buffer_pos))
             .map_or(self.point_charpos, LispCharPos1::as_i64);
         let (lines, _) =
             count_lines_bounded(first_hidden, self.point_charpos, MAX_ROWS, self.buf_access);
@@ -1666,7 +1666,13 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // string. Buffer anchors say where a later walk can resume; they do
         // not say how many display rows are visible. Keep those two measures
         // separate or a before-string at BOL spuriously shrinks the viewport.
-        let laid_out_rows = self.rows.len() as i64;
+        // A row that was only begun below the window counts as hidden text.
+        let laid_out = self
+            .rows
+            .iter()
+            .rposition(|row| row.end_buffer_pos.is_some() || row.y < self.text_area_bottom)
+            .map_or(0, |last| last + 1);
+        let laid_out_rows = laid_out as i64;
         // Which display row point landed on. Inside the laid-out rows this is
         // exact — it accounts for wrapped lines and for text the display hides.
         // Below them nothing was measured, so estimate one row per newline.
@@ -1686,7 +1692,13 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         let (point_row, bounded) = match point_row_in_rows {
             Some(row) => (row as i64, true),
             None if point_beyond_visible_span => {
-                let first_hidden = visible_end_lisp.map_or(self.point_charpos, |end| end.as_i64());
+                // The rest of a line that is cut off belongs to its row.
+                let cut_end = self.rows[..laid_out]
+                    .last()
+                    .and_then(|row| row.truncated_end_buffer_pos);
+                let first_hidden = visible_end_lisp
+                    .max(cut_end)
+                    .map_or(self.point_charpos, |end| end.as_i64());
                 let (extra_lines, bounded) = count_lines_bounded(
                     first_hidden,
                     self.point_charpos,
@@ -1704,7 +1716,11 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                         self.scroll_margin,
                     );
                 }
-                (laid_out_rows + extra_lines, bounded)
+                let on_last_row = cut_end.is_some_and(|end| self.point_charpos < end.as_i64());
+                (
+                    laid_out_rows + extra_lines - i64::from(on_last_row),
+                    bounded,
+                )
             }
             None => return ViewportDecision::Keep,
         };

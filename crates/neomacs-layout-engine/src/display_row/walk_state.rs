@@ -1462,7 +1462,8 @@ pub(crate) fn row_next_window_start_charpos(row: &DisplayRowSnapshot) -> Option<
     use neovm_core::window::DisplayRowEndSource;
     match row.end_source {
         DisplayRowEndSource::Buffer | DisplayRowEndSource::BufferNewline => row
-            .end_buffer_pos
+            .truncated_end_buffer_pos
+            .or(row.end_buffer_pos)
             .map(LispCharPos1::as_i64)
             .or_else(|| row_start_charpos(row)),
         // The display string's row break consumed no buffer character. Resume

@@ -767,6 +767,50 @@ fn measured_recenter_applies_gnu_two_thirds_row_height_threshold() {
     }
 }
 
+/// Point is two lines below the last row, whose line is cut off.
+#[test]
+fn a_row_begun_below_the_window_does_not_count_as_shown() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buf_id = eval.buffer_manager().current_buffer().unwrap().id();
+    let buf_len = {
+        let buf = eval.buffer_manager_mut().get_mut(buf_id).unwrap();
+        buf.insert(&"abcdefghi\n".repeat(9));
+        buf.insert(&format!("{}\nlast\n", "w".repeat(99)));
+        buf.point_max_char_pos().get() as i64
+    };
+    let buf = eval.buffer_manager().get(buf_id).unwrap();
+    let access = RustBufferAccess::new(buf);
+    let mut shown = tall_row_snapshots_with_heights(&[16; 10]);
+    shown[9].truncated_end_buffer_pos = Some(neovm_core::buffer::LispCharPos1::new(190));
+    let mut begun = shown.clone();
+    begun.extend_from_slice(&tall_row_snapshots_with_heights(&[16; 11])[10..]);
+    begun[10].end_buffer_pos = None;
+    for rows in [&shown, &begun] {
+        let outcome = TextWindowVisibilityRetryRequest::new(
+            rows,
+            0,
+            0,
+            buf_len,
+            buf_len,
+            190,
+            false,
+            0,
+            160,
+            ScrollPolicy::Unlimited,
+            neovm_core::window::ScrollMargin::default(),
+            None,
+            &access,
+        )
+        .decide();
+        assert_eq!(
+            outcome.scroll_down_window_start(),
+            crate::display_row::walk_state::row_next_window_start_charpos(&shown[1]),
+            "{} rows",
+            rows.len()
+        );
+    }
+}
+
 #[test]
 fn wrap_mode_decides_between_display_motion_and_truncated_line_start_above() {
     use neovm_core::window::ScrollMargin;

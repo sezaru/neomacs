@@ -241,3 +241,45 @@ fn deleting_the_rest_of_a_buffer_in_two_windows_shows_half_a_page() {
         }
     }
 }
+
+/// Emacs keeps point on the last whole row and starts the window at the
+/// beginning of a line, however long the lines are that are cut off.
+#[test]
+fn text_appended_behind_cut_lines_moves_the_window_by_as_many_lines() {
+    for (height, graphical) in (296..=320).flat_map(|height| [(height, false), (height, true)]) {
+        let mut text = "line\n".repeat(60);
+        let (mut ev, frame, _, window) = incr_editing_frame(&text, 480, height);
+        if graphical {
+            realize_test_gui_frame(&mut ev, frame);
+        }
+        ev.eval_str(
+            "(progn (setq truncate-lines t auto-hscroll-mode nil scroll-conservatively 101)
+                    (goto-char (point-max)))",
+        )
+        .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut ev, frame);
+        for count in [1, 2, 3, 1, 4, 6, 2, 3, 5, 1] {
+            let more: String = (1..=count)
+                .map(|line| format!("more {}\n", "w".repeat(line % 2 * (400 + 97 * line))))
+                .collect();
+            ev.eval_str(&format!("(insert {more:?})")).unwrap();
+            text.push_str(&more);
+            engine.layout_frame_rust(&mut ev, frame);
+            let start = ev.eval_str("(window-start)").unwrap().as_fixnum().unwrap() as usize - 1;
+            assert!(
+                text[..start].ends_with('\n'),
+                "{height} {graphical} {count}: {start}"
+            );
+            let frame = ev.frame_manager().get(frame).unwrap();
+            let snapshot = frame.redisplay_snapshot(window).unwrap();
+            let row = &snapshot.rows[text[start..].matches('\n').count()];
+            let body = snapshot.regions.text_body.height as i64;
+            let bottom = row.y + row.height;
+            assert!(
+                bottom <= body && bottom + row.height > body,
+                "{height} {graphical} {count}: {bottom} of {body}"
+            );
+        }
+    }
+}
