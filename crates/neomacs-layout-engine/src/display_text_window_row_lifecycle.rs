@@ -1251,6 +1251,8 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         let scroll_down = if matches!(scroll_down, ViewportDecision::Keep)
             && !point_beyond_visible_span
             && self.window_start > self.accessible_start
+            && (self.point_charpos < self.accessible_end
+                || self.scroll_policy == ScrollPolicy::Recenter)
             && self
                 .tall_point_row_context
                 .is_some_and(|ctx| ctx.force_start)

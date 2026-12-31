@@ -2427,6 +2427,51 @@ fn a_window_that_starts_at_the_end_of_its_text_stays_there() {
     }
 }
 
+/// The answers are GNU's: with a scrolling policy the end of the buffer is as
+/// good a window start as any other.
+#[test]
+fn redisplay_scrolls_a_window_that_starts_at_the_end_of_the_buffer() {
+    let (mut eval, frame) = numbered_lines_window();
+    let mut display = crate::font::metrics::test_catalog::layout_engine();
+    let mut start_line_after = |form: &str| {
+        eval.eval_str(form).expect("set up");
+        display.layout_frame_rust(&mut eval, frame);
+        activate_last_engine_presentation(&mut eval, &display, frame);
+        eval.eval_str("(line-number-at-pos (window-start))")
+            .expect("window start")
+            .as_fixnum()
+    };
+    let to_the_end = "(progn (goto-char (point-max)) (set-window-start nil (point-max)))";
+    for (policy, back) in [
+        (
+            "(setq scroll-conservatively 5 scroll-margin 0)",
+            &[(1, 200), (2, 199), (5, 196)][..],
+        ),
+        (
+            "(setq scroll-conservatively 5 scroll-margin 2)",
+            &[(1, 198), (3, 196)],
+        ),
+        (
+            "(setq scroll-conservatively 101 scroll-margin 0)",
+            &[(1, 200), (6, 195), (40, 161)],
+        ),
+        (
+            "(setq scroll-conservatively 101 scroll-margin 2)",
+            &[(1, 198), (6, 193), (40, 159)],
+        ),
+    ] {
+        start_line_after(policy);
+        assert_eq!(start_line_after(to_the_end), Some(201), "{policy}");
+        let changed = "(put-text-property 1 5 'face 'bold)";
+        assert_eq!(start_line_after(changed), Some(201), "{policy}: changed");
+        for (lines, start) in back {
+            assert_eq!(start_line_after(to_the_end), Some(201), "{policy}");
+            let up = format!("(forward-line -{lines})");
+            assert_eq!(start_line_after(&up), Some(*start), "{policy}: {up}");
+        }
+    }
+}
+
 /// The answers are GNU's.
 #[test]
 fn window_lines_are_counted_below_a_pixel_offset() {

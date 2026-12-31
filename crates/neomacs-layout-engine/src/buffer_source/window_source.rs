@@ -669,7 +669,10 @@ impl BufferWindowSourceRequest {
                 == ForwardScrollMeasurement::DisplayRowsRequired;
         }
 
-        if margin <= 0 || window_start <= self.accessible_start {
+        if margin <= 0
+            || window_start <= self.accessible_start
+            || window_start >= self.accessible_end
+        {
             return false;
         }
 
@@ -717,11 +720,23 @@ impl BufferWindowSourceRequest {
         // GNU accepts any start before the end of the buffer, also one that
         // shows only its last lines, and avoids starting at the end itself
         // (xdisp.c, redisplay_window).
-        if window_start > self.accessible_start && window_start >= self.accessible_end {
+        if window_start > self.accessible_start
+            && window_start >= self.accessible_end
+            && !self.scrolls_from_the_end()
+        {
             self.line_start_above_point((self.max_rows as i64 / 2).max(1), text)
         } else {
             window_start
         }
+    }
+
+    /// With a scrolling policy GNU `try_scrolling` also takes a start at the
+    /// end of the buffer: it stays for a point there, and scrolls back just far
+    /// enough for a point before it.
+    fn scrolls_from_the_end(self) -> bool {
+        self.requested_window_start == self.accessible_end
+            && !self.kind.is_minibuffer()
+            && self.scroll_policy != ScrollPolicy::Recenter
     }
 
     fn forward_scroll_measurement<B: LayoutBufferView>(
@@ -1067,7 +1082,13 @@ impl BufferWindowSourceRequest {
         if self.point_charpos < window_start {
             return true;
         }
-        if window_start <= self.accessible_start {
+        if window_start <= self.accessible_start || window_start >= self.accessible_end {
+            return false;
+        }
+        // The margin ends at the end of the buffer at the latest, and `PT <`
+        // does not hold there.
+        if self.point_charpos >= self.accessible_end && self.scroll_policy != ScrollPolicy::Recenter
+        {
             return false;
         }
         let margin = top_margin(self.max_rows, self.scroll_margin);
@@ -1124,7 +1145,7 @@ impl BufferWindowSourceRequest {
         measurement: ForwardScrollMeasurement,
         text: &(impl LineText + ?Sized),
     ) -> Option<i64> {
-        if self.kind.is_minibuffer() {
+        if self.kind.is_minibuffer() || window_start >= self.accessible_end {
             return None;
         }
         // A non-minibuffer window laid out at a degenerate (<= 1 row) height is a
