@@ -3732,3 +3732,134 @@ fn global_face_merge_action_preserves_tty_cache_for_default_and_nondefault() {
         GlobalFaceMergeAction::RecordFrameInvalidation
     );
 }
+
+#[test]
+fn a_nil_color_for_new_frames_keeps_the_color_of_the_definition() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    for (value, where_, expected) in [
+        ("nil", "t", "red"),
+        ("nil", "0", "red"),
+        ("'unspecified", "t", "unspecified"),
+        ("'unspecified", "0", "unspecified"),
+        ("\"blue\"", "t", "blue"),
+    ] {
+        for attribute in [":foreground", ":background", ":distant-foreground"] {
+            let face = format!(
+                "'vm-nil-color-{}-{where_}{attribute}",
+                value.trim_matches(['\'', '"'])
+            );
+            let color = eval
+                .eval_str(&format!(
+                    "(progn
+                       (internal-make-lisp-face {face})
+                       (internal-make-lisp-face {face} (selected-frame))
+                       (internal-set-lisp-face-attribute {face} {attribute} {value} {where_})
+                       (internal-set-lisp-face-attribute {face} {attribute} \"red\" (selected-frame))
+                       (internal-merge-in-global-face {face} (selected-frame))
+                       (format \"%s\" (internal-get-lisp-face-attribute {face} {attribute} nil)))"
+                ))
+                .unwrap();
+            assert_eq!(
+                color,
+                Value::string(expected),
+                "{attribute} {value} {where_}"
+            );
+        }
+    }
+}
+
+#[test]
+fn face_attributes_reject_the_values_emacs_rejects() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    let line = [
+        ("nil", true),
+        ("t", true),
+        ("\"red\"", true),
+        ("\"\"", false),
+        ("'nosuch", false),
+        ("1.5", true),
+        ("'(1 2)", true),
+        ("'unspecified", true),
+        ("'reset", true),
+    ];
+    let inherit = [
+        ("nil", true),
+        ("t", true),
+        ("'nosuch", true),
+        ("'(bold italic)", true),
+        ("'(bold nil)", true),
+        ("'reset", true),
+        ("\"bold\"", false),
+        ("7", false),
+        ("'(1 2)", false),
+        ("'(bold . 3)", false),
+        ("'(bold \"x\")", false),
+    ];
+    for (attribute, values) in [
+        (":overline", &line[..]),
+        (":strike-through", &line[..]),
+        (":inherit", &inherit[..]),
+    ] {
+        for (value, accepted) in values {
+            let result = eval.eval_str(&format!(
+                "(internal-set-lisp-face-attribute 'vm-checked-face {attribute} {value} nil)"
+            ));
+            assert_eq!(result.is_ok(), *accepted, "{attribute} {value}");
+        }
+    }
+}
+
+#[test]
+fn a_circular_list_of_faces_ends_the_check_of_inheritance() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    for (list, accepted) in [
+        ("(list 'bold 'italic)", true),
+        ("(list 'bold)", true),
+        ("(list 'bold 'italic 'underline)", true),
+        ("(list 'bold \"x\")", false),
+        ("(list 'bold 'italic 7)", false),
+    ] {
+        let result = eval.eval_str(&format!(
+            "(let ((faces {list}))
+               (setcdr (nthcdr (1- (length faces)) faces) faces)
+               (internal-set-lisp-face-attribute 'vm-circular-face :inherit faces nil))"
+        ));
+        assert_eq!(result.is_ok(), accepted, "{list}");
+    }
+}
+
+#[test]
+fn bold_and_italic_of_new_frames_take_unspecified_for_true() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    for (attribute, value, read, expected) in [
+        (":bold", "'unspecified", ":weight", "bold"),
+        (":italic", "'unspecified", ":slant", "italic"),
+        (":bold", "nil", ":weight", "normal"),
+        (":bold", "t", ":weight", "bold"),
+        (":bold", "'reset", ":weight", "reset"),
+        (":italic", ":ignore-defface", ":slant", "italic"),
+        (":weight", "'unspecified", ":weight", "unspecified"),
+    ] {
+        let result = eval
+            .eval_str(&format!(
+                "(progn
+                   (internal-make-lisp-face 'vm-bold-face)
+                   (internal-set-lisp-face-attribute 'vm-bold-face {attribute} {value} t)
+                   (format \"%s\" (internal-get-lisp-face-attribute 'vm-bold-face {read} t)))"
+            ))
+            .unwrap();
+        assert_eq!(result, Value::string(expected), "{attribute} {value}");
+    }
+}

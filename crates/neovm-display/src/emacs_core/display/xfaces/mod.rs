@@ -3934,6 +3934,28 @@ fn merge_face_height_value(
     }
 }
 
+/// Whether `list` is a list that holds only symbols. GNU's check never ends on
+/// a circular one; here that counts as a list.
+fn is_list_of_symbols(list: Value, mode: neovm_value::tagged::SymbolMode) -> bool {
+    let mut behind = list;
+    let mut rest = list;
+    let mut step = 0usize;
+    while rest.is_cons() {
+        if rest.cons_car().as_symbol_id(mode).is_none() {
+            return false;
+        }
+        rest = rest.cons_cdr();
+        step += 1;
+        if step.is_multiple_of(2) {
+            behind = behind.cons_cdr();
+            if behind.bits() == rest.bits() {
+                return true;
+            }
+        }
+    }
+    rest.is_nil()
+}
+
 fn normalize_face_attr_for_set_with_eval(
     eval: Option<&mut neovm_eval::emacs_core::eval::Context>,
     is_default_face: bool,
@@ -4132,22 +4154,36 @@ fn normalize_face_attr_for_set_with_eval(
             }
         }
         SetFaceAttr::LFace(LFaceAttr::Inherit) => {
-            // Accept any face_ref: nil / symbol / list of face_refs /
-            // plist of attributes. Matches GNU `merge_face_ref`
-            // (xfaces.c:2700-3025) which accepts any value and
-            // dispatches by shape at resolution time.
-            let valid = matches!(
-                normalized.kind(),
-                ValueKind::Nil | ValueKind::T | ValueKind::Symbol(_) | ValueKind::Cons
-            );
-            if !valid {
-                let mut payload = vec![Value::string("Invalid face inheritance")];
-                payload.push(normalized);
-                return Err(signal("error", payload));
+            if normalized.as_symbol_id(mode).is_none() && !is_list_of_symbols(normalized, mode) {
+                return Err(neovm_value::error::signal_error_with_arg(
+                    "Invalid face inheritance",
+                    normalized,
+                ));
+            }
+        }
+        SetFaceAttr::LFace(attr @ (LFaceAttr::Overline | LFaceAttr::StrikeThrough)) => {
+            // A symbol other than t and nil is no color, nor is "".
+            let no_color = normalized.as_symbol_id(mode).is_some()
+                && !normalized.is_t()
+                && !normalized.is_nil()
+                || normalized
+                    .as_lisp_string()
+                    .is_some_and(|color| color.is_empty());
+            if !is_reset_like && no_color {
+                let message = if attr == LFaceAttr::Overline {
+                    "Invalid face overline"
+                } else {
+                    "Invalid face strike-through"
+                };
+                return Err(neovm_value::error::signal_error_with_arg(
+                    message, normalized,
+                ));
             }
         }
         SetFaceAttr::Alias(SetFaceAttrAlias::Bold) => {
-            let mapped = if normalized.is_nil() {
+            let mapped = if face_value_is_sentinel(normalized, FaceSentinel::Reset, mode) {
+                normalized
+            } else if normalized.is_nil() {
                 Value::symbol("normal")
             } else {
                 Value::symbol("bold")
@@ -4155,7 +4191,9 @@ fn normalize_face_attr_for_set_with_eval(
             return Ok((LFaceAttr::Weight, mapped));
         }
         SetFaceAttr::Alias(SetFaceAttrAlias::Italic) => {
-            let mapped = if normalized.is_nil() {
+            let mapped = if face_value_is_sentinel(normalized, FaceSentinel::Reset, mode) {
+                normalized
+            } else if normalized.is_nil() {
                 Value::symbol("normal")
             } else {
                 Value::symbol("italic")
@@ -4473,10 +4511,14 @@ pub fn builtin_internal_set_lisp_face_attribute(
             // doesn't override the explicitly unspecified value
             // (xfaces.c:3262, Finternal_set_lisp_face_attribute).
             if defaults_frame
+                && face_value_is_sentinel(value, FaceSentinel::Unspecified, symbol_mode)
                 && face_value_is_sentinel(canonical_value, FaceSentinel::Unspecified, symbol_mode)
             {
                 // xfaces.c:3262: only the boot-time `Qunspecified` becomes
-                // `QCignore_defface` in the new-frame defaults.
+                // `QCignore_defface` in the new-frame defaults. A color of nil
+                // is made `unspecified` after that, and so keeps the color
+                // that the definition of the face gives to a new frame.
+                // `:bold` and `:italic` take `unspecified` for true.
                 canonical_value = ignore_defface_symbol();
             }
 
