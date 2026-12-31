@@ -48,7 +48,9 @@ const PROGRAM: &str = r##"
         (describe-buffer-bindings buffer)
         (goto-char (point-min))
         (while (re-search-forward "^\\(<\\(?:up\\|down\\|left\\)>\\)[ \t]+\\(.*\\)$" nil t)
-          (push (concat (match-string 1) " " (match-string 2)) lines))))))
+          (push (concat (match-string-no-properties 1) " "
+                        (match-string-no-properties 2))
+                lines))))))
 (nreverse lines)
 ) t)
 "##;

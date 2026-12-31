@@ -9792,16 +9792,21 @@ fn builtin_load_substitutes_environment_variables_before_search() {
     let raw_dir = PathBuf::from(std::ffi::OsString::from_vec(dir_bytes.clone()));
 
     let env_name = "NEOVM_LOAD_ENV_RAW";
-    unsafe {
-        std::env::set_var(env_name, std::ffi::OsString::from_vec(dir_bytes.clone()));
-    }
+    let mut assignment = format!("{env_name}=").into_bytes();
+    assignment.extend_from_slice(&dir_bytes);
+    let mut eval = crate::test_utils::new_context();
+    eval.set_variable(
+        "process-environment",
+        Value::list(vec![Value::heap_string(
+            neovm_value::heap_types::LispString::from_unibyte(assignment),
+        )]),
+    );
 
     if raw_names_rejected() {
         // GNU substitutes `$NAME' before the search and reports that expanded
         // name when the raw-byte path cannot be opened.
         let mut expected = dir_bytes.clone();
         expected.extend_from_slice(b"/probe");
-        let mut eval = crate::test_utils::new_context();
         let flow = crate::emacs_core::builtins::builtin_load(
             &mut eval,
             &[Value::string(format!("${env_name}/probe"))],
@@ -9816,7 +9821,6 @@ fn builtin_load_substitutes_environment_variables_before_search() {
     let file = raw_dir.join("probe.el");
     fs::write(&file, "(setq vm-load-env-ran t)\n").expect("write fixture");
 
-    let mut eval = crate::test_utils::new_context();
     let loaded = crate::emacs_core::builtins::builtin_load(
         &mut eval,
         &[Value::string(format!("${env_name}/probe"))],
@@ -9828,9 +9832,6 @@ fn builtin_load_substitutes_environment_variables_before_search() {
         Some(Value::T)
     );
 
-    unsafe {
-        std::env::remove_var(env_name);
-    }
     let _ = fs::remove_dir_all(&root);
 }
 

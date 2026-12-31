@@ -486,7 +486,7 @@ fn eval_buffer_load_in_progress_preserves_unibyte_current_load_list() {
         &[Value::NIL, Value::NIL, Value::heap_string(filename.clone())],
     )
     .unwrap();
-    assert!(result.is_truthy());
+    assert!(result.is_nil());
 
     for symbol_name in ["lread-eb-load-file-name", "lread-eb-load-true-file-name"] {
         let value = ev

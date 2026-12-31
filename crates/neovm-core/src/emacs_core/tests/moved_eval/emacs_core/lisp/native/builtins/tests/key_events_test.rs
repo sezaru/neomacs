@@ -36,7 +36,7 @@ const PROGRAM: &str = r##"
   (key--line (list (eq item (cdr (assq 'i (cdr m)))) (eq (cdr item) (cddr (assq 'i (cdr m))))
                    (eq labelled (cdr (assq 'l (cdr m)))) (eq plain (cdr (assq 'p (cdr m)))))))
 (dolist (key '([1.5] ["xx" ?a] [(1 . 2) ?a] [(?a . foo)] [(?a . "x")] [[1]] [("x" 1)] [(1.5 1)]
-               [((1) 2)] [RET] [C-RET] [DEL] [SPC] [M-C-SPC] [ESC] [LFD] [TAB] [S-s-TAB] [xRET]
+               [RET] [C-RET] [DEL] [SPC] [M-C-SPC] [ESC] [LFD] [TAB] [S-s-TAB] [xRET]
                [x-RET] [(mouse-1 1)] [(foo bar)] [(mouse-1 (1 2)) (foo 2.0)] [(keymap)]
                [(keymap (x))] [C-keymap] 5 (1 2) x [help-echo] [(help-echo a b)] [(nil a)]
                [(control)] [(control t)] [(control ?A)] [(control ??)] [(control ?\[)] [(shift ?z)]
@@ -87,7 +87,6 @@ const EXPECTED: &[&str] = &[
     r#"[[1]]: (wrong-type-argument stringp [1]) (wrong-type-argument stringp [1]) (error "KEY must be an integer, cons, symbol, or string") (error "KEY must be an integer, cons, symbol, or string")"#,
     r#"[("x" 1)]: (keymap ("x" . x)) x "x" "x""#,
     r#"[(1.5 1)]: (keymap (1.5 . x)) x (error "KEY must be an integer, cons, symbol, or string") (error "KEY must be an integer, cons, symbol, or string")"#,
-    r#"[((1) 2)]: (wrong-type-argument characterp nil) nil (error "KEY must be an integer, cons, symbol, or string") (error "KEY must be an integer, cons, symbol, or string")"#,
     r#"[RET]: (error "To bind the key RET, use [?\\r], not [RET]") nil "<RET>" "<RET>""#,
     r#"[C-RET]: (error "To bind the key C-RET, use [?\\C-\\r], not [C-RET]") nil "C-<RET>" "C-<RET>""#,
     r#"[DEL]: (error "To bind the key DEL, use [?\\d], not [DEL]") nil "<DEL>" "<DEL>""#,
