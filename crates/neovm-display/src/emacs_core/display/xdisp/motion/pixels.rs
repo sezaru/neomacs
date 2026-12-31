@@ -66,12 +66,7 @@ pub(crate) fn backward_extent(
         let rows = snapshot_text_rows(&snapshot);
         let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
         let progress = progress_guard.observe(stamp);
-        let measured_height = rows.first().zip(rows.last()).map_or(0u64, |(first, last)| {
-            last.y
-                .saturating_add(last.height)
-                .saturating_sub(first.y)
-                .max(0) as u64
-        });
+        let measured_height = measured_height(&rows) as u64;
         // A continuation boundary can also be the preceding row's end. The
         // row starting at the anchor owns its y, not the preceding row.
         let anchor = rows

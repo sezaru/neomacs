@@ -1465,10 +1465,9 @@ fn line_pixel_height_grows_for_wrapped_point_without_walking_the_tail() {
     let result = eval.eval_str("(line-pixel-height)").unwrap();
     assert_eq!(result, Value::fixnum(expected));
     let counts = counts.borrow();
-    assert_eq!(counts.first(), Some(&1), "height queries begin at one row");
     assert!(
-        counts.len() > 1 && counts.iter().all(|count| *count <= 16),
-        "wrapped point needs bounded growth: {counts:?}"
+        counts.iter().sum::<usize>() <= 24,
+        "the rows below point stay out of it: {counts:?}"
     );
     assert_eq!(eval.eval_str("(window-start)").unwrap(), Value::fixnum(1));
 }
@@ -9591,6 +9590,90 @@ fn gui_scroll_preserve_x_and_next_line_on_long_wrapped_line_avoids_pos1_rewalk_2
         down_full_rows <= 32,
         "scroll-down + vm FullPresentation row work must stay bounded to viewport (got {down_full_rows} rows): {down_queries:?}"
     );
+}
+
+/// The rows a larger query left behind answer smaller ones too.  When point is
+/// on the last of these rows, the next row has to come from a query that is
+/// larger still, not from one that starts at the beginning of the buffer.
+#[test]
+fn vertical_motion_from_the_last_remembered_row_of_a_long_line_stays_in_that_line() {
+    use neovm_core::{buffer::LispCharPos1, window::WindowLayoutQueryScope};
+    use std::sync::{Arc, Mutex};
+
+    let (mut eval, frame, window) = position_query_fixture("", 640, 360);
+    let line_start = eval
+        .eval_str(
+            r##"(progn
+                 (erase-buffer)
+                 (setq truncate-lines nil
+                       mode-line-format nil
+                       header-line-format nil
+                       tab-line-format nil)
+                 (let ((i 0))
+                   (while (< (setq i (1+ i)) 50) (insert (format "line %d\n" i)))
+                   (setq test-line (point) i 0)
+                   (while (< (setq i (1+ i)) 1000) (insert (format "word%d " i))))
+                 (insert "\nafter\n")
+                 ;; So wide that the line takes far more rows than its length says.
+                 (put-text-property test-line (point) 'face '(:height 4.0))
+                 (goto-char test-line)
+                 (set-window-point nil (point))
+                 (set-window-start nil (point) t)
+                 test-line)"##,
+        )
+        .expect("a buffer with a long line")
+        .as_fixnum()
+        .unwrap();
+
+    let scopes = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&scopes);
+    let mut query_engine = LayoutEngine::new();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        seen.lock().unwrap().push(scope);
+        match query_engine.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout query");
+
+    let start = LispCharPos1::new(line_start);
+    let count = std::num::NonZeroUsize::new(16).unwrap();
+    for scope in [
+        WindowLayoutQueryScope::Rows { start, count },
+        WindowLayoutQueryScope::RowGeometry { start, count },
+    ] {
+        let expected = eval
+            .eval_str(
+                "(let ((noninteractive nil))
+                   (goto-char test-line)
+                   (vertical-motion 16)
+                   (setq test-next (point))
+                   (goto-char test-line)
+                   (vertical-motion 15)
+                   (set-window-point nil (point))
+                   test-next)",
+            )
+            .expect("go to the last row of the query");
+        eval.query_window_layout_scope(frame, window, scope)
+            .expect("remember sixteen rows");
+        scopes.lock().unwrap().clear();
+        let moved = eval
+            .eval_str("(let ((noninteractive nil)) (list (vertical-motion 1) (point)))")
+            .expect("vertical-motion");
+        assert_eq!(
+            neovm_core::emacs_core::print::print_value(&moved),
+            format!("(1 {})", expected.as_fixnum().unwrap())
+        );
+        for scope in scopes.lock().unwrap().iter() {
+            let (WindowLayoutQueryScope::Rows { start: from, .. }
+            | WindowLayoutQueryScope::RowGeometry { start: from, .. }) = scope
+            else {
+                panic!("{scope:?}");
+            };
+            assert_eq!(*from, start, "{scope:?}");
+        }
+    }
 }
 
 /// GH #840 Wave 3 (W3-3a): `line-move-visual` (`next-line`) calls

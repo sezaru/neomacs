@@ -227,6 +227,38 @@ pub(super) fn backtrack_estimated_rows(
     Some((start, lines_backed.max(1)))
 }
 
+/// Estimates how many rows the text of a wrapped line from `start` to `origin`
+/// fills, with some room for rows that end early.
+pub(super) fn rows_in_front(
+    eval: &mut Context,
+    frame: FrameId,
+    window: WindowId,
+    buffer: BufferId,
+    start: LispCharPos1,
+    origin: LispCharPos1,
+) -> usize {
+    const MAX_ROWS: usize = 256;
+    let wrap = crate::emacs_core::window_cmds::window_line_wrap(
+        eval,
+        Some(Value::make_window(window.0)),
+        buffer,
+        MotionEngine::DisplayIterator,
+    );
+    if origin <= start || matches!(wrap, LineWrap::Truncate) {
+        return 0;
+    }
+    let Some(wrap) = WrapEstimate::capture(eval, frame, window, buffer) else {
+        return 0;
+    };
+    let Some(source) = eval.edit.buffers.get(buffer) else {
+        return 0;
+    };
+    let start = source.lisp_pos_to_emacs_byte_pos(start);
+    let origin = source.lisp_pos_to_emacs_byte_pos(origin);
+    let rows = wrap.full_rows(source, start, origin, MAX_ROWS);
+    rows + rows.div_ceil(8)
+}
+
 /// Estimates how many rows source text fills in a window that wraps lines.
 /// This is only a starting-point heuristic; the canonical row walk below still
 /// establishes the exact visual row count.
@@ -641,7 +673,16 @@ pub(super) fn resolve_with_snapshot_min_rows(
             .clamp(4, 128)
     } else {
         let base = request.rows.unsigned_abs().saturating_add(2).clamp(4, 64) as usize;
-        min_rows.map_or(base, |min| base.max(min.get()))
+        min_rows
+            .map_or(base, |min| base.max(min.get()))
+            .saturating_add(rows_in_front(
+                eval,
+                frame,
+                window,
+                request.buffer,
+                start,
+                request.origin,
+            ))
     };
     let mut count = NonZeroUsize::new(initial_rows).expect("nonzero initial row budget");
     let mut needs_points = request.goal_x.is_some();
@@ -800,7 +841,14 @@ pub(super) fn resolve_with_snapshot_min_rows(
                 degraded_motion_from_rows(&snapshot, &rows, request, accessible, resolved_wrap);
             return Ok(Some((motion, snapshot)));
         }
-        let Some(next_count) = count.get().checked_mul(2).and_then(NonZeroUsize::new) else {
+        // The answer to a larger query can stand in for this one. Asking for
+        // fewer rows than it had gives the same rows again.
+        let Some(next_count) = count
+            .get()
+            .max(rows.len())
+            .checked_mul(2)
+            .and_then(NonZeroUsize::new)
+        else {
             debug_assert!(
                 false,
                 "Display motion measurement exceeded row address space for origin {:?}",

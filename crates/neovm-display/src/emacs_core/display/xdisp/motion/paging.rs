@@ -292,6 +292,7 @@ impl RowMeasurer {
             let accessible_end = accessible.end_lisp();
             let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
             let progress = progress_guard.observe(stamp);
+            let measured = measured_height(&rows);
 
             let decision = if let Some(index) =
                 snapshot_row_index_for_pos_or_truncated_line(&rows, origin, accessible_end)
@@ -383,7 +384,7 @@ impl RowMeasurer {
                     progress_guard.reset();
                 }
                 ForwardPixelDecision::GrowBudget => {
-                    height = height.checked_mul(2).ok_or_else(|| {
+                    height = height.max(measured).checked_mul(2).ok_or_else(|| {
                         failure("Scroll measurement exceeds the pixel address space")
                     })?;
                 }
@@ -491,6 +492,7 @@ impl RowMeasurer {
                 .pixel_rows_until(eval, start, budget_height, stop_pos)?
                 .ok_or_else(|| failure("Scroll row producer disappeared"))?;
             let accessible = self.accessible(eval)?;
+            let measured = measured_height(&snapshot_text_rows(&snapshot));
             let outcome = {
                 let rows = snapshot_text_rows(&snapshot);
                 let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
@@ -647,6 +649,7 @@ impl RowMeasurer {
                 }
             }
             budget_height = budget_height
+                .max(measured)
                 .checked_mul(2)
                 .ok_or_else(|| failure("Scroll measurement exceeds the pixel address space"))?;
         }

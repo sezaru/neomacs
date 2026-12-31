@@ -103,6 +103,16 @@ impl MeasurementProgressStamp {
     }
 }
 
+/// Pixels from the top of the first row to the bottom of the last one.
+fn measured_height(rows: &SnapshotTextRows<'_>) -> i64 {
+    rows.first().zip(rows.last()).map_or(0, |(first, last)| {
+        last.y
+            .saturating_add(last.height)
+            .saturating_sub(first.y)
+            .max(0)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MeasurementProgress {
     Advanced,
@@ -666,9 +676,9 @@ pub(crate) fn screen_line_height_at(
     };
     let start = measurement::backtrack(source, pos, 0, reach);
     let end = source.accessible_char_region().end_lisp();
-    // The common case needs only the complete first screen row. A wrapped
-    // point can still grow the measured prefix using the existing retry.
-    let mut count = std::num::NonZeroUsize::MIN;
+    let mut count = std::num::NonZeroUsize::MIN.saturating_add(measurement::rows_in_front(
+        eval, frame, window, buffer, start, pos,
+    ));
     loop {
         let Some(snapshot) = measurement::query(eval, frame, window, buffer, start, count)? else {
             return Ok(None);
@@ -688,6 +698,7 @@ pub(crate) fn screen_line_height_at(
         }
         let Some(next) = count
             .get()
+            .max(rows.len())
             .checked_mul(2)
             .and_then(std::num::NonZeroUsize::new)
         else {

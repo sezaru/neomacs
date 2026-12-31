@@ -170,12 +170,7 @@ fn measure(
         }
         let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
         let progress = progress_guard.observe(stamp);
-        let measured_height = rows.first().zip(rows.last()).map_or(0u64, |(first, last)| {
-            last.y
-                .saturating_add(last.height)
-                .saturating_sub(first.y)
-                .max(0) as u64
-        });
+        let measured_height = measured_height(&rows) as u64;
         if let Some(anchor) = rows
             .iter()
             .position(|row| row.start_buffer_pos == Some(origin))
