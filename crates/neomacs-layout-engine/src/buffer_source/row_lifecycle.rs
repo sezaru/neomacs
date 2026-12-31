@@ -126,7 +126,6 @@ pub(crate) enum BufferSourceHscrollSkipAction {
     DisplayVectorLineBreak {
         source_char: DisplaySourceStepChar,
         mid_display_vector: bool,
-        crossed_buffer_newline: bool,
     },
     Text {
         source_char: DisplaySourceStepChar,
@@ -140,16 +139,6 @@ impl BufferSourceHscrollSkipAction {
             self,
             Self::LineBreak { .. } | Self::DisplayVectorLineBreak { .. }
         )
-    }
-
-    pub(crate) fn line_break_transition(self) -> DisplayRowLineBreakTransitionPlan {
-        match self {
-            Self::DisplayVectorLineBreak {
-                crossed_buffer_newline: false,
-                ..
-            } => DisplayRowLineBreakTransitionPlan::display_string_line_break(),
-            _ => DisplayRowLineBreakTransitionPlan::hscroll_line_break(),
-        }
     }
 
     pub(crate) fn ch_start_byte_idx(self) -> usize {
@@ -987,14 +976,12 @@ pub(crate) fn consume_hscroll_skip_from_position<B: LayoutBufferView + ?Sized>(
                             return Some(BufferSourceHscrollSkipAction::DisplayVectorLineBreak {
                                 source_char: peek,
                                 mid_display_vector: true,
-                                crossed_buffer_newline: false,
                             });
                         }
                         let source_char = position.consume_step_char(typed_text)?;
                         return Some(BufferSourceHscrollSkipAction::DisplayVectorLineBreak {
                             source_char,
                             mid_display_vector: false,
-                            crossed_buffer_newline: peek.ch() == '\n',
                         });
                     }
                     let cols = if g == '\t' {
@@ -1353,6 +1340,11 @@ impl<'a> BufferSourceHscrollSkipRenderContext<'a> {
         else {
             return DisplayRowTransitionContinuation::Exhausted;
         };
+        let skipped = hscroll_start.byte_idx()..progress.byte_idx();
+        let crossed_lines = context
+            .text
+            .get(skipped)
+            .map_or(0, |skipped| memchr::memchr_iter(b'\n', skipped).count());
 
         // GNU `pos_visible_p` answers for a position the hscroll hides: its
         // iterator keeps counting x from the line start while it skips
@@ -1395,6 +1387,9 @@ impl<'a> BufferSourceHscrollSkipRenderContext<'a> {
             .note_row_hscroll_start(LispCharPos1::new(hscroll_action.end_charpos()));
 
         if hscroll_action.is_line_break() {
+            for _ in 1..crossed_lines {
+                row_carryover.line_numbers.advance_hidden_line();
+            }
             progress.reset_physical_line_tabs();
             hscroll_action.apply_line_break_before_row_transition(
                 row_build.row_extend,
@@ -1403,7 +1398,11 @@ impl<'a> BufferSourceHscrollSkipRenderContext<'a> {
                 context.content_x,
             );
             let row_position = progress.row_position();
-            let line_break_transition = hscroll_action.line_break_transition();
+            let line_break_transition = if crossed_lines == 0 {
+                DisplayRowLineBreakTransitionPlan::display_string_line_break()
+            } else {
+                DisplayRowLineBreakTransitionPlan::hscroll_line_break()
+            };
             let next_row_start = hscroll_action
                 .line_break_next_row_start(row_source_start)
                 .expect("hscroll line break next row start");
@@ -1437,13 +1436,9 @@ impl<'a> BufferSourceHscrollSkipRenderContext<'a> {
             );
         }
 
-        if matches!(
-            hscroll_action,
-            BufferSourceHscrollSkipAction::Text { source_char, .. } if source_char.ch() == '\n'
-        ) && progress.dpvec_index() == 0
-        {
-            row_carryover.line_numbers.resume_after_replacement(1);
-        }
+        row_carryover
+            .line_numbers
+            .resume_after_replacement(crossed_lines as i64);
 
         let marker_cell_position = progress.row_position();
         let point_hidden_on_this_line = row_source_start.covers(context.point_charpos)

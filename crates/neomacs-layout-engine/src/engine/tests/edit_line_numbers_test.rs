@@ -145,6 +145,68 @@ fn display_replacements_count_hidden_buffer_lines_for_every_replacement_kind() {
     }
 }
 
+/// The numbers are those of GNU Emacs 31.2.
+#[test]
+fn line_numbers_count_the_lines_hidden_behind_the_right_edge() {
+    let hide = [
+        "(put-text-property from (1- to) 'invisible t)",
+        "(put-text-property from to 'invisible t)",
+        "(progn (setq buffer-invisibility-spec '((fold . t))) (put-text-property from (1- to) 'invisible 'fold))",
+        "(overlay-put (make-overlay from (1- to)) 'invisible t)",
+        "(put-text-property from (1- to) 'display \"...\")",
+    ];
+    for (hide, hscroll) in hide
+        .iter()
+        .flat_map(|hide| [0, 30, 95].map(|hscroll| (hide, hscroll)))
+    {
+        let mut ctx = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let buffer = ctx.buffer_manager().current_buffer().unwrap().id();
+        let frame = ctx
+            .frame_manager_mut()
+            .create_frame("folds-past-the-edge", 480, 768, buffer);
+        assert!(ctx.frame_manager_mut().select_frame(frame));
+        let window = ctx.frame_manager().get(frame).unwrap().selected_window;
+        ctx.eval_str(&format!(
+            r#"(let ((line 1))
+              (setq mode-line-format nil header-line-format nil tab-line-format nil
+                    truncate-lines t auto-hscroll-mode nil display-line-numbers t)
+              (while (< line 40)
+                (insert (format "line %02d " line) (make-string 100 ?x) (format " end %02d\n" line))
+                (setq line (1+ line)))
+              (let* ((from (progn (goto-char 1) (forward-line 1) (+ (point) 90)))
+                     (to (progn (forward-line 3) (point))))
+                {hide})
+              (goto-char 1)
+              (set-window-hscroll nil {hscroll}))"#
+        ))
+        .unwrap();
+        let mut engine = LayoutEngine::new_without_font_metrics();
+        let state = redisplay(&mut engine, &mut ctx, frame);
+        let rows = gutter(&state, window, 6);
+        let numbers: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                row.trim_start_matches(['$', ' '])
+                    .split([' ', '$'])
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        let expected = if hide.contains("from to") {
+            ["1", "2", "6", "7", "8", "9"]
+        } else {
+            ["1", "2", "5", "6", "7", "8"]
+        };
+        // A fold at the left edge shows the number of the line behind it.
+        let first = if hscroll > 90 { 2 } else { 0 };
+        assert_eq!(
+            numbers[first..],
+            expected[first..],
+            "{hide}, hscroll {hscroll}: {rows:?}"
+        );
+    }
+}
+
 #[test]
 fn display_table_newline_glyphs_still_advance_buffer_line_numbers() {
     let mut ctx = neovm_core::emacs_core::eval_hook_installers::new_context();

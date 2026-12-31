@@ -470,7 +470,7 @@ impl<'a> BufferSourceOverflowRenderRequest<'a> {
 pub(crate) struct BufferSourceTruncationSkipAction {
     pub(crate) charpos: i64,
     pub(crate) reached_line_break: bool,
-    pub(crate) crossed_buffer_newline: bool,
+    pub(crate) crossed_lines: usize,
     pub(crate) source_position: DisplaySourceTextPosition,
 }
 
@@ -483,7 +483,7 @@ impl BufferSourceTruncationSkipAction {
         Self {
             charpos: position.charpos(),
             reached_line_break,
-            crossed_buffer_newline: reached_line_break,
+            crossed_lines: usize::from(reached_line_break),
             source_position: *position,
         }
     }
@@ -517,6 +517,17 @@ impl BufferSourceTruncationSkipAction {
             return Self::consume_source_step_char_and_rest_of_line(typed_text, position);
         }
 
+        let start = position.byte_idx();
+        let stopped_at = |position: &DisplaySourceTextPosition, reached_line_break| {
+            let skipped = text.get(start..position.byte_idx()).unwrap_or_default();
+            Self {
+                charpos: position.charpos(),
+                reached_line_break,
+                crossed_lines: memchr::memchr_iter(b'\n', skipped).count(),
+                source_position: *position,
+            }
+        };
+
         const MAX_NEWLINE_DISTANCE: usize = 500;
         let has_display_table = crate::neovm_bridge::buffer_has_active_display_table(buffer);
         let prop_access =
@@ -541,9 +552,8 @@ impl BufferSourceTruncationSkipAction {
         };
 
         // Step one display element starting at `pos`. Returns
-        // `Some((broke_row, crossed_buffer_newline, elements_counted))`, or
-        // `None` when the slice ends.
-        let step_element = |pos: &mut DisplaySourceTextPosition| -> Option<(bool, bool, usize)> {
+        // `Some((broke_row, elements_counted))`, or `None` when the slice ends.
+        let step_element = |pos: &mut DisplaySourceTextPosition| -> Option<(bool, usize)> {
             if pos.byte_idx() >= text.len() {
                 return None;
             }
@@ -563,7 +573,7 @@ impl BufferSourceTruncationSkipAction {
                         invis,
                         crate::neovm_bridge::InvisibleStatus::Hidden { ellipsis: true, .. }
                     ));
-                    return Some((false, false, elems));
+                    return Some((false, elems));
                 }
 
                 // 2. Replacing `display` property/overlay (GNU `handle_display_prop`).
@@ -572,7 +582,7 @@ impl BufferSourceTruncationSkipAction {
                 {
                     let rel = repl.end_byte.get().saturating_sub(text_start_byte);
                     advance_to_byte(pos, rel.max(pos.byte_idx().saturating_add(1)));
-                    return Some((repl.breaks_row, false, 1));
+                    return Some((repl.breaks_row, 1));
                 }
 
                 // 3. Valid static `composition` property (GNU `handle_composition_prop`).
@@ -583,7 +593,7 @@ impl BufferSourceTruncationSkipAction {
                     true,
                 ) {
                     advance_chars(pos, comp.display.char_len().max(1));
-                    return Some((false, false, 1));
+                    return Some((false, 1));
                 }
 
                 // 4. Automatic composition span starting at or covering `cur_charpos`.
@@ -595,7 +605,7 @@ impl BufferSourceTruncationSkipAction {
                     {
                         let remain = span.end().get().saturating_sub(cur_charpos.get()).max(1);
                         advance_chars(pos, remain);
-                        return Some((false, false, 1));
+                        return Some((false, 1));
                     }
                 }
             }
@@ -604,7 +614,6 @@ impl BufferSourceTruncationSkipAction {
             // `DISP_CHAR_VECTOR` + `next_element_from_display_vector`).
             if has_display_table {
                 let peek = pos.peek_step_char(typed_text)?;
-                let ch = peek.ch();
                 if let Some(glyphs) =
                     crate::neovm_bridge::buffer_display_table_glyphs(buffer, peek.character())
                 {
@@ -620,63 +629,39 @@ impl BufferSourceTruncationSkipAction {
                                 // leave `dpvec_index` pointing at the suffix
                                 // glyphs at the same buffer charpos.
                                 pos.set_dpvec_index(next_idx);
-                                return Some((true, false, elems));
+                                return Some((true, elems));
                             }
                             let _ = pos.consume_step_char(typed_text);
-                            return Some((true, ch == '\n', elems));
+                            return Some((true, elems));
                         }
                     }
                     let _ = pos.consume_step_char(typed_text);
-                    return Some((false, ch == '\n', elems));
+                    return Some((false, elems));
                 }
             }
 
             let step = pos.consume_step_char(typed_text)?;
-            let ch = step.ch();
-            if ch == '\n' {
-                return Some((true, true, 1));
+            if step.ch() == '\n' {
+                return Some((true, 1));
             }
-            Some((false, false, 1))
+            Some((false, 1))
         };
 
-        let mut crossed_any_buffer_newline = false;
         // First consume the overflowing element that triggered truncation
         // (matching GNU having produced & overwritten the right-edge column
         // before calling `forward_to_next_line_start`).
         match step_element(position) {
-            None => {
-                return Self {
-                    charpos: position.charpos(),
-                    reached_line_break: false,
-                    crossed_buffer_newline: false,
-                    source_position: *position,
-                };
-            }
-            Some((true, crossed_nl, _)) => {
-                return Self {
-                    charpos: position.charpos(),
-                    reached_line_break: true,
-                    crossed_buffer_newline: crossed_nl,
-                    source_position: *position,
-                };
-            }
-            Some((false, crossed_nl, _)) => {
-                crossed_any_buffer_newline |= crossed_nl;
-            }
+            None => return stopped_at(position, false),
+            Some((true, _)) => return stopped_at(position, true),
+            Some((false, _)) => {}
         }
 
         let mut display_elements = 0usize;
         let mut reached = false;
         while display_elements < MAX_NEWLINE_DISTANCE {
-            let Some((broke, crossed_nl, elems)) = step_element(position) else {
-                return Self {
-                    charpos: position.charpos(),
-                    reached_line_break: false,
-                    crossed_buffer_newline: crossed_any_buffer_newline,
-                    source_position: *position,
-                };
+            let Some((broke, elems)) = step_element(position) else {
+                return stopped_at(position, false);
             };
-            crossed_any_buffer_newline |= crossed_nl;
             if broke {
                 reached = true;
                 break;
@@ -705,7 +690,6 @@ impl BufferSourceTruncationSkipAction {
             let has_overlays = !buffer.layout_overlays().is_empty();
             if !has_display_in_span && !has_overlays {
                 reached = position.consume_until_line_break(typed_text);
-                crossed_any_buffer_newline |= reached;
             } else {
                 // Slow path (`src/xdisp.c:7784-7794`): keep stepping elements.
                 // GNU's iterator only consults properties at `stop_charpos`,
@@ -750,10 +734,9 @@ impl BufferSourceTruncationSkipAction {
                             continue;
                         }
                     }
-                    let Some((broke, crossed_nl, _)) = step_element(position) else {
+                    let Some((broke, _)) = step_element(position) else {
                         break;
                     };
-                    crossed_any_buffer_newline |= crossed_nl;
                     if broke {
                         reached = true;
                         break;
@@ -762,12 +745,7 @@ impl BufferSourceTruncationSkipAction {
             }
         }
 
-        Self {
-            charpos: position.charpos(),
-            reached_line_break: reached,
-            crossed_buffer_newline: crossed_any_buffer_newline,
-            source_position: *position,
-        }
+        stopped_at(position, reached)
     }
 
     #[cfg(test)]
@@ -790,7 +768,10 @@ impl BufferSourceTruncationSkipAction {
         x: &mut f32,
         content_x: f32,
     ) {
-        if self.crossed_buffer_newline {
+        if let Some(hidden) = self.crossed_lines.checked_sub(1) {
+            for _ in 0..hidden {
+                line_numbers.advance_hidden_line();
+            }
             line_numbers.advance_line();
         } else if self.reached_line_break() {
             line_numbers.mark_display_string_break();
