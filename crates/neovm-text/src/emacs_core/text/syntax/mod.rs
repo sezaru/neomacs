@@ -1623,57 +1623,6 @@ pub fn word_motion_with_table<H: TextHost>(
     Ok((end, completed))
 }
 
-/// Compute where `forward-word`/`backward-word` over `count` words would land,
-/// honoring `find-word-boundary-function-table`, WITHOUT moving point. Used by
-/// the word-casing commands that operate on the [point, destination] region.
-#[doc(hidden)]
-pub fn forward_word_destination<H: TextHost>(
-    eval: &mut H,
-    count: i64,
-    honor: bool,
-) -> EmacsBytePos {
-    let wbtable = GnuForwardedVariable::FindWordBoundaryFunctionTable
-        .forwarded()
-        .visible_value(eval)
-        .unwrap_or(Value::NIL);
-    if word_boundary_table_active(&wbtable, eval.symbol_mode()) {
-        let current_id = eval.buffers().current_buffer_id();
-        let saved =
-            current_id.and_then(|id| eval.buffers().get(id).map(|b| b.point_emacs_byte_pos()));
-        let dest = word_motion_with_table(eval, count, honor, wbtable)
-            .map_or(EmacsBytePos::ZERO, |(dest, _)| dest.emacs_byte_pos());
-        // word_motion_with_table moves point as it scans; restore it.
-        if let (Some(id), Some(saved)) = (current_id, saved) {
-            let _ = eval
-                .buffers_view_mut()
-                .goto_buffer_emacs_byte_pos(id, saved);
-        }
-        dest
-    } else {
-        let buf = match eval.buffers().current_buffer() {
-            Some(b) => b,
-            None => return EmacsBytePos::new(0),
-        };
-        let props = SyntaxProperties::for_scan_with_symbols(
-            honor,
-            eval.variables(),
-            eval.buffers(),
-            eval.symbol_mode(),
-        );
-        let table = SyntaxTable::for_buffer(buf);
-        forward_word_with_options(
-            buf,
-            &table,
-            count,
-            props,
-            super::regex_emacs::current_word_boundary_lookup(eval),
-            WordEscapes::for_context(eval),
-        )
-        .0
-        .emacs_byte_pos()
-    }
-}
-
 fn backward_word_with_options(
     buf: &Buffer,
     table: &SyntaxTable,

@@ -206,3 +206,28 @@ fn upcase_leaves_the_long_s() {
     );
     assert_eq!(result, r#"OK ("Aſ" 383 "Sx S" "Sx Aſ" "ſX Aſ" "BſD")"#);
 }
+
+#[test]
+fn casing_a_word_runs_syntax_propertize_before_it_looks_for_the_end() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"
+(mapcar
+ (lambda (command)
+   (with-temp-buffer
+     (insert "ab!cd ef gh!ij")
+     (setq-local parse-sexp-lookup-properties t
+                 syntax-propertize-function
+                 (lambda (start end)
+                   (goto-char start)
+                   (while (search-forward "!" end t)
+                     (put-text-property (1- (point)) (point) 'syntax-table '(2)))))
+     (goto-char (car command))
+     (apply (cdr command))
+     (list (buffer-substring-no-properties 1 (point-max)) (point))))
+ '((1 upcase-word 1) (1 capitalize-word 1) (15 upcase-word -1) (15 capitalize-word -2)))"#
+        ),
+        r#"OK (("AB!CD ef gh!ij" 6) ("Ab!Cd ef gh!ij" 6) ("ab!cd ef GH!IJ" 15) ("ab!cd Ef Gh!Ij" 15))"#
+    );
+}

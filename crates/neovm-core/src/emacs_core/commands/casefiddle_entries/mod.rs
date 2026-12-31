@@ -182,23 +182,24 @@ fn casify_word_in_state(
     let n = expect_int(&args[0])?;
     // GNU scans words before modification preparation (casefiddle.c:661-668).
     let honor = crate::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval);
-    let target = crate::emacs_core::syntax::forward_word_destination(eval, n, honor);
-    let (start, end) = {
+    let (buffer_id, start) = {
         let buf = eval.edit.buffers.current_buffer().ok_or_else(|| {
             signal(
                 LispCondition::Error,
                 vec![Value::string("No current buffer")],
             )
         })?;
-        (
-            buf.point_lisp_char_pos(),
-            buf.emacs_byte_pos_to_lisp_char_pos(target),
-        )
+        (buf.id(), buf.point_anchor())
     };
+    let (target, _) = super::syntax_entries::scan_words(eval, n, honor)?;
+    let _ = eval
+        .edit
+        .buffers
+        .goto_buffer_emacs_byte_pos(buffer_id, start.emacs_byte_pos());
     let region = super::position::LispRegionArgs::from_values(
         &eval.edit.buffers,
-        Value::fixnum(start.as_i64()),
-        Value::fixnum(end.as_i64()),
+        Value::fixnum(start.char_pos().to_lisp().as_i64()),
+        Value::fixnum(target.char_pos().to_lisp().as_i64()),
     )?;
     let end = casify_replace_current_buffer_region(eval, region, action)?;
     // GNU SET_PT converts casify_region's character endpoint after the after
