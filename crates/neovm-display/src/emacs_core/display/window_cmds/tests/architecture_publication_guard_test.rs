@@ -294,6 +294,19 @@ const ALLOWED: &[Allowed] = &[
         &["text_body_origin_in_window"],
         &["regions"],
     ),
+    // The mini-window's chrome is as high as in its current matrix.
+    item(
+        EXT,
+        "",
+        &["one_line_mini_window_height"],
+        &[
+            "redisplay_snapshot",
+            "regions",
+            "tab_line_height",
+            "header_line_height",
+            "mode_line_height",
+        ],
+    ),
     // x_popup_menu_1 needs the publication the posn was written against; a
     // window the frame has not published yet falls back to the geometry
     // `coordinates_in_window` reads (src/window.c:1455-1462).

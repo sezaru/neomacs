@@ -3,6 +3,7 @@ use crate::emacs_core::eval::panic_guard::contain_panics_on_this_thread;
 use crate::emacs_core::eval::{Context, redisplay_painting};
 use crate::emacs_core::keyboard::CommandLoopHost;
 use crate::emacs_core::subr::SubrSpec;
+use crate::host_input::HostInputPublisher;
 use crate::test_utils::runtime_startup_context;
 use neovm_display::window::DisplayFrameManagerExt;
 use std::cell::Cell;
@@ -21,6 +22,8 @@ const KEYS: &str = r#"(progn
 struct Panicking {
     ev: Context,
     dir: tempfile::TempDir,
+    /// Without it an interactive command loop returns at once.
+    _input: HostInputPublisher,
 }
 
 impl Panicking {
@@ -36,7 +39,12 @@ impl Panicking {
         assert!(ev.frame_manager_mut().select_frame(frame));
         ev.register_subr(SubrSpec::fixed0("test-panic", |_| panic!("native trouble")));
         ev.eval_str(KEYS).unwrap();
-        let mut this = Self { ev, dir };
+        let input = HostInputPublisher::install(&mut ev);
+        let mut this = Self {
+            ev,
+            dir,
+            _input: input,
+        };
         let file = this.dir.path().join("notes");
         this.eval(&format!(
             "(progn (setq buffer-file-name {file:?} \
@@ -68,11 +76,9 @@ impl Panicking {
     }
 
     fn unread(&mut self, key: char) {
-        let keyboard = &mut self.ev.command_loop_mut().keyboard;
-        keyboard
-            .kboard
-            .unread_events
-            .push_back(Value::fixnum(key as i64));
+        self.ev
+            .command_loop_mut()
+            .unread_event(Value::fixnum(key as i64));
     }
 
     fn type_keys(&mut self, keys: &str) {
