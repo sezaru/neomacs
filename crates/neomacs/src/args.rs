@@ -24,6 +24,58 @@
 //!   `command-line` / `command-line-1`) sees argv in GNU's canonical
 //!   order regardless of how the user typed it.
 
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+/// The command line of this process, see [`argument_text`].
+pub(crate) fn process_args() -> Vec<String> {
+    std::env::args_os().map(|arg| argument_text(&arg)).collect()
+}
+
+fn stand_in(byte: u8) -> char {
+    char::from_u32(0x10FF00 | u32::from(byte)).expect("a private character")
+}
+
+/// ARGUMENT as text. A file name need not be UTF-8: each byte that is not
+/// becomes a private character, which [`argument_bytes`] turns back.
+pub(crate) fn argument_text(argument: &OsStr) -> String {
+    let mut text = String::with_capacity(argument.len());
+    for chunk in argument.as_encoded_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if (stand_in(0x80)..=stand_in(0xFF)).contains(&c) {
+                text.extend(c.encode_utf8(&mut [0; 4]).bytes().map(stand_in));
+            } else {
+                text.push(c);
+            }
+        }
+        text.extend(chunk.invalid().iter().copied().map(stand_in));
+    }
+    text
+}
+
+/// The bytes of the argument that [`argument_text`] made TEXT from.
+pub(crate) fn argument_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        if (stand_in(0x80)..=stand_in(0xFF)).contains(&c) {
+            bytes.push(c as u32 as u8);
+        } else {
+            bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    bytes
+}
+
+pub(crate) fn argument_path(text: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(argument_bytes(text)))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(text)
+}
+
 /// Result of one [`argmatch`] call against the next position in argv.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArgMatch {

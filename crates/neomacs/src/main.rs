@@ -734,7 +734,7 @@ fn parse_startup_options_with_launch_dir(
         // line 1549, so subsequent file-name args see the new cwd.
         match argmatch(&parsed, &mut idx, "-chdir", Some("--chdir"), 4, true) {
             ArgMatch::Value(dir) => {
-                if let Err(e) = std::env::set_current_dir(&dir) {
+                if let Err(e) = std::env::set_current_dir(args::argument_path(&dir)) {
                     return Err(format!("neomacs: Can't chdir to {dir}: {e}"));
                 }
                 start_directory = platform_startup::StartDirectory::Inherited;
@@ -7258,7 +7258,7 @@ pub unsafe fn run(mode: RuntimeMode) {
     // Handle --help / --version with no logging side effects (so e.g.
     // `NEOMACS_LOG_TO_FILE=1 neomacs --help` does not create a stray
     // neomacs-{pid}.log file).
-    if let Some(action) = classify_early_cli_action(std::env::args()) {
+    if let Some(action) = classify_early_cli_action(args::process_args()) {
         match action {
             EarlyCliAction::PrintHelp { program } => {
                 print!("{}", render_help_text(&program));
@@ -7275,7 +7275,7 @@ pub unsafe fn run(mode: RuntimeMode) {
 
     // Internal build-tool mode: materialize `etc/DOC` from the compiled-in
     // GNU 31.1 section index and docstring tables without booting Lisp.
-    match parse_write_doc_file_args(std::env::args()) {
+    match parse_write_doc_file_args(args::process_args()) {
         Ok(Some(doc_path)) => {
             if let Err(err) = neovm_core::emacs_core::doc_file::write_etc_doc_if_changed(&doc_path)
             {
@@ -7294,7 +7294,7 @@ pub unsafe fn run(mode: RuntimeMode) {
     // Internal test-harness mode: pre-boot pdump once and serve isolated batch
     // evaluations via single-threaded `fork()` before spawning any background
     // threads (text_huge_pages, logging file workers, diagnostics).
-    match parse_batch_zygote_args(std::env::args()) {
+    match parse_batch_zygote_args(args::process_args()) {
         Ok(Some((socket_path, dump_file_override))) => {
             zygote::run_batch_zygote(&socket_path, mode, dump_file_override.as_deref());
         }
@@ -7313,7 +7313,7 @@ pub unsafe fn run(mode: RuntimeMode) {
     let launch_directory = platform_startup::LaunchDirectory::capture();
     let invocation = daemon::Invocation::new(&process_args, &launch_directory);
     let mut startup = parse_startup_options_with_launch_dir(
-        std::env::args(),
+        args::process_args(),
         launch_directory.as_path().map(Path::to_path_buf),
     )
     .unwrap_or_else(|message| {
@@ -8444,7 +8444,7 @@ pub fn main() {
     // SAFETY: still single-threaded at process entry; no threads exist before
     // `run` performs its early env/fork initialization.
     unsafe {
-        run(runtime_mode_from_argv(std::env::args()));
+        run(runtime_mode_from_argv(args::process_args()));
     }
 }
 
@@ -9063,19 +9063,17 @@ fn configure_gnu_startup_state(eval: &mut Context, frame_id: FrameId, startup: &
             Value::T
         },
     );
-    let argv_strings = startup.forwarded_args.to_vec();
-    let argv = argv_strings
-        .iter()
-        .cloned()
-        .map(Value::string)
-        .collect::<Vec<_>>();
-    let argv_left = argv_strings
+    // Unibyte, as in GNU: `command-line' decodes them when it knows the locale.
+    let argument =
+        |text: &String| Value::heap_string(LispString::from_unibyte(args::argument_bytes(text)));
+    let argv = startup.forwarded_args.iter().map(argument).collect();
+    let argv_left = startup
+        .forwarded_args
         .iter()
         .skip(1)
-        .cloned()
-        .map(Value::string)
-        .collect::<Vec<_>>();
-    let argv0 = argv_strings.first().map(String::as_str);
+        .map(argument)
+        .collect();
+    let argv0 = startup.forwarded_args.first().map(String::as_str);
     let invocation_name = invocation_name_from_argv0(argv0);
     let invocation_directory = ensure_dir_string(&invocation_directory_from_argv0(
         argv0,

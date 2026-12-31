@@ -473,6 +473,30 @@ fn startup_environment_snapshot_is_independent_from_process_policy() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_inherited_variable_that_is_not_utf_8_keeps_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    crate::test_utils::init_test_tracing();
+    // SAFETY: every test runs in a process of its own.
+    unsafe {
+        std::env::set_var("RAW_TEXT", std::ffi::OsStr::from_bytes(b"\xC3\xA9\xE9x"));
+        std::env::set_var("UTF_8_TEXT", "é日");
+    }
+    let mut eval = crate::test_utils::new_context();
+    crate::emacs_core::environment::install_host_environment_snapshot(&mut eval);
+    let result = eval
+        .eval_str(
+            r#"(equal (mapcar (lambda (name)
+                         (let ((value (getenv-internal name)))
+                           (cons (multibyte-string-p value) (append value nil))))
+                       '("RAW_TEXT" "UTF_8_TEXT"))
+                 '((nil 195 169 233 120) (t 233 26085)))"#,
+        )
+        .expect("read the inherited variables");
+    assert_eq!(result, Value::T);
+}
+
 /// The loadup (no-pdump) boot records the preloaded face's doc reference with
 /// an absolute file name; normalization must keep GNU's byte offset into
 /// simple.elc intact.  GNU 31.1 stores the doc BODY offset for this face

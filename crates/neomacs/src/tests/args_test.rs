@@ -303,3 +303,21 @@ fn sort_args_unknown_flag_treated_as_plain_arg() {
         vec!["neomacs", "--no-splash", "--unknown", "file.txt"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf_8_keeps_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    for bytes in [
+        &b"plain"[..],
+        "é日😀".as_bytes(),
+        b"caf\xE9.txt",
+        b"\xC3\xA9\xE9\xFF\x80a",
+        "\u{10FFE9}\u{10FF80}\u{10FF7F}".as_bytes(),
+    ] {
+        let text = argument_text(std::ffi::OsStr::from_bytes(bytes));
+        assert_eq!(argument_bytes(&text), bytes);
+        assert_eq!(argument_path(&text).as_os_str().as_bytes(), bytes);
+    }
+    assert_eq!(argument_text("--chdir=é".as_ref()), "--chdir=é");
+}

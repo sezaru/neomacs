@@ -23,9 +23,20 @@ pub(crate) enum EnvironmentLookup {
     Missing,
 }
 
+/// `NAME=VALUE`, unibyte when it is not UTF-8, as GNU's `build_string` makes it.
+fn environment_entry(name: &OsStr, value: &OsStr) -> Value {
+    let mut entry = name.as_encoded_bytes().to_vec();
+    entry.push(b'=');
+    entry.extend_from_slice(value.as_encoded_bytes());
+    match String::from_utf8(entry) {
+        Ok(text) => Value::string(text),
+        Err(error) => Value::heap_string(LispString::from_unibyte(error.into_bytes())),
+    }
+}
+
 fn host_process_environment() -> Value {
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut entries: Vec<(String, String)> = std::env::vars().collect();
+    let mut entries: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     // Mirror GNU `w32.c init_environment`: guarantee HOME is set on Windows,
     // where the OS environment provides APPDATA/USERPROFILE but typically not
     // HOME. Without it `getenv "HOME"` is nil and `~` never expands, so e.g.
@@ -33,10 +44,10 @@ fn host_process_environment() -> Value {
     // the roaming AppData folder (CSIDL_APPDATA == %APPDATA%), else "C:/".
     #[cfg(windows)]
     if !entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("HOME")) {
-        let home = std::env::var("APPDATA")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| "C:/".to_string());
-        entries.push(("HOME".to_string(), home));
+        let home = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap_or_else(|| "C:/".into());
+        entries.push(("HOME".into(), home));
     }
     // GNU w32.c init_environment also guarantees SHELL before Lisp snapshots
     // the process environment. Keep `(getenv "SHELL")` and
@@ -48,13 +59,13 @@ fn host_process_environment() -> Value {
     {
         let shell = super::shell_file_name::resolve_current();
         entries.retain(|(name, _)| !name.eq_ignore_ascii_case("SHELL"));
-        entries.push(("SHELL".to_owned(), shell.lisp_name().to_owned()));
+        entries.push(("SHELL".into(), shell.lisp_name().into()));
     }
 
     Value::list(
         entries
             .into_iter()
-            .map(|(name, value)| Value::string(format!("{name}={value}")))
+            .map(|(name, value)| environment_entry(&name, &value))
             .collect::<Vec<_>>(),
     )
 }
