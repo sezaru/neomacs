@@ -1954,6 +1954,64 @@ fn test_format_mode_line_position_o_and_q_specs() {
     assert_eq!(at_top, Value::string("All|All"));
 }
 
+/// Real Emacs keeps two columns for a percentage, except in `%q`, and says
+/// `Top` in `%P` only while the first line is in the window.
+#[test]
+fn test_format_mode_line_percentages_have_two_columns() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = interactive_context();
+    let buffer_id = eval.edit.buffers.create_buffer("long");
+    eval.edit
+        .buffers
+        .get_mut(buffer_id)
+        .expect("buffer")
+        .insert(&"x".repeat(1000));
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("percent-frame", 80, 24, buffer_id);
+    let selected_window = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+    for (start, end, expected) in [
+        (1, 51, "Top|Top 5%|Top|0-5%"),
+        (41, 81, " 4%| 8%| 5%|4-8%"),
+        (91, 141, " 9%|14%|10%|9-14%"),
+        (581, 631, "58%|63%|62%|58-63%"),
+    ] {
+        {
+            let (frames, buffers) = eval.frame_manager_and_buffer_view_mut();
+            let buffer = buffers.get(buffer_id).expect("buffer");
+            let window = frames
+                .get_mut(frame_id)
+                .and_then(|frame| frame.find_window_mut(selected_window))
+                .expect("selected window");
+            let crate::window::Window::Leaf { window_start, .. } = window else {
+                panic!("expected leaf window, got {window:?}");
+            };
+            *window_start = LispCharPos1::new(start);
+            window.set_window_end_from_positions(
+                buffer.point_max_char_pos().to_lisp(),
+                buffer.point_max_emacs_byte_pos(),
+                LispCharPos1::new(end),
+                buffer.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(end)),
+                0,
+            );
+        }
+        let rendered = builtin_format_mode_line_ctx(
+            &mut eval,
+            &vec![
+                Value::string("%p|%P|%o|%q"),
+                Value::NIL,
+                Value::make_window(selected_window.0),
+            ],
+        )
+        .expect("mode-line percent specs");
+        assert_eq!(rendered, Value::string(expected), "{start}-{end}");
+    }
+}
+
 #[test]
 fn test_format_mode_line_percent_specs_use_window_buffer_and_completed_window_end() {
     crate::test_utils::init_test_tracing();

@@ -8259,7 +8259,7 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
                 } else if pos <= begv {
                     "Top".to_owned()
                 } else {
-                    format!("{}%", percent99(pos - begv, zv - begv))
+                    format!("{:2}%", percent99(pos - begv, zv - begv))
                 }
             } else {
                 String::new()
@@ -8285,9 +8285,9 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
                 } else {
                     let pct = percent99(botpos.saturating_sub(begv), zv.saturating_sub(begv));
                     if toppos <= begv {
-                        format!("{}%", pct)
+                        format!("Top{pct:2}%")
                     } else {
-                        format!("Top{}%", pct)
+                        format!("{pct:2}%")
                     }
                 }
             } else {
@@ -8316,7 +8316,7 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
                 } else {
                     let top_dist = toppos - begv;
                     let bot_dist = zv - botpos;
-                    format!("{}%", percent99(top_dist, top_dist + bot_dist))
+                    format!("{:2}%", percent99(top_dist, top_dist + bot_dist))
                 }
             } else {
                 String::new()
