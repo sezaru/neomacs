@@ -116,6 +116,7 @@ fn owner_allows(path: &str, owner: NativeOwner) -> bool {
                     "display_identity.rs",
                     "display_scale.rs",
                     "wayland_toplevel_icon.rs",
+                    "wayland_activation.rs",
                     "macos_bundle_runtime.rs",
                 ]
                 .iter()

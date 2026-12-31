@@ -1423,6 +1423,19 @@ pub(crate) struct IntraWindowFocusTransition {
     pub next_frame_id: u64,
 }
 
+fn request_native_focus(window: &dyn Window) {
+    #[cfg(target_os = "linux")]
+    if crate::native_window_id::is_wayland(window) {
+        if !window.has_focus()
+            && let Err(error) = crate::wayland_activation::activate(window)
+        {
+            tracing::debug!(%error, "the window did not get the keyboard");
+        }
+        return;
+    }
+    window.focus_window();
+}
+
 /// Result of applying [`WindowCommand::FocusWindow`] to [`GuiFrameWindowManager`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FocusWindowOutcome {
@@ -4652,7 +4665,7 @@ impl GuiFrameWindowManager {
             if activate_native {
                 match window_state.window().cloned() {
                     Some(window) => {
-                        window.focus_window();
+                        request_native_focus(window.as_ref());
                         self.clear_deferred_focus();
                     }
                     None => {

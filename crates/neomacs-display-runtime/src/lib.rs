@@ -32,6 +32,8 @@ pub mod startup_execution_speed;
 pub mod thread_comm;
 mod tooltips;
 pub mod tty_input;
+#[cfg(target_os = "linux")]
+mod wayland_activation;
 #[cfg(all(test, target_os = "linux", feature = "wayland-live-tests"))]
 mod wayland_live_test_compositor;
 #[cfg(target_os = "linux")]
