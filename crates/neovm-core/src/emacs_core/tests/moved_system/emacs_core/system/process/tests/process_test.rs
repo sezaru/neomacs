@@ -9751,6 +9751,38 @@ fn make_network_process_nowait_tcp_loopback_opens_like_gnu() {
     );
 }
 
+/// "localhost" can have an IPv6 and an IPv4 address: a connection that does
+/// not wait tries one after the other.
+#[test]
+fn make_network_process_nowait_localhost_tries_every_address() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(mapcar
+            (lambda (address)
+              (let ((server (condition-case nil
+                                (make-network-process
+                                 :name "srv" :server t :service t :host address :noquery t)
+                              (error nil)))
+                    events)
+                (if (not server)
+                    '("open\n")
+                  (let ((client (make-network-process
+                                 :name "cli" :host "localhost" :nowait t :noquery t
+                                 :service (process-contact server :service)
+                                 :sentinel (lambda (_ event) (push event events))))
+                        (tries 0))
+                    (while (and (not events) (< tries 100))
+                      (accept-process-output nil 0.05)
+                      (setq tries (1+ tries)))
+                    (prog1 events
+                      (set-process-sentinel client #'ignore)
+                      (delete-process client)
+                      (delete-process server))))))
+            '("127.0.0.1" "::1"))"#,
+    );
+    assert_eq!(result, "OK ((\"open\n\") (\"open\n\"))");
+}
+
 #[test]
 fn make_network_process_nowait_retains_tls_parameters_until_connect_completes() {
     crate::test_utils::init_test_tracing();

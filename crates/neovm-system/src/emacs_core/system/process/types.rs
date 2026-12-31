@@ -3508,10 +3508,7 @@ pub(super) fn nowait_tcp_immediate_addrs(
     family: NetworkProcessFamily,
 ) -> Option<Vec<SocketAddr>> {
     let port = parse_network_numeric_service_port(service)?;
-    if host_value.is_nil()
-        || host_value.as_bare_symbol_name() == Some("local")
-        || host == "localhost"
-    {
+    if host_value.is_nil() || host_value.as_bare_symbol_name() == Some("local") {
         let ip = family.loopback_host().parse::<IpAddr>().ok()?;
         return Some(vec![SocketAddr::new(ip, port)]);
     }
