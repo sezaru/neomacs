@@ -397,19 +397,31 @@ pub(crate) struct LineSums {
     pub(crate) crs: u64,
 }
 
+/// The bytes of BYTES that are COUNTED. The sums of a block fit a byte, so the
+/// compiler adds up a whole vector of bytes at a time.
+fn count_bytes(bytes: &[u8], counted: impl Fn(u8) -> bool) -> usize {
+    bytes
+        .chunks(192)
+        .map(|block| {
+            let in_block: u8 = block.iter().map(|&b| u8::from(counted(b))).sum();
+            usize::from(in_block)
+        })
+        .sum()
+}
+
 impl LineSums {
     /// The sums of BYTES, a span of a unibyte or multibyte text.
     pub(crate) fn of_bytes(bytes: &[u8], multibyte: bool) -> Self {
         let chars = if multibyte {
-            bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count()
+            count_bytes(bytes, |b| (b & 0xC0) != 0x80)
         } else {
             bytes.len()
         };
         Self {
             bytes: bytes.len() as u64,
             chars: chars as u64,
-            newlines: bytes.iter().filter(|&&b| b == b'\n').count() as u64,
-            crs: bytes.iter().filter(|&&b| b == b'\r').count() as u64,
+            newlines: count_bytes(bytes, |b| b == b'\n') as u64,
+            crs: count_bytes(bytes, |b| b == b'\r') as u64,
         }
     }
 
@@ -484,10 +496,8 @@ fn line_ends_in(
     let mut count = 0usize;
     text.for_each_piece(start, end, &mut |piece| {
         count += match line_end {
-            LineEnd::Newline => piece.iter().filter(|&&b| b == b'\n').count(),
-            LineEnd::NewlineOrCarriageReturn => {
-                piece.iter().filter(|&&b| b == b'\n' || b == b'\r').count()
-            }
+            LineEnd::Newline => count_bytes(piece, |b| b == b'\n'),
+            LineEnd::NewlineOrCarriageReturn => count_bytes(piece, |b| b == b'\n' || b == b'\r'),
         };
         true
     });
@@ -507,7 +517,7 @@ fn nth_newline_in(
     let mut base = start;
     let mut found = None;
     text.for_each_piece(start, end, &mut |piece| {
-        let in_piece = piece.iter().filter(|&&b| b == b'\n').count() as u64;
+        let in_piece = count_bytes(piece, |b| b == b'\n') as u64;
         if in_piece < remaining {
             remaining -= in_piece;
             base += piece.len();
