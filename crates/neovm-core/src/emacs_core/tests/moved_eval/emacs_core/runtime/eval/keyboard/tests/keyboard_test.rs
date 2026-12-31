@@ -914,7 +914,7 @@ fn set_message_function_gets_the_key_echo_with_its_prompt() {
     eval.assign("echo-keystrokes-help", Value::NIL);
     eval.eval_str(
         "(progn (setq neo-shown nil)
-                (setq set-message-function (lambda (text) (push text neo-shown) t)))",
+                (setq set-message-function (lambda (text) (setq neo-shown (cons text neo-shown)) t)))",
     )
     .expect("a function that shows messages");
     let prompt = eval

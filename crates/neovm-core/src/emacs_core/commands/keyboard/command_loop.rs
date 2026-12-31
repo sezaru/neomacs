@@ -1149,6 +1149,7 @@ impl CommandLoopHost for Context {
         self.kset(kb, KeyboardVariable::PrefixArg, Value::NIL);
         self.kset(kb, KeyboardVariable::LastPrefixArg, Value::NIL);
         self.assign_by_id(CommandLoopSymbol::DeactivateMark.id(), Value::NIL);
+        self.cancel_key_echo_state();
 
         // GNU `command_loop_1` clears `this_command_key_count` and
         // `this_single_command_key_start` before its initial

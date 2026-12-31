@@ -4498,6 +4498,33 @@ fn a_finished_key_sequence_stays_in_the_echo_area() {
     }
 }
 
+#[test]
+fn a_nested_command_loop_does_not_go_on_with_the_key_echo() {
+    use crate::emacs_core::eval::data::command_loop::KeyEchoState;
+    use neovm_eval::test_support::authority::set_key_echo_state_for_test;
+    crate::test_utils::init_test_tracing();
+    let (mut ev, _) = command_loop_error_test_context();
+    ev.eval_str(
+        "(progn (define-key (current-global-map) \"q\" 'neo-stop-command-loop-error-test-command)
+                (setq echo-keystrokes 1 neo-shown nil
+                      set-message-function
+                      (lambda (text) (setq neo-shown (cons text neo-shown)) t)))",
+    )
+    .expect("a function that shows messages");
+    let echoing = || KeyEchoState::Immediate { prompt: None };
+    set_key_echo_state_for_test(&mut ev, echoing());
+    ev.command_loop_mut()
+        .unread_event(Value::fixnum('q' as i64));
+    ev.command_loop_mut().running = true;
+    ev.recursive_edit_inner().expect("a nested command loop");
+
+    set_key_echo_state_for_test(&mut ev, echoing());
+    ev.set_read_command_keys(vec![Value::fixnum('z' as i64)]);
+    ev.refresh_immediate_key_echo().expect("an echo");
+    let shown = ev.eval_str("neo-shown").expect("messages");
+    assert_eq!(crate::emacs_core::print_value(&shown), r#"("z")"#);
+}
+
 /// GNU `read_key_sequence` stops at the end of a macro iteration even
 /// mid-sequence: `at_end_of_macro_p` plus no requeued events returns zero
 /// (keyboard.c:11204-11212), and `executing-kbd-macro` bound to t is the
@@ -26539,7 +26566,7 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
                (define-key map [f9] (lambda () (interactive) (signal 'error '("boom"))))
                (define-key map [f10]
                  (lambda () (interactive) (neo-fail-at 9) (signal 'error '("boom"))))
-               (define-key map [f1] 'ignore)
+               (define-key map [f1] (lambda () (interactive) nil))
                (define-key map [f2] (lambda () (interactive) (execute-kbd-macro [f1])))
                (define-key map [f3] (lambda () (interactive) (recursive-edit)))
                (define-key map [f4] 'exit-recursive-edit)
@@ -26552,17 +26579,10 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
     ev.command_loop_mut().running = true;
     ev.recursive_edit_inner().expect("the command loop goes on");
 
+    let contexts = ev.eval_str("(nreverse neo-contexts)").expect("contexts");
     assert_eq!(
-        ev.eval_str("(nreverse neo-contexts)").expect("contexts"),
-        Value::list(vec![
-            Value::string("After 0 kbd macro iterations: "),
-            Value::string("After 1 kbd macro iteration: "),
-            Value::string("After 2 kbd macro iterations: "),
-            Value::string(""),
-            Value::string(""),
-            Value::string(""),
-            Value::string(""),
-        ])
+        crate::emacs_core::print_value(&contexts),
+        r#"("After 0 kbd macro iterations: " "After 1 kbd macro iteration: " "After 2 kbd macro iterations: " "" "" "" "")"#
     );
 }
 
