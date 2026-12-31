@@ -7275,6 +7275,21 @@ impl Context {
                 return;
             }
         }
+        // A buffer-local binding of a `DEFVAR_LISP` variable is what the C
+        // variable holds while its buffer is current.
+        if self
+            .obarray
+            .get_by_id(sym_id)
+            .is_some_and(|sym| sym.redirect() == neovm_value::symbol::SymbolRedirect::Localized)
+            && self
+                .edit
+                .buffers
+                .current_buffer()
+                .is_some_and(|buffer| buffer.has_buffer_local_by_sym_id(sym_id))
+            && self.try_set_runtime_binding_by_id(sym_id, value).is_ok()
+        {
+            return;
+        }
         self.store_variable_by_name(name, value);
         self.sync_cached_runtime_binding_by_id(sym_id, value);
         self.refresh_gc_runtime_settings_after_change_by_id(sym_id);

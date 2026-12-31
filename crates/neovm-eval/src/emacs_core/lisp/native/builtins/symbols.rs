@@ -7110,6 +7110,18 @@ pub fn builtin_unintern(eval: &mut super::eval::Context, args: &[Value]) -> Eval
         ));
     };
 
+    let longhand = match &target {
+        UninternTarget::Symbol(_) => None,
+        UninternTarget::Name(name) => match intern_shorthand_name(eval, name) {
+            Ok(rewritten) => rewritten.map(RewrittenSymbolName::into_lisp_string),
+            Err(neovm_value::heap_types::GnuDeclaredCharacterCountError::Negative) => {
+                return Ok(Value::NIL);
+            }
+            Err(error) => return Err(shorthand_character_count_error(error)),
+        },
+    };
+    let target = longhand.as_ref().map_or(target, UninternTarget::Name);
+
     let target_name = match &target {
         UninternTarget::Symbol(id) => neovm_value::intern::resolve_sym_lisp_string(*id),
         UninternTarget::Name(name) => *name,
