@@ -5542,7 +5542,14 @@ pub(crate) fn plan_require_in_context(
     );
     let requested = match filename {
         Some(v) if v.is_nil() => neovm_value::heap_types::LispString::from_utf8(&name),
-        Some(v) if v.is_string() => v.as_lisp_string().expect("checked string").clone(),
+        Some(v) if v.is_string() => {
+            let given = v.as_lisp_string().expect("checked string").clone();
+            let noerror = missing_file == super::load::MissingFilePolicy::ReturnNil;
+            match super::load::substitute_in_load_file_name(eval, v, given, noerror)? {
+                Some(name) => name,
+                None => return Ok(RequirePlan::Return(Value::NIL)),
+            }
+        }
         Some(other) => {
             return Err(signal(
                 LispCondition::WrongTypeArgument,

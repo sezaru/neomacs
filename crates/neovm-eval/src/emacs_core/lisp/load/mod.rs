@@ -1192,6 +1192,15 @@ pub(crate) fn resolve_load_path_file_in_context(
     file: &LispString,
     requirement: LoadSuffixRequirement,
 ) -> Result<Option<ResolvedLoadFile>, Flow> {
+    if file.as_bytes().is_empty() {
+        return Ok(None);
+    }
+    if file.as_bytes().contains(&0) {
+        return Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("filenamep"), Value::heap_string(file.clone())],
+        ));
+    }
     let vars = eval.variables();
     let buf = eval.edit.buffers.current_buffer();
     let candidates = requirement.candidates(vars, buf, file)?;
@@ -1202,12 +1211,16 @@ pub(crate) fn resolve_load_path_file_in_context(
     let prefer_newer = vars
         .value_in_buffer(buf, intern("load-prefer-newer"))
         .is_some_and(|value| value.is_truthy());
-    let load_path = get_load_path(vars, buf);
     let default_dir = default_directory_for_load(vars, buf);
     let home_dir =
         crate::emacs_core::eval::data::file_name_expand::home_directory_from_process_environment(
             vars, buf,
         );
+    let load_path = vars
+        .value_in_buffer(buf, intern("load-path"))
+        .unwrap_or(Value::NIL);
+    let load_path = filtered_load_path(eval, load_path, file, &suffixes)?;
+    let load_path = load_path_directories(load_path, &default_dir);
 
     find_lisp_file_in_load_path_in_context(
         eval,
@@ -1219,6 +1232,28 @@ pub(crate) fn resolve_load_path_file_in_context(
         prefer_newer,
         &suffixes,
     )
+}
+
+fn filtered_load_path(
+    eval: &mut super::eval::Context,
+    load_path: Value,
+    file: &LispString,
+    suffixes: &[LispString],
+) -> Result<Value, Flow> {
+    let filter = eval.visible_variable_value_or_nil("load-path-filter-function");
+    if filter.is_nil() || super::builtins::types::builtin_functionp(eval, &[filter])?.is_nil() {
+        return Ok(load_path);
+    }
+    let suffixes = suffixes
+        .iter()
+        .map(|suffix| Value::heap_string(suffix.clone()))
+        .collect();
+    let arguments = vec![
+        load_path,
+        Value::heap_string(file.clone()),
+        Value::list(suffixes),
+    ];
+    eval.funcall_general(filter, arguments)
 }
 
 fn find_lisp_file_in_load_path_in_context(
@@ -1445,12 +1480,14 @@ pub fn get_load_path(
     vars: VariableView<'_>,
     buf: Option<&neovm_edit::buffer::Buffer>,
 ) -> Vec<LispString> {
-    let default_directory = default_directory_for_load(vars, buf);
-
     let val = vars
         .value_in_buffer(buf, intern("load-path"))
         .unwrap_or(Value::NIL);
-    neovm_value::value::list_to_vec(&val)
+    load_path_directories(val, &default_directory_for_load(vars, buf))
+}
+
+fn load_path_directories(load_path: Value, default_directory: &LispString) -> Vec<LispString> {
+    neovm_value::value::list_to_vec(&load_path)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|v| match v {
@@ -1471,6 +1508,28 @@ pub(crate) enum LoadPlan {
     },
 }
 
+/// FILE after `substitute-in-file-name`; `None` when that signals an error and NOERROR is set.
+pub(crate) fn substitute_in_load_file_name(
+    eval: &mut super::eval::Context,
+    file: Value,
+    name: LispString,
+    noerror: bool,
+) -> Result<Option<LispString>, Flow> {
+    let bytes = name.as_bytes();
+    let unchanged = !bytes.contains(&b'$')
+        && !bytes
+            .windows(2)
+            .any(|pair| pair[0] == b'/' && matches!(pair[1], b'/' | b'~'));
+    if cfg!(unix) && unchanged {
+        return Ok(Some(name));
+    }
+    match eval.funcall_general(Value::symbol("substitute-in-file-name"), vec![file]) {
+        Ok(name) => Ok(name.as_lisp_string().cloned()),
+        Err(flow) if noerror && flow.is_signal() => Ok(None),
+        Err(flow) => Err(flow),
+    }
+}
+
 pub(crate) fn plan_load_in_context(
     eval: &mut super::eval::Context,
     file: Value,
@@ -1487,8 +1546,10 @@ pub(crate) fn plan_load_in_context(
             ));
         }
     };
-    let file_lisp = neovm_value::system_vocab::file_names::substitute_in_file_name_lisp(&file_lisp);
     let noerror_flag = noerror.is_some_and(|v| v.is_truthy());
+    let Some(file_lisp) = substitute_in_load_file_name(eval, file, file_lisp, noerror_flag)? else {
+        return Ok(LoadPlan::Return(Value::NIL));
+    };
     let requirement = if nosuffix.is_some_and(|value| value.is_truthy()) {
         LoadSuffixRequirement::ExactNameOnly
     } else if must_suffix.is_some_and(|value| value.is_truthy()) {

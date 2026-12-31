@@ -53,6 +53,9 @@ mod emacs_core_lisp_load_tests_load_progress_test_rs;
 #[path = "emacs_core/lisp/load/tests/load_buffer_point_test.rs"]
 mod emacs_core_lisp_load_tests_load_buffer_point_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/load/tests/load_file_name_test.rs"]
+mod emacs_core_lisp_load_tests_load_file_name_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/load/tests/unescaped_literals_test.rs"]
 mod emacs_core_lisp_load_tests_unescaped_literals_test_rs;
 
