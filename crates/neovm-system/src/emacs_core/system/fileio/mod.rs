@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use neovm_edit::buffer::{
-    BufferId, CharPos0, EmacsByteLen, EmacsBytePos, EmacsByteRange, LispCharPos1,
-    TextPositionAnchor, VisitedFileModtime,
+    BufferId, CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange,
+    LispCharPos1, TextPositionAnchor, VisitedFileModtime,
 };
 use neovm_value::heap_types::LispString;
 
@@ -77,6 +77,7 @@ use overwrite::{ExistingTarget, OverwriteConsent, TargetExistence, confirm_overw
 pub use neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf;
 
 use neovm_edit::emacs_core::edit_host::EditHost;
+use neovm_edit::emacs_core::textprop::TextPropertyTable;
 #[cfg(any(test, feature = "test-support"))]
 pub use neovm_value::system_vocab::file_names::substitute_in_file_name;
 use neovm_value::system_vocab::file_names::{
@@ -5268,45 +5269,102 @@ impl WriteAnnotationStream {
         source_start: LispCharPos1,
         source_end: LispCharPos1,
     ) -> LispString {
-        let mut source_char_cursor = 0usize;
-        let source_start = source_start.as_i64();
-        let source_end = source_end.as_i64();
-        let mut annotations = self
+        let first = source_start.as_i64();
+        let inserted: Vec<_> = self
             .entries
             .iter()
             .filter(|annotation| {
-                (source_start..=source_end).contains(&annotation.position.0.as_i64())
+                (first..=source_end.as_i64()).contains(&annotation.position.0.as_i64())
             })
-            .peekable();
-        if annotations.peek().is_none() {
+            .collect();
+        if inserted.is_empty() {
             return source;
         }
-        let mut output = source
-            .slice(0, 0)
-            .expect("an empty Lisp string prefix is always in bounds");
-
-        for annotation in annotations {
-            let position = annotation.position.0.as_i64();
-            let annotation_char_offset = usize::try_from(position - source_start)
+        let texts = || {
+            inserted
+                .iter()
+                .filter_map(|annotation| match &annotation.payload {
+                    WriteAnnotationPayload::Text(text) => Some(text),
+                    WriteAnnotationPayload::NoText => None,
+                })
+        };
+        let mut mixture = TextMixture {
+            multibyte: source.is_multibyte() || texts().any(LispString::is_multibyte),
+            bytes: Vec::with_capacity(
+                source.sbytes() + texts().map(LispString::sbytes).sum::<usize>() + 1,
+            ),
+            chars: 0,
+            properties: TextPropertyTable::new(),
+        };
+        let mut chars = 0;
+        let mut bytes = 0;
+        for annotation in &inserted {
+            let char_end = usize::try_from(annotation.position.0.as_i64() - first)
                 .expect("an in-range annotation offset is nonnegative")
                 .min(source.schars());
-            let byte_start = source.char_to_byte_pos(source_char_cursor);
-            let byte_end = source.char_to_byte_pos(annotation_char_offset);
-            let source_piece = source
-                .slice(byte_start, byte_end)
-                .expect("character-derived Lisp string slice is in bounds");
-            output = output.concat(&source_piece);
+            let byte_end = if source.is_multibyte() {
+                bytes
+                    + neovm_value::emacs_char::char_to_byte_pos(
+                        &source.as_bytes()[bytes..],
+                        char_end - chars,
+                    )
+            } else {
+                char_end
+            };
+            mixture.push(&source, bytes..byte_end, chars..char_end);
+            (bytes, chars) = (byte_end, char_end);
             if let WriteAnnotationPayload::Text(text) = &annotation.payload {
-                output = output.concat(text);
+                mixture.push(text, 0..text.sbytes(), 0..text.schars());
             }
-            source_char_cursor = annotation_char_offset;
         }
+        mixture.push(&source, bytes..source.sbytes(), chars..source.schars());
+        mixture.finish()
+    }
+}
 
-        let byte_start = source.char_to_byte_pos(source_char_cursor);
-        let source_tail = source
-            .slice(byte_start, source.sbytes())
-            .expect("Lisp string tail is in bounds");
-        output.concat(&source_tail)
+/// A string made of parts of others.
+struct TextMixture {
+    multibyte: bool,
+    bytes: Vec<u8>,
+    chars: usize,
+    properties: TextPropertyTable,
+}
+
+impl TextMixture {
+    fn push(
+        &mut self,
+        text: &LispString,
+        bytes: std::ops::Range<usize>,
+        chars: std::ops::Range<usize>,
+    ) {
+        let part = &text.as_bytes()[bytes];
+        if self.multibyte && !text.is_multibyte() {
+            self.bytes
+                .extend_from_slice(&neovm_value::emacs_char::str_to_multibyte(part));
+        } else {
+            self.bytes.extend_from_slice(part);
+        }
+        if let Some(properties) = text.intervals().as_table() {
+            self.properties.append_source_slice_at_char_offset(
+                properties,
+                CharRange::new(CharPos0::new(chars.start), CharPos0::new(chars.end)),
+                CharLen::new(self.chars),
+            );
+        }
+        self.chars += chars.len();
+    }
+
+    fn finish(self) -> LispString {
+        let text = if self.multibyte {
+            LispString::from_emacs_bytes_with_chars(self.bytes, self.chars)
+        } else {
+            LispString::from_unibyte(self.bytes)
+        };
+        if self.properties.is_empty() {
+            text
+        } else {
+            text.with_text_properties(self.properties)
+        }
     }
 }
 
@@ -5798,8 +5856,8 @@ fn insert_prepared_file_contents(
         neovm_edit::emacs_core::editfns::signal_after_change_chars(
             eval,
             char_at,
-            neovm_edit::buffer::CharLen::ZERO,
-            neovm_edit::buffer::CharLen::new(produced_chars as usize),
+            CharLen::ZERO,
+            CharLen::new(produced_chars as usize),
         )?;
     } else if !text.is_empty() {
         // The file after-change is left out, the parser still has to know.

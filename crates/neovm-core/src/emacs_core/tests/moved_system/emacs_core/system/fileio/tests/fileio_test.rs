@@ -5552,6 +5552,42 @@ fn write_region_annotation_plan_intersperses_sorted_text_and_runs_post_cleanup()
 }
 
 #[test]
+fn annotations_of_any_representation_are_written_like_gnu() {
+    crate::test_utils::init_test_tracing();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("mixed-annotations");
+    let result = crate::test_utils::runtime_startup_eval_one(&format!(
+        r#"(mapcar
+            (lambda (spec)
+              (with-temp-buffer
+                (set-buffer-multibyte (car spec))
+                (insert (nth 1 spec))
+                (let ((write-region-annotate-functions
+                       (list (lambda (_start _end) (nth 2 spec))))
+                      (coding-system-for-write (nth 3 spec)))
+                  (write-region nil nil {path:?} nil 'silent)
+                  (with-temp-buffer
+                    (insert-file-contents-literally {path:?})
+                    (append (string-to-unibyte (buffer-string)) nil)))))
+            (list (list t "aé日b" (list (cons 1 "é") (cons 2 (string-to-unibyte "\200x"))
+                                       '(3) (cons 4 "") (cons 5 "end") (cons 99 "no"))
+                        'utf-8-emacs-unix)
+                  (list nil "a\300b" (list (cons 1 "é") (cons 3 "日")) 'utf-8-emacs-unix)
+                  (list nil "a\300b" (list (cons 1 (string-to-unibyte "\351"))) 'latin-1)
+                  (list t (propertize "日" 'charset 'japanese-jisx0208)
+                        (list (cons 1 (propertize "日" 'charset 'chinese-gb2312)))
+                        'iso-2022-7bit)))"#
+    ));
+    assert_eq!(
+        result,
+        "OK ((195 169 97 128 120 195 169 230 151 165 98 101 110 100) \
+         (195 169 97 192 230 151 165 98) (233 97 192 98) \
+         (27 36 65 72 85 27 36 66 70 124))"
+    );
+}
+
+#[test]
 fn write_region_annotation_plan_preserves_order_within_equal_position_batches() {
     crate::test_utils::init_test_tracing();
 
