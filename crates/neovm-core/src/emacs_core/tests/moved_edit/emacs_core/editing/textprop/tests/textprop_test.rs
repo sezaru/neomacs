@@ -4009,3 +4009,50 @@ fn typed_text_joins_the_property_free_interval_beside_it() {
         );
     }
 }
+
+#[test]
+fn single_property_change_answers_match_gnu_after_random_edits() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((seed 4242) (answers nil)
+       (names [face walk-state category walk-alias])
+       (rnd (lambda (n)
+              (setq seed (% (+ (* seed 1103515245) 12345) 2147483648))
+              (% (/ seed 65536) n)))
+       (name (lambda () (aref names (funcall rnd 4)))))
+  (put 'walk-cat 'walk-state 7)
+  (with-temp-buffer
+    (insert (make-string 200 ?é))
+    (dotimes (step 1500)
+      (let* ((a (1+ (funcall rnd 200))) (b (min 201 (+ a 1 (funcall rnd 9))))
+             (key (funcall name))
+             (value (if (eq key 'category) 'walk-cat (funcall rnd 3)))
+             (edit (funcall rnd 8)))
+        (cond ((< edit 3) (put-text-property a b key value))
+              ((= edit 3) (remove-text-properties a b (list key nil)))
+              ((= edit 4) (set-text-properties a b (list key value)))
+              ((= edit 5)
+               (let ((plist (text-properties-at a)))
+                 (when plist
+                   (setcar (cdr plist) (if (eq (car plist) 'category) 'walk-cat value)))))
+              ((= edit 6)
+               (let ((name (funcall name))) (put 'walk-cat name (funcall rnd 3))))
+              (t (let ((text (buffer-substring a b)))
+                   (delete-region a b) (goto-char a) (insert text))))
+        (let ((char-property-alias-alist (when (= 0 (% step 5)) '((walk-state walk-alias))))
+              (pos (1+ (funcall rnd 201))) (key (funcall name)))
+          (dotimes (_ 2)
+            (push (list (next-single-property-change pos key)
+                        (previous-single-property-change pos key)
+                        (next-single-property-change pos key nil (min 201 (+ pos 20))))
+                  answers)))))
+    (let ((text (buffer-string)))
+      (dotimes (pos 200)
+        (push (list (next-single-property-change pos 'walk-state text)
+                    (previous-single-property-change pos 'walk-state text))
+              answers))))
+  (list (length (delete-dups (copy-sequence answers))) (md5 (prin1-to-string answers))))"#
+        ),
+        r#"OK (947 "8f8418c3b2e9ac646767fc588d384972")"#
+    );
+}

@@ -3718,7 +3718,7 @@ fn exposed_ranges_follow_shifts_and_compaction_remaps_sparse_ids() {
     );
     let mut original = table.intervals;
     let (_, id) = original.find_id(CharPos0::new(2)).unwrap();
-    let exported = original.nodes[id].plist;
+    let exported = original.nodes[id].plist();
     original.expose_plist_at(id);
     original.insert_default_at(CharPos0::ZERO, CharLen::new(3));
     assert_eq!(
@@ -3728,7 +3728,10 @@ fn exposed_ranges_follow_shifts_and_compaction_remaps_sparse_ids() {
     original.compact(original.live_node_count());
     original.with_exposed_nodes(|ids| {
         assert_eq!(ids.len(), 1);
-        assert_eq!(original.nodes[*ids.iter().next().unwrap()].plist, exported);
+        assert_eq!(
+            original.nodes[*ids.iter().next().unwrap()].plist(),
+            exported
+        );
     });
     assert_eq!(
         original.exposed_range_at_or_before(CharPos0::new(7)),
@@ -3892,4 +3895,194 @@ fn apply_property_plist_single_pass_matches_sequential_and_preserves_invariants(
         syn_table.syntax_prop_run_end(CharPos0::new(0), CharPos0::new(15)),
         SyntaxPropertyRunEnd::Private(CharPos0::new(5))
     );
+}
+
+/// What walks in both directions from POS that ask for NAME see, checked
+/// against a plain walk of every plist.
+fn check_asking_walks(table: &TextPropertyTable, pos: usize, name: Value, context: &str) {
+    let category = Value::symbol("category");
+    let check = |start: CharPos0, end: CharPos0, plist: BorrowedIntervalPlist<'_>| {
+        let expected = plist
+            .entries()
+            .find(|(key, _)| eq_value(key, &name))
+            .and_then(|(_, value)| value);
+        let (value, fallback) = plist.get_eq_with_fallback(name, category);
+        assert_eq!(value, expected, "{context}: {name:?} in {start:?}..{end:?}");
+        if value.is_none() {
+            let category = plist.get_eq(category);
+            assert_eq!(
+                fallback.is_some(),
+                category.is_some(),
+                "{context}: category"
+            );
+        }
+        true
+    };
+    // Twice: the first walk makes the nodes remember, the second one reads it.
+    for _ in 0..2 {
+        table.for_each_interval_from_char_pos_asking(char_pos(pos), name, check);
+        table.for_each_interval_before_char_pos_asking(char_pos(pos), name, check);
+    }
+}
+
+#[test]
+fn a_node_remembers_the_property_that_walks_ask_for() {
+    let (state, face) = (Value::symbol("walk-state"), Value::symbol("face"));
+    let mut table = TextPropertyTable::new();
+    for run in 0..40 {
+        put_chars(
+            &mut table,
+            run * 3,
+            run * 3 + 3,
+            face,
+            Value::fixnum(run as i64),
+        );
+        if run % 2 == 0 {
+            put_chars(
+                &mut table,
+                run * 3,
+                run * 3 + 3,
+                state,
+                Value::fixnum(-(run as i64)),
+            );
+        }
+    }
+    let remembered = |table: &TextPropertyTable, pos: usize| {
+        let (_, property) = table.remembered_property(state).unwrap();
+        let node = table.intervals.find_id(char_pos(pos)).unwrap().1;
+        table.intervals.nodes[node].remembered(property)
+    };
+    assert_eq!(remembered(&table, 0), None);
+    check_asking_walks(&table, 0, state, "first");
+    assert_eq!(remembered(&table, 0), Some(Some(Value::fixnum(0))));
+    assert_eq!(remembered(&table, 3), Some(None));
+
+    put_chars(&mut table, 0, 3, state, Value::T);
+    assert_eq!(remembered(&table, 0), None);
+    assert_eq!(remembered(&table, 3), Some(None));
+    check_asking_walks(&table, 0, state, "after a write");
+    assert_eq!(remembered(&table, 0), Some(Some(Value::T)));
+
+    let copy = table.clone();
+    assert_eq!(remembered(&copy, 0), None);
+
+    let plist = table.expose_properties_plist_at_char_pos(char_pos(0));
+    assert_eq!(remembered(&table, 0), Some(Some(Value::T)));
+    plist.cons_cdr().set_car(Value::NIL);
+    assert_eq!(remembered(&table, 0), None);
+    check_asking_walks(&table, 0, state, "after a write from outside");
+    check_asking_walks(&copy, 0, state, "copy after a write from outside");
+}
+
+#[test]
+fn a_write_through_a_copy_ends_the_memory_of_the_nodes() {
+    let (state, other) = (Value::symbol("walk-state"), Value::symbol("walk-other"));
+    let mut table = TextPropertyTable::new();
+    for run in 0..40 {
+        put_chars(&mut table, run, run + 1, state, Value::fixnum(run as i64));
+    }
+    let mut copy = table.clone();
+    check_asking_walks(&table, 0, state, "table");
+    check_asking_walks(&table, 0, other, "table");
+    check_asking_walks(&copy, 0, state, "copy");
+    copy.put_property_appending_new_in_char_range(char_range(5, 6), other, Value::T);
+    copy.put_property_appending_new_in_char_range(char_range(7, 8), state, Value::NIL);
+    for name in [state, other] {
+        check_asking_walks(&table, 0, name, "table after a write to the copy");
+        check_asking_walks(&copy, 0, name, "copy after its write");
+    }
+    assert_eq!(table.remembered_property(state), None);
+    assert!(copy.remembered_property(state).is_some());
+}
+
+#[test]
+fn nodes_forget_everything_before_a_number_is_used_again() {
+    let mut table = TextPropertyTable::new();
+    for run in 0..20 {
+        let value = Value::fixnum(run as i64);
+        put_chars(&mut table, run, run + 1, Value::symbol("walk-0"), value);
+    }
+    check_asking_walks(&table, 0, Value::symbol("walk-0"), "first");
+    let names = [
+        "walk-0", "walk-1", "walk-2", "walk-3", "walk-4", "walk-5", "walk-6",
+    ]
+    .map(Value::symbol);
+    let first = table.remembered_property(names[0]).unwrap().1;
+    for count in 1..=u16::MAX as usize + 1 {
+        let name = names[count % names.len()];
+        let (_, property) = table.remembered_property(name).unwrap();
+        if property == first {
+            assert_eq!(table.intervals.nodes[0].remembered(property), None);
+            check_asking_walks(&table, 0, name, "after the numbers ran out");
+            return;
+        }
+    }
+    panic!("the first number never came back");
+}
+
+#[test]
+fn asking_walks_match_the_plists_after_random_edits() {
+    let names = [
+        "face",
+        "walk-state",
+        "category",
+        "help-echo",
+        "syntax-table",
+    ]
+    .map(Value::symbol);
+    let mut rng = 0x5eed_u64;
+    for case in 0..60 {
+        let mut len = 200;
+        let mut tables = vec![random_table(&mut rng, len, 60)];
+        let mut plists = Vec::new();
+        for step in 0..60 {
+            let count = tables.len();
+            let which = lcg(&mut rng) as usize % count;
+            let a = lcg(&mut rng) as usize % len;
+            let b = (a + 1 + lcg(&mut rng) as usize % 12).min(len);
+            let name = names[lcg(&mut rng) as usize % names.len()];
+            let value = Value::fixnum((lcg(&mut rng) % 3) as i64);
+            let table = &mut tables[which];
+            match lcg(&mut rng) % 10 {
+                0 | 1 => {
+                    put_chars(table, a, b, name, value);
+                }
+                2 => {
+                    table.put_property_appending_new_in_char_range(char_range(a, b), name, value);
+                }
+                3 => {
+                    remove_chars(table, a, b, name);
+                }
+                4 => clear_chars(table, a, b),
+                5 if count == 1 => {
+                    insert_chars_at(table, a, 3);
+                    len += 3;
+                }
+                6 if count == 1 && len > 100 => {
+                    delete_char_range(table, a, b);
+                    len -= b - a;
+                }
+                7 => plists.push(table.expose_properties_plist_at_char_pos(char_pos(a))),
+                8 => {
+                    if let Some(plist) = plists.last().filter(|plist| plist.is_cons()) {
+                        if lcg(&mut rng) % 2 == 0 {
+                            plist.set_car(name);
+                        } else {
+                            plist.cons_cdr().set_car(value);
+                        }
+                    }
+                }
+                _ if count < 3 => {
+                    let copy = table.clone();
+                    tables.push(copy);
+                }
+                _ => {}
+            }
+            for (index, table) in tables.iter().enumerate() {
+                let name = names[lcg(&mut rng) as usize % names.len()];
+                let context = format!("case {case}, step {step}, table {index}");
+                check_asking_walks(table, a, name, &context);
+            }
+        }
+    }
 }

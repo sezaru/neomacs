@@ -4606,8 +4606,9 @@ impl Buffer {
                 .saturating_sub(LOOKBEHIND_CHARS)
                 .max(self.accessible_char_region().start().get());
             if start > floor {
-                self.text_props_for_each_interval_before_char_pos(
+                self.text_props_for_each_interval_before_char_pos_asking(
                     CharPos0::new(start),
+                    resolver.property(),
                     |before_start, before_end, plist| {
                         if before_end.get() != start
                             || before_start.get() >= start
@@ -5006,13 +5007,32 @@ impl Buffer {
             .text_props_for_each_interval_from_char_pos(pos.min(self.total_char_end_pos()), f)
     }
 
-    /// See `TextPropertyTable::for_each_interval_before_char_pos`.
-    pub fn text_props_for_each_interval_before_char_pos<F>(&self, pos: CharPos0, f: F)
-    where
+    /// See `TextPropertyTable::for_each_interval_from_char_pos_asking`.
+    pub fn text_props_for_each_interval_from_char_pos_asking<F>(
+        &self,
+        pos: CharPos0,
+        name: Value,
+        f: F,
+    ) where
         F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
     {
+        let pos = pos.min(self.total_char_end_pos());
         self.text
-            .text_props_for_each_interval_before_char_pos(pos.min(self.total_char_end_pos()), f)
+            .text_props_for_each_interval_from_char_pos_asking(pos, name, f)
+    }
+
+    /// See `TextPropertyTable::for_each_interval_before_char_pos_asking`.
+    pub fn text_props_for_each_interval_before_char_pos_asking<F>(
+        &self,
+        pos: CharPos0,
+        name: Value,
+        f: F,
+    ) where
+        F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
+    {
+        let pos = pos.min(self.total_char_end_pos());
+        self.text
+            .text_props_for_each_interval_before_char_pos_asking(pos, name, f)
     }
 
     pub fn text_props_next_interval_boundary_after_emacs_byte_pos(

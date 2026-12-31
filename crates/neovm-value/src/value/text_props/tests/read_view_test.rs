@@ -145,7 +145,7 @@ fn read_view_queries_preserve_nil_gaps_duplicates_tied_boundaries_and_eq_values(
     let heads = table
         .intervals
         .cursor_at(CharPos0::ZERO)
-        .map(|(_, _, node)| node.plist.bits())
+        .map(|(_, _, node)| node.plist().bits())
         .collect::<Vec<_>>();
     let mut roots = Vec::new();
     view.trace_roots(&mut roots);
@@ -434,7 +434,7 @@ fn read_view_fixed_seed_generated_layouts_match_all_table_queries() {
                 .next()
                 .unwrap()
                 .2
-                .plist
+                .plist()
                 .bits(),
             reordered.bits(),
             "the reordered plist must survive as an actual tied run boundary"

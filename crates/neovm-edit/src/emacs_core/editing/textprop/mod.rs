@@ -816,6 +816,10 @@ impl<'a> CharPropertyResolver<'a> {
         }
     }
 
+    pub(crate) fn property(&self) -> Value {
+        self.prop
+    }
+
     /// Whether run coalescing is sound for this snapshot: no aliases (they
     /// widen the watched-key set) and no `default-text-properties` fallback
     /// (a key-free INTERVAL resolves to the default while a GAP resolves to
@@ -3871,7 +3875,7 @@ pub fn builtin_next_single_property_change_in_state<'a, Vars: EditVariableRead<'
             len,
             limit,
             |pos| string_char_to_elisp_pos(s, pos),
-            |pos, f| table.for_each_interval_from_char_pos(pos, f),
+            |pos, f| table.for_each_interval_from_char_pos_asking(pos, prop, f),
         );
         return Ok(outcome.into_value(limit));
     }
@@ -3879,16 +3883,13 @@ pub fn builtin_next_single_property_change_in_state<'a, Vars: EditVariableRead<'
     let buf = buffers
         .get(buf_id)
         .ok_or_else(|| signal("error", vec![Value::string("Buffer does not exist")]))?;
-    let byte_pos = validate_buffer_property_point_emacs_byte_pos_raw(buf, pos, args[0])?;
-    let char_pos = buf.emacs_byte_pos_to_char_pos_clamped(byte_pos);
-    let buf_end = buf.emacs_byte_pos_to_char_pos_clamped(buf.accessible_emacs_byte_region().end());
     let outcome = walk_single_property_change(
         &resolver,
-        char_pos,
-        buf_end,
+        validate_buffer_property_point_char_pos_raw(buf, pos, args[0])?,
+        buf.point_max_char_pos(),
         limit,
         |pos| pos.to_lisp().as_i64(),
-        |pos, f| buf.text_props_for_each_interval_from_char_pos(pos, f),
+        |pos, f| buf.text_props_for_each_interval_from_char_pos_asking(pos, prop, f),
     );
     Ok(outcome.into_value(limit))
 }
@@ -4162,7 +4163,7 @@ fn walk_buffer_single_property_change(
         buffer_end,
         limit,
         |pos| pos.to_lisp().as_i64(),
-        |pos, f| buffer.text_props_for_each_interval_from_char_pos(pos, f),
+        |pos, f| buffer.text_props_for_each_interval_from_char_pos_asking(pos, resolver.prop, f),
     ))
 }
 
@@ -4351,7 +4352,7 @@ pub(crate) fn builtin_previous_single_property_change_in_state<'a, Vars: EditVar
             char_pos,
             limit,
             |pos| string_char_to_elisp_pos(s, pos),
-            |pos, f| table.for_each_interval_before_char_pos(pos, f),
+            |pos, f| table.for_each_interval_before_char_pos_asking(pos, prop, f),
         );
         return Ok(outcome.into_value(limit));
     }
@@ -4360,13 +4361,12 @@ pub(crate) fn builtin_previous_single_property_change_in_state<'a, Vars: EditVar
     let buf = buffers
         .get(buf_id)
         .ok_or_else(|| signal("error", vec![Value::string("Buffer does not exist")]))?;
-    let byte_pos = validate_buffer_property_point_emacs_byte_pos_raw(buf, pos, args[0])?;
     let outcome = walk_previous_single_property_change(
         &resolver,
-        buf.emacs_byte_pos_to_char_pos_clamped(byte_pos),
+        validate_buffer_property_point_char_pos_raw(buf, pos, args[0])?,
         Some(limit.unwrap_or_else(|| buf.point_min_lisp_char_pos().as_i64())),
         |pos| pos.to_lisp().as_i64(),
-        |pos, f| buf.text_props_for_each_interval_before_char_pos(pos, f),
+        |pos, f| buf.text_props_for_each_interval_before_char_pos_asking(pos, prop, f),
     );
     Ok(outcome.into_value(limit))
 }

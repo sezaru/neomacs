@@ -3853,15 +3853,34 @@ impl BufferText {
             .for_each_interval_from_char_pos(pos, f)
     }
 
-    /// See `TextPropertyTable::for_each_interval_before_char_pos`.
-    pub fn text_props_for_each_interval_before_char_pos<F>(&self, pos: CharPos0, f: F)
-    where
+    /// See `TextPropertyTable::for_each_interval_from_char_pos_asking`.
+    pub fn text_props_for_each_interval_from_char_pos_asking<F>(
+        &self,
+        pos: CharPos0,
+        name: Value,
+        f: F,
+    ) where
         F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
     {
         self.storage
             .borrow()
             .text_props
-            .for_each_interval_before_char_pos(pos, f)
+            .for_each_interval_from_char_pos_asking(pos, name, f)
+    }
+
+    /// See `TextPropertyTable::for_each_interval_before_char_pos_asking`.
+    pub fn text_props_for_each_interval_before_char_pos_asking<F>(
+        &self,
+        pos: CharPos0,
+        name: Value,
+        f: F,
+    ) where
+        F: FnMut(CharPos0, CharPos0, BorrowedIntervalPlist<'_>) -> bool,
+    {
+        self.storage
+            .borrow()
+            .text_props
+            .for_each_interval_before_char_pos_asking(pos, name, f)
     }
 
     pub(crate) fn text_props_next_interval_boundary_after_emacs_byte_pos(
