@@ -3095,6 +3095,29 @@ pub fn builtin_treesit_node_field_name_for_child(
         .map_or(Value::NIL, Value::string))
 }
 
+/// GNU `treesit_cursor_first_child_for_byte`. `ts_node_first_child_for_byte`
+/// gives up inside an invisible node whose children all end before the byte.
+fn first_child_beyond(
+    node: tree_sitter::Node<'_>,
+    byte: i64,
+    named: bool,
+) -> Option<tree_sitter::Node<'_>> {
+    let mut cursor = node.walk();
+    if cursor
+        .goto_first_child_for_byte(tree_byte_as_unsigned(byte))
+        .is_none()
+        && !cursor.goto_first_child()
+    {
+        return None;
+    }
+    while cursor.node().end_byte() as i64 <= byte || (named && !cursor.node().is_named()) {
+        if !cursor.goto_next_sibling() {
+            return None;
+        }
+    }
+    Some(cursor.node())
+}
+
 #[doc(hidden)]
 pub fn builtin_treesit_node_first_child_for_pos(
     eval: &mut super::eval::Context,
@@ -3116,17 +3139,13 @@ pub fn builtin_treesit_node_first_child_for_pos(
         .ok_or_else(|| node_buffer_killed_error(args[0]))?;
     let visible_start = parser_visible_start(parser).ok_or_else(|| node_outdated_error(args[0]))?;
     let byte = treesit_position_to_tree_byte(&eval.edit.buffers, buf, visible_start, args[1])?;
-    let byte = byte.max(0) as usize;
     let named = args.get(2).is_some_and(|value| !value.is_nil());
     let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
-    let child = if named {
-        node.first_named_child_for_byte(byte)
-    } else {
-        node.first_child_for_byte(byte)
-    };
-    Ok(child.map_or(Value::NIL, |child| {
-        make_node_value_for_parser(eval, handle.parser_id, child)
-    }))
+    Ok(
+        first_child_beyond(node, byte, named).map_or(Value::NIL, |child| {
+            make_node_value_for_parser(eval, handle.parser_id, child)
+        }),
+    )
 }
 
 #[doc(hidden)]

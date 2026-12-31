@@ -976,6 +976,30 @@ fn positions_are_relative_to_the_part_that_was_parsed() {
 }
 
 #[test]
+fn a_child_by_position_is_found_beside_an_error() {
+    let printed = printed_values(
+        ",}x\"",
+        &[
+            "(progn (setq ts-a (treesit-node-child (treesit-parser-root-node ts-p) 0))
+                    (list (treesit-node-type ts-a) (treesit-node-start ts-a)
+                          (treesit-node-end ts-a)))",
+            "(mapcar '(lambda (args)
+                       (setq ts-n (apply 'treesit-node-first-child-for-pos ts-a args))
+                       (and ts-n (list (treesit-node-type ts-n) (treesit-node-start ts-n)
+                                       (treesit-node-end ts-n))))
+                     '((1) (1 t) (2) (2 t) (3) (3 t) (4) (4 t) (5)))",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "(\"ERROR\" 1 5)",
+            "((\",\" 1 2) (\"ERROR\" 3 4) (\"}\" 2 3) (\"ERROR\" 3 4) (\"ERROR\" 3 4) (\"ERROR\" 3 4) (\"\\\"\" 4 5) nil nil)",
+        ]
+    );
+}
+
+#[test]
 fn lines_and_columns_are_counted_from_the_cache() {
     let cache = "(treesit--linecol-cache)";
     let printed = printed_values(
