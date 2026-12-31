@@ -32251,11 +32251,52 @@ fn layout_frame_rust_fills_empty_line_fringe_below_buffer_end() {
                 "empty-line filler rows must not be mode-line rows"
             );
             assert!(
-                row.glyphs.iter().all(|area| area.is_empty()),
-                "empty-line filler rows must be blank (no glyphs)"
+                glyphs_logical_text(&row.glyphs[1]).trim().is_empty(),
+                "empty-line rows must be blank"
             );
         }
     }
+}
+
+/// The number of rows above the first mark and the distance of two marks, less
+/// the height of a character.
+fn empty_line_marks(text: &str, line_spacing: u32) -> (f32, f32) {
+    let (mut eval, frame_id, _buffer, window) = incr_editing_frame(text, 640, 400);
+    realize_test_gui_frame(&mut eval, frame_id);
+    eval.eval_str(&format!(
+        "(setq indicate-empty-lines t line-spacing {line_spacing})"
+    ))
+    .expect("setup");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+    let state = engine.last_frame_display_state.as_ref().expect("state");
+    let rows: Vec<_> = state
+        .window_matrices
+        .iter()
+        .find(|entry| entry.window_id.get() == window.0 as i64)
+        .expect("window")
+        .matrix
+        .rows
+        .iter()
+        .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
+        .collect();
+    let marks: Vec<f32> = rows
+        .iter()
+        .filter(|row| row.left_fringe_bitmap.is_some())
+        .map(|row| row.pixel_y - rows[0].pixel_y)
+        .collect();
+    let pitch = marks[2] - marks[1];
+    (marks[0] / pitch, pitch - state.char_height)
+}
+
+#[test]
+fn empty_lines_are_marked_from_the_end_of_the_text() {
+    assert_eq!(empty_line_marks("", 0), (0.0, 0.0));
+    assert_eq!(empty_line_marks("a\nb", 0), (2.0, 0.0));
+    assert_eq!(empty_line_marks("a\nb\n", 0), (2.0, 0.0));
+    assert_eq!(empty_line_marks("a\n\nb\n\n", 0), (4.0, 0.0));
+    assert_eq!(empty_line_marks("a\nb\n  ", 0), (3.0, 0.0));
+    assert_eq!(empty_line_marks("a\nb\n", 7), (2.0, 7.0));
 }
 
 #[test]

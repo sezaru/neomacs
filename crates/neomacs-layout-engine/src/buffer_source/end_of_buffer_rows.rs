@@ -17,12 +17,12 @@ use crate::display_row::geometry::DisplayRowGeometryState;
 use crate::display_row::walk_state::{LineNumberFieldLayout, LineNumberTextPrefix};
 use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::{LayoutBufferView, resolve_fringe_indicator_bitmap_index};
-use crate::output::row_request::OutputRowLifecycleRequest;
+use crate::output::row_request::{DisplayWindowRowMutation, OutputRowLifecycleRequest};
 use crate::types::{DisplayLineNumbersMode, LayoutCharPos0, WindowParams};
 use crate::window_output::TextWindowOutputTarget;
 use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::glyph_matrix::{
-    FringeBitmapInfo, Glyph, GlyphArea, GlyphRow, NO_BUFFER_POSITION_CHARPOS,
+    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, NO_BUFFER_POSITION_CHARPOS,
 };
 use neovm_core::emacs_core::intern::intern;
 use neovm_core::emacs_core::{Context, Value};
@@ -112,6 +112,8 @@ pub(crate) struct EndOfBufferRowsFillRequest<'a> {
     text_height: f32,
     /// Per-row height to advance by (the window's default line height).
     char_height: f32,
+    /// Line spacing below each of them, as below the lines of the text.
+    line_spacing: f32,
     /// Per-row ascent for the synthetic rows.
     char_ascent: f32,
     /// Whether this window is a minibuffer (GNU never indicates empty lines in
@@ -150,6 +152,7 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
             text_y,
             text_height,
             char_height,
+            line_spacing: params.extra_line_spacing.max(0.0),
             char_ascent,
             is_minibuffer: params.kind.is_minibuffer(),
             zv: params.accessible_end_charpos(),
@@ -172,6 +175,7 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
             text_y: 0.0,
             text_height: 200.0,
             char_height: 20.0,
+            line_spacing: 0.0,
             char_ascent: 16.0,
             is_minibuffer,
             zv: LayoutCharPos0::new(0),
@@ -305,9 +309,21 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
             if !existing.enabled || existing.role != GlyphRowRole::Text {
                 break;
             }
-            let existing_height = existing.height_px.max(char_height);
+            let ends_blank = existing.ends_at_zv && is_blank(existing);
+            let spacing = if ends_blank && existing.line_spacing_px == 0.0 {
+                self.line_spacing
+            } else {
+                0.0
+            };
+            let existing_height = existing.height_px.max(char_height) + spacing;
             let existing_bottom = window_y + existing.pixel_y + existing_height;
             y = y.max(existing_bottom);
+            if ends_blank && let (Some(side), Some(info)) = (fringe_side, fringe_info) {
+                output.builder().apply_current_window_row_mutation(
+                    display_row_index,
+                    MarkEmptyLine { side, info },
+                );
+            }
             row += 1;
         }
 
@@ -329,19 +345,14 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
             glyph_row.start_charpos = zv;
             glyph_row.end_charpos = zv;
             glyph_row.pixel_y = y - window_y;
-            glyph_row.height_px = char_height;
+            glyph_row.height_px = char_height + self.line_spacing;
+            glyph_row.line_spacing_px = self.line_spacing;
             glyph_row.ascent_px = ascent;
             if let Some(prefix) = &text_prefix_glyphs {
                 glyph_row.glyphs[GlyphArea::Text.index()].splice(0..0, prefix.iter().cloned());
             }
-            match (fringe_side, fringe_info) {
-                (Some(EmptyLineFringeSide::Left), Some(info)) => {
-                    glyph_row.left_fringe_bitmap = Some(info);
-                }
-                (Some(EmptyLineFringeSide::Right), Some(info)) => {
-                    glyph_row.right_fringe_bitmap = Some(info);
-                }
-                _ => {}
+            if let (Some(side), Some(info)) = (fringe_side, fringe_info) {
+                MarkEmptyLine { side, info }.mark(&mut glyph_row);
             }
 
             output
@@ -355,7 +366,7 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
 
             installed += 1;
             row += 1;
-            y += char_height;
+            y += char_height + self.line_spacing;
         }
         installed
     }
@@ -365,6 +376,43 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
 enum EmptyLineFringeSide {
     Left,
     Right,
+}
+
+/// GNU `row_text_area_empty`: nothing but the space of the line number.
+fn is_blank(row: &GlyphRow) -> bool {
+    row.glyphs[GlyphArea::Text.index()]
+        .iter()
+        .all(|glyph| match glyph.provenance {
+            GlyphProvenance::Buffer { charpos } => charpos == NO_BUFFER_POSITION_CHARPOS,
+            GlyphProvenance::Str { .. } | GlyphProvenance::LeftTruncation => false,
+            GlyphProvenance::LineEnd
+            | GlyphProvenance::Mark
+            | GlyphProvenance::EmptyLineNewline { .. } => true,
+        })
+}
+
+#[derive(Clone, Copy)]
+struct MarkEmptyLine {
+    side: EmptyLineFringeSide,
+    info: FringeBitmapInfo,
+}
+
+impl MarkEmptyLine {
+    fn mark(self, row: &mut GlyphRow) {
+        let bitmap = match self.side {
+            EmptyLineFringeSide::Left => &mut row.left_fringe_bitmap,
+            EmptyLineFringeSide::Right => &mut row.right_fringe_bitmap,
+        };
+        bitmap.get_or_insert(self.info);
+    }
+}
+
+impl DisplayWindowRowMutation for MarkEmptyLine {
+    type Output = ();
+
+    fn apply(self, row: &mut GlyphRow, _matrix_cols: usize) {
+        self.mark(row);
+    }
 }
 
 #[cfg(test)]
