@@ -37,6 +37,10 @@ mod window_configuration_redisplay;
 #[path = "tests/window_configuration_killed_buffer_test.rs"]
 mod window_configuration_killed_buffer_tests;
 
+#[cfg(test)]
+#[path = "tests/deleted_window_lifetime_test.rs"]
+mod deleted_window_lifetime_tests;
+
 fn expect_optional_live_frame_designator(
     value: &Value,
     eval: &crate::emacs_core::eval::Context,
@@ -1377,15 +1381,26 @@ pub(crate) fn set_window_configuration_with_options(
             saved.clone_for_restore(&mut buffer_view)
         };
         let live_current_buffer_point = prelude.live_current_buffer_point;
-        // The copy's markers are new objects that only this Rust value holds,
-        // and Lisp runs before the tree is installed: root them too.
-        eval.push_specpdl_root(window_configuration_snapshot_roots(&snapshot));
-        let live_parameters = eval
+        let mut current_parameters = eval
             .frame_manager()
             .get(snapshot.frame_id)
             .map(collect_frame_window_parameters)
             .unwrap_or_default();
-        merge_snapshot_window_parameters(&mut snapshot, &live_parameters, symbol_mode);
+        for window in snapshot.tree.nodes() {
+            if let Some(parameters) = eval
+                .frame_manager()
+                .deleted_window_parameters
+                .get(&window.id())
+            {
+                current_parameters
+                    .entry(window.id())
+                    .or_insert_with(|| parameters.clone());
+            }
+        }
+        merge_snapshot_window_parameters(&mut snapshot, &current_parameters, symbol_mode);
+        // The copy's markers are new objects that only this Rust value holds,
+        // and Lisp runs before the tree is installed: root them too.
+        eval.push_specpdl_root(window_configuration_snapshot_roots(&snapshot));
         let killed_buffer_policy = KilledBufferWindowPolicy::read(eval);
         // GNU restores the tree only on a live frame (`src/window.c:7743`).
         // On a dead one no window gets a buffer, so none is reported to the
@@ -1412,6 +1427,8 @@ pub(crate) fn set_window_configuration_with_options(
         // GNU fset_redisplay precedes restoring the window tree.
         eval.gnu_mark_frame_redisplay(snapshot.frame_id);
         unshow_frame_root_buffers(eval, snapshot.frame_id);
+        eval.frame_manager_mut()
+            .note_replaced_windows(snapshot.frame_id, &snapshot.tree);
         if let Some(frame) = eval.frame_manager_mut().get_mut(snapshot.frame_id) {
             // GNU set-window-configuration disconnects/reconnects root-tree
             // leaves through wset_buffer; adjust_window_count invalidates their

@@ -1979,6 +1979,10 @@ pub trait DisplayFrameManagerExt {
 
     fn window_restore_change_record(&self, window_id: WindowId) -> Option<DeletedWindowRecord>;
 
+    /// Record which windows of a frame are deleted and which come back when
+    /// TREE takes the place of its windows.
+    fn note_replaced_windows(&mut self, frame_id: FrameId, tree: &WindowTree);
+
     fn any_window_frame_id(&self, window_id: WindowId) -> Option<FrameId>;
 
     fn is_window_object_id(&self, window_id: WindowId) -> bool;
@@ -3070,6 +3074,27 @@ impl DisplayFrameManagerExt for FrameManager {
                 Self::deletion_record(self.find_valid_window_frame_id(window_id), Some(window))
             })
             .or_else(|| self.deleted_windows.get(&window_id).copied())
+    }
+
+    fn note_replaced_windows(&mut self, frame_id: FrameId, tree: &WindowTree) {
+        let Some(frame) = self.frames.get(&frame_id) else {
+            return;
+        };
+        let shown = frame.tree();
+        for id in shown.subtree_ids(shown.root_id()) {
+            if tree.find(id).is_none()
+                && let Some(window) = shown.find(id)
+            {
+                self.deleted_windows
+                    .insert(id, Self::deletion_record(Some(frame_id), Some(window)));
+                self.deleted_window_parameters
+                    .insert(id, window.parameters().clone());
+            }
+        }
+        for window in tree.nodes() {
+            self.deleted_windows.remove(&window.id());
+            self.deleted_window_parameters.remove(&window.id());
+        }
     }
 
     fn any_window_frame_id(&self, window_id: WindowId) -> Option<FrameId> {
