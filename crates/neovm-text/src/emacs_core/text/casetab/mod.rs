@@ -361,8 +361,9 @@ pub enum CaseMap {
     Canon,
 }
 
-/// Call-local case-table projection. Standard Unicode and installed tables
-/// are distinct modes: a missing entry in an installed table means identity,
+/// Call-local case-table projection. The untouched standard table is the
+/// compiled Unicode mapping, any other one is read as it is: a missing entry
+/// in an installed table means identity,
 /// never fallback to Unicode (GNU buffer.h:1649-1663). Installed heap handles
 /// remain on the mutator that resolved them; no shared cache is added.
 #[derive(Clone, Copy, Debug)]
@@ -418,7 +419,7 @@ impl CaseTableOverride {
         Self::Standard(mode)
     }
 
-    /// True when a non-standard case table is installed.
+    /// True when the casing comes from a case table that Lisp made or changed.
     #[doc(hidden)]
     pub fn is_custom(&self) -> bool {
         matches!(self, Self::Installed(_))
@@ -450,7 +451,9 @@ impl CaseTableOverride {
             return Self::Standard(mode);
         }
         let standard = STANDARD_CASE_TABLE_OBJECT.with(|slot| *slot.borrow());
-        if standard.is_some_and(|s| s.bits() == table.bits()) {
+        if standard.is_some_and(|s| s.bits() == table.bits())
+            && !neovm_value::chartab::case_table_written()
+        {
             return Self::Standard(mode);
         }
         if !is_case_table_with_symbols(&table, mode) {

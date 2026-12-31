@@ -1888,7 +1888,7 @@ fn folded_search_equals_a_comparison_at_each_character() {
 #[test]
 fn char_equal_folds_through_the_downcase_table() {
     crate::test_utils::init_test_tracing();
-    let mut eval = crate::test_utils::new_context();
+    let mut eval = crate::test_utils::runtime_startup_context();
     let result = eval
         .eval_str(
             "(progn

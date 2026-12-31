@@ -4701,6 +4701,7 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
     );
     eval.obarray_mut()
         .set_symbol_value("case-fold-search", Value::T);
+    let mut full = crate::test_utils::runtime_startup_context();
     for (left, right, equal) in [
         ('@', '`', false),
         ('[', '{', false),
@@ -4711,7 +4712,7 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
         ('\u{3a3}', '\u{3c2}', false),
     ] {
         let args = [Value::fixnum(left as i64), Value::fixnum(right as i64)];
-        let found = builtin_char_equal(&mut eval, &args).unwrap();
+        let found = builtin_char_equal(&mut full, &args).unwrap();
         assert_eq!(found.is_truthy(), equal, "{left} {right}");
     }
 

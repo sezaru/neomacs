@@ -62,6 +62,7 @@ pub fn builtin_set_standard_case_table(ctx: &mut Context, args: &[Value]) -> Eva
     ctx.green_set_standard_case_table(args[0]);
     cache_standard_case_table_heap(ctx.tagged_heap().tagged_heap_identity());
     let table = args[0];
+    neovm_value::chartab::note_case_table_write();
     ensure_case_table_derived_slots_with_symbols(table, mode)?;
     ctx.store_variable(standard_case_table_object_symbol_id(), table);
     Ok(table)
@@ -137,12 +138,10 @@ pub fn case_table_override_for_current_buffer(
     }
     let standard = ensure_standard_case_table_for_context(ctx, mode)?;
     let table = current_case_table_for_context(ctx, mode)?;
-    // The standard table's explicit entries already match the hardwired
-    // ASCII path; skip the override entirely so we stay byte-identical.
-    if table.bits() == standard.bits() {
+    if table.bits() == standard.bits() && !neovm_value::chartab::case_table_written() {
         return Ok(CaseTableOverride::standard_with_symbols(mode));
     }
-    // A custom table is installed: make sure the up/canon subsidiary tables
+    // Lisp made or changed this table: make sure the up/canon subsidiary tables
     // exist (GNU `set_case_table` recomputes them lazily via extras[1] nil).
     ensure_case_table_derived_slots_with_symbols(table, mode)?;
     Ok(CaseTableOverride::from_installed_tables(

@@ -288,7 +288,7 @@ fn custom_case_table_makes_char_equal_case_fold() {
 fn standard_case_table_path_is_byte_identical() {
     crate::test_utils::init_test_tracing();
     // Without a custom table, the default Unicode path must be unchanged.
-    let mut ev = crate::test_utils::new_context();
+    let mut ev = crate::test_utils::runtime_startup_context();
     let up = neovm_eval::emacs_core::builtins::builtin_upcase_in_state_1(&mut ev, Value::char('z'))
         .unwrap();
     assert_eq!(up.as_int(), Some('Z' as i64));
@@ -349,6 +349,36 @@ fn the_standard_case_tables_and_replace_match_case_answer_like_gnu() {
     assert_eq!(
         result,
         "OK (97 97 65 49 113 81 113 233 201 969 1 t 2 \"Bye There and BYE THERE and bye there and Zoé\")"
+    );
+}
+
+#[test]
+fn casing_follows_changes_of_the_standard_case_table() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let result = crate::emacs_core::format_eval_result(&ev.eval_str(
+        r#"(let* ((down (standard-case-table))
+                  (up (char-table-extra-slot down 0))
+                  (text (lambda (f)
+                          (erase-buffer)
+                          (insert "éiı I İ istanbul")
+                          (funcall f 1 (point-max))
+                          (buffer-string))))
+             (aset down ?I ?ı)
+             (aset down ?İ ?i)
+             (aset up ?ı ?I)
+             (aset up ?i ?İ)
+             (set-char-table-extra-slot down 1 nil)
+             (set-char-table-extra-slot down 2 nil)
+             (list (upcase "éiı") (downcase "ÉIİ") (capitalize "istanbul ılık")
+                   (upcase ?i) (downcase ?I) (char-equal ?i ?İ) (char-equal ?i ?I)
+                   (funcall text #'upcase-region)
+                   (funcall text #'downcase-region)
+                   (funcall text #'capitalize-region)))"#,
+    ));
+    assert_eq!(
+        result,
+        r#"OK ("ÉİI" "éıi̇" "Istanbul Ilık" 304 305 t nil "ÉİI I İ İSTANBUL" "éiı ı i̇ istanbul" "Éiı I İ Istanbul")"#
     );
 }
 

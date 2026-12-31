@@ -659,7 +659,10 @@ pub(crate) fn casify_text_with_extents(
                 CharacterCaseAction::Unchanged => code,
             });
             expanded = true;
-        } else if multibyte && let Some(ch) = char::from_u32(code) {
+        } else if multibyte
+            && (code >= 0x80 || matches!(char_action, CharacterCaseAction::Title))
+            && let Some(ch) = char::from_u32(code)
+        {
             match char_action {
                 CharacterCaseAction::Up => {
                     let upper = ch.to_uppercase();

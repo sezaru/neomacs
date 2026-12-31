@@ -435,9 +435,31 @@ pub fn layout_reads_purpose(purpose: Value) -> bool {
 #[doc(hidden)]
 pub fn note_char_table_write(table: &Value) {
     match table.as_char_table_obj() {
-        Some(obj) => bump_char_table_write_tick_for(obj.purpose.get()),
+        Some(obj) => {
+            let purpose = obj.purpose.get();
+            if purpose.as_symbol_id(SymbolMode::Bare) == Some(case_table_sym_id()) {
+                note_case_table_write();
+            }
+            bump_char_table_write_tick_for(purpose);
+        }
         None => bump_char_table_write_tick(),
     }
+}
+static CASE_TABLE_WRITTEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+fn case_table_sym_id() -> SymId {
+    static ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| intern("case-table"))
+}
+/// Whether this process wrote to a case table. Until then the standard case
+/// table is the dumped one, which agrees with the compiled Unicode mapping.
+#[doc(hidden)]
+pub fn case_table_written() -> bool {
+    CASE_TABLE_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[doc(hidden)]
+pub fn note_case_table_write() {
+    CASE_TABLE_WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 /// The retired in-band tags (P3.2 L0.8) as the JIT's inline `aref` used to
 /// compare them: the `--char-table--` and `--bool-vector--` symbols' bits,
