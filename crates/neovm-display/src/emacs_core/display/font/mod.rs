@@ -5769,6 +5769,9 @@ enum CompositionFontPassState {
 /// buffer, overlays or faces changed since.
 struct DisplayCompositionFontMemo {
     state: CompositionFontPassState,
+    /// The window that is laid out, when that is known: text can be measured
+    /// for a window that shows another buffer.
+    window: Option<WindowId>,
 }
 
 impl neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontMemo
@@ -5778,6 +5781,7 @@ impl neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontMemo
         &mut self,
         eval: &mut neovm_eval::emacs_core::eval::Context,
         pos: i64,
+        instead: Option<neovm_value::emacs_char::EmacsChar>,
     ) -> Option<Value> {
         let state = std::mem::replace(&mut self.state, CompositionFontPassState::Armed);
         let mut active_cache = match state {
@@ -5793,13 +5797,13 @@ impl neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontMemo
                 if still_valid {
                     Some(cache)
                 } else {
-                    build_composition_font_pass_cache(eval)
+                    build_composition_font_pass_cache(eval, self.window)
                 }
             }
-            CompositionFontPassState::Armed => build_composition_font_pass_cache(eval),
+            CompositionFontPassState::Armed => build_composition_font_pass_cache(eval, self.window),
         };
         let result = match active_cache.as_deref_mut() {
-            Some(cache) => composition_font_or_frame_at_with_pass(eval, pos, cache),
+            Some(cache) => composition_font_or_frame_at_with_pass(eval, pos, instead, cache),
             None => None,
         };
         self.state = match active_cache {
@@ -5818,12 +5822,15 @@ impl neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontMemo
 
 /// A fresh composition font pass for one layout window's automatic-composition
 /// resolution, to thread through
-/// `resolve_automatic_composition_gstrings_in_buffer`.
-pub fn composition_font_pass()
--> neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontPass {
+/// `resolve_automatic_composition_gstrings_in_buffer`. WINDOW is the window
+/// laid out; nil means the one that shows the current buffer.
+pub fn composition_font_pass(
+    window: Option<WindowId>,
+) -> neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontPass {
     neovm_eval::emacs_core::eval::display_query_hooks::CompositionFontPass::new(Box::new(
         DisplayCompositionFontMemo {
             state: CompositionFontPassState::Armed,
+            window,
         },
     ))
 }
@@ -5844,17 +5851,22 @@ fn composition_mode_allowed(eval: &mut neovm_eval::emacs_core::eval::Context) ->
 
 fn build_composition_font_pass_cache(
     eval: &mut neovm_eval::emacs_core::eval::Context,
+    window: Option<WindowId>,
 ) -> Option<Box<CompositionFontPassCache>> {
     if !composition_mode_allowed(eval) {
         return None;
     }
     let current_buffer_id = eval.edit.buffers.current_buffer_id()?;
-    let window = super::window_cmds::builtin_get_buffer_window(
-        eval,
-        &[Value::make_buffer(current_buffer_id)],
-    )
-    .ok()?;
-    let window_id = window.as_window_id().map(crate::window::WindowId)?;
+    let window_id = match window {
+        Some(window) => window,
+        None => super::window_cmds::builtin_get_buffer_window(
+            eval,
+            &[Value::make_buffer(current_buffer_id)],
+        )
+        .ok()?
+        .as_window_id()
+        .map(crate::window::WindowId)?,
+    };
     let frame_id = eval.frame_manager().find_window_frame_id(window_id)?;
     let has_window_system = eval
         .frame_manager()
@@ -5920,6 +5932,7 @@ fn build_composition_font_pass_cache(
 fn composition_font_or_frame_at_with_pass(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     pos: i64,
+    instead: Option<neovm_value::emacs_char::EmacsChar>,
     cache: &mut CompositionFontPassCache,
 ) -> Option<Value> {
     if !cache.has_window_system {
@@ -5935,9 +5948,12 @@ fn composition_font_or_frame_at_with_pass(
             return None;
         }
         let bytepos = buffer.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos));
-        let character = buffer
-            .char_code_at_emacs_byte_pos(bytepos)
-            .and_then(neovm_value::emacs_char::EmacsChar::from_code)?;
+        let character = match instead {
+            Some(character) => character,
+            None => buffer
+                .char_code_at_emacs_byte_pos(bytepos)
+                .and_then(neovm_value::emacs_char::EmacsChar::from_code)?,
+        };
         let face_key = if !cache.overlays_empty {
             None
         } else if cache.no_text_face_props {
@@ -6091,6 +6107,7 @@ pub(crate) fn composition_font_or_frame_at(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     pos: i64,
     string: Value,
+    instead: Option<neovm_value::emacs_char::EmacsChar>,
 ) -> Option<Value> {
     if !composition_mode_allowed(eval) {
         return None;
@@ -6147,7 +6164,14 @@ pub(crate) fn composition_font_or_frame_at(
                 preferred_charset_from_char_property(eval, char_pos as i64, string);
             (face, preferred_charset)
         };
-        let result = resolve_font_match(eval, frame_id, character, &face, None, preferred_charset);
+        let result = resolve_font_match(
+            eval,
+            frame_id,
+            instead.unwrap_or(character),
+            &face,
+            None,
+            preferred_charset,
+        );
         let matched = resolved_or_deferred_quit(eval, result)?;
         return Some(realized_face_font_object(eval, frame_id, &face, &matched));
     }
@@ -6162,9 +6186,12 @@ pub(crate) fn composition_font_or_frame_at(
             return None;
         }
         let bytepos = buffer.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(pos));
-        let character = buffer
-            .char_code_at_emacs_byte_pos(bytepos)
-            .and_then(neovm_value::emacs_char::EmacsChar::from_code)?;
+        let character = match instead {
+            Some(character) => character,
+            None => buffer
+                .char_code_at_emacs_byte_pos(bytepos)
+                .and_then(neovm_value::emacs_char::EmacsChar::from_code)?,
+        };
         let face = resolved_face_at_buffer_byte(eval, &face_view, buffer, bytepos);
         let preferred_charset = preferred_charset_from_char_property(eval, pos, Value::NIL);
         (character, face, preferred_charset)

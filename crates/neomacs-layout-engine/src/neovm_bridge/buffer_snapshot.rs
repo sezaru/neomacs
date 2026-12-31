@@ -2440,37 +2440,6 @@ impl LayoutBufferView for LayoutBufferSnapshot {
     }
 }
 
-/// GNU `composition_gstring_width` over a whole gstring: the sum of the
-/// glyph WIDTH slots, using WADJUST when the glyph carries an adjustment
-/// vector (`compose-gstring-for-graphic`'s lone-mark branch stores one).
-///
-/// `None` for a terminal gstring (no font object): its slots are character
-/// cells, and the terminal walk keeps its own `terminal.width_cols`.
-fn gstring_pixel_advance(gstring: Value) -> Option<f32> {
-    let slots = gstring.as_vector_data()?;
-    let header_value = slots.first()?;
-    let header = header_value.as_vector_data()?;
-    if !header.first().is_some_and(|font| font.is_font_object()) {
-        return None;
-    }
-    let mut total: i64 = 0;
-    let mut glyphs = 0usize;
-    for slot in slots.iter().skip(2) {
-        let Some(glyph) = slot.as_vector_data() else {
-            break;
-        };
-        let adjustment = glyph
-            .get(9)
-            .and_then(|value| value.as_vector_data()?.get(2))
-            .and_then(|value| value.as_int());
-        total += adjustment
-            .or_else(|| glyph.get(4).and_then(|value| value.as_int()))
-            .unwrap_or(0);
-        glyphs += 1;
-    }
-    (glyphs > 0).then(|| total.max(0) as f32)
-}
-
 impl LayoutBufferSnapshot {
     /// Start positions of every automatic-composition span this snapshot
     /// captured, ascending. The leaf's post-walk coverage check uses them to
@@ -2533,6 +2502,7 @@ impl LayoutBufferSnapshot {
     pub(crate) fn resolve_automatic_composition_advances(
         &mut self,
         evaluator: &mut neovm_core::emacs_core::eval::Context,
+        window_id: neovm_core::window::WindowId,
         buffer_id: neovm_core::buffer::BufferId,
         resolve: std::ops::Range<usize>,
         seeded: &FxHashMap<(usize, usize), AutomaticCompositionResolution>,
@@ -2578,7 +2548,7 @@ impl LayoutBufferSnapshot {
             let mut accepted_by_start: FxHashMap<usize, AutomaticCompositionResolution> =
                 FxHashMap::default();
             let _ = evaluator.with_current_buffer_scope(buffer_id, |eval| {
-                let mut font_pass = neovm_core::emacs_core::font::composition_font_pass();
+                let mut font_pass = neovm_core::emacs_core::font::composition_font_pass(Some(window_id));
                 neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
                     eval,
                     &mut font_pass,
@@ -2596,7 +2566,7 @@ impl LayoutBufferSnapshot {
                         // branch). The next layout's search then hits
                         // `composition_get_gstring`'s cache and skips the rule.
                         let gstring = eval.composition_gstring_put_cache(gstring);
-                        let outcome = match gstring_pixel_advance(gstring) {
+                        let outcome = match neovm_core::emacs_core::composite::composition_gstring_pixel_width(gstring) {
                             Some(width) => {
                                 advances.insert(start, width);
                                 AutomaticCompositionResolution::Accepted(width)

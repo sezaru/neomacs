@@ -22,6 +22,7 @@ use neovm_edit::emacs_core::display_metrics::{
     InvisibleRunContext, LineWrap, MeasuredMotion, MotionEngine, MotionRequest, WindowId,
 };
 use neovm_value::display_vocab::{FrameId, Invisibility};
+use neovm_value::emacs_char::EmacsChar;
 
 /// A display-policy selector evaluated at a redisplay boundary.
 pub(crate) type DisplayFlagQuery = fn() -> bool;
@@ -64,7 +65,8 @@ pub(crate) type InvisibleStatusQuery = fn(&mut Context, Value) -> Result<Invisib
 pub(crate) type InvisibleSourceRunEndQuery =
     fn(&mut Context, BufferId, usize, InvisibleRunContext) -> Result<Option<usize>, Flow>;
 /// GNU `autocmp_chars`'s native font/frame lookup (without invoking Lisp `font-at`).
-pub(crate) type CompositionFontOrFrameAt = fn(&mut Context, i64, Value) -> Option<Value>;
+pub(crate) type CompositionFontOrFrameAt =
+    fn(&mut Context, i64, Value, Option<EmacsChar>) -> Option<Value>;
 /// Build the font object for what `open-font` opened, in the calling
 /// thread's heap (the display layer owns the font-object pipeline).
 pub(crate) type FontObjectFromOpened = fn(&OpenedFontEntity) -> Value;
@@ -437,8 +439,9 @@ pub(crate) fn composition_font_or_frame_at(
     eval: &mut Context,
     pos: i64,
     string: Value,
+    instead: Option<EmacsChar>,
 ) -> Option<Value> {
-    (installed_window_hooks().composition_font_or_frame_at())(eval, pos, string)
+    (installed_window_hooks().composition_font_or_frame_at())(eval, pos, string, instead)
 }
 
 /// The display layer's memo for one automatic-composition resolution pass:
@@ -449,8 +452,14 @@ pub(crate) fn composition_font_or_frame_at(
 /// [`composition_font_or_frame_at`] for the same state.
 pub trait CompositionFontMemo {
     /// GNU `autocmp_chars`'s font object (GUI frame) or frame (non-window
-    /// frame) for current-buffer position POS.
-    fn font_or_frame_at(&mut self, eval: &mut Context, pos: i64) -> Option<Value>;
+    /// frame) for current-buffer position POS, or for the character INSTEAD
+    /// with the face at POS.
+    fn font_or_frame_at(
+        &mut self,
+        eval: &mut Context,
+        pos: i64,
+        instead: Option<EmacsChar>,
+    ) -> Option<Value>;
 
     /// Lisp is about to run (`auto-composition-function`): drop every fact it
     /// could change.
@@ -472,8 +481,13 @@ impl CompositionFontPass {
         Self { memo }
     }
 
-    pub(crate) fn font_or_frame_at(&mut self, eval: &mut Context, pos: i64) -> Option<Value> {
-        self.memo.font_or_frame_at(eval, pos)
+    pub(crate) fn font_or_frame_at(
+        &mut self,
+        eval: &mut Context,
+        pos: i64,
+        instead: Option<EmacsChar>,
+    ) -> Option<Value> {
+        self.memo.font_or_frame_at(eval, pos, instead)
     }
 
     pub(crate) fn invalidate(&mut self) {

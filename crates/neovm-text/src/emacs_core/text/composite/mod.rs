@@ -8,6 +8,7 @@ use super::chartable::make_char_table_value;
 use crate::emacs_core::text_host::TextHost;
 use neomacs_display_protocol::glyph_matrix::{TerminalComposition, TerminalCompositionCell};
 use neovm_edit::buffer::{CharLen, CharPos0, CharRange, EmacsByteRange};
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_args_range, expect_max_args};
@@ -1129,7 +1130,7 @@ impl AutomaticCompositionRules {
         pos: usize,
         limit: Option<i64>,
         head: usize,
-        shape: &mut dyn FnMut(usize, usize, Value) -> Option<Value>,
+        shape: &mut dyn FnMut(usize, usize, u32, Value) -> Option<Value>,
     ) -> Option<(usize, usize, Value)> {
         if text.is_empty() || head > pos {
             return None;
@@ -1263,7 +1264,8 @@ impl AutomaticCompositionRules {
                         // GNU passes the matched rule's FUNC to
                         // `auto-composition-function` as its first
                         // argument (`autocmp_chars`, src/composite.c).
-                        let Some(gstring) = shape(start, end, fields.at(2)) else {
+                        let code = trigger.char_at(text) as u32;
+                        let Some(gstring) = shape(start, end, code, fields.at(2)) else {
                             continue;
                         };
                         last = Some((start, end, gstring));
@@ -1648,9 +1650,12 @@ fn char_composable_p(ch: char) -> bool {
 /// composition when `auto-composition-mode` is a string equal to the selected
 /// terminal's `tty-type`; that check runs in
 /// `TextHost::composition_font_or_frame_at` where terminal state lives.
-fn automatic_composition_enabled<H: TextHost>(ctx: &H, multibyte: bool) -> bool {
+///
+/// Text that is laid out for a window counts as displayed there, also when
+/// the window shows another buffer (`buffer-text-pixel-size`).
+fn automatic_composition_enabled<H: TextHost>(ctx: &H, multibyte: bool, laid_out: bool) -> bool {
     multibyte
-        && ctx.current_buffer_is_displayed()
+        && (laid_out || ctx.current_buffer_is_displayed())
         && !ctx
             .visible_variable_value_or_nil(neovm_value::intern::intern("auto-composition-mode"))
             .is_nil()
@@ -1669,6 +1674,36 @@ enum GstringCacheProbe {
     Unavailable,
 }
 
+/// The character whose font GNU `font_range` (src/font.c) takes for a
+/// composition that TRIGGER began, when that is not the first one: an emoji,
+/// or a character that asks for one, gives the whole composition the font for
+/// emoji.
+fn emoji_font_character<H: TextHost>(ctx: &H, trigger: u32) -> Option<EmacsChar> {
+    let value = |name| ctx.visible_variable_value_or_nil(neovm_value::intern::intern(name));
+    let emoji = Value::symbol("emoji");
+    let script = super::chartable::ct_lookup_with_symbols(
+        &value("char-script-table"),
+        i64::from(trigger),
+        neovm_value::tagged::SymbolMode::Bare,
+    );
+    let trigger = Value::fixnum(i64::from(trigger));
+    if !script.is_ok_and(|script| script == emoji)
+        && !neovm_value::value::list_iter(value("auto-composition-emoji-eligible-codepoints"))
+            .any(|code| code == trigger)
+    {
+        return None;
+    }
+    let characters = neovm_value::value::list_iter(value("script-representative-chars"))
+        .find(|entry| entry.is_cons() && entry.cons_car() == emoji)?
+        .cons_cdr();
+    let character = if characters.is_cons() {
+        characters.cons_car()
+    } else {
+        characters.as_vector_data()?.first()?
+    };
+    EmacsChar::from_code(u32::try_from(character.as_fixnum()?).ok()?)
+}
+
 /// Probe the shaped-gstring cache without allocating or filling `gstring_work`
 /// twice on a cache miss, matching GNU `autocmp_chars`'s cache-hit fast path
 /// (`src/composite.c:929-973`).
@@ -1677,9 +1712,11 @@ fn probe_cached_composition_gstring<H: TextHost>(
     pass: Option<&mut H::CompositionFontPass>,
     start: i64,
     end: i64,
+    trigger: u32,
     string: Value,
 ) -> GstringCacheProbe {
-    let Some(font) = ctx.composition_font_or_frame_at(pass, start, string) else {
+    let instead = emoji_font_character(ctx, trigger);
+    let Some(font) = ctx.composition_font_or_frame_at(pass, start, string, instead) else {
         return GstringCacheProbe::Unavailable;
     };
     let Ok(codes) = extract_gstring_codes(ctx, Value::fixnum(start), Value::fixnum(end), string)
@@ -1716,11 +1753,18 @@ fn shape_composition_gstring<H: TextHost>(
     mut pass: Option<&mut H::CompositionFontPass>,
     start: i64,
     end: i64,
+    trigger: u32,
     func: Value,
     string: Value,
 ) -> Option<Value> {
-    let font = match probe_cached_composition_gstring(ctx, pass.as_deref_mut(), start, end, string)
-    {
+    let font = match probe_cached_composition_gstring(
+        ctx,
+        pass.as_deref_mut(),
+        start,
+        end,
+        trigger,
+        string,
+    ) {
         GstringCacheProbe::Hit(gstring) => return Some(gstring),
         GstringCacheProbe::Unavailable => return None,
         GstringCacheProbe::NeedsLisp(font) => font,
@@ -1783,7 +1827,7 @@ fn find_automatic_composition_in_string<H: TextHost>(
     pos: usize,
     limit: i64,
 ) -> Option<(i64, i64, Value)> {
-    if !automatic_composition_enabled(ctx, multibyte) {
+    if !automatic_composition_enabled(ctx, multibyte, false) {
         return None;
     }
     let table = ctx
@@ -1793,12 +1837,131 @@ fn find_automatic_composition_in_string<H: TextHost>(
         AutomaticCompositionRules::new(&buf, table)?
     };
     let limit = (limit >= 0).then_some(limit);
-    let mut shape = |start: usize, end: usize, func: Value| {
-        shape_composition_gstring(ctx, None, start as i64, end as i64, func, string)
+    let mut shape = |start: usize, end: usize, trigger: u32, func: Value| {
+        shape_composition_gstring(ctx, None, start as i64, end as i64, trigger, func, string)
     };
     rules
         .find_automatic_composition(text, pos, limit, 0, &mut shape)
         .map(|(start, end, gstring)| (start as i64, end as i64, gstring))
+}
+
+/// The characters of STRING that a graphical frame displays as one because of
+/// `composition-function-table`, with their width in columns of COLUMN_WIDTH
+/// pixels, as GNU `lisp_string_width` (src/character.c) counts them for the
+/// characters `from..to`.
+///
+/// Lisp can run, so the bytes of STRING have to be fetched again afterwards.
+pub fn automatic_compositions_of_string<H: TextHost>(
+    ctx: &mut H,
+    string: Value,
+    from: usize,
+    to: usize,
+    column_width: f32,
+) -> Vec<StringComposition> {
+    let mut found = Vec::new();
+    let Some(text) = ctx.lisp_string(string) else {
+        return found;
+    };
+    let table = ctx
+        .visible_variable_value_or_nil(neovm_value::intern::intern("composition-function-table"));
+    let mode = neovm_value::tagged::SymbolMode::Bare;
+    if !text.is_multibyte()
+        || (text.sbytes() == text.schars()
+            && ascii_has_no_composition_rules_with_symbols(table, mode))
+        || !automatic_composition_enabled(ctx, true, false)
+    {
+        return found;
+    }
+    let Some(text) = text.as_utf8_str().map(str::to_owned) else {
+        return found;
+    };
+    let triggers: Vec<usize> = text
+        .chars()
+        .enumerate()
+        .skip(from)
+        .take((to - from).saturating_add(MAX_AUTO_COMPOSITION_LOOKBACK))
+        .filter(|&(_, ch)| {
+            super::chartable::ct_lookup_with_symbols(&table, i64::from(ch as u32), mode)
+                .is_ok_and(|rules| !rules.is_nil())
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let root_mark = ctx.save_specpdl_roots();
+    ctx.push_specpdl_root(string);
+    ctx.push_specpdl_root(table);
+    let mut index = from;
+    for trigger in triggers {
+        let mut pos = index.max(trigger.saturating_sub(MAX_AUTO_COMPOSITION_LOOKBACK));
+        while pos <= trigger && pos < to {
+            let head = if pos == from { 0 } else { pos };
+            let Some(rules) = ctx
+                .buffers()
+                .current_buffer()
+                .and_then(|buf| AutomaticCompositionRules::new(&buf, table))
+            else {
+                break;
+            };
+            let mut shape = |start: usize, end: usize, trigger: u32, func: Value| {
+                shape_composition_gstring(
+                    ctx,
+                    None,
+                    start as i64,
+                    end as i64,
+                    trigger,
+                    func,
+                    string,
+                )
+            };
+            let composition = rules
+                .find_automatic_composition(&text, pos, None, head, &mut shape)
+                .filter(|&(_, end, _)| end > pos);
+            pos += 1;
+            if let Some((_, end, gstring)) = composition
+                && let Some(pixels) = composition_gstring_pixel_width(gstring)
+            {
+                found.push(StringComposition {
+                    start: pos - 1,
+                    end,
+                    columns: (f64::from(pixels) / f64::from(column_width) + 0.5) as usize,
+                });
+                pos = end;
+            }
+        }
+        index = index.max(pos);
+    }
+    ctx.restore_specpdl_roots(root_mark);
+    found
+}
+
+/// GNU `composition_gstring_width` over a whole gstring: the sum of the
+/// glyph WIDTH slots, using WADJUST when the glyph carries an adjustment
+/// vector (`compose-gstring-for-graphic`'s lone-mark branch stores one).
+///
+/// `None` for a terminal gstring (no font object): its slots are character
+/// cells.
+pub fn composition_gstring_pixel_width(gstring: Value) -> Option<f32> {
+    let slots = gstring.as_vector_data()?;
+    let header_value = slots.first()?;
+    let header = header_value.as_vector_data()?;
+    if !header.first().is_some_and(|font| font.is_font_object()) {
+        return None;
+    }
+    let mut total: i64 = 0;
+    let mut glyphs = 0usize;
+    for slot in slots.iter().skip(2) {
+        let Some(glyph) = slot.as_vector_data() else {
+            break;
+        };
+        let adjustment = glyph
+            .get(9)
+            .and_then(|value| value.as_vector_data()?.get(2))
+            .and_then(|value| value.as_int());
+        total += adjustment
+            .or_else(|| glyph.get(4).and_then(|value| value.as_int()))
+            .unwrap_or(0);
+        glyphs += 1;
+    }
+    (glyphs > 0).then(|| total.max(0) as f32)
 }
 
 /// The buffer-arm automatic composition search: GNU
@@ -1824,7 +1987,7 @@ fn find_automatic_composition_in_buffer<H: TextHost>(
             buf.get_multibyte(),
         )
     };
-    if !automatic_composition_enabled(ctx, multibyte) || pos < begv || pos >= zv {
+    if !automatic_composition_enabled(ctx, multibyte, pass.is_some()) || pos < begv || pos >= zv {
         return None;
     }
     let table = ctx
@@ -1881,7 +2044,7 @@ pub fn composition_adjust_point<H: TextHost>(ctx: &mut H, last_pt: i64, new_pt: 
             };
         }
     }
-    if !automatic_composition_enabled(ctx, buf_is_multibyte(ctx))
+    if !automatic_composition_enabled(ctx, buf_is_multibyte(ctx), false)
         || line_has_no_composition_trigger(ctx, new_pt)
     {
         return new_pt;
@@ -2163,6 +2326,7 @@ fn find_automatic_composition_in_buffer_rooted<H: TextHost>(
                         pass.as_deref_mut(),
                         start,
                         end,
+                        trigger_code,
                         fields.at(2),
                         Value::NIL,
                     );
@@ -2343,7 +2507,7 @@ pub fn resolve_automatic_composition_gstrings_in_buffer<H: TextHost>(
                 buf.get_multibyte(),
             )
         };
-        if !automatic_composition_enabled(ctx, multibyte) {
+        if !automatic_composition_enabled(ctx, multibyte, true) {
             return;
         }
         let first_pos_1 = first_start_0 as i64 + 1;
@@ -2619,6 +2783,7 @@ fn sweep_line_automatic_compositions<H: TextHost>(
                     Some(&mut *pass),
                     head_1 + start as i64,
                     head_1 + end as i64,
+                    char_at(cur) as u32,
                     Value::NIL,
                 ) {
                     GstringCacheProbe::Hit(gstring) => gstring,

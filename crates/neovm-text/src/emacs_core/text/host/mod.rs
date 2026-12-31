@@ -32,6 +32,7 @@
 
 use neovm_edit::buffer::BufferManager;
 use neovm_edit::emacs_core::edit_host::{EditHost, EditVariableRead};
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::error::{EvalResult, Flow};
 use neovm_value::heap_types::{LispString, ProcessId};
 use neovm_value::intern::SymId;
@@ -189,12 +190,15 @@ pub trait TextHost: EditHost {
     /// on non-window (TTY/batch) frames, the resolved font object on graphical
     /// frames, or `None` when automatic composition is inhibited or no font
     /// object can be resolved.  PASS, when the caller runs one, memoizes
-    /// buffer positions; every answer equals the unmemoized one.  TEXT-HOST row.
+    /// buffer positions; every answer equals the unmemoized one.  INSTEAD is
+    /// the character to find a font for when it is not the one at POS.
+    /// TEXT-HOST row.
     fn composition_font_or_frame_at(
         &mut self,
         pass: Option<&mut Self::CompositionFontPass>,
         pos: i64,
         string: Value,
+        instead: Option<EmacsChar>,
     ) -> Option<Value>;
 
     /// GNU `font->driver->text_extents` for character CH of FONT-OBJECT,

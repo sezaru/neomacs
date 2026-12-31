@@ -638,7 +638,7 @@ fn setup_composition_query_fixture(
     eval.set_display_host(Box::new(CompositionQueryFontHost));
     crate::test_composition::install_rules(&mut eval);
     // Minimal graphical `auto-compose-chars` + `save-match-data` for the
-    // unbootstrapped unit context so `gstring_pixel_advance` records a
+    // unbootstrapped unit context so `composition_gstring_pixel_width` records a
     // concrete width per composition span.
     eval.eval_str(
         "(progn
@@ -1363,7 +1363,7 @@ fn batched_line_composition_resolution_matches_per_target_find_composition_inter
     // composition font pass.
     let mut actual: Vec<(usize, Value)> = Vec::new();
     let _ = eval.with_current_buffer_scope(buf_id, |eval| {
-        let mut pass = neovm_core::emacs_core::font::composition_font_pass();
+        let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
         neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
             eval,
             &mut pass,
@@ -1420,7 +1420,7 @@ fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
     .expect("text");
     let mut resolved = Vec::new();
     let _ = eval.with_current_buffer_scope(buffer, |eval| {
-        let mut pass = neovm_core::emacs_core::font::composition_font_pass();
+        let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
         neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
             eval,
             &mut pass,
@@ -1551,6 +1551,128 @@ fn a_command_does_not_leave_point_inside_characters_displayed_as_one() {
         Some(2),
         "a command that changed the buffer may stop at a combining mark"
     );
+}
+
+/// Records the characters fonts are looked up for.
+struct RecordingFontHost(std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+impl neovm_core::emacs_core::display_host::DisplayHost for RecordingFontHost {
+    fn realize_gui_frame(
+        &mut self,
+        request: neovm_core::emacs_core::GuiFrameHostRequest,
+    ) -> Result<(), String> {
+        CompositionQueryFontHost.realize_gui_frame(request)
+    }
+    fn resize_gui_frame(
+        &mut self,
+        request: neovm_core::emacs_core::GuiFrameHostRequest,
+    ) -> Result<(), String> {
+        CompositionQueryFontHost.resize_gui_frame(request)
+    }
+    fn resolve_font_for_char(
+        &mut self,
+        request: neovm_core::emacs_core::display_host::FontResolveRequest,
+    ) -> Result<Option<neovm_core::emacs_core::eval::ResolvedFontMatch>, String> {
+        self.0.borrow_mut().push(request.character.code());
+        CompositionQueryFontHost.resolve_font_for_char(request)
+    }
+}
+
+#[test]
+fn an_emoji_sequence_has_the_width_and_the_font_of_an_emoji() {
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_display_host(Box::new(RecordingFontHost(asked.clone())));
+    crate::test_composition::install_rules(&mut eval);
+    eval.eval_str(
+        "(progn
+           (setq char-script-table (make-char-table 'char-script-table))
+           (aset char-script-table #xfe0f 'emoji)
+           (setq script-representative-chars '((latin 65) (emoji 127744 128512))
+                 auto-composition-emoji-eligible-codepoints '(9757 8419))
+           (fset 'save-match-data
+                 (cons 'macro (lambda (&rest body) (cons 'progn body))))
+           (fset 'auto-compose-chars
+                 (lambda (_func from to font-object string &rest _rest)
+                   (let ((gs (composition-get-gstring from to font-object string)))
+                     (aset gs 2 (vector 0 (- to from 1) 101 101 24 0 24 8 2 nil))
+                     gs))))",
+    )
+    .expect("composer");
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("emoji-width", 640, 240, buffer);
+    realize_test_gui_frame(&mut eval, frame);
+    let columns =
+        (24.0 / f64::from(eval.frame_manager().get(frame).expect("frame").char_width) + 0.5) as i64;
+    let warning = "a\u{26a0}\u{fe0f}b1\u{fe0f}\u{20e3}";
+    let mut width = |form: String| eval.eval_str(&form).expect("width").as_int();
+    assert_eq!(
+        width(format!("(string-width \"{warning}\")")),
+        Some(2 + 2 * columns)
+    );
+    assert_eq!(asked.take(), vec![127744, 127744]);
+    assert_eq!(
+        width(format!("(string-width \"{warning}\" 1 3)")),
+        Some(columns)
+    );
+    assert_eq!(
+        width(format!("(string-width \"{warning}\" 2)")),
+        Some(1 + 2 * columns),
+        "a range that begins inside a sequence counts all of it"
+    );
+    assert_eq!(width("(string-width \"plain\")".to_owned()), Some(5));
+    assert_eq!(
+        width(format!(
+            "(progn (set-buffer (get-buffer-create \"not shown\")) (string-width \"{warning}\"))"
+        )),
+        Some(4),
+        "without a window for the current buffer there is no font to compose with"
+    );
+}
+
+#[test]
+fn text_measured_for_a_window_with_another_buffer_is_composed() {
+    let (mut eval, frame_id, window_id, _) =
+        setup_composition_query_fixture("composition-foreign-measure", 2, 0);
+    let own = eval.buffer_manager().current_buffer().expect("own").id();
+    eval.eval_str(
+        "(let ((text (buffer-string)))
+           (save-current-buffer
+             (set-buffer (get-buffer-create \"measured\"))
+             (insert text)))",
+    )
+    .expect("copy");
+    let foreign = eval
+        .buffer_manager()
+        .find_buffer_by_name("measured")
+        .expect("measured");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    let mut measure = |eval: &mut neovm_core::emacs_core::Context, buffer| {
+        engine
+            .query_window_layout(
+                eval,
+                frame_id,
+                window_id,
+                neovm_core::window::WindowLayoutQueryScope::TextExtent {
+                    buffer,
+                    start: neovm_core::buffer::LispCharPos1::new(1),
+                    end: neovm_core::buffer::LispCharPos1::new(20),
+                    width: None,
+                    height: None,
+                },
+            )
+            .expect("measured")
+            .geometry()
+            .expect("rows")
+            .rows
+            .first()
+            .expect("row")
+            .end_x
+    };
+    let shown = measure(&mut eval, own);
+    let hidden = measure(&mut eval, foreign);
+    assert_eq!(hidden, shown);
 }
 
 #[test]

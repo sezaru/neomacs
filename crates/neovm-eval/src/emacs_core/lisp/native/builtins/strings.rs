@@ -11,7 +11,7 @@ use native_regex::Regex as NativeRegex;
 use neovm_edit::buffer::CharLen;
 use neovm_edit::buffer::text_props::PropertyPlistApplication;
 use neovm_text::emacs_core::coding::TextQuotingStyle;
-use neovm_text::emacs_core::composite::StringCompositionWalk;
+use neovm_text::emacs_core::composite::{StringComposition, StringCompositionWalk};
 use neovm_value::error::{expect_args, expect_fixnum, expect_max_args, expect_min_args};
 use neovm_value::strings_core::string_char_range;
 use neovm_value::value::{
@@ -3685,10 +3685,74 @@ pub fn builtin_clear_buffer_auto_save_failure(
     Ok(Value::NIL)
 }
 
+/// The automatic compositions that `string-width` with ARGS counts: only a
+/// graphical frame has fonts that draw characters as one.
+fn automatic_compositions_for_width(
+    ctx: &mut super::eval::Context,
+    args: &[Value],
+) -> Vec<StringComposition> {
+    let Some(column_width) = ctx
+        .frames
+        .selected_frame()
+        .filter(|frame| frame.effective_window_system().is_some())
+        .map(|frame| frame.char_width)
+        .filter(|width| *width > 0.0)
+    else {
+        return Vec::new();
+    };
+    let Some(length) = ctx.lisp_string(args[0]).map(|string| string.schars()) else {
+        return Vec::new();
+    };
+    let index = |argument: usize, default: usize| {
+        let Some(index) = args.get(argument).and_then(|value| value.as_fixnum()) else {
+            return default;
+        };
+        let index = if index < 0 {
+            index + length as i64
+        } else {
+            index
+        };
+        usize::try_from(index).unwrap_or(0).min(length)
+    };
+    let (from, to) = (index(1, 0), index(2, length));
+    if from >= to {
+        return Vec::new();
+    }
+    neovm_text::emacs_core::composite::automatic_compositions_of_string(
+        ctx,
+        args[0],
+        from,
+        to,
+        column_width,
+    )
+}
+
+/// The columns of the characters of a string that are displayed as one: a
+/// `composition` property comes before an automatic composition.
+struct StringColumns {
+    stored: StringCompositionWalk,
+    automatic: StringCompositionWalk,
+}
+
+impl StringColumns {
+    fn new(string: Value, from: usize, to: usize, automatic: &[StringComposition]) -> Self {
+        Self {
+            stored: StringCompositionWalk::new(string, from, to),
+            automatic: StringCompositionWalk::of(automatic.to_vec()),
+        }
+    }
+
+    fn columns_at(&mut self, index: usize) -> Option<usize> {
+        let automatic = self.automatic.columns_at(index);
+        self.stored.columns_at(index).or(automatic)
+    }
+}
+
 #[doc(hidden)]
 pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_min_args("string-width", &args, 1)?;
     expect_max_args("string-width", &args, 3)?;
+    let automatic = automatic_compositions_for_width(ctx, args);
     let ls = ctx.lisp_string(args[0]).ok_or_else(|| {
         signal(
             LispCondition::WrongTypeArgument,
@@ -3703,7 +3767,7 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
     };
     let policy = neovm_text::encoding::CharacterWidthPolicy::from_context(ctx);
     let string_width = |data: &[u8], from: usize, to: usize| {
-        let mut composed = StringCompositionWalk::new(args[0], from, to);
+        let mut composed = StringColumns::new(args[0], from, to, &automatic);
         let mut width = 0usize;
         let mut position = 0usize;
         let mut index = from;
@@ -3754,7 +3818,7 @@ pub fn builtin_string_width(ctx: &mut super::eval::Context, args: &[Value]) -> E
             neovm_value::string_pos_cache::string_char_to_byte(args[0], ls, from)
         };
         let decode_multibyte = ls.schars() < ls.sbytes();
-        let mut composed = StringCompositionWalk::new(args[0], from, to);
+        let mut composed = StringColumns::new(args[0], from, to, &automatic);
         let mut width = 0usize;
         for index in from..to {
             let (code, step) = if byte < data.len() {

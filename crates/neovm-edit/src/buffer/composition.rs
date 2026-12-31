@@ -124,6 +124,16 @@ impl StringCompositionWalk {
         }
     }
 
+    /// The given compositions, in the order of the string.
+    pub fn of(compositions: Vec<StringComposition>) -> Self {
+        let mut compositions = compositions.into_iter();
+        let current = compositions.next();
+        Self {
+            compositions,
+            current,
+        }
+    }
+
     /// The columns of the character at `index` as part of a composition: all
     /// of them on its first character. `None` for a character on its own.
     /// The indices have to grow from call to call.

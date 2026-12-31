@@ -19,6 +19,7 @@ use neovm_text::code_conversion_workspace::{CodeConversionBufferLease, Conversio
 use neovm_text::emacs_core::coding::{CodingSystemManager, EolConversion};
 use neovm_text::emacs_core::text_host::TextHost;
 use neovm_text::encoding::{CodingEncoderState, RuntimeCodingSystem};
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::value::Value;
 
@@ -152,12 +153,15 @@ impl TextHost for Context {
         pass: Option<&mut Self::CompositionFontPass>,
         pos: i64,
         string: Value,
+        instead: Option<EmacsChar>,
     ) -> Option<Value> {
         // A pass memoizes buffer positions only; a string position always
         // takes the unmemoized path.
         match pass {
-            Some(pass) if string.is_nil() => pass.font_or_frame_at(self, pos),
-            _ => super::display_query_hooks::composition_font_or_frame_at(self, pos, string),
+            Some(pass) if string.is_nil() => pass.font_or_frame_at(self, pos, instead),
+            _ => {
+                super::display_query_hooks::composition_font_or_frame_at(self, pos, string, instead)
+            }
         }
     }
 

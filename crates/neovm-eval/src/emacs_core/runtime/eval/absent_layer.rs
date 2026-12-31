@@ -841,7 +841,7 @@ macro_rules! eval_absent_layer_slots {
                 absent_layer_panic("ABSENT-LAYER display::display_window.invisible_source_run_end");
             }
 
-            pub(crate) fn display_window_composition_font_or_frame_at(ctx: &mut Context, pos: i64, string: Value) -> Option<Value> {
+            pub(crate) fn display_window_composition_font_or_frame_at(ctx: &mut Context, pos: i64, string: Value, instead: Option<neovm_value::emacs_char::EmacsChar>) -> Option<Value> {
                 absent_layer_panic("ABSENT-LAYER display::display_window.composition_font_or_frame_at");
             }
 

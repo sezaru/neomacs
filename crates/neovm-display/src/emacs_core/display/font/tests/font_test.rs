@@ -2182,7 +2182,7 @@ fn composition_font_or_frame_at_returns_tty_frame_and_honors_tty_type_inhibition
         "interactive TTY terminal must report a concrete tty-type string"
     );
 
-    let result = composition_font_or_frame_at(&mut eval, 4, Value::NIL);
+    let result = composition_font_or_frame_at(&mut eval, 4, Value::NIL, None);
     assert_eq!(
         result,
         Some(Value::make_frame(frame_id.0)),
@@ -2193,7 +2193,7 @@ fn composition_font_or_frame_at_returns_tty_frame_and_honors_tty_type_inhibition
     eval.obarray_mut()
         .set_symbol_value("auto-composition-mode", Value::string("vt100"));
     assert_eq!(
-        composition_font_or_frame_at(&mut eval, 4, Value::NIL),
+        composition_font_or_frame_at(&mut eval, 4, Value::NIL, None),
         Some(Value::make_frame(frame_id.0)),
     );
 
@@ -2201,14 +2201,17 @@ fn composition_font_or_frame_at_returns_tty_frame_and_honors_tty_type_inhibition
     eval.obarray_mut()
         .set_symbol_value("auto-composition-mode", tty_type);
     assert_eq!(
-        composition_font_or_frame_at(&mut eval, 4, Value::NIL),
+        composition_font_or_frame_at(&mut eval, 4, Value::NIL, None),
         None,
         "matching tty-type string must inhibit automatic composition"
     );
 
     eval.obarray_mut()
         .set_symbol_value("auto-composition-mode", Value::NIL);
-    assert_eq!(composition_font_or_frame_at(&mut eval, 4, Value::NIL), None);
+    assert_eq!(
+        composition_font_or_frame_at(&mut eval, 4, Value::NIL, None),
+        None
+    );
 }
 
 #[test]
@@ -2248,7 +2251,7 @@ fn composition_font_or_frame_at_gui_uses_cached_realized_face_table() {
     const CALLS: u64 = 16;
     let mut first = None;
     for _ in 0..CALLS {
-        let font = composition_font_or_frame_at(&mut eval, 4, Value::NIL)
+        let font = composition_font_or_frame_at(&mut eval, 4, Value::NIL, None)
             .expect("GUI frame must resolve a font object");
         assert!(font.is_font_object(), "GUI result must be a font object");
         if let Some(prev) = first {
@@ -2258,7 +2261,7 @@ fn composition_font_or_frame_at_gui_uses_cached_realized_face_table() {
         }
     }
     let string = Value::string("cafe\u{0301}");
-    let string_font = composition_font_or_frame_at(&mut eval, 3, string)
+    let string_font = composition_font_or_frame_at(&mut eval, 3, string, None)
         .expect("GUI frame must resolve a font object for string position");
     assert_eq!(
         Some(string_font),
@@ -3307,12 +3310,12 @@ fn composition_font_pass_answers_like_the_unmemoized_lookup_across_invalidation(
         ..Default::default()
     }));
 
-    let unmemoized = composition_font_or_frame_at(&mut eval, 4, Value::NIL)
+    let unmemoized = composition_font_or_frame_at(&mut eval, 4, Value::NIL, None)
         .expect("GUI frame must resolve a font object");
-    let mut pass = composition_font_pass();
+    let mut pass = composition_font_pass(None);
     for _ in 0..4 {
         assert_eq!(
-            eval.composition_font_or_frame_at(Some(&mut pass), 4, Value::NIL),
+            eval.composition_font_or_frame_at(Some(&mut pass), 4, Value::NIL, None),
             Some(unmemoized),
             "a warm pass must answer like the unmemoized lookup"
         );
@@ -3321,20 +3324,20 @@ fn composition_font_pass_answers_like_the_unmemoized_lookup_across_invalidation(
         &mut pass,
     );
     assert_eq!(
-        eval.composition_font_or_frame_at(Some(&mut pass), 4, Value::NIL),
+        eval.composition_font_or_frame_at(Some(&mut pass), 4, Value::NIL, None),
         Some(unmemoized),
         "an invalidated pass must rebuild and answer like the unmemoized lookup"
     );
-    let mut other = composition_font_pass();
+    let mut other = composition_font_pass(None);
     assert_eq!(
-        eval.composition_font_or_frame_at(Some(&mut other), 4, Value::NIL),
+        eval.composition_font_or_frame_at(Some(&mut other), 4, Value::NIL, None),
         Some(unmemoized),
         "a second pass must not depend on the first"
     );
     let string = Value::string("cafe\u{0301}");
     assert_eq!(
-        eval.composition_font_or_frame_at(Some(&mut pass), 3, string),
-        composition_font_or_frame_at(&mut eval, 3, string),
+        eval.composition_font_or_frame_at(Some(&mut pass), 3, string, None),
+        composition_font_or_frame_at(&mut eval, 3, string, None),
         "a string position must bypass the pass"
     );
 }

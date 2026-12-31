@@ -187,7 +187,7 @@ fn walk_edit_node_collection_filters_stale_reparse_epoch_and_tree_ptr() {
         raw: raw_for(stale_tree_ptr, 0x300),
         reparse_epoch: 2, // stale tree pointer
     });
-    let unrelated = manager.store_node(NodeEntry {
+    let _unrelated = manager.store_node(NodeEntry {
         parser_id: 2, // unrelated parser
         raw: raw_for(stale_tree_ptr, 0x400),
         reparse_epoch: 1,
