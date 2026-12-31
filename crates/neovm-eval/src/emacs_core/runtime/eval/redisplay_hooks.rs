@@ -2778,7 +2778,13 @@ impl RedisplayTransactionScope<'_> {
                             {
                                 Some(request.window)
                             }
-                            _ => None,
+                            RedisplayMiniGeometrySource::EchoArea => None,
+                            // GNU keeps `message_cleared_p` while a minibuffer
+                            // covers the echo area: a tall message that the
+                            // prompt replaced is taken away after the prompt.
+                            RedisplayMiniGeometrySource::ActiveMinibuffer => {
+                                self.eval.gnu_redisplay_hooks.echo_geometry_window.window()
+                            }
                         };
                         self.eval
                             .gnu_redisplay_hooks

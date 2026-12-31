@@ -8,6 +8,7 @@ use crate::emacs_core::eval::redisplay_hooks::{
 use crate::window::DisplayFrameManagerExt;
 use neovm_edit::buffer::BufferId;
 use neovm_edit::emacs_core::display_metrics::WindowId;
+use neovm_eval::emacs_core::eval::data::minibuffer_entry::MinibufferManagerExt;
 use neovm_value::display_vocab::FrameId;
 use neovm_value::value::Value;
 use std::cell::RefCell;
@@ -97,12 +98,52 @@ fn remembered_cleared_echo_does_not_displace_selected_active_mini_preparation() 
     );
     assert!(!observed[0].exact);
     assert_eq!(eval.edit.buffers.current_buffer_id(), Some(active));
+    assert!(eval.redisplay_prepare_fn.is_some());
+    assert!(!eval.gnu_redisplay_hooks_active());
+}
+
+/// GNU keeps `message_cleared_p` while a minibuffer covers the echo area, so
+/// the lines of a message that a prompt replaced go away after the prompt.
+#[test]
+fn an_echo_that_a_prompt_replaced_is_prepared_after_the_prompt() {
+    crate::test_utils::init_test_tracing();
+    let (mut eval, frame, window, echo_buffer, requests) = context_with_remembered_echo();
+    let calling = eval
+        .frame_manager()
+        .get(frame)
+        .expect("frame")
+        .selected_window;
+    let active = eval.edit.buffers.create_buffer(" *Minibuf-1*");
+    eval.activate_minibuffer_window_for_buffer(
+        active,
+        neovm_value::heap_types::LispString::from_utf8("probe: "),
+        None,
+    )
+    .expect("enter real reader ownership")
+    .expect("active mini");
+    eval.redisplay_with_force_flow(true)
+        .expect("active mini preparation");
+    eval.minibuffers_mut().abort_minibuffer();
+    let _ = eval
+        .frame_manager_mut()
+        .get_mut(frame)
+        .expect("frame")
+        .select_window(calling);
+    assert!(!eval.minibuffer_is_active());
+    requests.borrow_mut().clear();
+    eval.redisplay_with_force_flow(true)
+        .expect("cleared echo preparation");
+    let observed = requests.borrow();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].source, RedisplayMiniGeometrySource::EchoArea);
+    assert_eq!(
+        (observed[0].frame, observed[0].window, observed[0].buffer),
+        (frame, window, echo_buffer)
+    );
     assert_eq!(
         neovm_eval::test_support::authority::echo_geometry_window_for_test(&eval),
         None
     );
-    assert!(eval.redisplay_prepare_fn.is_some());
-    assert!(!eval.gnu_redisplay_hooks_active());
 }
 
 #[test]
