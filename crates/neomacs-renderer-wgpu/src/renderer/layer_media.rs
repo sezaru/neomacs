@@ -4,11 +4,11 @@
 use std::ops::Range;
 
 use neomacs_display_protocol::frame_glyphs::FrameGlyph;
-use neomacs_display_protocol::types::Rect;
 #[cfg(feature = "video")]
 use neomacs_display_protocol::types::VideoId;
 #[cfg(all(feature = "webview", target_os = "linux"))]
 use neomacs_display_protocol::types::WebViewId;
+use neomacs_display_protocol::types::{Color, Rect};
 use neomacs_display_protocol::{
     DeviceScale, ImageLayoutExtent, ImageRasterExtent, ImageSourceRect,
 };
@@ -239,6 +239,14 @@ pub(super) fn textured_quad_vertices(
     tex_v_max: f32,
 ) -> [GlyphVertex; 6] {
     textured_quad_vertices_uv(x, y, width, height, 0.0, 1.0, tex_v_min, tex_v_max)
+}
+
+/// Tell the inline image shader what lies under the image.
+pub(super) fn over_background(vertices: [GlyphVertex; 6], background: Color) -> [GlyphVertex; 6] {
+    vertices.map(|vertex| GlyphVertex {
+        color: [background.r, background.g, background.b, 1.0],
+        ..vertex
+    })
 }
 
 pub(super) fn textured_quad_vertices_uv(
@@ -650,18 +658,20 @@ impl WgpuRenderer {
                 );
                 self.media_budget
                     .touch(crate::media_budget::MediaType::Image, texture_id.get());
-                // Create vertices for image quad (white color = no tinting)
                 quads.push(MediaQuad {
                     id: texture_id,
-                    vertices: textured_quad_vertices_uv(
-                        clipped.draw_x,
-                        clipped.draw_y,
-                        clipped.draw_width,
-                        clipped_height,
-                        tex_u_min,
-                        tex_u_max,
-                        tex_v_min,
-                        tex_v_max,
+                    vertices: over_background(
+                        textured_quad_vertices_uv(
+                            clipped.draw_x,
+                            clipped.draw_y,
+                            clipped.draw_width,
+                            clipped_height,
+                            tex_u_min,
+                            tex_u_max,
+                            tex_v_min,
+                            tex_v_max,
+                        ),
+                        frame_glyphs.resolved_face(*face_id).bg,
                     ),
                 });
                 if let Some(override_paint) =
@@ -697,7 +707,7 @@ impl WgpuRenderer {
 
         if let Some(upload) = upload {
             let render_pass = &mut ctx.pass;
-            render_pass.set_pipeline(&self.pipelines.image);
+            render_pass.set_pipeline(&self.pipelines.inline_image);
             render_pass.set_vertex_buffer(0, upload.buffer_slice());
             for (i, quad) in quads.iter().enumerate() {
                 if let Some(cached) = self.caches.image.bound(quad.id) {

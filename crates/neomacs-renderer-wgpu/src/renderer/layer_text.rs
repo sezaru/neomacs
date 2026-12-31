@@ -299,7 +299,7 @@ impl WgpuRenderer {
             global_effects_active,
             invalidated_rows: Some(&invalidated_rows),
             window_origins: &window_origins,
-            allow_store: !want_overlay && params.row_damage.is_some(),
+            allow_store,
             collect_debug_bounds,
         };
 

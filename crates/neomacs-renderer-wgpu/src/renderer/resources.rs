@@ -39,6 +39,7 @@ pub(crate) struct Pipelines {
     pub(crate) grayscale_glyph: wgpu::RenderPipeline,
     pub(crate) subpixel_glyph: wgpu::RenderPipeline,
     pub(crate) image: wgpu::RenderPipeline,
+    pub(crate) inline_image: wgpu::RenderPipeline,
     pub(super) surface_copy: wgpu::RenderPipeline,
     pub(super) native_copy: wgpu::RenderPipeline,
     pub(crate) composition: wgpu::RenderPipeline,
@@ -55,6 +56,7 @@ pub(crate) struct Pipelines {
     pub(crate) stencil_grayscale_glyph: wgpu::RenderPipeline,
     pub(crate) stencil_subpixel_glyph: wgpu::RenderPipeline,
     pub(crate) stencil_image: wgpu::RenderPipeline,
+    pub(crate) stencil_inline_image: wgpu::RenderPipeline,
     pub(crate) stencil_opaque_image: wgpu::RenderPipeline,
     pub(crate) stencil_write: wgpu::RenderPipeline,
 }

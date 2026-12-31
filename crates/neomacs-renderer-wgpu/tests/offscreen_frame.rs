@@ -18,6 +18,8 @@ use neomacs_display_protocol::face::BoxVerticalEdges;
 mod backdrop_blur_test;
 #[path = "offscreen_frame/fade_edges_test.rs"]
 mod fade_edges_test;
+#[path = "offscreen_frame/image_alpha_test.rs"]
+mod image_alpha_test;
 #[path = "offscreen_frame/menu_test.rs"]
 mod menu_test;
 #[path = "offscreen_frame/opacity_test.rs"]

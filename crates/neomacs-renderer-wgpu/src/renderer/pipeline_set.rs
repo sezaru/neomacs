@@ -108,6 +108,7 @@ impl RenderPipelineSet {
             transparent_glyph: take(PipelineSlot::TransparentGlyph),
             subpixel_glyph: take(PipelineSlot::SubpixelGlyph),
             image: take(PipelineSlot::Image),
+            inline_image: take(PipelineSlot::InlineImage),
             surface_copy: take(PipelineSlot::SurfaceCopy),
             native_copy: take(PipelineSlot::NativeCopy),
             composition: take(PipelineSlot::Composition),
@@ -129,6 +130,7 @@ impl RenderPipelineSet {
             stencil_grayscale_glyph: take(PipelineSlot::StencilGrayscaleGlyph),
             stencil_subpixel_glyph: take(PipelineSlot::StencilSubpixelGlyph),
             stencil_image: take(PipelineSlot::StencilImage),
+            stencil_inline_image: take(PipelineSlot::StencilInlineImage),
             stencil_opaque_image: take(PipelineSlot::StencilOpaqueImage),
             stencil_write: take(PipelineSlot::StencilWrite),
         };
@@ -174,6 +176,8 @@ enum PipelineSlot {
     Glyph,
     StencilOpaqueImage,
     OpaqueImage,
+    InlineImage,
+    StencilInlineImage,
     Image,
     StencilImage,
     SurfaceCopy,
@@ -496,6 +500,22 @@ impl PipelineSlot {
                     stencil: StencilRead::Clipped,
                 },
             ),
+            Self::InlineImage => PipelineRecipe::new(
+                "Inline Image Pipeline",
+                PipelineKind::Image {
+                    fragment: ImageFragment::OverBackground,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    depth_stencil: ImageDepthStencil::None,
+                },
+            ),
+            Self::StencilInlineImage => PipelineRecipe::new(
+                "Stencil Inline Image Pipeline",
+                PipelineKind::Image {
+                    fragment: ImageFragment::OverBackground,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    depth_stencil: ImageDepthStencil::StencilRead,
+                },
+            ),
             Self::Image => PipelineRecipe::new(
                 "Image Pipeline",
                 PipelineKind::Image {
@@ -619,6 +639,8 @@ impl PipelineSlot {
 enum ImageFragment {
     /// Texture alpha times vertex alpha.
     Main,
+    /// Mixed in encoded RGB with the background in the vertex color.
+    OverBackground,
     /// Vertex alpha only, for XRGB/BGRX textures whose alpha byte is 0.
     Opaque,
     /// The texel unchanged.
@@ -631,6 +653,7 @@ impl ImageFragment {
     fn entry_point(self) -> &'static str {
         match self {
             Self::Main => "fs_main",
+            Self::OverBackground => "fs_over_background",
             Self::Opaque => "fs_main_opaque",
             Self::Copy => "fs_copy",
             Self::Native => "fs_native",

@@ -25,7 +25,7 @@ use super::glyphs::{
 #[cfg(all(feature = "webview", target_os = "linux"))]
 use super::layer_media::inline_webview_quad;
 use super::layer_media::{
-    MediaQuad, clipped_media_rect, inline_image_rect, textured_quad_vertices_uv,
+    MediaQuad, clipped_media_rect, inline_image_rect, over_background, textured_quad_vertices_uv,
 };
 use cosmic_text::SubpixelBin;
 use neomacs_display_protocol::DeviceScale;
@@ -1042,6 +1042,11 @@ impl WgpuRenderer {
         } else {
             &self.pipelines.image
         };
+        let inline_image_pl = if use_stencil {
+            &self.pipelines.stencil_inline_image
+        } else {
+            &self.pipelines.inline_image
+        };
         #[cfg(feature = "video")]
         let bi_planar_video_pl = if use_stencil {
             &self.pipelines.video.stencil_bi_planar_video
@@ -1383,7 +1388,7 @@ impl WgpuRenderer {
             }
 
             // --- Draw inline images ---
-            pass.set_pipeline(image_pl);
+            pass.set_pipeline(inline_image_pl);
             pass.set_bind_group(0, draw.binding(), &[]);
 
             let mut image_quads = Vec::new();
@@ -1468,15 +1473,18 @@ impl WgpuRenderer {
                     );
                     image_quads.push(MediaQuad {
                         id: texture_id,
-                        vertices: textured_quad_vertices_uv(
-                            clipped.draw_x,
-                            clipped.draw_y,
-                            clipped.draw_width,
-                            draw_height,
-                            u_min,
-                            u_max,
-                            v_min,
-                            v_max,
+                        vertices: over_background(
+                            textured_quad_vertices_uv(
+                                clipped.draw_x,
+                                clipped.draw_y,
+                                clipped.draw_width,
+                                draw_height,
+                                u_min,
+                                u_max,
+                                v_min,
+                                v_max,
+                            ),
+                            frame.resolved_face(*face_id).bg,
                         ),
                     });
                     if let Some(paint) = pointer_override.image_override(glyph_index)

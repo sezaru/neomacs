@@ -108,6 +108,24 @@ fn fs_native(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(from_srgb(to_srgb(straight) * alpha), alpha);
 }
 
+// Draw an image over the opaque background that the vertex color names. Other
+// programs mix encoded RGB, the attachment mixes linear RGB. Alpha and RGB are
+// chosen so that its result over that background is the encoded mix. A darker
+// result needs more alpha than the image has.
+@fragment
+fn fs_over_background(in: VertexOutput) -> @location(0) vec4<f32> {
+    let tex = textureSample(t_image, s_image, in.tex_coords);
+    if tex.a <= 0.0 || tex.a >= 1.0 {
+        return vec4<f32>(tex.rgb, tex.a * uniforms.content_alpha);
+    }
+    let background = in.color.rgb;
+    let mixed = from_srgb(mix(to_srgb(background), to_srgb(tex.rgb), tex.a));
+    let darkened = 1.0 - mixed / max(background, vec3<f32>(0.000001));
+    let alpha = clamp(max(tex.a, max(darkened.r, max(darkened.g, darkened.b))), 0.0, 1.0);
+    let rgb = clamp((mixed - background * (1.0 - alpha)) / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(rgb, alpha * uniforms.content_alpha);
+}
+
 @fragment
 fn fs_main_opaque(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample from texture, force alpha=1.0 (for XRGB/BGRX DMA-BUF textures
