@@ -45,6 +45,27 @@ fn buffer_replace_match_backref_does_not_copy_source_properties() {
     assert!(items[2].is_nil());
 }
 
+#[test]
+fn the_end_of_a_partly_propertied_replacement_does_not_keep_the_old_properties() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let result = ev
+        .eval_str(
+            r#"(let ((s (concat "ab" (propertize "c" 'k 'v) "de")))
+  (with-temp-buffer
+    (insert (propertize "xxxxxx" 'face 'bold))
+    (goto-char 3)
+    (search-forward "xxx")
+    (replace-match s t t)
+    (format "%S" (buffer-string))))"#,
+        )
+        .expect("replace-match form should evaluate");
+    assert_str(
+        result,
+        r##"#("xxabcdex" 0 2 (face bold) 4 5 (k v) 7 8 (face bold))"##,
+    );
+}
+
 /// GNU `Freplace_match` (search.c) treats the buffer and string replacement
 /// paths differently for `\?`: the string path (search.c:2567,
 /// `else if (c != '?')`) tolerates it as a literal because `\?' is reserved for

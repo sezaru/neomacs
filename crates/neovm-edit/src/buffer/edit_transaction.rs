@@ -514,15 +514,19 @@ impl Buffer {
             MeasuredReplaceEdit::new(replacement),
             ReplaceSideEffectPolicy::current_buffer(),
         );
+        let new_chars = plan.new_extent().chars();
+        let mut covered = CharLen::ZERO;
         if let Some(text_properties) = plan.text_properties() {
             self.text.text_props_append_shifted_at_emacs_byte_pos(
                 text_properties,
                 replacement.byte_start(),
             );
-        } else if !plan.new_extent().chars().is_empty() {
+            covered = text_properties.covered_char_len();
+        }
+        if covered < new_chars {
             let start = old_range.char_start();
             self.text.text_props_set_properties_in_char_range(
-                crate::buffer::CharRange::new(start, start.add_len(plan.new_extent().chars())),
+                CharRange::new(start.add_len(covered), start.add_len(new_chars)),
                 Vec::new(),
             );
         }

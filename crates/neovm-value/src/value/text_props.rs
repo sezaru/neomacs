@@ -9570,6 +9570,12 @@ impl TextPropertyTable {
         self.note_interval_tree_presence();
     }
 
+    /// How many characters the intervals of the table cover. Text after them has
+    /// no properties.
+    pub fn covered_char_len(&self) -> CharLen {
+        self.intervals.len()
+    }
+
     pub fn append_shifted_at_char_offset(&mut self, other: &TextPropertyTable, offset: CharLen) {
         self.append_shifted_raw(other, offset);
     }
