@@ -1147,6 +1147,17 @@ impl<'a> BufferChars<'a> {
         TextPositionAnchor::new(char_pos, byte_pos)
     }
 
+    /// The character at IDX as GNU `skip_syntaxes` reads it: a high byte of a
+    /// unibyte buffer is the Latin-1 character with its number there, not the
+    /// raw byte that the scanners see.
+    fn skipped_char_at(&mut self, idx: usize) -> EmacsChar {
+        let c = self.char_at(idx);
+        match c.to_byte8() {
+            Some(byte) if !self.multibyte => EmacsChar::from_char(char::from(byte)),
+            _ => c,
+        }
+    }
+
     #[inline(never)]
     fn char_at_outlined(&mut self, idx: usize) -> EmacsChar {
         // For a forward step (or re-read of the same char) advance the byte
@@ -1750,7 +1761,7 @@ fn skip_syntax_forward_with_options(
         let syn = effective_syntax_entry_for_abs_char(
             buf,
             table,
-            chars.char_at(idx),
+            chars.skipped_char_at(idx),
             accessible_char_start + idx,
             prop_cache,
         )
@@ -1813,7 +1824,7 @@ fn skip_syntax_backward_with_options(
         let syn = effective_syntax_entry_for_abs_char(
             buf,
             table,
-            chars.char_at(idx - 1),
+            chars.skipped_char_at(idx - 1),
             accessible_char_start + idx - 1,
             prop_cache,
         )

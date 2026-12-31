@@ -75,6 +75,33 @@ fn a_scan_error_names_the_position_asked_for() {
 }
 
 #[test]
+fn skip_syntax_takes_high_bytes_of_a_unibyte_buffer_as_latin_1() {
+    crate::test_utils::init_test_tracing();
+    let form = r##"
+(with-temp-buffer
+  (set-buffer-multibyte nil)
+  (insert "a\351\260\253\240\200b")
+  (list (mapcar (lambda (from) (goto-char from)
+                  (list (skip-syntax-forward "w") (skip-syntax-forward "_")
+                        (skip-syntax-forward ".") (skip-syntax-forward " ")
+                        (skip-syntax-forward "^ ")))
+                '(1 2 3))
+        (mapcar (lambda (from) (goto-char from)
+                  (list (skip-syntax-backward "w") (skip-syntax-backward " ")
+                        (skip-syntax-backward ".") (skip-syntax-backward "_")
+                        (skip-syntax-backward "^_")))
+                '(8 6 5))
+        (progn (set-buffer-multibyte t) (goto-char 1) (skip-syntax-forward "w"))))
+"##;
+    assert_eq!(
+        runtime_startup_eval_one(form),
+        oracle_expect_transcript(
+            r#""OK (((2 1 1 1 2) (1 1 1 1 2) (0 1 1 1 2)) ((-2 -1 -1 -1 -2) (0 -1 -1 -1 -2) (0 0 -1 -1 -2)) 5)""#
+        )
+    );
+}
+
+#[test]
 fn escapes_can_be_part_of_words() {
     crate::test_utils::init_test_tracing();
     let form = r##"
