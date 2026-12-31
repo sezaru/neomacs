@@ -17771,8 +17771,8 @@ fn the_child_status_record_is_the_waits_work_and_maybe_quit_never_does_it() {
 /// `if (! (EQ (symbol, Qsignal) || EQ (symbol, Qexit))) pset_status (p, list2
 /// (Qsignal, make_fixnum (SIGKILL)));` (:1146-1147) settles it.
 ///
-/// Measured, `-Q --batch`, a child that exited **7** with nobody waiting and
-/// then `delete-process`:
+/// Measured, `-Q --batch`, a child that exited **7** with nobody waiting or
+/// asking for its status, and then `delete-process`:
 ///
 /// ```text
 ///                          GNU 31.0.90   before 193   193 without this fix
@@ -17809,7 +17809,11 @@ fn delete_process_discards_a_status_recorded_before_it_like_gnu() {
              ;; can have recorded the exit -- and it must then be DISCARDED.
              (while (and (not (file-exists-p marker)) (< (float-time) deadline)) nil)
              (let ((ran (file-exists-p marker)))
-               (while (and (process-live-p p) (< (float-time) deadline)) nil)
+               ;; Asking for the status here would settle it.
+               (while (and (not (member (cdr (assq 'state (process-attributes (process-id p))))
+                                        '(nil "Z")))
+                           (< (float-time) deadline))
+                 nil)
                (delete-process p)
                (list (cons 'child-ran ran)
                      (cons 'status (process-status p))

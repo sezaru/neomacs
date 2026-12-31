@@ -729,6 +729,9 @@ pub struct Process {
     /// yet published to the process sentinel.  This includes stop/continue as
     /// well as exit/signal, mirroring GNU's `raw_status_new`.
     pub pending_status: Value,
+    /// Lisp has asked for the pending status. GNU's `update_status` moves it
+    /// into `p->status` then, and `delete-process` keeps it.
+    pub pending_status_was_read: bool,
     pub buffer: Value,
     pub childp: Value,
     /// Queued input entries `(STRING . (OFFSET . LENGTH))`, matching GNU's `write_queue`.
@@ -3260,6 +3263,7 @@ impl ProcessManager {
             status_notify_pending: false,
             status_ticks: StatusChangeTicks::default(),
             pending_status: Value::NIL,
+            pending_status_was_read: false,
             buffer,
             childp,
             write_queue: Value::NIL,
@@ -3363,6 +3367,7 @@ impl ProcessManager {
     pub fn set_child_status_pending(&mut self, id: ProcessId, status: Value) {
         if let Some(proc) = self.processes.get_mut(&id) {
             proc.pending_status = status;
+            proc.pending_status_was_read = false;
             proc.status_notify_pending = true;
         } else {
             return;

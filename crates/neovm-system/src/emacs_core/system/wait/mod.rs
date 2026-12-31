@@ -83,8 +83,9 @@ const OUTPUT_QUIET: Duration = Duration::from_millis(READ_OUTPUT_DELAY_INCREMENT
 /// binds a variable around its wait -- `magit-run-post-commit-hook` is keyed on
 /// `last-command` -- and finds the binding gone by the time the sentinel runs.
 ///
-/// So the constructors below are private to this module.  `maybe_quit` cannot
-/// build one; neither can a subr, a filter, or a future safe point.  Since
+/// So the constructors for a wait are private to this module, and the others
+/// name the two subrs whose GNU bodies call `status_notify`.  `maybe_quit`
+/// has none; neither has a filter or a future safe point.  Since
 /// `ProcessManager::record_child_status_changes` and
 /// `Context::record_and_notify_status_changes` both require one, "the child-status
 /// record was drained at the wrong safe point" is not rejected by a check --
@@ -126,6 +127,20 @@ impl WaitStatusNotifySite {
     fn after_the_block() -> Self {
         Self {
             gnu: "src/process.c:5854",
+        }
+    }
+
+    /// `Fdelete_process` calls `status_notify` for all processes.
+    pub(crate) fn deleting_a_process() -> Self {
+        Self {
+            gnu: "src/process.c:1129",
+        }
+    }
+
+    /// `process_send_signal` does so after a SIGCONT.
+    pub(crate) fn continuing_a_process() -> Self {
+        Self {
+            gnu: "src/process.c:7181",
         }
     }
 

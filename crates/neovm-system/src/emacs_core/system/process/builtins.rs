@@ -3864,7 +3864,12 @@ pub fn builtin_continue_process(
         .get_any(id)
         .is_some_and(|proc| proc.kind == ProcessKind::Real && process_status_is_run(&proc.status))
     {
+        eval.processes_mut().record_child_status_changes(
+            crate::emacs_core::wait::WaitStatusNotifySite::continuing_a_process(),
+        );
+        eval.notify_other_status_changes(id, StatusNotifySide::Newer)?;
         eval.notify_process_status_sentinel(id)?;
+        eval.notify_other_status_changes(id, StatusNotifySide::Older)?;
     }
     Ok(ret)
 }

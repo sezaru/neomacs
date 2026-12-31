@@ -132,6 +132,8 @@ mod process_tests_green_select_rehome_rs;
 #[path = "emacs_core/system/process/tests/green_process_lock_test.rs"]
 mod process_tests_green_process_lock_test_rs;
 
+#[path = "emacs_core/system/process/tests/delete_process_notifies_test.rs"]
+mod process_tests_delete_process_notifies_test_rs;
 #[path = "emacs_core/system/process/tests/ready_before_thread_test.rs"]
 mod process_tests_ready_before_thread_test_rs;
 

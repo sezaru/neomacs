@@ -5709,9 +5709,10 @@ impl SystemProcessExt for ProcessManager {
         };
         // GNU's FIRST statement here is `p->raw_status_new = 0;`
         // (src/process.c:1123): the record is thrown away BEFORE anything
-        // reads it, unconditionally, so a status the SIGCHLD handler recorded
-        // before `delete-process` was called is NOT what `delete-process`
-        // reports.  `if (p->raw_status_new) update_status (p);` at :1141 can
+        // reads it, so a status the SIGCHLD handler recorded before
+        // `delete-process` was called is NOT what `delete-process` reports,
+        // unless Lisp asked for it in between: `update_status` has moved it
+        // into `p->status` then.  `if (p->raw_status_new) update_status (p);` at :1141 can
         // therefore only be true for a record that arrived AFTER :1123 -- one
         // that `record_kill_process`'s own SIGKILL produced.
         //
@@ -5720,6 +5721,12 @@ impl SystemProcessExt for ProcessManager {
         // record until ledger 193's trigger made one, and it then answered
         // `exit`/7 where GNU answers `signal`/9.  `UpdateStatusSite::
         // DeleteProcess`'s docstring predicted exactly that.
+        if proc.pending_status_was_read
+            && proc.kind == ProcessKind::Real
+            && !proc.pending_status.is_nil()
+        {
+            proc.status = proc.pending_status;
+        }
         proc.status_notify_pending = false;
         proc.pending_status = Value::NIL;
         let site = if matches!(
@@ -7285,7 +7292,12 @@ impl SystemProcessInternalExt
             // record here (one child, WNOHANG, exactly the handler's body).
             // It records only: the sentinel still runs from `status_notify`
             // inside a wait, so an observation cannot steal the notification.
-            Recording::AsynchronouslyRecorded { .. } => self.reap_observed_child(id),
+            Recording::AsynchronouslyRecorded { .. } => {
+                self.reap_observed_child(id);
+                if let Some(proc) = self.get_mut(id) {
+                    proc.pending_status_was_read = proc.status_notify_pending;
+                }
+            }
         }
         self.get_any(id).map(ObservedProcess::new)
     }
@@ -7478,6 +7490,11 @@ pub trait ProcessContextExt {
         id: ProcessId,
         run_sentinel: bool,
     ) -> Result<(), Flow>;
+    fn notify_other_status_changes(
+        &mut self,
+        id: ProcessId,
+        side: StatusNotifySide,
+    ) -> Result<(), Flow>;
     fn run_process_log_callback(
         &mut self,
         log: Value,
@@ -7562,6 +7579,15 @@ trait ProcessContextInternalExt {
         publish_status_before_readable_output: bool,
         pass: ProcessOutputServicePass<'_>,
     ) -> Result<ProcessOutputServiceOutcome, Flow>;
+}
+
+/// Which part of `status_notify`'s walk: before or after the process it is
+/// called for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum StatusNotifySide {
+    Newer,
+    Older,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8448,12 +8474,16 @@ impl ProcessContextExt for neovm_eval::emacs_core::eval::Context {
         id: ProcessId,
         run_sentinel: bool,
     ) -> Result<(), Flow> {
+        self.processes_mut().record_child_status_changes(
+            crate::emacs_core::wait::WaitStatusNotifySite::deleting_a_process(),
+        );
         if !self.processes_mut().stamp_process_for_delete(id) {
             // Already gone: `delete-process` is idempotent and runs no sentinel.
             self.processes_mut().delete_process(id);
             return Ok(());
         }
-        let result = if run_sentinel {
+        let newer = self.notify_other_status_changes(id, StatusNotifySide::Newer);
+        let own = if run_sentinel && newer.is_ok() {
             let disposition = self.exited_process_disposition();
             match ProcessStatusNotification::settle_status_and_retire(
                 self.processes_mut(),
@@ -8467,6 +8497,9 @@ impl ProcessContextExt for neovm_eval::emacs_core::eval::Context {
         } else {
             Ok(())
         };
+        let result = newer
+            .and(own)
+            .and_then(|()| self.notify_other_status_changes(id, StatusNotifySide::Older));
         // GNU's trailing `remove_process` (:1153) is unconditional, and it runs
         // even when the sentinel signalled -- `exec_sentinel` swallows the
         // error in its own `internal_condition_case_1` (:7845-7848), so the
@@ -8474,6 +8507,29 @@ impl ProcessContextExt for neovm_eval::emacs_core::eval::Context {
         // reason.
         self.processes_mut().reap_exited_process(id);
         result
+    }
+
+    /// GNU `status_notify` as `delete-process` and `continue-process` call it
+    /// for the process ID: it visits every process whose status changed, the
+    /// newest first, not only ID.
+    fn notify_other_status_changes(
+        &mut self,
+        id: ProcessId,
+        side: StatusNotifySide,
+    ) -> Result<(), Flow> {
+        let mut visit = self.processes().processes_with_unnotified_status_change();
+        visit.retain(|other| match side {
+            StatusNotifySide::Newer => *other > id,
+            StatusNotifySide::Older => *other < id,
+        });
+        if visit.is_empty() {
+            return Ok(());
+        }
+        for other in &visit {
+            self.processes_mut().mark_status_change_notified(*other);
+        }
+        self.poll_process_output_for_status_notification(visit, None, true)
+            .map(drop)
     }
 
     fn run_process_log_callback(
