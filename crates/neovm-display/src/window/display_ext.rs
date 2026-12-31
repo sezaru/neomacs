@@ -2366,6 +2366,7 @@ impl DisplayFrameManagerExt for FrameManager {
             root,
             minibuffer_window_id,
         );
+        frame.buffer_list = vec![display.buffer_id()];
         if let Some(init) = self.frame_init_hook {
             init(&mut frame);
         }

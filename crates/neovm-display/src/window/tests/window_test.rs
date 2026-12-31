@@ -3355,6 +3355,18 @@ fn frame_resize_pixelwise_preserves_flexible_window_proportions() {
     );
 }
 
+/// GNU Emacs 31.2: `(frame-parameter (make-frame) 'buffer-list)` is the current
+/// buffer.
+#[test]
+fn a_new_frame_lists_the_buffer_it_shows() {
+    crate::test_utils::init_test_tracing();
+    let mut mgr = FrameManager::new();
+    for buffer in [BufferId(1), BufferId(2)] {
+        let fid = mgr.create_frame("F", 80, 40, buffer);
+        assert_eq!(mgr.get(fid).unwrap().buffer_list, vec![buffer]);
+    }
+}
+
 /// The sizes are those of GNU Emacs 31.2 after `set-frame-width` and
 /// `set-frame-height` with the same windows.
 #[test]
