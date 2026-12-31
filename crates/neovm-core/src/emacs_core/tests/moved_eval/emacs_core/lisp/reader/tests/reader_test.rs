@@ -3750,6 +3750,7 @@ fn read_char_coalesces_pending_mouse_move_burst_and_preserves_final_endpoint_bef
         button: crate::keyboard::MouseButton::Left,
         x: 209.0,
         y: 219.0,
+        modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: fid.0,
     })
     .expect("queue mouse release");

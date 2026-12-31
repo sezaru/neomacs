@@ -5740,6 +5740,7 @@ fn read_key_sequence_uses_clicked_window_local_map_for_mouse_event() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
+                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
             },
         );
@@ -5888,6 +5889,7 @@ fn read_key_sequence_drops_unbound_down_mouse_before_bound_click() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
+                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
             },
         );
@@ -5955,6 +5957,7 @@ fn read_key_sequence_drops_unbound_menu_bar_down_mouse_before_bound_click() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: 24.0,
                 y: 14.0,
+                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
             },
         );
@@ -6602,6 +6605,7 @@ fn read_key_sequence_uses_clicked_window_buffer_local_minor_mode_maps() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
+                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
             },
         );
@@ -6724,6 +6728,7 @@ fn read_key_sequence_prefixes_mode_line_mouse_click_for_lookup() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
+                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
             },
         );
@@ -31351,7 +31356,7 @@ fn a_queued_wheel_burst_runs_one_command_and_completes_every_event() {
         .create_frame("wheel", 800, 600, buffer);
     assert!(ev.frame_manager_mut().select_frame(frame));
     ev.eval_str(
-        "(progn (setq neo-wheel-log nil)
+        "(progn (setq neo-wheel-log nil mwheel-coalesce-scroll-events nil)
                 (fset 'neo-wheel-probe
                       '(lambda () (interactive)
                          (setq neo-wheel-log

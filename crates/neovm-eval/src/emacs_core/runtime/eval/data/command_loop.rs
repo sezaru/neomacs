@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
+use neovm_edit::emacs_core::display_metrics::WindowId;
 use neovm_value::display_vocab::FrameId;
 use neovm_value::heap_types::LispString;
 use neovm_value::system_vocab::input::{ExecutingKbdMacroRuntimeSnapshot, InputPendingFilter};
@@ -632,19 +633,12 @@ pub struct KBoard {
     /// from X11 `vendor-specific-keysyms` (`src/xterm.c:30882-30907`).
     /// Fits in the padding next to the other flag fields.
     pub(crate) system_key_alist_init: SystemKeyAlistInit,
-    /// Last mouse down event seen by the event-ingest path. GNU
-    /// `keyboard.c:6041-6130` (`make_lispy_event` / the
-    /// `button_down_time` / `last_mouse_click` globals) tracks
-    /// the previous click's button, position, frame, and
-    /// timestamp so it can compute the click count for
-    /// `double-click-time` / `double-click-fuzz` comparisons.
-    /// Keyboard audit Finding 12.
-    pub(crate) last_mouse_click: Option<LastMouseClick>,
+    pub(crate) pointer_history: PointerHistory,
     /// Per-button down positions while the button is held.  GNU keeps one
     /// `start_pos` per button in `button_down_location`; taking the entry on
     /// release is what lets a stray up event be dropped
     /// (`src/keyboard.c:6564-6566`, `6628-6632`).
-    pub(crate) button_down: [Option<MousePressState>; 5],
+    pub(crate) button_down: [Option<MousePressState>; 7],
 }
 
 /// Whether a terminal's keyboard has already run X11 `vendor-specific-keysyms`
@@ -659,20 +653,44 @@ pub(crate) enum SystemKeyAlistInit {
     Initialized,
 }
 
-/// Snapshot of the most recent mouse click used for double/triple
-/// click detection. Mirrors the GNU `button_down_info` bundle.
-/// Keyboard audit Finding 12.
+/// What the next pointer event is compared with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PointerHistory {
+    pub(crate) last_click: Option<LastMouseClick>,
+    /// The window that the pointer was in last, for `mouse-autoselect-window`.
+    pub(crate) window: Option<WindowId>,
+    /// Scrolled in x and y, but not yet a whole line.
+    pub(crate) scrolled: (f32, f32),
+    /// When the event that is being handled happened, if that is known.
+    pub(crate) at: Option<Instant>,
+    /// When the first event with a known time happened.
+    pub(crate) first: Option<Instant>,
+}
+
+impl PointerHistory {
+    pub(crate) fn used_at(&mut self, at: Instant) {
+        self.at = Some(at);
+        self.first.get_or_insert(at);
+    }
+}
+
+/// What a click count counts: a button, or a wheel that turns one way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClickSource {
+    Button(MouseButton),
+    Wheel(&'static str),
+}
+
+/// The press or wheel turn that the next one continues when it comes soon
+/// (`double-click-time`) and close (`double-click-fuzz`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LastMouseClick {
-    pub button: MouseButton,
+    pub(crate) source: ClickSource,
     pub x: f32,
     pub y: f32,
     pub frame_id: u64,
     pub timestamp: std::time::Instant,
-    /// Sequential click count: 1 = single, 2 = double, 3 = triple.
-    /// Reset to 1 whenever a click falls outside
-    /// `double-click-time` / `double-click-fuzz` of the previous
-    /// click. Capped at 3.
+    /// Sequential click count: 1 = single, 2 = double, and so on.
     pub(crate) click_count: u32,
 }
 
@@ -690,6 +708,8 @@ pub(crate) struct MousePressState {
     /// The full Lisp position copied from the down event: a drag event's
     /// START (`src/keyboard.c:6615`, `6739-6741`).
     pub position: Value,
+    /// The pointer has been farther away than a click allows.
+    pub(crate) strayed: bool,
 }
 
 /// Payload shape of a mouse event, mirroring GNU `make_lispy_event`
@@ -769,8 +789,8 @@ impl KBoard {
             in_input_method_function: false,
             last_read_menu_rejected: false,
             system_key_alist_init: SystemKeyAlistInit::Uninitialized,
-            last_mouse_click: None,
-            button_down: [None; 5],
+            pointer_history: PointerHistory::default(),
+            button_down: [None; 7],
         }
     }
 

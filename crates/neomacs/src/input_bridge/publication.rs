@@ -194,7 +194,7 @@ impl<Q: PublicationQuit> InputPublisher<Q> {
                             input
                         );
                     }
-                    Some(input)
+                    Some(with_time_of_buttons(input))
                 }
                 RoutedInput::AwaitingPrimaryResize => None,
             });
@@ -269,6 +269,20 @@ impl<Q: PublicationQuit> InputPublisher<Q> {
             return publication_result(finish_host_input_publication(self.input.notify_wake()));
         }
         publication_result(delivery)
+    }
+}
+
+/// Double clicks and held buttons are told by when they were pressed, not by
+/// when Lisp had time for them.
+fn with_time_of_buttons(input: KbInputEvent) -> KbInputEvent {
+    match input {
+        KbInputEvent::MousePress { .. }
+        | KbInputEvent::MouseRelease { .. }
+        | KbInputEvent::PresentedPointer { .. } => KbInputEvent::Timed {
+            at: std::time::Instant::now(),
+            event: Box::new(input),
+        },
+        _ => input,
     }
 }
 

@@ -2169,10 +2169,12 @@ impl GuiFrameRenderState {
         &mut self,
         target: PresentedInteractionKey,
         surface_origin: (f32, f32),
+        button: u32,
     ) {
         self.presented_press = Some(PresentedPressCapture::with_surface_origin(
             target,
             surface_origin,
+            button,
         ));
     }
 

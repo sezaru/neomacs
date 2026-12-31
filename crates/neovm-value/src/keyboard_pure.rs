@@ -972,4 +972,6 @@ pub enum MouseButton {
     Right,
     Button4,
     Button5,
+    Button8,
+    Button9,
 }

@@ -402,6 +402,8 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                 3 => MouseButton::Right,
                 4 => MouseButton::Button4,
                 5 => MouseButton::Button5,
+                8 => MouseButton::Button8,
+                9 => MouseButton::Button9,
                 _ => return EvaluatorInputBatch::none(),
             };
             if pressed {
@@ -417,6 +419,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                     button,
                     x: position.x,
                     y: position.y,
+                    modifiers: keyboard::render_modifiers_to_modifiers(modifiers),
                     target_frame_id: position.target_frame_id,
                 }
             }

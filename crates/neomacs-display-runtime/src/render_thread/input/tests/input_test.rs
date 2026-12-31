@@ -1384,9 +1384,10 @@ fn presented_pointer_integration_topmost_child_uses_local_coordinates_then_root_
         PresentationId::new(81)
     );
 
-    let child_press = RenderApp::capture_presented_pointer_press(window, child_owner, 115.0, 88.0)
-        .unwrap()
-        .expect("topmost child interaction");
+    let child_press =
+        RenderApp::capture_presented_pointer_press(window, child_owner, 1, 115.0, 88.0)
+            .unwrap()
+            .expect("topmost child interaction");
     assert!(matches!(
         child_press,
         crate::thread_comm::InputEvent::PresentedPointer {
@@ -1459,7 +1460,7 @@ fn presented_pointer_integration_topmost_child_uses_local_coordinates_then_root_
             .presentation(),
         PresentationId::new(80)
     );
-    let root_press = RenderApp::capture_presented_pointer_press(window, root_owner, 15.0, 8.0)
+    let root_press = RenderApp::capture_presented_pointer_press(window, root_owner, 1, 15.0, 8.0)
         .unwrap()
         .expect("root interaction");
     assert!(matches!(
@@ -1931,6 +1932,38 @@ fn tab_release_uses_the_original_capture_after_hover_moves_or_leaves() {
     assert_eq!(render.presented_capture(), None);
 }
 
+
+#[test]
+fn a_dragged_tab_is_released_on_the_tab_under_the_pointer() {
+    let mut render = GuiFrameRenderState::new_without_device(
+        0x42,
+        false,
+        neomacs_display_protocol::frame_time::observe_platform_now(),
+    );
+    render.set_current_frame(
+        Some(presented_pointer_integration_frame(70)),
+        None,
+        Default::default(),
+        Default::default(),
+    );
+    let pressed = PresentedInteractionKey::new(PresentationId::new(70), InteractionId::new(1));
+    for (button, x, dropped_on) in [(1, 110.0, 3), (2, 20.0, 1), (1, 400.0, 1)] {
+        render.capture_presented_at(pressed, (0.0, 0.0), button);
+        let events = RenderApp::take_presented_release_events(&mut render, x, 10.0);
+        assert!(
+            matches!(
+                events.first(),
+                Some(crate::thread_comm::InputEvent::PresentedPointer {
+                    interaction,
+                    button: released,
+                    pressed: false,
+                    ..
+                }) if (*interaction, u32::from(*released)) == (dropped_on, button)
+            ),
+            "{x}"
+        );
+    }
+}
 #[test]
 fn blank_tab_band_capture_suppresses_release_without_fake_interaction() {
     let mut render = GuiFrameRenderState::new_without_device(

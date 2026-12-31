@@ -183,6 +183,8 @@ fn precise_scroll_is_a_lisp_wheel_command_with_pixel_payload() {
     let frame = eval
         .frame_manager_mut()
         .create_frame("precise-wheel", 800, 600, buffer);
+    eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
+        .unwrap();
     let event = eval
         .handle_read_char_input_event(
             InputEvent::PixelScroll {
@@ -665,6 +667,8 @@ fn mouse_wheel_and_pixel_scroll_events_use_canonical_modifier_prefixes() {
     let frame = eval
         .frame_manager_mut()
         .create_frame("mouse-mods-test", 800, 600, buffer);
+    eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
+        .unwrap();
 
     let all_mods = Modifiers {
         ctrl: true,
@@ -1926,6 +1930,7 @@ fn a_press_on_a_divider_opens_a_drag_that_only_its_release_closes() {
             button: MouseButton::Left,
             x: 185.0,
             y: 60.0,
+            modifiers: Modifiers::none(),
             target_frame_id: frame_id.0,
         },
         frame_id,
@@ -4199,6 +4204,7 @@ fn mouse_left_release(
             button: MouseButton::Left,
             x,
             y,
+            modifiers: Modifiers::none(),
             target_frame_id: frame_id.0,
         },
         TtyInputDecoding::KeyboardCodingSystem,
@@ -4308,6 +4314,7 @@ fn a_release_after_pointer_movement_is_a_drag_event_like_gnu() {
                 button: MouseButton::Left,
                 x: 100.0,
                 y: 12.0,
+                modifiers: Modifiers::none(),
                 target_frame_id: frame_id.0,
             },
             TtyInputDecoding::KeyboardCodingSystem,
@@ -4440,6 +4447,7 @@ fn a_release_at_the_press_point_is_a_click_event_like_gnu() {
                 button: MouseButton::Left,
                 x: 23.0,
                 y: 13.0,
+                modifiers: Modifiers::none(),
                 target_frame_id: frame_id.0,
             },
             TtyInputDecoding::KeyboardCodingSystem,
@@ -4473,6 +4481,7 @@ fn a_moved_double_click_release_keeps_gnu_modifier_order() {
             button: MouseButton::Left,
             x: 22.0,
             y: 12.0,
+            modifiers: Modifiers::none(),
             target_frame_id: frame_id.0,
         },
         TtyInputDecoding::KeyboardCodingSystem,
@@ -4497,6 +4506,7 @@ fn a_moved_double_click_release_keeps_gnu_modifier_order() {
                 button: MouseButton::Left,
                 x: 100.0,
                 y: 12.0,
+                modifiers: Modifiers::none(),
                 target_frame_id: frame_id.0,
             },
             TtyInputDecoding::KeyboardCodingSystem,

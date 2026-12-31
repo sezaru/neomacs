@@ -30,6 +30,7 @@ mod unread;
 
 pub use keysym::{native_key_android, native_key_macos, native_key_windows};
 
+use super::mouse_click::{PointerPlace, WheelTurn};
 use super::mouse_posn::{PresentedWindowClick, frame_bar_position};
 pub(crate) use neovm_value::system_vocab::input::{
     ExecutingKbdMacroRuntimeSnapshot, KeySequenceBufferSelection, ReadKeySequenceOptions,
@@ -69,8 +70,8 @@ pub(crate) use crate::emacs_core::eval::data::command_loop::{
     AUTO_SAVE_TIMEOUT, COMMAND_EXECUTE, ECHO_KEYSTROKES, ECHO_KEYSTROKES_HELP, EXECUTING_KBD_MACRO,
     HELP_CHAR, HELP_EVENT_LIST, INPUT_METHOD_FUNCTION, INTERNAL_TIMER_START_IDLE,
     KEY_TRANSLATION_MAP, KeyEchoDecoration, KeyEchoState, KeyboardRuntime, LAST_INPUT_EVENT,
-    LAST_NONMENU_EVENT, LastMouseClick, MouseEventPayload, MousePressState, NonmacroInputEvent,
-    PREFIX_HELP_COMMAND, PresentedMouseObservation, SPECIAL_EVENT_MAP, SuspendedKeyReaderState,
+    LAST_NONMENU_EVENT, MouseEventPayload, NonmacroInputEvent, PREFIX_HELP_COMMAND,
+    PresentedMouseObservation, SPECIAL_EVENT_MAP, SuspendedKeyReaderState,
     THIS_COMMAND_KEYS_SHIFT_TRANSLATED, TRANSLATE_UPPER_CASE_KEY_BINDINGS, UNDEFINED_SYMBOL,
     UNREAD_INPUT_METHOD_EVENTS, UNREAD_POST_INPUT_METHOD_EVENTS, help_event_echo_suffix,
     num_input_keys_symbol, num_nonmacro_input_events_symbol,
@@ -1653,6 +1654,11 @@ pub enum InputEvent {
         token: neomacs_display_protocol::input_latency::InputToken,
         event: Box<InputEvent>,
     },
+    /// Input that a person made at this moment; it may have waited since.
+    Timed {
+        at: std::time::Instant,
+        event: Box<InputEvent>,
+    },
     /// Input already routed once while a preceding `switch-frame` event was
     /// unread. Replaying it must not enqueue the same frame switch again.
     FrameSwitchDeferred(Box<InputEvent>),
@@ -1703,6 +1709,7 @@ pub enum InputEvent {
         button: MouseButton,
         x: f32,
         y: f32,
+        modifiers: Modifiers,
         target_frame_id: u64,
     },
     /// Mouse movement.
@@ -2534,6 +2541,7 @@ impl InputEvent {
             | Self::NativeToolBarSelection { .. } => ReadCharOrigin::NativeNonKey,
             Self::Tracked { event, .. }
             | Self::Observed { event, .. }
+            | Self::Timed { event, .. }
             | Self::FrameSwitchDeferred(event) => event.read_char_origin(),
             Self::RawTtyBytes { .. }
             | Self::TtyByte { .. }
@@ -2627,6 +2635,7 @@ impl InputEvent {
         let (source, notice) = match self {
             Self::Tracked { event, .. }
             | Self::Observed { event, .. }
+            | Self::Timed { event, .. }
             | Self::FrameSwitchDeferred(event) => return event.lockable_input(),
             Self::RawTtyBytes { target, .. }
             | Self::TtyByte { target, .. }
@@ -2767,6 +2776,7 @@ impl InputEvent {
         match self {
             Self::Tracked { event, .. }
             | Self::Observed { event, .. }
+            | Self::Timed { event, .. }
             | Self::FrameSwitchDeferred(event) => event.is_quit_input(quit_char),
             Self::RawTtyBytes { bytes, .. } => {
                 u8::try_from(quit_char & 0o377).is_ok_and(|quit| bytes.contains(&quit))
@@ -2836,6 +2846,7 @@ impl InputEvent {
         match self {
             Self::Tracked { event, .. }
             | Self::Observed { event, .. }
+            | Self::Timed { event, .. }
             | Self::FrameSwitchDeferred(event) => event.retained_frame_ids(out),
             Self::RawTtyBytes { target, .. }
             | Self::TtyByte { target, .. }
@@ -3005,6 +3016,7 @@ impl InputEvent {
             Self::FrameSwitchDeferred(event) => event.default_quit_count(),
             Self::Tracked { .. }
             | Self::Observed { .. }
+            | Self::Timed { .. }
             | Self::NativeNonKey { .. }
             | Self::MousePress { .. }
             | Self::MouseRelease { .. }
@@ -3068,13 +3080,15 @@ impl InputEvent {
 pub use neovm_value::keyboard_pure::MouseButton;
 
 /// Index into [`KBoard::button_down`].
-fn mouse_button_slot(button: MouseButton) -> usize {
+pub(super) fn mouse_button_slot(button: MouseButton) -> usize {
     match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
         MouseButton::Button4 => 3,
         MouseButton::Button5 => 4,
+        MouseButton::Button8 => 5,
+        MouseButton::Button9 => 6,
     }
 }
 
@@ -3340,6 +3354,10 @@ pub(super) fn stamp_tty_input_target_in_frames(
         },
         InputEvent::Tracked { receipt, event } => InputEvent::Tracked {
             receipt,
+            event: Box::new(stamp_tty_input_target_in_frames(frames, *event)),
+        },
+        InputEvent::Timed { at, event } => InputEvent::Timed {
+            at,
             event: Box::new(stamp_tty_input_target_in_frames(frames, *event)),
         },
         InputEvent::FrameSwitchDeferred(event) => InputEvent::FrameSwitchDeferred(Box::new(
@@ -7420,6 +7438,21 @@ impl crate::emacs_core::eval::Context {
                     frame_already_routed,
                 )
             }
+            InputEvent::Timed { at, event } => {
+                self.command_loop
+                    .keyboard
+                    .kboard
+                    .pointer_history
+                    .used_at(at);
+                let outcome = self.handle_read_char_input_event_routed(
+                    *event,
+                    tty_input_decoding,
+                    idle_policy,
+                    frame_already_routed,
+                );
+                self.command_loop.keyboard.kboard.pointer_history.at = None;
+                outcome
+            }
             InputEvent::FrameSwitchDeferred(event) => self.handle_read_char_input_event_routed(
                 *event,
                 tty_input_decoding,
@@ -8033,31 +8066,12 @@ impl crate::emacs_core::eval::Context {
                 if let Some(grab) = self.grabbed_window_edge(button, x, y, target_frame_id) {
                     self.window_edge_drag.grabbed(grab);
                 }
-                // Keyboard audit Finding 12: compute the click
-                // count for this press based on the previous
-                // click state and update `last_mouse_click` so
-                // the matching release can read the same count.
-                // Mirrors GNU `keyboard.c:6041-6130`.
-                let position = Self::make_mouse_position(x, y, target_frame_id, self);
-                let click_count = self.classify_mouse_click_on_press(button, x, y, target_frame_id);
-                self.command_loop.keyboard.kboard.button_down[mouse_button_slot(button)] =
-                    Some(MousePressState {
-                        x,
-                        y,
-                        frame_id: target_frame_id,
-                        click_count,
-                        position,
-                    });
-                let prefix = Self::mouse_event_prefix_for_click_count("down-mouse", click_count);
-                let payload = if click_count >= 2 {
-                    MouseEventPayload::WithClickCount {
-                        position,
-                        count: click_count,
-                    }
-                } else {
-                    MouseEventPayload::Position(position)
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
                 };
-                let event = Self::make_mouse_event(self, &button, &modifiers, &prefix, payload);
+                let event = self.mouse_press_event(button, &modifiers, at);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8065,47 +8079,23 @@ impl crate::emacs_core::eval::Context {
                 button,
                 x,
                 y,
+                modifiers,
                 target_frame_id,
             } => {
                 self.forget_last_mouse_glyph();
-                self.clear_current_message_for_keyboard_input()?;
                 self.window_edge_drag.released(button);
-                // GNU keeps one down position per button and clears it on
-                // release, so an up event with no matching down is dropped
-                // (`src/keyboard.c:6564-6566`, `6628-6632`).
-                let Some(press) =
-                    self.command_loop.keyboard.kboard.button_down[mouse_button_slot(button)].take()
-                else {
+                if !self.button_is_down(button) {
+                    return Ok(ReadCharInputOutcome::Consumed);
+                }
+                self.clear_current_message_for_keyboard_input()?;
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
+                };
+                let Some(event) = self.mouse_release_event(button, &modifiers, at) else {
                     return Ok(ReadCharInputOutcome::Consumed);
                 };
-                // GNU `keyboard.c:6610-6710`: an up event is a drag, not a
-                // click, when the frame-relative pointer moved outside
-                // `double-click-fuzz` (`0 < fuzz`) or landed in another
-                // window. `[drag-mouse-1]` is bound to `mouse-set-region`,
-                // which keeps the dragged region active; a plain `mouse-1`
-                // runs `mouse-set-point`, and the drag transient map then
-                // deactivates and pops the mark.
-                let position = Self::make_mouse_position(x, y, target_frame_id, self);
-                let fuzz = self.double_click_fuzz();
-                let drag = press.frame_id != target_frame_id
-                    || !(fuzz > 0.0 && (x - press.x).abs() < fuzz && (y - press.y).abs() < fuzz);
-                let base = if drag { "drag-mouse" } else { "mouse" };
-                let prefix = Self::mouse_event_prefix_for_click_count(base, press.click_count);
-                let payload = if drag {
-                    MouseEventPayload::Drag {
-                        start: press.position,
-                        end: position,
-                    }
-                } else if press.click_count >= 2 {
-                    MouseEventPayload::WithClickCount {
-                        position,
-                        count: press.click_count,
-                    }
-                } else {
-                    MouseEventPayload::Position(position)
-                };
-                let event =
-                    Self::make_mouse_event(self, &button, &Modifiers::none(), &prefix, payload);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8118,39 +8108,25 @@ impl crate::emacs_core::eval::Context {
                 target_frame_id,
             } => {
                 self.forget_last_mouse_glyph();
-                if !delta_x.is_finite()
-                    || !delta_y.is_finite()
-                    || (delta_x == 0.0 && delta_y == 0.0)
-                {
-                    return Ok(ReadCharInputOutcome::Consumed);
-                }
-                let dir = if delta_x.abs() > delta_y.abs() {
-                    if delta_x > 0.0 {
-                        "wheel-left"
-                    } else {
-                        "wheel-right"
-                    }
-                } else if delta_y > 0.0 {
-                    "wheel-up"
-                } else {
-                    "wheel-down"
+                let turn = WheelTurn {
+                    delta_x,
+                    delta_y,
+                    // Frontends accumulate fractional wheel units before this
+                    // integral command boundary. Preserve multiple steps in
+                    // LINE-COUNT, keeping custom wheel bindings in control.
+                    lines: delta_x.abs().max(delta_y.abs()).round().max(1.0) as i64,
+                    in_pixels: false,
                 };
-                let mut sym = String::new();
-                Self::append_modifier_prefix(&modifiers, &mut sym);
-                sym.push_str(dir);
-                Self::mark_event_head_kind(self, dir, EventHeadKind::MouseClick);
-                Self::mark_event_head_kind(self, &sym, EventHeadKind::MouseClick);
-                let position = Self::make_mouse_position(x, y, target_frame_id, self);
-                // Frontends accumulate fractional wheel units before this
-                // integral command boundary. Preserve multiple steps in GNU's
-                // LINE-COUNT field, keeping custom wheel bindings in control.
-                let count = delta_x.abs().max(delta_y.abs()).round().max(1.0) as i64;
-                let event = Value::list(vec![
-                    Value::from_sym_id(intern((&sym).as_ref())),
-                    position,
-                    Value::fixnum(1),
-                    Value::fixnum(count),
-                ]);
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
+                };
+                let Some(turn) = self.wheel_turn(turn, target_frame_id) else {
+                    return Ok(ReadCharInputOutcome::Consumed);
+                };
+                self.clear_current_message_for_keyboard_input()?;
+                let event = self.wheel_event(turn, &modifiers, at);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8164,43 +8140,22 @@ impl crate::emacs_core::eval::Context {
                 target_frame_id,
             } => {
                 self.forget_last_mouse_glyph();
-                if !delta_x.is_finite()
-                    || !delta_y.is_finite()
-                    || (delta_x == 0.0 && delta_y == 0.0)
-                {
-                    return Ok(ReadCharInputOutcome::Consumed);
-                }
-                let direction = if delta_x.abs() > delta_y.abs() {
-                    if delta_x > 0.0 {
-                        "wheel-left"
-                    } else {
-                        "wheel-right"
-                    }
-                } else if delta_y > 0.0 {
-                    "wheel-up"
-                } else {
-                    "wheel-down"
+                let turn = WheelTurn {
+                    delta_x,
+                    delta_y,
+                    lines: i64::from(line_count),
+                    in_pixels: true,
                 };
-                let mut symbol = String::new();
-                Self::append_modifier_prefix(&modifiers, &mut symbol);
-                symbol.push_str(direction);
-                Self::mark_event_head_kind(self, direction, EventHeadKind::MouseClick);
-                Self::mark_event_head_kind(self, &symbol, EventHeadKind::MouseClick);
-                let position = Self::make_mouse_position(x, y, target_frame_id, self);
-                // GNU keyboard.c make_lispy_event: (HEAD POS CLICK-COUNT
-                // LINE-COUNT (PIXEL-X . PIXEL-Y)). Normal command dispatch owns
-                // scrolling, point preservation, hooks and redisplay; layout
-                // must not consume a second, hidden input queue.
-                let event = Value::list(vec![
-                    Value::from_sym_id(intern((&symbol).as_ref())),
-                    position,
-                    Value::fixnum(1),
-                    Value::fixnum(i64::from(line_count)),
-                    Value::cons(
-                        Value::make_float(delta_x as f64),
-                        Value::make_float(delta_y as f64),
-                    ),
-                ]);
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
+                };
+                let Some(turn) = self.wheel_turn(turn, target_frame_id) else {
+                    return Ok(ReadCharInputOutcome::Consumed);
+                };
+                self.clear_current_message_for_keyboard_input()?;
+                let event = self.wheel_event(turn, &modifiers, at);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8223,6 +8178,7 @@ impl crate::emacs_core::eval::Context {
                 {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
+                self.clear_current_message_for_keyboard_input()?;
                 let mut symbol = String::new();
                 Self::append_modifier_prefix(&modifiers, &mut symbol);
                 symbol.push_str("pinch");
@@ -8272,6 +8228,7 @@ impl crate::emacs_core::eval::Context {
                 if !target_live {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
+                self.clear_current_message_for_keyboard_input()?;
                 let position = Self::make_mouse_position(x, y, target_frame_id, self);
                 // GNU keyboard.c:6865-6879 (`case TOUCH_END_EVENT:`):
                 // `(touch-end POSITION)` with no modifiers and `event-kind` nil.
@@ -8367,34 +8324,30 @@ impl crate::emacs_core::eval::Context {
                 let area = match target.area {
                     PresentedMouseArea::TabBar => "tab-bar",
                 };
-                let position = Self::mouse_posn_descriptor_value(MousePosnDescriptor {
-                    window_or_frame: Value::make_frame(frame_id.0),
-                    area: Some(area),
-                    x: x.round() as i64,
-                    y: y.round() as i64,
-                    metrics: MousePosnMetrics {
-                        point: None,
-                        col: None,
-                        row: None,
-                        width: None,
-                        height: None,
-                        anchor_x: None,
-                        anchor_y: None,
-                    },
-                });
-                let Some(mut position_parts) = neovm_value::value::list_to_vec(&position) else {
-                    return Ok(ReadCharInputOutcome::Consumed);
+                let button = match button {
+                    1 => MouseButton::Left,
+                    2 => MouseButton::Middle,
+                    _ => MouseButton::Right,
                 };
-                position_parts[4] = target.posn_string;
-                let symbol = if pressed {
-                    format!("down-mouse-{button}")
+                self.clear_current_message_for_keyboard_input()?;
+                let position =
+                    frame_bar_position(frame_id, Some(area), (x, y), Some(target.posn_string));
+                let position = self.at_the_time_of_the_event(position);
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: frame_id.0,
+                };
+                let modifiers = Modifiers::none();
+                let event = if pressed {
+                    self.mouse_press_event_at(button, &modifiers, at, position)
                 } else {
-                    format!("mouse-{button}")
+                    let Some(event) = self.mouse_release_event_at(button, &modifiers, at, position)
+                    else {
+                        return Ok(ReadCharInputOutcome::Consumed);
+                    };
+                    event
                 };
-                let event = Value::list(vec![
-                    Value::from_sym_id(intern((&symbol).as_ref())),
-                    Value::list(position_parts),
-                ]);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8452,11 +8405,29 @@ impl crate::emacs_core::eval::Context {
             InputEvent::MouseMove {
                 x,
                 y,
-                modifiers: _,
+                modifiers,
                 target_frame_id,
             } => {
                 self.note_mouse_move_input_event(x, y, target_frame_id);
                 idle_policy.resume_idle(self);
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
+                };
+                if let Some(event) = self.window_entered_event(at) {
+                    if self.track_mouse_enabled() {
+                        self.command_loop.keyboard.pending_input_events.push_front(
+                            InputEvent::MouseMove {
+                                x,
+                                y,
+                                modifiers,
+                                target_frame_id,
+                            },
+                        );
+                    }
+                    return Ok(ReadCharInputOutcome::Event(event));
+                }
                 if !self.track_mouse_enabled() {
                     self.forget_last_mouse_glyph();
                     return Ok(ReadCharInputOutcome::Consumed);
@@ -8589,7 +8560,7 @@ impl crate::emacs_core::eval::Context {
                     neomacs_display_protocol::input_latency::consumed(token);
                     *event
                 }
-                InputEvent::FrameSwitchDeferred(event) => *event,
+                InputEvent::Timed { event, .. } | InputEvent::FrameSwitchDeferred(event) => *event,
                 other => return other,
             };
         }
@@ -9843,6 +9814,11 @@ impl crate::emacs_core::eval::Context {
 
     #[doc(hidden)]
     pub fn note_mouse_move_input_event(&mut self, x: f32, y: f32, target_frame_id: u64) {
+        self.note_pointer_moved(PointerPlace {
+            x,
+            y,
+            frame_id: target_frame_id,
+        });
         self.note_mouse_move_for_frame(
             self.resolve_input_frame_id(target_frame_id),
             x.floor() as i64,
@@ -10140,84 +10116,6 @@ impl crate::emacs_core::eval::Context {
     ///
     /// Returns `(EVENT-SYMBOL POSITION)` where EVENT-SYMBOL is e.g.
     /// `mouse-1`, `down-mouse-2`, `C-mouse-1`, etc.
-    /// Compute the click-count for a just-received
-    /// MousePress event and update `KBoard.last_mouse_click`.
-    /// Returns the 1-based click count (1 = single, 2 = double,
-    /// 3 = triple). Subsequent clicks beyond triple saturate at
-    /// 3, matching GNU `keyboard.c:6120-6128` where the count
-    /// wraps via `min (3, ...)`. Keyboard audit Finding 12.
-    /// GNU `double-click-fuzz` as a frame-relative pixel tolerance.
-    /// `keyboard.c` uses the same value for click counts and for deciding
-    /// whether a button release is a drag (`0 < fuzz` and both deltas inside
-    /// it).
-    #[doc(hidden)]
-    pub fn double_click_fuzz(&self) -> f32 {
-        self.eval_symbol("double-click-fuzz")
-            .ok()
-            .and_then(|v| v.as_fixnum())
-            .filter(|&n| n >= 0)
-            .map(|n| n as f32)
-            .unwrap_or(3.0)
-    }
-
-    #[doc(hidden)]
-    pub fn classify_mouse_click_on_press(
-        &mut self,
-        button: MouseButton,
-        x: f32,
-        y: f32,
-        frame_id: u64,
-    ) -> u32 {
-        let now = std::time::Instant::now();
-        let double_click_time_ms = self
-            .eval_symbol("double-click-time")
-            .ok()
-            .and_then(|v| v.as_fixnum())
-            .filter(|&n| n > 0)
-            .map(|n| n as u64)
-            .unwrap_or(500);
-        let fuzz = self.double_click_fuzz();
-
-        let count = match self.command_loop.keyboard.kboard.last_mouse_click {
-            Some(prev)
-                if prev.button == button
-                    && prev.frame_id == frame_id
-                    && (prev.x - x).abs() <= fuzz
-                    && (prev.y - y).abs() <= fuzz
-                    && now.saturating_duration_since(prev.timestamp).as_millis()
-                        <= double_click_time_ms as u128 =>
-            {
-                (prev.click_count + 1).min(3)
-            }
-            _ => 1,
-        };
-
-        self.command_loop.keyboard.kboard.last_mouse_click = Some(LastMouseClick {
-            button,
-            x,
-            y,
-            frame_id,
-            timestamp: now,
-            click_count: count,
-        });
-        count
-    }
-
-    /// Build the event symbol prefix for a mouse click, taking
-    /// the click count into account. `base` is either
-    /// `down-mouse` (for presses) or `mouse` (for releases).
-    /// For `count == 1`, returns `base` unchanged. For 2, prefix
-    /// with `double-`; for 3, `triple-`. Keyboard audit Finding
-    /// 12.
-    #[doc(hidden)]
-    pub fn mouse_event_prefix_for_click_count(base: &str, count: u32) -> String {
-        match count {
-            0 | 1 => base.to_string(),
-            2 => format!("double-{}", base),
-            _ => format!("triple-{}", base),
-        }
-    }
-
     #[doc(hidden)]
     pub(crate) fn make_mouse_event(
         eval: &mut Self,
@@ -10232,21 +10130,13 @@ impl crate::emacs_core::eval::Context {
             MouseButton::Right => 3,
             MouseButton::Button4 => 4,
             MouseButton::Button5 => 5,
+            MouseButton::Button8 => 8,
+            MouseButton::Button9 => 9,
         };
         let mut sym = String::new();
         Self::append_modifier_prefix(modifiers, &mut sym);
         sym.push_str(&format!("{}-{}", prefix, button_num));
-        // GNU `modify_event_symbol` marks the base stem as `mouse-click` and
-        // `apply_modifiers` copies that kind to every derived head
-        // (`src/keyboard.c:7806-7823`, `7653-7670`).  The area-prefix gate
-        // reads it (`src/keyboard.c:11403-11406`).
-        Self::mark_event_head_kind(
-            eval,
-            &format!("mouse-{button_num}"),
-            EventHeadKind::MouseClick,
-        );
-        Self::mark_event_head_kind(eval, &sym, EventHeadKind::MouseClick);
-        let head = Value::from_sym_id(intern((&sym).as_ref()));
+        let head = eval.mouse_click_head(&format!("mouse-{button_num}"), &sym);
 
         match payload {
             MouseEventPayload::Position(position) => Value::list(vec![head, position]),
@@ -10255,6 +10145,17 @@ impl crate::emacs_core::eval::Context {
                 Value::list(vec![head, position, Value::fixnum(count as i64)])
             }
         }
+    }
+
+    /// The symbol `name`, known as a click like its `stem`.
+    pub(super) fn mouse_click_head(&mut self, stem: &str, name: &str) -> Value {
+        // GNU `modify_event_symbol` marks the base stem as `mouse-click` and
+        // `apply_modifiers` copies that kind to every derived head
+        // (`src/keyboard.c:7806-7823`, `7653-7670`).  The area-prefix gate
+        // reads it (`src/keyboard.c:11403-11406`).
+        Self::mark_event_head_kind(self, stem, EventHeadKind::MouseClick);
+        Self::mark_event_head_kind(self, name, EventHeadKind::MouseClick);
+        Value::from_sym_id(intern(name))
     }
 
     /// GNU `Fput (symbol, Qevent_kind, kind)` for a synthesized event head.
@@ -10775,6 +10676,10 @@ impl crate::emacs_core::eval::Context {
 
     #[doc(hidden)]
     pub fn make_mouse_position(x: f32, y: f32, target_frame_id: u64, eval: &Self) -> Value {
+        eval.at_the_time_of_the_event(Self::untimed_mouse_position(x, y, target_frame_id, eval))
+    }
+
+    fn untimed_mouse_position(x: f32, y: f32, target_frame_id: u64, eval: &Self) -> Value {
         let frame_id = if target_frame_id == 0 {
             match eval.frames.selected_frame() {
                 Some(frame) => frame.id.0,

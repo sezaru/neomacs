@@ -1077,6 +1077,7 @@ impl PresentedInteractionKey {
 pub(super) struct PresentedPressCapture {
     target: Option<PresentedInteractionKey>,
     surface_origin: (f32, f32),
+    button: u32,
 }
 
 impl PresentedPressCapture {
@@ -1087,17 +1088,24 @@ impl PresentedPressCapture {
         Self {
             target,
             surface_origin: (0.0, 0.0),
+            button: 1,
         }
     }
 
     pub(super) const fn with_surface_origin(
         target: PresentedInteractionKey,
         surface_origin: (f32, f32),
+        button: u32,
     ) -> Self {
         Self {
             target: Some(target),
             surface_origin,
+            button,
         }
+    }
+
+    pub(super) const fn button(self) -> u32 {
+        self.button
     }
 
     pub(super) const fn target(self) -> Option<PresentedInteractionKey> {

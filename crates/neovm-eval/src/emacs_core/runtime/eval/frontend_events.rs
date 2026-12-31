@@ -549,6 +549,7 @@ fn semantics(event: &InputEvent) -> FrontendEventSemantics {
     match event {
         InputEvent::Observed { event, .. }
         | InputEvent::Tracked { event, .. }
+        | InputEvent::Timed { event, .. }
         | InputEvent::FrameSwitchDeferred(event) => semantics(event),
         InputEvent::RawTtyBytes { .. }
         | InputEvent::TtyByte { .. }
@@ -672,8 +673,9 @@ pub(crate) fn is_internal(event: &InputEvent) -> bool {
 
 /// The event a chain of delivery receipts wraps.
 fn innermost(mut event: &InputEvent) -> &InputEvent {
-    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
-        event
+    while let InputEvent::Tracked { event: inner, .. }
+    | InputEvent::Observed { event: inner, .. }
+    | InputEvent::Timed { event: inner, .. } = event
     {
         event = inner;
     }
@@ -681,8 +683,9 @@ fn innermost(mut event: &InputEvent) -> &InputEvent {
 }
 
 fn innermost_mut(mut event: &mut InputEvent) -> &mut InputEvent {
-    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
-        event
+    while let InputEvent::Tracked { event: inner, .. }
+    | InputEvent::Observed { event: inner, .. }
+    | InputEvent::Timed { event: inner, .. } = event
     {
         event = inner;
     }

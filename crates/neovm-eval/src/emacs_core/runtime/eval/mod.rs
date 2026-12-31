@@ -9324,6 +9324,7 @@ pub mod kmacro_hooks;
 pub mod lifecycle;
 #[doc(hidden)]
 pub mod main_job;
+mod mouse_click;
 pub mod mouse_posn;
 pub mod perf;
 #[doc(hidden)]

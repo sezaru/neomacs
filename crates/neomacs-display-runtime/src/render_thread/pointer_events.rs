@@ -27,6 +27,14 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::WindowId;
 
+/// The Emacs numbers of the back and forward buttons. X11 and GTK count the
+/// wheel's four directions before them.
+const SIDE_BUTTONS: (u32, u32) = if cfg!(any(target_os = "macos", target_os = "windows")) {
+    (4, 5)
+} else {
+    (8, 9)
+};
+
 // Embedded browsers own their distance policy and fractional viewport. Do not
 // impose the editor's integral Lisp boundary on their input.
 #[cfg(any(test, feature = "webview"))]
@@ -791,7 +799,7 @@ impl RenderApp {
     fn presented_pointer_input_event(
         render: &super::frame_windows::GuiFrameRenderState,
         target: PresentedInteractionKey,
-        pressed: bool,
+        (button, pressed): (u32, bool),
         x: f32,
         y: f32,
     ) -> InputEvent {
@@ -799,7 +807,7 @@ impl RenderApp {
             presentation: target.presentation().get(),
             interaction: target.interaction().get(),
             pressed,
-            button: 1,
+            button: button as u8,
             x,
             y,
             emacs_frame_id: if target.frame_id() == 0 {
@@ -850,6 +858,7 @@ impl RenderApp {
     pub(super) fn capture_presented_pointer_press(
         window_state: &mut GuiFrameWindowState,
         owner: PointerOwner,
+        button: u32,
         x: f32,
         y: f32,
     ) -> Result<Option<InputEvent>, neomacs_display_protocol::PresentedHitError> {
@@ -861,11 +870,11 @@ impl RenderApp {
         };
         window_state
             .render
-            .capture_presented_at(target, (x - local_x, y - local_y));
+            .capture_presented_at(target, (x - local_x, y - local_y), button);
         Ok(Some(Self::presented_pointer_input_event(
             &window_state.render,
             target,
-            true,
+            (button, true),
             local_x,
             local_y,
         )))
@@ -881,13 +890,13 @@ impl RenderApp {
         if let Some(target) = target {
             window_state
                 .render
-                .capture_presented_at(target, (x - frame_x, y - frame_y));
+                .capture_presented_at(target, (x - frame_x, y - frame_y), 1);
         }
         target.map(|target| {
             Self::presented_pointer_input_event(
                 &window_state.render,
                 target,
-                true,
+                (1, true),
                 frame_x,
                 frame_y,
             )
@@ -902,8 +911,29 @@ impl RenderApp {
         let release = render.take_presented_capture().and_then(|capture| {
             let target = capture.target()?;
             let (local_x, local_y) = capture.local_coordinates(x, y);
+            // A tab that was dragged is dropped on the one under the pointer.
+            let frame_id = match target.frame_id() {
+                0 => render.emacs_frame_id,
+                frame_id => frame_id,
+            };
+            let target = render
+                .presented_pointer_hit(frame_id, local_x, local_y)
+                .ok()
+                .flatten()
+                .and_then(|hit| {
+                    Some(PresentedInteractionKey::for_frame(
+                        target.frame_id(),
+                        hit.presentation(),
+                        hit.interaction()?,
+                    ))
+                })
+                .unwrap_or(target);
             Some(Self::presented_pointer_input_event(
-                render, target, false, local_x, local_y,
+                render,
+                target,
+                (capture.button(), false),
+                local_x,
+                local_y,
             ))
         });
         release
@@ -1012,6 +1042,14 @@ impl RenderApp {
                 let x = window_state.render.mouse_pos.0;
                 let y = window_state.render.mouse_pos.1;
                 let pointer_owner = Self::pointer_owner(window_state, x, y);
+                let lisp_button = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Middle => 2,
+                    MouseButton::Right => 3,
+                    MouseButton::Back => SIDE_BUTTONS.0,
+                    MouseButton::Forward => SIDE_BUTTONS.1,
+                    other => other as u32 + 1,
+                };
                 #[cfg(feature = "webview")]
                 if let Some(capture) = captured_release {
                     webview_delivery = Some((
@@ -1060,6 +1098,7 @@ impl RenderApp {
                         match Self::capture_presented_pointer_press(
                             window_state,
                             pointer_owner,
+                            1,
                             x,
                             y,
                         ) {
@@ -1197,7 +1236,45 @@ impl RenderApp {
                     handled_chrome = true;
                 }
 
+                // Lisp binds more than the first button on the tab bar: the
+                // second closes a tab, the third opens a menu.
+                let for_tab_bar = button != MouseButton::Left
+                    && Self::frame_window_point_in_band(
+                        window_state,
+                        FrameChromeKind::TabBar,
+                        x,
+                        y,
+                    );
+                if state == ElementState::Pressed && for_tab_bar && !handled_chrome {
+                    match Self::capture_presented_pointer_press(
+                        window_state,
+                        pointer_owner,
+                        lisp_button,
+                        x,
+                        y,
+                    ) {
+                        Ok(presented) => {
+                            handled_chrome = presented.is_some();
+                            event = presented;
+                        }
+                        Err(error) => {
+                            tracing::error!(?error, "rejecting incoherent pointer press");
+                            handled_chrome = true;
+                        }
+                    }
+                } else if state == ElementState::Released
+                    && button != MouseButton::Left
+                    && window_state
+                        .render
+                        .presented_capture()
+                        .is_some_and(|capture| capture.button() == lisp_button)
+                {
+                    captured_events =
+                        Self::take_presented_release_events(&mut window_state.render, x, y);
+                    handled_chrome = true;
+                }
                 if !handled_chrome
+                    && !for_tab_bar
                     && pointer_owner.permits_root_chrome()
                     && window_state
                         .render
@@ -1213,14 +1290,6 @@ impl RenderApp {
                     // Chrome consumed the click/release; do not also deliver it
                     // as a buffer mouse event.
                 } else {
-                    let btn = match button {
-                        MouseButton::Left => 1,
-                        MouseButton::Middle => 2,
-                        MouseButton::Right => 3,
-                        MouseButton::Back => 4,
-                        MouseButton::Forward => 5,
-                        other => other as u32 + 1,
-                    };
                     let (ev_x, ev_y, target_fid) =
                         pointer_owner.raw_target().unwrap_or_else(|| {
                             Self::pointer_target_for_frame_window(
@@ -1277,7 +1346,7 @@ impl RenderApp {
                         target_frame_id: target_fid,
                     };
                     let action = PointerAction::Button {
-                        button: btn,
+                        button: lisp_button,
                         pressed: state == ElementState::Pressed,
                         modifiers: self.modifiers,
                     };

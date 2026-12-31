@@ -286,6 +286,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             button: MouseButton::Left,
             x: 0.0,
             y: 0.0,
+            modifiers: Modifiers::none(),
             target_frame_id: 0,
         },
         InputEvent::MouseScroll {
@@ -647,6 +648,7 @@ fn consecutive_mouse_moves_with_presented_regions_coalesce_to_latest_before_rele
         button: crate::emacs_core::eval::keyboard::MouseButton::Left,
         x: 209.0,
         y: 219.0,
+        modifiers: Modifiers::none(),
         target_frame_id: 42,
     });
 
