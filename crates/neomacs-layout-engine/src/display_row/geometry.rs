@@ -83,6 +83,10 @@ pub(crate) struct DisplayRowGeometry {
     /// (`display-line-numbers`); 0 when there is none.  The content origin
     /// `tab_policy.origin_x_px` already lies past it.
     pub(crate) line_number_width: f32,
+    /// Width of the text area behind `width`, which is kept for a mark at the
+    /// edge and for the border of a terminal window.  `right` and `text` of a
+    /// `:align-to` count it.
+    pub(crate) kept_width: f32,
 }
 
 impl DisplayRowGeometry {
@@ -102,7 +106,19 @@ impl DisplayRowGeometry {
             ascent,
             tab_policy,
             line_number_width: 0.0,
+            kept_width: 0.0,
         }
+    }
+
+    pub(crate) fn text_area_width(&self) -> f32 {
+        self.line_number_width + self.width + self.kept_width
+    }
+
+    /// The row of a text area that is `text_area_width` wide, the line-number
+    /// field included.
+    pub(crate) fn in_text_area(mut self, text_area_width: f32) -> Self {
+        self.kept_width = (text_area_width - self.line_number_width - self.width).max(0.0);
+        self
     }
 
     pub(crate) fn with_line_number_width(mut self, line_number_width: f32) -> Self {

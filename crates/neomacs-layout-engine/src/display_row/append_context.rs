@@ -270,10 +270,10 @@ impl DisplayRowLineWrap {
 
     /// Is a row that ends at `pen_x` cut, although no text follows on its line?
     ///
-    /// Only a row that ends at the edge itself leaves the newline to the
-    /// fringe; a glyph that reaches past the edge is marked as cut.
+    /// Only a row that ends at the edge itself has room for the newline; a
+    /// glyph that reaches past the edge is marked as cut.
     pub(crate) fn cuts_row_ending_at(self, pen_x: f32, right_edge: f32) -> bool {
-        self == Self::Cut && pen_x > right_edge
+        !self.wraps() && pen_x > right_edge
     }
 
     /// GNU `it->line_wrap == WORD_WRAP`: the row may be moved back to a
@@ -1036,7 +1036,8 @@ impl DisplayRowAppendFrame {
                 metrics.ascent(),
                 tab_policy,
             )
-            .with_line_number_width(area.line_number_width()),
+            .with_line_number_width(area.line_number_width())
+            .in_text_area(area.text_width()),
             default_row_height: metrics.fallback_metrics().row_height(),
             area,
             margin_areas,

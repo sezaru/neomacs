@@ -1281,12 +1281,30 @@ pub(crate) fn trim_display_row_text_to_columns(
             break;
         };
         text_cols = text_cols.saturating_sub(glyph_column_width(&glyph, char_width_px));
+        if text_cols < target && matches!(glyph.glyph_type, GlyphType::Stretch { .. }) {
+            text_area.push(shortened_stretch(glyph, target - text_cols, char_width_px));
+            text_cols = target;
+            break;
+        }
         popped_wide |= glyph.wide || glyph.padding;
     }
     TrimmedTextRow {
         popped_wide,
         text_cols: DisplayRowColumnCount(text_cols),
     }
+}
+
+/// The first COLUMNS columns of a stretch.
+fn shortened_stretch(mut glyph: Glyph, columns: usize, char_width_px: f32) -> Glyph {
+    if glyph.pixel_width > 0.0 {
+        glyph.pixel_width = glyph
+            .pixel_width
+            .min(columns as f32 * char_width_px.max(1.0));
+    }
+    if let GlyphType::Stretch { width_cols } = &mut glyph.glyph_type {
+        *width_cols = (*width_cols).min(u16::try_from(columns).unwrap_or(u16::MAX));
+    }
+    glyph
 }
 
 pub(crate) fn pop_display_row_trailing_text_char(row: &mut GlyphRow, ch: char) -> Option<Glyph> {

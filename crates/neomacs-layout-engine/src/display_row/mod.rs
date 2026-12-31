@@ -1274,11 +1274,11 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
         // `right`, …) now reach real window-region positions instead of the
         // 0.0 the retired `length_expr_pixels` evaluator returned.
         // A text row's geometry width is the append width past the
-        // line-number field; GNU's `window_box_width` is the whole text area
-        // and the field travels separately (`lnum_pixel_width`), so hand the
-        // calculator both.
+        // line-number field and before the columns kept at the edge; GNU's
+        // `window_box_width` is the whole text area and the field travels
+        // separately (`lnum_pixel_width`), so hand the calculator both.
         let mut pixel_calc = PixelCalcContext::for_chrome_row(
-            geometry.width() + geometry.line_number_width,
+            geometry.text_area_width(),
             char_width,
             geometry.height(),
             symbol_values,

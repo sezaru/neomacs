@@ -800,3 +800,70 @@ fn a_child_frame_of_a_terminal_can_do_without_the_marks_at_the_edge() {
         assert_eq!(shown, expected[..5], "child {child}, no marks {without}");
     }
 }
+
+/// The rows are those of GNU Emacs 31.2 in a terminal of 20 columns; a `#` is
+/// a column of the stretch.
+#[test]
+fn a_stretch_that_reaches_the_edge_of_a_terminal_ends_where_emacs_ends_it() {
+    let cut = ["(space :align-to right)", "(space :width 200)"];
+    let fitting = [
+        ("(space :align-to (- right 1))", "ab#################"),
+        ("(space :align-to (- right 2))", "ab################"),
+    ];
+    let mut cases = Vec::new();
+    for spec in cut {
+        for after in ["", "x"] {
+            cases.push((true, spec, after, "ab#################$".to_string()));
+        }
+        cases.push((false, spec, "", "ab#################".to_string()));
+        cases.push((false, spec, "x", "ab#################\\".to_string()));
+    }
+    for (spec, row) in fitting {
+        for truncated in [true, false] {
+            cases.push((truncated, spec, "", row.to_string()));
+        }
+    }
+    cases.push((true, fitting[0].0, "x", "ab#################$".to_string()));
+    cases.push((
+        false,
+        fitting[0].0,
+        "x",
+        "ab#################\\".to_string(),
+    ));
+    cases.push((true, fitting[1].0, "x", "ab################x".to_string()));
+    cases.push((false, fitting[1].0, "x", "ab################x".to_string()));
+
+    for (truncated, spec, after, expected) in cases {
+        for in_string in [false, true] {
+            let context = format!("{truncated} {spec} {after:?} {in_string}");
+            let (eval, frame, _, _) = incr_editing_frame("z\nend\n", 160, 320);
+            let mut screen = Screen::of(eval, frame);
+            screen.lisp(if truncated {
+                "(setq truncate-lines t)"
+            } else {
+                "(setq truncate-lines nil)"
+            });
+            let line =
+                format!("(concat \"ab\" (propertize \" \" 'display '{spec}) \"{after}\\n\")");
+            screen.lisp(&if in_string {
+                format!("(overlay-put (make-overlay 1 1) 'before-string {line})")
+            } else {
+                format!("(progn (goto-char 1) (insert {line}))")
+            });
+            assert_eq!(screen.number("(window-body-width)"), 20, "{context}");
+            screen.redisplay();
+            let column = screen.column as f32;
+            let shown: String = screen.row(0).glyphs[GlyphArea::Text.index()]
+                .iter()
+                .map(|glyph| match glyph.glyph_type {
+                    GlyphType::Char { ch } => ch.to_string(),
+                    GlyphType::Stretch { .. } => "#".repeat(
+                        crate::display_row::builder::glyph_column_width(glyph, column),
+                    ),
+                    ref other => panic!("{context}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(shown.trim_end(), expected, "{context}");
+        }
+    }
+}
