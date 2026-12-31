@@ -8136,6 +8136,14 @@ impl FaceResolver {
         self.invalid_face_references.borrow_mut().clear();
     }
 
+    /// Whether a face this attempt could not find exists in TABLE.
+    pub(crate) fn invalid_reference_defined_in(&self, table: &FaceTable) -> bool {
+        self.invalid_face_references
+            .borrow()
+            .iter()
+            .any(|name| table.get(name).is_some())
+    }
+
     /// Drain invalid named face references from the accepted layout attempt.
     pub(crate) fn take_invalid_face_references(&self) -> Vec<String> {
         self.invalid_face_references.take()

@@ -6987,8 +6987,9 @@ impl LayoutEngine {
                     },
                     Aborted(FrameLayoutInnerOutcome),
                     Relayout(FrameRelayoutRequest),
-                    /// Whole-frame face invalidation. The only producer is
-                    /// `LeafLayoutAttempt::ForceStartFaceInputsChanged`, and it is
+                    /// Whole-frame face invalidation, asked for by
+                    /// `LeafLayoutAttempt::ForceStartFaceInputsChanged` or by a
+                    /// face defined after this attempt looked it up. It is
                     /// the only exit that sets `FaceResolverRefresh::Required`, so
                     /// the GUI resolver/arena refresh has exactly one entry point.
                     /// TTY face relayouts use `Relayout` and rebuild their resolver
@@ -7064,6 +7065,11 @@ impl LayoutEngine {
                         precomputed_leaf_key.take_for_attempt(),
                         &mut saved_force_start_point,
                     );
+                    // GNU looks faces up in the live table, so a face that
+                    // fontification defines (a source block loading its major
+                    // mode) is already valid for the text it was put on.
+                    let missed_a_new_face = attempt_mode == FrameAttemptMode::Converging
+                        && face_resolver.invalid_reference_defined_in(evaluator.face_table());
                     // Every in-leaf continuation passes this boundary, including
                     // implicit loop re-entry after Retry/Effect. The closed row
                     // grid and paint/cursor artifacts remain speculative until
@@ -7072,18 +7078,30 @@ impl LayoutEngine {
                         self.frame_output
                             .restore_leaf_attempt_checkpoint(output_checkpoint);
                     }
-                    let accepted = matches!(
-                        &attempt,
-                        LeafLayoutAttempt::Completed {
-                            outcome: WindowLayoutOutcome::Stable { .. }
-                                | WindowLayoutOutcome::Skipped,
-                            ..
-                        }
-                    );
+                    let accepted = !missed_a_new_face
+                        && matches!(
+                            &attempt,
+                            LeafLayoutAttempt::Completed {
+                                outcome: WindowLayoutOutcome::Stable { .. }
+                                    | WindowLayoutOutcome::Skipped,
+                                ..
+                            }
+                        );
                     if !accepted && let Some(checkpoint) = cursor_checkpoint {
                         checkpoint.restore(evaluator, frame_id, window_id);
                     }
                     match attempt {
+                        LeafLayoutAttempt::Completed {
+                            window_end_attempt, ..
+                        } if missed_a_new_face => {
+                            if let Some(rejected) = window_end_attempt {
+                                evaluator.reject_redisplay_window_end_attempt(rejected);
+                            }
+                            break WindowLoopExit::FaceRelayout {
+                                before: resolver_face_change_count,
+                                after: evaluator.face_change_count(),
+                            };
+                        }
                         LeafLayoutAttempt::Completed {
                             outcome,
                             window_end_attempt,

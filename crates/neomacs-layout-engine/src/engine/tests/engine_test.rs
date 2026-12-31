@@ -34984,6 +34984,44 @@ fn layout_frame_rust_logs_invalid_named_face_references_like_gnu_emacs() {
 }
 
 #[test]
+fn a_face_defined_while_fontifying_is_used_in_the_same_frame() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.eval_str(
+        r#"(progn
+             (insert "late face\nsecond line\n")
+             (setq fontification-functions
+                   (list (lambda (start)
+                           (internal-make-lisp-face 'neomacs-late-face)
+                           (internal-set-lisp-face-attribute
+                            'neomacs-late-face :foreground "red" 0)
+                           (put-text-property start (point-max) 'fontified t)
+                           (put-text-property start (point-max)
+                                              'face 'neomacs-late-face)))))"#,
+    )
+    .expect("install the fontification function");
+    let buffer_id = eval
+        .buffer_manager()
+        .current_buffer()
+        .expect("current buffer")
+        .id();
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("layout-late-face", 320, 120, buffer_id);
+
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+
+    let messages = eval
+        .buffer_manager()
+        .find_buffer_by_name("*Messages*")
+        .and_then(|id| eval.buffer_manager().get(id))
+        .map(|buffer| buffer.buffer_string())
+        .unwrap_or_default();
+    assert!(!messages.contains("neomacs-late-face"), "{messages:?}");
+    assert!(eval.face_table().get("neomacs-late-face").is_some());
+}
+
+#[test]
 fn layout_frame_rust_suppresses_invalid_references_inside_named_face_inheritance() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     eval.eval_str(
