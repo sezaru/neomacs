@@ -2510,7 +2510,7 @@ fn overlay_invisible_respects_buffer_invisibility_spec() {
 }
 
 #[test]
-fn buffer_invisible_ellipsis_text_reads_display_table_slot() {
+fn buffer_invisible_ellipsis_reads_display_table_slot() {
     // Bug #2: the ellipsis glyphs come from the buffer display table's
     // selective-display / invisible slot (`DISP_INVIS_VECTOR` = extras[4]),
     // not the hard-coded "...".  Build a display-table char-table whose slot
@@ -2550,13 +2550,23 @@ fn buffer_invisible_ellipsis_text_reads_display_table_slot() {
 
     let buf = evaluator.buffer_manager().get(buf_id).unwrap();
     assert_eq!(
-        buffer_invisible_ellipsis_text(buf).as_deref(),
-        Some(" [...] "),
+        buffer_invisible_ellipsis(buf),
+        Some(BufferDisplayTableGlyphs {
+            text: " [...] ".to_owned(),
+            lisp_face_runs: Box::new([
+                DisplaySourceMappedFaceRun::new(1, None),
+                DisplaySourceMappedFaceRun::new(
+                    1,
+                    neovm_core::face::LispFaceId::glyph_override(285),
+                ),
+                DisplaySourceMappedFaceRun::new(5, None),
+            ]),
+        }),
     );
 }
 
 #[test]
-fn buffer_invisible_ellipsis_text_absent_when_no_display_table() {
+fn buffer_invisible_ellipsis_absent_when_no_display_table() {
     // With no buffer/standard display table the helper returns None so callers
     // fall back to GNU's default three-dot ellipsis.
     let mut evaluator = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -2567,7 +2577,7 @@ fn buffer_invisible_ellipsis_text_absent_when_no_display_table() {
         set_buffer_text(buf, "folded");
     }
     let buf = evaluator.buffer_manager().get(buf_id).unwrap();
-    assert_eq!(buffer_invisible_ellipsis_text(buf), None);
+    assert_eq!(buffer_invisible_ellipsis(buf), None);
 }
 
 #[test]

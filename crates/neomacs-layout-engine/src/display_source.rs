@@ -7,10 +7,10 @@ use crate::display_item::{
     BufferDisplayReplacementSource, DisplayGlyphless, DisplayItem, DisplayItemKind,
     DisplayItemLayout, DisplayLength, DisplayLineHeightPolicy, DisplayLineSpacingPolicy,
     DisplayMediaReplacement, DisplayPointerAppearance, DisplayPointerOccurrence,
-    DisplayPointerSourceRange, DisplayRowBreak, DisplaySourceId, DisplaySourceMappedText,
-    DisplaySourcePosition, DisplayStretch, DisplayStretchWidth, DisplayStringBoxBoundaries,
-    DisplayTextComposition, DisplayTextRun, GlyphlessJoinerPolicy, GlyphlessMethod, RenderFaceRef,
-    SourceSpan, glyphless_method_for_char,
+    DisplayPointerSourceRange, DisplayRowBreak, DisplaySourceId, DisplaySourceMappedFaceRun,
+    DisplaySourceMappedText, DisplaySourcePosition, DisplayStretch, DisplayStretchWidth,
+    DisplayStringBoxBoundaries, DisplayTextComposition, DisplayTextRun, GlyphlessJoinerPolicy,
+    GlyphlessMethod, RenderFaceRef, SourceSpan, glyphless_method_for_char,
 };
 use crate::display_origin::{DisplayOrigin, DisplayPropertySource, OverlayStringKind};
 use crate::display_property::{
@@ -601,7 +601,7 @@ pub(crate) trait DisplayItemFaceResolver {
 }
 
 pub(crate) struct SyntheticTextItemSource {
-    item: Option<DisplayItem>,
+    items: std::vec::IntoIter<(DisplayItem, Option<LispFaceId>)>,
 }
 
 impl SyntheticTextItemSource {
@@ -621,35 +621,77 @@ impl SyntheticTextItemSource {
         start_offset: usize,
         buffer_charpos: Option<CharPos0>,
     ) -> Self {
-        let text = text.into();
-        let end_offset = start_offset.saturating_add(text.chars().count());
-        let span = match buffer_charpos {
-            Some(charpos) => SourceSpan::synthetic_at_buffer_charpos(
-                source_id,
-                start_offset,
-                end_offset,
-                charpos,
-            ),
-            None => SourceSpan::synthetic(source_id, start_offset, end_offset),
-        };
-        let item = DisplayItem::new(
-            span,
+        Self::with_lisp_face_runs(
+            source_id,
+            &text.into(),
             face,
-            DisplayItemKind::TextRun(DisplayTextRun::new(text)),
-        );
-        Self { item: Some(item) }
+            start_offset,
+            buffer_charpos,
+            &[],
+        )
+    }
+
+    /// One item for each of `lisp_face_runs`, or a single one without runs.
+    pub(crate) fn with_lisp_face_runs(
+        source_id: u64,
+        text: &str,
+        face: RenderFaceRef,
+        start_offset: usize,
+        buffer_charpos: Option<CharPos0>,
+        lisp_face_runs: &[DisplaySourceMappedFaceRun],
+    ) -> Self {
+        let whole = [DisplaySourceMappedFaceRun::new(text.chars().count(), None)];
+        let runs = if lisp_face_runs.is_empty() {
+            &whole
+        } else {
+            lisp_face_runs
+        };
+        let mut rest = text;
+        let mut offset = start_offset;
+        let items: Vec<_> = runs
+            .iter()
+            .map(|run| {
+                let end = offset.saturating_add(run.char_len);
+                let span = match buffer_charpos {
+                    Some(charpos) => {
+                        SourceSpan::synthetic_at_buffer_charpos(source_id, offset, end, charpos)
+                    }
+                    None => SourceSpan::synthetic(source_id, offset, end),
+                };
+                let split = rest
+                    .char_indices()
+                    .nth(run.char_len)
+                    .map_or(rest.len(), |(byte, _)| byte);
+                let (run_text, tail) = rest.split_at(split);
+                rest = tail;
+                offset = end;
+                let item = DisplayItem::new(
+                    span,
+                    face,
+                    DisplayItemKind::TextRun(DisplayTextRun::new(run_text)),
+                );
+                (item, run.lisp_face_id)
+            })
+            .collect();
+        Self {
+            items: items.into_iter(),
+        }
     }
 
     /// The source is already owned and resolved; acquisition does not need
     /// a live render context merely to take its single canonical text item.
     pub(crate) fn into_item(mut self) -> Option<DisplayItem> {
-        self.item.take()
+        self.items.next().map(|(item, _)| item)
     }
 }
 
 impl DisplayItemSource for SyntheticTextItemSource {
-    fn next_item(&mut self, _context: &mut DisplaySourceContext<'_>) -> Option<DisplayItem> {
-        self.item.take()
+    fn next_item(&mut self, context: &mut DisplaySourceContext<'_>) -> Option<DisplayItem> {
+        let (mut item, lisp_face_id) = self.items.next()?;
+        if let Some(lisp_face_id) = lisp_face_id {
+            item.face = context.resolve_lisp_face_ref(item.face, lisp_face_id);
+        }
+        Some(item)
     }
 }
 
@@ -3134,6 +3176,12 @@ impl BufferDisplayReplacementStringSource<LispStringSourceCursor> {
         self.source.has_remaining_text()
     }
 
+    /// The text of the string itself.
+    pub(crate) fn text(&self) -> Option<EmacsTextSlice<'_>> {
+        let frame = self.source.stack.frames.first()?;
+        Some(EmacsTextSlice::new(&frame.text, frame.storage))
+    }
+
     /// The properties of the string itself, before its text is consumed.
     pub(crate) fn string_properties(&self) -> Option<&StringPropertySnapshot> {
         self.source.stack.frames.first().map(|frame| &frame.props)
@@ -3628,10 +3676,17 @@ impl LispStringInvisibility {
         std::iter::once(self.spec).chain(self.display_table)
     }
 
-    fn ellipsis_text(&self) -> String {
+    /// The ellipsis, and the face its first glyph asks for.
+    fn ellipsis(&self) -> (String, Option<LispFaceId>) {
         self.display_table
-            .and_then(crate::neovm_bridge::invisible_ellipsis_text)
-            .unwrap_or_else(|| "...".to_owned())
+            .and_then(crate::neovm_bridge::invisible_ellipsis)
+            .map_or_else(
+                || ("...".to_owned(), None),
+                |glyphs| {
+                    let face = glyphs.lisp_face_runs.first();
+                    (glyphs.text, face.and_then(|run| run.lisp_face_id))
+                },
+            )
     }
 }
 
@@ -4093,14 +4148,14 @@ impl LispStringSourceFrame {
             if !ellipsis {
                 return LispStringAction::Skip;
             }
+            let (text, lisp_face_id) = invisibility.ellipsis();
             let face = self.preceding_face;
+            let face = lisp_face_id.map_or(face, |id| context.resolve_lisp_face_ref(face, id));
             return LispStringAction::Emit(
                 DisplayItem::new(
                     self.span(start, end),
                     face,
-                    DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new(
-                        invisibility.ellipsis_text(),
-                    )),
+                    DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new(text)),
                 )
                 .with_box_run_topology(
                     context.face_has_box(face),

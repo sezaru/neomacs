@@ -1,5 +1,7 @@
 use crate::display_face_ref::render_face_ref_id;
-use crate::display_item::{DisplayItem, DisplayItemKind, RenderFaceRef};
+use crate::display_item::{
+    DisplayItem, DisplayItemKind, DisplaySourceMappedFaceRun, RenderFaceRef, split_face_runs_at,
+};
 use crate::display_row::append_context::{
     DisplayRowActiveFaceAppendContext, DisplayRowAppendFrame, DisplayRowAppendKind,
     DisplayRowAppendSurface,
@@ -21,7 +23,7 @@ use crate::display_source_append_plan::{
 };
 use crate::frame_face_arena::ResolvedFrameFace;
 use crate::frame_face_arena::{FrameFaceArena, FrameFaceAttempt};
-use crate::neovm_bridge::ResolvedFace;
+use crate::neovm_bridge::{BufferDisplayTableGlyphs, ResolvedFace};
 use neomacs_display_protocol::types::FaceId;
 
 const SYNTHETIC_SOURCE_INVISIBLE_ELLIPSIS: u64 = 3;
@@ -32,6 +34,7 @@ const SYNTHETIC_SOURCE_SELECTIVE_ELLIPSIS: u64 = 5;
 pub(crate) struct SyntheticTextSource {
     source_id: u64,
     text: Box<str>,
+    lisp_face_runs: Box<[DisplaySourceMappedFaceRun]>,
     start_offset: usize,
     buffer_charpos: Option<neovm_core::buffer::CharPos0>,
 }
@@ -115,6 +118,7 @@ impl SyntheticTextSource {
         Self {
             source_id,
             text: text.into(),
+            lisp_face_runs: Box::default(),
             start_offset: 0,
             buffer_charpos: None,
         }
@@ -134,44 +138,40 @@ impl SyntheticTextSource {
         Self {
             source_id: marker.source_id(),
             text: marker.text().into(),
+            lisp_face_runs: Box::default(),
             start_offset: 0,
             buffer_charpos: None,
         }
     }
 
-    /// Build an ellipsis source for `marker` using `text` when present (e.g.
-    /// the buffer display table's selective-display glyphs), falling back to
-    /// the marker's hard-coded default text otherwise.
-    fn marker_with_text(marker: SyntheticTextMarker, text: Option<&str>) -> Self {
-        match text {
-            Some(text) if !text.is_empty() => Self {
+    /// Build an ellipsis source for `marker` from `glyphs` when present (the
+    /// buffer display table's selective-display glyphs), falling back to the
+    /// marker's hard-coded default text otherwise.
+    fn marker_with_glyphs(
+        marker: SyntheticTextMarker,
+        glyphs: Option<&BufferDisplayTableGlyphs>,
+    ) -> Self {
+        match glyphs {
+            Some(glyphs) => Self {
                 source_id: marker.source_id(),
-                text: text.into(),
+                text: glyphs.text.as_str().into(),
+                lisp_face_runs: glyphs.lisp_face_runs.clone(),
                 start_offset: 0,
                 buffer_charpos: None,
             },
-            _ => Self::marker(marker),
+            None => Self::marker(marker),
         }
     }
 
-    fn marker_with_text_from_offset(
-        marker: SyntheticTextMarker,
-        text: Option<&str>,
-        start_offset: usize,
-    ) -> Option<Self> {
-        let full = match text {
-            Some(text) if !text.is_empty() => text,
-            _ => marker.text(),
-        };
-        let byte_offset = full
-            .char_indices()
-            .nth(start_offset)
-            .map(|(byte, _)| byte)?;
+    fn from_offset(self, start_offset: usize) -> Option<Self> {
+        let byte_offset = self.text.char_indices().nth(start_offset)?.0;
         Some(Self {
-            source_id: marker.source_id(),
-            text: full[byte_offset..].into(),
+            text: self.text[byte_offset..].into(),
+            lisp_face_runs: split_face_runs_at(&self.lisp_face_runs, start_offset)
+                .1
+                .into(),
             start_offset,
-            buffer_charpos: None,
+            ..self
         })
     }
 
@@ -181,12 +181,13 @@ impl SyntheticTextSource {
     }
 
     fn into_item_source(self, face_id: FaceId) -> SyntheticTextItemSource {
-        SyntheticTextItemSource::new_at_buffer_charpos(
+        SyntheticTextItemSource::with_lisp_face_runs(
             self.source_id,
-            self.text,
+            &self.text,
             RenderFaceRef::FaceId(face_id),
             self.start_offset,
             self.buffer_charpos,
+            &self.lisp_face_runs,
         )
     }
 }
@@ -210,32 +211,33 @@ impl SyntheticTextAppendRequest {
         }
     }
 
-    /// Like `active_marker`, but uses `text` (the buffer display table's
+    /// Like `active_marker`, but uses `glyphs` (the buffer display table's
     /// selective-display glyphs) for the ellipsis when present, otherwise the
     /// marker's default text.
-    pub(crate) fn active_marker_with_text(
+    pub(crate) fn active_marker_with_glyphs(
         position: DisplayRowPosition,
         marker: SyntheticTextMarker,
-        text: Option<&str>,
+        glyphs: Option<&BufferDisplayTableGlyphs>,
     ) -> Self {
         Self {
             position,
-            source: SyntheticTextSource::marker_with_text(marker, text),
+            source: SyntheticTextSource::marker_with_glyphs(marker, glyphs),
             face: SyntheticTextAppendFace::ActiveFace,
         }
     }
 
     /// Build a resumed marker request starting at character `start_offset`
     /// (GNU `dpvec_index` continuation across visual rows).
-    pub(crate) fn active_marker_with_text_from_offset(
+    pub(crate) fn active_marker_with_glyphs_from_offset(
         position: DisplayRowPosition,
         marker: SyntheticTextMarker,
-        text: Option<&str>,
+        glyphs: Option<&BufferDisplayTableGlyphs>,
         start_offset: usize,
     ) -> Option<Self> {
         Some(Self {
             position,
-            source: SyntheticTextSource::marker_with_text_from_offset(marker, text, start_offset)?,
+            source: SyntheticTextSource::marker_with_glyphs(marker, glyphs)
+                .from_offset(start_offset)?,
             face: SyntheticTextAppendFace::ActiveFace,
         })
     }

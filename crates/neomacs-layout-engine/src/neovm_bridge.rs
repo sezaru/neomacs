@@ -1585,6 +1585,24 @@ pub(crate) struct BufferDisplayTableGlyphs {
     pub(crate) lisp_face_runs: Box<[DisplaySourceMappedFaceRun]>,
 }
 
+impl BufferDisplayTableGlyphs {
+    fn decode(glyphs: impl Iterator<Item = Value>) -> Self {
+        let mut text = String::new();
+        let mut face_runs: Vec<DisplaySourceMappedFaceRun> = Vec::new();
+        for (ch, lisp_face_id) in glyphs.map(glyph_code_parts) {
+            text.push(ch);
+            match face_runs.last_mut() {
+                Some(last) if last.lisp_face_id == lisp_face_id => last.char_len += 1,
+                _ => face_runs.push(DisplaySourceMappedFaceRun::new(1, lisp_face_id)),
+            }
+        }
+        Self {
+            text,
+            lisp_face_runs: face_runs.into(),
+        }
+    }
+}
+
 /// `make-glyph-code` (`disp-table.el`) encodes a glyph as either a bare
 /// non-negative character fixnum packing optional face id above the low 22
 /// char bits, or a `(char . face-id)` cons. Invalid entries fall back to `' '`
@@ -1598,10 +1616,6 @@ fn glyph_code_parts(glyph: Value) -> (char, Option<neovm_core::face::LispFaceId>
             .face_id
             .and_then(neovm_core::face::LispFaceId::glyph_override),
     )
-}
-
-fn glyph_code_char(glyph: Value) -> char {
-    glyph_code_parts(glyph).0
 }
 
 /// The active display table for a window/buffer, matching GNU
@@ -2160,32 +2174,28 @@ pub(crate) fn buffer_glyphless_char_display<B: LayoutBufferView + ?Sized>(
     TtyGlyphlessCharDisplay::capture(buffer).method_for(character)
 }
 
-/// Resolve the ellipsis string GNU renders for invisible/selective-display
+/// Resolve the ellipsis glyphs GNU renders for invisible/selective-display
 /// folds from the active display table's `DISP_INVIS_VECTOR` slot.
 ///
 /// GNU `setup_for_ellipsis` (`xdisp.c:5654`) uses the buffer's display table
 /// (`buffer-display-table`, else `standard-display-table`) selective-display
 /// slot when it holds a vector of glyph codes, and otherwise falls back to the
-/// default three `.` glyphs.  We mirror the character selection; returning
-/// `None` lets the caller use the hard-coded `"..."` default.
-pub(crate) fn buffer_invisible_ellipsis_text<B: LayoutBufferView + ?Sized>(
+/// default three `.` glyphs.  Returning `None` lets the caller use the
+/// hard-coded `"..."` default.
+pub(crate) fn buffer_invisible_ellipsis<B: LayoutBufferView + ?Sized>(
     buffer: &B,
-) -> Option<String> {
-    invisible_ellipsis_text(active_buffer_display_table(buffer)?.value())
+) -> Option<BufferDisplayTableGlyphs> {
+    invisible_ellipsis(active_buffer_display_table(buffer)?.value())
 }
 
-pub(crate) fn invisible_ellipsis_text(table: Value) -> Option<String> {
+pub(crate) fn invisible_ellipsis(table: Value) -> Option<BufferDisplayTableGlyphs> {
     let slot = table
         .as_char_table_obj()?
         .extras
         .get(DISP_INVIS_VECTOR_SLOT)
         .copied()?;
     let glyphs = slot.as_vector_data()?;
-    if glyphs.is_empty() {
-        return None;
-    }
-    let text: String = glyphs.iter().map(glyph_code_char).collect();
-    (!text.is_empty()).then_some(text)
+    (!glyphs.is_empty()).then(|| BufferDisplayTableGlyphs::decode(glyphs.iter()))
 }
 
 /// Resolve the per-character display-vector for `ch` from the active display
@@ -2212,23 +2222,9 @@ pub(crate) fn buffer_display_table_glyphs<B: LayoutBufferView + ?Sized>(
     character: neovm_core::emacs_core::emacs_char::EmacsChar,
 ) -> Option<BufferDisplayTableGlyphs> {
     let entry = active_buffer_display_table(buffer)?.char_vector(i64::from(character.code()))?;
-    let glyphs = entry.as_vector_data()?;
-    let decoded: Vec<_> = glyphs.iter().map(glyph_code_parts).collect();
-    let text = decoded.iter().map(|(ch, _)| *ch).collect();
-    let mut face_runs: Vec<DisplaySourceMappedFaceRun> = Vec::new();
-    for (_, lisp_face_id) in decoded {
-        if let Some(last) = face_runs.last_mut()
-            && last.lisp_face_id == lisp_face_id
-        {
-            last.char_len = last.char_len.saturating_add(1);
-        } else {
-            face_runs.push(DisplaySourceMappedFaceRun::new(1, lisp_face_id));
-        }
-    }
-    Some(BufferDisplayTableGlyphs {
-        text,
-        lisp_face_runs: face_runs.into(),
-    })
+    Some(BufferDisplayTableGlyphs::decode(
+        entry.as_vector_data()?.iter(),
+    ))
 }
 
 pub(crate) fn buffer_selective_display<B: LayoutBufferView + ?Sized>(buffer: &B) -> i32 {

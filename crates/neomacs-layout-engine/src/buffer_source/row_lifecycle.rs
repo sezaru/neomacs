@@ -50,7 +50,8 @@ use crate::display_source_progress::{
 };
 use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::{
-    LayoutBufferView, LayoutCharPropertyLookup, LayoutVar, RustTextPropAccess,
+    BufferDisplayTableGlyphs, LayoutBufferView, LayoutCharPropertyLookup, LayoutVar,
+    RustTextPropAccess,
 };
 use crate::types::LayoutCharPos0;
 use crate::unicode::is_wide_char;
@@ -820,8 +821,8 @@ pub(crate) fn consume_hscroll_skip_from_position<B: LayoutBufferView + ?Sized>(
                 invis,
                 crate::neovm_bridge::InvisibleStatus::Hidden { ellipsis: true, .. }
             ) {
-                let ellipsis = crate::neovm_bridge::buffer_invisible_ellipsis_text(buffer)
-                    .unwrap_or_else(|| "...".to_string());
+                let ellipsis = crate::neovm_bridge::buffer_invisible_ellipsis(buffer)
+                    .map_or_else(|| "...".to_string(), |glyphs| glyphs.text);
                 let (cols, first) = hscroll_text_display_columns(
                     &ellipsis,
                     tab_width,
@@ -1739,7 +1740,7 @@ impl<'a> BufferSourceSelectiveDisplayTailRenderRequest<'a> {
             ..
         } = state;
         let mut source_render = source_render;
-        let ellipsis_text = crate::neovm_bridge::buffer_invisible_ellipsis_text(buffer);
+        let ellipsis = crate::neovm_bridge::buffer_invisible_ellipsis(buffer);
 
         marker.append_to_text_row_and_apply(
             BufferSyntheticTextRenderContext::with_face_attempt(
@@ -1752,7 +1753,7 @@ impl<'a> BufferSourceSelectiveDisplayTailRenderRequest<'a> {
             row_build.row_geometry,
             &mut source_render.reborrow(),
             progress.row_progress_mut().reborrow(),
-            ellipsis_text.as_deref(),
+            ellipsis.as_ref(),
         );
 
         let tail_action = source_walk
@@ -1948,13 +1949,13 @@ impl BufferSourceInvisibleTextSkip {
     pub(crate) fn ellipsis_append_request(
         self,
         position: DisplayRowPosition,
-        ellipsis_text: Option<&str>,
+        ellipsis: Option<&BufferDisplayTableGlyphs>,
     ) -> Option<SyntheticTextAppendRequest> {
         self.ellipsis.then(|| {
-            SyntheticTextAppendRequest::active_marker_with_text(
+            SyntheticTextAppendRequest::active_marker_with_glyphs(
                 position,
                 SyntheticTextMarker::InvisibleEllipsis,
-                ellipsis_text,
+                ellipsis,
             )
             .with_buffer_charpos(self.last_invisible_charpos())
         })
@@ -1967,12 +1968,12 @@ impl BufferSourceInvisibleTextSkip {
         cursor_info: &mut CursorCaptureState,
         source_render: &mut TextRowSourceRenderState<'_, FS>,
         row_progress: &mut DisplaySourceRowProgressState<'_>,
-        ellipsis_text: Option<&str>,
+        ellipsis: Option<&BufferDisplayTableGlyphs>,
         break_at_ellipsis_start: bool,
     ) -> InvisibleEllipsisRowPlacement {
         let position = row_progress.row_position();
         let skip_end = self.skip_to.max(0) as usize;
-        let Some(request) = self.ellipsis_append_request(position, ellipsis_text) else {
+        let Some(request) = self.ellipsis_append_request(position, ellipsis) else {
             if self.point_in_hidden_region {
                 let candidate = CapturedCursorInfo::from_active_face_state(
                     render_context.active_face(),
@@ -2000,7 +2001,7 @@ impl BufferSourceInvisibleTextSkip {
             source_render.advance_current_row_source_end(skip_end);
             return InvisibleEllipsisRowPlacement::Settled;
         };
-        let total_chars = ellipsis_char_count(ellipsis_text);
+        let total_chars = ellipsis_char_count(ellipsis);
         // GNU `setup_for_ellipsis` (src/xdisp.c:5653-5672) and
         // `next_element_from_display_vector` (src/xdisp.c:9258) produce one
         // ellipsis glyph per element. Keep the glyphs that fit on this row;
@@ -2041,9 +2042,9 @@ impl BufferSourceInvisibleTextSkip {
     }
 }
 
-fn ellipsis_char_count(ellipsis_text: Option<&str>) -> usize {
-    match ellipsis_text {
-        Some(text) if !text.is_empty() => text.chars().count(),
+fn ellipsis_char_count(ellipsis: Option<&BufferDisplayTableGlyphs>) -> usize {
+    match ellipsis {
+        Some(ellipsis) => ellipsis.text.chars().count(),
         _ => SyntheticTextMarker::InvisibleEllipsis
             .text()
             .chars()
@@ -2180,10 +2181,10 @@ impl<'a> BufferSourceInvisibleTextRenderContext<'a> {
             .output_emitter()
             .note_invisible_fontification_stop(invisible_start, invisible_end);
 
-        let ellipsis_text = crate::neovm_bridge::buffer_invisible_ellipsis_text(buffer);
-        let first_ellipsis_char = ellipsis_text
-            .as_deref()
-            .and_then(|text| text.chars().next())
+        let ellipsis = crate::neovm_bridge::buffer_invisible_ellipsis(buffer);
+        let first_ellipsis_char = ellipsis
+            .as_ref()
+            .and_then(|ellipsis| ellipsis.text.chars().next())
             .or_else(|| SyntheticTextMarker::InvisibleEllipsis.text().chars().next())
             .unwrap_or('.');
         let pen_before_ellipsis = progress.row_progress().x();
@@ -2215,7 +2216,7 @@ impl<'a> BufferSourceInvisibleTextRenderContext<'a> {
             cursor_info,
             &mut source_render.reborrow(),
             &mut row_progress,
-            ellipsis_text.as_deref(),
+            ellipsis.as_ref(),
             break_at_ellipsis_start,
         );
         if let InvisibleEllipsisRowPlacement::ContinueOnNextRow(resume_offset) = placement {
@@ -2284,14 +2285,14 @@ impl<'a> BufferSourceInvisibleTextRenderContext<'a> {
             ..
         } = state;
         let mut source_render = source_render;
-        let ellipsis_text = crate::neovm_bridge::buffer_invisible_ellipsis_text(buffer);
-        let total_chars = ellipsis_char_count(ellipsis_text.as_deref());
+        let ellipsis = crate::neovm_bridge::buffer_invisible_ellipsis(buffer);
+        let total_chars = ellipsis_char_count(ellipsis.as_ref());
         let mut row_progress = progress.row_progress_mut().reborrow();
         let position = row_progress.row_position();
-        let Some(request) = SyntheticTextAppendRequest::active_marker_with_text_from_offset(
+        let Some(request) = SyntheticTextAppendRequest::active_marker_with_glyphs_from_offset(
             position,
             SyntheticTextMarker::InvisibleEllipsis,
-            ellipsis_text.as_deref(),
+            ellipsis.as_ref(),
             deferred.char_offset,
         )
         .map(|req| req.with_buffer_charpos(deferred.last_invisible_charpos)) else {
@@ -2481,12 +2482,12 @@ impl BufferSourceSelectiveDisplayLineTailMarker {
     pub(crate) fn ellipsis_append_request(
         self,
         position: DisplayRowPosition,
-        ellipsis_text: Option<&str>,
+        ellipsis: Option<&BufferDisplayTableGlyphs>,
     ) -> SyntheticTextAppendRequest {
-        SyntheticTextAppendRequest::active_marker_with_text(
+        SyntheticTextAppendRequest::active_marker_with_glyphs(
             position,
             SyntheticTextMarker::SelectiveEllipsis,
-            ellipsis_text,
+            ellipsis,
         )
     }
 
@@ -2496,9 +2497,9 @@ impl BufferSourceSelectiveDisplayLineTailMarker {
         row_geometry: &'ctx mut DisplayRowGeometryState,
         source_render: &mut TextRowSourceRenderState<'_, FS>,
         mut row_progress: DisplaySourceRowProgressState<'_>,
-        ellipsis_text: Option<&str>,
+        ellipsis: Option<&BufferDisplayTableGlyphs>,
     ) {
-        let request = self.ellipsis_append_request(row_progress.row_position(), ellipsis_text);
+        let request = self.ellipsis_append_request(row_progress.row_position(), ellipsis);
         append_synthetic_request_to_text_row(
             render_context,
             row_geometry,

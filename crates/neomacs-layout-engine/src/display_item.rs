@@ -1126,7 +1126,7 @@ impl DisplaySourceMappedText {
     }
 }
 
-fn split_face_runs_at(
+pub(crate) fn split_face_runs_at(
     runs: &[DisplaySourceMappedFaceRun],
     mut prefix_chars: usize,
 ) -> (
