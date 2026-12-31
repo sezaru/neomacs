@@ -4067,6 +4067,20 @@ pub fn builtin_window_hscroll(
         _ => Ok(Value::fixnum(0)),
     }
 }
+
+fn shown_chars_modified_tick(
+    frames: &FrameManager,
+    buffers: &neovm_edit::buffer::BufferManager,
+    fid: FrameId,
+    wid: WindowId,
+) -> i64 {
+    frames
+        .get(fid)
+        .and_then(|frame| frame.find_window(wid)?.buffer_id())
+        .and_then(|buffer| buffers.get(buffer))
+        .map_or(0, |buffer| buffer.chars_modified_tick())
+}
+
 /// `(set-window-hscroll WINDOW NCOLS)` -> integer.
 #[doc(hidden)]
 pub fn builtin_set_window_hscroll(
@@ -4083,9 +4097,11 @@ pub fn builtin_set_window_hscroll(
     )?;
     let cols = expect_fixnum(&args[1])?.max(0) as usize;
     let mut changed = false;
+    let tick = shown_chars_modified_tick(frames, &buffers, fid, wid);
     if let Some(Window::Leaf {
         hscroll,
         suspend_auto_hscroll,
+        hscroll_set_tick,
         ..
     }) = frames
         .get_mut(fid)
@@ -4098,6 +4114,7 @@ pub fn builtin_set_window_hscroll(
         // the auto-hscroll redisplay pass; it is un-suspended once window
         // point explicitly moves (hscroll_window_tree STEP 4).
         *suspend_auto_hscroll = true;
+        *hscroll_set_tick = tick;
     }
     if changed {
         eval.gnu_mark_window_redisplay(wid);
@@ -4153,10 +4170,12 @@ pub fn builtin_scroll_left(
     // SET-MINIMUM (non-nil in an interactive call via the `\np` spec) makes
     // the new scroll amount the lower bound for automatic hscrolling.
     let set_minimum = args.get(1).is_some_and(|v| !v.is_nil());
+    let tick = shown_chars_modified_tick(frames, &buffers, fid, wid);
     if let Some(Window::Leaf {
         hscroll,
         min_hscroll,
         suspend_auto_hscroll,
+        hscroll_set_tick,
         ..
     }) = frames
         .get_mut(fid)
@@ -4169,6 +4188,7 @@ pub fn builtin_scroll_left(
         // GNU suspends auto hscroll after any scroll-left/right so the manual
         // scroll position is honored until window point explicitly moves.
         *suspend_auto_hscroll = true;
+        *hscroll_set_tick = tick;
     }
     // Both GNU commands use changed-only set_window_hscroll.
     if next != base {
@@ -4204,10 +4224,12 @@ pub fn builtin_scroll_right(
     let next = i64::from(next);
     // GNU `scroll-right` (src/window.c:7139): mirror of scroll-left.
     let set_minimum = args.get(1).is_some_and(|v| !v.is_nil());
+    let tick = shown_chars_modified_tick(frames, &buffers, fid, wid);
     if let Some(Window::Leaf {
         hscroll,
         min_hscroll,
         suspend_auto_hscroll,
+        hscroll_set_tick,
         ..
     }) = frames
         .get_mut(fid)
@@ -4218,6 +4240,7 @@ pub fn builtin_scroll_right(
             *min_hscroll = *hscroll;
         }
         *suspend_auto_hscroll = true;
+        *hscroll_set_tick = tick;
     }
     // Both GNU commands use changed-only set_window_hscroll.
     if next != base {

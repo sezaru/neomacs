@@ -1162,6 +1162,9 @@ pub enum Window {
         /// by `hscroll_window_tree` STEP 4 once window point explicitly moves,
         /// and reset to false on buffer switch.
         suspend_auto_hscroll: bool,
+        /// The buffer's `chars_modified_tick` when Lisp scrolled the window;
+        /// only edits made after that can end the suspension.
+        hscroll_set_tick: i64,
         /// Raw GNU `w->vscroll` value in pixels: zero or negative.
         ///
         /// Lisp-visible `window-vscroll` reports `-vscroll`, either in pixels
@@ -1175,13 +1178,13 @@ pub enum Window {
         /// instead of recomputing the start around point. One-shot: cleared
         /// when redisplay publishes the window's positions.
         force_start: bool,
-        /// Window margins in columns.
-        margins: WindowMargins,
-        /// Window-local display settings mirrored from GNU `struct window`.
         /// Lisp has placed the window start since the last redisplay, so
         /// whether that redisplay began at a line says nothing about it. GNU
         /// clears `w->start_at_line_beg` then.
         start_placed: bool,
+        /// Window margins in columns.
+        margins: WindowMargins,
+        /// Window-local display settings mirrored from GNU `struct window`.
         display: WindowDisplayState,
         /// Pending pixel size queued by `set-window-new-pixel`. GNU
         /// stores this as `w->new_pixel`
@@ -2685,14 +2688,15 @@ impl Window {
             hscroll: 0,
             min_hscroll: 0,
             suspend_auto_hscroll: false,
+            hscroll_set_tick: 0,
             vscroll: 0,
             preserve_vscroll_p: false,
             force_start: false,
+            start_placed: false,
             margins: WindowMargins::ZERO,
             display: WindowDisplayState::default(),
             // GNU `make_window` initializes all five of these together
             // (`src/window.c:4607-4611`) -- `normal_lines`/`normal_cols` to
-            start_placed: false,
             // 1.0 and the three pending-size slots to 0, explicitly because
             // `allocate_window` has already nil'd everything and these are the
             // slots "which should not be nil".  `new_pixel`/`new_total` are
@@ -2982,6 +2986,12 @@ impl Window {
         {
             *suspend_auto_hscroll = value;
         }
+    }
+
+    /// Whether auto hscroll is suspended by a scroll that came after every
+    /// edit up to TICK.
+    pub fn hscroll_set_after(&self, tick: i64) -> bool {
+        matches!(self, Window::Leaf { hscroll_set_tick, .. } if *hscroll_set_tick >= tick)
     }
 
     pub fn redisplay_state(&self) -> Option<WindowRedisplayState> {

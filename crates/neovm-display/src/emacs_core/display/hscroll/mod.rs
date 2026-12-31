@@ -405,11 +405,10 @@ pub(crate) fn update_auto_hscroll_before_redisplay(ctx: &mut Context) {
                 && point_lisp == old_point_lisp
                 && !(selected_frame_id == Some(frame_id)
                     && selected_window_id == win_id
-                    && ctx
-                        .edit
-                        .buffers
-                        .current_buffer()
-                        .is_some_and(|buffer| text_changed_at(buffer, old_point_lisp)));
+                    && ctx.edit.buffers.current_buffer().is_some_and(|buffer| {
+                        !window.hscroll_set_after(buffer.chars_modified_tick())
+                            && text_changed_at(buffer, old_point_lisp)
+                    }));
             if suspend_auto_hscroll == window.suspend_auto_hscroll() && old_point_lisp == point_lisp
             {
                 continue;

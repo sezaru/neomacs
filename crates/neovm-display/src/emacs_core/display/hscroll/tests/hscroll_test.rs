@@ -697,6 +697,45 @@ fn a_text_change_at_point_ends_a_manual_hscroll() {
     }
 }
 
+/// Emacs keeps the scroll of `(progn (insert "\na\n") (goto-char 1)
+/// (set-window-hscroll nil 5))` although the insertion was at old point.
+#[test]
+fn a_scroll_set_after_an_edit_at_point_stays() {
+    let (mut ctx, frame_id, window_id) = post_layout_context();
+    let buffer_id = ctx.edit.buffers.current_buffer_id().unwrap();
+    ctx.create_window_markers_for_root(frame_id, buffer_id);
+    ctx.eval_str("(goto-char 1)").unwrap();
+    update_auto_hscroll_before_redisplay(&mut ctx);
+    let suspended = |ctx: &Context| {
+        ctx.frame_manager()
+            .get(frame_id)
+            .unwrap()
+            .find_window(window_id)
+            .unwrap()
+            .suspend_auto_hscroll()
+    };
+    for (form, kept) in [
+        (
+            "(progn (insert \"xy\") (goto-char 1) (set-window-hscroll nil 5))",
+            true,
+        ),
+        (
+            "(progn (set-window-hscroll nil 6) (insert \"xy\") (goto-char 1))",
+            false,
+        ),
+    ] {
+        ctx.edit
+            .buffers
+            .current_buffer_mut()
+            .unwrap()
+            .reset_unchanged_region();
+        ctx.eval_str(form).unwrap();
+        ctx.sync_window_positions(buffer_id);
+        update_auto_hscroll_before_redisplay(&mut ctx);
+        assert_eq!(suspended(&ctx), kept, "{form}");
+    }
+}
+
 /// GNU counts one column per character on a long line instead of walking it
 /// (src/xdisp.c:16813-16823), so the pass must answer without a layout query.
 #[test]
