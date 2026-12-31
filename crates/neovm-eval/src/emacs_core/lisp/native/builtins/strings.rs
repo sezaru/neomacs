@@ -2646,7 +2646,10 @@ fn do_format_inner(
     // GNU `styled_format`'s `new_result`: set by a `%` conversion, `%%`, quote
     // translation, or a raw-byte conversion. While it stays false GNU returns
     // the format string ITSELF and copies no properties (editfns.c:4289).
-    let mut new_result = false;
+    // Only a unibyte format with raw bytes is held as an owned copy.
+    let mut new_result = matches!(encoding, FormatStringEncoding::Multibyte)
+        && matches!(fmt_encoding, FormatStringEncoding::Unibyte)
+        && matches!(fmt_bytes, std::borrow::Cow::Owned(_));
     let mut arg_idx = 1;
     let mut i = 0usize;
     let mut format_char_pos = 0usize;

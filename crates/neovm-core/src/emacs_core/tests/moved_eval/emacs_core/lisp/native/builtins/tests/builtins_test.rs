@@ -14052,6 +14052,21 @@ fn format_promotes_raw_byte_to_eight_bit_in_multibyte_result_issue_131() {
 }
 
 #[test]
+fn format_of_raw_bytes_with_an_unused_multibyte_argument_is_multibyte() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let rendered = format_eval_result(&eval.eval_str(
+        r#"(mapcar (lambda (s) (list (multibyte-string-p s) (append s nil)))
+                   (list (format "\200a" "é") (format "\200a" "e") (format "a" "é")
+                         (format (propertize "\200a" 'p 1) "é")))"#,
+    ));
+    assert_eq!(
+        rendered,
+        "OK ((t (4194176 97)) (nil (128 97)) (nil (97)) (t (4194176 97)))"
+    );
+}
+
+#[test]
 fn format_preserves_unibyte_raw_byte_payload_and_width_issue_131() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
