@@ -7686,6 +7686,7 @@ fn window_lines_pixel_dimensions_fixture() -> (Context, crate::window::WindowId,
             height: 20,
             start_x: 0,
             end_x: used,
+            end_source: crate::window::DisplayRowEndSource::BufferNewline,
             ..crate::window::DisplayRowSnapshot::default()
         };
         frame.commit_redisplay_cache_for_test(vec![crate::window::WindowDisplaySnapshot {

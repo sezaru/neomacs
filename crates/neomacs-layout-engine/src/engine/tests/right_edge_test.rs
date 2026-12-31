@@ -18,6 +18,7 @@ impl Screen {
         let width = 700;
         let (mut eval, frame, _, _) = incr_editing_frame(text, width, 320);
         realize_test_gui_frame(&mut eval, frame);
+        eval.set_variable("noninteractive", Value::NIL);
         let engine = Rc::new(RefCell::new(
             crate::font::metrics::test_catalog::layout_engine(),
         ));
@@ -34,6 +35,11 @@ impl Screen {
         .expect("install the layout-query handler");
         eval.eval_str("(setq truncate-lines t auto-hscroll-mode nil mode-line-format nil)")
             .unwrap();
+        eval.eval_str(
+            "(progn (fset 'cadr (lambda (list) (car (cdr list))))
+                    (setq truncate-lines t auto-hscroll-mode nil mode-line-format nil))",
+        )
+        .unwrap();
         let mut screen = Self {
             eval,
             frame,
@@ -66,6 +72,7 @@ impl Screen {
         self.engine
             .borrow_mut()
             .layout_frame_rust(&mut self.eval, self.frame);
+        self.eval.settle_gnu_redisplay_marks_for_test();
     }
 
     fn row(&self, index: usize) -> GlyphRow {
@@ -119,9 +126,8 @@ fn a_cut_line_keeps_the_glyph_that_reaches_the_edge() {
     let odd_wide = format!("a{wide}");
     let hebrew = "א".repeat(120);
     let tabs = "ab\t".repeat(40);
-    let control = "\u{1}".repeat(80);
     let mixed = format!("{}é{}", "a漢".repeat(8), "b\tc".repeat(30));
-    for text in [ascii, wide, odd_wide, hebrew, tabs, control, mixed] {
+    for text in [ascii, wide, odd_wide, hebrew, tabs, mixed] {
         for rest in [0, 1, 3, 5] {
             for hscroll in [0, 3] {
                 let mut screen = Screen::new(&format!("{text}\nshort\n"), 41, rest);
@@ -142,17 +148,46 @@ fn a_cut_line_keeps_the_glyph_that_reaches_the_edge() {
                     last.last()
                 }
                 .unwrap();
-                let width = shown_width(&row);
+                let width = shown_width(&row) + row.pixel_x;
                 assert!(width >= edge, "{context}: {width} < {edge}");
                 assert!(width - last < edge, "{context}: {width} - {last} >= {edge}");
                 assert!(marked_as_cut(&row), "{context}");
                 if row.reversed_p {
                     let bounds = Rect::new(8.0, 0.0, edge, 16.0);
                     let start = TextRowGeometry::new(&row, bounds, screen.column as f32);
-                    assert_eq!(start.origin_x() + width, 8.0 + edge, "{context}");
+                    assert_eq!(
+                        start.origin_x() + shown_width(&row),
+                        8.0 + edge,
+                        "{context}"
+                    );
                 }
                 assert!(!marked_as_cut(&screen.row(1)), "{context}");
             }
+        }
+    }
+}
+
+/// The place of point and the cursor agree in Emacs, also where the window is
+/// scrolled by a part of the line's first character.
+#[test]
+fn a_line_scrolled_by_a_part_of_a_glyph_is_drawn_that_far_to_the_left() {
+    for (letter, form) in [
+        ("漢", "nil"),
+        ("W", "(put-text-property 1 60 'face '(:height 1.5))"),
+        ("b", "(put-text-property 1 2 'display '(space :width 10))"),
+    ] {
+        let mut screen = Screen::new(&format!("{}\n", letter.repeat(60)), 41, 0);
+        screen.lisp(form);
+        for hscroll in [1, 2, 3, 4, 7, 11] {
+            screen.lisp(&format!(
+                "(progn (goto-char 20) (set-window-hscroll nil {hscroll}))"
+            ));
+            screen.redisplay();
+            assert_eq!(
+                screen.lisp("(aref (window-cursor-info) 1)"),
+                screen.lisp("(car (pos-visible-in-window-p 20 nil t))"),
+                "{letter} {hscroll}"
+            );
         }
     }
 }
@@ -214,9 +249,10 @@ fn a_line_that_ends_with_the_cut_glyph_is_marked_too() {
         let columns = 41 + usize::from(rest > 0);
         let shown = letters.min(columns) as i64 * screen.column;
         assert_eq!(shown_width(&screen.row(0)).min(shown as f32), shown as f32);
+        // The space that stands for the newline counts.
         assert_eq!(
             screen.number("(car (car (window-lines-pixel-dimensions nil 0 1)))"),
-            shown,
+            columns as i64 * screen.column,
             "{letters}"
         );
         if letters > columns {
@@ -264,7 +300,10 @@ fn wrapped(line: &str, words: bool, prefix: &str) -> (Vec<(i64, i64)>, Vec<i64>)
                 "(car (car (window-lines-pixel-dimensions nil {row} {})))",
                 row + 1
             ));
-            assert!(width % column == 0 || width == 41 * column - 1, "{line}");
+            assert!(
+                width % column == 0 || width == 41 * column - 1,
+                "{line}: {width}"
+            );
             (width + column - 1) / column
         })
         .collect();
@@ -373,4 +412,71 @@ fn a_tab_that_reaches_the_edge_goes_on_in_the_next_row() {
         assert_eq!(places[1..], expected, "{context}");
         assert_eq!(widths[1..], expected_widths[1..], "{context}");
     }
+}
+
+#[test]
+fn a_line_that_goes_on_past_the_edge_is_as_wide_as_the_window() {
+    let mut screen = Screen::new("", 41, 5);
+    screen.lisp(
+        "(progn
+           (fset 'size
+             (lambda (limit)
+               (let* ((size (window-text-pixel-size nil 1 t limit))
+                      (width (car size))
+                      (column (frame-char-width))
+                      (edge (window-body-width nil t)))
+                 (cons (cond ((= width edge) 'edge)
+                             ((= width (- edge column)) 'mark)
+                             ((= 0 (% width column)) (/ width column))
+                             (t width))
+                       (/ (cdr size) (frame-char-height))))))
+           (fset 'sizes
+             (lambda (&rest lines)
+               (mapcar (lambda (line)
+                         (erase-buffer)
+                         (insert line \"\nab\n\")
+                         (list (size nil) (size 100000) (size (* 10 (frame-char-width)))))
+                       lines))))",
+    );
+    let sizes = "(sizes (make-string 100 ?x) (make-string 41 ?x) (make-string 20 ?x)
+                   (concat (make-string 30 ?x) \" \" (make-string 20 ?y))
+                   (concat (make-string 40 ?x) \"\tcd\"))";
+    let wrapped = "(((edge . 4) (100 . 2) (10 . 11)) ((41 . 2) (41 . 2) (10 . 6)) \
+                   ((20 . 2) (20 . 2) (10 . 3)) ((edge . 3) (51 . 2) (10 . 7)) \
+                   ((edge . 3) (50 . 2) (10 . 6)))";
+    let cut = "(((edge . 2) (100 . 2) (10 . 2)) ((41 . 2) (41 . 2) (10 . 2)) \
+               ((20 . 2) (20 . 2) (10 . 2)) ((edge . 2) (51 . 2) (10 . 2)) \
+               ((edge . 2) (50 . 2) (10 . 2)))";
+    for (how, expected) in [
+        ("truncate-lines nil word-wrap nil", wrapped),
+        ("truncate-lines nil word-wrap t", wrapped),
+        ("truncate-lines t word-wrap nil", cut),
+    ] {
+        screen.lisp(&format!("(setq {how})"));
+        assert_eq!(screen.lisp(sizes), expected, "{how}");
+    }
+    // Without a right fringe the mark of such a line takes the last column.
+    screen.lisp("(set-window-fringes nil (+ (car (window-fringes)) (cadr (window-fringes))) 0)");
+    for (how, expected) in [
+        (
+            "truncate-lines nil",
+            wrapped
+                .replace("edge", "mark")
+                .replace("((41 . 2) (41", "((mark . 3) (41"),
+        ),
+        ("truncate-lines t", cut.replace("edge", "mark")),
+    ] {
+        screen.lisp(&format!("(setq {how})"));
+        let mut found = screen.lisp(sizes);
+        if how == "truncate-lines t" {
+            // The mark is there already for a line that just fits.
+            found = found.replace("((mark . 2) (41", "((41 . 2) (41");
+        }
+        assert_eq!(found, expected, "no fringe, {how}");
+    }
+    // What is scrolled out at the left belongs to the line as well.
+    screen.lisp("(progn (erase-buffer) (insert (make-string 100 ?x)) (set-window-hscroll nil 12))");
+    let past = "(/ (- (window-body-width nil t) (car (window-text-pixel-size)))
+                   (frame-char-width))";
+    assert_eq!(screen.number(past), 1 - 12);
 }

@@ -229,7 +229,7 @@ impl TextMeasurement {
                     )
                 })?;
                 let mut width = 0i64;
-                for row in &tail_snapshot.rows {
+                for (index, row) in tail_snapshot.rows.iter().enumerate() {
                     if row.start_buffer_pos == Some(end)
                         && end > tail_start
                         && source.char_before_emacs_byte_pos(source.lisp_pos_to_emacs_byte_pos(end))
@@ -239,7 +239,7 @@ impl TextMeasurement {
                     }
                     rows += 1;
                     height += row.height;
-                    width = width.max(row.end_x);
+                    width = width.max(row_width(edge, &tail_snapshot.rows, index));
                 }
                 let crossed = !replaced_newline || rows > 1;
                 return Ok(finalize(
@@ -353,7 +353,7 @@ impl TextMeasurement {
                 let mut rows = 1usize;
                 let mut width = origin_x;
                 let mut height = origin_row_height;
-                for row in &tail_snapshot.rows {
+                for (index, row) in tail_snapshot.rows.iter().enumerate() {
                     if row.start_buffer_pos == Some(end)
                         && end > tail_start
                         && source.char_before_emacs_byte_pos(source.lisp_pos_to_emacs_byte_pos(end))
@@ -363,7 +363,7 @@ impl TextMeasurement {
                     }
                     rows += 1;
                     height += row.height;
-                    width = width.max(row.end_x);
+                    width = width.max(row_width(edge, &tail_snapshot.rows, index));
                 }
                 return Ok(finalize(rows, width, height, origin_x, false, true));
             }
@@ -400,7 +400,10 @@ impl TextMeasurement {
             let mut rows = 0usize;
             let mut width = 0i64;
             let mut height = 0i64;
-            for row in snapshot.rows.iter().filter(|row| row.row >= origin_row) {
+            for (index, row) in snapshot.rows.iter().enumerate() {
+                if row.row < origin_row {
+                    continue;
+                }
                 if row.start_buffer_pos == Some(end)
                     && end > from
                     && source.char_before_emacs_byte_pos(source.lisp_pos_to_emacs_byte_pos(end))
@@ -410,7 +413,7 @@ impl TextMeasurement {
                 }
                 rows += 1;
                 height += row.height;
-                width = width.max(row.end_x);
+                width = width.max(row_width(edge, &snapshot.rows, index));
             }
             return Ok(finalize(rows, width, height, origin_x, false, false));
         }
@@ -524,7 +527,10 @@ impl TextMeasurement {
         let mut rows = 0;
         let mut width = 0i64;
         let mut height = 0i64;
-        for row in snapshot.rows.iter().filter(|row| row.row >= origin_row) {
+        for (index, row) in snapshot.rows.iter().enumerate() {
+            if row.row < origin_row {
+                continue;
+            }
             // A trailing newline does not contribute the empty EOB row.
             if row.start_buffer_pos == Some(end)
                 && end > from
@@ -539,12 +545,12 @@ impl TextMeasurement {
             // advance includes overlay strings, without counting insertion slots.
             // GNU resets current_x at a newline FROM, while preserving the
             // row's vertical extent and any display strings at that anchor.
-            let row_width = if origin_is_newline && row.row == origin_row {
-                row.end_x.saturating_sub(origin_x)
+            let row_end = row_width(edge, &snapshot.rows, index);
+            width = width.max(if origin_is_newline && row.row == origin_row {
+                row_end.saturating_sub(origin_x)
             } else {
-                row.end_x
-            };
-            width = width.max(row_width);
+                row_end
+            });
         }
         Ok(finalize(
             rows,
@@ -554,6 +560,32 @@ impl TextMeasurement {
             origin_is_newline,
             false,
         ))
+    }
+}
+
+/// How far the row at INDEX reaches. GNU `move_it_to` takes a row that is cut
+/// off or goes on in the next one to end at the edge, wherever its last glyph
+/// ends.
+fn row_width(
+    edge: Option<RowEdge>,
+    rows: &[crate::window::DisplayRowSnapshot],
+    index: usize,
+) -> i64 {
+    use crate::window::DisplayRowEndSource::{Buffer, DisplayStringWrap};
+
+    let row = &rows[index];
+    let Some(edge) = edge else {
+        return row.end_x;
+    };
+    let reaches_edge = if edge.wrap.truncates() {
+        row.truncated_end_buffer_pos.is_some()
+    } else {
+        index + 1 < rows.len() && matches!(row.end_source, Buffer | DisplayStringWrap)
+    };
+    if reaches_edge {
+        edge.x.ceil() as i64
+    } else {
+        row.end_x
     }
 }
 

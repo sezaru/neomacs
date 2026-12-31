@@ -9646,11 +9646,25 @@ fn window_body_row_edge(
     if body_pixels <= 0 {
         return None;
     }
+    // A line that is cut counts what is scrolled out at the left as well.
+    let scrolled = match window {
+        crate::window::Window::Leaf { hscroll, .. } if line_wrap.truncates() => *hscroll,
+        _ => 0,
+    };
     if is_terminal {
         let columns = (body_pixels as f32 / char_width.max(1.0)).floor() as usize;
-        return Some(RowEdge::tty(columns, char_width, line_wrap));
+        return Some(RowEdge::tty(columns + scrolled, char_width, line_wrap));
     }
-    Some(RowEdge::new(body_pixels as f32, line_wrap))
+    // Without a right fringe the mark of a line that goes on takes a column.
+    let mark = match frames.window_fringes(window.id()) {
+        Some((_, right, ..)) if right > 0 => 0.0,
+        _ => char_width.round(),
+    };
+    let columns = scrolled as f32 * char_width.round();
+    Some(RowEdge::new(
+        (body_pixels as f32 - mark).max(1.0) + columns,
+        line_wrap,
+    ))
 }
 
 /// First byte of the display line that `from` sits on.

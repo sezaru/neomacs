@@ -666,8 +666,9 @@ pub fn builtin_window_lines_pixel_dimensions(
     };
 
     let mut out = Vec::new();
-    for row in rows
+    for (index, row) in rows
         .iter()
+        .enumerate()
         .skip(start)
         .take(end.saturating_sub(start).saturating_add(1))
     {
@@ -676,7 +677,17 @@ pub fn builtin_window_lines_pixel_dimensions(
         if row.y.saturating_add(row.height) >= max_y {
             break;
         }
-        let width = row_pixel_width(row, char_width, body_width);
+        let goes_on = index + 1 < rows.len()
+            && matches!(
+                row.end_source,
+                crate::window::DisplayRowEndSource::Buffer
+                    | crate::window::DisplayRowEndSource::DisplayStringWrap
+            );
+        let width = if goes_on {
+            row.end_x.saturating_sub(row.start_x).max(0)
+        } else {
+            row_pixel_width(row, char_width, body_width)
+        };
         let leftmost = if left {
             leftmost_glyph_width(snapshot, row, char_width)
         } else {
