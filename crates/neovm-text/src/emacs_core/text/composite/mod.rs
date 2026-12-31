@@ -2451,6 +2451,14 @@ pub fn resolve_automatic_composition_gstrings_in_buffer<H: TextHost>(
         };
 
         let (group_end, head_0, rel_targets, maybe_text) = line_batch;
+        if group_end == idx {
+            // A raw byte or a character beyond Unicode at the target ends the
+            // line before it begins, so there is no text to sweep.
+            resolve_single_automatic_target(ctx, pass, first_start_0, &mut on_resolved);
+            cached_rules = None;
+            idx += 1;
+            continue;
+        }
         idx = group_end;
 
         let Some(text) = maybe_text else {

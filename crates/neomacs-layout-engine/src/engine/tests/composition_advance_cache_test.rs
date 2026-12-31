@@ -1390,6 +1390,48 @@ fn batched_line_composition_resolution_matches_per_target_find_composition_inter
     }
 }
 
+/// GNU `char_composable_p` refuses a raw byte, so nothing composes with one.
+#[test]
+fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
+    use neovm_core::emacs_core::edit_host::EditHost;
+
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_display_host(Box::new(CompositionQueryFontHost));
+    crate::test_composition::install_rules(&mut eval);
+    eval.eval_str(
+        "(progn
+           (fset 'save-match-data
+                 (cons 'macro (lambda (&rest body) (cons 'progn body))))
+           (fset 'auto-compose-chars
+                 (lambda (_func from to font-object string &rest _rest)
+                   (let ((gs (composition-get-gstring from to font-object string)))
+                     (aset gs 2 (vector 0 (- to from 1) 101 101 10 0 10 8 2 nil))
+                     gs))))",
+    )
+    .expect("composer");
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("raw-byte-composition", 640, 240, buffer);
+    realize_test_gui_frame(&mut eval, frame);
+    eval.eval_str(
+        "(insert \"x\" #x3fffaa #x301 \"y\\n\" #x3fffff #x301 #x110001 #x301 \"\\ne\" #x301 \"z\")",
+    )
+    .expect("text");
+    let mut resolved = Vec::new();
+    let _ = eval.with_current_buffer_scope(buffer, |eval| {
+        let mut pass = neovm_core::emacs_core::font::composition_font_pass();
+        neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
+            eval,
+            &mut pass,
+            &[1, 5, 7, 10],
+            |_, start, _| resolved.push(start),
+        );
+        Ok(Value::NIL)
+    });
+    assert_eq!(resolved, [10]);
+}
+
 #[test]
 fn a_command_does_not_leave_point_inside_characters_displayed_as_one() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
