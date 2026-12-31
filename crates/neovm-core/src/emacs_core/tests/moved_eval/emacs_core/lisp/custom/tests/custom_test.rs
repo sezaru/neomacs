@@ -1214,3 +1214,19 @@ fn make_variable_buffer_local_leaves_per_buffer_slots_alone() {
         neovm_value::symbol::SymbolRedirect::Forwarded
     );
 }
+
+#[test]
+fn options_defined_in_lisp_start_with_their_standard_value() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(progn
+               (require 'treesit)
+               (list treesit-auto-install-grammar
+                     fit-frame-to-buffer-margins
+                     (functionp temp-buffer-max-height)
+                     (functionp temp-buffer-max-width)))"
+        ),
+        "OK (ask (nil nil nil nil) t t)"
+    );
+}

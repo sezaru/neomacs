@@ -837,7 +837,6 @@ impl Context {
             "tool-bar-mode",
             "tool-bar-style",
             "treesit-extra-load-path",
-            "treesit-auto-install-grammar",
             "treesit-enabled-modes",
             "treesit-load-name-override-list",
             "treesit-major-mode-remap-alist",
