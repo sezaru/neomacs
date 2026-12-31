@@ -9,12 +9,15 @@
 mod echo_message;
 
 use super::*;
-use crate::emacs_core::eval::data::window_state::{PreparedMiniResizeOutcome, Window};
+use crate::emacs_core::eval::data::window_state::{
+    PreparedMiniResizeOutcome, PresentationGeometry, Window,
+};
 use crate::emacs_core::hook_runtime;
 use neovm_edit::buffer::{BufferId, LispCharPos1};
 use neovm_edit::emacs_core::display_metrics::WindowId;
 use neovm_value::display_vocab::FrameId;
 use neovm_value::intern::WellKnown;
+use std::sync::Arc;
 
 /// Readjust only at an actual redisplay or a committed geometry change.
 /// The existing body-dimension hook is a pure query; getters never enter here.
@@ -1133,6 +1136,54 @@ impl Context {
             eval: self,
             previous,
         }
+    }
+
+    fn shown_presentations(&self) -> Vec<Arc<PresentationGeometry>> {
+        self.frames
+            .frames
+            .values()
+            .filter_map(|frame| frame.presentation_state.completed_geometry.clone())
+            .collect()
+    }
+
+    fn mark_windows_with_new_chrome_heights(
+        &mut self,
+        shown_before: &[Arc<PresentationGeometry>],
+    ) -> bool {
+        let mut changed = Vec::new();
+        for before in shown_before {
+            let Some(now) = self
+                .frames
+                .get(before.frame.id)
+                .and_then(|frame| frame.presentation_state.completed_geometry.as_ref())
+                .filter(|now| !Arc::ptr_eq(before, now))
+            else {
+                continue;
+            };
+            for (id, window) in &before.frame.windows {
+                if let (Some(old), Some(new)) = (
+                    window.regions.as_ref(),
+                    now.frame
+                        .windows
+                        .get(id)
+                        .and_then(|window| window.regions.as_ref()),
+                ) && [
+                    (old.mode_line, new.mode_line),
+                    (old.header_line, new.header_line),
+                    (old.tab_line, new.tab_line),
+                ]
+                .into_iter()
+                .any(
+                    |lines| matches!(lines, (Some(old), Some(new)) if old.height() != new.height()),
+                ) {
+                    changed.push(*id);
+                }
+            }
+        }
+        for window in &changed {
+            self.gnu_mark_window_mode_line(*window);
+        }
+        !changed.is_empty()
     }
 
     #[doc(hidden)]
@@ -2853,6 +2904,7 @@ impl RedisplayTransactionScope<'_> {
             {
                 frame.redisplay_requested = false;
             }
+            let shown_before = self.eval.shown_presentations();
             self.eval.gnu_redisplay_hooks.garbaged_retry_budget =
                 MAX_GARBAGED_FRAME_RETRIES.saturating_sub(garbaged_frame_retries) as u8;
             let callback = self.eval.redisplay_fn.clone();
@@ -2955,7 +3007,18 @@ impl RedisplayTransactionScope<'_> {
                 | self.eval.do_pending_window_change(true);
             let selected_window_changed =
                 self.eval.gnu_selected_window() != selected_window_after_pre;
-            if (visible_frames_changed || pending_resize_applied || selected_window_changed)
+            // GNU redisplay_window sets `fonts_changed` when the height of a
+            // mode, header or tab line is not the one it had: the hooks and
+            // the constructs of the line see the new size of the window
+            // before the frame is drawn.
+            let chrome_height_changed = accepted_this_pass
+                && self
+                    .eval
+                    .mark_windows_with_new_chrome_heights(&shown_before);
+            if (visible_frames_changed
+                || pending_resize_applied
+                || selected_window_changed
+                || chrome_height_changed)
                 && end_of_pass_retries < MAX_END_OF_PASS_RETRIES
             {
                 end_of_pass_retries += 1;

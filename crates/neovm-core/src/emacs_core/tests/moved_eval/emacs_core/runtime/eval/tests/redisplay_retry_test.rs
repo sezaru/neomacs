@@ -20,6 +20,8 @@
 //! - Mid-pass `redraw-frame` retries on the single-window fast path
 //!   (`xdisp.c:18054-18067`, cause 50) and does not retry when all windows
 //!   were already considered.
+//! - A mode line that gets another height retries until its height stays
+//!   (`xdisp.c` `redisplay_window`, `fonts_changed`).
 //! - Mid-pass pending resize retries ONLY when a frame's bounds actually
 //!   change, never on `ResizeRequestCompleted` or a same-size no-op `Resize`.
 
@@ -90,6 +92,53 @@ fn accept_selected_frame(eval: &mut Context) {
             eval.note_chrome_generated(w);
         }
         eval.note_gnu_frame_display_accepted(frame_id, windows);
+    }
+}
+
+fn show_mode_line(eval: &mut Context, height: f32) {
+    use neomacs_display_protocol::types::Rect;
+    static PRESENTATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let presentation = PRESENTATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let frame = eval
+        .frame_manager_mut()
+        .selected_frame_mut()
+        .expect("frame");
+    let window_id = frame.selected_window;
+    neovm_display::test_support::authority::prepare_and_activate_display_presentation_for_test(
+        frame,
+        crate::window::geometry::PresentationId::new(presentation),
+        vec![crate::window::WindowDisplaySnapshot {
+            point_rows: None,
+            window_id,
+            regions: crate::window::PresentedWindowRegions {
+                outer: Rect::new(0.0, 0.0, 640.0, 368.0),
+                text_body: Rect::new(0.0, 0.0, 640.0, 368.0 - height),
+                mode_line: Some(Rect::new(0.0, 368.0 - height, 640.0, height)),
+                ..Default::default()
+            },
+            regions_materialized: true,
+            mode_line_height: height as i64,
+            ..Default::default()
+        }],
+    )
+    .expect("presented geometry");
+}
+
+#[test]
+fn a_new_mode_line_height_is_shown_after_the_hooks_have_seen_it() {
+    let mut eval = retry_fixture();
+    let heights = Rc::new(RefCell::new(vec![30.0, 30.0, 30.0, 22.0, 18.0]));
+    let shown = Rc::clone(&heights);
+    eval.redisplay_fn = Some(crate::emacs_core::eval::redisplay_painting(move |eval| {
+        let height = shown.borrow_mut().pop().expect("one more pass");
+        show_mode_line(eval, height);
+        accept_selected_frame(eval);
+    }));
+    for passes in [1, 3, 1] {
+        reset_pre_args(&mut eval);
+        eval.eval_str("(progn (force-mode-line-update t) (redisplay t))")
+            .expect("redisplay");
+        assert_eq!(pre_count(&mut eval), passes, "{:?}", heights.borrow());
     }
 }
 
