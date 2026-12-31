@@ -4119,6 +4119,15 @@ impl Buffer {
         self.set_point_anchor_unchecked(self.accessible_anchor_for_emacs_byte_pos(pos));
     }
 
+    fn move_point_to_scanned(&mut self, end: TextPositionAnchor) {
+        debug_assert_eq!(
+            self.accessible_anchor_for_emacs_byte_pos(end.emacs_byte_pos()),
+            end
+        );
+        self.text.remember_position(end);
+        self.set_point_anchor_unchecked(end);
+    }
+
     /// Advance point by `displacement` characters in a single storage borrow
     /// when within `[BEGV, ZV]` and free of text properties, overlays, and
     /// indirect-buffer state markers.
@@ -9623,6 +9632,18 @@ impl BufferManager {
             let _ = self.record_buffer_state_markers(id);
         }
         Some(point)
+    }
+
+    /// Move point to where a scan of the current text ended that counted both
+    /// characters and bytes.
+    pub fn move_buffer_point_to_scanned(&mut self, id: BufferId, end: TextPositionAnchor) {
+        let Some(buf) = self.storage_mut().buffers.get_mut(&id) else {
+            return;
+        };
+        buf.move_point_to_scanned(end);
+        if buf.state_markers.is_some() {
+            let _ = self.record_buffer_state_markers(id);
+        }
     }
 
     pub fn set_buffer_point_anchor(

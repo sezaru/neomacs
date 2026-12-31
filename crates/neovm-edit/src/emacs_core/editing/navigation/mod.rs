@@ -10,7 +10,7 @@ use super::textprop::{
 use crate::buffer::syntax_class::{SyntaxClass, SyntaxTableView};
 use crate::buffer::{
     AccessibleEmacsByteRange, Buffer, BufferLispPos, BufferManager, CharPos0, EmacsByteLen,
-    EmacsBytePos, EmacsByteRange, LispCharPos1,
+    EmacsBytePos, EmacsByteRange, LispCharPos1, TextPositionAnchor,
 };
 use crate::emacs_core::edit_host::{EditHost, EditVariableRead};
 use malachite::integer::Integer;
@@ -19,6 +19,7 @@ use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_fixnum, expect_max_args, expect_min_args};
 use neovm_value::value::{Value, ValueKind, VecLikeType};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
+use smallvec::SmallVec;
 
 // ---------------------------------------------------------------------------
 // Argument helpers (duplicated from builtins.rs — they are not `pub`)
@@ -1255,6 +1256,69 @@ fn skip_char_class_matches(class: SkipCharClass, code: u32, tables: SkipClassTab
     }
 }
 
+impl SkipCharClass {
+    /// The ASCII characters of a class that no table of the buffer decides.
+    fn ascii_members(self) -> Option<AsciiSet> {
+        let letters = AsciiSet::range(b'a', b'z').union(AsciiSet::range(b'A', b'Z'));
+        let digits = AsciiSet::range(b'0', b'9');
+        Some(match self {
+            Self::Alnum => letters.union(digits),
+            Self::Alpha => letters,
+            Self::Blank => AsciiSet::range(b' ', b' ').union(AsciiSet::range(b'\t', b'\t')),
+            Self::Cntrl => AsciiSet::range(0, 0x1f),
+            Self::Digit => digits,
+            Self::Graph => AsciiSet::range(b'!', b'~'),
+            Self::Print => AsciiSet::range(b' ', b'~'),
+            Self::Punct => {
+                AsciiSet::range(b'!', b'~').intersection(letters.union(digits).complement())
+            }
+            Self::Xdigit => digits
+                .union(AsciiSet::range(b'a', b'f'))
+                .union(AsciiSet::range(b'A', b'F')),
+            Self::Ascii | Self::Unibyte => AsciiSet::range(0, 0x7f),
+            Self::Nonascii | Self::Multibyte => AsciiSet::default(),
+            Self::Lower | Self::Upper | Self::Space | Self::Word => return None,
+        })
+    }
+}
+
+/// A set of ASCII characters and character classes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SkipClassSet {
+    negate: bool,
+    /// The members the set names, and those of its classes that no table
+    /// decides.
+    ascii: AsciiSet,
+    /// The classes whose ASCII members a table decides.
+    by_table: SmallVec<[SkipCharClass; 4]>,
+    classes: SmallVec<[SkipCharClass; 8]>,
+}
+
+impl SkipClassSet {
+    fn insert_class(&mut self, class: SkipCharClass) {
+        match class.ascii_members() {
+            Some(members) => self.ascii = self.ascii.union(members),
+            None => self.by_table.push(class),
+        }
+        self.classes.push(class);
+    }
+
+    #[inline]
+    fn matches(&self, code: u32, tables: SkipClassTables<'_>) -> bool {
+        let any_of = |classes: &[SkipCharClass]| {
+            classes
+                .iter()
+                .any(|class| skip_char_class_matches(*class, code, tables))
+        };
+        let in_set = if code < 0x80 {
+            self.ascii.contains(code as u8) || any_of(&self.by_table)
+        } else {
+            any_of(&self.classes)
+        };
+        in_set != self.negate
+    }
+}
+
 fn skip_char_matches(set: &SkipCharsSet, code: u32, tables: SkipClassTables<'_>) -> bool {
     let in_set = set
         .classes
@@ -1378,6 +1442,16 @@ impl AsciiSet {
         Self(!self.0)
     }
 
+    #[inline]
+    fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     /// The only member, when there is exactly one.
     #[inline]
     fn single(self) -> Option<u8> {
@@ -1401,18 +1475,20 @@ impl AsciiSet {
 
 /// Compiled matcher for `skip-chars-forward` and `skip-chars-backward`.
 ///
-/// Pure ASCII patterns without ISO C character classes compile directly on the
-/// stack with zero heap allocations and no syntax-table lookup:
+/// Pure ASCII patterns compile on the stack, and those without ISO C character
+/// classes need no table of the buffer:
 /// - `UntilAsciiByte(b)` covers negated single-byte scans (`"^\n"`, `"^ "`, …)
 ///   and runs via SIMD `memchr` / `memrchr`.
 /// - `AsciiTable` covers all other pure-ASCII sets in `O(1)` per byte.
-/// - `General` handles non-ASCII ranges and ISO C `[:class:]` specifications.
+/// - `Classes` covers pure-ASCII sets with ISO C `[:class:]` specifications.
+/// - `General` handles sets with other characters.
 enum SkipCharsMatcher {
     SingleAscii(u8),
     TwoAscii(u8, u8),
     ThreeAscii(u8, u8, u8),
     UntilAsciiByte(u8),
     AsciiTable { table: AsciiSet, non_ascii: bool },
+    Classes(SkipClassSet),
     General(SkipCharsSet),
 }
 
@@ -1431,10 +1507,14 @@ impl SkipCharsMatcher {
         Ok(Self::General(skip_chars_set(buffers, string)?))
     }
 
-    /// Try to compile a pure-ASCII pattern without ISO C `[:...:]` classes on
-    /// the stack. Returns `None` if any byte is `>= 0x80` or if a closed
-    /// `[:...:]` token appears (which delegates to `parse_skip_chars_set` for
-    /// exact class validation and matching).
+    /// Whether the buffer's tables decide what matches.
+    fn reads_tables(&self) -> bool {
+        matches!(self, Self::Classes(_) | Self::General(_))
+    }
+
+    /// Try to compile a pure-ASCII pattern on the stack. Returns `None` if any
+    /// byte is `>= 0x80` or a class is unknown, which `parse_skip_chars_set`
+    /// signals.
     fn try_compile_ascii(bytes: &[u8]) -> Option<Self> {
         // Common 1-, 2-, and 3-byte literal specs (`" "`, `" \t"`, `" \t\n"`,
         // `"^\n"`, `"^ "`) need no set at all.
@@ -1467,24 +1547,20 @@ impl SkipCharsMatcher {
         if bytes.iter().any(|&b| b >= 0x80) {
             return None;
         }
-        let mut table = AsciiSet::default();
-        let mut negate = false;
+        let mut set = SkipClassSet::default();
         let mut i = 0usize;
         if i < bytes.len() && bytes[i] == b'^' {
-            negate = true;
+            set.negate = true;
             i += 1;
         }
         while i < bytes.len() {
-            if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b':') {
-                // If closed by `:]`, fall back to general parser (handles valid
-                // classes and exact `Invalid ISO C character class` error).
-                let mut end = i + 2;
-                while end + 1 < bytes.len() {
-                    if bytes[end] == b':' && bytes[end + 1] == b']' {
-                        return None;
-                    }
-                    end += 1;
-                }
+            if let Some(class) = bytes[i..].strip_prefix(b"[:")
+                && let Some(length) = class.windows(2).position(|pair| pair == b":]")
+            {
+                let name = std::str::from_utf8(&class[..length]).ok()?;
+                set.insert_class(name.parse().ok()?);
+                i += length + 4;
+                continue;
             }
             let c = if bytes[i] == b'\\' && i + 1 < bytes.len() {
                 i += 1;
@@ -1502,12 +1578,16 @@ impl SkipCharsMatcher {
                     bytes[i]
                 };
                 i += 1;
-                table.insert_range(c, end_c);
+                set.ascii.insert_range(c, end_c);
             } else {
-                table.insert_range(c, c);
+                set.ascii.insert_range(c, c);
             }
         }
-        if negate {
+        if !set.classes.is_empty() {
+            return Some(Self::Classes(set));
+        }
+        let table = set.ascii;
+        if set.negate {
             if let Some(stop_byte) = table.single() {
                 return Some(Self::UntilAsciiByte(stop_byte));
             }
@@ -1538,6 +1618,7 @@ impl SkipCharsMatcher {
                     *non_ascii
                 }
             }
+            Self::Classes(set) => set.matches(code, tables.expect("set of classes has tables")),
             Self::General(set) => {
                 skip_char_matches(set, code, tables.expect("general set has tables"))
             }
@@ -1556,10 +1637,10 @@ pub fn builtin_skip_chars_forward_2(
     expect_min_args("skip-chars-forward", &args, 1)?;
     let matcher = SkipCharsMatcher::compile(buffers, args[0])?;
     let current_id = buffers.current_buffer_id().ok_or_else(no_buffer)?;
-    let (start_pos, pos, limit, moved_chars) = {
+    let (start_pos, pos, limit, moved_chars, start_char) = {
         let buf = buffers.get(current_id).ok_or_else(no_buffer)?;
         let letter_case = |ch| letter_case(buf, ch);
-        let tables = matches!(matcher, SkipCharsMatcher::General(_)).then(|| SkipClassTables {
+        let tables = matcher.reads_tables().then(|| SkipClassTables {
             syntax: SyntaxTableView::for_buffer(buf),
             letter_case: &letter_case,
         });
@@ -1680,8 +1761,7 @@ pub fn builtin_skip_chars_forward_2(
                         }
                     }
                 }
-                SkipCharsMatcher::General(char_set) => {
-                    let tables = tables.expect("general set has tables");
+                SkipCharsMatcher::Classes(_) | SkipCharsMatcher::General(_) => {
                     while off < end {
                         let (code, len) = if !multibyte || window[off] < 0x80 {
                             (window[off] as u32, 1)
@@ -1689,7 +1769,7 @@ pub fn builtin_skip_chars_forward_2(
                             let (c, n) = neovm_value::emacs_char::string_char(&window[off..]);
                             (c.code(), n)
                         };
-                        if !skip_char_matches(char_set, code, tables) {
+                        if !matcher.matches_code(code, tables) {
                             stopped = true;
                             break;
                         }
@@ -1704,11 +1784,12 @@ pub fn builtin_skip_chars_forward_2(
             }
         }
 
-        (start_pos, pos, limit, moved_chars)
+        (start_pos, pos, limit, moved_chars, buf.point_char_pos())
     };
 
     debug_assert!(pos >= start_pos || limit <= start_pos);
-    let _ = buffers.goto_buffer_emacs_byte_pos(current_id, pos);
+    let end_char = CharPos0::new(start_char.get() + moved_chars as usize);
+    buffers.move_buffer_point_to_scanned(current_id, TextPositionAnchor::new(end_char, pos));
     Ok(Value::fixnum(moved_chars))
 }
 
@@ -1727,10 +1808,10 @@ pub fn builtin_skip_chars_backward_2(
     expect_min_args("skip-chars-backward", &args, 1)?;
     let matcher = SkipCharsMatcher::compile(buffers, args[0])?;
     let current_id = buffers.current_buffer_id().ok_or_else(no_buffer)?;
-    let (pos, moved_chars) = {
+    let (pos, moved_chars, start_char) = {
         let buf = buffers.get(current_id).ok_or_else(no_buffer)?;
         let letter_case = |ch| letter_case(buf, ch);
-        let tables = matches!(matcher, SkipCharsMatcher::General(_)).then(|| SkipClassTables {
+        let tables = matcher.reads_tables().then(|| SkipClassTables {
             syntax: SyntaxTableView::for_buffer(buf),
             letter_case: &letter_case,
         });
@@ -1852,8 +1933,7 @@ pub fn builtin_skip_chars_backward_2(
                         }
                     }
                 }
-                SkipCharsMatcher::General(char_set) => {
-                    let tables = tables.expect("general set has tables");
+                SkipCharsMatcher::Classes(_) | SkipCharsMatcher::General(_) => {
                     while off > floor {
                         let mut start = off - 1;
                         if multibyte {
@@ -1868,7 +1948,7 @@ pub fn builtin_skip_chars_backward_2(
                                 .0
                                 .code()
                         };
-                        if !skip_char_matches(char_set, code, tables) {
+                        if !matcher.matches_code(code, tables) {
                             stopped = true;
                             break;
                         }
@@ -1884,9 +1964,10 @@ pub fn builtin_skip_chars_backward_2(
         }
 
         debug_assert!(pos <= start_pos);
-        (pos, moved_chars)
+        (pos, moved_chars, buf.point_char_pos())
     };
-    let _ = buffers.goto_buffer_emacs_byte_pos(current_id, pos);
+    let end_char = CharPos0::new(start_char.get() - moved_chars.unsigned_abs() as usize);
+    buffers.move_buffer_point_to_scanned(current_id, TextPositionAnchor::new(end_char, pos));
     Ok(Value::fixnum(moved_chars))
 }
 
@@ -1949,6 +2030,77 @@ pub fn builtin_region_end(buffers: &BufferManager) -> EvalResult {
 #[cfg(test)]
 mod skip_chars_matcher_tests {
     use super::*;
+    use crate::buffer::syntax_class::SyntaxSeams;
+
+    #[test]
+    fn a_set_with_classes_matches_what_the_general_set_does() {
+        crate::test_utils::init_test_tracing();
+        crate::buffer::syntax_class::install(SyntaxSeams::new(
+            |_| Value::NIL,
+            |_, code| match char::from_u32(code) {
+                Some(' ' | '\t') => SyntaxClass::Whitespace,
+                Some(ch) if ch.is_ascii_punctuation() => SyntaxClass::Punctuation,
+                Some(ch) if ch.is_ascii_control() => SyntaxClass::Whitespace,
+                _ => SyntaxClass::Word,
+            },
+        ));
+        let mut buffers = BufferManager::new();
+        let id = buffers.create_buffer("skip");
+        let letter_case = |ch: char| match ch {
+            _ if ch.is_uppercase() => LetterCase::Upper,
+            _ if ch.is_lowercase() => LetterCase::Lower,
+            _ => LetterCase::Caseless,
+        };
+        let tables = SkipClassTables {
+            syntax: SyntaxTableView::for_buffer(buffers.get(id).unwrap()),
+            letter_case: &letter_case,
+        };
+        let mut patterns: Vec<String> = [
+            "[:alnum:]_",
+            "^[:alnum:]_",
+            "^[:space:]x-z",
+            "a-c[:upper:]\\-[:digit:]",
+            "[:lower:][:word:][:blank:]",
+            "^[:punct:][:nonascii:]",
+            "[:ascii",
+            "x[:multibyte:]z-a",
+        ]
+        .map(str::to_owned)
+        .into();
+        for name in [
+            "alnum",
+            "alpha",
+            "word",
+            "graph",
+            "print",
+            "lower",
+            "upper",
+            "punct",
+            "cntrl",
+            "digit",
+            "xdigit",
+            "blank",
+            "space",
+            "multibyte",
+            "nonascii",
+            "ascii",
+            "unibyte",
+        ] {
+            patterns.push(format!("[:{name}:]"));
+        }
+        for pattern in patterns {
+            let compiled = SkipCharsMatcher::try_compile_ascii(pattern.as_bytes()).unwrap();
+            let codes: Vec<u32> = pattern.bytes().map(u32::from).collect();
+            let general = SkipCharsMatcher::General(parse_skip_chars_set(&codes).unwrap());
+            for code in (0..0x600).chain([0x3000, 0x4e00, 0x3f_ff80, 0x3f_ffff]) {
+                assert_eq!(
+                    compiled.matches_code(code, Some(tables)),
+                    general.matches_code(code, Some(tables)),
+                    "{pattern} {code:#x}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn ascii_set_holds_exactly_the_inserted_ranges() {
@@ -1985,7 +2137,6 @@ mod skip_chars_matcher_tests {
                 ..
             })
         ));
-        assert!(SkipCharsMatcher::try_compile_ascii(b"[:digit:]").is_none());
         assert!(SkipCharsMatcher::try_compile_ascii(b"[:bogus:]").is_none());
         // Non-ASCII bytes fall back to the general parser.
         assert!(SkipCharsMatcher::try_compile_ascii("aé".as_bytes()).is_none());

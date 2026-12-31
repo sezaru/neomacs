@@ -5172,6 +5172,15 @@ impl BufferText {
         result
     }
 
+    /// Let the next conversion near `anchor` start from it.
+    pub(in crate::buffer) fn remember_position(&self, anchor: TextPositionAnchor) {
+        let storage = self.storage.borrow();
+        let cached = storage.pos_cache.get();
+        storage
+            .pos_cache
+            .set(cached.with(storage.content_epoch, anchor));
+    }
+
     fn remember_single_byte_span(storage: &BufferTextStorage, bounds: TextPositionBounds) {
         if let Some(span) = SingleBytePositionSpan::from_bounds(storage.content_epoch, bounds) {
             storage.single_byte_span.remember(span);
