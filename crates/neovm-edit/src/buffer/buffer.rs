@@ -3411,6 +3411,19 @@ impl Buffer {
         visit(self.keymap);
     }
 
+    /// The values of [`Self::trace_killed_roots_with`] a collection could
+    /// free. Most slots of a killed buffer hold nil, t or a number, and a
+    /// program that prints through temporary buffers leaves thousands.
+    fn killed_gc_fields(&self) -> Vec<Value> {
+        let mut fields = Vec::with_capacity(16);
+        self.trace_killed_roots_with(&mut |value| {
+            if !(value.is_nil() || value.is_t() || value.is_fixnum()) {
+                fields.push(value);
+            }
+        });
+        fields
+    }
+
     /// Mirror the final object-state mutations in GNU `Fkill_buffer`:
     /// reset local state first, then move `name` to `last_name` and leave
     /// the buffer object addressable but not live.
@@ -9187,15 +9200,13 @@ impl BufferManager {
             .as_ref()
             .and_then(Weak::upgrade);
         let links_ref = links.as_ref().map(|links| links.borrow());
-        let mut ephemerons = Vec::new();
-        let mut armed_ids = Vec::new();
+        let mut ephemerons = Vec::with_capacity(storage.dead_buffers.len());
+        let mut armed_ids = Vec::with_capacity(storage.dead_buffers.len());
         for (&id, buffer) in &storage.dead_buffers {
             if links_ref.as_ref().is_some_and(|links| links.retains(id)) {
                 continue;
             }
-            let mut values = Vec::new();
-            buffer.trace_killed_roots_with(&mut |value| values.push(value));
-            ephemerons.push((id, values));
+            ephemerons.push((id, buffer.killed_gc_fields()));
             armed_ids.push(id);
         }
         storage
@@ -9208,11 +9219,7 @@ impl BufferManager {
     /// concurrent mark terminates.
     #[doc(hidden)]
     pub fn killed_buffer_fields(&self, id: BufferId) -> Option<Vec<Value>> {
-        self.dead_buffers.get(&id).map(|buffer| {
-            let mut values = Vec::new();
-            buffer.trace_killed_roots_with(&mut |value| values.push(value));
-            values
-        })
+        self.dead_buffers.get(&id).map(Buffer::killed_gc_fields)
     }
 
     /// Drop the killed buffers whose heap objects this collection reclaimed,

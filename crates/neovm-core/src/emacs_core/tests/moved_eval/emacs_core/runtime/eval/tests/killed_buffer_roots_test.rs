@@ -83,6 +83,35 @@ fn a_killed_buffer_a_global_holds_keeps_identity_and_last_name_across_garbage_co
 }
 
 #[test]
+fn a_held_killed_buffer_keeps_the_values_of_its_slots_across_garbage_collect() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let result = ev
+        .eval_str(
+            r#"(let ((b (get-buffer-create "killed-roots-slots")))
+                 (save-current-buffer
+                   (set-buffer b)
+                   (setq default-directory (concat "/v" "m/")
+                         buffer-display-time (make-symbol "vm-sym")
+                         buffer-file-format (list (concat "f" "g") 1.5))
+                   (kill-buffer b))
+                 (garbage-collect)
+                 (make-list 1000 (concat "a" "b"))
+                 (garbage-collect)
+                 (list (buffer-local-value 'default-directory b)
+                       (buffer-local-value 'buffer-display-time b)
+                       (buffer-local-value 'buffer-file-format b)
+                       (buffer-local-value 'fill-column b)
+                       (buffer-local-value 'enable-multibyte-characters b)))"#,
+        )
+        .expect("queries should evaluate");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        r##"("/vm/" vm-sym ("fg" 1.5) 70 t)"##
+    );
+}
+
+#[test]
 fn two_thousand_create_and_kill_cycles_leave_no_killed_buffer_records_after_garbage_collect() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();
