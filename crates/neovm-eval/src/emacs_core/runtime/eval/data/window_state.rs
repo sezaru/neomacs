@@ -4355,6 +4355,21 @@ pub struct DeletedWindowRecord {
     /// The window's epoch at deletion, or `None` if it was never recorded --
     /// i.e. it was created after the last time window change functions ran.
     pub change_stamp: Option<ChangeStamp>,
+    /// The buffer that a window configuration gives back to the window when the
+    /// saved one is dead. Only a window that went away as part of a tree has
+    /// one, not a window deleted by itself.
+    pub kept_buffer: Option<BufferId>,
+}
+
+impl DeletedWindowRecord {
+    /// The record of a window deleted with the tree it is in, GNU's
+    /// `delete_all_child_windows`.
+    pub fn deleted_with_its_tree(self) -> Self {
+        Self {
+            kept_buffer: self.old_buffer,
+            ..self
+        }
+    }
 }
 
 /// GNU's policy for choosing the frame selected after deleting the currently
@@ -11096,6 +11111,7 @@ impl FrameManager {
             owner,
             old_buffer: window.and_then(Window::buffer_id),
             change_stamp: window.and_then(Window::change_stamp),
+            kept_buffer: None,
         }
     }
 }

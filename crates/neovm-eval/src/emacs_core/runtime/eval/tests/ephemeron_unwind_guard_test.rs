@@ -81,6 +81,7 @@ fn arm_unreferenced_records(ev: &mut Context) -> ArmedRecords {
             owner: Some(frame),
             old_buffer: None,
             change_stamp: None,
+            kept_buffer: None,
         },
     );
     frames

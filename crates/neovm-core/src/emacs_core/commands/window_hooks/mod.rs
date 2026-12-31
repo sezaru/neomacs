@@ -578,53 +578,36 @@ fn apply_saved_leaf_buffer_restoration(
 }
 
 /// Give every saved leaf the buffer GNU restores into it, and return what
-/// that did to each leaf's buffer.
+/// that did to each leaf's buffer.  The windows of the frame have left their
+/// points in their buffers by now; a window that keeps its buffer takes that
+/// point, like one that was already deleted together with others.
 fn prepare_saved_window_buffer_restoration(
     eval: &mut crate::emacs_core::eval::Context,
     snapshot: &mut WindowConfigurationSnapshot,
 ) -> SavedWindowRestorePlan {
-    let globally_selected_window = eval
-        .frame_manager()
-        .selected_frame()
-        .map(|frame| frame.selected_window);
-    let current_buffers = eval
-        .frame_manager()
-        .get(snapshot.frame_id)
-        .map(|frame| {
-            frame
-                .window_list()
-                .into_iter()
-                .filter_map(|window_id| {
-                    let crate::window::Window::Leaf {
-                        buffer_id, point, ..
-                    } = frame.find_window(window_id)?
-                    else {
-                        return None;
-                    };
-                    let point = if globally_selected_window == Some(window_id) {
-                        eval.edit
-                            .buffers
-                            .get(*buffer_id)
-                            .map(|buffer| {
-                                LispCharPos1::from_one_based_usize(
-                                    buffer.point_char_pos().get().saturating_add(1),
-                                )
-                            })
-                            .unwrap_or(*point)
-                    } else {
-                        *point
-                    };
-                    Some((
-                        window_id,
-                        CurrentWindowBuffer {
-                            buffer_id: *buffer_id,
-                            point,
-                        },
-                    ))
-                })
-                .collect::<HashMap<_, _>>()
+    let frames = eval.frame_manager();
+    let current_buffers = snapshot
+        .tree
+        .leaf_ids()
+        .into_iter()
+        .filter_map(|window_id| {
+            let live = frames
+                .get(snapshot.frame_id)
+                .and_then(|frame| frame.find_window(window_id));
+            let buffer_id = match live {
+                Some(window) => window.buffer_id(),
+                None => frames.deleted_windows.get(&window_id)?.kept_buffer,
+            }?;
+            let point = eval.edit.buffers.get(buffer_id)?.point_char_pos();
+            Some((
+                window_id,
+                CurrentWindowBuffer {
+                    buffer_id,
+                    point: LispCharPos1::from_one_based_usize(point.get().saturating_add(1)),
+                },
+            ))
         })
-        .unwrap_or_default();
+        .collect::<HashMap<_, _>>();
     let mut buffer_view = eval.buffer_manager_view_mut();
     apply_saved_window_buffer_restoration(&mut snapshot.tree, &current_buffers, &mut buffer_view)
 }
@@ -1436,6 +1419,7 @@ pub(crate) fn set_window_configuration_with_options(
         // function.  It is still called below, with the dead frame and an
         // empty list (8102-8104; FRAME is the saved window's frame, 7738).
         let restore_plan = if eval.frame_manager().get(snapshot.frame_id).is_some() {
+            unshow_frame_root_buffers(eval, snapshot.frame_id);
             prepare_saved_window_buffer_restoration(eval, &mut snapshot)
         } else {
             SavedWindowRestorePlan::default()
@@ -1455,7 +1439,6 @@ pub(crate) fn set_window_configuration_with_options(
         window_configuration_redisplay::prepare(eval, &mut snapshot, options);
         // GNU fset_redisplay precedes restoring the window tree.
         eval.gnu_mark_frame_redisplay(snapshot.frame_id);
-        unshow_frame_root_buffers(eval, snapshot.frame_id);
         eval.frame_manager_mut()
             .note_replaced_windows(snapshot.frame_id, &snapshot.tree);
         if let Some(frame) = eval.frame_manager_mut().get_mut(snapshot.frame_id) {

@@ -2868,16 +2868,20 @@ impl DisplayFrameManagerExt for FrameManager {
         let root_normal_cols = root.normal_cols();
 
         let kept_ids: HashSet<WindowId> = frame.tree().subtree_ids(window_id).into_iter().collect();
-        let removed_windows: Vec<(WindowId, WindowParameters)> = frame
+        let removed_windows: Vec<(WindowId, DeletedWindowRecord, WindowParameters)> = frame
             .tree()
             .subtree_ids(root_id)
             .into_iter()
             .filter(|id| !kept_ids.contains(id))
             .filter_map(|id| {
-                frame
-                    .tree()
-                    .find(id)
-                    .map(|window| (id, window.parameters().clone()))
+                frame.tree().find(id).map(|window| {
+                    let record = Self::deletion_record(Some(frame_id), Some(window));
+                    (
+                        id,
+                        record.deleted_with_its_tree(),
+                        window.parameters().clone(),
+                    )
+                })
             })
             .collect();
 
@@ -2932,7 +2936,7 @@ impl DisplayFrameManagerExt for FrameManager {
         }
 
         // The unlinked subtree's nodes go away with the windows they name.
-        for (id, _) in &removed_windows {
+        for (id, _, _) in &removed_windows {
             frame.tree_mut().remove(*id);
         }
 
@@ -2947,15 +2951,8 @@ impl DisplayFrameManagerExt for FrameManager {
         frame.recalculate_minibuffer_bounds();
         frame.tty_posn_adjust_current_matrices();
 
-        for (id, parameters) in removed_windows {
-            self.deleted_windows.insert(
-                id,
-                DeletedWindowRecord {
-                    owner: Some(frame_id),
-                    old_buffer: None,
-                    change_stamp: None,
-                },
-            );
+        for (id, record, parameters) in removed_windows {
+            self.deleted_windows.insert(id, record);
             self.deleted_window_parameters.insert(id, parameters);
         }
 
@@ -3085,8 +3082,9 @@ impl DisplayFrameManagerExt for FrameManager {
             if tree.find(id).is_none()
                 && let Some(window) = shown.find(id)
             {
+                let record = Self::deletion_record(Some(frame_id), Some(window));
                 self.deleted_windows
-                    .insert(id, Self::deletion_record(Some(frame_id), Some(window)));
+                    .insert(id, record.deleted_with_its_tree());
                 self.deleted_window_parameters
                     .insert(id, window.parameters().clone());
             }
@@ -3781,7 +3779,10 @@ impl DisplayFrameManagerCrateExt for FrameManager {
         let cells = body::WindowBodyCellSize::new(frame.char_width, frame.char_height);
         let removed = delete_window_in_tree(frame.tree_mut(), window_id, resize, cells, |window| {
             let id = window.id();
-            let record = Self::deletion_record(Some(frame_id), Some(&window));
+            let mut record = Self::deletion_record(Some(frame_id), Some(&window));
+            if id != window_id {
+                record = record.deleted_with_its_tree();
+            }
             let parameters = match window {
                 Window::Leaf { parameters, .. } | Window::Internal { parameters, .. } => parameters,
             };
