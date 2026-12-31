@@ -61,6 +61,29 @@ fn format_signal_payload(raw_data: Option<&Value>, data: &[Value]) -> String {
     }
 }
 
+/// A thread, mutex or condition variable is printed with its name, or with its
+/// address when it has none.
+pub(super) fn format_threading_handle(
+    value: &Value,
+    name: Option<&neovm_value::heap_types::LispString>,
+) -> String {
+    let kind = match value.kind() {
+        ValueKind::Veclike(VecLikeType::Thread) => "thread",
+        ValueKind::Veclike(VecLikeType::Mutex) => "mutex",
+        _ => "condvar",
+    };
+    match name {
+        Some(name) => {
+            let name = neovm_value::emacs_char::to_utf8_lossy(name.as_bytes());
+            format!("#<{kind} {name}>")
+        }
+        None => format!(
+            "#<{kind} {:p}>",
+            value.as_veclike_ptr().unwrap_or(std::ptr::null())
+        ),
+    }
+}
+
 #[doc(hidden)]
 pub fn format_opaque_handle_in_state(
     buffers: &neovm_edit::buffer::BufferManager,
@@ -118,16 +141,20 @@ pub fn format_opaque_handle_in_state(
             Some(format_window_handle_in_state(buffers, frames, WindowId(id)))
         }
         ValueKind::Veclike(VecLikeType::Thread) => {
-            let id = threads.thread_id_from_handle(value)?;
-            Some(format!("#<thread {id}>"))
+            threads.thread_id_from_handle(value)?;
+            let name = threads.thread_name_for_value(*value)?.stored();
+            Some(format_threading_handle(value, name.as_lisp_string()))
         }
         ValueKind::Veclike(VecLikeType::Mutex) => {
             let id = threads.mutex_id_from_handle(value)?;
-            Some(format!("#<mutex {}>", id.native_key()))
+            Some(format_threading_handle(value, threads.mutex_name(id)))
         }
         ValueKind::Veclike(VecLikeType::CondVar) => {
             let id = threads.condition_variable_id_from_handle(value)?;
-            Some(format!("#<condvar {}>", id.native_key()))
+            Some(format_threading_handle(
+                value,
+                threads.condition_variable_name(id),
+            ))
         }
         ValueKind::Veclike(VecLikeType::Buffer) => {
             let buf_id = value.as_buffer_id()?;

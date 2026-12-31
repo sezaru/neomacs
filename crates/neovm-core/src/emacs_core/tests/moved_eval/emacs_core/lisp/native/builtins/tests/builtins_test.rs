@@ -13692,15 +13692,20 @@ fn prin1_to_string_prints_canonical_threading_handles_as_opaque() {
     let thread_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![thread])
         .expect("prin1-to-string should resolve for thread")
         .expect("prin1-to-string should evaluate for thread");
-    assert_eq!(thread_text, Value::string("#<thread 0>"));
+    assert!(
+        thread_text
+            .as_utf8_str()
+            .unwrap()
+            .starts_with("#<thread 0x")
+    );
 
-    let mutex = dispatch_builtin(&mut eval, "make-mutex", vec![])
+    let mutex = dispatch_builtin(&mut eval, "make-mutex", vec![Value::string("a mutex")])
         .expect("make-mutex should resolve")
         .expect("make-mutex should evaluate");
     let mutex_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![mutex])
         .expect("prin1-to-string should resolve for mutex")
         .expect("prin1-to-string should evaluate for mutex");
-    assert_eq!(mutex_text, Value::string("#<mutex 1>"));
+    assert_eq!(mutex_text, Value::string("#<mutex a mutex>"));
 
     let condvar = dispatch_builtin(&mut eval, "make-condition-variable", vec![mutex])
         .expect("make-condition-variable should resolve")
@@ -13708,7 +13713,12 @@ fn prin1_to_string_prints_canonical_threading_handles_as_opaque() {
     let condvar_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![condvar])
         .expect("prin1-to-string should resolve for condvar")
         .expect("prin1-to-string should evaluate for condvar");
-    assert_eq!(condvar_text, Value::string("#<condvar 1>"));
+    assert!(
+        condvar_text
+            .as_utf8_str()
+            .unwrap()
+            .starts_with("#<condvar 0x")
+    );
 }
 
 #[test]

@@ -310,6 +310,9 @@ mod emacs_core_lisp_print_tests_graph_closure_units_rs;
 #[cfg(test)]
 #[path = "emacs_core/lisp/print/tests/graph_gnu.rs"]
 mod emacs_core_lisp_print_tests_graph_gnu_rs;
+#[cfg(test)]
+#[path = "emacs_core/lisp/print/tests/thread_names_test.rs"]
+mod emacs_core_lisp_print_tests_thread_names_test_rs;
 // Issue #590: bounded-traversal pins (depth guard, print-circle labels on both
 // bookkeeping paths). New tests, not a re-home.
 #[cfg(test)]

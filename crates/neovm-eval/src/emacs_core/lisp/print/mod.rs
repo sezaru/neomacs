@@ -2938,16 +2938,8 @@ fn write_value_stateful_inner(
             // GNU `print_vectorlike_unreadable` prints finalizers opaquely.
             out.push_str("#<finalizer>");
         }
-        ValueKind::Veclike(
-            kind @ (VecLikeType::Thread | VecLikeType::Mutex | VecLikeType::CondVar),
-        ) => {
-            write!(
-                out,
-                "#<{} {}>",
-                threading_handle_print_name(kind),
-                value.threading_handle_id().unwrap_or(0)
-            )
-            .unwrap();
+        ValueKind::Veclike(VecLikeType::Thread | VecLikeType::Mutex | VecLikeType::CondVar) => {
+            out.push_str(&error_format::format_threading_handle(value, None));
         }
         ValueKind::Veclike(VecLikeType::Sqlite) => {
             let obj = value.as_sqlite().unwrap();
@@ -4313,19 +4305,6 @@ fn append_bool_vector_bytes(value: &Value, nbits: usize, out: &mut Vec<u8>, opti
         out.extend_from_slice(b" ...");
     }
     out.push(b'"');
-}
-
-/// The name GNU prints a threading handle under.
-///
-/// GNU's `print_vectorlike_unreadable` writes `#<thread ...>`, `#<mutex ...>`
-/// and `#<condvar ...>` -- note the last is `condvar`, not the
-/// `condition-variable` that `type-of` answers.
-fn threading_handle_print_name(kind: neovm_value::tagged::header::VecLikeType) -> &'static str {
-    match kind {
-        neovm_value::tagged::header::VecLikeType::Thread => "thread",
-        neovm_value::tagged::header::VecLikeType::Mutex => "mutex",
-        _ => "condvar",
-    }
 }
 
 #[cfg(test)]
