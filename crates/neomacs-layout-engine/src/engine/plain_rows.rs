@@ -31,11 +31,10 @@ use crate::neovm_bridge::{
 use crate::types::{DisplayLineNumbersMode, LineWrapMode};
 use neomacs_display_protocol::face::BasicFaceId;
 use neomacs_display_protocol::types::{DisplayWindowId, FaceId};
-use neovm_core::buffer::{
-    Buffer, BufferId, CharLen, CharPos0, CharRange, EmacsBytePos, EmacsByteRange,
-};
+use neovm_core::buffer::{Buffer, BufferId, CharPos0, CharRange, EmacsBytePos, EmacsByteRange};
 use neovm_core::emacs_core::eval::VariableView;
 use neovm_core::emacs_core::intern::WellKnown;
+use neovm_core::emacs_core::invisibility::{Invisibility, text_prop_means_invisible};
 use neovm_core::emacs_core::xdisp::{ProbeRow, RedisplayFontificationRequest};
 use neovm_core::emacs_core::{Context, Value};
 use neovm_core::window::{
@@ -49,7 +48,6 @@ use neovm_core::window::{
 /// Text properties besides `face` that can change what a line shows, how wide
 /// or tall it is, or which font draws it.
 const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
-    &crate::fixed_symbols::INVISIBLE,
     &crate::fixed_symbols::COMPOSITION,
     &crate::fixed_symbols::LINE_PREFIX,
     &crate::fixed_symbols::WRAP_PREFIX,
@@ -58,9 +56,14 @@ const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
     &crate::fixed_symbols::CHARSET,
 ];
 
-const HAZARD_OVERLAY_PROPERTIES: &[&WellKnown] = &[
+/// Text properties that the rows can follow where the text has them itself.
+const FOLLOWED_TEXT_PROPERTIES: &[&WellKnown] = &[
     &crate::fixed_symbols::DISPLAY,
     &crate::fixed_symbols::INVISIBLE,
+];
+
+const HAZARD_OVERLAY_PROPERTIES: &[&WellKnown] = &[
+    &crate::fixed_symbols::DISPLAY,
     &crate::fixed_symbols::LINE_PREFIX,
     &crate::fixed_symbols::WRAP_PREFIX,
     &crate::fixed_symbols::LINE_HEIGHT,
@@ -432,6 +435,8 @@ struct PlainRowWalk {
     cut: Option<CharPos0>,
     /// How many characters of a line were prepared for being drawn.
     line_capacity: usize,
+    /// The last character on the row.
+    row_end: Option<CharPos0>,
     /// The characters of the row, kept for its points and to move the last word
     /// to the next row.
     cells: Vec<Cell>,
@@ -459,6 +464,7 @@ struct PlainRowWalk {
 /// One character on a row.
 #[derive(Clone, Copy)]
 struct Cell {
+    pos: CharPos0,
     advance: f32,
     columns: i64,
 }
@@ -539,18 +545,18 @@ impl PlainSpace {
     }
 }
 
-/// The characters in `range` shown as blank space. `None` when a `display`
+/// Find the characters in `range` shown as blank space. `None` when a `display`
 /// property there does something else.
 fn plain_spaces(
     buffer: &Buffer,
     range: EmacsByteRange,
     column_width: f32,
-) -> Option<Vec<(EmacsBytePos, PlainSpace)>> {
+    spaces: &mut Vec<(EmacsBytePos, PlainSpace)>,
+) -> Option<()> {
     const MANY: usize = 512;
     let display = Value::from_sym_id(crate::fixed_symbols::DISPLAY.id());
-    let mut spaces = Vec::new();
     if !buffer.text_props_has_property_anywhere(display) {
-        return Some(spaces);
+        return Some(());
     }
     let value_at = |pos| {
         buffer
@@ -576,7 +582,7 @@ fn plain_spaces(
         }
         pos = end;
     }
-    Some(spaces)
+    Some(())
 }
 
 /// What ends the rows of a query before its text does.
@@ -615,6 +621,7 @@ impl PlainRowWalk {
             }),
             cut: None,
             line_capacity: lines.line_capacity,
+            row_end: None,
             cells: Vec::new(),
             word_break: None,
             after_blank: false,
@@ -743,9 +750,15 @@ impl PlainRowWalk {
                     self.include_glyph(vertical);
                     included = !blank && (included || lone.is_none());
                 }
+                let at = CharPos0::new(pos);
                 if keeps_cells {
-                    self.cells.push(Cell { advance, columns });
+                    self.cells.push(Cell {
+                        pos: at,
+                        advance,
+                        columns,
+                    });
                 }
+                self.row_end = Some(at);
                 self.after_blank = blank && breaks_words;
                 self.x += advance;
                 self.col += columns;
@@ -788,8 +801,13 @@ impl PlainRowWalk {
         ));
         let columns = (advance / self.frame_char_width).ceil() as i64;
         if self.with_points || self.wraps() {
-            self.cells.push(Cell { advance, columns });
+            self.cells.push(Cell {
+                pos,
+                advance,
+                columns,
+            });
         }
+        self.row_end = Some(pos);
         self.has_space = true;
         if advance <= 0.0 && pos == self.row_start {
             self.leading_skip = DisplayRowLeadingSkip::Invisible;
@@ -801,6 +819,16 @@ impl PlainRowWalk {
         Some(())
     }
 
+    /// Pass over text that is not shown.
+    fn skip_hidden(&mut self, hidden: CharRange) {
+        if hidden.start() == self.row_start {
+            self.leading_skip = DisplayRowLeadingSkip::Invisible;
+        }
+        // Only shown characters count towards the capacity of the line.
+        self.line_start = CharPos0::new(self.line_start.get() + hidden.len().get());
+        self.reached = hidden.end();
+    }
+
     /// End the row at the newline or the end of the text at `end`.
     fn end_line(
         &mut self,
@@ -808,11 +836,9 @@ impl PlainRowWalk {
         source: DisplayRowEndSource,
         face: &PlainRunFace,
     ) -> Result<(), ()> {
-        if let Some(cut) = self.cut.take() {
-            if cut <= self.row_start {
-                return Err(());
-            }
-            self.push_row(CharPos0::new(cut.get() - 1), DisplayRowEndSource::Buffer);
+        if self.cut.take().is_some() {
+            let last = self.row_end.ok_or(())?;
+            self.push_row(last, DisplayRowEndSource::Buffer);
             let row = self.rows.last_mut().expect("the row just ended");
             row.truncated_end_buffer_pos = Some(end.to_lisp());
             self.begin_row();
@@ -855,6 +881,7 @@ impl PlainRowWalk {
 
     fn begin_row(&mut self) {
         self.cells.clear();
+        self.row_end = None;
         self.x = 0.0;
         self.col = 0;
         self.metrics = self.empty_row;
@@ -871,13 +898,18 @@ impl PlainRowWalk {
 
     /// Where to go on after the run ending at `run_end`: behind it, or at the
     /// end of the line when the edge cut the line.
-    fn next_run(&self, buffer: &Buffer, run_end: CharPos0, limit: CharPos0) -> CharPos0 {
+    fn next_run(&self, buffer: &Buffer, run_end: CharPos0, lines: &QueryLines) -> CharPos0 {
         let Some(cut) = self.cut else {
             return run_end;
         };
-        let from = buffer.char_pos_to_emacs_byte_pos_clamped(cut);
-        let limit = buffer.char_pos_to_emacs_byte_pos_clamped(limit);
-        buffer.emacs_byte_pos_to_char_pos_clamped(line_end(buffer, from, limit))
+        let mut from = buffer.char_pos_to_emacs_byte_pos_clamped(cut);
+        loop {
+            let end = line_end(buffer, from, lines.range.end());
+            match lines.hidden.iter().find(|hidden| holds(hidden, end)) {
+                Some(hidden) => from = hidden.end(),
+                None => return buffer.emacs_byte_pos_to_char_pos_clamped(end),
+            }
+        }
     }
 
     /// Begin the next row at `start`, unless the query has all its rows.
@@ -892,8 +924,13 @@ impl PlainRowWalk {
             stop_after,
             y,
         } = self.limits;
+        // Hidden text between two rows belongs to neither of them.
+        let covered = self
+            .rows
+            .last()
+            .and_then(|row| row.truncated_end_buffer_pos.or(row.end_buffer_pos));
         self.stopped = self.rows.len() == count
-            || stop_after.is_some_and(|stop| start > stop)
+            || stop_after.is_some_and(|stop| covered >= Some(stop.to_lisp()))
             || y.is_some_and(|limit| self.y >= limit);
         if self.stopped { Err(()) } else { Ok(()) }
     }
@@ -914,16 +951,17 @@ impl PlainRowWalk {
                 }
                 self.cells.split_off(word.cell)
             }
-            None if self.cells.is_empty() => return Err(()),
             None => Vec::new(),
         };
+        let last = self.cells.last().ok_or(())?.pos;
         let metrics = if taken.is_empty() {
             self.empty_row
         } else {
             self.word_metrics
         };
-        let start = CharPos0::new(pos.get() - taken.len());
-        self.push_row(CharPos0::new(start.get() - 1), DisplayRowEndSource::Buffer);
+        let start = taken.first().map_or(pos, |cell| cell.pos);
+        self.push_row(last, DisplayRowEndSource::Buffer);
+        self.leading_skip = DisplayRowLeadingSkip::None;
         self.after_blank = at_words && !taken.is_empty() && self.after_blank;
         self.x = taken.iter().fold(0.0, |x, cell| x + cell.advance);
         self.col = taken.iter().map(|cell| cell.columns).sum();
@@ -939,13 +977,13 @@ impl PlainRowWalk {
         let y = self.y.round() as i64;
         let (mut x, mut col) = (self.origin.x, self.origin.col);
         if self.with_points {
-            for (index, cell) in self.cells.iter().enumerate() {
+            for cell in &self.cells {
                 // A space of no width is no place to go to.
                 if cell.advance <= 0.0 {
                     continue;
                 }
                 self.points.push(DisplayPointSnapshot {
-                    buffer_pos: self.row_start.add_len(CharLen::new(index)).to_lisp(),
+                    buffer_pos: cell.pos.to_lisp(),
                     role: DisplayPointRole::Glyph,
                     x: x.round() as i64,
                     y,
@@ -1012,6 +1050,104 @@ struct PlainLines {
     others: Vec<char>,
     /// The parts of the lines that can reach the window.
     shown: Vec<EmacsByteRange>,
+    /// The parts whose properties matter: all but the hidden text behind its
+    /// first character.
+    parts: Vec<EmacsByteRange>,
+    hidden: Vec<EmacsByteRange>,
+}
+
+/// The text of a buffer that its `invisible` properties hide.
+struct HiddenText<'a> {
+    buffer: &'a Buffer,
+    property: Value,
+    spec: Value,
+    window: u64,
+}
+
+impl<'a> HiddenText<'a> {
+    /// How many characters are looked at in one step.
+    const STEP: usize = 2048;
+    const MANY_STEPS: usize = 1024;
+
+    /// `None` when no text has such a property.
+    fn new(buffer: &'a Buffer, vars: VariableView<'_>, window_id: WindowId) -> Option<Self> {
+        let property = Value::from_sym_id(crate::fixed_symbols::INVISIBLE.id());
+        if !buffer.text_props_has_property_anywhere(property)
+            && !buffer.overlays().may_contain_property(property)
+        {
+            return None;
+        }
+        Some(Self {
+            buffer,
+            property,
+            spec: vars
+                .value_in_buffer(Some(buffer), LayoutVar::BufferInvisibilitySpec.sym_id())
+                .unwrap_or(Value::T),
+            window: window_id.0,
+        })
+    }
+
+    fn at(&self, pos: EmacsBytePos) -> Invisibility {
+        self.buffer
+            .overlays()
+            .highest_priority_overlay_property_value_at_emacs_byte_pos(
+                pos,
+                self.property,
+                Some(self.window),
+            )
+            .or_else(|| {
+                self.buffer
+                    .text_props_get_property_at_emacs_byte_pos(pos, self.property)
+            })
+            .map_or(Invisibility::Visible, |value| {
+                text_prop_means_invisible(value, self.spec)
+            })
+    }
+
+    /// Where the text behind `pos` may be shown otherwise than the text at it.
+    fn next_change(&self, pos: EmacsBytePos, limit: EmacsBytePos) -> EmacsBytePos {
+        let step = self
+            .buffer
+            .emacs_byte_pos_to_char_pos_clamped(pos)
+            .get()
+            .saturating_add(Self::STEP);
+        let limit = limit.min(
+            self.buffer
+                .char_pos_to_emacs_byte_pos_clamped(CharPos0::new(step)),
+        );
+        let text = self
+            .buffer
+            .text_props_next_single_change_after_emacs_byte_pos_bounded(pos, self.property, limit);
+        let overlay = self
+            .buffer
+            .overlays()
+            .next_property_boundary_after_until_emacs_byte_pos(pos, limit, &[self.property]);
+        [text, overlay]
+            .into_iter()
+            .flatten()
+            .fold(limit, |next, change| next.min(change))
+    }
+
+    /// Whether the text at `pos` is hidden, and up to where it is all shown or
+    /// all hidden. `None` when dots stand for it, or it is too much to look at.
+    fn run_at(&self, pos: EmacsBytePos, limit: EmacsBytePos) -> Option<(bool, EmacsBytePos)> {
+        let status = self.at(pos);
+        let mut end = self.next_change(pos, limit);
+        if status == Invisibility::Visible {
+            return Some((false, end));
+        }
+        if status == Invisibility::HiddenWithEllipsis {
+            return None;
+        }
+        for _ in 0..Self::MANY_STEPS {
+            // Dots stand for hidden text as a whole, as its start says.
+            if end >= limit || self.at(end) == Invisibility::Visible {
+                return Some((true, end));
+            }
+            end = self.next_change(end, limit);
+        }
+        None
+    }
 }
 
 /// The characters outside ASCII in `ranges`. `None` when a row may not show one
@@ -1060,6 +1196,92 @@ fn line_end(buffer: &Buffer, from: EmacsBytePos, limit: EmacsBytePos) -> EmacsBy
     EmacsBytePos::new(pos)
 }
 
+/// Counts the rows that lines could have.
+struct LineScan {
+    multibyte: bool,
+    /// No more characters than these are expected on a row.
+    row_capacity: usize,
+    overflow: Option<RowOverflow>,
+    count: usize,
+    stop_after: Option<EmacsBytePos>,
+    pos: usize,
+    row_chars: usize,
+    rows: usize,
+    /// How much of a cut line was behind the edge.
+    cut_bytes: usize,
+    has_tab: bool,
+    has_others: bool,
+    /// Where the text that can reach the window began, unless the edge cut it.
+    shown_from: Option<usize>,
+    shown: Vec<EmacsByteRange>,
+}
+
+enum ScanStop {
+    NotPlain,
+    Covered,
+}
+
+impl LineScan {
+    fn chunk(&mut self, chunk: &[u8]) -> Result<(), ScanStop> {
+        for &byte in chunk {
+            let row_ends = match byte {
+                b'\n' => {
+                    self.shown_from.get_or_insert(self.pos);
+                    true
+                }
+                _ if self.shown_from.is_none() => {
+                    self.cut_bytes += 1;
+                    if self.cut_bytes > CUT_LINE_BYTES {
+                        return Err(ScanStop::NotPlain);
+                    }
+                    false
+                }
+                0x80..=0xBF if self.multibyte => false,
+                0x20..=0x7E | b'\t' | 0xC2..=0xEF if self.multibyte || byte < 0x80 => {
+                    self.has_tab |= byte == b'\t';
+                    self.has_others |= byte >= 0x80;
+                    let full = self.row_chars >= self.row_capacity;
+                    self.row_chars += 1;
+                    match self.overflow {
+                        None if full => return Err(ScanStop::NotPlain),
+                        Some(RowOverflow::Cut) if full => {
+                            self.end_shown(self.pos);
+                            self.cut_bytes = 0;
+                            false
+                        }
+                        _ => full,
+                    }
+                }
+                _ => return Err(ScanStop::NotPlain),
+            };
+            if row_ends {
+                self.rows += 1;
+                let covered = self.stop_after.is_some_and(|stop| self.pos >= stop.get());
+                self.row_chars = 0;
+                if self.rows == self.count || covered {
+                    self.pos += match byte {
+                        0xE0.. => 3,
+                        0xC0.. => 2,
+                        _ => 1,
+                    };
+                    return Err(ScanStop::Covered);
+                }
+            }
+            self.pos += 1;
+        }
+        Ok(())
+    }
+
+    fn end_shown(&mut self, end: usize) {
+        if let Some(from) = self.shown_from.take() {
+            self.shown.push(EmacsByteRange::new(
+                EmacsBytePos::new(from),
+                EmacsBytePos::new(end),
+            ));
+        }
+    }
+}
+
 /// Find where the rows of `extent` end, or a place behind them when lines wrap:
 /// no more than `row_capacity` characters are expected on a row. `None` when a
 /// byte is not plain, or a line is longer than one row and nothing tells what
@@ -1071,6 +1293,7 @@ fn plain_lines(
     frame_line_height: f32,
     row_capacity: usize,
     overflow: Option<RowOverflow>,
+    invisible: Option<&HiddenText<'_>>,
 ) -> Option<PlainLines> {
     let (limit, count, stop_after) = match extent {
         LineExtent::Rows { count, stop_after } => (
@@ -1087,83 +1310,67 @@ fn plain_lines(
             None,
         ),
     };
-    let multibyte = buffer.get_multibyte();
-    let mut pos = start.get();
-    let mut row_start = pos;
-    let mut row_chars = 0usize;
-    let mut rows = 0usize;
-    let mut has_tab = false;
-    let mut has_others = false;
-    let mut shown = Vec::new();
-    let mut shown_from = pos;
-    let mut in_view = true;
-    enum Stop {
-        NotPlain,
-        Covered,
-    }
-    let walked =
-        buffer.try_for_each_emacs_byte_range_chunk(EmacsByteRange::new(start, limit), |chunk| {
-            for &byte in chunk {
-                let row_ends = match byte {
-                    b'\n' => {
-                        if !in_view {
-                            in_view = true;
-                            shown_from = pos;
-                        }
-                        true
-                    }
-                    _ if !in_view => {
-                        if pos - row_start > CUT_LINE_BYTES {
-                            return Err(Stop::NotPlain);
-                        }
-                        false
-                    }
-                    0x80..=0xBF if multibyte => false,
-                    0x20..=0x7E | b'\t' | 0xC2..=0xEF if multibyte || byte < 0x80 => {
-                        has_tab |= byte == b'\t';
-                        has_others |= byte >= 0x80;
-                        let full = row_chars >= row_capacity;
-                        row_chars += 1;
-                        match overflow {
-                            None if full => return Err(Stop::NotPlain),
-                            Some(RowOverflow::Cut) if full => {
-                                in_view = false;
-                                shown.push(EmacsByteRange::new(
-                                    EmacsBytePos::new(shown_from),
-                                    EmacsBytePos::new(pos),
-                                ));
-                                false
-                            }
-                            _ => full,
-                        }
-                    }
-                    _ => return Err(Stop::NotPlain),
-                };
-                if row_ends {
-                    rows += 1;
-                    let covered = stop_after.is_some_and(|stop| pos >= stop.get());
-                    row_start = pos + 1;
-                    row_chars = 0;
-                    if rows == count || covered {
-                        pos += match byte {
-                            0xE0.. => 3,
-                            0xC0.. => 2,
-                            _ => 1,
-                        };
-                        return Err(Stop::Covered);
-                    }
-                }
-                pos += 1;
-            }
-            Ok(())
-        });
-    let (end, at_text_end) = match walked {
-        Err(Stop::NotPlain) => return None,
-        Err(Stop::Covered) => (EmacsBytePos::new(pos), false),
-        Ok(()) => (limit, true),
+    let mut scan = LineScan {
+        multibyte: buffer.get_multibyte(),
+        row_capacity,
+        overflow,
+        count,
+        stop_after,
+        pos: start.get(),
+        row_chars: 0,
+        rows: 0,
+        cut_bytes: 0,
+        has_tab: false,
+        has_others: false,
+        shown_from: Some(start.get()),
+        shown: Vec::new(),
     };
-    if in_view {
-        shown.push(EmacsByteRange::new(EmacsBytePos::new(shown_from), end));
+    let mut parts = Vec::new();
+    let mut hidden = Vec::new();
+    let mut part_from = start;
+    let mut pos = start;
+    let at_text_end = loop {
+        if pos >= limit {
+            break true;
+        }
+        let (is_hidden, run_end) = match invisible {
+            Some(text) => text.run_at(pos, limit)?,
+            None => (false, limit),
+        };
+        if is_hidden {
+            // What the last row shows behind such text is not worked out here.
+            if run_end >= limit {
+                return None;
+            }
+            // Fontification begins with the first hidden character.
+            let first = buffer.emacs_byte_pos_to_char_pos_clamped(pos).get();
+            let first_end = buffer.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(first + 1));
+            parts.push(EmacsByteRange::new(part_from, first_end));
+            part_from = run_end;
+            if scan.shown_from.is_some() {
+                scan.end_shown(first_end.get());
+                scan.shown_from = Some(run_end.get());
+            }
+            hidden.push(EmacsByteRange::new(pos, run_end));
+            scan.pos = run_end.get();
+            pos = run_end;
+            continue;
+        }
+        let range = EmacsByteRange::new(pos, run_end);
+        match buffer.try_for_each_emacs_byte_range_chunk(range, |chunk| scan.chunk(chunk)) {
+            Ok(()) => pos = run_end,
+            Err(ScanStop::NotPlain) => return None,
+            Err(ScanStop::Covered) => break false,
+        }
+    };
+    let end = if at_text_end {
+        limit
+    } else {
+        EmacsBytePos::new(scan.pos)
+    };
+    scan.end_shown(end.get());
+    if part_from < end {
+        parts.push(EmacsByteRange::new(part_from, end));
     }
     // The character behind the text could go together with its last one.
     let cuts_text = matches!(extent, LineExtent::Text { .. })
@@ -1174,18 +1381,24 @@ fn plain_lines(
     if cuts_text {
         return None;
     }
-    let others = if has_others {
-        lone_chars(buffer, &shown)?
+    let others = if scan.has_others || !hidden.is_empty() {
+        lone_chars(buffer, &scan.shown)?
     } else {
         Vec::new()
     };
     Some(PlainLines {
         end,
         at_text_end,
-        has_tab,
+        has_tab: scan.has_tab,
         others,
-        shown,
+        shown: scan.shown,
+        parts,
+        hidden,
     })
+}
+
+fn holds(range: &EmacsByteRange, pos: EmacsBytePos) -> bool {
+    range.start() <= pos && pos < range.end()
 }
 
 fn char_range(buffer: &Buffer, range: EmacsByteRange) -> CharRange {
@@ -1266,19 +1479,22 @@ struct TextFaces {
 }
 
 impl TextFaces {
-    /// `None` when a category of the text in `range` stands for more than a face.
+    /// `None` when a category of the text in `parts` stands for more than a face.
     fn find(
         evaluator: &Context,
         buffer: &Buffer,
-        range: EmacsByteRange,
+        parts: &[EmacsByteRange],
         keys: Vec<Value>,
     ) -> Option<Self> {
         const MANY: usize = 512;
         let mut categories: Vec<(Value, Option<Value>)> = Vec::new();
         let category = Value::from_sym_id(crate::fixed_symbols::CATEGORY.id());
-        if buffer.text_props_has_property_anywhere(category) {
+        let mut runs = 0;
+        for range in parts {
+            if !buffer.text_props_has_property_anywhere(category) {
+                break;
+            }
             let mut pos = range.start();
-            let mut runs = 0;
             while pos < range.end() {
                 if let Some(value) = buffer
                     .text_props_get_property_at_emacs_byte_pos(pos, category)
@@ -1296,7 +1512,7 @@ impl TextFaces {
                     };
                     let hazard = HAZARD_TEXT_PROPERTIES
                         .iter()
-                        .chain([&&crate::fixed_symbols::DISPLAY])
+                        .chain(FOLLOWED_TEXT_PROPERTIES)
                         .map(|property| Value::from_sym_id(property.id()))
                         .chain(keys[1..].iter().copied())
                         .any(|key| get(key).is_some());
@@ -1321,13 +1537,14 @@ impl TextFaces {
         Some(Self { keys, categories })
     }
 
-    fn any_in(&self, buffer: &Buffer, range: EmacsByteRange) -> bool {
+    fn any_in(&self, buffer: &Buffer, parts: &[EmacsByteRange]) -> bool {
         !buffer.text_props_is_empty()
             && (self.categories.iter().any(|(_, face)| face.is_some())
-                || self
-                    .keys
-                    .iter()
-                    .any(|&key| text_property_in_range(buffer, range, key)))
+                || self.keys.iter().any(|&key| {
+                    parts
+                        .iter()
+                        .any(|&range| text_property_in_range(buffer, range, key))
+                }))
     }
 
     /// The face at `pos` and where it may change next.
@@ -1403,6 +1620,7 @@ fn category_face(evaluator: &Context, category: Value) -> Option<Option<Value>> 
         .iter()
         .copied()
         .chain([
+            &crate::fixed_symbols::INVISIBLE,
             &crate::fixed_symbols::BEFORE_STRING,
             &crate::fixed_symbols::AFTER_STRING,
             &WINDOW_PROPERTY,
@@ -1411,12 +1629,12 @@ fn category_face(evaluator: &Context, category: Value) -> Option<Option<Value>> 
     (!more).then(|| named(&crate::fixed_symbols::FACE))
 }
 
-/// The overlays over `lines`. `None` when one of them does more than set a
-/// face, or adds text next to them.
+/// The overlays over `parts` of the lines. `None` when one of them does more
+/// than set a face or hide text, or adds text next to them.
 fn face_overlays(
     evaluator: &Context,
     buffer: &Buffer,
-    lines: EmacsByteRange,
+    parts: &[EmacsByteRange],
     window_id: WindowId,
 ) -> Option<Vec<FaceOverlay>> {
     let overlays = buffer.overlays();
@@ -1424,14 +1642,21 @@ fn face_overlays(
         return Some(Vec::new());
     }
     // A string at either end belongs to an overlay that only touches it.
-    let touching = EmacsByteRange::new(
-        EmacsBytePos::new(lines.start().get().saturating_sub(1)),
-        EmacsBytePos::new(lines.end().get() + 1).min(buffer.total_emacs_byte_end_pos()),
-    );
+    let touching = |part: &EmacsByteRange| {
+        overlays.overlays_in_emacs_byte_range(EmacsByteRange::new(
+            EmacsBytePos::new(part.start().get().saturating_sub(1)),
+            EmacsBytePos::new(part.end().get() + 1).min(buffer.total_emacs_byte_end_pos()),
+        ))
+    };
+    let mut candidates: Vec<Value> = parts.iter().flat_map(touching).collect();
+    if parts.len() > 1 {
+        let mut seen = std::collections::HashSet::new();
+        candidates.retain(|overlay| seen.insert(overlay.bits()));
+    }
     let text_end = buffer.accessible_emacs_byte_region().end();
     let mut found = Vec::new();
     let mut has_category = false;
-    for overlay in overlays.overlays_in_emacs_byte_range(touching) {
+    for overlay in candidates {
         let get = |property: &WellKnown| {
             overlays
                 .overlay_get_named(overlay, Value::from_sym_id(property.id()))
@@ -1787,18 +2012,28 @@ impl LayoutEngine {
             },
             lines.line_numbers.map(|_| frame_face.vertical),
         );
-        let faced = lines.text_faces.any_in(buffer, lines.range);
+        let faced = lines.text_faces.any_in(buffer, &lines.parts);
         let mut spaces = lines.spaces.as_slice();
+        let mut hidden = lines.hidden.iter().map(|&range| char_range(buffer, range));
+        let mut next_hidden = hidden.next();
         let mut pos = range.start();
         let mut faces: Vec<(FaceKey, PlainRunFace)> = Vec::new();
         while pos < range.end() && !walk.stopped {
+            while next_hidden.is_some_and(|hidden| hidden.end() <= pos) {
+                next_hidden = hidden.next();
+            }
+            if let Some(hidden) = next_hidden.filter(|hidden| hidden.start() <= pos) {
+                walk.skip_hidden(hidden);
+                pos = hidden.end();
+                continue;
+            }
             let byte = buffer.char_pos_to_emacs_byte_pos_clamped(pos);
             let (text_face, mut run_end) = if faced {
                 lines.text_faces.run_at(buffer, pos)
             } else {
                 (None, range.end())
             };
-            run_end = run_end.min(range.end());
+            run_end = run_end.min(next_hidden.map_or(range.end(), |hidden| hidden.start()));
             let mut overlay_faces = Vec::new();
             for entry in &lines.overlays {
                 for edge in [entry.range.start(), entry.range.end()] {
@@ -1829,7 +2064,7 @@ impl LayoutEngine {
             let run = CharRange::new(pos, run_end);
             if text_face.is_none() && overlay_faces.is_empty() {
                 walk.add_run(buffer, run, space, &frame_face)?;
-                pos = walk.next_run(buffer, run_end, range.end());
+                pos = walk.next_run(buffer, run_end, lines);
                 continue;
             }
             let key = FaceKey {
@@ -1864,7 +2099,7 @@ impl LayoutEngine {
                 }
             };
             walk.add_run(buffer, run, space, &faces[known].1)?;
-            pos = walk.next_run(buffer, run_end, range.end());
+            pos = walk.next_run(buffer, run_end, lines);
         }
         if walk.cut.is_some() {
             return None;
@@ -2022,6 +2257,8 @@ struct QueryLines {
     text_faces: TextFaces,
     overlays: Vec<FaceOverlay>,
     spaces: Vec<(EmacsBytePos, PlainSpace)>,
+    parts: Vec<EmacsByteRange>,
+    hidden: Vec<EmacsByteRange>,
 }
 
 impl QueryLines {
@@ -2102,6 +2339,8 @@ impl QueryLines {
             Some(RowOverflow::Cut) => (columns * 3.0) as usize + 8,
             None => (columns * 2.0) as usize,
         };
+        let vars = evaluator.variables();
+        let invisible = HiddenText::new(buffer, vars, window_id);
         let lines = plain_lines(
             buffer,
             start,
@@ -2109,6 +2348,7 @@ impl QueryLines {
             frame.char_height.max(1.0),
             row_capacity,
             overflow,
+            invisible.as_ref(),
         )?;
         // The tab stops of a line count from its start.
         if lines.has_tab && !at_line_start {
@@ -2125,7 +2365,6 @@ impl QueryLines {
         ) {
             return None;
         }
-        let vars = evaluator.variables();
         let line_numbers = if frame.minibuffer_window == Some(window_id) {
             DisplayLineNumbersMode::Off
         } else {
@@ -2155,18 +2394,32 @@ impl QueryLines {
         let face_keys = face_property_keys(buffer, vars)?;
         if !buffer.text_props_is_empty()
             && HAZARD_TEXT_PROPERTIES.iter().any(|property| {
-                text_property_in_range(buffer, range, Value::from_sym_id(property.id()))
+                let property = Value::from_sym_id(property.id());
+                lines
+                    .parts
+                    .iter()
+                    .any(|&range| text_property_in_range(buffer, range, property))
             })
         {
             return None;
         }
-        let text_faces = TextFaces::find(evaluator, buffer, range, face_keys)?;
-        let spaces = plain_spaces(buffer, range, frame.char_width.max(1.0))?;
+        let text_faces = TextFaces::find(evaluator, buffer, &lines.parts, face_keys)?;
+        let mut spaces = Vec::new();
+        for &part in &lines.parts {
+            plain_spaces(buffer, part, frame.char_width.max(1.0), &mut spaces)?;
+        }
+        // A space shown for a character comes before the hiding of its text.
+        if spaces
+            .iter()
+            .any(|(pos, _)| lines.hidden.iter().any(|hidden| holds(hidden, *pos)))
+        {
+            return None;
+        }
         // A tab behind such a space has other stops.
         if lines.has_tab && !spaces.is_empty() {
             return None;
         }
-        let overlays = face_overlays(evaluator, buffer, range, window_id)?;
+        let overlays = face_overlays(evaluator, buffer, &lines.parts, window_id)?;
         if vars
             .value_in_buffer(
                 Some(buffer),
@@ -2218,6 +2471,8 @@ impl QueryLines {
             text_faces,
             overlays,
             spaces,
+            parts: lines.parts,
+            hidden: lines.hidden,
         }))
     }
 }

@@ -472,12 +472,13 @@ fn direct_text_extent_fails_closed_to_canonical_on_hazards_1182() {
     }
     {
         let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("hello");
-        {
-            let buf = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
-            buf.put_text_property(0, 2, Value::symbol("invisible"), Value::T);
-        }
+        eval.eval_str(
+            "(progn (setq buffer-invisibility-spec '((folded . t)))
+                    (put-text-property 1 3 'invisible 'folded))",
+        )
+        .expect("fold with an ellipsis");
         assert_falls_back_and_matches(
-            "invisible-prop",
+            "ellipsis",
             &mut eval,
             frame_id,
             buf_id,

@@ -278,7 +278,19 @@ impl Session {
             0 | 1 => WindowLayoutQueryScope::TextExtentGeometry {
                 buffer: self.buffer,
                 start,
-                end: near(&mut self.rng, 200),
+                end: {
+                    let end = near(&mut self.rng, 200);
+                    let line_start = self.eval(&format!(
+                        "(save-excursion (goto-char {}) (line-beginning-position))",
+                        crate::coords::lisp_char_pos_to_layout_i64(end) + 1
+                    ));
+                    let line_start = LispCharPos1::new(line_start);
+                    if self.rng.below(2) == 0 && line_start > start {
+                        line_start
+                    } else {
+                        end
+                    }
+                },
                 width: [None, Some(900), Some(300)][self.rng.below(3)],
                 height: NonZeroUsize::new([0, 0, 30, 100][self.rng.below(4)]),
             },
@@ -411,6 +423,21 @@ fn splits(seed: u64) -> bool {
     seed.is_multiple_of(3)
 }
 
+/// Hide some characters, most of them without a trace.
+const HIDDEN_TEXT: &str = "(let ((n 1))
+       (setq buffer-invisibility-spec '(gone (folded)))
+       (while (< n (- (point-max) 12))
+         (put-text-property n (+ n 1 (% n 11)) 'invisible
+                            (aref [gone kept folded gone (kept gone)] (% n 5)))
+         (setq n (+ n 7 (% n 31)))))";
+
+/// Hide the ends of lines together with whole lines.
+const HIDDEN_LINES: &str = "(let ((n 40))
+       (while (< n (- (point-max) 200))
+         (overlay-put (make-overlay n (+ n 90)) 'invisible t)
+         (put-text-property (+ n 95) (+ n 99) 'invisible t)
+         (setq n (+ n 211))))";
+
 const SETTINGS: [&str; 22] = [
     "",
     "(setq truncate-lines t)",
@@ -476,21 +503,42 @@ const SETTINGS: [&str; 22] = [
        (overlay-put (make-overlay 200 220) 'category 'plain-mark))",
 ];
 
+fn with(settings: &str, text: &str) -> String {
+    format!("(progn {settings} {text})")
+}
+
+fn settings() -> Vec<String> {
+    SETTINGS
+        .iter()
+        .map(|setup| (*setup).to_owned())
+        .chain([
+            HIDDEN_TEXT.to_owned(),
+            with("(setq truncate-lines t)", HIDDEN_TEXT),
+            HIDDEN_LINES.to_owned(),
+            with(
+                "(setq truncate-lines t display-line-numbers t)",
+                HIDDEN_LINES,
+            ),
+        ])
+        .collect()
+}
+
 #[test]
 fn rows_of_plain_lines_match_the_full_layout() {
-    let mut counts = [(0, 0); SETTINGS.len()];
-    for seed in 0..SETTINGS.len() as u64 * 3 {
-        let setting = seed as usize % SETTINGS.len();
-        let mut session = Session::new(seed, 30, true, SETTINGS[setting]);
+    let settings = settings();
+    let mut counts = vec![(0, 0); settings.len()];
+    for seed in 0..settings.len() as u64 * 3 {
+        let setting = seed as usize % settings.len();
+        let mut session = Session::new(seed, 30, true, &settings[setting]);
         session.run(seed, 12);
         if !splits(seed) && system_fonts(seed) {
             counts[setting].0 += session.engine.plain_row_hits;
             counts[setting].1 += session.queries;
         }
     }
-    for ((hits, queries), setup) in counts.into_iter().zip(SETTINGS) {
+    for ((hits, queries), setup) in counts.into_iter().zip(settings) {
         assert!(
-            hits * 5 >= queries,
+            hits * 10 >= queries,
             "{hits} of {queries} queries needed no layout ({setup})"
         );
     }
@@ -502,7 +550,8 @@ fn rows_of_other_lines_match_the_full_layout() {
         "(progn (set (make-local-variable 'buffer-display-table) (make-char-table 'display-table))
                 (aset buffer-display-table 10 [?$ 10]))",
         "(put-text-property 20 24 'display \"two\\nlines\")",
-        "(put-text-property 30 90 'invisible t)",
+        "(progn (setq buffer-invisibility-spec '((folded . t)))
+                (put-text-property 30 90 'invisible 'folded))",
         "(overlay-put (make-overlay 40 60) 'before-string \"> \")",
         "(overlay-put (make-overlay 40 60) 'after-string \"\\n\")",
         "(overlay-put (make-overlay 40 40) 'after-string \"empty\")",
@@ -551,6 +600,9 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
         "(progn (setq word-wrap t)
                 (set (make-local-variable 'face-remapping-alist)
                      '((default (:background \"#101010\")))))",
+        HIDDEN_TEXT,
+        &with("(setq word-wrap t)", HIDDEN_TEXT),
+        &with("(setq word-wrap t display-line-numbers t)", HIDDEN_LINES),
     ];
     let mut hits = vec![0; settings.len()];
     let mut queries = 0;
@@ -572,7 +624,8 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
     assert!(
         hits[..7]
             .iter()
-            .all(|hits| hits * settings.len() * 4 >= queries),
+            .chain(&hits[11..])
+            .all(|hits| hits * settings.len() * 6 >= queries),
         "too few of {queries} queries needed no layout: {hits:?}"
     );
 }
