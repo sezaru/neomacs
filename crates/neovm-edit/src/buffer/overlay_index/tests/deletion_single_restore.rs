@@ -285,3 +285,88 @@ fn an_overlay_that_shrinks_to_the_place_goes_behind_those_already_there() {
     assert!(index.attach(newest, range(10, 10)));
     assert_eq!(identity_order(&index)[0], newest.bits());
 }
+
+#[test]
+fn an_insertion_takes_out_only_overlays_whose_front_advances() {
+    crate::test_utils::init_test_tracing();
+    let mut random = 11_usize;
+    let mut next = |bound: usize| {
+        random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+        (random >> 16) % bound
+    };
+    for round in 0..60 {
+        let mut index = OverlayIndex::new();
+        let mut known: Vec<(Value, usize, usize, bool, bool)> = Vec::new();
+        for _ in 0..150 {
+            let start = next(60);
+            let end = start + next(6);
+            let (front, rear) = (next(4) == 0, next(3) == 0);
+            let value = overlay(start, end);
+            value.with_overlay_data_mut(|data| {
+                data.front_advance = front;
+                data.rear_advance = rear;
+            });
+            assert!(index.attach(value, range(start, end)));
+            known.push((value, start, end, front, rear));
+        }
+        for step in 0..20 {
+            if step == 5 {
+                index.publish_endpoints();
+            }
+            let position = next(80);
+            let before_markers = next(3) == 0;
+            let mut reinserted = 0;
+            for (_, start, end, front, rear) in &mut known {
+                let whole = *start > position || (before_markers && *start == position);
+                let advances =
+                    !before_markers && *start == position && *front && (*end > position || *rear);
+                reinserted += usize::from(advances);
+                if *end > position || (*end == position && (before_markers || *rear)) {
+                    *end += 2;
+                }
+                if whole || advances {
+                    *start += 2;
+                }
+            }
+            index
+                .intervals
+                .read()
+                .records()
+                .reset_membership_mutation_count();
+            let outcome = index.adjust_for_text_edit(OverlayTextEdit::Insert {
+                position: EmacsBytePos::new(position),
+                length: EmacsByteLen::new(2),
+                before_markers,
+            });
+            assert_eq!(
+                index.intervals.read().records().membership_mutation_count(),
+                2 * reinserted
+            );
+            assert_eq!(
+                outcome.order == OverlayEditOrder::Reinserted,
+                reinserted > 0
+            );
+            index.assert_invariants();
+            for (value, start, end, ..) in &known {
+                assert_eq!(
+                    index.range(*value),
+                    Some(range(*start, *end)),
+                    "round {round} step {step}"
+                );
+            }
+            for at in 0..100 {
+                let boundary = known
+                    .iter()
+                    .flat_map(|(_, start, end, ..)| [*start, *end])
+                    .filter(|boundary| *boundary > at)
+                    .min();
+                assert_eq!(
+                    index
+                        .next_boundary_after(EmacsBytePos::new(at), EmacsBytePos::new(10_000))
+                        .map(|boundary| boundary.get()),
+                    boundary
+                );
+            }
+        }
+    }
+}

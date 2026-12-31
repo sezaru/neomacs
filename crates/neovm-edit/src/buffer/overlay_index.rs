@@ -2368,8 +2368,14 @@ impl OverlayIndex {
         if length.is_empty() {
             return OverlayTextEditOutcome::preserved(Vec::new());
         }
-        let exceptions = self.overlays_touching(position);
-        if exceptions.is_empty() {
+        let mut touching = SmallVec::<[(Value, EmacsByteRange); 8]>::new();
+        self.intervals.read().records().for_each_match(
+            IntervalBPlusQuery::ClosedPoint(position),
+            |record| {
+                touching.push((record.overlay(), record.range()));
+            },
+        );
+        if touching.is_empty() {
             // Nothing touches the insertion, so no overlay grows, evaporates,
             // or changes order: shift the suffix in place and bump generation
             // in one core lock. Keeping this fast path compact lets
@@ -2385,224 +2391,151 @@ impl OverlayIndex {
             });
             return OverlayTextEditOutcome::preserved(Vec::new());
         }
-        self.adjust_for_insert_touching(position, length, before_markers, exceptions)
+        self.adjust_for_insert_touching(position, length, before_markers, &touching)
     }
 
+    /// GNU's itree moves the bounds of an overlay where it is, except that it
+    /// takes out and reinserts one whose front advances. All others keep their
+    /// place here as well: their start stays, or it shifts with every start
+    /// from the insertion on.
     #[inline(never)]
     fn adjust_for_insert_touching(
         &mut self,
         position: EmacsBytePos,
         length: EmacsByteLen,
         before_markers: bool,
-        mut exceptions: Vec<Value>,
+        touching: &[(Value, EmacsByteRange)],
     ) -> OverlayTextEditOutcome {
-        // An overlay that STRICTLY contains the insertion keeps its start and
-        // grows its end, whatever its advance flags say -- those decide only
-        // what happens at a boundary. Its order against every other overlay is
-        // therefore unchanged, which is exactly the case GNU's itree handles
-        // by leaving the node where it is. Growing it in place spares it the
-        // detach-and-reattach path, and typing inside an overlay -- inside the
-        // region, inside hl-line's, inside a flycheck span -- is what editing
-        // a buffer with overlays mostly is.
-        //
-        // Its end endpoint lies after the insertion, so the endpoint shift
-        // below already moves it; only the interval record, which carries both
-        // bounds at once, has to be told.
-        let mut grown = Vec::new();
-        exceptions.retain(|overlay| {
-            let Some(range) = self.range(*overlay) else {
-                return true;
-            };
-            if range.start() < position && range.end() > position {
-                grown.push((*overlay, range));
-                false
-            } else {
-                true
-            }
-        });
-        let mut grown_effects = Vec::with_capacity(grown.len());
-        if !grown.is_empty() {
-            let delta = EmacsByteDelta::insertion(length);
-            let mut intervals = self.intervals.write();
-            for (overlay, range) in &grown {
-                let new_range = EmacsByteRange::new(range.start(), delta.apply_to_pos(range.end()));
-                intervals
-                    .update_end_preserving_order(*overlay, new_range)
-                    .expect("overlay containing the insertion is indexed");
-                grown_effects.push(OverlayEditEffect::Resized {
-                    overlay: *overlay,
-                    range: new_range,
-                });
-            }
-        }
-        if exceptions.is_empty() {
-            // Nothing starts or ends here, so no overlay can change its order
-            // against the insertion: every one of them either lies wholly
-            // before it or is shifted wholly, which the shift below does in
-            // place. The detach-and-reattach dance is for the boundary cases
-            // only, and typing away from every overlay boundary -- the usual
-            // case -- should not build its sets and vectors.
-            let delta = EmacsByteDelta::insertion(length);
-            self.intervals
-                .write()
-                .shift_at_or_after(position, before_markers, delta);
-            self.write_core(|core| {
-                if let Some(endpoints) = core.endpoints.get_mut() {
-                    endpoints.shift_at_or_after(position, before_markers, delta);
-                }
-            });
-            return OverlayTextEditOutcome::preserved(grown_effects);
-        }
-        sort_and_dedup_overlay_identities(&mut exceptions);
-
-        let front_candidates: Vec<_> = exceptions
-            .iter()
-            .filter_map(|overlay| {
-                let range = self.range(*overlay)?;
-                let data = overlay.as_overlay_data()?;
-                (InsertionOrderChange::for_overlay(
-                    range,
-                    position,
-                    before_markers,
-                    data.front_advance,
-                    data.rear_advance,
-                ) == InsertionOrderChange::ReinsertFromPreorderStack)
-                    .then(|| OverlayIdentity::of(*overlay))
-            })
-            .collect();
-        let front_preorder = self.gnu_order.subset_in_preorder(&front_candidates);
-        let order = if front_preorder.is_empty() {
-            OverlayEditOrder::Preserved
-        } else {
-            OverlayEditOrder::Reinserted
-        };
-        for identity in &front_preorder {
-            assert!(
-                self.gnu_order.remove(*identity).is_ok(),
-                "front-advancing overlay missing from GNU order mirror"
-            );
-        }
-        let front_set: FxHashSet<_> = front_candidates.into_iter().collect();
-
-        let mut detached = Vec::with_capacity(exceptions.len());
-        for overlay in exceptions {
-            if let Some((range, attachment_order)) = self.take_for_text_edit(overlay) {
-                detached.push((overlay, range, attachment_order));
-            }
-        }
-
         let delta = EmacsByteDelta::insertion(length);
-        self.intervals
-            .write()
-            .shift_at_or_after(position, before_markers, delta);
-
-        let mut effects = grown_effects;
-        effects.reserve(detached.len());
-        let mut restored = Vec::with_capacity(detached.len());
-        let mut front_updates = FxHashMap::default();
-        for &(overlay, old_range, attachment_order) in &detached {
+        let mut effects = Vec::with_capacity(touching.len());
+        let mut front_advancing = SmallVec::<[(Value, EmacsByteRange, EmacsByteRange); 4]>::new();
+        // The shift of the endpoints after the insertion leaves these behind.
+        let mut advanced_ends = SmallVec::<[(Value, EmacsBytePos); 4]>::new();
+        let mut intervals = self.intervals.write();
+        for &(overlay, range) in touching {
             #[cfg(test)]
             super::overlay::record_overlay_edit_candidate_inspection();
             let (front_advance, rear_advance) = overlay
                 .as_overlay_data()
                 .map(|data| (data.front_advance, data.rear_advance))
                 .unwrap_or((false, false));
-            let order_change = InsertionOrderChange::for_overlay(
-                old_range,
+            let reinsert = InsertionOrderChange::for_overlay(
+                range,
                 position,
                 before_markers,
                 front_advance,
                 rear_advance,
-            );
-            let move_start = if before_markers {
-                old_range.start() >= position
-            } else {
-                old_range.start() > position
-                    || order_change == InsertionOrderChange::ReinsertFromPreorderStack
-            };
-            let move_end = if before_markers {
-                old_range.end() >= position
-            } else {
-                old_range.end() > position || (old_range.end() == position && rear_advance)
-            };
+            ) == InsertionOrderChange::ReinsertFromPreorderStack;
+            let move_start = reinsert || (before_markers && range.start() == position);
+            let move_end = range.end() > position || before_markers || rear_advance;
+            if !move_end {
+                continue;
+            }
             let new_range = EmacsByteRange::new(
                 if move_start {
-                    delta.apply_to_pos(old_range.start())
+                    delta.apply_to_pos(range.start())
                 } else {
-                    old_range.start()
+                    range.start()
                 },
-                if move_end {
-                    delta.apply_to_pos(old_range.end())
-                } else {
-                    old_range.end()
-                },
+                delta.apply_to_pos(range.end()),
             );
-            let identity = OverlayIdentity::of(overlay);
-            if front_set.contains(&identity) {
-                let previous = front_updates.insert(identity, (overlay, new_range));
-                debug_assert!(previous.is_none(), "duplicate front-advance update");
-            } else {
-                self.restore_after_text_edit(
-                    overlay,
-                    new_range,
-                    TextEditReattachment::PreservePlace { attachment_order },
-                );
-                restored.push((overlay, new_range));
-            }
-            if new_range != old_range {
-                effects.push(OverlayEditEffect::Resized {
-                    overlay,
-                    range: new_range,
-                });
+            effects.push(OverlayEditEffect::Resized {
+                overlay,
+                range: new_range,
+            });
+            if reinsert {
+                front_advancing.push((overlay, range, new_range));
+            } else if !move_start {
+                intervals
+                    .update_end_preserving_order(overlay, new_range)
+                    .expect("overlay touching the insertion is indexed");
+                if range.end() == position && !before_markers {
+                    advanced_ends.push((overlay, new_range.end()));
+                }
             }
         }
+
+        let front_identities: SmallVec<[_; 4]> = front_advancing
+            .iter()
+            .map(|(overlay, ..)| OverlayIdentity::of(*overlay))
+            .collect();
+        let front_preorder = self.gnu_order.subset_in_preorder(&front_identities);
+        for identity in &front_preorder {
+            assert!(
+                self.gnu_order.remove(*identity).is_ok(),
+                "front-advancing overlay missing from GNU order mirror"
+            );
+        }
+        for (overlay, ..) in &front_advancing {
+            intervals
+                .take(*overlay)
+                .expect("front-advancing overlay is indexed");
+        }
+        intervals.shift_at_or_after(position, before_markers, delta);
+        drop(intervals);
         // GNU pushes candidates in tree pre-order and pops the stack for
         // reinsertion.  Both the B+ precedence serial and topology mirror must
         // observe that reverse order.
-        for identity in front_preorder.into_iter().rev() {
-            let (overlay, new_range) = front_updates
-                .remove(&identity)
+        for identity in front_preorder.iter().rev() {
+            let (overlay, _, new_range) = front_advancing
+                .iter()
+                .find(|(overlay, ..)| OverlayIdentity::of(*overlay) == *identity)
                 .expect("front-advance candidate disappeared during insertion");
-            self.restore_after_text_edit(overlay, new_range, TextEditReattachment::Reinsert);
-            restored.push((overlay, new_range));
+            self.restore_after_text_edit(*overlay, *new_range, TextEditReattachment::Reinsert);
         }
-        debug_assert!(front_updates.is_empty());
+
         // Apply all endpoint updates and the generation bump in one critical
         // section after all interval edits have finished.
         self.write_core(|core| {
-            if let Some(endpoints) = core.endpoints.get_mut() {
-                for &(overlay, old_range, _) in &detached {
-                    assert_eq!(
-                        endpoints.remove(overlay, EndpointKind::Start),
-                        Some(old_range.start())
-                    );
-                    assert_eq!(
-                        endpoints.remove(overlay, EndpointKind::End),
-                        Some(old_range.end())
-                    );
-                }
-                endpoints.shift_at_or_after(position, before_markers, delta);
-                for &(overlay, new_range) in &restored {
-                    let property_mask = *core
-                        .property_masks
-                        .get(&OverlayIdentity::of(overlay))
-                        .expect("attached overlay missing cached property mask");
-                    assert!(endpoints.insert(
-                        new_range.start(),
-                        EndpointKind::Start,
-                        overlay,
-                        property_mask,
-                    ));
-                    assert!(endpoints.insert(
-                        new_range.end(),
-                        EndpointKind::End,
-                        overlay,
-                        property_mask,
-                    ));
-                }
+            let Some(endpoints) = core.endpoints.get_mut() else {
+                return;
+            };
+            for &(overlay, old_range, _) in &front_advancing {
+                assert_eq!(
+                    endpoints.remove(overlay, EndpointKind::Start),
+                    Some(old_range.start())
+                );
+                assert_eq!(
+                    endpoints.remove(overlay, EndpointKind::End),
+                    Some(old_range.end())
+                );
+            }
+            for &(overlay, _) in &advanced_ends {
+                assert_eq!(endpoints.remove(overlay, EndpointKind::End), Some(position));
+            }
+            endpoints.shift_at_or_after(position, before_markers, delta);
+            let property_mask = |overlay| {
+                *core
+                    .property_masks
+                    .get(&OverlayIdentity::of(overlay))
+                    .expect("attached overlay missing cached property mask")
+            };
+            for &(overlay, _, new_range) in &front_advancing {
+                assert!(endpoints.insert(
+                    new_range.start(),
+                    EndpointKind::Start,
+                    overlay,
+                    property_mask(overlay),
+                ));
+                assert!(endpoints.insert(
+                    new_range.end(),
+                    EndpointKind::End,
+                    overlay,
+                    property_mask(overlay),
+                ));
+            }
+            for &(overlay, end) in &advanced_ends {
+                assert!(endpoints.insert(end, EndpointKind::End, overlay, property_mask(overlay)));
             }
         });
-        OverlayTextEditOutcome { effects, order }
+        OverlayTextEditOutcome {
+            effects,
+            order: if front_advancing.is_empty() {
+                OverlayEditOrder::Preserved
+            } else {
+                OverlayEditOrder::Reinserted
+            },
+        }
     }
 
     #[inline(never)]
@@ -2622,7 +2555,7 @@ impl OverlayIndex {
     fn adjust_exceptions_for_delete(
         &mut self,
         range: EmacsByteRange,
-        mut exceptions: SmallVec<[Value; 8]>,
+        mut exceptions: SmallVec<[(Value, EmacsByteRange); 8]>,
         rebuild: bool,
     ) -> Vec<OverlayEditEffect> {
         let mut entries: Vec<(Value, EmacsByteRange)> = if rebuild {
@@ -2630,55 +2563,54 @@ impl OverlayIndex {
         } else {
             Vec::new()
         };
-        // A containing overlay with an unchanged start can update its end
-        // in place. Text remains after END, so it cannot evaporate.
-        // The endpoint suffix shift below moves their end endpoints.
+        // An overlay with an unchanged start can update its end in place, if
+        // text remains in it so that it cannot evaporate. The endpoint suffix
+        // shift below moves the ends behind the deletion.
         let delta = EmacsByteDelta::deletion(range.len());
         let mut shrunk_effects = SmallVec::<[(Value, EmacsByteRange); 4]>::new();
-        exceptions.retain(|overlay| {
-            let Some(old) = self.range(*overlay) else {
+        let mut contracted_ends = SmallVec::<[(Value, EmacsBytePos); 4]>::new();
+        exceptions.retain(|(overlay, old)| {
+            if old.start() > range.start()
+                || (old.start() == range.start() && old.end() <= range.end())
+            {
                 return true;
-            };
-            if old.start() <= range.start() && old.end() > range.end() {
-                shrunk_effects.push((*overlay, old));
-                false
-            } else {
-                true
             }
+            shrunk_effects.push((*overlay, range_after_deletion(*old, range)));
+            if old.end() <= range.end() {
+                contracted_ends.push((*overlay, old.end()));
+            }
+            false
         });
         if !shrunk_effects.is_empty() && !rebuild {
             let mut intervals = self.intervals.write();
-            for (overlay, old) in &shrunk_effects {
-                let new_range = EmacsByteRange::new(old.start(), delta.apply_to_pos(old.end()));
+            for (overlay, new_range) in &shrunk_effects {
                 intervals
-                    .update_end_preserving_order(*overlay, new_range)
-                    .expect("overlay containing the deletion is indexed");
+                    .update_end_preserving_order(*overlay, *new_range)
+                    .expect("overlay containing the start of the deletion is indexed");
             }
         }
         let mut effects = Vec::with_capacity(shrunk_effects.len() + exceptions.len());
-        effects.extend(shrunk_effects.into_iter().map(|(overlay, old)| {
-            OverlayEditEffect::Resized {
-                overlay,
-                range: EmacsByteRange::new(old.start(), delta.apply_to_pos(old.end())),
-            }
-        }));
+        effects.extend(
+            shrunk_effects
+                .into_iter()
+                .map(|(overlay, range)| OverlayEditEffect::Resized { overlay, range }),
+        );
 
         let mut detached = SmallVec::<[(Value, EmacsByteRange, u64); 8]>::new();
         if rebuild {
             detached.extend(
                 exceptions
                     .into_iter()
-                    .filter_map(|overlay| Some((overlay, self.range(overlay)?, 0))),
+                    .map(|(overlay, old_range)| (overlay, old_range, 0)),
             );
         } else {
-            for overlay in exceptions {
-                if let Some((old_range, attachment_order)) = self.take_for_text_edit(overlay) {
+            let mut intervals = self.intervals.write();
+            for (overlay, _) in exceptions {
+                if let Some((old_range, attachment_order)) = intervals.take(overlay) {
                     detached.push((overlay, old_range, attachment_order));
                 }
             }
-            self.intervals
-                .write()
-                .shift_at_or_after(range.end(), true, delta);
+            intervals.shift_at_or_after(range.end(), true, delta);
         }
 
         // Candidates were captured in the original ascending query order,
@@ -2781,7 +2713,22 @@ impl OverlayIndex {
                         Some(old_range.end())
                     );
                 }
+                for &(overlay, old_end) in &contracted_ends {
+                    assert_eq!(endpoints.remove(overlay, EndpointKind::End), Some(old_end));
+                }
                 endpoints.shift_at_or_after(range.end(), true, delta);
+                for &(overlay, _) in &contracted_ends {
+                    let property_mask = *core
+                        .property_masks
+                        .get(&OverlayIdentity::of(overlay))
+                        .expect("attached overlay missing cached property mask");
+                    assert!(endpoints.insert(
+                        range.start(),
+                        EndpointKind::End,
+                        overlay,
+                        property_mask,
+                    ));
+                }
                 for &(overlay, new_range) in &restored {
                     let property_mask = *core
                         .property_masks
@@ -2822,8 +2769,8 @@ impl OverlayIndex {
     /// out, unless it is empty and evaporates.
     /// Inline scratch is private to the owning buffer's exclusive mutation;
     /// ordinary small deletions allocate no ordering/candidate scratch.
-    fn deletion_exceptions(&self, range: EmacsByteRange) -> SmallVec<[Value; 8]> {
-        let mut exceptions = SmallVec::<[Value; 8]>::new();
+    fn deletion_exceptions(&self, range: EmacsByteRange) -> SmallVec<[(Value, EmacsByteRange); 8]> {
+        let mut exceptions = SmallVec::<[(Value, EmacsByteRange); 8]>::new();
         self.intervals.read().records().for_each_match(
             IntervalDeletionQuery::new(range),
             |record| {
@@ -2831,15 +2778,11 @@ impl OverlayIndex {
                 if old.end() != range.start()
                     || (old.is_empty() && evaporates_when_empty(record.overlay()))
                 {
-                    exceptions.push(record.overlay());
+                    exceptions.push((record.overlay(), old));
                 }
             },
         );
         exceptions
-    }
-
-    fn take_for_text_edit(&mut self, overlay: Value) -> Option<(EmacsByteRange, u64)> {
-        self.intervals.write().take(overlay)
     }
 
     fn restore_after_text_edit(
@@ -3642,15 +3585,6 @@ impl OverlayIndex {
     }
 }
 
-/// Sort and deduplicate by Lisp object identity, not Rust `Value::eq`.
-///
-/// `Value::eq` intentionally implements Lisp `equal`, under which distinct
-/// overlays with the same logical fields compare equal. Index membership is
-/// identity-based, matching GNU's overlay object semantics.
-fn sort_and_dedup_overlay_identities(overlays: &mut Vec<Value>) {
-    overlays.sort_unstable_by_key(|overlay| overlay.bits());
-    overlays.dedup_by_key(|overlay| overlay.bits());
-}
 /// GNU descends left when inserting another node at the same begin position,
 /// so an ascending traversal observes the newest attachment first.  Encoding
 /// that tie-break explicitly prevents rotations from changing Lisp-visible
