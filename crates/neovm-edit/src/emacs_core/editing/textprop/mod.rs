@@ -1909,7 +1909,6 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
     buf_id: BufferId,
     byte_range: EmacsByteRange,
 ) -> Result<(), Flow> {
-    let obarray = vars.obarray();
     if byte_range.is_empty() {
         return Ok(());
     }
@@ -1941,53 +1940,33 @@ pub fn verify_text_read_only_emacs_byte_range_in_state<'a, Vars: EditVariableRea
         )
     };
     let mut checked_to = buf.emacs_byte_pos_to_char_pos_clamped(byte_range.start());
-    let read_only_sym = Value::from_sym_id(read_only_sym());
-    let inhibit_sym = Value::from_sym_id(inhibit_read_only_sym());
-    // GNU `textget`'s control variables, resolved ONCE for the walk instead
-    // of per interval: no Lisp runs between here and the last interval (the
-    // same invariant `CharPropertyResolver` documents), and each
-    // `current_textprop_variable_value` read pays a localized-gate probe —
-    // per interval it dominated large-range `put-text-property` (25% of the
-    // 20k-interval bench).
-    let read_only_aliases = current_textprop_variable_value(
-        vars,
-        buffers,
-        TextPropertyControlVariable::CharPropertyAliasAlist,
-    )
-    .and_then(|value| assq_rest(value, read_only_sym))
-    .unwrap_or(Value::NIL);
-    let read_only_default = current_textprop_variable_value(
-        vars,
-        buffers,
-        TextPropertyControlVariable::DefaultTextProperties,
-    )
-    .filter(|value| value.is_cons())
-    .and_then(|defaults| plist_get_value(defaults, read_only_sym));
+    // Resolved once for the walk: no Lisp runs between here and the last
+    // interval, and per interval the variable reads dominated large ranges.
+    let read_only_resolver =
+        CharPropertyResolver::snapshot(vars, buffers, Value::from_sym_id(read_only_sym()));
+    let inhibit_resolver = std::cell::OnceCell::new();
     buf.text_props_try_for_each_interval_plist_in_emacs_byte_range(byte_range, |range, plist| {
         if needs_express && range.start() > checked_to {
             return Err(buffer_read_only());
         }
         checked_to = range.end();
-        let direct = DirectCharProperties::from_borrowed_plist(plist, read_only_sym);
-        let alias_iter = cycle_safe_alias_iter(read_only_aliases);
-        let read_only = resolve_effective_char_property(
-            direct,
-            |category, property| {
-                let category_id = symbol_id_for_property_lookup(category)?;
-                let property_id = symbol_id_for_property_lookup(property)?;
-                obarray.get_property_id(category_id, property_id)
-            },
-            read_only_sym,
-            alias_iter,
-            |name| plist.get_eq(name),
-            read_only_default,
-        )
-        .unwrap_or(Value::NIL);
+        let read_only = read_only_resolver
+            .resolve_borrowed_interval_plist(plist)
+            .unwrap_or(Value::NIL);
         if read_only.is_nil() && !needs_express {
             return Ok::<(), Flow>(());
         }
         // INTERVAL_EXPRESSLY_WRITABLE_P (intervals.h:217).
-        let express_inhibit = plist.get_eq(inhibit_sym).unwrap_or(Value::NIL);
+        let express_inhibit = inhibit_resolver
+            .get_or_init(|| {
+                CharPropertyResolver::snapshot(
+                    vars,
+                    buffers,
+                    Value::from_sym_id(inhibit_read_only_sym()),
+                )
+            })
+            .resolve_borrowed_interval_plist(plist)
+            .unwrap_or(Value::NIL);
         if !express_inhibit.is_nil() {
             return Ok(());
         }
@@ -2083,55 +2062,41 @@ pub(crate) fn verify_text_read_only_for_insert_in_state<'a, Vars: EditVariableRe
         return Ok(());
     }
     let read_only_sym = Value::from_sym_id(read_only_sym());
+    let category_sym = Value::from_sym_id(category_sym_id());
     let accessible = buf.accessible_emacs_byte_range();
-    let begv = accessible.start().get();
-    let zv = accessible.end().get();
-    let pos = byte_pos.get();
+    let property_at = |pos: EmacsBytePos, prop: Value| {
+        lookup_buffer_text_property_at_emacs_byte_pos(vars, buffers, buf, pos, prop)
+    };
+    // `read-only` given by the character's `category` sticks as `category` does.
+    let comes_from_category = |pos: EmacsBytePos| {
+        buf.text_props_get_property_at_emacs_byte_pos(pos, read_only_sym)
+            .is_none_or(|value| value.is_nil())
+    };
 
-    // Character after the insertion point: blocks only if `read-only` is
-    // front-sticky there.
-    if pos < zv {
-        let after = lookup_buffer_text_property_at_emacs_byte_pos(
-            vars,
-            buffers,
-            buf,
-            byte_pos,
-            read_only_sym,
-        );
+    if byte_pos < accessible.end() {
+        let after = property_at(byte_pos, read_only_sym);
         if !after.is_nil() && !read_only_silenced(after, inhibit) {
-            let front_sticky = lookup_buffer_text_property_at_emacs_byte_pos(
-                vars,
-                buffers,
-                buf,
-                byte_pos,
-                StickinessProperty::FrontSticky.value(),
-            );
-            if text_prop_sticky_member(read_only_sym, front_sticky) {
+            let front_sticky = property_at(byte_pos, StickinessProperty::FrontSticky.value());
+            if text_prop_sticky_member(read_only_sym, front_sticky)
+                || (text_prop_sticky_member(category_sym, front_sticky)
+                    && comes_from_category(byte_pos))
+            {
                 return Err(text_read_only_flow(after));
             }
         }
     }
 
-    // Character before the insertion point: blocks unless `read-only` is
-    // rear-nonsticky there (rear-sticky is the default).
-    if pos > begv {
-        let before_byte = EmacsBytePos::new(pos - 1);
-        let before = lookup_buffer_text_property_at_emacs_byte_pos(
-            vars,
-            buffers,
-            buf,
-            before_byte,
-            read_only_sym,
-        );
+    if byte_pos > accessible.start()
+        && let Some(before_len) = buf.char_before_emacs_byte_len(byte_pos)
+    {
+        let before_pos = byte_pos.saturating_sub_len(before_len);
+        let before = property_at(before_pos, read_only_sym);
         if !before.is_nil() && !read_only_silenced(before, inhibit) {
-            let rear_nonsticky = lookup_buffer_text_property_at_emacs_byte_pos(
-                vars,
-                buffers,
-                buf,
-                before_byte,
-                StickinessProperty::RearNonsticky.value(),
-            );
-            if !text_prop_sticky_member(read_only_sym, rear_nonsticky) {
+            let rear_nonsticky = property_at(before_pos, StickinessProperty::RearNonsticky.value());
+            if !text_prop_sticky_member(read_only_sym, rear_nonsticky)
+                && !(text_prop_sticky_member(category_sym, rear_nonsticky)
+                    && comes_from_category(before_pos))
+            {
                 return Err(text_read_only_flow(before));
             }
         }
@@ -2392,40 +2357,36 @@ fn record_interval_insert_hooks<H: EditHost>(
     let behind_sym = insert_behind_hooks_prop();
     let front_sym = insert_in_front_hooks_prop();
 
-    let behind = {
-        let (edit, _vars) = host.edit_and_vars();
-        let Some(buf) = edit.buffers.get(buf_id) else {
+    let (behind, front) = {
+        let (edit, vars) = host.edit_and_vars();
+        let buffers = &edit.buffers;
+        let Some(buf) = buffers.get(buf_id) else {
             return;
         };
         let accessible = buf.accessible_emacs_byte_region();
-        if byte_pos > accessible.start()
+        let hooks_at = |pos: EmacsBytePos, prop: Value| {
+            lookup_buffer_text_property_at_emacs_byte_pos(vars, buffers, buf, pos, prop)
+        };
+        let behind = if byte_pos > accessible.start()
             && let Some(prev_len) = buf.char_before_emacs_byte_len(byte_pos)
         {
-            let prev_byte = byte_pos.saturating_sub_len(prev_len);
-            buf.text_props_get_property_at_emacs_byte_pos(prev_byte, behind_sym)
-                .filter(|hooks| !hooks.is_nil())
+            hooks_at(byte_pos.saturating_sub_len(prev_len), behind_sym)
         } else {
-            None
-        }
-    };
-    if let Some(hooks) = behind {
-        host.edit_and_vars().0.interval_insert_behind_hooks = hooks;
-    }
-
-    let front = {
-        let (edit, _vars) = host.edit_and_vars();
-        let Some(buf) = edit.buffers.get(buf_id) else {
-            return;
+            Value::NIL
         };
-        if byte_pos < buf.accessible_emacs_byte_region().end() {
-            buf.text_props_get_property_at_emacs_byte_pos(byte_pos, front_sym)
-                .filter(|hooks| !hooks.is_nil())
+        let front = if byte_pos < accessible.end() {
+            hooks_at(byte_pos, front_sym)
         } else {
-            None
-        }
+            Value::NIL
+        };
+        (behind, front)
     };
-    if let Some(hooks) = front {
-        host.edit_and_vars().0.interval_insert_in_front_hooks = hooks;
+    let edit = host.edit_and_vars().0;
+    if !behind.is_nil() {
+        edit.interval_insert_behind_hooks = behind;
+    }
+    if !front.is_nil() {
+        edit.interval_insert_in_front_hooks = front;
     }
 }
 

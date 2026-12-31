@@ -4098,3 +4098,58 @@ fn removing_an_absent_property_leaves_read_only_text_alone() {
         "OK (nil nil text-read-only text-read-only nil text-read-only nil)"
     );
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn read_only_text_guards_insertion_by_character_and_category() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(progn
+  (put 'my-ro 'read-only t)
+  (put 'my-rw 'read-only t)
+  (put 'my-rw 'inhibit-read-only t)
+  (defun try-edits (&rest plist)
+    (with-temp-buffer
+      (insert "aébc")
+      (add-text-properties 2 3 plist)
+      (mapcar (lambda (edit)
+                (condition-case e (progn (funcall edit) 'ok) (error (car e))))
+              (list (lambda () (goto-char 3) (insert "X"))
+                    (lambda () (goto-char 2) (insert "Y"))
+                    (lambda () (put-text-property 1 (point-max) 'zz 1))))))
+  (list (try-edits 'read-only t)
+        (try-edits 'read-only t 'rear-nonsticky t)
+        (try-edits 'read-only t 'front-sticky '(read-only))
+        (try-edits 'category 'my-ro)
+        (try-edits 'category 'my-ro 'rear-nonsticky '(category))
+        (try-edits 'category 'my-ro 'front-sticky '(category))
+        (try-edits 'category 'my-ro 'read-only t
+                   'front-sticky '(category) 'rear-nonsticky '(category))
+        (try-edits 'category 'my-rw)
+        (let ((char-property-alias-alist '((inhibit-read-only q))))
+          (try-edits 'read-only t 'q t))))"#
+        ),
+        "OK ((text-read-only ok text-read-only) (ok ok text-read-only) (text-read-only text-read-only text-read-only) (text-read-only ok text-read-only) (ok ok text-read-only) (text-read-only text-read-only text-read-only) (text-read-only ok text-read-only) (text-read-only ok ok) (text-read-only ok ok))"
+    );
+}
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn insertion_hooks_of_a_category_run() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let (log)
+  (put 'my-hooks 'insert-in-front-hooks
+       (list (lambda (b e) (push (list 'front b e) log))))
+  (put 'my-hooks 'insert-behind-hooks
+       (list (lambda (b e) (push (list 'behind b e) log))))
+  (with-temp-buffer
+    (insert "aébc")
+    (put-text-property 2 3 'category 'my-hooks)
+    (goto-char 3) (insert "X")
+    (goto-char 2) (insert "YZ")
+    (nreverse log)))"#
+        ),
+        "OK ((behind 3 4) (front 2 4))"
+    );
+}
