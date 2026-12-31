@@ -4119,16 +4119,7 @@ impl FrameDisplayState {
                         } else {
                             row_height
                         };
-                        let layout_height = if glyph.pixel_height > 0.0 {
-                            glyph.pixel_height
-                        } else {
-                            row_height
-                        };
-                        let layout_ascent = if glyph.pixel_ascent > 0.0 {
-                            glyph.pixel_ascent
-                        } else {
-                            layout_height
-                        };
+                        let (layout_height, layout_ascent) = media_extents(glyph, row_height);
                         let slot_y = baseline - layout_ascent + glyph.vertical_offset_px;
                         sink(
                             FrameGlyph::Image {
@@ -4155,16 +4146,7 @@ impl FrameDisplayState {
                     GlyphType::Video {
                         video_id, opacity, ..
                     } => {
-                        let layout_height = if glyph.pixel_height > 0.0 {
-                            glyph.pixel_height
-                        } else {
-                            row_height
-                        };
-                        let layout_ascent = if glyph.pixel_ascent > 0.0 {
-                            glyph.pixel_ascent
-                        } else {
-                            layout_height
-                        };
+                        let (layout_height, layout_ascent) = media_extents(glyph, row_height);
                         let baseline = y + if glyph_row.ascent_px > 0.0 {
                             glyph_row.ascent_px
                         } else {
@@ -4195,16 +4177,7 @@ impl FrameDisplayState {
                         content,
                         ..
                     } => {
-                        let layout_height = if glyph.pixel_height > 0.0 {
-                            glyph.pixel_height
-                        } else {
-                            row_height
-                        };
-                        let layout_ascent = if glyph.pixel_ascent > 0.0 {
-                            glyph.pixel_ascent
-                        } else {
-                            layout_height
-                        };
+                        let (_, layout_ascent) = media_extents(glyph, row_height);
                         let baseline = y + if glyph_row.ascent_px > 0.0 {
                             glyph_row.ascent_px
                         } else {
@@ -4253,16 +4226,7 @@ impl FrameDisplayState {
                         );
                     }
                     GlyphType::Surface { surface_id, .. } => {
-                        let layout_height = if glyph.pixel_height > 0.0 {
-                            glyph.pixel_height
-                        } else {
-                            row_height
-                        };
-                        let layout_ascent = if glyph.pixel_ascent > 0.0 {
-                            glyph.pixel_ascent
-                        } else {
-                            layout_height
-                        };
+                        let (layout_height, layout_ascent) = media_extents(glyph, row_height);
                         let baseline = y + if glyph_row.ascent_px > 0.0 {
                             glyph_row.ascent_px
                         } else {

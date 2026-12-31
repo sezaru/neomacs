@@ -2649,6 +2649,63 @@ fn materialize_stretch_face_paints_the_full_mixed_height_row() {
 }
 
 #[test]
+fn stretches_and_images_are_placed_by_the_baseline_of_their_row() {
+    let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
+    state
+        .faces
+        .insert(FaceId::new(0), Face::new(FaceId::new(0)));
+
+    let mut matrix = GlyphMatrix::new(1, 10);
+    let row = crate::glyph_matrix::MatrixRow::make_mut(&mut matrix.rows[0]);
+    row.enabled = true;
+    row.pixel_y = 4.0;
+    row.height_px = 28.0;
+    row.ascent_px = 20.0;
+    row.glyphs[GlyphArea::Text as usize]
+        .push(Glyph::stretch(2, FaceId::new(0)).with_pixel_geometry(10.0, 13.0, 10.0));
+    for ascent in [0.0, 6.0] {
+        let mut image = Glyph::stretch(1, FaceId::new(0)).with_pixel_geometry(8.0, 8.0, ascent);
+        image.glyph_type = GlyphType::Image {
+            source_rect: crate::ImageSourceRect::FULL,
+            image_id: 77,
+            width_cols: 1,
+            margins: row
+                .intern_image_margins(crate::ImageMargins::new(0.0, 0.0))
+                .expect("image-margin token"),
+            opaque_background: crate::ImageOpaqueBackground::default(),
+            presentation: crate::ImageGlyphPresentation::Texture,
+        };
+        row.glyphs[GlyphArea::Text as usize].push(image);
+    }
+
+    state.window_matrices.push(WindowMatrixEntry {
+        window_id: DisplayWindowId::new(1),
+        matrix,
+        pixel_bounds: Rect::new(0.0, 20.0, 80.0, 40.0),
+        text_pixel_bounds: Rect::new(0.0, 20.0, 80.0, 40.0),
+        text_clip_bounds: None,
+        selected: true,
+    });
+
+    let buf = state.materialize();
+    let FrameGlyph::Stretch {
+        y, baseline_offset, ..
+    } = &buf.glyphs[0]
+    else {
+        panic!("expected Stretch, got {:?}", buf.glyphs[0]);
+    };
+    assert_eq!((*y, *baseline_offset), (24.0, 20.0));
+    let image_tops: Vec<f32> = buf.glyphs[1..]
+        .iter()
+        .map(|glyph| match glyph {
+            FrameGlyph::Image { y, .. } => *y,
+            other => panic!("expected Image, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(image_tops, [44.0, 38.0]);
+}
+
+#[test]
 fn materialize_new_fields_default_to_empty() {
     let state = FrameDisplayState::new(80, 24, 8.0, 16.0);
     assert!(state.backgrounds.is_empty());
