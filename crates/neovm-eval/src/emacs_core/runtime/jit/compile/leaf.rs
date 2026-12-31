@@ -1143,10 +1143,9 @@ pub struct CompiledLeaf {
     /// a null vmctx, which only the test adapter [`Self::call_for_test`]
     /// passes.
     pub(crate) needs_vmctx: bool,
-    /// If this leaf INLINED a callee, the obarray `function_epoch` armed at compile
-    /// time. The dispatch (try_run_compiled / resolve_compiled_leaf_ptr) recompiles
-    /// the leaf when the epoch moves — so redefining any inlined callee re-JITs and
-    /// no stale inline ever runs. `None` = no inlining (never epoch-checked).
+    /// If this leaf INLINED a callee, the obarray `function_epoch` it was compiled
+    /// under; its own entry guards compare it when Lisp may have run in between.
+    /// Between calls `inline_deps` keeps it current. `None` = no inlining.
     pub(crate) inline_epoch: Option<u64>,
     /// Whether this leaf executes a SIDE EFFECT (a call) that may precede a deopt.
     /// Such a body must NEVER rerun-from-start (STATUS_DEOPT) — only precise

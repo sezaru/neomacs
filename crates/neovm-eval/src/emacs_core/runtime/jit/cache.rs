@@ -2295,10 +2295,9 @@ pub(crate) fn evict_inline_dependents(sym: SymId) {
         COMPILED.with(|cache| {
             let mut cache = cache.borrow_mut();
             for id in dependents {
-                // Only leaves that RECORDED inline deps are ever in a dep set. A
-                // baseline bit-op leaf among them may sit in a spec or leaf slot
-                // (see resolve_compiled_leaf_ptr): `remove` retires it, so the
-                // pointer stays valid, and disarms the leaf slots. The predicate is
+                // Only leaves that RECORDED inline deps are ever in a dep set.
+                // Any of them may sit in a spec or leaf slot: `remove` retires
+                // it, so the pointer stays valid, and disarms the leaf slots. The predicate is
                 // the dep list, NOT `inline_epoch`: a baseline leaf with an inlined
                 // bit-op (LEVEL-B, `inline_arith_callee_syms`) records deps and
                 // deliberately no epoch, and the 2026-09-05 gate-off census tripped
@@ -3557,9 +3556,7 @@ pub(crate) unsafe fn try_run_compiled(
 /// consed `&rest` list when `has_rest` (what `call_consts` builds). `None` = take
 /// `try_run_compiled`, which alone owns AOT loads, profit deferral, the
 /// re-tier at `retier_heat()` (the slot steps aside on exactly that call so
-/// the crossing is seen) and the `NEOVM_JIT_DEBUG_ID` trace. Only
-/// inline-dep-free leaves are ever armed (`resolve_compiled_leaf_ptr`), so
-/// the `inline_epoch` staleness backstop does not apply to them. Checked
+/// the crossing is seen) and the `NEOVM_JIT_DEBUG_ID` trace. Checked
 /// BEFORE `dispatch_sized`: on a hit it advances the heat in its place.
 #[inline]
 pub(crate) fn armed_leaf_for_stack_call(
@@ -3685,8 +3682,8 @@ pub(crate) unsafe fn run_armed_leaf(
 
 /// Arm `func`'s leaf slot after a tier-up entry ran its leaf, so the next
 /// exact-arity call takes the direct entry. Reads the cache only (the entry
-/// exists: the leaf just ran); Deferred/NotCompilable/inlining leaves leave
-/// the slot empty.
+/// exists: the leaf just ran); Deferred/NotCompilable entries leave the slot
+/// empty.
 ///
 /// # Safety
 /// `ctx` must be null or point to a live, dormant owner-thread [`Context`].
@@ -3813,20 +3810,14 @@ pub(crate) unsafe fn resolve_spec_call_leaf(
                 name_hint,
             )
         }) {
-            // MIR-INLINED leaves must NOT be fast-path-cached in a spec slot:
-            // their validity depends on an inlined callee's epoch
-            // (`inline_epoch`), which only try_run_compiled checks (it re-JITs
-            // on a stale epoch). A baseline leaf that inlined a bit-op
-            // (`inline_deps` with no epoch) is cached: redefining the bit-op
-            // evicts it (`evict_inline_dependents`), which disarms every leaf
-            // slot, and the same redefinition moves the function epoch, whose
-            // re-arm drops a spec slot's cached leaf. Before, every call into
-            // such a leaf — each bindat packer that masks with `logand` — took
-            // the strict seam. A retired leaf stays allocated (`DenseCache::
-            // remove`), so a pointer never dangles.
-            CacheEntry::Compiled(leaf)
-                if leaf.inline_deps().is_empty() || leaf.inline_epoch().is_none() =>
-            {
+            // A leaf that inlined a callee is armed like any other: redefining
+            // the callee evicts it (`evict_inline_dependents`), which disarms
+            // every leaf slot, and the same redefinition moves the function
+            // epoch, whose re-arm drops a spec slot's cached leaf. A
+            // redefinition during a call is caught by the leaf's own
+            // `InlineEntry` guards. A retired leaf stays allocated
+            // (`DenseCache::remove`), so a pointer never dangles.
+            CacheEntry::Compiled(leaf) => {
                 // A pending Fast result can arrive after its heat crossing.
                 // Arming it now would bypass the strict re-tier branch forever:
                 // armed handlers step aside only on the crossing itself. Refuse
@@ -3842,9 +3833,7 @@ pub(crate) unsafe fn resolve_spec_call_leaf(
                 }
                 Some(SpecCallLeaf::Armable(Rc::as_ptr(leaf)))
             }
-            CacheEntry::CompiledUpgrading(upgrade)
-                if upgrade.old.inline_deps().is_empty() || upgrade.old.inline_epoch().is_none() =>
-            {
+            CacheEntry::CompiledUpgrading(upgrade) => {
                 Some(SpecCallLeaf::RetainedUpgrade(Rc::clone(&upgrade.old)))
             }
             _ => None,
