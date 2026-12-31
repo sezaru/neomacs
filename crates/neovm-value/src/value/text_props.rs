@@ -1543,6 +1543,7 @@ impl IntervalNode {
         flags
     }
 
+    #[cfg(test)]
     fn plist_has_syntax_property(mut plist: Value) -> bool {
         let symbols = syntax_property_symbols();
         while plist.is_cons() {
@@ -7876,6 +7877,43 @@ impl TextPropertyTable {
         );
     }
 
+    /// The properties of `runs` are about to be put on the text at `offset`,
+    /// after the tick was bumped. A yank carries few syntax runs, so covering
+    /// them saves the next query a walk over every interval of the buffer.
+    fn syntax_ranges_note_graft(&mut self, runs: &[IntervalRun], offset: CharLen) {
+        const MAX_COVERED: usize = 64;
+        let mut covered: Vec<CharRange> = Vec::new();
+        for run in runs
+            .iter()
+            .filter(|run| run.has_syntax_prop() && run.start() < run.end())
+        {
+            let (start, end) = (run.start().add_len(offset), run.end().add_len(offset));
+            match covered.last_mut() {
+                Some(last) if last.end() == start => *last = CharRange::new(last.start(), end),
+                _ => covered.push(CharRange::new(start, end)),
+            }
+        }
+        if covered.is_empty() {
+            self.syntax_ranges_revalidate();
+            return;
+        }
+        let Ok(mut guard) = self.syntax_prop_ranges.lock() else {
+            return;
+        };
+        if guard.0 != self.syntax_prop_tick || covered.len() > MAX_COVERED {
+            *guard = (0, SyntaxRanges::default());
+            return;
+        }
+        for range in covered {
+            guard.1.cover(range);
+        }
+        guard.0 = self.syntax_prop_tick + 1;
+        self.syntax_prop_any.store(
+            ((self.syntax_prop_tick + 1) << 1) | 1,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     /// Revalidate the cached ranges for the just-bumped tick without
     /// touching their contents (see `remove_property_raw`).
     fn syntax_ranges_revalidate(&mut self) {
@@ -7971,6 +8009,7 @@ impl TextPropertyTable {
 
     /// Whether ANY interval in the table carries a syntax-relevant plist key
     /// (see the `syntax_prop_any` field doc for the lazy memo contract).
+    #[cfg(test)]
     fn has_any_syntax_prop_interval(&self) -> bool {
         self.refresh_plist_observations();
         if !self.plist_revisions.typed_writes_are_current() {
@@ -9516,13 +9555,7 @@ impl TextPropertyTable {
         // Append bumps these ticks even when the normalized slice is empty.
         self.bump_mutation_tick();
         self.syntax_prop_tick += 1;
-        if runs.iter().any(IntervalRun::has_syntax_prop) {
-            if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, SyntaxRanges::default());
-            }
-        } else {
-            self.syntax_ranges_revalidate();
-        }
+        self.syntax_ranges_note_graft(&runs, offset);
         for run in &runs {
             self.property_names.get_mut().observe_plist(run.plist);
         }
@@ -9563,13 +9596,6 @@ impl TextPropertyTable {
     ) {
         self.bump_mutation_tick();
         self.syntax_prop_tick += 1;
-        if other.has_any_syntax_prop_interval() {
-            if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, SyntaxRanges::default());
-            }
-        } else {
-            self.syntax_ranges_revalidate();
-        }
         // GNU `graft_intervals_into_buffer` (src/intervals.c): the source's
         // intervals are walked ONCE against the target interval under the
         // insertion.  Each source run edge splits the target interval it falls
@@ -9602,6 +9628,7 @@ impl TextPropertyTable {
                 run.refresh_cache();
             }
         }
+        self.syntax_ranges_note_graft(&runs, offset);
         self.intervals.graft_shifted_runs(&runs, offset, new_root);
     }
 
@@ -9636,18 +9663,16 @@ impl TextPropertyTable {
     fn merge_missing_shifted_raw(&mut self, other: &TextPropertyTable, offset: CharLen) {
         self.bump_mutation_tick();
         self.syntax_prop_tick += 1;
-        if other.has_any_syntax_prop_interval() {
-            if let Ok(mut guard) = self.syntax_prop_ranges.lock() {
-                *guard = (0, SyntaxRanges::default());
-            }
-        } else {
-            self.syntax_ranges_revalidate();
-        }
         let source_is_current = other.plist_facts_are_current();
-        for source in other.intervals.runs() {
-            if !source_is_current {
-                self.property_names.get_mut().observe_plist(source.plist);
+        let mut runs = other.intervals.runs();
+        if !source_is_current {
+            for run in &mut runs {
+                self.property_names.get_mut().observe_plist(run.plist);
+                run.refresh_cache();
             }
+        }
+        self.syntax_ranges_note_graft(&runs, offset);
+        for source in runs {
             if source.is_empty_plist() || source.start() >= source.end() {
                 continue;
             }

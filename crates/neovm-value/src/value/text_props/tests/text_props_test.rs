@@ -3708,6 +3708,67 @@ fn edits_of_text_without_syntax_properties_search_the_intervals_once() {
 }
 
 #[test]
+fn inserted_syntax_properties_extend_the_range_list() {
+    let face = Value::symbol("face");
+    let syntax = Value::symbol("syntax-table");
+    let mut state = 7u64;
+    let mut random = |below: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) % below as u64) as usize
+    };
+    let mut length = 300;
+    let mut table = TextPropertyTable::new();
+    for start in (0..length).step_by(3) {
+        assert!(put_chars(&mut table, start, start + 1, face, Value::T));
+    }
+    assert!(put_chars(&mut table, 40, 44, syntax, Value::T));
+    let _ = table.syntax_prop_run_end(char_pos(0), char_pos(length));
+    for step in 0..200 {
+        let mut source = TextPropertyTable::new();
+        assert!(put_chars(&mut source, 0, 9, face, Value::NIL));
+        for start in (0..8).step_by(2) {
+            let name = if random(2) == 0 { face } else { syntax };
+            let value = Value::fixnum(random(3) as i64);
+            put_chars(&mut source, start, start + 1 + random(2), name, value);
+        }
+        let at = random(length);
+        table.adjust_for_insert_at_char_pos(char_pos(at), CharLen::new(9));
+        length += 9;
+        match step % 3 {
+            0 => table.append_shifted_at_char_pos(&source, char_pos(at)),
+            1 => table.append_source_slice_at_char_offset(
+                &source,
+                CharRange::from_usize(1, 8),
+                CharLen::new(at),
+            ),
+            _ => table.merge_missing_shifted_at_char_offset(&source, CharLen::new(at)),
+        }
+        assert_eq!(
+            table.syntax_prop_ranges_tick(),
+            table.syntax_prop_tick() + 1
+        );
+        table.debug_syntax_caches_consistent().unwrap();
+
+        let from = random(length);
+        let end = table
+            .syntax_prop_run_end(char_pos(from), char_pos(length))
+            .position()
+            .get();
+        assert!(from < end && end <= length);
+        let value = |pos| table.get_property_at_char_pos(char_pos(pos), syntax);
+        for pos in from..end {
+            assert_eq!(
+                value(pos),
+                value(from),
+                "step {step}: {from}..{end} at {pos}"
+            );
+        }
+    }
+}
+
+#[test]
 fn exposed_ranges_follow_shifts_and_compaction_remaps_sparse_ids() {
     let mut table = TextPropertyTable::new();
     table.put_property_in_char_range(CharRange::from_usize(0, 2), Value::symbol("left"), Value::T);
