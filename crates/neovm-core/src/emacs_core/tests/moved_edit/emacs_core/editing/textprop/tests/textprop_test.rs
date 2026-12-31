@@ -4153,3 +4153,28 @@ fn insertion_hooks_of_a_category_run() {
         "OK ((behind 3 4) (front 2 4))"
     );
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn a_read_only_buffer_is_named_before_its_read_only_text() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(with-temp-buffer
+  (insert "abcdef")
+  (put-text-property 1 4 'read-only t)
+  (let ((edits (list (lambda () (put-text-property 1 3 'face 'bold))
+                     (lambda () (set-text-properties 1 3 nil))
+                     (lambda () (set-text-properties 5 6 '(a b)))
+                     (lambda () (remove-text-properties 1 4 '(read-only nil)))
+                     (lambda () (remove-text-properties 5 6 '(read-only nil)))
+                     (lambda () (remove-list-of-text-properties 1 4 '(read-only))))))
+    (mapcar (lambda (read-only)
+              (setq buffer-read-only read-only)
+              (mapcar (lambda (edit)
+                        (condition-case e (progn (funcall edit) 'ok) (error (car e))))
+                      edits))
+            '(t nil))))"#
+        ),
+        "OK ((buffer-read-only buffer-read-only buffer-read-only buffer-read-only ok buffer-read-only) (text-read-only text-read-only ok text-read-only ok text-read-only))"
+    );
+}

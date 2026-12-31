@@ -2105,36 +2105,6 @@ pub(crate) fn verify_text_read_only_for_insert_in_state<'a, Vars: EditVariableRe
     Ok(())
 }
 
-/// Resolve OBJECT-arg to a buffer and verify text-read-only over the
-/// `[BEG, END)` byte range.  No-op if OBJECT is a string (text properties
-/// on strings have no read-only enforcement in GNU either).
-fn verify_property_change_read_only<'a, Vars: EditVariableRead<'a>>(
-    vars: Vars,
-    buffers: &BufferManager,
-    args: &[Value],
-    object_arg_idx: usize,
-) -> Result<(), Flow> {
-    if is_string_object(args.get(object_arg_idx)).is_some() {
-        return Ok(());
-    }
-    if args.len() < 2 {
-        return Ok(());
-    }
-    let beg = expect_integer_or_marker_in_buffers(buffers, &args[0])?;
-    let end = expect_integer_or_marker_in_buffers(buffers, &args[1])?;
-    let buf_id = resolve_text_property_buffer_id_in_buffers(buffers, args.get(object_arg_idx))?;
-    let byte_range = {
-        let buf = buffers
-            .get(buf_id)
-            .ok_or_else(|| signal("error", vec![Value::string("Buffer does not exist")]))?;
-        let Some(range) = validate_buffer_property_range(buf, beg, end, args[0], args[1])? else {
-            return Ok(());
-        };
-        range
-    };
-    verify_text_read_only_emacs_byte_range_in_state(vars, buffers, buf_id, byte_range)
-}
-
 fn buffer_property_range_for_args(
     buffers: &BufferManager,
     args: &[Value],
@@ -3446,15 +3416,6 @@ pub fn builtin_remove_text_properties<H: EditHost>(host: &mut H, args: &[Value])
     };
     match change {
         Some((buf_id, byte_range)) => {
-            {
-                let (edit, vars) = host.edit_and_vars();
-                verify_text_read_only_emacs_byte_range_in_state(
-                    vars,
-                    &edit.buffers,
-                    buf_id,
-                    byte_range,
-                )?;
-            }
             with_buffer_property_change(host, buf_id, byte_range, args, |buffers| {
                 builtin_remove_text_properties_in_buffers(buffers, args)
             })
@@ -3529,10 +3490,6 @@ pub(crate) fn builtin_remove_text_properties_in_buffers(
 pub fn builtin_set_text_properties<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_min_args("set-text-properties", &args, 3)?;
     expect_max_args("set-text-properties", &args, 4)?;
-    {
-        let (edit, vars) = host.edit_and_vars();
-        verify_property_change_read_only(vars, &edit.buffers, &args, 3)?;
-    }
     let pairs_for_probe = if args[2].is_nil() {
         Vec::new()
     } else {
@@ -3711,15 +3668,6 @@ pub fn builtin_remove_list_of_text_properties_4<H: EditHost>(
     };
     match change {
         Some((buf_id, byte_range)) => {
-            {
-                let (edit, vars) = host.edit_and_vars();
-                verify_text_read_only_emacs_byte_range_in_state(
-                    vars,
-                    &edit.buffers,
-                    buf_id,
-                    byte_range,
-                )?;
-            }
             with_buffer_property_change(host, buf_id, byte_range, &args, |buffers| {
                 builtin_remove_list_of_text_properties_in_buffers(buffers, &args)
             })
