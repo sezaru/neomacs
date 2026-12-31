@@ -3,6 +3,7 @@
 //! Exercise platform policy through Lisp using a real, process-local Fontconfig
 //! catalog. This does not pretend to run AppKit or DirectWrite on Linux.
 
+use super::super::super::platform_startup;
 use super::*;
 use neomacs_display_protocol::{DisplayObservation, GraphicalBackend, GraphicalDisplayIdentity};
 use neomacs_display_runtime::font_defaults::GuiFontDefaults;
@@ -233,6 +234,50 @@ fn isolated_startup_font_probe() {
         Some(pixels)
     );
     assert!(eval.eval_str("(font-get-system-font)").unwrap().is_nil());
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn new_threads_get_no_c_library_heap_of_their_own() {
+    fn heaps() -> usize {
+        let mut text: *mut libc::c_char = std::ptr::null_mut();
+        let mut length = 0;
+        // SAFETY: the stream owns `text` until it is closed, and `text` holds
+        // `length` bytes from then until it is freed.
+        let report = unsafe {
+            let stream = libc::open_memstream(&raw mut text, &raw mut length);
+            assert!(!stream.is_null());
+            assert_eq!(libc::malloc_info(0, stream), 0);
+            libc::fclose(stream);
+            let report = std::slice::from_raw_parts(text.cast::<u8>(), length).to_vec();
+            libc::free(text.cast());
+            report
+        };
+        String::from_utf8_lossy(&report)
+            .matches("<heap nr=")
+            .count()
+    }
+
+    platform_startup::share_c_library_heap();
+    let before = heaps();
+    let threads = 8;
+    let allocated = std::sync::Barrier::new(threads + 1);
+    let counted = std::sync::Barrier::new(threads + 1);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                // SAFETY: the block is freed once, by the thread that got it.
+                let block = unsafe { libc::malloc(4096) };
+                allocated.wait();
+                counted.wait();
+                unsafe { libc::free(block) };
+            });
+        }
+        allocated.wait();
+        let during = heaps();
+        counted.wait();
+        assert!(during <= before, "{before} heaps became {during}");
+    });
 }
 
 #[cfg(all(

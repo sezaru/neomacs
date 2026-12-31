@@ -8418,6 +8418,7 @@ pub fn main() {
     unsafe {
         neomacs_display_runtime::macos_bundle_runtime::configure_before_threads();
     }
+    platform_startup::share_c_library_heap();
     register_workspace_carrier_tls();
     platform_startup::install_gc_memory_allocator_sampler();
 

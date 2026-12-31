@@ -136,6 +136,21 @@ pub(super) fn jemalloc_release_startup_slack() {
     }
 }
 
+/// Let the C libraries share one heap. glibc gives every new thread one of its
+/// own, and each keeps what the drivers, font and toolkit libraries freed.
+///
+/// Call it before the first thread starts.
+pub(super) fn share_c_library_heap() {
+    std::cfg_select! {
+        all(target_os = "linux", target_env = "gnu") => {
+            // SAFETY: `mallopt` takes two integers and serializes itself.
+            let accepted = unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+            debug_assert_eq!(accepted, 1);
+        }
+        _ => {}
+    }
+}
+
 /// Let jemalloc give freed pages back from a thread of its own. Without it,
 /// decay runs on allocation ticks only, and an editor that waits for input
 /// keeps everything its last command and collection freed. This starts a
