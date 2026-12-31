@@ -7813,3 +7813,19 @@ fn posn_payload_rounds_the_composed_difference_once() {
     let (x, y) = payload.in_frame(integral);
     assert_eq!((x.get(), y.get()), (72, 104));
 }
+
+#[test]
+fn steps_in_a_menu_longer_than_the_terminal_scroll_it_and_wrap() {
+    let steps = |first, selected, down: &[bool]| {
+        down.iter()
+            .fold((first, selected), |(first, selected), &down| {
+                super::tty_menu_step(60, 38, first, selected, down)
+            })
+    };
+    assert_eq!(steps(0, 0, &[false]), (22, 59));
+    assert_eq!(steps(0, 0, &[false; 2]), (22, 58));
+    assert_eq!(steps(22, 58, &[true; 2]), (0, 0));
+    assert_eq!(steps(0, 0, &[true; 40]), (3, 40));
+    assert_eq!(steps(3, 12, &[true]), (3, 13));
+    assert_eq!(steps(3, 3, &[false]), (2, 2));
+}

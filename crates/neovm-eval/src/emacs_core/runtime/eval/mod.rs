@@ -3656,6 +3656,8 @@ pub struct PopupMenuRequest {
     pub placement: neomacs_display_protocol::PopupPlacement,
     pub title: Option<String>,
     pub entries: Vec<PopupMenuEntry>,
+    /// The entry in the first row of a menu that is longer than the screen.
+    pub first_entry: usize,
     pub selected: usize,
 }
 

@@ -576,7 +576,7 @@ fn live_frame_text_cols(frame: &crate::window::Frame) -> i64 {
     }
 }
 
-fn live_frame_text_lines(frame: &crate::window::Frame) -> i64 {
+pub(crate) fn live_frame_text_lines(frame: &crate::window::Frame) -> i64 {
     if frame_uses_window_system_pixels(frame) {
         frame.active_pending_gui_resize().map_or_else(
             || {

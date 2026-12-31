@@ -4446,6 +4446,7 @@ fn primary_display_host_popup_menu_routes_primary_and_secondary_frames() {
                 ),
                 title: Some("File".to_string()),
                 entries: vec![entry.clone()],
+                first_entry: 0,
                 selected: 0,
             },
         )
