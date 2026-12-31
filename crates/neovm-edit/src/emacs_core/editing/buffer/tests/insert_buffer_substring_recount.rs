@@ -10,7 +10,8 @@
 use std::sync::atomic::Ordering;
 
 use super::super::{
-    checked_buffer_substring_for_char_region_in_manager, current_buffer_substring_text,
+    accessible_text, checked_buffer_substring_for_char_region_in_manager,
+    current_buffer_substring_text,
 };
 
 use crate::buffer::buffer::BUFFER_SLICE_RECOUNT_BYTES;
@@ -232,4 +233,24 @@ fn buffer_substring_of_a_narrowed_multibyte_buffer_does_not_recount_characters()
             "region {start}..{end} lies outside the accessible portion"
         );
     }
+}
+
+#[test]
+fn the_text_of_a_narrowed_buffer_is_copied_without_recounting_characters() {
+    crate::test_utils::init_test_tracing();
+    let mut mgr = BufferManager::new();
+    let id = source_buffer(&mut mgr);
+    let buf = mgr.get_mut(id).expect("source buffer");
+    let narrow = EmacsByteRange::new(
+        buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(4_325)),
+        buf.lisp_pos_to_accessible_emacs_byte_pos(LispCharPos1::new(700_006)),
+    );
+    buf.narrow_to_emacs_byte_range(narrow);
+    BUFFER_SLICE_RECOUNT_BYTES.store(0, Ordering::Relaxed);
+    let text = accessible_text(buf);
+    assert_eq!(BUFFER_SLICE_RECOUNT_BYTES.load(Ordering::Relaxed), 0);
+    let recounted = buf.buffer_substring_lisp_string_no_properties_range(narrow);
+    assert_eq!(text.as_bytes(), recounted.as_bytes());
+    assert_eq!(text.schars(), recounted.schars());
+    assert_eq!(text.schars(), 700_006 - 4_325);
 }

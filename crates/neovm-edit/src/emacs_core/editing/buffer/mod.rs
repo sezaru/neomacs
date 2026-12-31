@@ -849,10 +849,18 @@ pub fn builtin_buffer_string<H: EditHost>(host: &mut H, args: &[Value]) -> EvalR
         (
             buf.point_min_lisp_char_pos(),
             buf.point_max_lisp_char_pos(),
-            buf.buffer_substring_lisp_string_no_properties_range(buf.accessible_emacs_byte_range()),
+            accessible_text(buf),
         )
     };
     finish_fontified_buffer_string(host, start, end, text)
+}
+
+fn accessible_text(buf: &crate::buffer::Buffer) -> neovm_value::heap_types::LispString {
+    buffer_text_lisp_string_with_chars(
+        buf,
+        buf.accessible_emacs_byte_range(),
+        buf.accessible_char_region().len(),
+    )
 }
 
 /// GNU `make_buffer_string_both` copies bytes before access fontification,
@@ -2558,6 +2566,15 @@ fn encode_char_code_for_buffer_bytes(code: u32, multibyte: bool) -> Option<Vec<u
     EncodedBufferChar::encode(code, multibyte).map(|encoded| encoded.as_bytes().to_vec())
 }
 
+/// Whether a buffer holds the text of `string` with the bytes the string has.
+/// ASCII text is the same in every buffer.
+fn text_has_same_bytes_in_buffer(
+    string: &neovm_value::heap_types::LispString,
+    target_multibyte: bool,
+) -> bool {
+    string.is_multibyte() == target_multibyte || string.as_bytes().is_ascii()
+}
+
 #[doc(hidden)]
 pub fn buffer_insert_lisp_string_from_lisp_string(
     string: &neovm_value::heap_types::LispString,
@@ -2576,10 +2593,10 @@ pub fn buffer_insert_lisp_string_from_lisp_string(
         // Unibyte ASCII is already valid canonical multibyte content. Copy
         // with one spare slot so the constructor's trailing-NUL push cannot
         // force a realloc + full re-copy of an exact-capacity Vec.
-        if bytes.iter().all(|&byte| byte < 0x80) {
+        if bytes.is_ascii() {
             let mut owned = Vec::with_capacity(bytes.len() + 1);
             owned.extend_from_slice(bytes);
-            return neovm_value::heap_types::LispString::from_emacs_bytes(owned);
+            return neovm_value::heap_types::LispString::from_ascii_emacs_bytes(owned);
         }
         // Real conversion: raw 128-255 bytes become their (byte8) chars.
         // Encode through one reused stack buffer, not a Vec per char.
@@ -3201,7 +3218,7 @@ fn insert_one_pending<H: EditHost>(
                 } else {
                     None
                 };
-                if source.is_multibyte() == live_multibyte {
+                if text_has_same_bytes_in_buffer(source, live_multibyte) {
                     let bytes = source.as_bytes();
                     let char_len = CharLen::new(source.schars());
                     if bytes.is_empty() {
@@ -3424,7 +3441,7 @@ pub(crate) fn insert_string_value_in_current_buffer<'a, Vars: EditVariableRead<'
     } else {
         None
     };
-    if source.is_multibyte() == target_multibyte {
+    if text_has_same_bytes_in_buffer(source, target_multibyte) {
         insert_measured_bytes_in_state(
             vars,
             dynamic,
