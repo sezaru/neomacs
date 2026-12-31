@@ -6,7 +6,7 @@ use neovm_core::window::WindowDisplaySnapshot;
 
 #[cold]
 #[inline(never)]
-pub(super) fn aligned_after_string_start(
+pub(super) fn aligned_overlay_string_start(
     snapshot: &WindowDisplaySnapshot,
     target_y: i64,
     end: LispCharPos1,
@@ -18,13 +18,10 @@ pub(super) fn aligned_after_string_start(
         .rev()
         .find(|(_, row)| row.y <= target_y)?;
     let anchor = row.start_buffer_pos?;
-    // A buffer source position cannot resume inside an after-string. GNU's
+    // A buffer source position cannot resume inside an overlay string. GNU's
     // extra zero-line motion specifically repairs this EOB case (xdisp.c:13383
     // through 13396). A real buffer/wrapped row retains its exact start.
-    if anchor == end
-        && row.end_buffer_pos == Some(anchor)
-        && row.end_source.is_overlay_after_string()
-    {
+    if anchor == end && row.end_buffer_pos == Some(anchor) && row.end_source.is_overlay_string() {
         if let Some(source_row_start) = snapshot.rows[..=index].iter().rev().find_map(|source| {
             let start = source.start_buffer_pos?;
             let finish = source.end_buffer_pos?;

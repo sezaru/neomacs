@@ -11,6 +11,14 @@ use neovm_core::window::DisplayRowEndSource;
 use neovm_core::window::WindowLayoutQueryScope;
 
 fn canonical_rows(content: &str, presentation: bool) -> (WindowDisplaySnapshot, LispCharPos1, i64) {
+    rows_with_string_at_end(content, "after-string", presentation)
+}
+
+fn rows_with_string_at_end(
+    content: &str,
+    string_property: &'static str,
+    presentation: bool,
+) -> (WindowDisplaySnapshot, LispCharPos1, i64) {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     eval.store_variable_by_name("resize-mini-windows", Value::T);
     eval.store_variable_by_name("max-mini-window-height", Value::fixnum(3));
@@ -54,7 +62,7 @@ fn canonical_rows(content: &str, presentation: bool) -> (WindowDisplaySnapshot, 
         buffer.overlays_mut().insert_overlay(overlay);
         let _ = buffer.overlays_mut().overlay_put(
             overlay,
-            Value::symbol("after-string"),
+            Value::symbol(string_property),
             Value::string("\nfirst\nsecond\nthird\nfourth\nfifth"),
         );
         buffer.goto_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(eob));
@@ -104,9 +112,24 @@ fn mini_preparation_after_string_normalizes_to_prompt_screen_line() {
         rows.rows
     );
     assert_eq!(
-        aligned_after_string_start(&rows, target_y, end),
+        aligned_overlay_string_start(&rows, target_y, end),
         Some(LispCharPos1::ONE),
         "GNU live overlay-mini fixture keeps the prompt's source screen line: {:?}",
+        rows.rows
+    );
+}
+
+/// Emacs 31.2, a prompt whose completions are the before-string of an overlay
+/// at the end, the mini-window lower than all of them: `window-start` is 1.
+#[test]
+fn mini_preparation_before_string_normalizes_to_prompt_screen_line() {
+    let (rows, end, target_y) = rows_with_string_at_end("probe: ", "before-string", false);
+    assert_eq!(end, LispCharPos1::new(8));
+    assert!(rows.rows.len() >= 6, "{:?}", rows.rows);
+    assert_eq!(
+        aligned_overlay_string_start(&rows, target_y, end),
+        Some(LispCharPos1::ONE),
+        "{:?}",
         rows.rows
     );
 }
@@ -134,7 +157,7 @@ fn mini_preparation_final_newline_keeps_distinct_empty_source_screen_line() {
         "terminator owns the newline, not the following empty EOB source line"
     );
     assert_eq!(
-        aligned_after_string_start(&rows, target_y, end),
+        aligned_overlay_string_start(&rows, target_y, end),
         Some(end),
         "the EOB source row is distinct from the previous physical line: {:?}",
         rows.rows
@@ -145,7 +168,8 @@ fn mini_preparation_final_newline_keeps_distinct_empty_source_screen_line() {
 fn mini_preparation_wrapped_source_tail_keeps_a_buffer_screen_line_start() {
     let content = format!("probe: {}", "a".repeat(260));
     let (rows, end, target_y) = canonical_rows(&content, false);
-    let start = aligned_after_string_start(&rows, target_y, end).expect("screen-line source start");
+    let start =
+        aligned_overlay_string_start(&rows, target_y, end).expect("screen-line source start");
     assert!(
         LispCharPos1::ONE < start && start < end,
         "screen-line alignment retains the actual wrapped buffer continuation, not a virtual EOB offset: {:?}",

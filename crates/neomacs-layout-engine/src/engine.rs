@@ -9690,7 +9690,7 @@ impl LayoutEngine {
                                 buffer.point_max_char_pos().get().saturating_add(1),
                             )
                         })?;
-                    mini_source_start::aligned_after_string_start(snapshot, target_y, end)
+                    mini_source_start::aligned_overlay_string_start(snapshot, target_y, end)
                 })
                 .unwrap_or(begv)
         } else if height <= max_height {
