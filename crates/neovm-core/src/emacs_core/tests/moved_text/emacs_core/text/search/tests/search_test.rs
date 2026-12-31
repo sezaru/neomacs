@@ -1859,3 +1859,32 @@ fn char_equal_folds_through_the_downcase_table() {
         .expect("char-equal");
     assert_eq!(result.as_utf8_str(), Some("(nil nil t t t nil) (nil t t)"));
 }
+
+#[test]
+fn set_match_data_takes_many_groups_and_checks_the_list() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let result = eval
+        .eval_str(
+            "(format \"%S\"
+               (list
+                 (let ((md '(0 9 1 2 nil nil 2 3 3 4 4 5 5 6 6 7 7 8 8 9)))
+                   (set-match-data md)
+                   (list (equal (match-data) md) (match-end 9) (match-beginning 2)))
+                 (progn (set-match-data '(1 2 nil nil)) (match-data))
+                 (progn (set-match-data '(3)) (match-data))
+                 (condition-case e (set-match-data '(1 2 . 3)) (error e))
+                 (condition-case e (set-match-data 7) (error e))
+                 (let ((l (list 1 2)))
+                   (setcdr (cdr l) l)
+                   (condition-case e (set-match-data l) (error (car e))))))",
+        )
+        .expect("set-match-data");
+    assert_eq!(
+        result.as_utf8_str(),
+        Some(
+            "((t 9 nil) (1 2) nil (wrong-type-argument listp 3) \
+             (wrong-type-argument listp 7) circular-list)"
+        )
+    );
+}

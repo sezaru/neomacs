@@ -4384,12 +4384,9 @@ pub(crate) fn builtin_set_match_data_with_state(
         return Ok(Value::NIL);
     }
 
-    let items = list_to_vec(&args[0]).ok_or_else(|| {
-        signal(
-            LispCondition::WrongTypeArgument,
-            vec![Value::symbol("listp"), args[0]],
-        )
-    })?;
+    let length = neovm_value::list_scan::proper_list_length_or_signal(args[0])?;
+    let mut items: smallvec::SmallVec<[Value; 16]> = smallvec::SmallVec::with_capacity(length);
+    items.extend(neovm_value::value::list_iter(args[0]));
 
     let explicit_buffer_id = if items.len() % 2 == 1 {
         items.last().and_then(|value| value.as_buffer_id())
@@ -4402,7 +4399,8 @@ pub(crate) fn builtin_set_match_data_with_state(
     // origin from markers or an explicit trailing buffer element. Collect the
     // validated raw register pairs first, then construct the variant-specific
     // typed ranges directly without a base-erased intermediate type.
-    let mut raw_pairs: Vec<Option<(usize, usize)>> = Vec::with_capacity(pair_len / 2);
+    let mut raw_pairs: smallvec::SmallVec<[Option<(usize, usize)>; 8]> =
+        smallvec::SmallVec::with_capacity(pair_len / 2);
     let mut searched_buffer = explicit_buffer_id;
     let mut i = 0usize;
     while i + 1 < pair_len {
@@ -4436,29 +4434,20 @@ pub(crate) fn builtin_set_match_data_with_state(
     if raw_pairs.is_empty() {
         *match_data = None;
     } else if let Some(searched_buffer) = searched_buffer {
-        let groups = raw_pairs
-            .into_iter()
-            .map(|pair| {
-                pair.map(|(start, end)| {
-                    LispCharMatchRange::new(
-                        LispMatchPosition::new(start),
-                        LispMatchPosition::new(end),
-                    )
-                })
+        let groups = raw_pairs.iter().map(|pair| {
+            pair.map(|(start, end)| {
+                LispCharMatchRange::new(LispMatchPosition::new(start), LispMatchPosition::new(end))
             })
-            .collect();
-        *match_data = Some(super::regex::MatchData::buffer_lisp_chars(
+        });
+        *match_data = Some(super::regex::MatchData::from_buffer_groups(
             groups,
             searched_buffer,
         ));
     } else {
-        let groups = raw_pairs
-            .into_iter()
-            .map(|pair| {
-                pair.map(|(start, end)| CharRange::new(CharPos0::new(start), CharPos0::new(end)))
-            })
-            .collect();
-        *match_data = Some(super::regex::MatchData::string(groups, None));
+        let groups = raw_pairs.iter().map(|pair| {
+            pair.map(|(start, end)| CharRange::new(CharPos0::new(start), CharPos0::new(end)))
+        });
+        *match_data = Some(super::regex::MatchData::from_string_groups(groups, None));
     }
 
     if args.get(1).is_some_and(|arg| arg.is_truthy()) {

@@ -2070,10 +2070,17 @@ impl MatchData {
 
     #[doc(hidden)]
     pub fn string(groups: Vec<Option<CharRange>>, searched: Option<SearchedString>) -> Self {
+        Self::from_string_groups(groups.into_iter(), searched)
+    }
+
+    #[doc(hidden)]
+    pub fn from_string_groups(
+        groups: impl Iterator<Item = Option<CharRange>>,
+        searched: Option<SearchedString>,
+    ) -> Self {
         Self {
             kind: MatchDataKind::StringChars {
                 groups: groups
-                    .into_iter()
                     .map(|group| group.and_then(StringMatchRange::from_char_range))
                     .collect(),
                 searched,
@@ -2085,10 +2092,18 @@ impl MatchData {
 
     #[doc(hidden)]
     pub fn buffer_lisp_chars(groups: Vec<Option<LispCharMatchRange>>, buffer_id: BufferId) -> Self {
+        Self::from_buffer_groups(groups.into_iter(), buffer_id)
+    }
+
+    #[doc(hidden)]
+    pub fn from_buffer_groups(
+        groups: impl Iterator<Item = Option<LispCharMatchRange>>,
+        buffer_id: BufferId,
+    ) -> Self {
         Self {
             kind: MatchDataKind::LispRegisters {
                 source: LispRegisterSource::Buffer(buffer_id),
-                groups: groups.into_iter().collect(),
+                groups: groups.collect(),
             },
             #[cfg(debug_assertions)]
             read_mask: Default::default(),
