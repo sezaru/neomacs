@@ -199,6 +199,33 @@ fn coverage_preserves_half_open_boundaries_and_literal_eager_consumer() {
 }
 
 #[test]
+fn text_with_the_same_properties_is_asked_about_once() {
+    let text: Vec<i64> = (1..=40).collect();
+    let (plan, off, _) = inspect_pair(&snapshot(&[&text[..20], &text[20..]], &[]), 0, false);
+    let VisibleFontificationCoverage::Requires(plan) = plan else {
+        panic!("only character 6 is fontified");
+    };
+    let spans: Vec<_> = plan
+        .spans()
+        .map(|span| (span.start(), span.end()))
+        .collect();
+    assert_eq!(spans, [(0, 5), (6, 40)]);
+    assert_eq!(off.queries, 3, "before, at and after character 6");
+
+    let (plan, _, _) = inspect_pair(&snapshot(&[&[9, 8, 6, 7, 5]], &[]), 0, false);
+    let VisibleFontificationCoverage::Requires(plan) = plan else {
+        panic!("only character 6 is fontified");
+    };
+    let mut positions: Vec<_> = plan
+        .spans()
+        .flat_map(|span| span.start()..span.end())
+        .collect();
+    positions.sort_unstable();
+    positions.dedup();
+    assert_eq!(positions, [4, 6, 7, 8], "characters against the text order");
+}
+
+#[test]
 fn coverage_keeps_unknown_nonpositive_overlapping_and_backward_fallbacks() {
     let mut flat = snapshot(&[], &[]);
     flat.set_points(points(0, &[5, 6]));

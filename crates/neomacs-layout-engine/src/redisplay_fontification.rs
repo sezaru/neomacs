@@ -92,6 +92,38 @@ pub(crate) enum VisibleFontificationCoverage {
     Requires(VisibleFontificationPlan),
 }
 
+/// The text around the last position asked about whose properties are all the
+/// same. Neighbouring glyphs mostly show such text.
+#[derive(Default)]
+struct FontifiedRuns {
+    run: std::ops::Range<CharPos0>,
+    fontified: bool,
+}
+
+impl FontifiedRuns {
+    fn fontified_at<B: LayoutBufferView + ?Sized>(
+        &mut self,
+        buffer: &B,
+        charpos: CharPos0,
+        property: Value,
+    ) -> bool {
+        if !self.run.contains(&charpos) {
+            let bytepos = buffer.layout_char_pos_to_emacs_byte_pos(charpos);
+            self.fontified = buffer
+                .layout_text_prop_at_emacs_byte_pos(bytepos, property)
+                .is_some_and(|value| !value.is_nil());
+            let end = buffer
+                .layout_next_text_prop_boundary_after_emacs_byte_pos(bytepos)
+                .map_or_else(
+                    || buffer.layout_point_max_char_pos(),
+                    |end| buffer.layout_emacs_byte_pos_to_char_pos(end),
+                );
+            self.run = charpos..end;
+        }
+        self.fontified
+    }
+}
+
 /// Admission belongs only to this immutable inspection, never a retained owner
 /// or cross-mutator cache. Synthetic/eager callers keep the original iterator.
 #[derive(Clone, Copy, Debug)]
@@ -234,6 +266,7 @@ impl VisibleFontificationCoverage {
                 }
             }
         } else if snapshot.invisible_entry_starts.is_empty() {
+            let mut runs = FontifiedRuns::default();
             for point in snapshot.iter_points() {
                 #[cfg(test)]
                 crate::incremental_layout::edit_sync::fontify_coverage_test_support::note_point(
@@ -244,14 +277,12 @@ impl VisibleFontificationCoverage {
                     continue;
                 }
                 #[cfg(test)]
-                crate::incremental_layout::edit_sync::fontify_coverage_test_support::note_query(
-                    admitted_edit_sync_attempt,
-                );
-                let bytepos = buffer.layout_char_pos_to_emacs_byte_pos(charpos);
-                let already_fontified = buffer
-                    .layout_text_prop_at_emacs_byte_pos(bytepos, fontified)
-                    .is_some_and(|value| !value.is_nil());
-                if !already_fontified {
+                if !runs.run.contains(&charpos) {
+                    crate::incremental_layout::edit_sync::fontify_coverage_test_support::note_query(
+                        admitted_edit_sync_attempt,
+                    );
+                }
+                if !runs.fontified_at(buffer, charpos, fontified) {
                     plan.push(charpos);
                 }
             }
@@ -274,16 +305,15 @@ impl VisibleFontificationCoverage {
             invisible_entries.sort_unstable();
             invisible_entries.dedup();
             let mut inv_idx = 0usize;
+            let mut runs = FontifiedRuns::default();
             let mut inspect_char = |charpos: CharPos0| {
                 #[cfg(test)]
-                crate::incremental_layout::edit_sync::fontify_coverage_test_support::note_query(
-                    admitted_edit_sync_attempt,
-                );
-                let bytepos = buffer.layout_char_pos_to_emacs_byte_pos(charpos);
-                let already_fontified = buffer
-                    .layout_text_prop_at_emacs_byte_pos(bytepos, fontified)
-                    .is_some_and(|value| !value.is_nil());
-                if !already_fontified {
+                if !runs.run.contains(&charpos) {
+                    crate::incremental_layout::edit_sync::fontify_coverage_test_support::note_query(
+                        admitted_edit_sync_attempt,
+                    );
+                }
+                if !runs.fontified_at(buffer, charpos, fontified) {
                     plan.push(charpos);
                 }
             };
