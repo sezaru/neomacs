@@ -665,8 +665,20 @@ impl WindowParams {
     /// why [`Self::narrowed_width_chars`] stays the route-probe bound.
     #[must_use]
     pub fn display_line_scan_budget_chars(&self) -> usize {
-        let cols = ((self.text_bounds.width / self.char_width.max(1.0)).ceil() as usize).max(1);
-        cols.saturating_add(DISPLAY_LINE_SCAN_SLACK_CHARS)
+        self.text_columns()
+            .saturating_add(DISPLAY_LINE_SCAN_SLACK_CHARS)
+    }
+
+    /// Characters of the default width that fit side by side.
+    #[must_use]
+    pub fn text_columns(&self) -> usize {
+        ((self.text_bounds.width / self.char_width.max(1.0)).ceil() as usize).max(1)
+    }
+
+    /// Lines of the default height that fit whole, at least one.
+    #[must_use]
+    pub fn whole_text_rows(&self) -> usize {
+        ((self.text_bounds.height / self.char_height.max(1.0)).floor() as usize).max(1)
     }
 
     pub fn window_start_charpos(&self) -> LayoutCharPos0 {

@@ -238,6 +238,17 @@ impl ForwardViewportMeasurement {
                         window_start,
                     })
             }
+            // Half the height of the window need not be a whole number of rows,
+            // and how it is rounded depends on the lines above point.
+            ForwardScroll::Recenter { lines_above_point }
+                if !matches!(self.scroll_policy, ScrollPolicy::Unlimited) =>
+            {
+                let counted = self.start_after_rows((point_row - lines_above_point).max(0), point);
+                ViewportDecision::PlaceRelativeToPoint {
+                    lines_above_point,
+                    fallback_window_start: counted.unwrap_or(self.origin_window_start),
+                }
+            }
             ForwardScroll::Recenter { lines_above_point } => {
                 let rows_from_origin = (point_row - lines_above_point).max(0);
                 if rows_from_origin == 0 {

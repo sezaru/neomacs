@@ -401,7 +401,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     scroll_policy: ScrollPolicy,
     scroll_margin: ScrollMargin,
     wrap_mode: LineWrapMode,
-    max_row_chars: Option<usize>,
+    text_columns: Option<usize>,
     start_recentered: bool,
     point_row_missing: bool,
     default_line_height: Option<i64>,
@@ -1009,7 +1009,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             scroll_policy,
             scroll_margin,
             wrap_mode: LineWrapMode::Wrap,
-            max_row_chars: None,
+            text_columns: None,
             start_recentered: false,
             point_row_missing: false,
             default_line_height: None,
@@ -1036,10 +1036,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         self
     }
 
-    /// The number of characters that no display row of this window exceeds.
+    /// Characters of the default width that fit on a row.
     #[inline]
-    pub(crate) fn with_max_row_chars(mut self, chars: usize) -> Self {
-        self.max_row_chars = Some(chars);
+    pub(crate) fn with_text_columns(mut self, columns: usize) -> Self {
+        self.text_columns = Some(columns);
         self
     }
 
@@ -1375,7 +1375,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                 .partition_point(|row| row.y < self.text_area_bottom);
             return ForwardViewportMeasurement::begin(
                 &self.rows[..shown],
-                self.rows_for_scroll_margin(&self.rows[..shown]),
+                self.rows_shown_whole(&self.rows[..shown]),
                 crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                     self.window_start,
                 ),
@@ -1399,7 +1399,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         if forward_measurement == Some(ForwardScrollMeasurement::DisplayRowsRequired) {
             return ForwardViewportMeasurement::begin(
                 self.rows,
-                self.rows_for_scroll_margin(self.rows),
+                self.rows_shown_whole(self.rows),
                 crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                     self.window_start,
                 ),
@@ -1487,6 +1487,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         if self.scroll_margin.is_zero() {
             return rows.len();
         }
+        self.rows_shown_whole(rows)
+    }
+
+    fn rows_shown_whole(&self, rows: &[DisplayRowSnapshot]) -> usize {
         let cut_off = rows
             .iter()
             .rev()
@@ -1623,15 +1627,32 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     /// long for one row. Its newlines then undercount its rows, and scrolling by
     /// that count would lay the window out again for every row or two on the way
     /// to point. GNU's `move_it_to` (src/xdisp.c:19437-19441) counts the rows.
-    fn hidden_text_must_wrap(&self, first_hidden: i64, newlines: i64) -> bool {
-        self.wrap_mode == LineWrapMode::Wrap
-            && self.scroll_policy.search_limit_lines() > 0
-            && self.max_row_chars.is_some_and(|row_chars| {
-                self.point_charpos.saturating_sub(first_hidden)
-                    > newlines
-                        .saturating_add(1)
-                        .saturating_mul(i64::try_from(row_chars).unwrap_or(i64::MAX))
-            })
+    fn hidden_text_must_wrap(&self, first_hidden: i64, text: &(impl LineText + ?Sized)) -> bool {
+        if self.wrap_mode != LineWrapMode::Wrap || self.scroll_policy.search_limit_lines() == 0 {
+            return false;
+        }
+        let Some(columns) = self
+            .text_columns
+            .and_then(|columns| i64::try_from(columns).ok())
+        else {
+            return false;
+        };
+        let end = text.charpos_to_bytepos(self.point_charpos);
+        let mut start = text.charpos_to_bytepos(first_hidden);
+        while end - start > columns {
+            let (next, newlines) = text.after_nth_newline(start, end, 1);
+            let line_end = if newlines == 1 { next - 1 } else { end };
+            if line_end - start > columns
+                && text.bytepos_to_charpos(line_end) - text.bytepos_to_charpos(start) > columns
+            {
+                return true;
+            }
+            if newlines == 0 {
+                return false;
+            }
+            start = next;
+        }
+        false
     }
 
     fn scroll_down_from_available_rows(
@@ -1646,17 +1667,22 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // not say how many display rows are visible. Keep those two measures
         // separate or a before-string at BOL spuriously shrinks the viewport.
         let laid_out_rows = self.rows.len() as i64;
-        let window_rows = self.window_row_capacity();
+        // Which display row point landed on. Inside the laid-out rows this is
+        // exact — it accounts for wrapped lines and for text the display hides.
+        // Below them nothing was measured, so estimate one row per newline.
+        let point_row_in_rows = self.row_of(point_lisp);
+        // Point on a cut-off last row may be fine. From further down it comes
+        // up to the last whole one (GNU `partial_line_height`).
+        let window_rows = if point_row_in_rows.is_none() && point_beyond_visible_span {
+            self.rows_shown_whole(self.rows)
+        } else {
+            self.window_row_capacity()
+        };
         let bottom_row = self.last_row_for_point(
             window_rows,
             self.tall_point_row_context
                 .map(|ctx| ctx.default_line_height),
         );
-
-        // Which display row point landed on. Inside the laid-out rows this is
-        // exact — it accounts for wrapped lines and for text the display hides.
-        // Below them nothing was measured, so estimate one row per newline.
-        let point_row_in_rows = self.row_of(point_lisp);
         let (point_row, bounded) = match point_row_in_rows {
             Some(row) => (row as i64, true),
             None if point_beyond_visible_span => {
@@ -1667,10 +1693,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                     self.scroll_policy.search_limit_lines(),
                     text,
                 );
-                if bounded && self.hidden_text_must_wrap(first_hidden, extra_lines) {
+                if bounded && self.hidden_text_must_wrap(first_hidden, text) {
                     return ForwardViewportMeasurement::begin(
                         self.rows,
-                        self.rows_for_scroll_margin(self.rows),
+                        window_rows,
                         crate::buffer_source::window_source::ResolvedWindowStart::from_layout_charpos(
                             self.window_start,
                         ),

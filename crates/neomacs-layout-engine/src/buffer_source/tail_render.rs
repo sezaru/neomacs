@@ -277,7 +277,7 @@ impl<'a> BufferSourceTailRequestContext<'a> {
             buf_access,
         )
         .with_wrap_mode(self.params.wrap_mode)
-        .with_max_row_chars(self.params.display_line_scan_budget_chars())
+        .with_text_columns(self.params.text_columns())
         .with_recentered_start(self.tall_point_row_scroll_mode.start_recentered)
         .with_tall_point_row_context(TallPointRowScrollContext {
             default_line_height: self.params.default_line_pixel_height,

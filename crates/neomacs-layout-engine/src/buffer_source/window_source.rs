@@ -249,6 +249,8 @@ pub(crate) struct BufferWindowSourceRequest {
     measurement_end: Option<i64>,
     measurement_stop_after: Option<i64>,
     max_rows: usize,
+    /// Those of `max_rows` that are not cut off at the bottom.
+    whole_rows: usize,
     /// Physical lines the viewport copy may include. Scroll margin stays on
     /// `max_rows` (the frame font). A shorter face needs more lines to reach
     /// the same pixel bottom, so the copy can be wider than `max_rows`.
@@ -363,6 +365,7 @@ impl BufferWindowSourceRequest {
             params.scroll_margin,
         );
         request.wrap_mode = params.wrap_mode;
+        request.whole_rows = params.whole_text_rows().min(max_rows);
         request.measurement_end = params
             .measurement_end_charpos
             .map(|end| end.get().clamp(params.buffer_begv, params.buffer_size));
@@ -414,6 +417,7 @@ impl BufferWindowSourceRequest {
             measurement_end: None,
             measurement_stop_after: None,
             max_rows,
+            whole_rows: max_rows,
             body_read_rows: max_rows,
             read_budget: BufferWindowReadBudget::WindowRows,
             kind,
@@ -574,7 +578,7 @@ impl BufferWindowSourceRequest {
         match self.scroll_policy.forward_scroll(
             reach_rows,
             false,
-            self.max_rows,
+            self.whole_rows,
             self.scroll_margin,
         ) {
             ForwardScroll::Recenter { lines_above_point } => Some(ForwardJumpPlan {
@@ -598,7 +602,7 @@ impl BufferWindowSourceRequest {
                 .backward_scroll(i64::MAX, false, self.max_rows, self.scroll_margin)
         } else {
             self.scroll_policy
-                .recenter_lines_above_point(self.max_rows, self.scroll_margin)
+                .recenter_lines_above_point(self.whole_rows, self.scroll_margin)
         }
     }
 
@@ -1143,7 +1147,7 @@ impl BufferWindowSourceRequest {
             crate::types::LineWrapMode::Wrap => return None,
         }
 
-        let bottom_row = last_usable_row(self.max_rows, self.scroll_margin);
+        let bottom_row = last_usable_row(self.whole_rows, self.scroll_margin);
         let (point_row, bounded) = match self.previous_viewport_point_relation() {
             // Point was on screen last time. Any scroll it still needs is one
             // the bottom scroll-margin asks for, and only real display rows can
@@ -1186,7 +1190,7 @@ impl BufferWindowSourceRequest {
 
         match self
             .scroll_policy
-            .forward_scroll(dy, bounded, self.max_rows, self.scroll_margin)
+            .forward_scroll(dy, bounded, self.whole_rows, self.scroll_margin)
         {
             ForwardScroll::Advance { lines } => Some(line_start_below(
                 window_start,

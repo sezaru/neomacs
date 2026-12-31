@@ -1970,7 +1970,7 @@ impl BufferSourceOutputSetup {
                             )
                             .with_ordinary_eob_row_admission(ordinary_eob_row_admission)
                             .with_wrap_mode(params.wrap_mode)
-                            .with_max_row_chars(params.display_line_scan_budget_chars())
+                            .with_text_columns(params.text_columns())
                             .with_recentered_start(start_recentered)
                             .with_tall_point_row_context(TallPointRowScrollContext {
                                 default_line_height: params.default_line_pixel_height,

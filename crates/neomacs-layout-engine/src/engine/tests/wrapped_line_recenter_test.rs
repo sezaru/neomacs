@@ -430,6 +430,107 @@ fn a_jump_leaves_as_much_above_point_as_emacs() {
     }
 }
 
+/// Lines above point in Emacs 31.2 after a jump down with `scroll-conservatively`
+/// 10, in a window of 28.2 lines by 100 columns. Up to ten rows below the last
+/// whole one the window scrolls just as far.
+#[test]
+fn a_jump_just_below_the_window_scrolls_or_recenters_like_emacs() {
+    let two_rows = || ("x".repeat(120) + "\n").repeat(300);
+    let folded = format!("ab\n{}\n", "h".repeat(30)).repeat(60);
+    let cases: [(&str, String, i64, i64, [i64; 10]); 6] = [
+        (
+            "one row",
+            "x\n".repeat(300),
+            35,
+            0,
+            [27, 27, 27, 14, 14, 14, 14, 14, 14, 14],
+        ),
+        (
+            "two rows",
+            two_rows(),
+            17,
+            0,
+            [27, 27, 15, 15, 15, 15, 15, 15, 15, 15],
+        ),
+        (
+            "inside",
+            two_rows(),
+            17,
+            110,
+            [27, 27, 15, 15, 15, 15, 15, 15, 15, 15],
+        ),
+        (
+            "three rows",
+            ("x".repeat(220) + "\n").repeat(300),
+            12,
+            0,
+            [27, 15, 15, 15, 15, 15, 15, 15, 15, 15],
+        ),
+        (
+            "two rows, then one",
+            ("x".repeat(120) + "\n").repeat(21) + &"x\n".repeat(40),
+            24,
+            0,
+            [15; 10],
+        ),
+        (
+            "folded",
+            folded,
+            50,
+            0,
+            [25, 25, 26, 26, 27, 27, 27, 27, 27, 27],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (label, text, first_line, column, expected) in cases {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 808, 600);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str("(setq scroll-conservatively 10)").unwrap();
+        if label == "folded" {
+            eval.eval_str(
+                "(save-excursion
+                   (goto-char 1)
+                   (while (search-forward \"h\n\" nil t)
+                     (put-text-property (- (point) 32) (1- (point)) 'invisible t)))",
+            )
+            .unwrap();
+        }
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        for (line, expected) in (first_line..).zip(expected) {
+            eval.eval_str("(progn (goto-char 1) (set-window-start nil 1))")
+                .unwrap();
+            engine.layout_frame_rust(&mut eval, frame);
+            let point = eval
+                .eval_str(&format!(
+                    "(progn (forward-line {line})
+                            (goto-char (min (+ (point) {column}) (line-end-position)))
+                            (point))"
+                ))
+                .unwrap()
+                .as_fixnum()
+                .unwrap();
+            probe::reset();
+            engine.layout_frame_rust(&mut eval, frame);
+            let walks = probe::attempts();
+            let rows = text_rows(&eval, frame, window);
+            let above = rows
+                .iter()
+                .rposition(|row| {
+                    row.start_buffer_pos
+                        .is_some_and(|start| start.as_i64() <= point)
+                })
+                .map(|row| (rows[row].y - rows[0].y) / 20);
+            if above != Some(expected) || walks > 4 {
+                wrong.push((label, line, above, expected, walks));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(text, line, lines above, in Emacs, walks): {wrong:?}"
+    );
+}
+
 /// Emacs keeps the start of a window when the text below or around point goes
 /// away, whatever else has to be drawn again.
 #[test]
