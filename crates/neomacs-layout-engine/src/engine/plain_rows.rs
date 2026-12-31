@@ -774,6 +774,8 @@ impl PlainRowWalk {
     fn add_space(&mut self, pos: CharPos0, space: PlainSpace, face: &PlainRunFace) -> Option<()> {
         let advance = match space {
             PlainSpace::Width(width) => width,
+            // Such a target counts from the start of the line.
+            PlainSpace::AlignTo(_) if self.row_start != self.line_start => return None,
             PlainSpace::AlignTo(target) => (target - self.x).max(0.0),
         };
         // Its columns are counted in characters of its own font.
@@ -827,15 +829,15 @@ impl PlainRowWalk {
         if source == DisplayRowEndSource::BufferNewline {
             self.include_glyph(face.blank);
         }
-        self.push_row(end, source);
-        if self.with_points {
         let sticks_out = self
             .edge
             .is_some_and(|edge| !edge.wraps() && self.x > edge.width);
+        self.push_row(end, source);
         let row = self.rows.last_mut().expect("the row just ended");
         if sticks_out {
             row.truncated_end_buffer_pos = Some(end.to_lisp());
         }
+        if self.with_points {
             self.points.push(DisplayPointSnapshot {
                 buffer_pos: end.to_lisp(),
                 role: DisplayPointRole::Glyph,

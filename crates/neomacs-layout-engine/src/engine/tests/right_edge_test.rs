@@ -231,3 +231,94 @@ fn a_line_that_ends_with_the_cut_glyph_is_marked_too() {
         );
     }
 }
+
+/// Columns and rows of the last places of the first line, and the columns that
+/// its rows take.
+fn wrapped(line: &str, words: bool, prefix: &str) -> (Vec<(i64, i64)>, Vec<i64>) {
+    let mut screen = Screen::new("\n", 41, 0);
+    screen.lisp(&format!(
+        "(progn (setq truncate-lines nil word-wrap {} wrap-prefix {prefix})
+                (erase-buffer) (insert {line} \"\\nnext\\n\") (goto-char 1))",
+        if words { "t" } else { "nil" }
+    ));
+    screen.redisplay();
+    let end = screen.number("(line-end-position)");
+    let column = screen.column;
+    let height = screen.number("(cdr (car (window-lines-pixel-dimensions nil 0 1)))");
+    let places = (end - 3..=end)
+        .map(|position| {
+            let mut part = |part: &str| {
+                screen.number(&format!(
+                    "({part} (pos-visible-in-window-p {position} nil t))"
+                ))
+            };
+            (part("car") / column, part("cadr") / height)
+        })
+        .collect();
+    let rows = 1 + screen.number(&format!(
+        "(/ (cadr (pos-visible-in-window-p {end} nil t)) {height})"
+    ));
+    let widths = (0..rows)
+        .map(|row| {
+            let width = screen.number(&format!(
+                "(car (car (window-lines-pixel-dimensions nil {row} {})))",
+                row + 1
+            ));
+            assert!(width % column == 0 || width == 41 * column - 1, "{line}");
+            (width + column - 1) / column
+        })
+        .collect();
+    (places, widths)
+}
+
+#[test]
+fn spaces_in_a_wrapped_line_end_where_emacs_ends_them() {
+    let space = |spec: &str| format!("(propertize \"S\" 'display '(space {spec}))");
+    let behind = |spec: &str| format!("(make-string 45 ?x) {} \"cd\"", space(spec));
+    let beyond = format!("\"ab\" {} \"cd\"", space(":align-to 60"));
+    let wide = format!("\"ab\" {} \"cd\"", space(":width 200"));
+    let right = format!("\"ab\" {} \"cd\"", space(":align-to right"));
+    // Text, the prefix of the other rows, places, row widths.
+    let cases: [(&str, &str, [(i64, i64); 3], [i64; 2]); 10] = [
+        (&beyond, "nil", [(2, 0), (1, 1), (2, 1)], [41, 3]),
+        (&wide, "nil", [(2, 0), (1, 1), (2, 1)], [41, 3]),
+        (&right, "nil", [(2, 0), (1, 1), (2, 1)], [41, 3]),
+        (
+            &behind(":align-to 20"),
+            "nil",
+            [(4, 1), (5, 1), (6, 1)],
+            [41, 7],
+        ),
+        (
+            &behind(":align-to 50"),
+            "nil",
+            [(4, 1), (10, 1), (11, 1)],
+            [41, 12],
+        ),
+        (&beyond, "\"== \"", [(2, 0), (4, 1), (5, 1)], [41, 6]),
+        (&wide, "\"== \"", [(2, 0), (4, 1), (5, 1)], [41, 6]),
+        (&right, "\"== \"", [(2, 0), (4, 1), (5, 1)], [41, 6]),
+        (
+            &behind(":align-to 20"),
+            "\"== \"",
+            [(7, 1), (8, 1), (9, 1)],
+            [41, 10],
+        ),
+        (
+            &behind(":align-to 50"),
+            "\"== \"",
+            [(7, 1), (10, 1), (11, 1)],
+            [41, 12],
+        ),
+    ];
+    for (line, prefix, expected, expected_widths) in cases {
+        for words in [false, true] {
+            let (places, widths) = wrapped(line, words, prefix);
+            let context = format!("{line} {words} {prefix}");
+            // Emacs puts the place behind a space at the edge on either row.
+            let places = [places[0], places[2], places[3]];
+            assert_eq!(places, expected, "{context}");
+            assert_eq!(widths, expected_widths, "{context}");
+        }
+    }
+}

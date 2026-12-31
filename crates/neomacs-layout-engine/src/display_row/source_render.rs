@@ -2344,7 +2344,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             source_text,
             active_face_state,
             self.font_metrics.reborrow(),
-            current_x,
+            current_x + start_position.tab_coordinates().width_before_px(),
             content_x,
             params,
             self.output_render.display_host(),
