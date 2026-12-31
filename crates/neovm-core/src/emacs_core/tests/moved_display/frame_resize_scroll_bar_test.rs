@@ -92,3 +92,33 @@ fn gui_frames_take_gnu_toolkit_scroll_bar_defaults_and_report_realized_parameter
         .unwrap();
     assert_eq!(result.to_string(), "(7 7)");
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn frame_parameters_lists_the_widths_a_gui_frame_was_not_given() {
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("*frame-widths*");
+    let fid = eval
+        .frame_manager_mut()
+        .create_frame("frame-widths", 640, 480, buffer);
+    eval.frame_manager_mut()
+        .get_mut(fid)
+        .unwrap()
+        .set_window_system(Some(Value::symbol("neo")));
+    let listed = r#"(let ((parameters (frame-parameters)))
+        (mapcar (function (lambda (name) (assq name parameters)))
+                '(scroll-bar-width scroll-bar-height
+                  right-divider-width bottom-divider-width)))"#;
+    assert_eq!(
+        eval.eval_str(listed).unwrap().to_string(),
+        "((scroll-bar-width . 16) (scroll-bar-height . 16) (right-divider-width . 0) (bottom-divider-width . 0))"
+    );
+    eval.eval_str("(modify-frame-parameters nil '((right-divider-width . 5)))")
+        .unwrap();
+    assert_eq!(
+        eval.eval_str("(list (frame-parameter nil 'right-divider-width) (frame-parameter nil 'bottom-divider-width) (cdr (assq 'right-divider-width (frame-parameters))))")
+            .unwrap()
+            .to_string(),
+        "(5 0 5)"
+    );
+}

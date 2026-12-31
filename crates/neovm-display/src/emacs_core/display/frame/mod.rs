@@ -1926,6 +1926,15 @@ pub fn builtin_frame_parameter(
     Ok(frame_parameter_value(frame, param_key))
 }
 
+/// The widths GNU `gui_report_frame_params` answers from the frame itself, so
+/// a graphical frame has them whether they were set or not.
+const REPORTED_GUI_FRAME_WIDTHS: [FrameParam; 4] = [
+    FrameParam::ScrollBarWidth,
+    FrameParam::ScrollBarHeight,
+    FrameParam::RightDividerWidth,
+    FrameParam::BottomDividerWidth,
+];
+
 /// `(frame-parameters &optional FRAME)` -> alist.
 #[doc(hidden)]
 pub fn builtin_frame_parameters(
@@ -2020,6 +2029,15 @@ pub fn builtin_frame_parameters(
             Value::list(buried),
         ));
     }
+    let gui = frame.effective_window_system().is_some();
+    if gui {
+        for param in REPORTED_GUI_FRAME_WIDTHS {
+            pairs.push(Value::cons(
+                param.symbol(),
+                frame_parameter_value(frame, FrameParamKey::Known(param)),
+            ));
+        }
+    }
     // User parameters.
     let mut saw_icon_type = false;
     for (k, v) in &frame.parameters {
@@ -2040,6 +2058,13 @@ pub fn builtin_frame_parameters(
             == Some(FrameParam::IconType)
         {
             saw_icon_type = true;
+        }
+        if gui
+            && k.as_symbol_id(symbol_mode)
+                .and_then(FrameParam::from_symbol_id)
+                .is_some_and(|param| REPORTED_GUI_FRAME_WIDTHS.contains(&param))
+        {
+            continue;
         }
         let value = k
             .as_symbol_id(symbol_mode)
@@ -4182,6 +4207,14 @@ pub(crate) fn frame_parameter_value(
             } else {
                 Value::NIL
             };
+        }
+        FrameParamKey::Known(FrameParam::RightDividerWidth | FrameParam::BottomDividerWidth)
+            if frame.effective_window_system().is_some() =>
+        {
+            return frame
+                .parameter_key(param_key)
+                .filter(|width| !width.is_nil())
+                .unwrap_or(Value::fixnum(0));
         }
         FrameParamKey::Known(FrameParam::IconType) => {
             return icon_type::effective_icon_type(frame);
