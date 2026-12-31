@@ -3692,55 +3692,72 @@ fn euc_iso2022_spec<H: TextHost>(
     Some((spec, info.charset_list.clone()))
 }
 
+/// A character of an EUC text whose charset is in no graphic register.
+struct NeedsDesignation;
+
 /// Encode `s` as 8-bit EUC: ASCII stays in G0; a character of the charset
 /// designated to G1 is emitted with the high bit set, and a character of the G2
-/// or G3 charset is prefixed by SS2 (`0x8E`) or SS3 (`0x8F`).
+/// or G3 charset is prefixed by SS2 (`0x8E`) or SS3 (`0x8F`). A text with a
+/// character of a listed charset that has no register takes escape sequences.
 fn encode_via_euc(
     s: &neovm_value::heap_types::LispString,
     spec: &crate::emacs_core::coding::Iso2022Spec,
     charset_list: &[SymId],
+    boundary: EncodingBoundary,
     default_char: Option<u32>,
 ) -> Vec<u8> {
+    encode_via_initial_registers(s, spec, charset_list, default_char).unwrap_or_else(
+        |NeedsDesignation| {
+            encode_via_iso2022_with_default(
+                s,
+                spec,
+                charset_list,
+                match boundary {
+                    // The next chunk starts from the initial designations.
+                    EncodingBoundary::ProcessChunk { .. } => EncodingBoundary::CompleteText,
+                    boundary => boundary,
+                },
+                &mut CodingEncoderState::default(),
+                default_char,
+            )
+        },
+    )
+}
+
+fn encode_via_initial_registers(
+    s: &neovm_value::heap_types::LispString,
+    spec: &crate::emacs_core::coding::Iso2022Spec,
+    charset_list: &[SymId],
+    default_char: Option<u32>,
+) -> Result<Vec<u8>, NeedsDesignation> {
     let dc = default_char.unwrap_or(0x20);
     let mut out = Vec::with_capacity(s.sbytes());
-    let emit_char = |code: u32, out: &mut Vec<u8>| -> bool {
+    let emit_char = |code: u32, out: &mut Vec<u8>| -> Result<bool, NeedsDesignation> {
         if code < 0x80 {
             out.push(code as u8);
-            return true;
+            return Ok(true);
         }
         for &charset in charset_list {
-            // Prefer the register this charset is the *initial* designation of
-            // (GNU's ISO-2022 engine designates by initial/reg-usage, not by the
-            // request alist): e.g. euc-tw's cns11643-1 is G1, so it must use the
-            // GR high-bit form rather than the SS2 (0x8E) the request would pick.
-            let reg = (0..4)
-                .find(|&g| spec.initial[g] == Some(charset))
-                .map(|g| g as u8)
-                .or_else(|| spec.register_of(charset));
-            let Some(reg) = reg else {
-                continue;
-            };
             let Some(bytes) =
                 crate::emacs_core::charset::charset_encode_char_bytes(charset, i64::from(code))
             else {
                 continue;
             };
-            match reg {
-                0 => out.extend(bytes),
-                1 => out.extend(bytes.iter().map(|b| b | 0x80)),
-                2 => {
-                    out.push(0x8E);
+            // The initial designation decides, not the request alist: euc-tw's
+            // cns11643-1 is in G1, so it takes the GR form rather than the SS2
+            // (0x8E) of its request.
+            match spec.initial.iter().position(|&set| set == Some(charset)) {
+                Some(0) => out.extend(bytes),
+                Some(1) => out.extend(bytes.iter().map(|b| b | 0x80)),
+                Some(register) => {
+                    out.push(if register == 2 { 0x8E } else { 0x8F });
                     out.extend(bytes.iter().map(|b| b | 0x80));
                 }
-                3 => {
-                    out.push(0x8F);
-                    out.extend(bytes.iter().map(|b| b | 0x80));
-                }
-                _ => return false,
+                None => return Err(NeedsDesignation),
             }
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     };
     for code in coding_source_codepoints(s) {
         // GNU `encode_coding_iso_2022': a raw 8-bit byte goes out as itself.
@@ -3748,7 +3765,7 @@ fn encode_via_euc(
             out.push(neovm_value::emacs_char::char_to_byte8(code));
             continue;
         }
-        if !emit_char(code, &mut out) && !emit_char(dc, &mut out) {
+        if !emit_char(code, &mut out)? && !emit_char(dc, &mut out)? {
             // Deliberate safety divergence from GNU Emacs 31.1: when
             // re-encoding an unencodable non-ASCII `default_char` fails in
             // `encode_coding_iso_2022` (`src/coding.c:4515-4520`), GNU
@@ -3757,7 +3774,7 @@ fn encode_via_euc(
             out.push(b' ');
         }
     }
-    out
+    Ok(out)
 }
 
 /// Decode the GR bytes of a single-shifted / G1 EUC sequence: strip the high
@@ -7867,7 +7884,13 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
                     neovm_value::heap_types::LispString::from_unibyte(bytes),
                 ))
             } else if let Some((spec, charsets)) = &codecs.euc {
-                let bytes = encode_via_euc(source_string(), spec, charsets, default_char);
+                let bytes = encode_via_euc(
+                    source_string(),
+                    spec,
+                    charsets,
+                    encoding_boundary,
+                    default_char,
+                );
                 Ok(Value::heap_string(
                     neovm_value::heap_types::LispString::from_unibyte(bytes),
                 ))
@@ -8288,7 +8311,13 @@ impl PureFileNameCodec {
                 default_char,
             )
         } else if let Some((spec, charsets)) = &self.euc {
-            encode_via_euc(source, spec, charsets, default_char)
+            encode_via_euc(
+                source,
+                spec,
+                charsets,
+                EncodingBoundary::CompleteText,
+                default_char,
+            )
         } else if let Some(charsets) = &self.sjis {
             encode_via_sjis(source, charsets, default_char)
         } else if let Some(codec) = &self.charset {

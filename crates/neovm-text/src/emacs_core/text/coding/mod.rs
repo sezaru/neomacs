@@ -1220,14 +1220,6 @@ pub(crate) struct Iso2022Spec {
 }
 
 impl Iso2022Spec {
-    /// The graphic register (0-3) a charset is designated to while encoding.
-    pub(crate) fn register_of(&self, charset: SymId) -> Option<u8> {
-        self.request
-            .iter()
-            .find(|(cs, _)| *cs == charset)
-            .map(|(_, reg)| *reg)
-    }
-
     /// The graphic register a charset of the given set size is encoded into,
     /// following GNU's reg-usage rule (`setup_iso_safe_charsets`): a 96-set
     /// uses `reg96`, any other set uses `reg94`; a register of 4 ("none")

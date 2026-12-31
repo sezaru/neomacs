@@ -2461,3 +2461,36 @@ fn big5_file_roundtrip_preserves_invalid_bytes() {
     );
     assert_eq!(got, "OK t");
 }
+
+/// A listed charset without a graphic register, such as `latin-jisx0201` of
+/// euc-jp or CNS 11643 plane 3 of euc-tw, is designated by an escape sequence.
+#[test]
+fn an_euc_text_designates_a_charset_that_has_no_register() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((bytes (lambda (coding text) (string-to-list (encode-coding-string text coding)))))
+  (list (funcall bytes 'euc-jp "a漢\u525dか\u00a5\na\u203e字")
+        (funcall bytes 'eucjp-ms "\u00a5漢")
+        (funcall bytes 'euc-tw "a中\u4e02丁\u3400\n文\u2ef1")
+        (with-temp-buffer
+          (insert "漢\u525d")
+          (let ((file (make-temp-file "euc")) (coding-system-for-write 'euc-jp))
+            (unwind-protect
+                (progn (write-region nil nil file nil 'silent)
+                       (set-buffer-multibyte nil)
+                       (erase-buffer)
+                       (insert-file-contents-literally file)
+                       (string-to-list (buffer-string)))
+              (delete-file file))))))"#,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            "OK ((97 180 193 27 36 64 71 109 164 171 27 40 74 92 27 40 66 10 ",
+            "97 27 40 74 126 187 250 27 40 66) ",
+            "(27 40 74 92 180 193 27 40 66) ",
+            "(97 196 227 27 36 40 74 33 38 196 163 27 36 40 76 34 44 10 ",
+            "197 198 27 36 40 77 44 58) ",
+            "(180 193 27 36 64 71 109))",
+        )
+    );
+}
