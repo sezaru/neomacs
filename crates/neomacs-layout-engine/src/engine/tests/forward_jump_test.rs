@@ -208,3 +208,36 @@ fn a_window_whose_point_was_cut_off_shows_the_edge_of_the_region() {
         }
     }
 }
+
+#[test]
+fn deleting_the_rest_of_a_buffer_in_two_windows_shows_half_a_page() {
+    let text: String = (0..400)
+        .map(|line| format!("line {line} with some text\n"))
+        .collect();
+    let number =
+        |ev: &mut Context, form: &str| ev.eval_str(form).expect(form).as_fixnum().expect(form);
+    for truncate in ["t", "nil"] {
+        for from in [3000, 3995, 2990, 1000] {
+            let case = format!("{truncate} {from}");
+            let (mut ev, frame, _, _) = incr_editing_frame(&text, 700, 900);
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            ev.eval_str(&format!(
+                "(progn (setq truncate-lines {truncate})
+                        (set-window-new-pixel nil (/ (window-pixel-height) 2))
+                        (setq other (split-window-internal nil (/ (window-pixel-height) 2) nil nil))
+                        (goto-char 4300) (set-window-start nil 3995))"
+            ))
+            .unwrap();
+            engine.layout_frame_rust(&mut ev, frame);
+            assert_eq!(number(&mut ev, "(window-start)"), 3995, "{case}");
+            ev.eval_str(&format!("(delete-region {from} (point-max))"))
+                .unwrap();
+            engine.layout_frame_rust(&mut ev, frame);
+            let start = number(&mut ev, "(window-start)");
+            ev.eval_str("(recenter)").unwrap();
+            engine.layout_frame_rust(&mut ev, frame);
+            assert_eq!(start, number(&mut ev, "(window-start)"), "{case}");
+            assert!(start < from - 100, "{case}: {start}");
+        }
+    }
+}

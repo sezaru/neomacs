@@ -12062,7 +12062,8 @@ impl LayoutEngine {
 
     /// Whether an edit removed the newline before the window start. GNU
     /// `redisplay_window` recenters then (`w->start_at_line_beg`), unless
-    /// `compute_window_start_on_continuation_line` gets to it first.
+    /// `compute_window_start_on_continuation_line` gets to it first and finds
+    /// a row for it. At the end of the text it finds the end itself.
     fn window_start_lost_its_line(
         &self,
         evaluator: &neovm_core::emacs_core::Context,
@@ -12070,8 +12071,9 @@ impl LayoutEngine {
     ) -> bool {
         if params.force_start
             || params.is_minibuffer()
-            || evaluator.gnu_current_matrix_change_pending()
-            || self.frame_other_windows_changed
+            || params.window_start_charpos() < params.accessible_end_charpos()
+                && (evaluator.gnu_current_matrix_change_pending()
+                    || self.frame_other_windows_changed)
         {
             return false;
         }
@@ -12155,7 +12157,7 @@ impl LayoutEngine {
         let zv_byte = buffer.point_max_emacs_byte_pos();
         let zv = buffer.point_max_char_pos();
         let start_pos = CharPos0::new(params.window_start.max(0) as usize);
-        if start_pos <= begv || start_pos > zv {
+        if start_pos <= begv || start_pos >= zv {
             return None;
         }
         let start_byte = buffer.char_pos_to_emacs_byte_pos_clamped(start_pos);
