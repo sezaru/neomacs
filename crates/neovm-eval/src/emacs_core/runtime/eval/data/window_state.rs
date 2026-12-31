@@ -4326,7 +4326,8 @@ pub struct PendingContentTransitionIntents {
 /// keep resolving while a concurrent mark is in flight; `armed_deleted_windows`
 /// suppresses ordinary root tracing of their parameters.
 pub(crate) struct ArmedDeletedFrame {
-    pub(crate) frame_id: FrameId,
+    /// `None` for the windows deleted from frames that still exist.
+    pub(crate) frame_id: Option<FrameId>,
     pub(crate) selected_window: WindowId,
     /// Windows armed in `deleted_window_ephemerons` (materialized at arm time).
     pub(crate) materialized_windows: Vec<WindowId>,
@@ -10820,9 +10821,13 @@ impl FrameManager {
     /// - When neither the deleted frame nor any of its windows is reachable,
     ///   both the frame and all of its materialized windows are reclaimed.
     ///
-    /// Windows deleted from a frame that is still live stay in the traced maps.
+    /// Windows deleted from a frame that is still live are armed on their own:
+    /// the frame is a root. A window without an object has nobody who could ask
+    /// for it, so its records go at once. `named_windows` and the frames' own
+    /// old selected windows are held by number only, and stay roots.
     pub(crate) fn arm_deleted_frames_for_gc(
         &mut self,
+        named_windows: &[WindowId],
         frame_value: impl Fn(u64) -> Option<Value>,
         window_value: impl Fn(u64) -> Option<Value>,
     ) -> DeletedFramesGcArm {
@@ -10919,10 +10924,56 @@ impl FrameManager {
             }
             frame_ephemerons.push((frame_id.0, frame_fields));
             armed.push(ArmedDeletedFrame {
-                frame_id,
+                frame_id: Some(frame_id),
                 selected_window: selected_wid,
                 materialized_windows,
                 unmaterialized_windows,
+            });
+        }
+        let named: HashSet<WindowId> = named_windows
+            .iter()
+            .copied()
+            .chain(old_selected)
+            .chain(
+                self.frames
+                    .values()
+                    .filter_map(|frame| frame.old_selected_window),
+            )
+            .collect();
+        let of_live_frames: Vec<WindowId> = self
+            .deleted_windows
+            .iter()
+            .filter(|(id, record)| {
+                !named.contains(id)
+                    && record
+                        .owner
+                        .is_none_or(|owner| !self.deleted_frames.contains_key(&owner))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut with_object = Vec::new();
+        for id in of_live_frames {
+            if window_value(id.0).is_none() {
+                self.forget_deleted_window(id);
+                continue;
+            }
+            let fields = self
+                .deleted_window_parameters
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .flat_map(|(key, value)| [*key, *value])
+                .collect();
+            self.armed_deleted_windows.insert(id);
+            window_ephemerons.push((id.0, fields));
+            with_object.push(id);
+        }
+        if !with_object.is_empty() {
+            armed.push(ArmedDeletedFrame {
+                frame_id: None,
+                selected_window: WindowId(0),
+                materialized_windows: with_object,
+                unmaterialized_windows: Vec::new(),
             });
         }
         DeletedFramesGcArm {
@@ -10942,7 +10993,7 @@ impl FrameManager {
         frame_value: impl Fn(u64) -> Option<Value>,
         window_value: impl Fn(u64) -> Option<Value>,
     ) -> (Vec<Value>, Vec<(u64, Vec<Value>)>) {
-        let frame_obj = frame_value(armed.frame_id.0);
+        let frame_obj = armed.frame_id.and_then(|id| frame_value(id.0));
         let mut frame_fields = Vec::new();
         if armed.selected_window.0 != 0
             && let Some(selected_val) = window_value(armed.selected_window.0)
@@ -11009,23 +11060,28 @@ impl FrameManager {
                 .materialized_windows
                 .into_iter()
                 .chain(frame.unmaterialized_windows);
-            if reclaimed_frames.contains(&frame.frame_id.0) {
-                self.forget_reclaimed_frame(frame.frame_id);
+            if let Some(frame_id) = frame.frame_id
+                && reclaimed_frames.contains(&frame_id.0)
+            {
+                self.forget_reclaimed_frame(frame_id);
                 for wid in all_windows {
                     if !window_still_registered(wid.0) {
-                        self.deleted_windows.remove(&wid);
-                        self.deleted_window_parameters.remove(&wid);
+                        self.forget_deleted_window(wid);
                     }
                 }
             } else {
                 for wid in all_windows {
                     if reclaimed_windows.contains(&wid.0) {
-                        self.deleted_windows.remove(&wid);
-                        self.deleted_window_parameters.remove(&wid);
+                        self.forget_deleted_window(wid);
                     }
                 }
             }
         }
+    }
+
+    fn forget_deleted_window(&mut self, id: WindowId) {
+        self.deleted_windows.remove(&id);
+        self.deleted_window_parameters.remove(&id);
     }
 
     /// What a window should remember once it is deleted.

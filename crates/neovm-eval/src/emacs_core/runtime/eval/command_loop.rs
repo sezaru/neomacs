@@ -72,7 +72,9 @@ impl<'ctx> ExplicitEphemeronGcGuard<'ctx> {
         // Arm deleted-frame and deleted-window ephemerons before
         // begin_stw_collection seeds the frame and window registries as
         // internal roots.
+        let named_windows = ctx.windows_held_by_number();
         let deleted_frames_arm = ctx.frames.arm_deleted_frames_for_gc(
+            &named_windows,
             |id| unsafe { (*heap).registered_frame_value(id) },
             |id| unsafe { (*heap).registered_window_value(id) },
         );
@@ -2483,7 +2485,9 @@ impl Context {
                 |id| heap.registered_frame_value(id),
                 |id| heap.registered_window_value(id),
             );
-            heap.refresh_deleted_frame_ephemeron(armed_frame.frame_id.0, frame_fields);
+            if let Some(frame_id) = armed_frame.frame_id {
+                heap.refresh_deleted_frame_ephemeron(frame_id.0, frame_fields);
+            }
             for (wid, win_fields) in window_updates {
                 heap.refresh_deleted_window_ephemeron(wid, win_fields);
             }
@@ -2531,6 +2535,18 @@ impl Context {
             .release_handles(unreached, |id| buffers.get(id).is_some());
     }
 
+    /// Windows Lisp can still be handed although only their number is kept.
+    fn windows_held_by_number(&self) -> Vec<neovm_edit::emacs_core::display_metrics::WindowId> {
+        [
+            *self.active_minibuffer_window,
+            *self.minibuffer_selected_window,
+            self.gnu_redisplay_hooks.old_selected_window,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// Arm retired processes, killed buffers, and deleted frames/windows as
     /// ephemerons for an automatic major GC cycle before it seeds its roots.
     ///
@@ -2559,7 +2575,9 @@ impl Context {
         let (proc_ephemerons, processes) = self.processes.take_retired_processes_for_gc();
         let (buf_ephemerons, buffers) = self.edit.buffers.arm_killed_buffers_for_gc();
         // SAFETY: `heap` is this Context's live `TaggedHeap` held exclusively.
+        let named_windows = self.windows_held_by_number();
         let frames_arm = self.frames.arm_deleted_frames_for_gc(
+            &named_windows,
             |id| unsafe { (*heap).registered_frame_value(id) },
             |id| unsafe { (*heap).registered_window_value(id) },
         );

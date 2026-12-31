@@ -3844,7 +3844,7 @@ impl TaggedValue {
         // `with_tagged_heap`, mints capability tokens, or mutates payloads.
         unsafe {
             with_tagged_heap(|h| {
-                if let Some(value) = h.window_value(id) {
+                if let Some(value) = h.window_value_for_lisp(id) {
                     value
                 } else {
                     let value = h.alloc_window(id);
@@ -3863,7 +3863,7 @@ impl TaggedValue {
         // SAFETY: read-only window-handle registry lookup; never allocates,
         // collects, re-enters `with_tagged_heap`, mints capability tokens, or
         // mutates Lisp payloads.
-        unsafe { with_tagged_heap(|h| h.window_value(id)) }
+        unsafe { with_tagged_heap(|h| h.window_value_for_lisp(id)) }
     }
 
     /// Return the frame object for `id`.

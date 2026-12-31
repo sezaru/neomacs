@@ -213,6 +213,12 @@ impl WindowConfigurationSnapshot {
         if let Some(minibuffer) = &self.minibuffer_leaf {
             minibuffer.trace_roots(roots);
         }
+        // A saved window keeps its other parameters while it is deleted.
+        roots.extend(
+            self.tree
+                .nodes()
+                .map(|window| Value::make_window(window.id().0)),
+        );
     }
 }
 

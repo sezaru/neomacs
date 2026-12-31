@@ -180,6 +180,21 @@ impl TaggedHeap {
         self.window_registry.get(&id).copied()
     }
 
+    /// The object of a window for the program. While a concurrent mark waits to
+    /// see whether a deleted window is reached, this reaches it.
+    pub(crate) fn window_value_for_lisp(&mut self, id: u64) -> Option<TaggedValue> {
+        let value = self.window_value(id)?;
+        if self
+            .ephemeron_records
+            .deleted_window_ephemerons
+            .contains_key(&id)
+            && self.concurrent_mark_running()
+        {
+            self.feed_satb_roots(&[value]);
+        }
+        Some(value)
+    }
+
     pub(crate) fn register_window_value(&mut self, id: u64, value: TaggedValue) {
         self.window_registry.insert(id, value);
     }
