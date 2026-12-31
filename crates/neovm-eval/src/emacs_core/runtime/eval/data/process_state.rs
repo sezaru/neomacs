@@ -1566,6 +1566,15 @@ pub enum NetworkSocket {
 }
 
 impl NetworkSocket {
+    pub fn is_listener(&self) -> bool {
+        match self {
+            Self::TcpListener(_) => true,
+            #[cfg(unix)]
+            Self::SeqpacketListener(_) | Self::UnixListener(_) => true,
+            _ => false,
+        }
+    }
+
     /// GNU's process `:type` name for this socket.
     pub(crate) fn kind_name(&self) -> &'static str {
         match self {
@@ -2890,8 +2899,15 @@ pub fn process_contact_server_p(proc: &Process) -> bool {
         .is_truthy()
 }
 
+/// A server's filter is for its clients: with a filter of `t` it still accepts
+/// connections.
 pub fn process_filter_accepts_output(proc: &Process) -> bool {
     ProcessFilterDispatch::from_lisp(proc.filter).accepts_output()
+        || proc
+            .live_io
+            .network_socket
+            .as_ref()
+            .is_some_and(|socket| socket.is_listener())
 }
 
 /// GNU `read_output_skip` with a positive delay: this channel is left out of

@@ -23417,3 +23417,34 @@ fn a_process_that_closed_the_pipe_by_exiting_is_not_live_in_the_handler() {
         "OK ((error nil) exit 3 (\"exited abnormally with code 3\n\"))"
     );
 }
+
+#[test]
+fn a_server_with_a_filter_of_t_accepts_and_the_text_sent_to_it_is_complete() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let* ((got 0) (closed nil) (peer nil) (turns 0)
+       (server (make-network-process
+                :name "server" :server t :host "127.0.0.1" :service t
+                :coding 'binary :filter t
+                :log (lambda (_ client _) (setq peer client))
+                :sentinel (lambda (p _) (unless (process-live-p p) (setq closed t)))))
+       (client (make-network-process
+                :name "client" :host "127.0.0.1" :coding 'binary
+                :service (process-contact server :service))))
+  (unwind-protect
+      (progn
+        (make-process :name "sender" :command '("head" "-c" "12000000" "/dev/zero")
+                      :connection-type 'pipe :coding 'binary
+                      :filter (lambda (_ text) (process-send-string client text))
+                      :sentinel (lambda (_ _) (process-send-eof client)))
+        (run-at-time 0.5 nil
+                     (lambda ()
+                       (set-process-filter
+                        peer (lambda (_ text) (setq got (+ got (length text)))))))
+        (while (and (not closed) (< turns 500))
+          (accept-process-output nil 0.02)
+          (setq turns (1+ turns)))
+        got)
+    (mapc #'delete-process (list server client peer))))"##,
+    );
+    assert_eq!(result, "OK 12000000");
+}

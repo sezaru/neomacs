@@ -238,19 +238,9 @@ pub(crate) trait NetworkSocketIo {
     ) -> Option<std::io::Result<usize>>;
     fn shutdown_write(&self) -> Option<std::io::Result<()>>;
     fn take_pending_connect_error(&self) -> Option<std::io::Result<Option<std::io::Error>>>;
-    fn is_listener(&self) -> bool;
 }
 
 impl NetworkSocketIo for NetworkSocket {
-    fn is_listener(&self) -> bool {
-        match self {
-            Self::TcpListener(_) => true,
-            #[cfg(unix)]
-            Self::SeqpacketListener(_) | Self::UnixListener(_) => true,
-            _ => false,
-        }
-    }
-
     fn read_stream_output(&self, buf: &mut [u8]) -> Option<std::io::Result<usize>> {
         match self {
             Self::TcpStream(stream) => Some((&*stream).read(buf)),
