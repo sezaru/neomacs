@@ -533,7 +533,7 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                                 fg.a
                             );
                         }
-                        match self.atlas.get_or_create_atlas(
+                        match self.atlas.get_or_create_atlas_identified(
                             &self.renderer.device,
                             &self.renderer.queue,
                             &key,

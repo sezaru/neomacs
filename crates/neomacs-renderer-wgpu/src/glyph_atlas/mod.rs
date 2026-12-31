@@ -3560,6 +3560,26 @@ impl WgpuGlyphAtlas {
         face: Option<&Face>,
         subpixel: SubpixelRequest,
     ) -> Option<GlyphAtlasHandle> {
+        let font_identity = char::from_u32(key.charcode).map_or(key.font_identity, |c| {
+            self.glyph_font_identity_for_char(face, c)
+        });
+        let key = GlyphKey {
+            font_identity,
+            ..key.clone()
+        };
+        self.get_or_create_atlas_identified(device, queue, &key, face, subpixel)
+    }
+
+    /// Like [`Self::get_or_create_atlas`], for a key whose font identity is
+    /// already what this atlas answers for FACE and the key's character.
+    pub(crate) fn get_or_create_atlas_identified(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &GlyphKey,
+        face: Option<&Face>,
+        subpixel: SubpixelRequest,
+    ) -> Option<GlyphAtlasHandle> {
         match self.get_or_create_atlas_result(device, queue, key, face, subpixel) {
             Ok(handle) => handle,
             Err(err) => {
@@ -3580,7 +3600,11 @@ impl WgpuGlyphAtlas {
         face: Option<&Face>,
         subpixel: SubpixelRequest,
     ) -> Result<Option<GlyphAtlasHandle>, GlyphAtlasError> {
-        let cache_key = self.cached_glyph_key(key, face, subpixel)?;
+        char::from_u32(key.charcode).ok_or(GlyphAtlasError::InvalidCharCode(key.charcode))?;
+        let cache_key = CachedGlyphKey {
+            glyph: key.identity(),
+            mode: self.render_mode_from_request(subpixel),
+        };
 
         if let Some(cached) = self.atlas_cache.get_mut(&cache_key) {
             cached.last_accessed = self.generation;

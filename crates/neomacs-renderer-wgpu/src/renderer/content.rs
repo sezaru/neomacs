@@ -692,7 +692,8 @@ impl WgpuRenderer {
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
         let enable_subpixel = glyph_atlas.subpixel_enabled() && frame.background_alpha == 1.0;
 
-        let mut text_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
+        let record_key_stats = super::stats::stats_enabled();
+        let mut text_face_cache = None;
         for (glyph_index, glyph) in frame.glyphs.iter().enumerate() {
             if let FrameGlyph::Char {
                 char: ch,
@@ -718,20 +719,20 @@ impl WgpuRenderer {
                     clip_rect.as_ref(),
                 ) {
                     let face_id = paint.face_id();
-                    let rf = match text_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
+                    let (rf, face, face_identity) = match text_face_cache {
+                        Some((id, data, face, identity)) if id == face_id => (data, face, identity),
                         _ => {
                             let data = frame.resolved_face(face_id);
-                            text_face_cache = Some((face_id, data));
-                            data
+                            let face = faces.get(&face_id);
+                            let identity = glyph_atlas.cached_face_font_identity(face);
+                            text_face_cache = Some((face_id, data, face, identity));
+                            (data, face, identity)
                         }
                     };
                     let fg = &rf.fg;
                     let bg: Option<Color> = (rf.bg.a > 0.0).then_some(rf.bg);
                     let font_size = rf.font_size;
                     let overstrike = rf.overstrike;
-
-                    let face = faces.get(&face_id);
 
                     // Snap glyph origins to integer physical pixels (see
                     // `snap_glyph_origin`): the atlas cache key must be independent
@@ -742,7 +743,8 @@ impl WgpuRenderer {
                     let baseline_y = *baseline + offset_y;
                     let phys_y = baseline_y * sf;
                     let (x_int, y_int, x_bin, y_bin) = snap_glyph_origin(phys_x, phys_y);
-                    let font_identity = glyph_atlas.glyph_font_identity_for_char(face, *ch);
+                    let font_identity =
+                        glyph_atlas.glyph_font_identity_for_char_cached(face, face_identity, *ch);
 
                     let is_cursor_inverse_video = cursor_visible
                         && cursor_inverse_video.is_some_and(|inverse| {
@@ -764,16 +766,18 @@ impl WgpuRenderer {
                     let handles = if let Some(text) = composed {
                         stats.text_glyphs += 1;
                         stats.composed_glyphs += 1;
-                        seen_composed_keys.insert(ComposedGlyphKey {
-                            text: text.clone(),
-                            face_id,
-                            font_size_bits: font_size.to_bits(),
-                            font_identity,
-                            glyph_stream_identity: glyph_atlas
-                                .glyph_stream_identity_for_composed(face, text),
-                            x_bin,
-                            y_bin,
-                        });
+                        if record_key_stats {
+                            seen_composed_keys.insert(ComposedGlyphKey {
+                                text: text.clone(),
+                                face_id,
+                                font_size_bits: font_size.to_bits(),
+                                font_identity,
+                                glyph_stream_identity: glyph_atlas
+                                    .glyph_stream_identity_for_composed(face, text),
+                                x_bin,
+                                y_bin,
+                            });
+                        }
                         glyph_atlas
                             .get_or_create_composed_atlas(
                                 &self.device,
@@ -797,9 +801,11 @@ impl WgpuRenderer {
                             x_bin,
                             y_bin,
                         };
-                        seen_single_keys.insert(key.clone());
+                        if record_key_stats {
+                            seen_single_keys.insert(key.clone());
+                        }
                         glyph_atlas
-                            .get_or_create_atlas(
+                            .get_or_create_atlas_identified(
                                 &self.device,
                                 &self.queue,
                                 &key,
