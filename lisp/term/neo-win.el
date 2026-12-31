@@ -265,8 +265,10 @@ reads its post-set value."
 
   ;; Enable pixel-precise scrolling for smooth touchpad support while
   ;; preserving `make-cursor-line-fully-visible' (GNU default t) so
-  ;; `-Q' matches GNU Emacs cursor-row scrolling semantics.
-  (when (fboundp 'pixel-scroll-precision-mode)
+  ;; `-Q' matches GNU Emacs cursor-row scrolling semantics.  An init file
+  ;; that turned the mode off has loaded `pixel-scroll'.
+  (when (and (fboundp 'pixel-scroll-precision-mode)
+             (not (featurep 'pixel-scroll)))
     (let ((saved (default-value 'make-cursor-line-fully-visible)))
       (pixel-scroll-precision-mode 1)
       (setq-default make-cursor-line-fully-visible saved))))

@@ -8709,6 +8709,30 @@ fn neo_window_system_initialization_preserves_gnu_clipboard_policy_and_user_cust
 }
 
 #[test]
+fn window_setup_leaves_precise_scrolling_off_when_the_init_file_did() {
+    let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
+        .expect("cached bootstrap evaluator");
+    install_synthetic_startup_display(&mut eval, gui_display_identity());
+    let rendered = eval
+        .eval_str(
+            r#"
+        (let ((window-system 'neo) result)
+          (load "term/neo-win" nil t)
+          (neomacs--window-setup)
+          (push pixel-scroll-precision-mode result)
+          (pixel-scroll-precision-mode -1)
+          (neomacs--window-setup)
+          (push pixel-scroll-precision-mode result)
+          (nreverse result))
+        "#,
+        )
+        .map(|value| print_value_with_eval(&eval, &value))
+        .unwrap_or_else(|err| format!("{err:?}"));
+
+    assert_eq!(rendered, "(t nil)");
+}
+
+#[test]
 fn x11_window_setup_does_not_focus_initial_frame_like_gnu() {
     let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
         .expect("cached bootstrap evaluator");
