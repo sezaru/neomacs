@@ -15832,6 +15832,36 @@ fn batch_newline_output_uses_stdout_not_echo_area() {
 }
 
 #[test]
+fn terpri_with_ensure_knows_the_line_of_batch_output() {
+    let mut eval = crate::test_utils::new_context();
+    eval.set_variable("noninteractive", Value::T);
+
+    let result = eval
+        .eval_str(
+            "(mapcar (lambda (print) (funcall print) (list (terpri nil t) (terpri t t)))
+                     (list #'ignore #'terpri
+                           (lambda () (princ 'a))
+                           (lambda () (princ '(1 \"s\")))
+                           (lambda () (princ [1]))
+                           (lambda () (write-char 97))
+                           (lambda () (write-char 10))
+                           (lambda () (print 'd))
+                           (lambda () (prin1 \"s\"))
+                           (lambda () (princ \"s\"))
+                           (lambda () (princ 12))
+                           (lambda () (prin1 1.5))
+                           (lambda () (princ 'e) (let ((standard-output nil)) (princ \"\")))))",
+        )
+        .expect("batch output should evaluate");
+
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "((t nil) (nil nil) (t nil) (t nil) (nil nil) (t nil) (nil nil) \
+         (nil nil) (t nil) (nil nil) (nil nil) (nil nil) (t nil))"
+    );
+}
+
+#[test]
 fn initial_frame_message_routes_to_stderr_not_echo_area_like_gnu() {
     // GNU xdisp.c `message3_frame_nolog` checks `noninteractive || FRAME_INITIAL_P (f)`:
     // in `--daemon` / `--fg-daemon` (`noninteractive` is nil, selected frame is the

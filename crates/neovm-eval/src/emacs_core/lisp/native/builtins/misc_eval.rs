@@ -1567,6 +1567,20 @@ pub(crate) fn dispatch_print_callback_emacs_chars(
     Ok(())
 }
 
+/// The last byte a print function sent to this process's stdout, 0 before the
+/// first one (GNU `printchar_stdout_last`).
+static BATCH_STDOUT_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn write_batch_stdout(ctx: &mut crate::emacs_core::eval::Context, bytes: &[u8]) {
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(bytes);
+    let _ = std::io::stdout().flush();
+    if let Some(last) = bytes.last() {
+        BATCH_STDOUT_LAST.store(*last, std::sync::atomic::Ordering::Relaxed);
+    }
+    ctx.set_noninteractive_need_newline(true);
+}
+
 fn write_print_output_from_ctx(
     ctx: &mut crate::emacs_core::eval::Context,
     printcharfun: Option<&Value>,
@@ -1576,10 +1590,7 @@ fn write_print_output_from_ctx(
     // GNU print.c:328-336, 393-409: in batch mode, printcharfun=t writes to
     // stdout and sets `noninteractive_need_newline = 1`.
     if ctx.noninteractive() && (target.is_t() || target.is_nil()) {
-        use std::io::Write;
-        let _ = std::io::stdout().write_all(text.as_bytes());
-        let _ = std::io::stdout().flush();
-        ctx.set_noninteractive_need_newline(true);
+        write_batch_stdout(ctx, text.as_bytes());
         return Ok(());
     }
     write_print_output_to_target(ctx, target, text)
@@ -1597,13 +1608,32 @@ fn write_print_bytes_from_ctx(
     // GNU print.c:328-336, 393-409: in batch mode, printcharfun=t writes to
     // stdout and sets `noninteractive_need_newline = 1`.
     if ctx.noninteractive() && (target.is_t() || target.is_nil()) {
-        use std::io::Write;
-        let _ = std::io::stdout().write_all(bytes);
-        let _ = std::io::stdout().flush();
-        ctx.set_noninteractive_need_newline(true);
+        write_batch_stdout(ctx, bytes);
         return Ok(());
     }
     write_print_bytes_to_target(ctx, target, bytes.to_vec())
+}
+
+/// Write BYTES, the printed form of OBJECT. GNU sends a number, the end of a
+/// vector, and for `princ` a string or the name of a buffer, to stdout without
+/// a note of the last character, so that `terpri` does not see it.
+fn write_printed_object(
+    ctx: &mut crate::emacs_core::eval::Context,
+    target: &Value,
+    object: Value,
+    escaping: ObjectEscaping,
+    bytes: &[u8],
+) -> Result<(), Flow> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let last = BATCH_STDOUT_LAST.load(Relaxed);
+    write_print_bytes_from_ctx(ctx, Some(target), bytes)?;
+    if object.is_number()
+        || object.is_vector()
+        || escaping.is_unescaped() && (object.is_string() || object.is_buffer())
+    {
+        BATCH_STDOUT_LAST.store(last, Relaxed);
+    }
+    Ok(())
 }
 
 fn write_terpri_output(eval: &mut super::eval::Context, target: Value) -> Result<(), Flow> {
@@ -2252,7 +2282,13 @@ pub(crate) fn builtin_princ_impl(
                 options,
                 settings_source,
             )?;
-            write_print_bytes_from_ctx(ctx, Some(&output_target), &bytes)?;
+            write_printed_object(
+                ctx,
+                &output_target,
+                args[0],
+                ObjectEscaping::Unescaped,
+                &bytes,
+            )?;
         }
         Ok(args[0])
     })();
@@ -2371,7 +2407,13 @@ pub(crate) fn builtin_prin1_impl(
                 options,
                 settings_source,
             )?;
-            write_print_bytes_from_ctx(ctx, Some(&output_target), &bytes)?;
+            write_printed_object(
+                ctx,
+                &output_target,
+                args[0],
+                ObjectEscaping::Escaped,
+                &bytes,
+            )?;
         }
         Ok(args[0])
     })();
@@ -2595,12 +2637,17 @@ pub(crate) fn builtin_terpri_impl(
             accumulator.finish(ctx, Some(target))?;
             return Ok(Some(if print_newline { Value::T } else { Value::NIL }));
         }
-        if args.get(1).copied().is_some_and(Value::is_truthy)
-            && !(ctx.noninteractive() && (target.is_t() || target.is_nil()))
-        {
-            match terpri_line_state(ctx, target)? {
-                TerpriLineState::BeginningOfLine => return Ok(Some(Value::NIL)),
-                TerpriLineState::NeedsNewline => {}
+        if args.get(1).copied().is_some_and(Value::is_truthy) {
+            let state = if ctx.noninteractive() && (target.is_t() || target.is_nil()) {
+                match BATCH_STDOUT_LAST.load(std::sync::atomic::Ordering::Relaxed) {
+                    b'\n' => TerpriLineState::BeginningOfLine,
+                    _ => TerpriLineState::NeedsNewline,
+                }
+            } else {
+                terpri_line_state(ctx, target)?
+            };
+            if state == TerpriLineState::BeginningOfLine {
+                return Ok(Some(Value::NIL));
             }
         }
         write_print_output_from_ctx(ctx, args.first(), "\n")?;
