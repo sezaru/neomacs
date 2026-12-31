@@ -84,6 +84,12 @@ pub fn contain_panics_on_this_thread() {
     }
 }
 
+/// Whether a boundary further out catches a panic of this thread and unwinds
+/// the evaluator.
+pub(super) fn panics_are_contained() -> bool {
+    with_thread_panics(|panics| !panics.saving).unwrap_or(false)
+}
+
 impl ThreadPanics {
     fn note(&mut self, site: &str, input_events: i64) {
         let now = Instant::now();
@@ -158,8 +164,7 @@ impl Context {
         after: AfterPanic,
         payload: Box<dyn Any + Send>,
     ) -> String {
-        let contained = with_thread_panics(|panics| !panics.saving).unwrap_or(false);
-        if !contained || self.module_panic_recovery_blocked() {
+        if !panics_are_contained() || self.module_panic_recovery_blocked() {
             resume_unwind(payload);
         }
         self.restore_module_boundary(&boundary.evaluator);

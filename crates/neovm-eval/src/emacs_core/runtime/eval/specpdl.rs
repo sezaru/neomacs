@@ -2443,7 +2443,8 @@ impl Context {
 ///
 /// The exclusive borrow keeps the Context alive and prevents migration while
 /// saved state is active. Normal/signaled exits call `finish`; Drop abandons
-/// Lisp cleanup payloads and only restores native storage.
+/// Lisp cleanup payloads and only restores native storage, unless the panic is
+/// contained: then its boundary runs the cleanups as for a nonlocal exit.
 #[must_use = "finish the scope to propagate Lisp cleanup signals"]
 struct SavedStateScope<'a> {
     context: &'a mut Context,
@@ -2479,7 +2480,9 @@ impl SavedStateScope<'_> {
 impl Drop for SavedStateScope<'_> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(count) = self.count.take() {
+        if let Some(count) = self.count.take()
+            && !(std::thread::panicking() && super::panic_guard::panics_are_contained())
+        {
             self.context.discard_specpdl_to(count);
         }
     }
