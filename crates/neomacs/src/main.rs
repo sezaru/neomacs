@@ -240,7 +240,7 @@ use neovm_core::emacs_core::image_catalog::{ImageCatalog, ImageResolveRequest, I
 use neovm_core::emacs_core::intern::intern;
 use neovm_core::emacs_core::load::{
     BuildDetails, LoadupDumpInvocation, LoadupDumpMode, LoadupInvocation, RuntimeImageRole,
-    TEMACS_ROLE_BINARY_NAME, find_file_in_load_path, get_load_path, load_file,
+    TEMACS_ROLE_BINARY_NAME, find_file_in_load_path, get_load_path, load_file_silently,
 };
 #[cfg(test)]
 use neovm_core::emacs_core::print::format_value_for_diagnostic;
@@ -5479,7 +5479,7 @@ fn load_neomacs_gui_term_layer(evaluator: &mut Context) {
             panic!("required GUI terminal library should be found: {library}");
         };
         tracing::info!("Loading Neomacs GUI terminal layer: {library}");
-        load_file(evaluator, &path).unwrap_or_else(|err| {
+        load_file_silently(evaluator, &path).unwrap_or_else(|err| {
             panic!("failed to load {library}: {err:?}");
         });
     }

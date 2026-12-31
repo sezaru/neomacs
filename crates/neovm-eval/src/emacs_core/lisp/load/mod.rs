@@ -3102,6 +3102,14 @@ pub fn load_file(eval: &mut super::eval::Context, path: &Path) -> Result<Value, 
     load_file_with_options(eval, path, LoadOptions::EXPLICIT)
 }
 
+/// [`load_file`] without announcing it, as `load` with NOMESSAGE.
+pub fn load_file_silently(
+    eval: &mut super::eval::Context,
+    path: &Path,
+) -> Result<Value, EvalError> {
+    load_file_with_options(eval, path, LoadOptions::from_lisp_flags(false, true))
+}
+
 /// Load and evaluate a file with an explicit caller policy.
 pub(crate) fn load_file_with_options(
     eval: &mut super::eval::Context,

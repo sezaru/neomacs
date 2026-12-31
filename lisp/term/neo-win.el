@@ -37,7 +37,7 @@
 ;; This is an implementation fragment, not a public feature: loading it must not
 ;; add a Neomacs-only symbol to `features'.  Reapplying its key defaults is
 ;; idempotent and also keeps direct source-loading robust outside a dumped image.
-(load "term/neo-preload")
+(load "term/neo-preload" nil t)
 ;; `define-minor-mode' is a MACRO, so `easy-mmode' is a compile-time
 ;; dependency and not a load-time one: a `:global t' mode without `:keymap'
 ;; expands to `defcustom' / `defun' / `add-minor-mode', all of which are
