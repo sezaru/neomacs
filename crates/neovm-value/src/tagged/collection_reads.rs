@@ -1480,8 +1480,7 @@ pub fn record_projected_write_in_store(
         record_projected_write_cold_policy(store, value, projected);
         return projected;
     }
-    let revision = store.advance();
-    store.record(value.bits(), revision);
+    store.journal_write(value.bits());
     projected
 }
 
@@ -2270,6 +2269,10 @@ mod observed_sweep_amortization_tests;
 #[cfg(all(test, feature = "jit"))]
 #[path = "collection_reads/tests/observed_working_set_cache_test.rs"]
 mod observed_working_set_cache_tests;
+
+#[cfg(test)]
+#[path = "collection_reads/tests/list_building_test.rs"]
+mod list_building_tests;
 
 /// Carrier park: clear this thread's read-observation scope and recent-read
 /// cache. `STATE` is World-carried by the swap protocol and is not touched.

@@ -92,6 +92,18 @@ impl StoreState {
         unsafe { self.mutator.writes.get().as_ref() }
     }
 
+    /// Whether a write needs its journal entry and nothing else.
+    #[inline(always)]
+    pub(in crate::tagged) fn only_journals_writes(&self) -> bool {
+        self.mutator.policy.get() == JournalPolicy::JournalOnly && !self.observes_reads()
+    }
+
+    #[inline(always)]
+    pub(in crate::tagged) fn journal_write(&self, owner: usize) {
+        let revision = self.advance();
+        self.record(owner, revision);
+    }
+
     /// Whether a capture records what is read now.
     #[inline(always)]
     pub(in crate::tagged) fn observes_reads(&self) -> bool {

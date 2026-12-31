@@ -5,6 +5,52 @@
 
 use super::*;
 
+/// A list built from its first element to its last. The cells are linked
+/// without the bookkeeping of `setcdr`, which would also fill the write
+/// journal with owners that nothing can depend on.
+pub struct FreshList {
+    head: TaggedValue,
+    last: TaggedValue,
+}
+
+impl FreshList {
+    /// # Safety
+    /// Until [`Self::finish`] the builder runs no Lisp, reaches no safe point
+    /// and shows the cells to nobody.
+    #[inline(always)]
+    pub const unsafe fn new() -> Self {
+        Self {
+            head: TaggedValue::NIL,
+            last: TaggedValue::NIL,
+        }
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, element: TaggedValue) {
+        let cell = TaggedValue::make_cons(element, TaggedValue::NIL);
+        self.link(cell);
+        self.last = cell;
+    }
+
+    /// The list, with TAIL behind its last element.
+    #[inline(always)]
+    pub fn finish(mut self, tail: TaggedValue) -> TaggedValue {
+        self.link(tail);
+        self.head
+    }
+
+    #[inline(always)]
+    fn link(&mut self, next: TaggedValue) {
+        if self.last.is_nil() {
+            self.head = next;
+        } else {
+            // SAFETY: `last` came from `push`, and `new`'s contract covers
+            // everything that happened since.
+            unsafe { ConsCell::link_fresh(self.last, next) };
+        }
+    }
+}
+
 impl TaggedHeap {
     /// Allocate a cons cell. Returns a tagged Value.
     ///

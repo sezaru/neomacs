@@ -4,7 +4,8 @@ use crate::emacs_core::bytecode::value_api::TaggedValueBytecodePolicyExt;
 use malachite::integer::Integer;
 #[doc(hidden)]
 pub use neovm_value::error::{expect_args, expect_args_range, expect_fixnum};
-use neovm_value::value::{ValueKind, VecLikeType, eq_value};
+use neovm_value::tagged::gc::FreshList;
+use neovm_value::value::{ValueKind, VecLikeType};
 use std::sync::LazyLock;
 
 // The list-scan substrate (GNU fns.c memq/assq + lisp.h FOR_EACH_TAIL Brent
@@ -811,116 +812,81 @@ pub fn builtin_append_slice(_eval: &mut super::eval::Context, args: &[Value]) ->
 }
 
 fn builtin_append_slice_impl(args: &[Value]) -> EvalResult {
-    fn append_element(result: &mut Value, last: &mut Value, element: Value) {
-        let node = Value::cons(element, Value::NIL);
-        if result.is_nil() {
-            *result = node;
-            // The head alone roots the whole copy. Each later node is linked
-            // onto it before anything else can allocate, and the copy stays
-            // private to this call: no Lisp runs that could cut its tail.
-            crate::emacs_core::eval::push_scratch_gc_root(node);
-        } else {
-            last.set_cdr(node);
-        }
-        *last = node;
-    }
-
-    fn append_proper_list(result: &mut Value, last: &mut Value, list: Value) -> Result<(), Flow> {
-        let mut tail = list;
-        if tail.is_cons() {
-            append_element(result, last, tail.cons_car());
-            tail = tail.cons_cdr();
-        }
-        let mut cycle = GnuTailCycle::new(tail);
-        while tail.is_cons() {
-            append_element(result, last, tail.cons_car());
-            tail = tail.cons_cdr();
-            cycle.check(tail)?;
-        }
-
-        if !tail.is_nil() {
-            return Err(signal(
-                LispCondition::WrongTypeArgument,
-                vec![Value::symbol("listp"), tail],
-            ));
-        }
-
-        Ok(())
-    }
-
-    if args.is_empty() {
+    let [sequences @ .., last_tail] = args else {
         return Ok(Value::NIL);
-    }
-    if args.len() == 1 {
-        return Ok(args[0]);
-    }
-
-    let saved_roots = crate::emacs_core::eval::save_scratch_gc_roots();
-    for arg in args {
-        crate::emacs_core::eval::push_scratch_gc_root(*arg);
+    };
+    if sequences.is_empty() {
+        return Ok(*last_tail);
     }
 
-    let result = (|| -> EvalResult {
-        let mut result = Value::NIL;
-        let mut last = Value::NIL;
-
-        for arg in &args[..args.len() - 1] {
-            match arg.kind() {
-                ValueKind::Nil => {}
-                ValueKind::Cons => append_proper_list(&mut result, &mut last, *arg)?,
-                ValueKind::Veclike(VecLikeType::Lambda) => {
-                    if let Some(slots) = arg.closure_slots() {
-                        for item in slots.iter() {
-                            append_element(&mut result, &mut last, item);
-                        }
-                    }
-                }
-                ValueKind::Veclike(VecLikeType::ByteCode) => {
-                    for item in bytecode_to_closure_vector(arg) {
-                        crate::emacs_core::eval::push_scratch_gc_root(item);
-                        append_element(&mut result, &mut last, item);
-                    }
-                }
-                ValueKind::Veclike(VecLikeType::BoolVector) => {
-                    for item in super::boolvec::bool_vector_elements(arg).unwrap_or_default() {
-                        append_element(&mut result, &mut last, item);
-                    }
-                }
-                ValueKind::Veclike(VecLikeType::Vector) => {
-                    if let Some(items) = arg.as_vector_data() {
-                        for item in items.iter() {
-                            append_element(&mut result, &mut last, item);
-                        }
-                    }
-                }
-                ValueKind::String => {
-                    let string = arg.as_lisp_string().expect("string");
-                    super::for_each_lisp_string_char(string, |cp| {
-                        append_element(&mut result, &mut last, Value::fixnum(cp as i64));
-                    });
-                }
-                _ => {
-                    return Err(signal(
-                        LispCondition::WrongTypeArgument,
-                        vec![Value::symbol("sequencep"), *arg],
-                    ));
+    // SAFETY: from here to `finish` the elements are only read and copied.
+    let mut result = unsafe { FreshList::new() };
+    let unobserved = unobserved_list_scan();
+    for arg in sequences {
+        match arg.kind() {
+            ValueKind::Nil => {}
+            ValueKind::Cons if unobserved => append_proper_list::<false>(&mut result, *arg)?,
+            ValueKind::Cons => append_proper_list::<true>(&mut result, *arg)?,
+            ValueKind::Veclike(VecLikeType::Lambda) => {
+                if let Some(slots) = arg.closure_slots() {
+                    slots.iter().for_each(|item| result.push(item));
                 }
             }
+            ValueKind::Veclike(VecLikeType::ByteCode) => {
+                bytecode_to_closure_vector(arg)
+                    .into_iter()
+                    .for_each(|item| result.push(item));
+            }
+            ValueKind::Veclike(VecLikeType::BoolVector) => {
+                super::boolvec::bool_vector_elements(arg)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .for_each(|item| result.push(item));
+            }
+            ValueKind::Veclike(VecLikeType::Vector) => {
+                if let Some(items) = arg.as_vector_data() {
+                    items.iter().for_each(|item| result.push(item));
+                }
+            }
+            ValueKind::String => {
+                let string = arg.as_lisp_string().expect("string");
+                super::for_each_lisp_string_char(string, |cp| {
+                    result.push(Value::fixnum(cp as i64));
+                });
+            }
+            _ => {
+                return Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("sequencep"), *arg],
+                ));
+            }
         }
-
-        let last_tail = args[args.len() - 1];
-        if result.is_nil() {
-            return Ok(last_tail);
-        }
-
-        last.set_cdr(last_tail);
-        Ok(result)
-    })();
-    crate::emacs_core::eval::restore_scratch_gc_roots(saved_roots);
-    result
+    }
+    Ok(result.finish(*last_tail))
 }
 
-#[doc(hidden)]
+fn append_proper_list<const OBSERVED: bool>(
+    result: &mut FreshList,
+    list: Value,
+) -> Result<(), Flow> {
+    result.push(scan_car::<OBSERVED>(list));
+    let mut tail = scan_cdr::<OBSERVED>(list);
+    let mut cycle = GnuTailCycle::new(tail);
+    while tail.is_cons() {
+        result.push(scan_car::<OBSERVED>(tail));
+        tail = scan_cdr::<OBSERVED>(tail);
+        cycle.check(tail)?;
+    }
+    if tail.is_nil() {
+        Ok(())
+    } else {
+        Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("listp"), tail],
+        ))
+    }
+}
+
 #[doc(hidden)]
 pub fn builtin_reverse_1(seq: Value) -> EvalResult {
     fn reverse_string(value: Value) -> EvalResult {
@@ -968,9 +934,23 @@ pub fn builtin_reverse_1(seq: Value) -> EvalResult {
     match seq.kind() {
         ValueKind::Nil => Ok(Value::NIL),
         ValueKind::Cons => {
-            let mut reversed = collect_proper_list_items(seq)?;
-            reversed.reverse();
-            Ok(Value::list(reversed))
+            // The walk only reads and allocates, so RESULT needs no root.
+            let mut result = Value::NIL;
+            let mut tail = seq;
+            let mut cycle = GnuTailCycle::new(seq);
+            while tail.is_cons() {
+                result = Value::cons(tail.cons_car(), result);
+                tail = tail.cons_cdr();
+                cycle.check(tail)?;
+            }
+            if tail.is_nil() {
+                Ok(result)
+            } else {
+                Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("listp"), tail],
+                ))
+            }
         }
         ValueKind::Veclike(VecLikeType::Vector) => {
             let mut items = seq.as_vector_data().unwrap().clone();
@@ -1010,26 +990,31 @@ pub(crate) fn nreverse_value(arg: Value) -> EvalResult {
         ValueKind::Cons => {
             let mut prev = Value::NIL;
             let mut current = arg;
-            loop {
-                match current.kind() {
-                    ValueKind::Nil => return Ok(prev),
-                    ValueKind::Cons => {
+            // SAFETY: the walk reads and stores cdrs.
+            let circular = unsafe {
+                neovm_value::tagged::mutate::with_cdr_stores(|stores| {
+                    while current.is_cons() {
                         let next = current.cons_cdr();
-                        if eq_value(&next, &arg) {
-                            return Err(signal(LispCondition::CircularList, vec![arg]));
+                        if next.bits() == arg.bits() {
+                            return true;
                         }
-                        current.set_cdr(prev);
+                        stores.set_cdr(current, next, prev);
                         prev = current;
                         current = next;
                     }
-                    _ => {
-                        return Err(signal(
-                            LispCondition::WrongTypeArgument,
-                            vec![Value::symbol("listp"), arg],
-                        ));
-                    }
-                }
+                    false
+                })
+            };
+            if circular {
+                return Err(signal(LispCondition::CircularList, vec![arg]));
             }
+            if !current.is_nil() {
+                return Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("listp"), arg],
+                ));
+            }
+            Ok(prev)
         }
         ValueKind::Veclike(VecLikeType::Vector) => {
             let mut data = arg

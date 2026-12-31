@@ -2484,6 +2484,7 @@ mod record_arena_tests;
 /// are traced children). Scenarios run plain and (where the partition
 /// matters) VERIFY_PARTITION.
 mod allocation;
+pub use allocation::FreshList;
 
 mod collector_tables;
 #[cfg(not(feature = "test-support"))]

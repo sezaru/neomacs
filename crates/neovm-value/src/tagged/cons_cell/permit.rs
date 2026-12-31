@@ -11,7 +11,8 @@ use crate::tagged::collection_reads::{
     record_projected_write_in_store,
 };
 use crate::tagged::gc::{
-    HeapWriteKind, TaggedHeap, note_heap_slot_write_in_store, note_mapped_cons_write_post_store,
+    BarrierWindow, HeapWriteKind, TaggedHeap, note_heap_slot_write_in_store,
+    note_mapped_cons_write_post_store,
 };
 use crate::tagged::value::{TAG_MASK, TaggedValue};
 use std::marker::PhantomData;
@@ -564,6 +565,72 @@ pub(crate) fn store_cons_slot_from<'a>(
         return Ok(());
     }
     store_cons_slot_engaged(store, cell, slot, value)
+}
+
+/// The cdr stores of one walk over many cells. What no store of the walk can
+/// change is looked up once, before the first of them.
+pub struct CdrStores<'a> {
+    store: &'a StoreState,
+    heap: Option<&'a TaggedHeap>,
+    window: BarrierWindow,
+}
+
+impl CdrStores<'_> {
+    /// # Safety
+    /// The walk runs no Lisp, allocates no Lisp object and reaches no safe
+    /// point while it uses the result.
+    #[inline]
+    pub(in crate::tagged) unsafe fn begin(store: &StoreState) -> CdrStores<'_> {
+        let every_store_is_alike = ENGAGED_ITU_HEAPS.load(Ordering::Relaxed) == 0
+            && store.only_journals_writes()
+            && store.windows.cons_window.get() == BarrierWindow::ALL;
+        CdrStores {
+            store,
+            heap: if every_store_is_alike {
+                // SAFETY: a store state that names a heap names the live one
+                // of this mutator.
+                unsafe { store.heap.get().as_ref() }
+            } else {
+                None
+            },
+            window: store.windows.window.get(),
+        }
+    }
+
+    /// Store VALUE in CELL, a cons whose cdr is OLD.
+    #[inline(always)]
+    pub fn set_cdr(&self, cell: TaggedValue, old: TaggedValue, value: TaggedValue) {
+        debug_assert_eq!(cell.cons_cdr_unobserved().bits(), old.bits());
+        let owner = cell.bits() & !TAG_MASK;
+        let Some(heap) = self.heap.filter(|_| {
+            !self.window.covers(owner)
+                && !old.is_fixnum()
+                && !value.is_fixnum()
+                && !crate::tagged::gc::cons_is_exposed_plist(cell)
+        }) else {
+            let stored = store_cons_slot(
+                self.store,
+                cell,
+                ConsSlot::Cdr,
+                value,
+                ConsJournalPolicy::Record,
+            );
+            debug_assert!(stored.is_ok());
+            return;
+        };
+        if old.bits() == value.bits() {
+            return;
+        }
+        self.store.journal_write(cell.bits());
+        crate::tagged::gc::note_generation_cons_store(heap, cell, owner);
+        // SAFETY: CELL is a cons of this mutator, and no heap watches its
+        // conses. The checks above are those of `store_cons_slot`.
+        unsafe {
+            (*(owner as *const ConsCell))
+                .cdr_or_next
+                .store_atomic_private(value)
+        };
+    }
 }
 
 // Rejected setters retain the shared journal's conservative attempted-write

@@ -303,6 +303,20 @@ impl ConsCell {
         }
     }
 
+    /// Make NEXT the cdr of CELL, a cell of a list that is still being built:
+    /// no barrier, journal or watch can know it yet.
+    ///
+    /// # Safety
+    /// This mutator allocated CELL after its last safe point, and nothing but
+    /// its builder has seen it.
+    #[inline(always)]
+    pub(in crate::tagged) unsafe fn link_fresh(cell: TaggedValue, next: TaggedValue) {
+        debug_assert!(cell.is_cons());
+        let cell = (cell.bits() & !super::value::TAG_MASK) as *const ConsCell;
+        // SAFETY: the caller proves a live cell this mutator owns.
+        unsafe { (*cell).cdr_or_next.store_atomic_private(next) }
+    }
+
     /// Convert a reclaimed cons cell into a free-list node (GNU `sweep_conses`).
     #[inline(always)]
     pub(in crate::tagged) fn link_free_list(slot: ReclaimedConsSlot<'_>, next: *mut ConsCell) {

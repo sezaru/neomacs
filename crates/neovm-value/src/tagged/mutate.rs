@@ -29,8 +29,8 @@ use super::value::{TAG_MASK, TaggedValue};
 #[doc(hidden)]
 pub use super::cons_cell::permit::ConsWritePermit;
 pub use super::cons_cell::permit::{
-    ConsJournalPolicy, ConsWriteError, UnobservedConsProof, classify_compiled_unobserved_cons,
-    store_cons_slot,
+    CdrStores, ConsJournalPolicy, ConsWriteError, UnobservedConsProof,
+    classify_compiled_unobserved_cons, store_cons_slot,
 };
 pub use super::cons_cell::sink::{
     ConsAffinityError, ConsEngageError, ConsPrepareDecision, ConsSlot, ConsWriteRoute,
@@ -441,6 +441,17 @@ pub fn set_cons_cdr(cell: TaggedValue, value: TaggedValue) -> bool {
         set_cons_cdr_without_heap(cell, value);
     }
     cell.is_cons()
+}
+
+/// Run WALK with [`CdrStores`], for a loop that changes the cdr of one cons
+/// after another.
+///
+/// # Safety
+/// WALK runs no Lisp, allocates no Lisp object and reaches no safe point.
+#[inline(always)]
+pub unsafe fn with_cdr_stores<R>(walk: impl FnOnce(&CdrStores<'_>) -> R) -> R {
+    // SAFETY: the caller's promise is the one `begin` asks for.
+    with_store_state(|store| walk(&unsafe { CdrStores::begin(store) }))
 }
 
 #[cold]

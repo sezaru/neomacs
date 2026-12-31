@@ -2674,9 +2674,7 @@ pub(crate) fn note_heap_slot_write_in_store(
         // SAFETY: the protocol proof above establishes a live installed
         // heap, borrowed only for non-allocating atomic metadata accesses.
         let heap = unsafe { &*ptr };
-        if !heap.region_book.no_old_cons_block_contains(addr) {
-            generation_only_old_cons_store(heap, owner, addr);
-        }
+        note_generation_cons_store(heap, owner, addr);
         return false;
     }
     if owner.is_heap_object()
@@ -2706,6 +2704,15 @@ pub(crate) fn note_heap_slot_write_in_store(
         note_heap_write_slow(owner, kind, Some(slot), Some(value));
     }
     false
+}
+
+/// Mark the card of OWNER, a cons at ADDR, when it may be older than what is
+/// stored in it.
+#[inline(always)]
+pub(crate) fn note_generation_cons_store(heap: &TaggedHeap, owner: TaggedValue, addr: usize) {
+    if !heap.region_book.no_old_cons_block_contains(addr) {
+        generation_only_old_cons_store(heap, owner, addr);
+    }
 }
 
 /// Old-owner tail of the generation-only cons store: prove ownership, read

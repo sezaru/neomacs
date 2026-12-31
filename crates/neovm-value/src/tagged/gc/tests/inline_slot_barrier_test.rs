@@ -280,3 +280,31 @@ fn generational_inline_cons_age_rejects_foreign_boxed_owners_before_trailer_acce
         }
     }
 }
+
+#[test]
+fn a_walk_over_cdrs_marks_the_cards_of_old_cells() {
+    crate::test_utils::init_test_tracing();
+    let mut heap = installed_heap(true);
+    let nil = TaggedValue::NIL;
+    let last = heap.alloc_cons(TaggedValue::fixnum(2), nil);
+    let first = heap.alloc_cons(TaggedValue::fixnum(1), last);
+    make_old_cons(&mut heap, first, &[last]);
+    make_old_cons(&mut heap, last, &[first]);
+    let young = heap.alloc_cons(TaggedValue::fixnum(0), first);
+    assert!(!heap.owner_card_is_dirty_for_test(first));
+    // SAFETY: the walk only stores.
+    unsafe {
+        crate::tagged::mutate::with_cdr_stores(|stores| {
+            stores.set_cdr(young, first, nil);
+            stores.set_cdr(first, last, young);
+            stores.set_cdr(last, nil, first);
+        });
+    }
+    assert!(heap.owner_card_is_dirty_for_test(first));
+    heap.begin_minor_collection_for_test().unwrap();
+    heap.seed_root(last);
+    heap.complete_minor_collection_for_test();
+    heap.finish_incremental_sweep_now_for_test();
+    let elements: Vec<_> = crate::value::list_to_vec(&last).unwrap();
+    assert_eq!(elements, [2, 1, 0].map(TaggedValue::fixnum));
+}

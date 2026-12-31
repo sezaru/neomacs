@@ -16,6 +16,7 @@ use crate::chartab::copy_char_table_with_symbols;
 use crate::error::{EvalResult, LispCondition, signal};
 use crate::list_scan::{for_each_tail_cycle_tail, scan_car, scan_cdr, unobserved_list_scan};
 use crate::tagged::SymbolMode;
+use crate::tagged::gc::FreshList;
 use crate::value::{
     Value, ValueKind, VecLikeType, borrow_string_text_properties_table_for_value,
     set_string_text_properties_table_for_value,
@@ -84,12 +85,12 @@ pub fn copy_sequence_with_symbols(arg: Value, symbols: SymbolMode) -> EvalResult
 }
 
 /// This source walk runs no Lisp callback or collecting safe point. Each
-/// mutator selects its own capture policy once; fresh-result setters keep
-/// their normal journals and barriers in both traversal variants.
+/// mutator selects its own capture policy once.
 #[inline]
 fn copy_list_sequence_scan<const OBSERVED: bool>(arg: Value) -> EvalResult {
-    let copy = Value::cons(scan_car::<OBSERVED>(arg), Value::NIL);
-    let mut prev = copy;
+    // SAFETY: the walk only reads and allocates.
+    let mut copy = unsafe { FreshList::new() };
+    copy.push(scan_car::<OBSERVED>(arg));
     let mut tail = scan_cdr::<OBSERVED>(arg);
     let mut tortoise = tail;
     let mut max = 2i64;
@@ -97,9 +98,7 @@ fn copy_list_sequence_scan<const OBSERVED: bool>(arg: Value) -> EvalResult {
     let mut q = 2u16;
 
     while tail.is_cons() {
-        let next = Value::cons(scan_car::<OBSERVED>(tail), Value::NIL);
-        prev.set_cdr(next);
-        prev = next;
+        copy.push(scan_car::<OBSERVED>(tail));
 
         tail = scan_cdr::<OBSERVED>(tail);
         if tail.is_cons()
@@ -111,7 +110,7 @@ fn copy_list_sequence_scan<const OBSERVED: bool>(arg: Value) -> EvalResult {
     }
 
     if tail.is_nil() {
-        Ok(copy)
+        Ok(copy.finish(tail))
     } else {
         Err(signal(
             LispCondition::WrongTypeArgument,
