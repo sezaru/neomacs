@@ -4454,6 +4454,58 @@ fn an_autoloaded_keymap_is_a_prefix_and_loads_with_the_next_key() {
     );
 }
 
+/// The values are those of GNU Emacs.
+#[test]
+fn the_hooks_after_a_command_see_the_buffer_it_left_current() {
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(let* (log
+       (map (make-sparse-keymap))
+       (global (current-global-map))
+       (post (lambda ()
+               (push (list this-command (buffer-name) (point) (window-point)) log)))
+       (deactivate (lambda () (push (list 'deactivate (buffer-name)) log)))
+       (transient-mark-mode t)
+       (run (lambda (keys)
+              (setq log nil)
+              (execute-kbd-macro keys)
+              (cdr (nreverse log)))))
+  (defun other-buffer-with-mark ()
+    (interactive)
+    (set-buffer (get-buffer-create "cc"))
+    (erase-buffer)
+    (insert "text")
+    (set-mark 1)
+    (setq mark-active t deactivate-mark t))
+  (defun other-window-buffer ()
+    (interactive)
+    (set-window-buffer nil (get-buffer-create "nn")))
+  (defun third-char () (interactive) (goto-char 3))
+  (use-global-map map)
+  (define-key map [f7] 'other-window-buffer)
+  (define-key map [f8] 'other-buffer-with-mark)
+  (define-key map [f9] 'third-char)
+  (switch-to-buffer (get-buffer-create "aa"))
+  (insert "hello")
+  (add-hook 'post-command-hook post)
+  (add-hook 'deactivate-mark-hook deactivate)
+  (unwind-protect
+      (list (funcall run [f8 f9])
+            (with-current-buffer "cc" mark-active)
+            (funcall run [f7 f9]))
+    (remove-hook 'post-command-hook post)
+    (remove-hook 'deactivate-mark-hook deactivate)
+    (use-global-map global)))"#,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::emacs_core::print_value(&result),
+        "(((other-buffer-with-mark \"cc\" 5 6) (deactivate \"cc\") (third-char \"aa\" 3 3)) nil \
+((other-window-buffer \"aa\" 3 1) (third-char \"nn\" 1 1)))"
+    );
+}
+
 /// GNU only turns a posn area into a leading key element when the event
 /// head's `event-kind` is `mouse-click` or `touchscreen`
 /// (`src/keyboard.c:11403-11406`).  A `mouse-movement` head has kind

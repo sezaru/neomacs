@@ -994,9 +994,9 @@ impl CommandLoopHost for Context {
                 observation.finish_execution(start, outcome);
             }
 
-            // Keep the selected window's point and current buffer/runtime view
-            // aligned before post-command work and redisplay observe state.
-            sync_current_buffer_to_selected_window(self);
+            // The hooks after the command see the buffer it left current, which
+            // need not be the one of the selected window.
+            remember_selected_window_point(self);
 
             // GNU does not recover inside `command_loop_1'. Any non-local
             // result unwinds the unfinished command (so post-command hooks and
@@ -1083,10 +1083,9 @@ impl CommandLoopHost for Context {
                         .unwrap_or(apfp_prev_modiff)
                         != apfp_prev_modiff;
                     self.adjust_point_for_property(apfp_last_pt, modified)?;
-                    // Re-align the selected window with the adjusted point.
-                    sync_current_buffer_to_selected_window(self);
                 }
             }
+            sync_current_buffer_to_selected_window(self);
 
             // Reset this-original-command for the next iteration so
             // a fresh command starts the cycle clean (mirroring
@@ -1497,17 +1496,22 @@ pub fn recursive_edit(ctx: &mut Context) -> Result<(), String> {
 /// (the GNU `command_loop_1` `set_buffer_internal` step).  The state is
 /// eval-owned; the behaviour stays in the core command layer (stage-4 N17).
 fn sync_current_buffer_to_selected_window(eval: &mut crate::emacs_core::eval::Context) {
-    let Some(frame_id) = eval.frame_manager().selected_frame().map(|frame| frame.id) else {
+    let Some(frame_id) = remember_selected_window_point(eval) else {
         return;
     };
-    {
-        let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
-        crate::emacs_core::window_cmds::remember_selected_window_point_in_state(
-            frames,
-            &mut buffers,
-            frame_id,
-        );
-    }
     crate::emacs_core::window_cmds::select_selected_window_buffer(eval, frame_id);
     let _ = eval.sync_current_buffer_runtime_state();
+}
+
+fn remember_selected_window_point(
+    eval: &mut crate::emacs_core::eval::Context,
+) -> Option<crate::window::FrameId> {
+    let frame_id = eval.frame_manager().selected_frame()?.id;
+    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+    crate::emacs_core::window_cmds::remember_selected_window_point_in_state(
+        frames,
+        &mut buffers,
+        frame_id,
+    );
+    Some(frame_id)
 }
