@@ -5935,6 +5935,21 @@ pub fn record_buffer_in_state(
     Ok(Value::NIL)
 }
 
+fn record_selected_buffer(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    fid: FrameId,
+) -> Result<(), Flow> {
+    let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+    let Some((_, buffer)) = selected_window_buffer_state_in_frame(frames, fid) else {
+        return Ok(());
+    };
+    record_buffer_in_state(frames, &mut buffers, buffer, fid)?;
+    if !buffers.buffer_hooks_inhibited(buffer) {
+        neovm_eval::emacs_core::builtins::run_buffer_list_update_hook(eval)?;
+    }
+    Ok(())
+}
+
 /// `(select-window WINDOW &optional NORECORD)` -> WINDOW.
 #[doc(hidden)]
 pub fn builtin_select_window(
@@ -10935,6 +10950,10 @@ pub(crate) fn delete_frame_owned(
                 let _ = eval.frame_manager_mut().note_window_selected(selected_wid);
             }
             select_selected_window_buffer(eval, replacement);
+            record_selected_buffer(eval, replacement)?;
+            if eval.frame_manager().get(fid).is_none() {
+                return Ok(Value::NIL);
+            }
         }
     } else if let Some(selected) = selected_frame_before_delete {
         eval.move_minibuffers_onto_frame(fid, selected, true);

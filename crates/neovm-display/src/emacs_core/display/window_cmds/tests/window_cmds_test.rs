@@ -4862,6 +4862,36 @@ fn delete_frame_uses_mru_only_for_the_mru_symbol() {
 }
 
 #[test]
+fn deleting_the_selected_frame_records_the_buffer_that_gets_selected() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let [one, two] = ["one", "two"].map(|name| ev.edit.buffers.create_buffer(name));
+    ev.edit.buffers.set_current(one);
+    for (variable, name, buffer) in [("test-a", "a", one), ("test-f", "f", two)] {
+        let frame = ev.frame_manager_mut().create_frame(name, 800, 600, buffer);
+        ev.obarray_mut()
+            .set_symbol_value(variable, Value::make_frame(frame.0));
+    }
+    let form = r##"
+(let (log)
+  (select-frame test-a)
+  (select-frame test-f)
+  (let ((buffer-list-update-hook
+         (list (lambda ()
+                 (setq log (cons (list (eq (selected-frame) test-a)
+                                       (buffer-name)
+                                       (and (frame-live-p test-f) t))
+                                 log))))))
+    (delete-frame test-f))
+  (list log (buffer-name)))
+"##;
+    assert_eq!(
+        format_eval_result(&ev.eval_str(form)),
+        "OK (((t \"one\" t)) \"one\")"
+    );
+}
+
+#[test]
 fn delete_frame_errors_on_sole_frame_without_force() {
     crate::test_utils::init_test_tracing();
     let result = eval_one_with_frame(
