@@ -2570,3 +2570,21 @@ fn iso_2022_keeps_a_character_in_the_charset_it_came_from() {
          \"aE$AHU(&E(B\nz~E$BF|F|E$@F|E$BF|K\\\\E(B\n\") (t t t))"
     );
 }
+
+/// Nothing disappears from a text that HZ cannot express, or from a file that
+/// is not quite HZ.
+#[test]
+fn chinese_hz_keeps_what_it_cannot_express() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(list (mapcar (lambda (text) (encode-coding-string text 'chinese-hz-unix))
+                   '("é가\n😀中" "a~}中\377~"))
+           (mapcar (lambda (bytes)
+                     (substring-no-properties (decode-coding-string bytes 'chinese-hz-unix)))
+                   '("a~}b~~~{VP~}" "~{VP\nabcd~}" "\303\251~{VPND")))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((\"~{(&~}\\\\uAC00\n\\\\U0001F600~{VP~}\" \"a~~}~{VP~}\\\\U003FFFFF~~\") \
+         (\"a~}b~中\" \"中\nabcd~}\" \"é中文\"))"
+    );
+}

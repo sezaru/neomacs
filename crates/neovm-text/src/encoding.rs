@@ -4282,42 +4282,29 @@ fn chinese_hz_charset<H: TextHost>(ctx: &H, coding: RuntimeCodingSystem) -> Opti
 }
 
 /// Encode `s` as HZ-GB-2312 (RFC 1843): ASCII by default, `~{` switches to
-/// GB2312 (7-bit GL bytes), `~}` back, `~` doubled to `~~`.
-fn encode_via_hz(
-    s: &neovm_value::heap_types::LispString,
-    gb2312: SymId,
-    default_char: Option<u32>,
-) -> Vec<u8> {
-    let dc = default_char.unwrap_or(0x20);
-    let fallback_byte = if dc < 0x80 { dc as u8 } else { b' ' };
+/// GB2312 (7-bit GL bytes), `~}` back, `~` doubled to `~~`.  The number of a
+/// character that it cannot express is written out, as `encode-hz-region`
+/// does.
+fn encode_via_hz(s: &neovm_value::heap_types::LispString, gb2312: SymId) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.sbytes());
     let mut in_gb = false;
     for code in coding_source_codepoints(s) {
-        if code < 0x80 {
-            if in_gb {
-                out.extend_from_slice(b"~}");
-                in_gb = false;
+        let gb_code = (code >= 0x80)
+            .then(|| crate::emacs_core::charset::charset_encode_char(gb2312, i64::from(code)))
+            .flatten();
+        if in_gb != gb_code.is_some() {
+            in_gb = !in_gb;
+            out.extend_from_slice(if in_gb { b"~{" } else { b"~}" });
+        }
+        match (gb_code, code) {
+            (Some(gb_code), _) => {
+                out.push(((gb_code >> 8) & 0x7F) as u8);
+                out.push((gb_code & 0x7F) as u8);
             }
-            if code == u32::from(b'~') {
-                out.extend_from_slice(b"~~");
-            } else {
-                out.push(code as u8);
-            }
-        } else if let Some(gbcode) =
-            crate::emacs_core::charset::charset_encode_char(gb2312, i64::from(code))
-        {
-            if !in_gb {
-                out.extend_from_slice(b"~{");
-                in_gb = true;
-            }
-            out.push(((gbcode >> 8) & 0x7F) as u8);
-            out.push((gbcode & 0x7F) as u8);
-        } else {
-            if in_gb {
-                out.extend_from_slice(b"~}");
-                in_gb = false;
-            }
-            out.push(fallback_byte);
+            (None, 0x7E) => out.extend_from_slice(b"~~"),
+            (None, 0..0x80) => out.push(code as u8),
+            (None, 0x80..0x1_0000) => out.extend_from_slice(format!("\\u{code:04X}").as_bytes()),
+            (None, _) => out.extend_from_slice(format!("\\U{code:08X}").as_bytes()),
         }
     }
     if in_gb {
@@ -4326,54 +4313,40 @@ fn encode_via_hz(
     out
 }
 
-/// Decode HZ-GB-2312 to Emacs internal bytes.
+/// Decode HZ-GB-2312 to Emacs internal bytes as `decode-hz-region` does: the
+/// text is UTF-8, `~{` starts pairs of GB2312 that end at whatever is no pair,
+/// and a `~` without a meaning stays.
 fn decode_via_hz(bytes: &[u8], gb2312: SymId) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
+    let text = decode_utf8_to_emacs_bytes(bytes);
+    let mut out = Vec::with_capacity(text.len());
     let mut buf = [0u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
-    let mut emit = |code: u32, out: &mut Vec<u8>| {
-        let n = neovm_value::emacs_char::char_string(code, &mut buf);
-        out.extend_from_slice(&buf[..n]);
-    };
-    let mut in_gb = false;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'~' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'{' => {
-                    in_gb = true;
-                    i += 2;
-                    continue;
+    let mut rest = text.as_slice();
+    while let Some(tilde) = rest.iter().position(|byte| *byte == b'~') {
+        out.extend_from_slice(&rest[..tilde]);
+        rest = &rest[tilde + 1..];
+        match rest {
+            [b'{', pairs @ ..] => {
+                rest = pairs;
+                while let [first @ 0x21..=0x7D, second @ 0x21..=0x7E, after @ ..] = rest
+                    && let Some(ch) = crate::emacs_core::charset::charset_decode_char(
+                        gb2312,
+                        i64::from(*first) << 8 | i64::from(*second),
+                    )
+                {
+                    let length = neovm_value::emacs_char::char_string(ch as u32, &mut buf);
+                    out.extend_from_slice(&buf[..length]);
+                    rest = after;
                 }
-                b'}' => {
-                    in_gb = false;
-                    i += 2;
-                    continue;
-                }
-                b'~' => {
-                    emit(u32::from(b'~'), &mut out);
-                    i += 2;
-                    continue;
-                }
-                _ => {}
+                rest = rest.strip_prefix(b"~}").unwrap_or(rest);
             }
-        }
-        if in_gb && (0x21..0x7F).contains(&b) && i + 1 < bytes.len() {
-            let code = (i64::from(b) << 8) | i64::from(bytes[i + 1]);
-            if let Some(ch) = crate::emacs_core::charset::charset_decode_char(gb2312, code) {
-                emit(ch as u32, &mut out);
-                i += 2;
-                continue;
+            [b'~', after @ ..] => {
+                out.push(b'~');
+                rest = after;
             }
+            _ => out.push(b'~'),
         }
-        let code = if b < 0x80 {
-            u32::from(b)
-        } else {
-            neovm_value::emacs_char::unibyte_to_char(b)
-        };
-        emit(code, &mut out);
-        i += 1;
     }
+    out.extend_from_slice(rest);
     out
 }
 
@@ -7941,7 +7914,7 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
                     neovm_value::heap_types::LispString::from_unibyte(bytes),
                 ))
             } else if let Some(gb2312) = codecs.hz {
-                let bytes = encode_via_hz(source_string(), gb2312, default_char);
+                let bytes = encode_via_hz(source_string(), gb2312);
                 Ok(Value::heap_string(
                     neovm_value::heap_types::LispString::from_unibyte(bytes),
                 ))
@@ -8436,7 +8409,7 @@ impl PureFileNameCodec {
         if let Some(imap) = self.utf7 {
             encode_via_utf7(source, imap)
         } else if let Some(gb2312) = self.hz {
-            encode_via_hz(source, gb2312, default_char)
+            encode_via_hz(source, gb2312)
         } else if self.emacs_mule {
             encode_via_emacs_mule(source, default_char)
         } else if self.no_conv_multibyte || self.custom_utf8_plain {
