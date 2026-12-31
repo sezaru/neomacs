@@ -1,7 +1,10 @@
 //! `dbus-message-internal` — GNU `Fdbus_message_internal`.
 
+use std::ffi::CString;
+
 use dbus::Message;
 use dbus::arg::IterAppend;
+use dbus::strings::{BusName, ErrorName};
 
 use neovm_eval::emacs_core::eval::Context;
 use neovm_value::error::{Flow, LispCondition, expect_min_args, signal};
@@ -100,7 +103,19 @@ pub(super) fn message_internal(ctx: &mut Context, args: &[Value]) -> Result<Valu
         return Ok(Value::T);
     }
 
-    let mut message = build_message(mtype, service, path, interface, member, serial, error_name)?;
+    // The text of an error is a part of its creation.
+    let mut error_text = None;
+    if mtype == 3 {
+        let typed = usize::from(args.get(count) == Some(&Value::keyword_by_name(":string")));
+        if let Some(text) = args.get(count + typed).and_then(|text| text.as_utf8_str()) {
+            error_text = Some(text.to_owned());
+            count += typed + 1;
+        }
+    }
+
+    let mut message = build_message(
+        mtype, service, path, interface, member, serial, error_name, error_text,
+    )?;
 
     while count + 1 < args.len()
         && (args[count] == Value::keyword_by_name(":timeout")
@@ -155,6 +170,7 @@ pub(super) fn message_internal(ctx: &mut Context, args: &[Value]) -> Result<Valu
     Ok(key_lisp)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_message(
     mtype: i64,
     service: Value,
@@ -163,6 +179,7 @@ fn build_message(
     member: Value,
     serial: u32,
     error_name: Value,
+    error_text: Option<String>,
 ) -> Result<Message, Flow> {
     let dest = optional_string(service)?;
     let message = match mtype {
@@ -180,22 +197,38 @@ fn build_message(
                 require_string(member)?,
             )
             .map_err(|err| dbus_error(&err))?;
-            if let Some(dest) = dest.as_deref() {
-                signal.set_destination(Some(dest.into()));
-            }
+            signal.set_destination(bus_name(dest)?);
             signal
         }
         2 | 3 => {
-            // The dbus crate only builds replies from an original method-call
-            // message. GNU sets reply serial on a fresh buffer. Method-return
-            // / error from Lisp is used when Emacs is a D-Bus service; the
-            // client path (fcitx5, notifications) is method-call + signal.
-            let _ = (serial, error_name, dest);
-            return Err(dbus_error("Unable to create a return message"));
+            let unable = || dbus_error("Unable to create a return message");
+            if serial == 0 {
+                return Err(unable());
+            }
+            // libdbus makes a reply only out of the call that it answers.
+            let mut call = Message::new_method_call("a.a", "/", "a.a", "a")
+                .map_err(|error| dbus_error(&error))?;
+            call.set_serial(serial);
+            let mut reply = if mtype == 2 {
+                call.method_return()
+            } else {
+                let name = ErrorName::new(require_string(error_name)?)
+                    .map_err(|error| dbus_error(&error))?;
+                let text = CString::new(error_text.unwrap_or_default()).map_err(|_| unable())?;
+                call.error(&name, &text)
+            };
+            reply.set_destination(bus_name(dest)?);
+            reply
         }
         _ => return Err(dbus_error("Invalid message type")),
     };
     Ok(message)
+}
+
+fn bus_name(name: Option<String>) -> Result<Option<BusName<'static>>, Flow> {
+    name.map(BusName::new)
+        .transpose()
+        .map_err(|error| dbus_error(&error))
 }
 
 fn require_string(value: Value) -> Result<String, Flow> {
