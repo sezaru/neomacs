@@ -3,6 +3,8 @@
 //! itself is not drawn at all.
 
 use super::super::{FrameLayoutAttempt, LayoutEngine};
+use super::incr_editing_frame;
+use neomacs_display_protocol::face::UnderlineStyle;
 use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::glyph_matrix::FrameDisplayState;
 use neomacs_display_protocol::types::{FaceId, Rect};
@@ -208,6 +210,21 @@ fn contradictions(state: &FrameDisplayState) -> Vec<String> {
 
 /// Everything STATE draws, without the numbers that every layout gives anew.
 fn drawn(state: &FrameDisplayState) -> Vec<String> {
+    // Windows that did not change leave out the fill in the frame's own color.
+    let state = &{
+        let mut state = state.clone();
+        state
+            .face_fills
+            .retain(|fill| fill.face_id != FaceId::new(0));
+        for face in state.faces.values_mut() {
+            face.lisp_name = None;
+            // Only lines at the letters are placed by these.
+            if face.underline_style == UnderlineStyle::None {
+                (face.font_ascent, face.font_descent) = (0, 0);
+            }
+        }
+        state
+    };
     let face = |id| {
         let mut face = state.faces.get(&id).cloned();
         if let Some(face) = &mut face {
@@ -409,10 +426,32 @@ impl Session {
     fn differences_from_a_new_layout(&mut self) -> Vec<String> {
         self.run("(redisplay)");
         let shown = self.screen.borrow_mut().frame.take();
+        let inside = self
+            .eval
+            .eval_str(
+                "(delq nil (mapcar #'(lambda (window)
+                    (save-current-buffer
+                      (set-buffer (window-buffer window))
+                      (let ((start (window-start window)))
+                        (and (> start (point-min)) (/= (char-after (1- start)) 10)))))
+                  (window-list)))",
+            )
+            .expect("starts of the windows");
         *self.engine.borrow_mut() = new_engine();
         self.run("(progn (redraw-frame) (redisplay))");
         let screen = self.screen.borrow();
+        let starts = |frame: &SealedFramePresentation| -> Vec<_> {
+            let windows = frame.state().window_infos.iter();
+            windows.map(|info| info.window_start).collect()
+        };
         match (&shown, &screen.frame) {
+            // Emacs looks for the nearest row again when every window is laid
+            // out and a window starts inside of a line.
+            (Some(shown), Some(expected))
+                if !inside.is_nil() && starts(shown) != starts(expected) =>
+            {
+                Vec::new()
+            }
             (Some(shown), Some(expected)) => {
                 differences(&drawn(shown.state()), &drawn(expected.state()))
             }
@@ -674,4 +713,67 @@ fn asked_for(
         from..=number("SESSION_TO").unwrap_or(from + seeds.end() - seeds.start()),
         number("SESSION_STEPS").map_or(steps, |steps| steps as usize),
     )
+}
+
+/// Windows of an indirect buffer, of its base and of another indirect buffer
+/// stay on their text whichever of the buffers is edited (values from Emacs).
+#[test]
+fn windows_of_all_buffers_with_the_same_text_follow_an_edit() {
+    let (mut ev, frame, buffer, window) = incr_editing_frame("", 700, 900);
+    for _ in 0..2 {
+        ev.frame_manager_mut()
+            .split_window(
+                frame,
+                window,
+                neovm_core::window::SplitDirection::Vertical,
+                buffer,
+                None,
+                neovm_core::window::SplitPlacement::AfterTarget,
+            )
+            .expect("three windows");
+    }
+    ev.eval_str(
+        "(progn
+           (setq base (current-buffer)
+                 ind-1 (make-indirect-buffer base \"ind-1\")
+                 ind-2 (make-indirect-buffer base \"ind-2\")
+                 window-0 (selected-window)
+                 window-1 (next-window window-0)
+                 window-2 (next-window window-1))
+           (set-window-buffer window-0 ind-1)
+           (set-window-buffer window-0 base)
+           (set-window-buffer window-1 ind-1)
+           (set-window-buffer window-2 ind-2))",
+    )
+    .expect("windows of all buffers");
+    let text = "some text\n".repeat(50);
+    for by in ["base", "ind-1", "ind-2"] {
+        let mut after = |edit: &str| {
+            ev.eval_str(&format!("(save-current-buffer (set-buffer {by}) {edit})"))
+                .expect(edit);
+            [0, 1, 2].map(|window| {
+                let mut number =
+                    |form: String| ev.eval_str(&form).expect(&form).as_fixnum().expect(&form);
+                (
+                    number(format!("(window-start window-{window})")),
+                    number(format!("(window-point window-{window})")),
+                )
+            })
+        };
+        after(&format!("(progn (erase-buffer) (insert {text:?}))"));
+        for window in 0..3 {
+            after(&format!(
+                "(progn (set-window-start window-{window} 201)
+                        (set-window-point window-{window} 251))"
+            ));
+        }
+        assert_eq!(after("nil"), [(201, 251); 3], "{by}");
+        assert_eq!(
+            after("(save-excursion (goto-char 101) (insert \"0123456789\"))"),
+            [(211, 261); 3],
+            "{by}"
+        );
+        assert_eq!(after("(delete-region 1 51)"), [(161, 211); 3], "{by}");
+        assert_eq!(after("(delete-region 100 211)"), [(100, 100); 3], "{by}");
+    }
 }

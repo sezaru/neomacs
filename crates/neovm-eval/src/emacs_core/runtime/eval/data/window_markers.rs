@@ -318,15 +318,19 @@ pub fn set_window_old_point_with_marker(
 /// reflect the auto-adjusted marker positions. Only windows whose buffer
 /// matches `edited_buffer_id` need updating.
 pub fn sync_window_positions_from_markers(frame: &mut Frame, edited_buffer_id: BufferId) {
+    sync_leaves(frame, &|buffer_id| buffer_id == edited_buffer_id);
+}
+
+fn sync_leaves(frame: &mut Frame, was_edited: &impl Fn(BufferId) -> bool) {
     frame
         .tree_mut()
-        .for_each_leaf_mut(|leaf| sync_leaf(leaf, edited_buffer_id));
+        .for_each_leaf_mut(|leaf| sync_leaf(leaf, was_edited));
     if let Some(ref mut mini) = frame.minibuffer_leaf {
-        sync_leaf(mini, edited_buffer_id);
+        sync_leaf(mini, was_edited);
     }
 }
 
-fn sync_leaf(window: &mut Window, edited_buffer_id: BufferId) {
+fn sync_leaf(window: &mut Window, was_edited: &impl Fn(BufferId) -> bool) {
     let Window::Leaf {
         buffer_id,
         window_start,
@@ -339,7 +343,7 @@ fn sync_leaf(window: &mut Window, edited_buffer_id: BufferId) {
         return;
     };
 
-    if *buffer_id != edited_buffer_id {
+    if !was_edited(*buffer_id) {
         return;
     }
     let Some(markers) = position_markers.attached() else {
@@ -458,6 +462,25 @@ pub fn attach_frame_window_position_markers(bm: &mut BufferManagerMut<'_>, frame
     });
     if let Some(minibuffer) = frame.minibuffer_leaf.as_mut() {
         attach_window_position_markers(bm, minibuffer);
+    }
+}
+
+/// Sync every window that shows the text of the edited buffer, which its base
+/// buffer and the indirect buffers of that have in common.
+pub fn sync_all_frames_for_text(
+    frames: &mut FrameManager,
+    buffers: &BufferManager,
+    edited_buffer_id: BufferId,
+) {
+    let shared_root = buffers
+        .any_indirect_buffers()
+        .then(|| buffers.shared_text_root_id(edited_buffer_id))
+        .flatten();
+    for frame in frames.frames_mut() {
+        sync_leaves(frame, &|buffer_id| {
+            buffer_id == edited_buffer_id
+                || (shared_root.is_some() && buffers.shared_text_root_id(buffer_id) == shared_root)
+        });
     }
 }
 

@@ -609,8 +609,9 @@ impl EditHost for Context {
         // their markers.  The split carried only the free functions, so the
         // old `Context::sync_window_positions` path now names this trait
         // method itself and must not be kept.
-        crate::emacs_core::eval::data::window_markers::sync_all_frames_for_buffer(
-            self.frame_manager_mut(),
+        crate::emacs_core::eval::data::window_markers::sync_all_frames_for_text(
+            &mut self.frames,
+            &self.edit.buffers,
             buffer,
         )
     }
