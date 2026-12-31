@@ -175,8 +175,9 @@ impl RenderApp {
             &mut self.debug_surface_readback_frames_remaining,
         );
 
-        {
-            let primary = self.frame_windows.primary_window_mut().unwrap();
+        // The first frame can be closed long before a device is lost. The
+        // window of another frame only chooses the adapter then.
+        let primary = self.frame_windows.primary_window_mut().map(|primary| {
             if let FrameLifecycle::Pending {
                 width: pw,
                 height: ph,
@@ -188,20 +189,14 @@ impl RenderApp {
                 *ph = phys.height;
                 *sf = effective_scale;
             }
-        }
-
-        let (pending_width, pending_height) = self
-            .frame_windows
-            .primary_window()
-            .unwrap()
-            .lifecycle
-            .native_size();
-        let pending_scale_factor = self
-            .frame_windows
-            .primary_window()
-            .unwrap()
-            .lifecycle
-            .scale_factor();
+            (
+                primary.lifecycle.native_size(),
+                primary.lifecycle.scale_factor(),
+            )
+        });
+        let has_primary = primary.is_some();
+        let ((pending_width, pending_height), pending_scale_factor) =
+            primary.unwrap_or(((phys.width, phys.height), effective_scale));
 
         let config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
@@ -214,11 +209,13 @@ impl RenderApp {
             view_formats: vec![],
             desired_maximum_frame_latency: crate::presentation::pacing::MAXIMUM_FRAME_LATENCY,
         };
-        // SAFETY: this surface and device share the renderer instance; configure follows immediately.
-        unsafe {
-            neomacs_renderer_wgpu::native_presentation::prepare_surface(&device, &surface);
+        if has_primary {
+            // SAFETY: this surface and device share the renderer instance; configure follows immediately.
+            unsafe {
+                neomacs_renderer_wgpu::native_presentation::prepare_surface(&device, &surface);
+            }
+            surface.configure(&device, &config);
         }
-        surface.configure(&device, &config);
 
         let image_decoder = self.comms.image_decoder.take().unwrap_or_default();
         #[cfg(feature = "video")]
@@ -276,40 +273,47 @@ impl RenderApp {
             self.flush_video_failures();
         }
 
-        self.frame_windows
-            .populate_primary_native(GuiFrameNativeWindowState {
-                window_chrome: self
-                    .pending_primary_window_chrome
-                    .take()
-                    .unwrap_or_default(),
-                content_insets: Default::default(),
-                // `populate_primary_native` preserves the existing guard across
-                // GPU recovery when reusing the same HWND, or applies a fresh
-                // guard for a newly realized window.
-                #[cfg(target_os = "windows")]
-                windows_taskbar_identity: None,
-                window,
-                surface,
-                surface_generation: super::frame_windows::next_surface_generation(),
-                surface_backend: adapter_info.backend,
-                surface_config: config,
-                surface_config_sync: super::frame_windows::SurfaceConfigSync::Configured,
-                width: pending_width,
-                height: pending_height,
-                scale_factor: pending_scale_factor,
-                chrome: {
-                    let primary = self.frame_windows.primary_window().unwrap();
-                    primary.lifecycle.chrome().clone()
-                },
-                last_reported_outer_position: None,
-                last_reported_fullscreen: None,
-                last_reported_frame_insets: None,
-                last_swapchain_background: None,
-                resize_tracker: super::frame_windows::NativeResizeTracker::default(),
-                move_gate: super::frame_windows::ProgrammaticMoveGate::host_default(),
-                #[cfg(target_os = "macos")]
-                macos_tool_bar: None,
-            });
+        if has_primary {
+            let chrome = self
+                .frame_windows
+                .primary_window()
+                .map(|primary| primary.lifecycle.chrome().clone())
+                .unwrap_or_default();
+            self.frame_windows
+                .populate_primary_native(GuiFrameNativeWindowState {
+                    window_chrome: self
+                        .pending_primary_window_chrome
+                        .take()
+                        .unwrap_or_default(),
+                    content_insets: Default::default(),
+                    // `populate_primary_native` preserves the existing guard across
+                    // GPU recovery when reusing the same HWND, or applies a fresh
+                    // guard for a newly realized window.
+                    #[cfg(target_os = "windows")]
+                    windows_taskbar_identity: None,
+                    window,
+                    surface,
+                    surface_generation: super::frame_windows::next_surface_generation(),
+                    surface_backend: adapter_info.backend,
+                    surface_config: config,
+                    surface_config_sync: super::frame_windows::SurfaceConfigSync::Configured,
+                    width: pending_width,
+                    height: pending_height,
+                    scale_factor: pending_scale_factor,
+                    chrome,
+                    last_reported_outer_position: None,
+                    last_reported_fullscreen: None,
+                    last_reported_frame_insets: None,
+                    last_swapchain_background: None,
+                    resize_tracker: super::frame_windows::NativeResizeTracker::default(),
+                    move_gate: super::frame_windows::ProgrammaticMoveGate::host_default(),
+                    #[cfg(target_os = "macos")]
+                    macos_tool_bar: None,
+                });
+        } else {
+            // The window gets another surface with those of the other frames.
+            drop(surface);
+        }
 
         // Pull any commands already queued during async GPU startup into
         // `startup_commands` in FIFO order so we know whether Lisp already
@@ -382,11 +386,11 @@ impl RenderApp {
         // native window, and `process_commands()` runs immediately next on
         // this tick. Wake any startup resize or cache waiters now.
         self.image_metadata.mark_renderer_ready();
-        self.frame_windows
-            .primary_window_mut()
-            .unwrap()
-            .render
-            .populate_glyph_atlas(&device, pending_scale_factor);
+        if let Some(primary) = self.frame_windows.primary_window_mut() {
+            primary
+                .render
+                .populate_glyph_atlas(&device, pending_scale_factor);
+        }
         self.install_backend_profile(backend_profile);
 
         self.synchronize_toolbar_resources();
@@ -435,7 +439,11 @@ impl RenderApp {
     /// blank for a moment while the native video system reopens its retained
     /// GPU-independent recovery manifests; other media is re-resolved after
     /// `InputEvent::DisplayReset`.
-    pub(super) fn recover_from_device_loss(&mut self, event_loop: &dyn ActiveEventLoop) {
+    pub(super) fn recover_from_device_loss(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window: Arc<dyn Window>,
+    ) {
         tracing::error!(
             "wgpu device lost — rebuilding GPU state and asking the evaluator to re-resolve media"
         );
@@ -491,23 +499,13 @@ impl RenderApp {
             }
         }
 
-        let Some(primary_window) = self
-            .frame_windows
-            .primary_window()
-            .and_then(|window_state| window_state.window())
-            .cloned()
-        else {
-            tracing::error!("device-loss recovery: no active primary window, cannot rebuild wgpu");
-            return;
-        };
-
         // New instance/adapter/device/queue + primary surface + renderer;
         // also re-registers the device-lost callback and repopulates the
         // primary glyph atlas (cleared above). populate_primary_native is
         // replace-safe: it re-keys the same winit window id and preserves
         // the Active lifecycle's IME/mouse state.
         self.startup_adapter_exhausted = false;
-        self.init_wgpu(event_loop, primary_window);
+        self.init_wgpu(event_loop, window);
 
         if self.gpu.is_none() {
             if self.startup_adapter_exhausted {

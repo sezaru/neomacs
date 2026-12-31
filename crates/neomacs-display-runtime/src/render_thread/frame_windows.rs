@@ -4317,6 +4317,16 @@ impl GuiFrameWindowManager {
         self.windows.get(&self.primary_frame_key())
     }
 
+    /// The window that a new GPU device is chosen for: that of the first
+    /// frame, or of any other one after the first was closed.
+    pub(super) fn window_for_gpu_setup(&self) -> Option<Arc<dyn Window>> {
+        match self.primary_window() {
+            Some(primary) => primary.window(),
+            None => self.windows.values().find_map(|state| state.window()),
+        }
+        .cloned()
+    }
+
     pub(super) fn primary_window_mut(&mut self) -> Option<&mut GuiFrameWindowState> {
         self.windows.get_mut(&self.primary_frame_key())
     }

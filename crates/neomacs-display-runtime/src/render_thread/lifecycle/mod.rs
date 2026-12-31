@@ -601,15 +601,18 @@ impl RenderApp {
         // latched by the wgpu device-lost callback, by a streak of
         // consecutive surface-Lost acquisitions, or by the debug simulation
         // command. Rebuild the whole GPU stack before doing anything else
-        // with it.
-        if self.device_lost.take() {
+        // with it. Without a window nothing is on the screen, and the next
+        // one brings the new device.
+        if let Some(window) = self.frame_windows.window_for_gpu_setup()
+            && self.device_lost.take()
+        {
             self.note_pre_present_adapter_failure();
             self.comms.tooltip_context.invalidate();
             self.tooltips.shutdown();
             self.menus.cancel();
             self.menus.shutdown();
             self.monitor_refresh_gate.mark_dirty();
-            self.recover_from_device_loss(event_loop);
+            self.recover_from_device_loss(event_loop, window);
         }
         let windows_display_changed =
             super::native_size_move::take_windows_display_change_pending();
