@@ -4478,7 +4478,12 @@ fn a_finished_key_sequence_stays_in_the_echo_area() {
             Some("Go:  a b"),
         ),
         ("typed fast", KeyEchoState::Inactive, Value::fixnum(1), None),
-        ("without an echo", echoing(), Value::fixnum(0), None),
+        (
+            "echoed before `echo-keystrokes` was 0",
+            echoing(),
+            Value::fixnum(0),
+            Some("a b"),
+        ),
     ] {
         ev.set_current_message(None);
         ev.assign("echo-keystrokes", echo_keystrokes);
@@ -4523,6 +4528,105 @@ fn a_nested_command_loop_does_not_go_on_with_the_key_echo() {
     ev.refresh_immediate_key_echo().expect("an echo");
     let shown = ev.eval_str("neo-shown").expect("messages");
     assert_eq!(crate::emacs_core::print_value(&shown), r#"("z")"#);
+}
+
+#[test]
+fn a_key_sequence_read_by_lisp_starts_with_its_prompt_or_the_echo_before_it() {
+    use crate::emacs_core::eval::data::command_loop::KeyEchoState;
+    use crate::emacs_core::eval::keyboard::{InputEvent, KeyEvent};
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let global_map = ev
+        .eval_str("(let ((map (make-sparse-keymap))) (define-key map \"ab\" 'ignore) map)")
+        .expect("a keymap");
+    install_global_map_for_test(&mut ev, global_map);
+    ev.eval_str(
+        "(progn (setq noninteractive nil echo-keystrokes-help nil neo-shown nil)
+                (setq set-message-function
+                      (lambda (text)
+                        (if (string-match \"a\" text) nil (setq neo-shown (cons text neo-shown)))
+                        nil)))",
+    )
+    .expect("a function that sees the messages before the first key");
+    ev.init_input_system();
+    let echoing = |prompt: Option<&str>| KeyEchoState::Immediate {
+        prompt: prompt.map(neovm_value::heap_types::LispString::from_utf8),
+    };
+    for (before, echo, prompt, echo_keystrokes, waiting, last) in [
+        (
+            "f5 1",
+            echoing(None),
+            Value::NIL,
+            1,
+            Some("f5 1-"),
+            Some("a b"),
+        ),
+        ("f5 1-", echoing(None), Value::NIL, 1, None, Some("a b")),
+        (
+            "f5 1",
+            echoing(None),
+            Value::NIL,
+            0,
+            Some("f5 1-"),
+            Some("a b"),
+        ),
+        (
+            "f5 1",
+            echoing(None),
+            Value::string(""),
+            1,
+            None,
+            Some("a b"),
+        ),
+        ("f5 1", echoing(None), Value::string(""), 0, None, None),
+        (
+            "f5 1",
+            echoing(None),
+            Value::string("Go: "),
+            1,
+            Some("Go: "),
+            Some("Go:  a b"),
+        ),
+        (
+            "f5 1",
+            echoing(None),
+            Value::string("Go: "),
+            0,
+            Some("Go: "),
+            None,
+        ),
+        (
+            "Go:  c",
+            echoing(Some("Go: ")),
+            Value::NIL,
+            1,
+            Some("Go:  c-"),
+            Some("Go:  a b"),
+        ),
+    ] {
+        let name = format!("{before} {prompt:?} {echo_keystrokes}");
+        ev.assign("echo-keystrokes", Value::fixnum(echo_keystrokes));
+        ev.set_current_message(Some(neovm_value::heap_types::LispString::from_utf8(before)));
+        neovm_eval::test_support::authority::set_key_echo_state_for_test(&mut ev, echo);
+        ev.assign("neo-shown", Value::NIL);
+        for key in ['a', 'b'] {
+            ev.command_loop_mut()
+                .keyboard
+                .pending_input_events
+                .push_back(InputEvent::key_press(KeyEvent::char(key)));
+        }
+        let (keys, _) = ev
+            .read_key_sequence_with_options(
+                neovm_value::system_vocab::input::ReadKeySequenceOptions::new(
+                    prompt, false, false, false,
+                ),
+            )
+            .expect("a key sequence");
+        assert_eq!(keys.len(), 2, "{name}");
+        let shown = ev.eval_str("(car neo-shown)").expect("messages");
+        assert_eq!(shown, waiting.map_or(Value::NIL, Value::string), "{name}");
+        assert_eq!(ev.current_message_text(), last.map(str::to_owned), "{name}");
+    }
 }
 
 /// GNU `read_key_sequence` stops at the end of a macro iteration even
@@ -26537,6 +26641,32 @@ fn command_loop_error_uses_buffer_local_command_error_function() {
             Value::NIL,
         ]),
         "GNU cmd_error must dispatch through the current buffer's handler"
+    );
+}
+
+#[test]
+fn an_error_of_the_error_function_goes_to_top_level() {
+    crate::test_utils::init_test_tracing();
+    let (mut ev, global_map) = command_loop_error_test_context();
+    neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ev, false);
+    let _input = crate::host_input::HostInputPublisher::install(&mut ev);
+    ev.eval_str(
+        r#"(progn
+             (setq neo-errors nil)
+             (set (make-local-variable 'command-error-function)
+                  (lambda (data _context _caller)
+                    (setq neo-errors (cons (car (cdr data)) neo-errors))
+                    (signal 'error '("inner"))))
+             (fset 'neo-signaling-command
+                   (lambda () (interactive) (signal 'error '("outer")))))"#,
+    )
+    .expect("install the error function");
+
+    run_command_loop_error_commands(&mut ev, global_map, &[("f9", "neo-signaling-command")]);
+
+    assert_eq!(
+        ev.eval_symbol("neo-errors").expect("errors"),
+        Value::list(vec![Value::string("outer")])
     );
 }
 

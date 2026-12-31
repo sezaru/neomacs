@@ -73,6 +73,7 @@ pub(crate) trait CommandLoopHost {
     fn classify_command_loop_exit(&mut self, value: Value) -> Result<CommandLoopExit, Flow>;
     fn run_exit_wrapped_command_loop(&mut self, increment_depth: bool) -> EvalResult;
     fn command_loop_inner(&mut self) -> EvalResult;
+    fn to_top_level(&mut self, flow: Flow) -> Flow;
     fn command_loop_top_level_1(&mut self) -> EvalResult;
     fn trace_startup_state_enabled(&self) -> bool;
     fn log_startup_state(&self, phase: &str);
@@ -285,7 +286,10 @@ impl CommandLoopHost for Context {
             // immediately exit before the first redisplay. Match GNU and
             // always run command_loop_2 after top_level_1.
             let result = if outermost_command_loop {
-                match self.command_loop_top_level_1() {
+                match self
+                    .command_loop_top_level_1()
+                    .map_err(|flow| self.to_top_level(flow))
+                {
                     Ok(_) => self.command_loop_2(),
                     Err(ref flow)
                         if let Some(thrown) = flow.as_throw()
@@ -301,9 +305,13 @@ impl CommandLoopHost for Context {
                 self.command_loop_2()
             };
 
-            if outermost_command_loop {
+            let result = if outermost_command_loop {
+                let result = result.map_err(|flow| self.to_top_level(flow));
                 self.pop_condition_frame();
-            }
+                result
+            } else {
+                result
+            };
 
             match result {
                 // top-level throw → restart the loop
@@ -336,6 +344,20 @@ impl CommandLoopHost for Context {
                 }
             }
         }
+    }
+
+    /// What GNU makes of an error without a handler, such as one in
+    /// `command-error-function`: it goes to top level if there is one.
+    fn to_top_level(&mut self, flow: Flow) -> Flow {
+        let top_level = Value::symbol(&TOP_LEVEL_SYMBOL);
+        if !flow.is_signal()
+            || self.command_loop_noninteractive()
+            || self.shutdown_request().is_some()
+            || !self.has_active_catch(&top_level)
+        {
+            return flow;
+        }
+        Flow::throw_with_symbols(top_level, Value::T, self.symbol_mode())
     }
 
     fn command_loop_top_level_1(&mut self) -> EvalResult {
@@ -595,11 +617,14 @@ impl CommandLoopHost for Context {
                         .kboard
                         .take_kbd_macro_error_context();
                     let data = self.signal_error_data_value(&sig);
-                    self.report_command_error(
-                        data,
-                        &context,
-                        neovm_eval::emacs_core::eval::CommandErrorQuitPolicy::ResetTopLevel,
-                    )?;
+                    self.contain_panic_of_loop(|ctx| {
+                        ctx.report_command_error(
+                            data,
+                            &context,
+                            neovm_eval::emacs_core::eval::CommandErrorQuitPolicy::ResetTopLevel,
+                        )
+                    })
+                    .map_err(|flow| self.to_top_level(flow))?;
 
                     // GNU only ever shows the message; the log is this port's
                     // diagnostic, so it follows GNU's own ranking of signals

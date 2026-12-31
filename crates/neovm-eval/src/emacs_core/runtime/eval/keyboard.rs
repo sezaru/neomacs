@@ -4556,34 +4556,40 @@ impl crate::emacs_core::eval::Context {
             // the hint as well.
             message = message.concat(&help_event_echo_suffix());
         } else if decoration == KeyEchoDecoration::Start {
-            // GNU keyboard.c::echo_dash turns a pending prefix into a
-            // mini-prompt for the next key, then help.el appends the default
-            // keystroke-help hint when `echo-keystrokes-help' is enabled.
-            message = message.concat(&LispString::from_utf8("-"));
-            if self
-                .eval_symbol_by_id(ECHO_KEYSTROKES_HELP.id())
-                .unwrap_or(Value::NIL)
-                .is_truthy()
-            {
-                // GNU `echo_dash` delegates this decision to Lisp.  That
-                // function walks `help-event-list` (not merely `help-char`),
-                // rejects help keys shadowed by the pending binding, and adds
-                // the `help-key-binding` face.  `read-quoted-char` dynamically
-                // binds `help-char` to nil, so this is what selects <f1>.
-                let function = Value::symbol("help--append-keystrokes-help");
-                if self.function_value_is_callable(&function)
-                    && let Ok(appended) =
-                        self.funcall_general(function, vec![Value::heap_string(message.clone())])
-                    && let Some(appended) = appended.as_lisp_string()
-                {
-                    message = appended.clone();
-                } else if let Some(help_desc) = self.first_key_echo_help_description() {
-                    message =
-                        message.concat(&LispString::from_utf8(&format!(" ({help_desc} for help)")));
-                }
-            }
+            message = self.with_echo_dash(message);
         }
         Some(message)
+    }
+
+    /// GNU keyboard.c::echo_dash turns a pending prefix into a mini-prompt for
+    /// the next key, then help.el appends the default keystroke-help hint when
+    /// `echo-keystrokes-help' is enabled.
+    fn with_echo_dash(&mut self, echo: LispString) -> LispString {
+        let mut message = echo.concat(&LispString::from_utf8("-"));
+        if self.echoes_keystrokes_help() {
+            // GNU `echo_dash` delegates this decision to Lisp.  That
+            // function walks `help-event-list` (not merely `help-char`),
+            // rejects help keys shadowed by the pending binding, and adds
+            // the `help-key-binding` face.  `read-quoted-char` dynamically
+            // binds `help-char` to nil, so this is what selects <f1>.
+            let function = Value::symbol("help--append-keystrokes-help");
+            if self.function_value_is_callable(&function)
+                && let Ok(appended) =
+                    self.funcall_general(function, vec![Value::heap_string(message.clone())])
+                && let Some(appended) = appended.as_lisp_string()
+            {
+                message = appended.clone();
+            } else if let Some(help_desc) = self.first_key_echo_help_description() {
+                message =
+                    message.concat(&LispString::from_utf8(&format!(" ({help_desc} for help)")));
+            }
+        }
+        message
+    }
+
+    fn echoes_keystrokes_help(&self) -> bool {
+        self.eval_symbol_by_id(ECHO_KEYSTROKES_HELP.id())
+            .is_ok_and(|value| value.is_truthy())
     }
 
     /// Source-bootstrap fallback for contexts where `help.el` has not defined
@@ -4681,7 +4687,62 @@ impl crate::emacs_core::eval::Context {
             KeyEchoState::Immediate { prompt } => prompt.clone(),
         };
         let events = self.command_loop.read_command_keys().to_vec();
-        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Start)
+        if let Some(message) =
+            self.key_echo_message(prompt.as_ref(), &events, KeyEchoDecoration::Start)
+        {
+            return self.show_key_echo(message, prompt);
+        }
+        self.add_dash_to_key_echo(prompt)
+    }
+
+    /// A Lisp reader that starts a new key sequence goes on with the echo of
+    /// the keys before it until the first key of its own arrives.
+    fn add_dash_to_key_echo(
+        &mut self,
+        prompt: Option<LispString>,
+    ) -> Result<(), neovm_value::error::Flow> {
+        let Some(echo) = (*self.current_message).clone() else {
+            return Ok(());
+        };
+        if prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.schars() == echo.schars())
+        {
+            return Ok(());
+        }
+        let has_dash = match echo.as_bytes() {
+            [.., before, b'-'] => *before != b' ',
+            [.., b'p', b')'] => self.echoes_keystrokes_help(),
+            _ => false,
+        };
+        if has_dash {
+            return Ok(());
+        }
+        let echo = self.with_echo_dash(echo);
+        self.show_key_echo(echo, prompt)
+    }
+
+    /// The prompt of a key sequence takes the place of what was echoed before
+    /// it, also when it is empty. Without `echo-keystrokes` the keys that
+    /// follow are not echoed.
+    fn show_key_sequence_prompt(
+        &mut self,
+        prompt: LispString,
+    ) -> Result<(), neovm_value::error::Flow> {
+        if prompt.is_empty() {
+            self.clear_current_message()?;
+        } else {
+            crate::emacs_core::builtins::display_key_echo(self, prompt.clone())?;
+        }
+        if self
+            .lisp_echo_keystrokes_seconds()
+            .is_some_and(|seconds| seconds > 0.0)
+        {
+            self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate {
+                prompt: Some(prompt),
+            };
+        }
+        Ok(())
     }
 
     /// Arm GNU's delayed key echo only for an unbounded interactive read that
@@ -6519,12 +6580,6 @@ impl crate::emacs_core::eval::Context {
         keys: &[Value],
         binding: &ReadCommandBinding,
     ) -> Result<(), neovm_value::error::Flow> {
-        if self
-            .lisp_echo_keystrokes_seconds()
-            .is_none_or(|seconds| seconds <= 0.0)
-        {
-            return Ok(());
-        }
         let roots = self.save_vm_roots();
         for value in keys.iter().chain([&binding.original, &binding.executed]) {
             self.push_vm_frame_root(*value);
@@ -6552,15 +6607,10 @@ impl crate::emacs_core::eval::Context {
         // `describe-key`'s "Describe the following key…" is visible before and
         // while the user types the key to describe (neomacs#187). Show it now
         // and prepend it to the typed-key echo below.
-        let key_sequence_prompt: Option<LispString> = options
-            .prompt
-            .as_lisp_string()
-            .filter(|prompt| !prompt.is_empty())
-            .cloned();
         if self.keyboard_input_is_interactive()
-            && let Some(prompt) = key_sequence_prompt.as_ref()
+            && let Some(prompt) = options.prompt.as_lisp_string().cloned()
         {
-            self.show_key_echo(prompt.clone(), key_sequence_prompt.clone())?;
+            self.show_key_sequence_prompt(prompt)?;
         }
 
         self.assign_by_id(THIS_COMMAND_KEYS_SHIFT_TRANSLATED.id(), Value::NIL);
