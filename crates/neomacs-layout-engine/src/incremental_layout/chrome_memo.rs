@@ -55,7 +55,7 @@ use neovm_core::emacs_core::display_spec::{
     DisplayPropertySpecs, DisplaySpecKind, display_spec_kind,
 };
 use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
-use neovm_core::emacs_core::value::{Value, ValueKind, VecLikeType};
+use neovm_core::emacs_core::value::{Value, ValueKind, VecLikeType, eq_value};
 use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
 use neovm_core::window::DisplayRowSnapshot;
 
@@ -273,21 +273,22 @@ impl ChromeRowFingerprint {
             }
             ChromeSourceProjectionMode::Off => {
                 let keys = MemoKeyScope::for_formatted(formatted);
-                let root_key = keys.capture(root);
                 let mut sources: Vec<CapturedMemoKey<'_>> = Vec::new();
                 let spans = formatted
                     .source_spans()
                     .iter()
                     .map(|span| {
                         let source = keys.capture(span.source());
-                        let source_index =
-                            match sources.iter().position(|seen| seen.equivalent(&source)) {
-                                Some(index) => index,
-                                None => {
-                                    sources.push(source);
-                                    sources.len() - 1
-                                }
-                            };
+                        let source_index = match sources
+                            .iter()
+                            .position(|seen| eq_value(&seen.original(), &source.original()))
+                        {
+                            Some(index) => index,
+                            None => {
+                                sources.push(source);
+                                sources.len() - 1
+                            }
+                        };
                         ChromeSpanShape {
                             output_start: span.output_start(),
                             output_end: span.output_end(),
@@ -299,7 +300,7 @@ impl ChromeRowFingerprint {
                 // Whether a span's source IS the root string decides its string id.
                 let root_index = sources
                     .iter()
-                    .position(|source| source.equivalent(&root_key));
+                    .position(|source| eq_value(&source.original(), &root));
                 (spans, root_index, None)
             }
         };

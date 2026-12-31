@@ -75,7 +75,7 @@ use neovm_core::emacs_core::Value;
 use neovm_core::emacs_core::eval::DisplayHost;
 use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
 use neovm_core::emacs_core::keymap::{KeymapMarker, MenuItemProperty, is_list_keymap};
-use neovm_core::emacs_core::value::list_to_vec;
+use neovm_core::emacs_core::value::{eq_value, list_to_vec};
 use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
 use neovm_core::keyboard::{PresentedMouseArea, PresentedMouseTarget};
 use neovm_core::window::DisplayFrameManagerExt;
@@ -1152,9 +1152,12 @@ impl WindowChromeStringSources {
 
         for span in formatted.source_spans().iter().copied() {
             let source = span.source();
-            let string_id = if source == root_value {
+            let string_id = if eq_value(&source, &root_value) {
                 root_id
-            } else if let Some((_, id)) = source_ids.iter().find(|(value, _)| *value == source) {
+            } else if let Some((_, id)) = source_ids
+                .iter()
+                .find(|(value, _)| eq_value(value, &source))
+            {
                 *id
             } else {
                 let id = GlyphStringId::new(source_ids.len().saturating_add(2) as u64);

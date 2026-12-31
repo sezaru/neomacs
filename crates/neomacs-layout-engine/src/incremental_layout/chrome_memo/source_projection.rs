@@ -1,6 +1,6 @@
 //! One render-call's source aliases, shared by the plain fingerprint and the
-//! fresh transport bindings. Equality deliberately remains Lisp `equal`, as in
-//! both old consumers; changing source identity is a separate semantic change.
+//! fresh transport bindings. Sources are told apart by identity: strings with
+//! the same text may have different help and keymaps.
 
 //! | Knob | Default | Values | Gate |
 //! | --- | --- | --- | --- |
@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use neomacs_display_protocol::glyph_matrix::GlyphStringId;
 use neovm_core::buffer::CharPos0;
+use neovm_core::emacs_core::value::eq_value;
 use neovm_core::emacs_core::xdisp::{ModeLineDisplayOutput, ModeLineDisplaySourceSpan};
 use neovm_core::emacs_core::{Context, Value};
 use neovm_core::window::{PresentedWindowChromeArea, PresentedWindowChromeString};
@@ -180,7 +181,6 @@ impl ChromeSourceProjection {
         // Reuse the two consumers' output vectors. The single temporary alias
         // vector replaces their independent source/source-id vectors; no extra
         // span clone or Arc is needed.
-        let root_key = scope.capture(root);
         let mut sources: Vec<(CapturedMemoKey<'owner>, GlyphStringId)> = Vec::new();
         let mut values = vec![root];
         let root_id = crate::display_row::root_lisp_string_id();
@@ -200,12 +200,12 @@ impl ChromeSourceProjection {
             let (index, string_id) = match sources
                 .iter()
                 .enumerate()
-                .find(|(_, (seen, _))| seen.equivalent(&source_key))
+                .find(|(_, (seen, _))| eq_value(&seen.original(), &source))
             {
                 Some((index, (_, id))) => (index, *id),
                 None => {
                     let index = sources.len();
-                    let id = if source_key.equivalent(&root_key) {
+                    let id = if eq_value(&source, &root) {
                         root_index = Some(index);
                         root_id
                     } else {
