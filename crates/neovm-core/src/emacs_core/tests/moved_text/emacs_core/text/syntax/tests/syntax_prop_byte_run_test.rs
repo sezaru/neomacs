@@ -6,7 +6,7 @@
 use super::*;
 
 use neovm_edit::buffer::buffer::Buffer;
-use neovm_value::heap_types::byte_positions::EmacsByteLen;
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::heap_types::byte_positions::EmacsBytePos;
 use neovm_value::value::Value;
 use neovm_value::value::positions::CharPos0;
@@ -92,12 +92,15 @@ fn the_ascii_char_before_is_the_general_answer() {
             let pos = EmacsBytePos::new(byte);
             let got = buffer_syntax_char_before(buf, pos)
                 .map(|u| (u.ch(), u.start().get(), u.end().get()));
-            let want = buf.char_before_emacs_byte_pos(pos).map(|ch| {
-                let len = buf
-                    .char_before_emacs_byte_len(pos)
-                    .map(|len| len.max(EmacsByteLen::new(1)))
-                    .unwrap_or_else(|| EmacsByteLen::new(ch.len_utf8().max(1)));
-                (ch, pos.saturating_sub_len(len).get(), pos.get())
+            let want = buf.char_before_emacs_byte_len(pos).map(|len| {
+                let start = pos.saturating_sub_len(len);
+                let code = buf.char_code_at_emacs_byte_pos(start).expect("character");
+                let ch = if buf.get_multibyte() {
+                    EmacsChar::from_code_unchecked(code)
+                } else {
+                    EmacsChar::from_unibyte_byte(code as u8)
+                };
+                (ch, start.get(), pos.get())
             });
             assert_eq!(got, want, "round {round} byte {byte}");
             checked += 1;

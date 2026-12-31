@@ -16,6 +16,9 @@ mod parse_state_divergence_gnu_tests;
 pub mod pps_propertize;
 #[path = "../text/syntax/tests/pps_propertize_gnu_test.rs"]
 mod pps_propertize_gnu_tests;
+#[path = "../text/syntax/tests/raw_byte_scan_gnu_test.rs"]
+mod raw_byte_scan_gnu_tests;
+#[cfg(test)]
 #[path = "../text/syntax/tests/scan_error_data_gnu_test.rs"]
 mod scan_error_data_gnu_tests;
 #[path = "../text/syntax/tests/signed_string_positions.rs"]

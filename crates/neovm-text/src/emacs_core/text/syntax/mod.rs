@@ -89,27 +89,35 @@ fn char_pos_to_lisp_i64(char_pos: usize) -> i64 {
 #[cfg(not(any(test, feature = "test-support")))]
 #[derive(Clone, Copy)]
 struct BufferSyntaxChar {
-    ch: char,
+    ch: EmacsChar,
     start: EmacsBytePos,
     end: EmacsBytePos,
 }
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy)]
 pub struct BufferSyntaxChar {
-    pub(crate) ch: char,
+    pub(crate) ch: EmacsChar,
     pub(crate) start: EmacsBytePos,
     pub(crate) end: EmacsBytePos,
 }
 
+/// GNU `FETCH_CHAR_AS_MULTIBYTE`: a high byte of a unibyte buffer is a raw
+/// byte, not a Latin-1 character.
+#[inline]
+fn char_as_multibyte(code: u32, multibyte: bool) -> EmacsChar {
+    if multibyte {
+        EmacsChar::from_code_unchecked(code)
+    } else {
+        EmacsChar::from_unibyte_byte(code as u8)
+    }
+}
+
 #[inline]
 fn buffer_syntax_char_after(buf: &Buffer, byte_pos: EmacsBytePos) -> Option<BufferSyntaxChar> {
-    let ch = buf.char_after_emacs_byte_pos(byte_pos)?;
-    let len = buf
-        .char_after_emacs_byte_len(byte_pos)
-        .map(|len| len.max(EmacsByteLen::new(1)))
-        .unwrap_or_else(|| EmacsByteLen::new(ch.len_utf8().max(1)));
+    let len = buf.char_after_emacs_byte_len(byte_pos)?;
+    let code = buf.char_code_at_emacs_byte_pos(byte_pos)?;
     Some(BufferSyntaxChar {
-        ch,
+        ch: char_as_multibyte(code, buf.get_multibyte()),
         start: byte_pos,
         end: byte_pos.add_len(len),
     })
@@ -130,20 +138,18 @@ fn buffer_syntax_char_before(buf: &Buffer, byte_pos: EmacsBytePos) -> Option<Buf
             && byte < 0x80
         {
             return Some(BufferSyntaxChar {
-                ch: byte as char,
+                ch: EmacsChar::from_unibyte_byte(byte),
                 start,
                 end: byte_pos,
             });
         }
     }
-    let ch = buf.char_before_emacs_byte_pos(byte_pos)?;
-    let len = buf
-        .char_before_emacs_byte_len(byte_pos)
-        .map(|len| len.max(EmacsByteLen::new(1)))
-        .unwrap_or_else(|| EmacsByteLen::new(ch.len_utf8().max(1)));
+    let len = buf.char_before_emacs_byte_len(byte_pos)?;
+    let start = byte_pos.saturating_sub_len(len);
+    let code = buf.char_code_at_emacs_byte_pos(start)?;
     Some(BufferSyntaxChar {
-        ch,
-        start: byte_pos.saturating_sub_len(len),
+        ch: char_as_multibyte(code, buf.get_multibyte()),
+        start,
         end: byte_pos,
     })
 }
@@ -254,6 +260,7 @@ enum SyntaxStateVariable {
     MultibyteSyntaxAsSymbol,
     ParseSexpIgnoreComments,
     ParseSexpLookupProperties,
+    WordsIncludeEscapes,
 }
 
 impl SyntaxStateVariable {
@@ -273,6 +280,9 @@ impl SyntaxStateVariable {
                 .forwarded()
                 .is_truthy(ctx),
             Self::ParseSexpLookupProperties => GnuForwardedVariable::ParseSexpLookupProperties
+                .forwarded()
+                .is_truthy(ctx),
+            Self::WordsIncludeEscapes => GnuForwardedVariable::WordsIncludeEscapes
                 .forwarded()
                 .is_truthy(ctx),
         }
@@ -306,6 +316,33 @@ impl CommentEndEscapePolicy {
 
     fn quoted_ender_is_escaped(self, quoted: bool) -> bool {
         quoted && self == Self::EscapeQuotesEnder
+    }
+}
+
+/// `words-include-escapes`: whether escape characters are part of words.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[doc(hidden)]
+pub enum WordEscapes {
+    #[default]
+    Excluded,
+    Included,
+}
+
+impl WordEscapes {
+    #[doc(hidden)]
+    pub fn for_context<H: TextHost>(ctx: &H) -> Self {
+        if SyntaxStateVariable::WordsIncludeEscapes.enabled(ctx) {
+            Self::Included
+        } else {
+            Self::Excluded
+        }
+    }
+
+    #[inline]
+    fn in_word(self, class: SyntaxClass) -> bool {
+        class == SyntaxClass::Word
+            || (self == Self::Included
+                && matches!(class, SyntaxClass::Escape | SyntaxClass::CharQuote))
     }
 }
 
@@ -897,12 +934,9 @@ pub(crate) fn forward_word(buf: &Buffer, table: &SyntaxTable, count: i64) -> Ema
         count,
         SyntaxProperties::Ignore,
         Default::default(),
+        WordEscapes::default(),
     )
     .0
-}
-
-fn syntax_char_from_code(code: u32) -> char {
-    neovm_value::emacs_char::character_code_to_rust_char(code as i64).unwrap_or('\u{FFFD}')
 }
 
 /// On-demand syntax-char accessor over a buffer.
@@ -991,7 +1025,7 @@ impl<'a> BufferChars<'a> {
     /// measured 686 bytes of code, which nothing inlines, leaving 10 percent
     /// of the editing profile in call overhead). Everything else outlines.
     #[inline(always)]
-    fn char_at(&mut self, idx: usize) -> char {
+    fn char_at(&mut self, idx: usize) -> EmacsChar {
         if let Some((c_idx, c_byte, c_width)) = self.cursor {
             let byte_pos = if idx == c_idx {
                 c_byte
@@ -1008,7 +1042,7 @@ impl<'a> BufferChars<'a> {
                     let b = unsafe { *base.add(pos - start) };
                     if b < 0x80 {
                         self.cursor = Some((idx, byte_pos, EmacsByteLen::new(1)));
-                        return b as char;
+                        return EmacsChar::from_unibyte_byte(b);
                     }
                 }
             }
@@ -1101,7 +1135,7 @@ impl<'a> BufferChars<'a> {
     }
 
     #[inline(never)]
-    fn char_at_outlined(&mut self, idx: usize) -> char {
+    fn char_at_outlined(&mut self, idx: usize) -> EmacsChar {
         // For a forward step (or re-read of the same char) advance the byte
         // cursor directly; otherwise pay for one (cached) char->byte
         // conversion.  GNU's syntax scanners never convert per char -- they
@@ -1150,128 +1184,7 @@ impl<'a> BufferChars<'a> {
             neovm_value::emacs_char::char_bytes(code)
         };
         self.cursor = Some((idx, byte_pos, EmacsByteLen::new(width)));
-        syntax_char_from_code(code)
-    }
-}
-
-/// Word-motion cursor that preserves all Emacs character codes.
-///
-/// Unlike the Rust-char view used by existing parsers, this represents byte8
-/// and non-Unicode characters without collapsing either domain. Its borrowed
-/// storage window belongs to one mutator and is valid only during a scan with
-/// no Lisp callbacks or text mutation (GNU syntax.c:1459-1561).
-struct WordChars<'a> {
-    storage: BufferChars<'a>,
-}
-
-static_assertions::assert_not_impl_any!(WordChars<'static>: Send, Sync);
-
-impl std::fmt::Debug for WordChars<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("WordChars")
-            .field("base_char", &self.storage.base_char)
-            .field("multibyte", &self.storage.multibyte)
-            .field("cursor", &self.storage.cursor)
-            .finish()
-    }
-}
-
-impl<'a> WordChars<'a> {
-    fn new(buf: &'a Buffer, base_char: CharPos0) -> Self {
-        Self {
-            storage: BufferChars::new(buf, base_char),
-        }
-    }
-
-    #[inline(always)]
-    fn at(&mut self, idx: usize) -> EmacsChar {
-        if let Some((c_idx, c_byte, c_width)) = self.storage.cursor {
-            let byte_pos = if idx == c_idx {
-                c_byte
-            } else if idx == c_idx + 1 {
-                c_byte.add_len(c_width)
-            } else {
-                return self.at_outlined(idx);
-            };
-            if let Some((start, base, len)) = self.storage.window {
-                let pos = byte_pos.get();
-                if pos >= start && pos < start + len {
-                    // SAFETY: the borrowed BufferChars window contains pos;
-                    // this scan holds the buffer and runs no Lisp callbacks.
-                    let byte = unsafe { *base.add(pos - start) };
-                    if byte < 0x80 {
-                        self.storage.cursor = Some((idx, byte_pos, EmacsByteLen::new(1)));
-                        return EmacsChar::from_unibyte_byte(byte);
-                    }
-                }
-            }
-        }
-        self.at_outlined(idx)
-    }
-
-    #[inline(never)]
-    fn at_outlined(&mut self, idx: usize) -> EmacsChar {
-        let storage = &mut self.storage;
-        // For a forward step (or re-read of the same char) advance the byte
-        // cursor directly; otherwise pay for one (cached) char->byte
-        // conversion.  GNU's syntax scanners never convert per char -- they
-        // carry the byte position and bump it by the char width.
-        let byte_pos = match storage.cursor {
-            Some((c_idx, c_byte, _)) if idx == c_idx => c_byte,
-            Some((c_idx, c_byte, c_width)) if idx == c_idx + 1 => c_byte.add_len(c_width),
-            // Backward step (`char-before`-style peeks — the parser does
-            // these constantly): back over continuation bytes (at most 4 —
-            // the 5-byte internal encoding's worst case) instead of a full
-            // char->byte conversion per peek.
-            Some((c_idx, c_byte, _)) if idx + 1 == c_idx && c_byte.get() > 0 => {
-                let mut pos = c_byte.get() - 1;
-                if storage.multibyte {
-                    let mut steps = 0;
-                    while pos > 0
-                        && steps < 4
-                        && storage
-                            .buf
-                            .emacs_byte_at_pos(EmacsBytePos::new(pos))
-                            .is_some_and(|b| (b & 0xC0) == 0x80)
-                    {
-                        pos -= 1;
-                        steps += 1;
-                    }
-                }
-                EmacsBytePos::new(pos)
-            }
-            _ => buffer_char_to_emacs_byte_pos(
-                storage.buf,
-                storage.base_char.add_len(CharLen::new(idx)),
-            ),
-        };
-        let code = storage.code_at_byte(byte_pos);
-        // A unibyte buffer stores one byte per char; a multibyte buffer stores
-        // the char's internal multibyte length (raw bytes included -- see
-        // `emacs_char::char_bytes`).
-        //
-        // The `code < 0x80` arm is not redundant with `char_bytes`, which
-        // returns 1 for it anyway: the compiler lowers that function's
-        // comparison chain BRANCHLESSLY (cmov), so every character paid all of
-        // its bounds checks. Annotating this function showed the 5-byte-char
-        // bound alone at 9.31% of its samples and the raw-byte check at 4.52%,
-        // on a scan whose characters are overwhelmingly ASCII. Testing the
-        // dominant case first turns that into one predictable compare.
-        let width = if !storage.multibyte || code < 0x80 {
-            1
-        } else {
-            neovm_value::emacs_char::char_bytes(code)
-        };
-        storage.cursor = Some((idx, byte_pos, EmacsByteLen::new(width)));
-        if storage.multibyte {
-            // Internal buffer bytes decode to the validated Emacs code domain.
-            EmacsChar::from_code_unchecked(code)
-        } else {
-            // GNU FETCH_CHAR_AS_MULTIBYTE (buffer.h:1391): high bytes are
-            // byte8 characters, not Unicode Latin-1 scalars.
-            EmacsChar::from_unibyte_byte(code as u8)
-        }
+        char_as_multibyte(code, self.multibyte)
     }
 }
 
@@ -1325,7 +1238,7 @@ impl<'a> ParseBufferChars<'a> {
     /// Decode and consume the next character.  ASCII in the current storage
     /// window is the parser's overwhelmingly dominant path.
     #[inline(always)]
-    fn next(&mut self) -> char {
+    fn next(&mut self) -> EmacsChar {
         let pos = self.byte_pos.get();
         let offset = pos.wrapping_sub(self.window_start);
         if offset < self.window_len {
@@ -1334,7 +1247,7 @@ impl<'a> ParseBufferChars<'a> {
             let byte = unsafe { *self.window_base.add(offset) };
             if byte < 0x80 {
                 self.byte_pos = EmacsBytePos::new(pos + 1);
-                return byte as char;
+                return EmacsChar::from_unibyte_byte(byte);
             }
         }
         let (ch, width) = self.decode_current_outlined();
@@ -1346,14 +1259,14 @@ impl<'a> ParseBufferChars<'a> {
     /// the second half of a possible two-character comment marker.
     #[inline(always)]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    fn peek(&mut self) -> char {
+    fn peek(&mut self) -> EmacsChar {
         let pos = self.byte_pos.get();
         let offset = pos.wrapping_sub(self.window_start);
         if offset < self.window_len {
             // SAFETY: same window invariant as [`Self::next`].
             let byte = unsafe { *self.window_base.add(offset) };
             if byte < 0x80 {
-                return byte as char;
+                return EmacsChar::from_unibyte_byte(byte);
             }
         }
         self.decode_current_outlined().0
@@ -1369,7 +1282,7 @@ impl<'a> ParseBufferChars<'a> {
     /// Refresh the physical window if needed and decode the current character.
     /// Multibyte and chunk-boundary work stays off the ASCII loop.
     #[inline(never)]
-    fn decode_current_outlined(&mut self) -> (char, usize) {
+    fn decode_current_outlined(&mut self) -> (EmacsChar, usize) {
         let pos = self.byte_pos.get();
         let window = match self.buf.contiguous_window_at(pos) {
             Some(window) => {
@@ -1401,7 +1314,7 @@ impl<'a> ParseBufferChars<'a> {
         } else {
             neovm_value::emacs_char::char_bytes(code)
         };
-        (syntax_char_from_code(code), width)
+        (char_as_multibyte(code, self.multibyte), width)
     }
 }
 
@@ -1412,6 +1325,7 @@ pub fn forward_word_with_options(
     count: i64,
     props: SyntaxProperties<'_>,
     boundaries: super::regex_emacs::WordBoundaryLookup,
+    escapes: WordEscapes,
 ) -> (EmacsBytePos, bool) {
     // Per-scan syntax-table property cache (GNU gl_state); one
     // interval lookup per property RUN instead of per character.
@@ -1429,12 +1343,12 @@ pub fn forward_word_with_options(
     };
 
     if count < 0 {
-        return backward_word_with_options(buf, table, -count, props, boundaries);
+        return backward_word_with_options(buf, table, -count, props, boundaries, escapes);
     }
 
     let accessible_bytes = buf.accessible_emacs_byte_region();
     let accessible_chars = buf.accessible_char_region();
-    let mut chars = WordChars::new(buf, accessible_chars.start());
+    let mut chars = BufferChars::new(buf, accessible_chars.start());
     let accessible_char_start = accessible_chars.start().get();
     let accessible_len = accessible_chars.len().get();
     let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(buf.point_emacs_byte_pos()))
@@ -1443,16 +1357,15 @@ pub fn forward_word_with_options(
     for _ in 0..count {
         // Skip non-word characters
         while idx < accessible_len
-            && !matches!(
-                word_syntax_entry_for_abs_char(
+            && !escapes.in_word(
+                effective_syntax_entry_for_abs_char(
                     buf,
                     table,
-                    chars.at(idx),
+                    chars.char_at(idx),
                     accessible_char_start + idx,
-                    prop_cache
+                    prop_cache,
                 )
                 .class,
-                SyntaxClass::Word
             )
         {
             idx += 1;
@@ -1464,9 +1377,9 @@ pub fn forward_word_with_options(
         // Skip word characters
         let mut adjacent = None;
         while idx < accessible_len {
-            let ch = chars.at(idx);
-            if !matches!(
-                word_syntax_entry_for_abs_char(
+            let ch = chars.char_at(idx);
+            if !escapes.in_word(
+                effective_syntax_entry_for_abs_char(
                     buf,
                     table,
                     ch,
@@ -1474,7 +1387,6 @@ pub fn forward_word_with_options(
                     prop_cache,
                 )
                 .class,
-                SyntaxClass::Word
             ) {
                 break;
             }
@@ -1502,6 +1414,7 @@ pub(crate) fn backward_word(buf: &Buffer, table: &SyntaxTable, count: i64) -> Em
         count,
         SyntaxProperties::Ignore,
         Default::default(),
+        WordEscapes::default(),
     )
     .0
 }
@@ -1549,6 +1462,7 @@ pub fn word_motion_with_table<H: TextHost>(
         None => return (EmacsBytePos::new(0), false),
     };
 
+    let escapes = WordEscapes::for_context(eval);
     for _ in 0..n {
         // Locate the boundary character and its 1-based char position, plus the
         // accessible-region limit, all from the current point.  Keep the
@@ -1571,20 +1485,19 @@ pub fn word_motion_with_table<H: TextHost>(
             let acc_chars = buf.accessible_char_region();
             let acc_start = acc_chars.start().get();
             let acc_len = acc_chars.len().get();
-            let mut chars = WordChars::new(buf, acc_chars.start());
+            let mut chars = BufferChars::new(buf, acc_chars.start());
             let point_char = buffer_byte_to_char_pos(buf, buf.point_emacs_byte_pos());
             let mut idx = point_char.saturating_sub(acc_start);
             let mut is_word = |i: usize| {
-                matches!(
-                    word_syntax_entry_for_abs_char(
+                escapes.in_word(
+                    effective_syntax_entry_for_abs_char(
                         buf,
                         &table,
-                        chars.at(i),
+                        chars.char_at(i),
                         acc_start + i,
-                        prop_cache
+                        prop_cache,
                     )
                     .class,
-                    SyntaxClass::Word
                 )
             };
             if forward {
@@ -1595,7 +1508,7 @@ pub fn word_motion_with_table<H: TextHost>(
                     None
                 } else {
                     // ch0 begins a word; its 1-based char position.
-                    let ch0 = chars.at(idx);
+                    let ch0 = chars.char_at(idx);
                     let pos1 = (acc_start + idx + 1) as i64;
                     let limit1 = (acc_start + acc_len + 1) as i64; // ZV (1-based)
                     Some((ch0, pos1, limit1))
@@ -1608,7 +1521,7 @@ pub fn word_motion_with_table<H: TextHost>(
                     None
                 } else {
                     // ch1 ends a word; GNU passes its 1-based position.
-                    let ch1 = chars.at(idx - 1);
+                    let ch1 = chars.char_at(idx - 1);
                     let pos1 = (acc_start + idx) as i64;
                     let limit1 = (acc_start + 1) as i64; // BEGV (1-based)
                     Some((ch1, pos1, limit1))
@@ -1691,6 +1604,7 @@ pub fn word_motion_with_table<H: TextHost>(
                     if forward { 1 } else { -1 },
                     props,
                     super::regex_emacs::current_word_boundary_lookup(eval),
+                    escapes,
                 )
             };
             let _ = eval
@@ -1754,6 +1668,7 @@ pub fn forward_word_destination<H: TextHost>(
             count,
             props,
             super::regex_emacs::current_word_boundary_lookup(eval),
+            WordEscapes::for_context(eval),
         )
         .0
     }
@@ -1765,6 +1680,7 @@ fn backward_word_with_options(
     count: i64,
     props: SyntaxProperties<'_>,
     boundaries: super::regex_emacs::WordBoundaryLookup,
+    escapes: WordEscapes,
 ) -> (EmacsBytePos, bool) {
     // Per-scan syntax-table property cache (GNU gl_state); one
     // interval lookup per property RUN instead of per character.
@@ -1782,12 +1698,12 @@ fn backward_word_with_options(
     };
 
     if count < 0 {
-        return forward_word_with_options(buf, table, -count, props, boundaries);
+        return forward_word_with_options(buf, table, -count, props, boundaries, escapes);
     }
 
     let accessible_bytes = buf.accessible_emacs_byte_region();
     let accessible_chars = buf.accessible_char_region();
-    let mut chars = WordChars::new(buf, accessible_chars.start());
+    let mut chars = BufferChars::new(buf, accessible_chars.start());
     let accessible_char_start = accessible_chars.start().get();
     let mut idx = buffer_byte_to_char_pos(buf, accessible_bytes.clamp(buf.point_emacs_byte_pos()))
         .saturating_sub(accessible_char_start);
@@ -1795,16 +1711,15 @@ fn backward_word_with_options(
     for _ in 0..count {
         // Skip non-word characters backward
         while idx > 0
-            && !matches!(
-                word_syntax_entry_for_abs_char(
+            && !escapes.in_word(
+                effective_syntax_entry_for_abs_char(
                     buf,
                     table,
-                    chars.at(idx - 1),
+                    chars.char_at(idx - 1),
                     accessible_char_start + idx - 1,
-                    prop_cache
+                    prop_cache,
                 )
                 .class,
-                SyntaxClass::Word
             )
         {
             idx -= 1;
@@ -1816,9 +1731,9 @@ fn backward_word_with_options(
         // Skip word characters backward
         let mut adjacent = None;
         while idx > 0 {
-            let ch = chars.at(idx - 1);
-            if !matches!(
-                word_syntax_entry_for_abs_char(
+            let ch = chars.char_at(idx - 1);
+            if !escapes.in_word(
+                effective_syntax_entry_for_abs_char(
                     buf,
                     table,
                     ch,
@@ -1826,7 +1741,6 @@ fn backward_word_with_options(
                     prop_cache,
                 )
                 .class,
-                SyntaxClass::Word
             ) {
                 break;
             }
@@ -2089,7 +2003,7 @@ fn scan_lists(
     props: SyntaxProperties<'_>,
     policy: SexpScanPolicy,
 ) -> Result<Option<usize>, ScanListError> {
-    let mut progress = ListScanProgress::start(buf, from, count, kind);
+    let mut progress = ListScanProgress::start(buf, from as i64, count, kind);
     scan_lists_on(buf, table, &mut progress, kind, props, policy, None)
 }
 
@@ -2100,16 +2014,18 @@ struct ListScanProgress {
     left: u64,
     backward: bool,
     depth: i64,
-    last_good: usize,
+    last_good: i64,
     in_math: bool,
 }
 
 impl ListScanProgress {
-    fn start(buf: &Buffer, from: usize, count: i64, kind: ScanKind) -> Self {
+    fn start(buf: &Buffer, from: i64, count: i64, kind: ScanKind) -> Self {
         let region = buf.accessible_char_region();
-        let from = from.clamp(region.start().get(), region.end().get());
+        let at = usize::try_from(from)
+            .unwrap_or(0)
+            .clamp(region.start().get(), region.end().get());
         Self {
-            at: from,
+            at,
             left: count.unsigned_abs(),
             backward: count < 0,
             depth: kind.depth(),
@@ -2191,15 +2107,16 @@ struct ListScan<'a, 'p> {
     depth: i64,
     /// The scan fails when the depth gets below this.
     min_depth: i64,
-    /// The last character looked at while the depth was `min_depth`.
-    last_good: usize,
+    /// The last character looked at while the depth was `min_depth`, or
+    /// where the scan was asked to start, even outside the accessible text.
+    last_good: i64,
     /// Inside a pair of math delimiters, which count as parentheses.
     in_math: bool,
 }
 
 impl ListScan<'_, '_> {
     #[inline]
-    fn entry(&mut self, at: usize) -> (char, SyntaxEntry) {
+    fn entry(&mut self, at: usize) -> (EmacsChar, SyntaxEntry) {
         let ch = self.chars.char_at(at);
         let entry =
             effective_syntax_entry_for_abs_char(self.buf, self.table, ch, at, self.prop_cache);
@@ -2208,7 +2125,7 @@ impl ListScan<'_, '_> {
 
     /// GNU `syntax_multibyte`.
     #[inline]
-    fn code(&self, ch: char, entry: SyntaxEntry) -> SyntaxClass {
+    fn code(&self, ch: EmacsChar, entry: SyntaxEntry) -> SyntaxClass {
         if self.sexps && self.policy.multibyte_as_symbol && !ch.is_ascii() {
             SyntaxClass::Symbol
         } else {
@@ -2217,7 +2134,7 @@ impl ListScan<'_, '_> {
     }
 
     #[inline]
-    fn code_at(&mut self, at: usize) -> (char, SyntaxClass) {
+    fn code_at(&mut self, at: usize) -> (EmacsChar, SyntaxClass) {
         let (ch, entry) = self.entry(at);
         (ch, self.code(ch, entry))
     }
@@ -2278,7 +2195,7 @@ impl ListScan<'_, '_> {
             if next > at {
                 at = next;
                 if self.depth == self.min_depth {
-                    self.last_good = at - 1;
+                    self.last_good = at as i64 - 1;
                 }
                 continue;
             }
@@ -2287,7 +2204,7 @@ impl ListScan<'_, '_> {
             let mut code = self.code(ch, entry);
             let mut flavor = CommentFlavor::single(entry.flags);
             if self.depth == self.min_depth {
-                self.last_good = at;
+                self.last_good = at as i64;
             }
             at += 1;
             if at < self.stop
@@ -2380,7 +2297,7 @@ impl ListScan<'_, '_> {
     fn string_end(
         &mut self,
         mut at: usize,
-        delimiter: char,
+        delimiter: EmacsChar,
         code: SyntaxClass,
     ) -> Result<usize, ScanListError> {
         while at < self.stop {
@@ -2434,14 +2351,14 @@ impl ListScan<'_, '_> {
             if let Some(first) = self.skip_backward(at, skippable) {
                 at = first;
                 if self.depth == self.min_depth {
-                    self.last_good = at;
+                    self.last_good = at as i64;
                 }
                 continue;
             }
             let mut code = self.code(ch, entry);
             let mut flavor = CommentFlavor::single(entry.flags);
             if self.depth == self.min_depth {
-                self.last_good = at;
+                self.last_good = at as i64;
             }
             if at > self.start
                 && self.policy.ignore_comments
@@ -2540,7 +2457,7 @@ impl ListScan<'_, '_> {
     fn string_start(
         &mut self,
         mut at: usize,
-        delimiter: char,
+        delimiter: EmacsChar,
         code: SyntaxClass,
     ) -> Result<usize, ScanListError> {
         while at > self.start {
@@ -2582,12 +2499,12 @@ impl ListScan<'_, '_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScanListError {
     message: &'static str,
-    last_good: usize,
+    last_good: i64,
     at: usize,
 }
 
 impl ScanListError {
-    fn new(message: &'static str, last_good: usize, at: usize) -> Self {
+    fn new(message: &'static str, last_good: i64, at: usize) -> Self {
         Self {
             message,
             last_good,
@@ -2595,18 +2512,18 @@ impl ScanListError {
         }
     }
 
-    fn unbalanced(last_good: usize, at: usize) -> Self {
+    fn unbalanced(last_good: i64, at: usize) -> Self {
         Self::new("Unbalanced parentheses", last_good, at)
     }
 
-    fn containing_ends_prematurely(last_good: usize, at: usize) -> Self {
+    fn containing_ends_prematurely(last_good: i64, at: usize) -> Self {
         Self::new("Containing expression ends prematurely", last_good, at)
     }
 
     fn signal_data(&self) -> Vec<Value> {
         vec![
             Value::string(self.message),
-            Value::fixnum(char_pos_to_lisp_i64(self.last_good)),
+            Value::fixnum(self.last_good + 1),
             Value::fixnum(char_pos_to_lisp_i64(self.at)),
         ]
     }
@@ -5098,11 +5015,20 @@ fn syntax_entry_from_table(table: &SyntaxTable, ch: char) -> SyntaxEntry {
 fn effective_syntax_entry_for_char_at_byte(
     buf: &Buffer,
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     byte_pos: EmacsBytePos,
     prop_cache: &SyntaxPropByteRun<'_>,
 ) -> SyntaxEntry {
-    if let Some(prop) = prop_cache.syntax_table_prop_at_emacs_byte(buf, byte_pos)
+    let prop = prop_cache.syntax_table_prop_at_emacs_byte(buf, byte_pos);
+    let Some(ch) = ch.as_rust_char() else {
+        return syntax_entry_for_non_unicode_char(
+            table,
+            ch,
+            prop,
+            prop_cache.props().symbol_mode(),
+        );
+    };
+    if let Some(prop) = prop
         && let Some(entry) = syntax_entry_from_syntax_property_with_symbols(
             prop,
             ch,
@@ -5134,7 +5060,7 @@ pub(crate) fn regexp_syntax_class_at_emacs_byte(
     byte_pos: EmacsBytePos,
     prop_cache: &SyntaxPropByteRun<'_>,
 ) -> SyntaxClass {
-    effective_syntax_entry_for_char_at_byte(buf, table, ch, byte_pos, prop_cache).class
+    effective_syntax_entry_for_char_at_byte(buf, table, ch.into(), byte_pos, prop_cache).class
 }
 
 /// Buffer-property syntax lookup retaining the full Emacs character domain.
@@ -5164,59 +5090,24 @@ pub(crate) fn regexp_syntax_class_for_emacs_char_at_buffer_byte(
         .map_or_else(|| table.char_syntax_code(ch.code()), |entry| entry.class)
 }
 
-/// Word-only syntax lookup, keeping byte8 and non-Unicode keys intact.
-/// Unicode keys retain the existing property/ASCII memo path; the outlined
-/// domain-specific arm reads the same property snapshot by full Emacs code.
-#[inline]
-fn word_syntax_entry_for_abs_char(
-    buf: &Buffer,
-    table: &SyntaxTable,
-    ch: EmacsChar,
-    abs_char: usize,
-    prop_cache: &SyntaxPropRange<'_>,
-) -> SyntaxEntry {
-    if let Some(unicode) = ch.as_rust_char() {
-        return effective_syntax_entry_for_abs_char(buf, table, unicode, abs_char, prop_cache);
-    }
-    word_syntax_entry_for_non_unicode_char(buf, table, ch, abs_char, prop_cache)
-}
-
+/// The syntax of a raw byte or another character outside Unicode, PROP being
+/// its `syntax-table` property.
+#[cold]
 #[inline(never)]
-fn word_syntax_entry_for_non_unicode_char(
-    buf: &Buffer,
+fn syntax_entry_for_non_unicode_char(
     table: &SyntaxTable,
     ch: EmacsChar,
-    abs_char: usize,
-    prop_cache: &SyntaxPropRange<'_>,
+    prop: Option<Value>,
+    mode: neovm_value::tagged::SymbolMode,
 ) -> SyntaxEntry {
-    if let Some(prop) = prop_cache.syntax_table_prop_at_char(buf, abs_char) {
-        let entry =
-            if builtin_syntax_table_p_with_symbols(&[prop], prop_cache.props().symbol_mode())
-                .ok()
-                .is_some_and(|v| v.is_truthy())
-            {
-                syntax_entry_at_char_code_with_symbols(
-                    &prop,
-                    ch.code(),
-                    prop_cache.props().symbol_mode(),
-                )
-            } else {
-                syntax_entry_from_chartable_entry(&prop)
-            };
-        if let Some(entry) = entry {
-            return entry;
-        }
+    if let Some(entry) =
+        prop.and_then(|prop| syntax_entry_from_emacs_syntax_property(prop, ch, mode))
+    {
+        return entry;
     }
     record_syntax_table_decode();
-    syntax_entry_at_char_code_with_symbols(
-        &table.chartable(),
-        ch.code(),
-        prop_cache.props().symbol_mode(),
-    )
-    .unwrap_or_else(|| {
-        // GNU syntax.h:117: an absent descriptor has Swhitespace syntax.
-        SyntaxEntry::simple(SyntaxClass::Whitespace)
-    })
+    syntax_entry_at_char_code_with_symbols(&table.chartable(), ch.code(), mode)
+        .unwrap_or_else(|| SyntaxEntry::simple(SyntaxClass::Whitespace))
 }
 
 /// The syntax entry governing the character at `abs_char`.
@@ -5240,11 +5131,21 @@ fn word_syntax_entry_for_non_unicode_char(
 fn effective_syntax_entry_for_abs_char(
     buf: &Buffer,
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     abs_char: usize,
     prop_cache: &SyntaxPropRange<'_>,
 ) -> SyntaxEntry {
-    if let Some(prop) = prop_cache.syntax_table_prop_at_char(buf, abs_char)
+    let prop = prop_cache.syntax_table_prop_at_char(buf, abs_char);
+    let Some(ch) = ch.as_rust_char() else {
+        let mode = prop_cache.props().symbol_mode();
+        return match &prop_cache.descriptors {
+            Some(log) if prop.is_none() && mode == neovm_value::tagged::SymbolMode::Bare => {
+                syntax_entry_from_table_logged(table, ch, abs_char, log)
+            }
+            _ => syntax_entry_for_non_unicode_char(table, ch, prop, mode),
+        };
+    };
+    if let Some(prop) = prop
         && let Some(entry) = syntax_entry_from_syntax_property_with_symbols(
             prop,
             ch,
@@ -5262,7 +5163,7 @@ fn effective_syntax_entry_for_abs_char(
     if prop_cache.props().symbol_mode() == neovm_value::tagged::SymbolMode::Bare
         && let Some(log) = &prop_cache.descriptors
     {
-        return syntax_entry_from_table_logged(table, ch, abs_char, log);
+        return syntax_entry_from_table_logged(table, ch.into(), abs_char, log);
     }
     syntax_entry_from_table_with_symbols(table, ch, prop_cache.props().symbol_mode())
 }
@@ -5274,7 +5175,7 @@ fn effective_syntax_entry_for_abs_char(
 #[inline(never)]
 fn syntax_entry_from_table_logged(
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     abs_char: usize,
     log: &RefCell<DescriptorLog>,
 ) -> SyntaxEntry {
@@ -5287,13 +5188,13 @@ fn syntax_entry_from_table_logged(
     let raw = if effective.is_nil() {
         Value::NIL
     } else {
-        super::chartable::ct_lookup(&effective, ch as i64).unwrap_or(Value::NIL)
+        super::chartable::ct_lookup(&effective, i64::from(ch.code())).unwrap_or(Value::NIL)
     };
     if raw.is_cons() {
         log.borrow_mut().note(abs_char, raw);
     }
     syntax_entry_from_chartable_entry(&raw)
-        .unwrap_or_else(|| SyntaxEntry::simple(table.char_syntax(ch)))
+        .unwrap_or_else(|| SyntaxEntry::simple(table.char_syntax_code(ch.code())))
 }
 
 #[doc(hidden)]
@@ -5637,20 +5538,11 @@ pub(crate) fn builtin_char_syntax_in_buffers(
     let buf = buffers
         .current_buffer()
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    // GNU `Fchar_syntax` (syntax.c): in a unibyte buffer the character is mapped
-    // through `make_char_multibyte` before the syntax lookup. A byte 0x80-0xFF
-    // becomes its eight-bit character (word syntax); a code >= 0x100 maps past
-    // MAX_CHAR to an invalid character, whose syntax is the default whitespace.
-    let class = if !buf.get_multibyte() {
-        if code < 0x100 {
-            SyntaxTable::for_buffer(buf)
-                .char_syntax_code(neovm_value::emacs_char::unibyte_to_char(code as u8))
-        } else {
-            SyntaxClass::Whitespace
-        }
-    } else {
-        SyntaxTable::for_buffer(buf).char_syntax_code(code)
+    let code = match u8::try_from(code) {
+        Ok(byte) if !buf.get_multibyte() => neovm_value::emacs_char::unibyte_to_char(byte),
+        _ => code,
     };
+    let class = SyntaxTable::for_buffer(buf).char_syntax_code(code);
     Ok(Value::char(class.to_char()))
 }
 
@@ -6543,7 +6435,7 @@ fn forward_comment_backward_with_policy(
 enum BackCommentStringStyle {
     /// An ordinary string quote (`Sstring`), identified by its character:
     /// two *different* quote characters cannot be told apart scanning backward.
-    Delim(char),
+    Delim(EmacsChar),
     /// A generic string fence (`Sstring_fence`).
     StringFence,
     /// A generic comment fence (`Scomment_fence`), which GNU counts as a
@@ -7214,10 +7106,19 @@ pub fn next_propertize_target(from: usize, window_end: usize) -> usize {
 /// once it lies in text with properties.
 fn scan_lists_lazily<H: TextHost>(
     eval: &mut H,
-    from: usize,
+    asked_from: i64,
     count: i64,
     kind: ScanKind,
 ) -> Result<Option<usize>, Flow> {
+    let accessible = eval
+        .buffers()
+        .current_buffer()
+        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
+        .accessible_char_region();
+    let end_char = accessible.end().get();
+    let from = usize::try_from(asked_from)
+        .unwrap_or(0)
+        .clamp(accessible.start().get(), end_char);
     let honor = parse_sexp_lookup_properties_enabled(eval);
     let mut progress = None;
     let mut run = |eval: &mut H,
@@ -7236,7 +7137,7 @@ fn scan_lists_lazily<H: TextHost>(
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
         let table = SyntaxTable::for_buffer(buf);
         let progress =
-            progress.get_or_insert_with(|| ListScanProgress::start(buf, from, count, kind));
+            progress.get_or_insert_with(|| ListScanProgress::start(buf, asked_from, count, kind));
         Ok(scan_lists_on(
             buf, &table, progress, kind, props, policy, known_end,
         ))
@@ -7254,13 +7155,6 @@ fn scan_lists_lazily<H: TextHost>(
         return finish(run(eval, None)?);
     }
 
-    let end_char = eval
-        .buffers()
-        .current_buffer()
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
-        .accessible_char_region()
-        .end()
-        .get();
     let mut last_window_end = 0usize;
     loop {
         maybe_syntax_propertize_for_scan(eval, target)?;
@@ -7309,7 +7203,7 @@ pub(crate) fn builtin_forward_sexp<H: TextHost>(eval: &mut H, args: &[Value]) ->
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
         .point_char_pos()
         .get();
-    let found = scan_lists_lazily(eval, from, count, ScanKind::Sexps)?;
+    let found = scan_lists_lazily(eval, from as i64, count, ScanKind::Sexps)?;
     let buf = eval
         .buffers()
         .current_buffer()
@@ -7355,7 +7249,7 @@ pub(crate) fn builtin_backward_sexp<H: TextHost>(eval: &mut H, args: &[Value]) -
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
         .point_char_pos()
         .get();
-    let found = scan_lists_lazily(eval, from, -count, ScanKind::Sexps)?;
+    let found = scan_lists_lazily(eval, from as i64, -count, ScanKind::Sexps)?;
     let buf = eval
         .buffers()
         .current_buffer()
@@ -7397,14 +7291,7 @@ fn scan_lists_from_lisp<H: TextHost>(
     count: i64,
     kind: ScanKind,
 ) -> EvalResult {
-    let region = ctx
-        .buffers()
-        .current_buffer()
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?
-        .accessible_char_region();
-    let from = from.clamp(region.start_lisp().as_i64(), region.end_lisp().as_i64());
-    let from = LispCharPos1::new(from).to_char_pos().get();
-    let end = scan_lists_lazily(ctx, from, count, kind)?;
+    let end = scan_lists_lazily(ctx, from.saturating_sub(1), count, kind)?;
     Ok(end.map_or(Value::NIL, |end| Value::fixnum(char_pos_to_lisp_i64(end))))
 }
 
@@ -7419,7 +7306,7 @@ pub fn builtin_scan_sexps_2<H: TextHost>(ctx: &mut H, from: Value, count: Value)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParseStringState {
-    Delim(char),
+    Delim(EmacsChar),
     Fence,
 }
 
@@ -7859,7 +7746,7 @@ impl PartialParseState {
                 ValueKind::T => Some(ParseStringState::Fence),
                 ValueKind::Fixnum(n) => u32::try_from(n)
                     .ok()
-                    .and_then(char::from_u32)
+                    .and_then(EmacsChar::from_code)
                     .map(ParseStringState::Delim),
                 _ => None,
             };
@@ -8022,7 +7909,7 @@ impl PartialParseState {
         };
 
         let string_value = match self.in_string {
-            Some(ParseStringState::Delim(term)) => Value::fixnum(term as i64),
+            Some(ParseStringState::Delim(term)) => Value::fixnum(i64::from(term.code())),
             Some(ParseStringState::Fence) => Value::T,
             None => Value::NIL,
         };
@@ -8042,6 +7929,7 @@ impl PartialParseState {
             Value::fixnum(self.mindepth),
             comment_style_value,
             self.comment_or_string_start
+                .filter(|_| self.in_comment.is_some() || self.in_string.is_some())
                 .map_or(Value::NIL, Value::fixnum),
             stack_value,
             self.prev_syntax_element(),
@@ -8059,7 +7947,7 @@ impl PartialParseState {
 fn syntax_class_and_flags(
     buf: &Buffer,
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     abs_char: usize,
     prop_cache: &SyntaxPropRange<'_>,
 ) -> (SyntaxClass, SyntaxFlags) {
@@ -8695,7 +8583,7 @@ pub use parse_cache::BufferSyntaxParseCache;
 #[cfg(any(test, feature = "test-support"))]
 impl BufferSyntaxChar {
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn ch(&self) -> char {
+    pub(crate) fn ch(&self) -> EmacsChar {
         self.ch
     }
     #[cfg_attr(feature = "test-support", visibility::make(pub))]

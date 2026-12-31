@@ -11,7 +11,7 @@ use crate::buffer::{CharPos0, EmacsBytePos};
 use crate::emacs_core::eval::VariableView;
 use crate::emacs_core::syntax::{
     BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties, SyntaxTable,
-    buffer_byte_to_lisp_pos, buffer_char_to_emacs_byte_pos,
+    WordEscapes, buffer_byte_to_lisp_pos, buffer_char_to_emacs_byte_pos,
     builtin_backward_prefix_chars_in_buffers, expect_forward_comment_count,
     forward_comment_backward_step, forward_comment_in_buffers, forward_comment_scan_in_buffer,
     forward_word_with_options, maybe_syntax_propertize_for_scan, next_propertize_target,
@@ -216,6 +216,7 @@ fn scan_words_lazily(
             count,
             props,
             super::builtins::search::current_word_boundary_lookup(eval),
+            WordEscapes::for_context(eval),
         );
         if window_end >= end_char
             || (completed && buf.emacs_byte_pos_to_char_pos_clamped(to).get() < window_end)

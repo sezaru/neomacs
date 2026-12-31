@@ -2,6 +2,7 @@ use super::*;
 
 use neovm_text::test_support::authority::{reset_syntax_table_decodes_for_test, syntax_table};
 
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::heap_types::byte_positions::EmacsBytePos;
 use neovm_value::value::Value;
 
@@ -67,7 +68,7 @@ fn issue554_ascii_memo_shares_entries_across_symbol_policies() {
             let bytes = SyntaxPropByteRun::new(properties);
             let chars = SyntaxPropRange::new(properties);
             for (code, expected) in expected.iter().enumerate() {
-                let ch = code as u8 as char;
+                let ch = EmacsChar::from_unibyte_byte(code as u8);
                 assert_eq!(
                     effective_syntax_entry_for_char_at_byte(
                         buffer,
@@ -126,7 +127,7 @@ fn issue554_ascii_syntax_properties_override_a_warm_table_memo() {
             effective_syntax_entry_for_char_at_byte(
                 buffer,
                 &table,
-                'a',
+                'a'.into(),
                 EmacsBytePos::new(0),
                 &bytes,
             )
@@ -134,14 +135,14 @@ fn issue554_ascii_syntax_properties_override_a_warm_table_memo() {
             SyntaxClass::Punctuation,
         );
         assert_eq!(
-            effective_syntax_entry_for_abs_char(buffer, &table, 'a', 0, &chars).class,
+            effective_syntax_entry_for_abs_char(buffer, &table, 'a'.into(), 0, &chars).class,
             SyntaxClass::Punctuation,
         );
         assert_eq!(
             effective_syntax_entry_for_char_at_byte(
                 buffer,
                 &table,
-                'a',
+                'a'.into(),
                 EmacsBytePos::new(1),
                 &bytes,
             )
@@ -149,7 +150,7 @@ fn issue554_ascii_syntax_properties_override_a_warm_table_memo() {
             SyntaxClass::Word,
         );
         assert_eq!(
-            effective_syntax_entry_for_abs_char(buffer, &table, 'a', 1, &chars).class,
+            effective_syntax_entry_for_abs_char(buffer, &table, 'a'.into(), 1, &chars).class,
             SyntaxClass::Word,
         );
     }

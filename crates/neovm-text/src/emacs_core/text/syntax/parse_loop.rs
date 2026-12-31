@@ -313,12 +313,18 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
     ) = match entry {
         Entry::Fresh {
             from_char,
-            state,
+            mut state,
             from_oldstate,
         } => {
             let point_min = buf.accessible_char_region().start().get();
-            let comment_resume = (state.in_comment.is_some() && from_char != point_min)
-                .then(|| CommentResumeSyntax::from_parse_state(state.prev_syntax));
+            let mut comment_resume = None;
+            if state.in_comment.is_some() {
+                if from_char == point_min {
+                    state.prev_syntax = PARSE_PREV_SYNTAX_SMAX;
+                } else {
+                    comment_resume = Some(CommentResumeSyntax::from_parse_state(state.prev_syntax));
+                }
+            }
             (
                 from_char,
                 ParseBufferChars::new(buf, offset_char_pos(CharPos0::ZERO, from_char)),
@@ -479,7 +485,7 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
             // test (ignoring scan), a register compare against the memoized
             // run end, then the three-`Cell` probe that also refreshes the
             // memo.
-            let flat_ok = (ch as u32) < 128
+            let flat_ok = ch.is_ascii()
                 && if props_prop_free_everywhere || abs_char < prop_free_until {
                     true
                 } else if let Some(run_end) = prop_cache.prop_free_run_end(abs_char) {
@@ -489,7 +495,7 @@ pub(super) fn run_parse_loop_with_direct_syntax<'a, M: ScanMode>(
                     false
                 };
             if flat_ok {
-                let entry = flat_ascii[ch as usize];
+                let entry = flat_ascii[ch.code() as usize];
                 (entry.class, entry.flags)
             } else {
                 // The classifier may refill the run cache, which retires the
