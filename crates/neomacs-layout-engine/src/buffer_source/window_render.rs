@@ -811,7 +811,9 @@ where
         let reserve_right_special_col = if frame_params.window_system {
             params.reserves_graphical_edge_glyph()
         } else {
-            params.measurement_width.is_none() && params.right_fringe_width == 0.0
+            params.measurement_width.is_none()
+                && params.right_fringe_width == 0.0
+                && !params.no_special_glyphs
         };
         let mut walk_setup = BufferSourceWalkSetupRequest::from_window_geometry(
             text_source,

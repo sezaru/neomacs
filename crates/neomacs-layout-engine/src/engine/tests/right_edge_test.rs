@@ -31,6 +31,10 @@ impl Screen {
     pub(super) fn framed(text: &str, width: u32) -> Self {
         let (mut eval, frame, _, _) = incr_editing_frame(text, width, 320);
         realize_test_gui_frame(&mut eval, frame);
+        Self::of(eval, frame)
+    }
+
+    fn of(mut eval: Context, frame: neovm_core::window::FrameId) -> Self {
         eval.set_variable("noninteractive", Value::NIL);
         let engine = Rc::new(RefCell::new(
             crate::font::metrics::test_catalog::layout_engine(),
@@ -735,5 +739,64 @@ fn a_window_that_starts_at_the_rest_of_a_tab_has_the_text_behind_it_in_place() {
         screen.redisplay();
         assert_eq!(screen.number("(window-start)"), letters as i64 + 1);
         assert_eq!(places(&mut screen), whole, "{letters} {rest}");
+    }
+}
+
+/// The row starts are those of GNU Emacs 31.2 in frames of 20 columns.
+#[test]
+fn a_child_frame_of_a_terminal_can_do_without_the_marks_at_the_edge() {
+    let text = format!(
+        "{}\n{}\n{}\n{} bbbbbb\nend\n",
+        "a".repeat(19),
+        "a".repeat(20),
+        "a".repeat(21),
+        "a".repeat(13),
+    );
+    let marked = [1, 21, 40, 42, 61, 64, 78, 85, 89];
+    let unmarked = [1, 21, 42, 62, 64, 85, 89, 89, 89];
+    for (child, without, expected) in [
+        (true, true, unmarked),
+        (true, false, marked),
+        (false, true, marked),
+        (false, false, marked),
+    ] {
+        let (mut eval, frame, _, _) = incr_editing_frame(&text, 160, 320);
+        if child {
+            let buffer = eval.buffer_manager().current_buffer().unwrap().id();
+            let parent = eval
+                .frame_manager_mut()
+                .create_frame("parent", 640, 480, buffer);
+            eval.frame_manager_mut()
+                .get_mut(frame)
+                .expect("frame")
+                .parent_frame = Value::make_frame(parent.0);
+            assert!(eval.frame_manager_mut().select_frame(frame));
+        }
+        eval.frame_manager_mut()
+            .get_mut(frame)
+            .expect("frame")
+            .set_parameter(
+                Value::symbol("no-special-glyphs"),
+                if without { Value::T } else { Value::NIL },
+            );
+        let mut screen = Screen::of(eval, frame);
+        screen.lisp("(setq truncate-lines nil word-wrap t)");
+        assert_eq!(screen.number("(window-body-width)"), 20);
+        let rows: Vec<i64> = (0..9)
+            .map(|row| {
+                screen.number(&format!(
+                    "(progn (goto-char 1) (vertical-motion {row}) (point))"
+                ))
+            })
+            .collect();
+        assert_eq!(rows, expected, "child {child}, no marks {without}");
+        screen.redisplay();
+        let shown: Vec<i64> = screen
+            .rows()
+            .iter()
+            .take(5)
+            .map(|row| row.start_charpos as i64 + 1)
+            .collect();
+        assert_eq!(shown, expected[..5], "child {child}, no marks {without}");
     }
 }
