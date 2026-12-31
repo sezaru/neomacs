@@ -3935,6 +3935,52 @@ fn sjis_to_jis(s1: u8, s2: u8) -> u32 {
     ((j1 << 8) | j2) as u32
 }
 
+/// JIS X 0213 plane 2 code point -> the two Shift-JIS bytes, `None` for a row
+/// that Shift-JIS has no place for. Mirrors `JIS_TO_SJIS2` (coding.h).
+fn jis_plane2_to_sjis(code: u32) -> Option<(u8, u8)> {
+    let (row, cell) = ((code >> 8) as u8, (code & 0xFF) as u8);
+    let lead = match row {
+        0x21 | 0x23 | 0x25 => 0xF0 + (row - 0x21) / 2,
+        0x2D | 0x2F => 0xF3 + (row - 0x2D) / 2,
+        0x28 => 0xF0,
+        0x24 => 0xF1,
+        0x2C => 0xF2,
+        0x2E => 0xF3,
+        0x6E..=0x7E if row % 2 == 0 => 0xF4 + (row - 0x6E) / 2,
+        0x6F..=0x7E => 0xF5 + (row - 0x6F) / 2,
+        _ => return None,
+    };
+    let trail = match (row % 2, cell) {
+        (0, _) => cell + 0x7E,
+        (_, 0x60..) => cell + 0x20,
+        _ => cell + 0x1F,
+    };
+    Some((lead, trail))
+}
+
+/// Two Shift-JIS bytes, the first from `0xF0` on, -> the JIS X 0213 plane 2
+/// code point. Mirrors `SJIS_TO_JIS2` (coding.h).
+fn sjis_to_jis_plane2(lead: u8, trail: u8) -> u32 {
+    let (row, cell) = if trail >= 0x9F {
+        let row = match lead {
+            0xF0 => 0x28,
+            0xF1 => 0x24,
+            0xF2 => 0x2C,
+            0xF3 => 0x2E,
+            _ => 0x6E + (lead - 0xF4) * 2,
+        };
+        (row, trail - 0x7E)
+    } else {
+        let row = match lead {
+            0xF0..=0xF2 => 0x21 + (lead - 0xF0) * 2,
+            0xF3 | 0xF4 => 0x2D + (lead - 0xF3) * 2,
+            _ => 0x6F + (lead - 0xF5) * 2,
+        };
+        (row, trail - if trail >= 0x7F { 0x20 } else { 0x1F })
+    };
+    u32::from(row) << 8 | u32::from(cell)
+}
+
 /// Charset list of a Shift-JIS coding system (`(ascii katakana-jisx0201
 /// japanese-jisx0208 …)`), or `None` if `coding` is not a shift-jis type.
 fn sjis_charsets<H: TextHost>(ctx: &H, coding: RuntimeCodingSystem) -> Option<Vec<SymId>> {
@@ -3956,6 +4002,7 @@ fn encode_via_sjis(
     use crate::emacs_core::charset::charset_encode_char;
     let kana = charsets[1];
     let kanji = charsets[2];
+    let kanji_plane2 = charsets.get(3).copied();
     let dc = default_char.unwrap_or(0x20);
     let mut out = Vec::with_capacity(s.sbytes());
     let emit_char = |code: u32, out: &mut Vec<u8>| -> bool {
@@ -3967,6 +4014,13 @@ fn encode_via_sjis(
             true
         } else if let Some(j) = charset_encode_char(kanji, i64::from(code)) {
             let (s1, s2) = jis_to_sjis(j as u32);
+            out.push(s1);
+            out.push(s2);
+            true
+        } else if let Some((s1, s2)) = kanji_plane2
+            .and_then(|plane2| charset_encode_char(plane2, i64::from(code)))
+            .and_then(|j| jis_plane2_to_sjis(j as u32))
+        {
             out.push(s1);
             out.push(s2);
             true
@@ -3990,8 +4044,9 @@ fn encode_via_sjis(
     out
 }
 
-/// Decode Shift-JIS bytes: ASCII, half-width katakana (0xA1-0xDF), and the
-/// two-byte JISX0208 sequences (`SJIS_TO_JIS`); other bytes become eight-bit raw.
+/// Decode Shift-JIS bytes: ASCII, half-width katakana (0xA1-0xDF), the
+/// two-byte JISX0208 sequences (`SJIS_TO_JIS`), and those of JISX0213 plane 2
+/// from 0xF0 on where the coding has it; other bytes become eight-bit raw.
 /// GNU `decode_coding_sjis` (src/coding.c:4560-4625).
 ///
 /// A Shift-JIS lead byte is followed by `ONE_MORE_BYTE (c1)` (:4586), so a
@@ -4020,18 +4075,27 @@ fn decode_via_sjis(bytes: &[u8], charsets: &[SymId], eol: DosEolLookahead) -> De
                 None => invalid_code(unit, sink),
             };
         }
-        if (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b) {
-            let trail = unit.byte()?;
-            let jis = sjis_to_jis(b, trail);
-            return match crate::emacs_core::charset::charset_decode_char(kanji, i64::from(jis)) {
-                Some(ch) => {
-                    sink.push(ch as u32, Some(kanji));
-                    Ok(())
-                }
-                None => invalid_code(unit, sink),
-            };
+        let charset = match b {
+            0x81..=0x9F | 0xE0..=0xEF => kanji,
+            0xF0..=0xFC if charsets.len() > 3 => charsets[3],
+            _ => return invalid_code(unit, sink),
+        };
+        let trail = unit.byte()?;
+        if !(0x40..=0xFC).contains(&trail) || trail == 0x7F {
+            return invalid_code(unit, sink);
         }
-        invalid_code(unit, sink)
+        let jis = if b < 0xF0 {
+            sjis_to_jis(b, trail)
+        } else {
+            sjis_to_jis_plane2(b, trail)
+        };
+        match crate::emacs_core::charset::charset_decode_char(charset, i64::from(jis)) {
+            Some(ch) => {
+                sink.push(ch as u32, Some(charset));
+                Ok(())
+            }
+            None => invalid_code(unit, sink),
+        }
     })
 }
 

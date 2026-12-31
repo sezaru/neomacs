@@ -2494,3 +2494,33 @@ fn an_euc_text_designates_a_charset_that_has_no_register() {
         )
     );
 }
+
+/// The lead bytes from 0xF0 on belong to plane 2 of JIS X 0213, and a byte that
+/// cannot be a trail byte leaves its lead byte raw.
+#[test]
+fn shift_jis_2004_has_plane_2_of_jis_x_0213() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((lost 0) (all nil) (coding 'japanese-shift-jis-2004))
+  (dolist (range '((#x3400 . #x9fff) (#x20000 . #x2a6df)))
+    (dotimes (i (- (cdr range) (car range)))
+      (let* ((text (string (+ (car range) i))) (bytes (encode-coding-string text coding)))
+        (unless (equal bytes " ")
+          (push bytes all)
+          (unless (equal (decode-coding-string bytes coding) text) (setq lost (1+ lost)))))))
+  (list (length all) lost (md5 (mapconcat #'identity all ""))
+        (string-to-list (encode-coding-string "丂a漢𠂉" coding))
+        (mapcar (lambda (bytes) (string-to-list (decode-coding-string (apply #'unibyte-string bytes) coding)))
+                '((#x81 #x7f) (#x81 #x3f) (#xf0 #x41 #x61) (#xf0 #xfd) (#xfc #xf4)))
+        (mapcar (lambda (bytes) (string-to-list (decode-coding-string (apply #'unibyte-string bytes) 'shift_jis)))
+                '((#x81 #x7f) (#x81 #xfd) (#xf0 #x41)))))"#,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            r#"OK (9969 0 "a17d8e312b01431d4bd90814be280bd7" "#,
+            "(240 65 97 138 191 240 64) ",
+            "((4194177 127) (4194177 63) (19970 97) (4194288 4194301) (173746)) ",
+            "((4194177 127) (4194177 4194301) (4194288 65)))",
+        )
+    );
+}
