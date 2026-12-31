@@ -1698,6 +1698,76 @@ fn positions_in_a_mini_window_scrolled_by_pixels() {
 }
 
 #[test]
+fn a_last_line_of_hidden_text_has_no_height() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("hidden-line", 400, 320, buffer);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .window_system = Some(Value::symbol("neomacs"));
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let result = eval
+        .eval_str(
+            r#"(let ((hidden (propertize "x" 'invisible t)))
+                 (mapcar
+                  (lambda (text)
+                    (erase-buffer)
+                    (insert text)
+                    (list (progn (goto-char 1) (line-pixel-height))
+                          (progn (goto-char (point-max)) (line-pixel-height))))
+                  (list "" "abc" "abc\n" hidden (concat "abc" hidden)
+                        (concat "abc\n" hidden)
+                        (concat "abc\n" (propertize "x" 'display "")))))"#,
+        )
+        .unwrap();
+    assert_eq!(
+        neovm_core::emacs_core::print::print_value(&result),
+        "((16 16) (16 16) (16 16) (0 0) (16 16) (16 0) (16 0))"
+    );
+}
+
+#[test]
+fn a_last_line_of_hidden_text_has_no_height_in_a_window_that_starts_behind_it() {
+    use neovm_core::window::display::WindowDisplayContextExt;
+
+    let (mut eval, frame, window) = position_query_fixture("abc\n ", 640, 408);
+    let buffer = eval.buffer_manager().current_buffer().unwrap().id();
+    eval.eval_str(
+        "(progn (put-text-property 5 6 'invisible t) (goto-char 6) (set-window-start nil 6))",
+    )
+    .unwrap();
+    let mut display = crate::font::metrics::test_catalog::layout_engine();
+    display.layout_frame_rust(&mut eval, frame);
+    activate_last_engine_presentation(&mut eval, &display, frame);
+    assert!(
+        eval.fresh_window_display_snapshot(frame, window, buffer)
+            .is_some()
+    );
+    let mut query = crate::font::metrics::test_catalog::query_engine();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let result = eval
+        .eval_str("(list (window-start) (line-pixel-height))")
+        .unwrap();
+    assert_eq!(neovm_core::emacs_core::print::print_value(&result), "(6 0)");
+}
+
+#[test]
 fn backward_pixel_measurement_walks_once_across_folded_sections() {
     use std::{cell::RefCell, rc::Rc};
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();

@@ -8955,12 +8955,16 @@ fn selected_line_pixel_height(
     let Some(buffer_id) = frame.find_window(wid).and_then(|window| window.buffer_id()) else {
         return Ok(Some(line_height));
     };
-    let Some(pos) = eval
-        .edit
-        .buffers
-        .get(buffer_id)
-        .map(|buffer| buffer.point_lisp_char_pos())
-    else {
+    let Some((pos, end, last_line_is_empty)) = eval.edit.buffers.get(buffer_id).map(|buffer| {
+        let end_byte = buffer.point_max_emacs_byte_pos();
+        let before_end = EmacsBytePos::new(end_byte.get().saturating_sub(1));
+        (
+            buffer.point_lisp_char_pos(),
+            buffer.accessible_char_region().end_lisp(),
+            end_byte == buffer.point_min_emacs_byte_pos()
+                || buffer.emacs_byte_at_pos(before_end) == Some(b'\n'),
+        )
+    }) else {
         return Ok(Some(line_height));
     };
     // `goto-char` moves the buffer's point but not the selected window's
@@ -8980,11 +8984,15 @@ fn selected_line_pixel_height(
     }
     let row_height = |snapshot: &WindowDisplaySnapshot| {
         let point = snapshot.point_for_buffer_pos(pos)?;
-        Some(
-            snapshot
-                .row_metrics(point.row)
-                .map_or(point.height, |row| row.height),
-        )
+        let Some(row) = snapshot.row_metrics(point.row) else {
+            return Some(point.height);
+        };
+        // A window that starts at the end of its last line has laid out nothing
+        // of that line.
+        if row.start_buffer_pos == Some(end) && !last_line_is_empty {
+            return None;
+        }
+        Some(motion::produced_line_height(row, end))
     };
     if let Some(current) = eval.window_display_snapshot_freshness_at_live_point(fid, wid, buffer_id)
     {

@@ -629,6 +629,18 @@ fn vertical_motion_on_rows_with_lazy_wrap(
     }
 }
 
+/// Height of ROW as GNU `line_bottom_y` measures it: a last line of the buffer
+/// that shows none of its text has none. An empty last line has the height of
+/// the default font.
+pub(crate) fn produced_line_height(row: &DisplayRowSnapshot, end: LispCharPos1) -> i64 {
+    let shows_nothing = row.start_x == row.end_x
+        && row.leading_skip == crate::window::DisplayRowLeadingSkip::Invisible
+        && row.end_source == crate::window::DisplayRowEndSource::Buffer
+        && row.start_buffer_pos.is_some_and(|start| start < end)
+        && row.end_buffer_pos == Some(end);
+    if shows_nothing { 0 } else { row.height }
+}
+
 /// The pixel height of the screen line holding POS.
 ///
 /// GNU's `Fline_pixel_height` runs `start_display` at point and then
@@ -663,7 +675,7 @@ pub(crate) fn screen_line_height_at(
         };
         let rows = snapshot_text_rows(&snapshot);
         if let Some(index) = snapshot_row_index_for_pos_or_truncated_line(&rows, pos, end) {
-            return Ok(Some(rows[index].height));
+            return Ok(Some(produced_line_height(&rows[index], end)));
         }
         // Rows already past POS, or fewer rows than asked for, mean more rows
         // cannot place it.
