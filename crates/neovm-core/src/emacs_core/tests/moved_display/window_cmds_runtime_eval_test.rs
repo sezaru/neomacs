@@ -2036,3 +2036,72 @@ fn window_point_insertion_type_counts_for_split_and_restored_windows() {
          ((\"log\" 11) (\"log\" 16)) ((\"log\" 11) (\"log\" 11) (\"log\" 21)))"
     );
 }
+
+/// Values of Emacs for the same forms on graphical frames.
+#[test]
+fn a_configuration_of_another_frame_brings_back_the_frame_that_was_selected() {
+    crate::test_utils::init_test_tracing();
+    let result = runtime_eval_one_with_usable_terminal(
+        r#"(let* ((a (selected-frame)) (b (make-frame)) (d (make-frame)) result
+       (name (lambda (f) (cond ((null f) nil) ((eq f a) 'a) ((eq f b) 'b) ((eq f d) 'd)))))
+  (dolist (f (list a b d)) (redirect-frame-focus f nil))
+  (select-frame a)
+  (let ((c (current-window-configuration b)))
+    (select-frame d) (set-window-configuration c)
+    (push (funcall name (selected-frame)) result)
+    (select-frame b) (set-window-configuration c)
+    (push (funcall name (selected-frame)) result)
+    (select-frame d) (set-window-configuration c t)
+    (push (funcall name (selected-frame)) result))
+  (select-frame a)
+  (let ((c (current-window-configuration b)))
+    (redirect-frame-focus b a) (set-window-configuration c)
+    (push (list (funcall name (frame-focus b))) result))
+  (redirect-frame-focus b d)
+  (let ((c (current-window-configuration b)))
+    (redirect-frame-focus b nil) (set-window-configuration c)
+    (push (list (funcall name (frame-focus b))) result))
+  (redirect-frame-focus b nil)
+  (select-frame d)
+  (let ((c (current-window-configuration b)))
+    (select-frame a) (delete-frame d) (set-window-configuration c t)
+    (push (funcall name (selected-frame)) result)
+    (select-frame a) (set-window-configuration c)
+    (push (funcall name (selected-frame)) result))
+  (nreverse result))"#,
+    );
+    assert_eq!(result, "OK (a a d (nil) (d) b b)");
+}
+
+/// Each entry: whether the first frame is selected, point of its window, point
+/// of the window of the other frame, point of the buffer, point.
+#[test]
+fn a_configuration_of_another_frame_leaves_point_of_the_selected_window() {
+    crate::test_utils::init_test_tracing();
+    let result = runtime_eval_one_with_usable_terminal(
+        r#"(let* ((a (selected-frame)) (b (make-frame)) (x (get-buffer-create "kx")) result
+       (wa (frame-selected-window a)) (wb (frame-selected-window b)))
+  (with-current-buffer x (insert "0123456789"))
+  (set-window-buffer wb x)
+  (select-frame a) (switch-to-buffer x) (goto-char 8) (set-window-point wb 3)
+  (let* ((note (lambda ()
+                 (push (list (eq (selected-frame) a) (window-point wa) (window-point wb)
+                             (with-current-buffer x (point)) (point))
+                       result)))
+         (c (current-window-configuration b)))
+    (funcall note)
+    (set-window-point wb 5) (set-window-configuration c) (funcall note)
+    (set-window-point wb 5) (goto-char 9) (set-window-configuration c t) (funcall note)
+    (select-frame b) (goto-char 6) (set-window-configuration c) (funcall note)
+    (select-frame b) (goto-char 6) (set-window-configuration c t) (funcall note)
+    (select-frame a) (switch-to-buffer "*scratch*") (goto-char (point-min))
+    (set-window-configuration c) (funcall note)
+    (setq c (current-window-configuration b))
+    (select-frame b) (goto-char 7) (set-window-configuration c) (funcall note))
+  (nreverse result))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((t 8 3 8 8) (t 8 5 8 8) (t 9 5 9 9) (t 9 6 9 9) (nil 9 6 6 6) (t 1 6 6 6) (t 1 7 7 7))"
+    );
+}

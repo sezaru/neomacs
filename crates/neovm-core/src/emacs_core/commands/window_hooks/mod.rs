@@ -1146,6 +1146,8 @@ fn window_snapshots_layout_equal(
     b: &WindowConfigurationSnapshot,
 ) -> bool {
     a.frame_id == b.frame_id
+        && a.selected_frame == b.selected_frame
+        && a.focus_frame == b.focus_frame
         && a.current_buffer == b.current_buffer
         // The "current"/selected window must correspond between configurations.
         && a.selected_window == b.selected_window
@@ -1254,9 +1256,15 @@ pub(crate) fn builtin_current_window_configuration(
         .builtin_var_value_by_name("window-persistent-parameters")
         .unwrap_or(Value::NIL);
     let (frames, mut buffers) = eval.frame_manager_read_and_buffer_view_mut();
+    let selected_frame = frames.selected_frame().map(|frame| frame.id);
     if let Some(frame_state) = frames.get(frame_id) {
         let mut snapshot = WindowConfigurationSnapshot {
             frame_id,
+            selected_frame,
+            focus_frame: frame_state
+                .focus_frame
+                .as_frame_id()
+                .map(neovm_value::display_vocab::FrameId),
             change_stamp: frame_state.change_stamp,
             tree:
                 crate::window::window_markers::clone_window_tree_with_independent_position_markers(
@@ -1273,7 +1281,9 @@ pub(crate) fn builtin_current_window_configuration(
                 )
             }),
         };
-        normalize_selected_window_point_in_snapshot(&mut snapshot, &mut buffers);
+        if selected_frame == Some(frame_id) {
+            normalize_selected_window_point_in_snapshot(&mut snapshot, &mut buffers);
+        }
         save_snapshot_persistent_window_parameters(
             &mut snapshot,
             persistent_parameters,
@@ -1360,6 +1370,49 @@ pub(crate) fn record_restored_selection(
         crate::emacs_core::builtins::run_buffer_list_update_hook(eval)?;
     }
     Ok(Value::NIL)
+}
+
+fn restore_focus_redirect(
+    eval: &mut crate::emacs_core::eval::Context,
+    frame: neovm_value::display_vocab::FrameId,
+    focus: Option<neovm_value::display_vocab::FrameId>,
+) {
+    let frames = eval.frame_manager_mut();
+    let focus = match focus {
+        None => Value::NIL,
+        Some(focus) if frames.get(focus).is_some() => Value::make_frame(focus.0),
+        Some(_) => return,
+    };
+    if let Some(frame) = frames.get_mut(frame) {
+        frame.focus_frame = focus;
+    }
+}
+
+/// The restored frame does not stay selected: point of the window that FRAME
+/// has selected becomes that of its buffer again. The buffer that was current
+/// when the configuration was saved stays current.
+fn select_window_of_other_frame(
+    eval: &mut crate::emacs_core::eval::Context,
+    frame: neovm_value::display_vocab::FrameId,
+    current: Option<LiveCurrentBufferPoint>,
+) -> Result<(), Flow> {
+    crate::emacs_core::window_cmds::select_selected_window_buffer(eval, frame);
+    let Some(current) = current else {
+        return Ok(());
+    };
+    let shown = eval.edit.buffers.current_buffer_id();
+    let Some(buffer) = eval.edit.buffers.get(current.buffer) else {
+        return Ok(());
+    };
+    if shown != Some(current.buffer) {
+        let byte_pos = buffer.lisp_pos_to_emacs_byte_pos(current.point);
+        eval.set_current_buffer_unrecorded(current.buffer)?;
+        let _ = eval
+            .edit
+            .buffers
+            .goto_buffer_emacs_byte_pos(current.buffer, byte_pos);
+    }
+    Ok(())
 }
 
 pub(crate) fn builtin_set_window_configuration(
@@ -1635,12 +1688,20 @@ pub(crate) fn set_window_configuration_with_options(
 
         record_restored_selection(eval, snapshot.frame_id, snapshot.selected_window)?;
         eval.gnu_mark_frame_window_change(snapshot.frame_id);
-        let frame_to_select = match options.selected_frame {
-            SelectedFrameRestoration::RestoreSaved => Some(snapshot.frame_id),
-            SelectedFrameRestoration::KeepSelected => selected_frame_before_restore,
+        restore_focus_redirect(eval, snapshot.frame_id, snapshot.focus_frame);
+        let saved_selected_frame = snapshot
+            .selected_frame
+            .filter(|frame| eval.frame_manager().get(*frame).is_some());
+        let frame_to_select = match (saved_selected_frame, options.selected_frame) {
+            (None, _) => Some(snapshot.frame_id),
+            (saved, SelectedFrameRestoration::RestoreSaved) => saved,
+            (_, SelectedFrameRestoration::KeepSelected) => selected_frame_before_restore,
         };
         if let Some(frame_id) = frame_to_select {
             let _ = eval.frame_manager_mut().select_frame(frame_id);
+            if frame_id != snapshot.frame_id {
+                select_window_of_other_frame(eval, frame_id, live_current_buffer_point)?;
+            }
         }
         // The restored configuration is accepted; a host that cannot apply
         // its focus redirects must not cancel the redisplay request below.

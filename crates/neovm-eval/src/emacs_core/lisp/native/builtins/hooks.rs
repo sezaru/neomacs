@@ -148,6 +148,10 @@ impl WindowConfigurationRestoreOptions {
 #[doc(hidden)]
 pub struct WindowConfigurationSnapshot {
     pub frame_id: neovm_value::display_vocab::FrameId,
+    /// The selected frame at capture, which need not be `frame_id`.
+    pub selected_frame: Option<neovm_value::display_vocab::FrameId>,
+    /// The frame that `frame_id` redirected its focus to.
+    pub focus_frame: Option<neovm_value::display_vocab::FrameId>,
     /// Numeric GNU frame epoch at capture. The heap-owned configuration and
     /// its restore are accessed only under the owning Context mutator borrow.
     pub change_stamp: neovm_value::display_vocab::ChangeStamp,
@@ -173,6 +177,8 @@ impl WindowConfigurationSnapshot {
     ) -> Self {
         Self {
             frame_id: self.frame_id,
+            selected_frame: self.selected_frame,
+            focus_frame: self.focus_frame,
             change_stamp: self.change_stamp,
             tree:
                 crate::emacs_core::eval::data::window_markers::clone_window_tree_with_independent_position_markers(
@@ -198,6 +204,8 @@ impl WindowConfigurationSnapshot {
     pub fn share(&self) -> SharedWindowConfigurationSnapshot {
         SharedWindowConfigurationSnapshot(Self {
             frame_id: self.frame_id,
+            selected_frame: self.selected_frame,
+            focus_frame: self.focus_frame,
             change_stamp: self.change_stamp,
             tree: self.tree.clone(),
             selected_window: self.selected_window,
