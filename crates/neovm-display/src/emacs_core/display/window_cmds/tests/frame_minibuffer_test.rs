@@ -174,7 +174,7 @@ fn modify_frame_parameters_minibuffer_follows_store_frame_param() {
             f2,
             Value::make_window(f1_mini.0)
         )),
-        Err("Can't change the minibuffer window of a frame with its own minibuffer".to_owned())
+        Err("Can’t change the minibuffer window of a frame with its own minibuffer".to_owned())
     );
     assert_eq!(
         outcome(store_minibuffer_parameter(
@@ -200,12 +200,12 @@ fn modify_frame_parameters_minibuffer_follows_store_frame_param() {
             f2,
             Value::make_window(f1_root.0)
         )),
-        Err("The `minibuffer' parameter does not specify a valid minibuffer window".to_owned())
+        Err("The ‘minibuffer’ parameter does not specify a valid minibuffer window".to_owned())
     );
     // A non-window value cannot change an existing parameter.
     assert_eq!(
         outcome(store_minibuffer_parameter(&mut eval, f2, Value::fixnum(42))),
-        Err("Can't change the `minibuffer' parameter of this frame".to_owned())
+        Err("Can’t change the ‘minibuffer’ parameter of this frame".to_owned())
     );
 
     // A minibuffer-less frame can be pointed at another minibuffer window,

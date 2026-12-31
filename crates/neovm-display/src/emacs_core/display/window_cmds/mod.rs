@@ -2703,12 +2703,7 @@ pub fn builtin_set_frame_selected_window(
         .find_window_frame_id(wid)
         .ok_or_else(|| signal("error", vec![Value::string("Frame not found")]))?;
     if window_fid != fid {
-        return Err(signal(
-            "error",
-            vec![Value::string(
-                "In `set-frame-selected-window', WINDOW is not on FRAME",
-            )],
-        ));
+        return Err(eval.signal_c_error("In `set-frame-selected-window', WINDOW is not on FRAME"));
     }
     let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
     let selected_fid = ensure_selected_frame_id_in_state(frames, &mut buffers);
@@ -5528,10 +5523,7 @@ pub fn builtin_delete_other_windows_internal(
         return Ok(Value::NIL);
     }
     if is_minibuffer {
-        return Err(signal(
-            "error",
-            vec![Value::string("Can't expand minibuffer to full frame")],
-        ));
+        return Err(eval.signal_c_error("Can't expand minibuffer to full frame"));
     }
 
     // GNU `Fdelete_other_windows_internal` (`src/window.c:3526-3573`) ensures
@@ -8792,7 +8784,7 @@ fn resolve_child_shared_minibuffer(
         Err(signal(
             "error",
             vec![Value::string(
-                "The `minibuffer' parameter does not specify a valid minibuffer window",
+                "The ‘minibuffer’ parameter does not specify a valid minibuffer window",
             )],
         ))
     }
@@ -10673,10 +10665,7 @@ pub(crate) fn delete_frame_owned(
             .get(fid)
             .is_some_and(|frame| frame.initial)
     {
-        return Err(signal(
-            "error",
-            vec![Value::string("Attempt to delete daemon's initial frame")],
-        ));
+        return Err(eval.signal_c_error("Attempt to delete daemon's initial frame"));
     }
     // GNU `src/frame.c:2633-2644`: a tty frame may not take with it a
     // minibuffer window that a frame outside its own subtree uses.

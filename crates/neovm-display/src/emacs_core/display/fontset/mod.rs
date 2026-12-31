@@ -1569,7 +1569,12 @@ pub fn set_fontset_font_quoted_with_scripts(
     if ascii_changed && font_spec.is_nil() {
         return Err(signal(
             "error",
-            vec![Value::string("Can't set ASCII font to nil")],
+            vec![Value::string(
+                neovm_text::emacs_core::coding::requote_c_error_message(
+                    "Can't set ASCII font to nil",
+                    quoting,
+                ),
+            )],
         ));
     }
     let entry = parse_font_spec_entry_with_scripts(
@@ -2069,7 +2074,7 @@ fn expand_target(
             if enforce_ascii_rules && code < 0x80 {
                 return Err(signal(
                     "error",
-                    vec![Value::string("Can't set a font for partial ASCII range")],
+                    vec![Value::string("Can’t set a font for partial ASCII range")],
                 ));
             }
             Ok(vec![FontsetTarget::Range(code, code)])
@@ -2085,7 +2090,7 @@ fn expand_target(
             if enforce_ascii_rules && from < 0x80 && !(from == 0 && to >= 0x7F) {
                 return Err(signal(
                     "error",
-                    vec![Value::string("Can't set a font for partial ASCII range")],
+                    vec![Value::string("Can’t set a font for partial ASCII range")],
                 ));
             }
             Ok(vec![FontsetTarget::Range(from, to)])

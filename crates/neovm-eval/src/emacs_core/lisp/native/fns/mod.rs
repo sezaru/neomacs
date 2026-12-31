@@ -601,12 +601,9 @@ fn iv_auto_random_bytes(
     let length = match start.map(|value| value.kind()) {
         Some(ValueKind::Fixnum(length)) if length >= 0 => length as usize,
         _ => {
-            return Err(signal(
-                "error",
-                vec![Value::string(
-                    "Without a length, `iv-auto' can't be used; see Elisp manual",
-                )],
-            ));
+            return Err(
+                eval.signal_c_error("Without a length, `iv-auto' can't be used; see Elisp manual")
+            );
         }
     };
     // Like GNU's `make_uninit_string', a buffer that cannot be allocated

@@ -8328,6 +8328,8 @@ fn delete_other_windows_internal_selected_frame_records_selection_and_validates_
         .expect("f1")
         .minibuffer_window
         .expect("minibuffer window");
+    ev.obarray_mut()
+        .set_symbol_value("text-quoting-style", Value::symbol("curve"));
     let mini_err =
         super::builtin_delete_other_windows_internal(&mut ev, &[super::window_value(mini)])
             .expect_err("minibuffer must error");
@@ -8336,7 +8338,7 @@ fn delete_other_windows_internal_selected_frame_records_selection_and_validates_
             assert_eq!(sig.symbol_name(), "error");
             assert_eq!(
                 sig.data,
-                vec![Value::string("Can't expand minibuffer to full frame")]
+                vec![Value::string("Can’t expand minibuffer to full frame")]
             );
         }
         other => panic!("expected error signal, got {other:?}"),

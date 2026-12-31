@@ -381,12 +381,7 @@ pub(crate) fn builtin_set_buffer_multibyte(
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
 
     if base_buffer.is_some() {
-        return Err(signal(
-            "error",
-            vec![Value::string(
-                "Cannot do `set-buffer-multibyte' on an indirect buffer",
-            )],
-        ));
+        return Err(eval.signal_c_error("Cannot do `set-buffer-multibyte' on an indirect buffer"));
     }
 
     if already_multibyte == target_multibyte {

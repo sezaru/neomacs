@@ -967,7 +967,8 @@ fn set_frame_selected_window_matches_selection_and_error_semantics() {
          (let* ((f2 (make-frame))
                 (w1 (selected-window)))
            (prog1
-               (condition-case err (set-frame-selected-window f2 w1) (error err))
+               (let ((text-quoting-style 'curve))
+                 (condition-case err (set-frame-selected-window f2 w1) (error err)))
              (delete-frame f2)))
          (let* ((w1 (selected-window))
                 (w2 ((lambda (old size side normal)
@@ -992,7 +993,7 @@ fn set_frame_selected_window_matches_selection_and_error_semantics() {
     assert_eq!(out[5], "OK (t t t)");
     assert_eq!(
         out[6],
-        "OK (error \"In `set-frame-selected-window', WINDOW is not on FRAME\")"
+        "OK (error \"In ‘set-frame-selected-window’, WINDOW is not on FRAME\")"
     );
     assert_eq!(out[7], "OK (t t)");
     assert_eq!(

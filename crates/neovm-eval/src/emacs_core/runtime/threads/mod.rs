@@ -1523,7 +1523,7 @@ pub fn builtin_condition_wait(
     }
     let mutex_id = ctx.threads.condition_variable_mutex(id);
     if !ctx.threads.mutex_owned_by_current_thread(mutex_id) {
-        return Err(condition_mutex_not_held());
+        return Err(condition_mutex_not_held(ctx));
     }
     if ctx.green_threads_running() {
         return ctx.green_condition_wait(id);
@@ -1534,7 +1534,7 @@ pub fn builtin_condition_wait(
     // `unwind-protect` cleanup, and the resume relocks before the
     // continuation, so the cleanup unlocks the mutex once.
     let Some(depth) = ctx.threads.mutex_unlock_for_wait(mutex_id) else {
-        return Err(condition_mutex_not_held());
+        return Err(condition_mutex_not_held(ctx));
     };
     // GNU `lisp_mutex_unlock_for_wait` (thread.c:276-288) broadcasts the
     // mutex's condition, so mutex waiters may take it while COND waits.
@@ -1650,13 +1650,8 @@ pub(crate) fn all_threads_blocked() -> Flow {
     )
 }
 
-fn condition_mutex_not_held() -> Flow {
-    signal(
-        "error",
-        vec![Value::string(
-            "Condition variable's mutex is not held by current thread",
-        )],
-    )
+fn condition_mutex_not_held(eval: &super::eval::Context) -> Flow {
+    eval.signal_c_error("Condition variable's mutex is not held by current thread")
 }
 
 /// `(condition-notify COND &optional ALL)` -- notify on a condition variable.
@@ -1683,7 +1678,7 @@ pub fn builtin_condition_notify(
     let id = expect_cv_id(&ctx.threads, &args[0])?;
     let mutex_id = ctx.threads.condition_variable_mutex(id);
     if !ctx.threads.mutex_owned_by_current_thread(mutex_id) {
-        return Err(condition_mutex_not_held());
+        return Err(condition_mutex_not_held(ctx));
     }
     let scope = match args.get(1) {
         Some(all) if all.is_truthy() => NotificationScope::All,
@@ -1693,7 +1688,7 @@ pub fn builtin_condition_notify(
         return ctx.green_condition_notify(id, scope);
     }
     let Some(depth) = ctx.threads.mutex_unlock_for_wait(mutex_id) else {
-        return Err(condition_mutex_not_held());
+        return Err(condition_mutex_not_held(ctx));
     };
     let mutex_value = ctx.threads.mutex_handle(mutex_id);
     // GNU lisp_mutex_unlock_for_wait broadcasts the mutex condition.

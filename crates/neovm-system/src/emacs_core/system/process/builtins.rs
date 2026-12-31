@@ -842,7 +842,7 @@ pub(crate) fn builtin_format_network_address_impl(args: &[Value]) -> EvalResult 
             Err(signal(
                 "error",
                 vec![Value::string(
-                    "Format specifier doesn't match argument type",
+                    "Format specifier doesn’t match argument type",
                 )],
             ))
         }
@@ -2826,10 +2826,7 @@ pub(crate) fn builtin_make_network_process(
     };
 
     if server && nowait {
-        return Err(signal(
-            "error",
-            vec![Value::string("`:server' is incompatible with `:nowait'")],
-        ));
+        return Err(eval.signal_c_error("`:server' is incompatible with `:nowait'"));
     }
     let plist_val = copy_process_plist(plist_val)?;
     let stop = stop_val.is_truthy();

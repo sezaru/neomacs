@@ -9638,9 +9638,10 @@ fn make_network_process_validates_gnu_keyword_domains() {
         _ => { None::<i32> }
     };
     let results = eval_all(
-        r#"(condition-case err
+        r#"(let ((text-quoting-style 'curve))
+             (condition-case err
               (make-network-process :name "np-nowait" :server t :nowait t :service 0)
-            (error err))
+            (error err)))
            (condition-case err
               (make-network-process :name "np-type" :server t :service 0 :type 'bogus)
              (error err))
@@ -9688,7 +9689,7 @@ fn make_network_process_validates_gnu_keyword_domains() {
 
     assert_eq!(
         results[0],
-        "OK (error \"`:server' is incompatible with `:nowait'\")"
+        "OK (error \"‘:server’ is incompatible with ‘:nowait’\")"
     );
     assert_eq!(results[1], "OK (error \"Unsupported connection type\")");
     assert_eq!(results[2], "OK open");

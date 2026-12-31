@@ -1078,7 +1078,10 @@ fn e54a_row11_non_owner_errors_and_release_notify_signal_delivery() {
                 ev.threads.enter_thread(key.id());
                 let u_free = eval(ev, "(mutex-unlock e54a-r11-free-mx)");
                 let u_other = eval(ev, "(mutex-unlock e54a-r11-main-mx)");
-                let cw_unheld = eval(ev, "(condition-wait e54a-r11-main-cv)");
+                let cw_unheld = eval(
+                    ev,
+                    "(let ((text-quoting-style 'curve)) (condition-wait e54a-r11-main-cv))",
+                );
 
                 // Lock peer-mx twice, inject a pending signal on self, then:
                 // - 1st unlock decrements depth 2 -> 1 (`StillLocked`): MUST NOT raise!
@@ -1143,7 +1146,7 @@ fn e54a_row11_non_owner_errors_and_release_notify_signal_delivery() {
             );
             assert_eq!(
                 cwait_unheld,
-                "ERR error (\"Condition variable's mutex is not held by current thread\")"
+                "ERR error (\"Condition variable’s mutex is not held by current thread\")"
             );
             assert_eq!(
                 still_locked_no_sig, "still-locked-ok",

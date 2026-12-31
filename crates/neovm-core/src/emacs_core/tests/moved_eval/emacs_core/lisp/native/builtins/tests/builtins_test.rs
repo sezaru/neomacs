@@ -16478,6 +16478,8 @@ fn set_buffer_multibyte_rejects_narrowed_and_indirect_buffers() {
     .as_buffer_id()
     .expect("indirect buffer id");
     eval.edit.buffers.set_current(indirect);
+    eval.obarray_mut()
+        .set_symbol_value("text-quoting-style", Value::symbol("curve"));
 
     let indirect_err = builtin_set_buffer_multibyte(&mut eval, &[Value::NIL]).unwrap_err();
     match indirect_err.into_kind() {
@@ -16486,7 +16488,7 @@ fn set_buffer_multibyte_rejects_narrowed_and_indirect_buffers() {
             assert_eq!(
                 sig.data,
                 vec![Value::string(
-                    "Cannot do `set-buffer-multibyte' on an indirect buffer"
+                    "Cannot do ‘set-buffer-multibyte’ on an indirect buffer"
                 )]
             );
         }
@@ -21164,7 +21166,7 @@ fn secure_hash_and_md5_accept_iv_auto_like_gnu() {
         "OK nil"
     );
 
-    let no_length = r#"OK (error "Without a length, `iv-auto' can't be used; see Elisp manual")"#;
+    let no_length = r#"OK (error "Without a length, ‘iv-auto’ can’t be used; see Elisp manual")"#;
     for form in [
         "(secure-hash 'sha1 'iv-auto)",
         "(secure-hash 'sha1 'iv-auto nil)",
@@ -21175,7 +21177,8 @@ fn secure_hash_and_md5_accept_iv_auto_like_gnu() {
         // GNU tests FIXNATP, so a bignum is not a length either.
         "(secure-hash 'sha1 'iv-auto (1+ most-positive-fixnum))",
     ] {
-        assert_eq!(eval_printed(form), no_length, "{form}");
+        let form = format!("(let ((text-quoting-style 'curve)) {form})");
+        assert_eq!(eval_printed(&form), no_length, "{form}");
     }
     // Other symbols are still not hashable objects.
     assert_eq!(

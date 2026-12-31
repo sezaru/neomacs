@@ -30,20 +30,10 @@ pub(crate) struct ValidatedWait {
 }
 
 impl ValidatedWait {
-    pub(crate) fn unlock(
-        manager: &mut ThreadManager,
-        condition: CondVarHandle,
-    ) -> Result<Self, Flow> {
+    pub(crate) fn unlock(manager: &mut ThreadManager, condition: CondVarHandle) -> Option<Self> {
         let mutex = manager.condition_variable_mutex(condition);
-        let depth = manager.mutex_unlock_for_wait(mutex).ok_or_else(|| {
-            signal(
-                "error",
-                vec![Value::string(
-                    "Condition variable's mutex is not held by current thread",
-                )],
-            )
-        })?;
-        Ok(Self {
+        let depth = manager.mutex_unlock_for_wait(mutex)?;
+        Some(Self {
             condition,
             mutex,
             depth,
@@ -217,7 +207,12 @@ impl<'a, S: ConditionSeat> WaitOwner<'a, S> {
             .context
             .threads
             .set_thread_blocker(key.id(), condition.value());
-        let wait = ValidatedWait::unlock(&mut owner.context.threads, condition)?;
+        let wait =
+            ValidatedWait::unlock(&mut owner.context.threads, condition).ok_or_else(|| {
+                owner
+                    .context
+                    .signal_c_error("Condition variable's mutex is not held by current thread")
+            })?;
         *owner.seat.condition_wait_mut(owner.context)? = ConditionWait::Waiting(wait);
         Ok(owner)
     }

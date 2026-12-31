@@ -113,7 +113,7 @@ fn invalid_minibuffer_window() -> Flow {
     signal(
         "error",
         vec![Value::string(
-            "The `minibuffer' parameter does not specify a valid minibuffer window",
+            "The ‘minibuffer’ parameter does not specify a valid minibuffer window",
         )],
     )
 }
@@ -361,7 +361,7 @@ fn minibuffer_parameter_change(
                 Err(signal(
                     "error",
                     vec![Value::string(
-                        "Can't change the minibuffer window of a minibuffer-only frame",
+                        "Can’t change the minibuffer window of a minibuffer-only frame",
                     )],
                 ))
             };
@@ -373,7 +373,7 @@ fn minibuffer_parameter_change(
                 Err(signal(
                     "error",
                     vec![Value::string(
-                        "Can't change the minibuffer window of a frame with its own minibuffer",
+                        "Can’t change the minibuffer window of a frame with its own minibuffer",
                     )],
                 ))
             };
@@ -409,7 +409,7 @@ fn minibuffer_parameter_change(
         return Err(signal(
             "error",
             vec![Value::string(
-                "Can't change the `minibuffer' parameter of this frame",
+                "Can’t change the ‘minibuffer’ parameter of this frame",
             )],
         ));
     }
