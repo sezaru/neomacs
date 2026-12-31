@@ -1220,6 +1220,14 @@ unsafe fn neovm_jit_call_general(
                 if let Some(sym_id) = func_val.as_bare_symbol_id()
                     && !ctx_ref.debug_on_next_call_is_armed()
                 {
+                    if nargs == 2 && sym_id == Vm::throw_builtin_id() {
+                        // SAFETY: `args_ptr` addresses `nargs` tagged words.
+                        let args = unsafe { &*args_ptr.cast::<[Value; 2]>() };
+                        if let Some(thrown) = ctx_ref.throw_to_active_catch(sym_id, args) {
+                            stash_pending_flow(thrown);
+                            return STATUS_SIGNAL;
+                        }
+                    }
                     use crate::emacs_core::bytecode::vm::JitBareSymbolTarget;
                     match Vm::resolve_bare_symbol_for_jit(ctx_ref, sym_id) {
                         JitBareSymbolTarget::ByteCode(callee) => {

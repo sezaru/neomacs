@@ -624,6 +624,9 @@ mod emacs_core_lisp_reader_tests_minibuffer_unwind_order_test_rs;
 // Private observations stay behind `test_support::authority`. The inline HOF
 // file is mounted twice so both nextest ids survive the move.
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/compiled_exits_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_compiled_exits_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/native/builtins/tests/hook_walk_live_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_hook_walk_live_test_rs;
 #[cfg(test)]

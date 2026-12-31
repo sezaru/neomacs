@@ -3440,6 +3440,7 @@ static MINUS_ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new(); // '-'
 static MODULO_ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new(); // '%'
 static NUMEQ_ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new(); // '='
 static APPLY_ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new(); // 'apply'
+static THROW_ID: std::sync::OnceLock<SymId> = std::sync::OnceLock::new(); // 'throw'
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -9882,6 +9883,11 @@ impl<'a> Vm<'a> {
     #[doc(hidden)]
     pub fn builtin_name_id(name: &str) -> SymId {
         lookup_interned(name).unwrap_or_else(|| intern(name))
+    }
+
+    #[doc(hidden)]
+    pub fn throw_builtin_id() -> SymId {
+        Self::cached_builtin_id("throw", &THROW_ID)
     }
 
     #[doc(hidden)]

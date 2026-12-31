@@ -157,6 +157,22 @@ impl Context {
         self.matching_catch_resume(tag).is_some()
     }
 
+    /// `(throw TAG VALUE)` called through THROW, the name of the builtin, when
+    /// a catch for TAG is active. No Lisp can see the call, so it needs no
+    /// frame. `None` leaves the call to the ordinary path: no catch, a
+    /// redefined `throw`, or the depth limit.
+    #[doc(hidden)]
+    pub fn throw_to_active_catch(&mut self, throw: SymId, args: &[Value; 2]) -> Option<Flow> {
+        let [tag, value] = *args;
+        (self.depth < self.max_depth
+            && self.has_active_catch(&tag)
+            && matches!(
+                self.resolve_named_call_target_by_id(throw),
+                NamedCallTarget::Subr(_)
+            ))
+        .then(|| Flow::throw_with_symbols(tag, value, self.symbol_mode()))
+    }
+
     #[doc(hidden)]
     pub fn has_active_condition_handler_for_signal(&self, sig: &SignalData) -> bool {
         // One read of the signalled symbol's conditions, then GNU's
