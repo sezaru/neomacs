@@ -3257,6 +3257,31 @@ fn merge_face_property(
     })
 }
 
+/// The parts of RANGE in BUF that differ in their properties, each with its
+/// `face' merged with NEW_FACE.
+#[doc(hidden)]
+pub fn merged_face_segments(
+    buf: &Buffer,
+    range: EmacsByteRange,
+    new_face: Value,
+    append: bool,
+) -> Result<Vec<(EmacsByteRange, Value)>, Flow> {
+    let end_char = buf.emacs_byte_pos_to_char_pos_clamped(range.end());
+    let mut segments = Vec::new();
+    let mut start = range.start();
+    while start < range.end() {
+        let end = buf
+            .text_props_next_change_after_emacs_byte_pos_before(start, end_char)
+            .filter(|end| *end > start && *end < range.end())
+            .unwrap_or(range.end());
+        let existing = buf.text_props_get_property_at_emacs_byte_pos(start, face_prop());
+        let merged = merge_face_property(existing, new_face, append)?;
+        segments.push((EmacsByteRange::new(start, end), merged));
+        start = end;
+    }
+    Ok(segments)
+}
+
 /// `(add-face-text-property START END FACE &optional APPENDP OBJECT)`
 #[doc(hidden)]
 pub fn builtin_add_face_text_property<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
@@ -3370,25 +3395,7 @@ pub(crate) fn builtin_add_face_text_property_in_buffers(
     let Some(byte_range) = validate_buffer_property_range(buf, beg, end, args[0], args[1])? else {
         return Ok(Value::NIL);
     };
-    // GNU iterates intervals in [beg, end); per interval, fetch its existing
-    // face value and merge. Walk the range segment-by-segment, each walk
-    // bounded by END (see the string path above), to preserve any
-    // heterogeneous face properties already present.
-    let mut segments: Vec<(EmacsByteRange, Value)> = Vec::new();
-    let byte_end_pos = byte_range.end();
-    let end_char = buf.emacs_byte_pos_to_char_pos_clamped(byte_end_pos);
-    let mut seg_start = byte_range.start();
-    while seg_start < byte_end_pos {
-        let seg_end =
-            match buf.text_props_next_change_after_emacs_byte_pos_before(seg_start, end_char) {
-                Some(p) if p > seg_start && p < byte_end_pos => p,
-                _ => byte_end_pos,
-            };
-        let existing = buf.text_props_get_property_at_emacs_byte_pos(seg_start, face_prop());
-        let merged = merge_face_property(existing, new_face, append)?;
-        segments.push((EmacsByteRange::new(seg_start, seg_end), merged));
-        seg_start = seg_end;
-    }
+    let segments = merged_face_segments(buf, byte_range, new_face, append)?;
     let mut any_changed = false;
     for (byte_range, merged) in segments {
         if buffers

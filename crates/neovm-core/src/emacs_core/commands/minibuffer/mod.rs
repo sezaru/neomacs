@@ -38,7 +38,7 @@ pub(crate) use window_state::*;
 use super::error::{EvalResult, Flow, signal};
 use super::intern::resolve_sym;
 use super::reader::KeyboardInputRuntime;
-use super::textprop::StickinessProperty;
+use super::textprop::{StickinessProperty, merged_face_segments};
 use super::value::{Value, ValueKind, VecLikeType};
 
 // ---------------------------------------------------------------------------
@@ -219,9 +219,18 @@ fn apply_minibuffer_prompt_properties(
         }
         let value = cursor.cons_car();
         cursor = cursor.cons_cdr();
-        buffers
-            .put_buffer_text_property_in_emacs_byte_range(buffer_id, prompt_range, key, value)
-            .expect("minibuffer buffer");
+        // GNU adds the prompt's face after the faces PROMPT already has.
+        let faces = (key.as_bare_symbol_name() == Some("face"))
+            .then(|| {
+                let buffer = buffers.get(buffer_id).expect("minibuffer buffer");
+                merged_face_segments(buffer, prompt_range, value, true).ok()
+            })
+            .flatten();
+        for (range, value) in faces.unwrap_or_else(|| vec![(prompt_range, value)]) {
+            buffers
+                .put_buffer_text_property_in_emacs_byte_range(buffer_id, range, key, value)
+                .expect("minibuffer buffer");
+        }
     }
 }
 

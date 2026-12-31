@@ -1248,6 +1248,48 @@ fn eval_minibuffer_runtime_state_preserves_raw_unibyte_prompt_and_contents() {
     assert_eq!(contents.as_utf8_str(), Some("value"));
 }
 
+/// The faces are from GNU 31.2.
+#[test]
+fn the_face_of_a_prompt_goes_behind_the_faces_it_has() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.edit.buffers.create_buffer(" *Minibuf-faces*");
+    let prompt = eval
+        .eval_str(
+            "(concat \"A\" (propertize \"y\" 'face 'help-key-binding) \
+               (propertize \"z\" 'face '(bold italic)) \
+               (propertize \"w\" 'face '(:weight bold)))",
+        )
+        .unwrap();
+    let properties = eval
+        .eval_str("'(read-only t face minibuffer-prompt)")
+        .unwrap();
+    crate::emacs_core::minibuffer::install_minibuffer_buffer_text(
+        &mut eval.buffer_manager_view_mut(),
+        buffer,
+        prompt.as_lisp_string().unwrap(),
+        None,
+        properties,
+    );
+    let buffer = eval.edit.buffers.get(buffer).unwrap();
+    let faces = (0..4).map(|byte| {
+        let face = buffer.text_props_get_property_at_emacs_byte_pos(
+            crate::buffer::EmacsBytePos::new(byte),
+            Value::symbol("face"),
+        );
+        crate::emacs_core::print::print_value(&face.unwrap())
+    });
+    assert_eq!(
+        faces.collect::<Vec<_>>(),
+        [
+            "minibuffer-prompt",
+            "(help-key-binding minibuffer-prompt)",
+            "(bold italic minibuffer-prompt)",
+            "((:weight bold) minibuffer-prompt)",
+        ]
+    );
+}
+
 #[test]
 fn install_minibuffer_buffer_text_applies_gnu_prompt_properties() {
     crate::test_utils::init_test_tracing();
