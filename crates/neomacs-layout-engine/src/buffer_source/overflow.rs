@@ -202,6 +202,7 @@ impl<'a> BufferSourceOverflowRenderRequest<'a> {
             row_source_start,
             face_scan,
             row_y_positions,
+            face_ids,
             cursor_info,
             ..
         } = state;
@@ -309,6 +310,11 @@ impl<'a> BufferSourceOverflowRenderRequest<'a> {
                 // display-point metadata is rewound to the same boundary by
                 // `apply_before_row_transition` below.)
                 source_render.restore_word_wrap_checkpoint(wrap_break);
+                source_render.restore_word_wrap_row_metrics(
+                    face_ids,
+                    context.row_geometry_defaults,
+                    row_build.row_geometry,
+                );
                 cursor_info.rewind_word_wrap(
                     row_build.row_geometry.row(),
                     wrap_break,

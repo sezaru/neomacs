@@ -313,9 +313,17 @@ pub(super) fn capture_replacement<B: LayoutBufferView>(
         max_items,
         cancelled,
     )?;
+    let covered = context
+        .buffer()
+        .layout_char_pos_to_emacs_byte_pos(descriptor.anchor_charpos());
+    let covers_blank = matches!(
+        context.buffer().layout_emacs_byte_at_pos(covered),
+        Some(b' ' | b'\t')
+    );
     for item in &mut items[begin..] {
         if let DisplayItemKind::SourceMappedText(text) = &mut item.kind {
             text.measurement_face = Some(measurement_face);
+            text.covers_blank = covers_blank;
         }
     }
     Ok(())

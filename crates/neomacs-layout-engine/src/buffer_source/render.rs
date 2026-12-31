@@ -19,6 +19,7 @@ use crate::buffer_source::walk::{BufferSourceRewind, BufferSourceWalk};
 use crate::coords::layout_i64_char_pos_to_lisp_char_pos;
 use crate::display_face_ref::render_face_ref_id;
 use crate::display_item::BufferDisplayPropertyReplacementItem;
+use crate::display_property::DisplayReplacementProperty;
 use crate::display_row::face_state::DisplayRowActiveFaceState;
 use crate::display_row::geometry::DisplayRowFlagKind;
 use crate::display_row::overlay_string::OverlayStringRenderPositions;
@@ -35,6 +36,7 @@ use crate::display_source::{
 };
 use crate::neovm_bridge::LayoutBufferView;
 use crate::types::{LayoutCharPos0, WindowParams};
+use neovm_core::emacs_core::Value;
 
 pub(crate) fn emit_nested_source_visual_wrap<FS: crate::neovm_bridge::FaceServices>(
     loop_context: BufferSourceLoopRequestContext,
@@ -171,6 +173,7 @@ pub(crate) fn emit_word_wrap_rewind<B: LayoutBufferView, FS: crate::neovm_bridge
         row_source_start,
         face_scan,
         row_y_positions,
+        face_ids,
         surface,
         cursor_info,
         ..
@@ -182,6 +185,11 @@ pub(crate) fn emit_word_wrap_rewind<B: LayoutBufferView, FS: crate::neovm_bridge
         loop_context.content_x(),
     );
     source_render.restore_word_wrap_checkpoint(break_candidate);
+    source_render.restore_word_wrap_row_metrics(
+        face_ids,
+        loop_context.row_geometry_defaults(),
+        row_build.row_geometry,
+    );
     cursor_info.rewind_word_wrap(
         row_build.row_geometry.row(),
         break_candidate,
@@ -581,6 +589,22 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
         'surface: 'request,
     {
         let mut moved_to_next_row = false;
+        let word_wrap_boundary = self.replacement_word_wrap_boundary(&replacement, buffer);
+        if let Some((first, _)) = word_wrap_boundary {
+            self.state.row_carryover.word_wrap.record_source_candidate(
+                first,
+                DisplaySourceResumeCursor::AfterOverlayStrings(
+                    self.state.progress.source_position(),
+                ),
+                &self.state.source_render,
+                self.state.progress.row_position(),
+                self.state
+                    .row_build
+                    .row_extend
+                    .value_on(self.state.row_build.row_geometry)
+                    .copied(),
+            );
+        }
         loop {
             // GNU removes the element and re-produces it on the next row only
             // while the row can continue; a truncating row draws past its edge
@@ -639,7 +663,10 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                 )
             };
             match outcome {
-                BufferDisplayPropertyTextReplacementApplyOutcome::Applied => return true,
+                BufferDisplayPropertyTextReplacementApplyOutcome::Applied => {
+                    self.allow_word_wrap_after_replacement(word_wrap_boundary);
+                    return true;
+                }
                 BufferDisplayPropertyTextReplacementApplyOutcome::RefusedWhole => {
                     // `wrap_row_used > 0`: a break candidate stands earlier on
                     // this row, so the word in front of the element moves down
@@ -675,6 +702,8 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                         buffer,
                         &replacement_context,
                         session,
+                        replacement.descriptor().classification().replacement_spec(),
+                        word_wrap_boundary,
                     );
                 }
                 BufferDisplayPropertyTextReplacementApplyOutcome::Fallback(source_item) => {
@@ -688,6 +717,79 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                 BufferDisplayPropertyTextReplacementApplyOutcome::Stop => return false,
             }
         }
+    }
+
+    /// The characters that decide whether the row can break before and after
+    /// `replacement`: the ends of a display string, and for an image or a
+    /// stretch the buffer character it covers. GNU `IT_DISPLAYING_WHITESPACE`
+    /// (`src/xdisp.c`) looks at the buffer in all three cases, so anything over
+    /// a blank is a blank.
+    fn replacement_word_wrap_boundary<B: LayoutBufferView>(
+        &self,
+        replacement: &BufferDisplayPropertyReplacementItem,
+        buffer: &B,
+    ) -> Option<(char, char)> {
+        if !self.state.row_carryover.word_wrap.is_enabled() {
+            return None;
+        }
+        let classification = replacement.descriptor().classification();
+        let covered = crate::unicode::EmacsTextSlice::new(self.text, buffer.layout_text_storage())
+            .decode_at(self.state.progress.byte_idx())
+            .map_or('\\', |(ch, _)| ch.as_rust_char().unwrap_or('\\'));
+        match classification.replacement()? {
+            DisplayReplacementProperty::Fringe(_) | DisplayReplacementProperty::Margin(_) => None,
+            DisplayReplacementProperty::String if !matches!(covered, ' ' | '\t') => {
+                let (first, last) = crate::unicode::EmacsTextSlice::from_lisp_string(
+                    classification.replacement_spec().as_lisp_string()?,
+                )
+                .first_and_last_char()?;
+                Some((
+                    first.as_rust_char().unwrap_or('\\'),
+                    last.as_rust_char().unwrap_or('0'),
+                ))
+            }
+            DisplayReplacementProperty::String
+            | DisplayReplacementProperty::Stretch(_)
+            | DisplayReplacementProperty::Media(_) => Some((covered, covered)),
+        }
+    }
+
+    fn allow_word_wrap_after_replacement(&mut self, boundary: Option<(char, char)>) {
+        if let Some((_, last)) = boundary {
+            self.state
+                .row_carryover
+                .word_wrap
+                .allow_after_current_char(last);
+        }
+    }
+
+    /// The break before a display string whose text on this row has none of its
+    /// own, so that the string moves down whole.
+    fn word_wrap_break_before_display_string(
+        &mut self,
+        string: Value,
+    ) -> Option<WordWrapBreakCandidate> {
+        let candidate = self.word_wrap_break_before_replacement()?;
+        let clipped = self
+            .state
+            .source_render
+            .last_current_row_string_index()?
+            .saturating_add(1);
+        let text = crate::unicode::EmacsTextSlice::from_lisp_string(string.as_lisp_string()?);
+        let word_wrap = &mut *self.state.row_carryover.word_wrap;
+        let mut offset = 0;
+        for index in 0..=clipped {
+            let Some((ch, len)) = text.decode_at(offset) else {
+                break;
+            };
+            let ch = ch.as_rust_char().unwrap_or('\\');
+            if index > 0 && word_wrap.can_record_candidate(ch) {
+                return None;
+            }
+            word_wrap.allow_after_current_char(ch);
+            offset += len;
+        }
+        Some(candidate)
     }
 
     /// The row's word-wrap break candidate, when rewinding to it would put the
@@ -730,10 +832,13 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
         buffer: &B,
         replacement_context: &BufferDisplayPropertyTextReplacementRenderContext<'_, '_>,
         mut session: DisplayPropertyReplacementStringRender,
+        string: Value,
+        word_wrap_boundary: Option<(char, char)>,
     ) -> bool
     where
         'surface: 'request,
     {
+        let mut on_first_row = true;
         loop {
             let Some(outcome) = session.render_next_row(
                 &mut self.state.source_render.reborrow(),
@@ -772,6 +877,7 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                         &mut self.state.progress,
                         self.state.row_carryover.line_numbers,
                     );
+                    self.allow_word_wrap_after_replacement(word_wrap_boundary);
                     return true;
                 }
                 DisplayReplacementStringRowStop::Clipped
@@ -786,6 +892,18 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                     return true;
                 }
                 DisplayReplacementStringRowStop::Clipped => {
+                    if on_first_row
+                        && let Some(break_candidate) =
+                            self.word_wrap_break_before_display_string(string)
+                    {
+                        return !emit_word_wrap_rewind(
+                            self.loop_context,
+                            self.state.reborrow(),
+                            source_walk,
+                            break_candidate,
+                        )
+                        .should_break();
+                    }
                     if self.emit_display_string_visual_wrap(buffer).should_break() {
                         return false;
                     }
@@ -818,6 +936,7 @@ impl<'rows, 'request, 'emit, 'surface, 'face, FS: crate::neovm_bridge::FaceServi
                     self.render_pending_row_prelude(buffer);
                 }
             }
+            on_first_row = false;
         }
     }
 

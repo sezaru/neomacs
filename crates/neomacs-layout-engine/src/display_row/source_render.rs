@@ -27,7 +27,9 @@ use crate::display_row::face_state::{
     DisplayRowResolvedMeasuredFace,
 };
 pub(crate) use crate::display_row::finalizer::RowExtendFill;
-use crate::display_row::geometry::{DisplayRowExtendState, DisplayRowGeometryState};
+use crate::display_row::geometry::{
+    DisplayRowExtendState, DisplayRowGeometryDefaults, DisplayRowGeometryState,
+};
 use crate::display_row::line_end::{
     self, LineEndContext, LineEndExtend, LineEndFaceResolver, LineEndFillGeometry,
 };
@@ -121,6 +123,21 @@ impl DisplayCurrentRowMutation for IncludeCurrentRowVerticalMetricsMutation {
 
     fn apply(self, row: &mut GlyphRow) -> Self::Output {
         self.metrics.include_in_row(row);
+    }
+}
+
+/// Give the row the extents of the glyphs that stay on it, after a wrap took
+/// the ones behind the break off it.
+struct ReplaceCurrentRowVerticalMetricsMutation {
+    metrics: DisplayRowVerticalMetrics,
+}
+
+impl DisplayCurrentRowMutation for ReplaceCurrentRowVerticalMetricsMutation {
+    type Output = ();
+
+    fn apply(self, row: &mut GlyphRow) -> Self::Output {
+        row.height_px = self.metrics.height_px();
+        row.ascent_px = self.metrics.ascent_px();
     }
 }
 
@@ -1371,6 +1388,18 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             })
     }
 
+    /// The place in its string of the last glyph of the current row.
+    pub(crate) fn last_current_row_string_index(&mut self) -> Option<usize> {
+        let row_output = self.output_render.current_row_output();
+        match row_output.current_row_for_render()?.glyphs[GlyphArea::Text.index()]
+            .last()?
+            .provenance
+        {
+            GlyphProvenance::Str { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+
     pub(crate) fn current_row_string_sources(&mut self) -> usize {
         self.output_render
             .current_row_output()
@@ -1424,6 +1453,48 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             .current_row_output()
             .apply_current_row_mutation(IncludeCurrentRowVerticalMetricsMutation { metrics });
         geometry.include_glyph_vertical_metrics(metrics.height_px(), metrics.ascent_px());
+    }
+
+    /// GNU `back_to_wrap` in `display_line` (`src/xdisp.c`) gives the row the
+    /// extents it had at the break: a tall glyph that moves to the next row
+    /// leaves no trace in this one.
+    pub(crate) fn restore_word_wrap_row_metrics(
+        &mut self,
+        face_ids: &FrameFaceAttempt,
+        defaults: DisplayRowGeometryDefaults,
+        geometry: &mut DisplayRowGeometryState,
+    ) {
+        if !self.measurement_mode.uses_concrete_font_geometry() {
+            return;
+        }
+        let row_output = self.output_render.current_row_output();
+        let Some(row) = row_output.current_row_for_render() else {
+            return;
+        };
+        let mut last_face = None;
+        let Some((height, ascent)) =
+            crate::display_row::finalizer::display_row_visible_content_metrics_opt(
+                row,
+                defaults.height,
+                defaults.ascent,
+                |face_id| match last_face {
+                    Some((face, metrics)) if face == face_id => metrics,
+                    _ => {
+                        let metrics = face_ids.face_vertical_metrics(face_id);
+                        last_face = Some((face_id, metrics));
+                        metrics
+                    }
+                },
+            )
+        else {
+            return;
+        };
+        self.output_render
+            .current_row_output()
+            .apply_current_row_mutation(ReplaceCurrentRowVerticalMetricsMutation {
+                metrics: DisplayRowVerticalMetrics::new(height, ascent),
+            });
+        geometry.replace_current_row_metrics(height, ascent);
     }
 
     #[allow(clippy::too_many_arguments)]

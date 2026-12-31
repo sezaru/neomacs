@@ -201,7 +201,8 @@ impl Operation {
                 face: RenderFaceRef::FaceId(input.face),
                 kind: DisplayItemKind::SourceMappedText(
                     DisplaySourceMappedText::face_segment(input.text, input.glyph_string_start)
-                        .with_measurement_face(input.measurement_face),
+                        .with_measurement_face(input.measurement_face)
+                        .with_covers_blank(input.covers_blank),
                 ),
                 layout: input.layout,
                 min_width: None,
@@ -1032,6 +1033,31 @@ impl RowProgram {
                     predecessor_extend,
                 );
             }
+            let replacement_ends = word_wrap
+                .is_enabled()
+                .then(|| display_string_ends(operation_index, &operations))
+                .flatten();
+            if let Some((Some(first), _)) = replacement_ends
+                && operation_offset == 0
+                && let DisplaySourcePosition::Buffer {
+                    char_pos, byte_pos, ..
+                } = original.span.start
+            {
+                word_wrap.record_candidate_at(
+                    first,
+                    DisplaySourceResumeCursor::AfterOverlayStrings(
+                        crate::display_source::DisplaySourceTextPosition::new(
+                            byte_pos.get(),
+                            char_pos.get() as i64,
+                        ),
+                    ),
+                    previous_slots,
+                    (None, None),
+                    checkpoint,
+                    position,
+                    predecessor_extend,
+                );
+            }
             let progress = DisplayRowProgressWriter::with_text_run_measurement_and_glyph_measurer_for_area_and_start_policy(
                 &item_layout, &mut row, plan, &mut self.measurements, position, self.geometry.right_edge(),
                 self.geometry.text_origin, GlyphArea::Text,
@@ -1123,6 +1149,9 @@ impl RowProgram {
                 && let DisplayItemKind::TextRun(run) = &original.kind
                 && let Some(last) = run.text.chars().last()
             {
+                word_wrap.allow_after_current_char(last);
+            }
+            if let Some((_, Some(last))) = replacement_ends {
                 word_wrap.allow_after_current_char(last);
             }
             let position_before_item = position;
@@ -1342,6 +1371,22 @@ impl RowProgram {
                         })
                         .ok_or(RowProgramError::Unsupported)?;
                     candidate.glyph_checkpoint().restore(&mut row);
+                    if measurement_mode.uses_concrete_font_geometry()
+                        && let Some((height, ascent)) =
+                            crate::display_row::finalizer::display_row_visible_content_metrics_opt(
+                                &row,
+                                self.geometry.metrics.row_height(),
+                                self.geometry.metrics.ascent(),
+                                |face| {
+                                    self.measurements
+                                        .face_vertical_metrics_px(face)
+                                        .map(|metrics| (metrics.height_px(), metrics.ascent_px()))
+                                },
+                            )
+                    {
+                        row.height_px = height;
+                        row.ascent_px = ascent;
+                    }
                     slots.truncate(candidate.display_point_count());
                     slot_heights.truncate(candidate.display_point_count());
                     slot_overlay_anchors.truncate(candidate.display_point_count());
@@ -1537,6 +1582,30 @@ fn measure_item_text_run(
     // `face` or `charset` property (or an anchor `charset` not inherited by the
     // string) measures with the exact font it renders with.
     measurer.text_run_advances_px(text, face, fallback_char_width.max(1.0))
+}
+
+/// The first and the last character of a display string when the operation at
+/// INDEX begins or ends it, for the places where a line can break. `None` when
+/// that operation is not part of a display string.
+fn display_string_ends(
+    index: usize,
+    operations: &[(DisplayItem, DisplayTextRunMeasurement)],
+) -> Option<(Option<char>, Option<char>)> {
+    let string_text = |index: usize| match &operations.get(index)?.0.kind {
+        DisplayItemKind::SourceMappedText(text) if text.measurement_face.is_some() => Some(text),
+        _ => None,
+    };
+    let text = string_text(index)?;
+    let span = &operations[index].0.span;
+    let same_string =
+        |other: usize| string_text(other).is_some() && operations[other].0.span.start == span.start;
+    let end = |ch: Option<char>| if text.covers_blank { Some(' ') } else { ch };
+    let begins = !index.checked_sub(1).is_some_and(same_string);
+    let ends = !same_string(index + 1);
+    Some((
+        begins.then(|| end(text.text.chars().next())).flatten(),
+        ends.then(|| end(text.text.chars().last())).flatten(),
+    ))
 }
 
 fn item_measurement_face(item: &DisplayItem, paint_face: FaceId) -> FaceId {

@@ -289,7 +289,7 @@ fn word_wrapped_rows(buffer_text: &str, replaced: &[(i64, &str)]) -> Vec<String>
 
 #[test]
 fn a_word_is_broken_beside_a_display_string_only_at_its_spaces() {
-    let tail = "b".repeat(74);
+    let tail = "b".repeat(72);
     let long = "l".repeat(72);
     // " w" "or" "k " and the tail
     assert_eq!(

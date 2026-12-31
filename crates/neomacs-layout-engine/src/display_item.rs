@@ -933,6 +933,9 @@ pub(crate) struct DisplaySourceMappedText {
     /// buffer face, independently of the string's paint and vertical metrics.
     /// Detached capture resolves that iterator state into an owned face ID.
     pub(crate) measurement_face: Option<neomacs_display_protocol::types::FaceId>,
+    /// Whether the text stands for a blank, which is a place to break the line
+    /// whatever the text is (GNU `IT_DISPLAYING_WHITESPACE`).
+    pub(crate) covers_blank: bool,
     /// A semantic face introduced by the mapping itself rather than by a text
     /// property. Octal escapes own `escape-glyph` here so the source character
     /// need not be representable as a Rust `char` downstream.
@@ -962,10 +965,16 @@ impl DisplaySourceMappedText {
         self
     }
 
+    pub(crate) fn with_covers_blank(mut self, covers_blank: bool) -> Self {
+        self.covers_blank = covers_blank;
+        self
+    }
+
     pub(crate) fn new(text: impl Into<Box<str>>) -> Self {
         Self {
             text: text.into(),
             measurement_face: None,
+            covers_blank: false,
             semantic_face_overlay: None,
             glyph_string_start: None,
             lisp_face_runs: None,
@@ -984,6 +993,7 @@ impl DisplaySourceMappedText {
         Self {
             text: text.into(),
             measurement_face: None,
+            covers_blank: false,
             semantic_face_overlay: None,
             glyph_string_start: Some(glyph_string_start),
             lisp_face_runs: None,
@@ -1028,6 +1038,7 @@ impl DisplaySourceMappedText {
         Self {
             text: text.into(),
             measurement_face: None,
+            covers_blank: false,
             semantic_face_overlay: None,
             glyph_string_start,
             lisp_face_runs: None,
@@ -1101,6 +1112,7 @@ impl DisplaySourceMappedText {
             .map(|idx| idx.saturating_add(emitted_chars));
         Some(Self {
             measurement_face: self.measurement_face,
+            covers_blank: self.covers_blank,
             text: self.text[split_byte..].into(),
             semantic_face_overlay: self.semantic_face_overlay,
             glyph_string_start: self
