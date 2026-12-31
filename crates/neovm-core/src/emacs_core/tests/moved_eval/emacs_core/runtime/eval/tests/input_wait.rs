@@ -38,6 +38,8 @@ fn input_after_idle_timer_wakes_wait(read: InputRead) {
               0.01 nil
               (lambda ()
                 (insert "idle timer fired")
+                ;; An unfinished collection bounds the wait.
+                (garbage-collect)
                 (setq timer-list nil timer-idle-list nil
                       input-wake-idle-fired 'done))))"#,
     )
