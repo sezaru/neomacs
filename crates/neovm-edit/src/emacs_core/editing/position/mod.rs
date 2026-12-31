@@ -119,7 +119,8 @@ impl LispRegionArgs {
         ))
     }
 
-    fn ordered_positions(self) -> (LispCharPos1, LispCharPos1) {
+    #[doc(hidden)]
+    pub fn ordered_positions(self) -> (LispCharPos1, LispCharPos1) {
         if self.start <= self.end {
             (self.start, self.end)
         } else {

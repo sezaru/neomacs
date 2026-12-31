@@ -1256,10 +1256,10 @@ pub fn replace_region_source_value_in_state(
         }
         ValueKind::Veclike(VecLikeType::Vector) => {
             let items = source.as_vector_data().unwrap().clone();
-            if items.len() != 3 {
+            if items.len() < 3 {
                 return Err(signal(
-                    LispCondition::WrongTypeArgument,
-                    vec![replace_region_contents_type_predicate(), *source],
+                    LispCondition::ArgsOutOfRange,
+                    vec![*source, Value::fixnum(2)],
                 ));
             }
             let buffer_id = expect_buffer_id(&items[0])?;
@@ -1269,10 +1269,15 @@ pub fn replace_region_source_value_in_state(
                     vec![Value::string("Cannot replace a buffer with itself")],
                 ));
             }
-            let start = expect_integer_or_marker_in_buffers(buffers, &items[1])?;
-            let end = expect_integer_or_marker_in_buffers(buffers, &items[2])?;
-            let start = LispCharPos1::new(start);
-            let end = LispCharPos1::new(end);
+            let region = super::position::LispRegionArgs::from_values(buffers, items[1], items[2])?;
+            let Some(buf) = buffers.get(buffer_id) else {
+                return Err(signal(
+                    "error",
+                    vec![Value::string("Selecting deleted buffer")],
+                ));
+            };
+            region.accessible_byte_range(buf)?;
+            let (start, end) = region.ordered_positions();
             checked_buffer_substring_for_char_region_in_manager(
                 buffers,
                 Some(buffer_id),

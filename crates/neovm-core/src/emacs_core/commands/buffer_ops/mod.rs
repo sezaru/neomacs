@@ -14,15 +14,15 @@ use crate::emacs_core::buffer::{
     BufferMultibyteConversionMode, LispStringCharIndex, buffer_insert_lisp_string_from_lisp_string,
     buffer_insert_piece_from_string, buffer_slice_value_range, build_multibyte_conversion_byte_map,
     builtin_narrow_to_region_2, convert_buffer_string_for_multibyte, current_buffer_multibyte,
-    eq_fixnum_zero, expect_integer_or_marker_in_buffers, is_hidden_buffer,
-    lisp_string_from_buffer_bytes, other_buffer_designator, remap_old_byte_to_new_boundary,
-    remap_text_property_table, replace_diff, replace_region_max_costs,
-    replace_region_source_value_in_state, resolve_buffer_designator_allow_nil_current,
-    text_char_codes,
+    eq_fixnum_zero, is_hidden_buffer, lisp_string_from_buffer_bytes, other_buffer_designator,
+    remap_old_byte_to_new_boundary, remap_text_property_table, replace_diff,
+    replace_region_max_costs, replace_region_source_value_in_state,
+    resolve_buffer_designator_allow_nil_current, text_char_codes,
 };
 use crate::emacs_core::error::{
     EvalResult, expect_args, expect_args_range, expect_max_args, signal,
 };
+use crate::emacs_core::position::LispRegionArgs;
 use crate::emacs_core::value::{Value, ValueKind, VecLikeType};
 use neovm_edit::emacs_core::edit_host::EditHost;
 
@@ -36,13 +36,11 @@ pub(crate) fn builtin_replace_region_contents(
         .buffers
         .current_buffer_id()
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let start = expect_integer_or_marker_in_buffers(&eval.edit.buffers, &args[0])?;
-    let end = expect_integer_or_marker_in_buffers(&eval.edit.buffers, &args[1])?;
-    crate::emacs_core::editfns::current_buffer_accessible_char_region_in_buffers(
-        &eval.edit.buffers,
-        &args[0],
-        &args[1],
-    )?;
+    let region = LispRegionArgs::from_values(&eval.edit.buffers, args[0], args[1])?;
+    if let Some(buffer) = eval.edit.buffers.get(current_id) {
+        region.accessible_byte_range(buffer)?;
+    }
+    let (start, end) = region.ordered_positions();
 
     // GNU editfns.c `Freplace_region_contents`: if SOURCE is a function, call
     // it with no arguments and the current buffer narrowed to BEG..END, and use
@@ -65,15 +63,25 @@ pub(crate) fn builtin_replace_region_contents(
                     ));
             }
         }
-        let narrow_result =
-            builtin_narrow_to_region_2(eval, Value::fixnum(start), Value::fixnum(end))
-                .and_then(|_| eval.funcall_general(source, Vec::<Value>::new()));
+        let narrow_result = builtin_narrow_to_region_2(
+            eval,
+            Value::fixnum(start.as_i64()),
+            Value::fixnum(end.as_i64()),
+        )
+        .and_then(|_| eval.funcall_general(source, Vec::<Value>::new()));
         let narrow_result = eval.unbind_to_with_result(count, narrow_result);
         source = narrow_result?;
     }
 
     let source_value =
         replace_region_source_value_in_state(&eval.edit.buffers, &source, current_id)?;
+    if start == end
+        && source_value
+            .as_lisp_string()
+            .is_some_and(|source| source.as_bytes().is_empty())
+    {
+        return Ok(Value::T);
+    }
     // When SOURCE is a buffer, source_value is a FRESH substring held only
     // in this Rust local while modification hooks run arbitrary Lisp during
     // the replacement below; root it for the rest of the function. Normal
@@ -85,7 +93,7 @@ pub(crate) fn builtin_replace_region_contents(
         .edit
         .buffers
         .current_buffer()
-        .map(|buf| buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(start.min(end))));
+        .map(|buf| buf.lisp_pos_to_emacs_byte_pos(start));
     crate::emacs_core::editfns::ensure_current_buffer_writable_in_state(
         eval.variables(),
         &[],
@@ -99,14 +107,10 @@ pub(crate) fn builtin_replace_region_contents(
             .buffers
             .get(current_id)
             .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-        let start_byte = buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(start));
-        let end_byte = buf.lisp_pos_to_emacs_byte_pos(LispCharPos1::new(end));
-
-        if start_byte <= end_byte {
-            EmacsByteRange::new(start_byte, end_byte)
-        } else {
-            EmacsByteRange::new(end_byte, start_byte)
-        }
+        EmacsByteRange::new(
+            buf.lisp_pos_to_emacs_byte_pos(start),
+            buf.lisp_pos_to_emacs_byte_pos(end),
+        )
     };
     let old_range = crate::emacs_core::editfns::buffer_edit_range_for_byte_range_in_manager(
         &eval.edit.buffers,

@@ -665,6 +665,9 @@ mod emacs_core_lisp_native_builtins_tests_plist_predicate_test_rs;
 #[path = "emacs_core/lisp/native/builtins/tests/quit_restore_discard_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_quit_restore_discard_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/replace_region_contents_arguments_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_replace_region_contents_arguments_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/native/builtins/tests/uncallable_symbols_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_uncallable_symbols_test_rs;
 #[cfg(test)]
