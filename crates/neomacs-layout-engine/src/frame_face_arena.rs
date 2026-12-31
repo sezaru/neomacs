@@ -652,6 +652,25 @@ pub(crate) struct FrameFaceConflict {
     pub(crate) replacement: Box<Face>,
 }
 
+impl FrameFaceConflict {
+    /// The rendering to draw with. The glyphs carry the identity already, so
+    /// at worst a face looks as it did when it got that identity.
+    fn keep_existing(self) -> Face {
+        tracing::error!(
+            face_id = self.face_id.get(),
+            existing = ?self.existing,
+            replacement = ?self.replacement,
+            "a face identity has two renderings; the first one is kept"
+        );
+        let mut face = *self.existing;
+        if !face_carries_enrichment(&face) {
+            face.font_ascent = self.replacement.font_ascent;
+            face.font_descent = self.replacement.font_descent;
+        }
+        face
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameFaceReuseError {
     ForeignArena,
@@ -863,31 +882,86 @@ impl FrameFaceAttempt {
         Ok(ResolvedFrameFace { resolved, realized })
     }
 
+    fn keep_existing_face(&self, conflict: FrameFaceConflict) -> RealizedFrameFace {
+        RealizedFrameFace {
+            face: conflict.keep_existing(),
+            attempt: Rc::downgrade(&self.state),
+            publication: FacePublicationState::Pending,
+        }
+    }
+
+    /// [`Self::bind_resolved_face`] for drawing: a conflict is logged and the
+    /// identity keeps its first rendering.
+    pub(crate) fn bind_drawn_face(
+        &self,
+        id: FaceId,
+        resolved: crate::neovm_bridge::ResolvedFace,
+    ) -> ResolvedFrameFace {
+        let face = crate::display_row::face_state::resolved_display_row_face(id, &resolved, None)
+            .render_face();
+        let realized = self
+            .prepare_face(face)
+            .unwrap_or_else(|conflict| self.keep_existing_face(conflict));
+        self.state.borrow_mut().record_gui_distant_face(&resolved);
+        ResolvedFrameFace { resolved, realized }
+    }
+
+    /// [`Self::prepare_face_into_output`] for drawing.
+    pub(crate) fn prepare_drawn_face_into_output(
+        &self,
+        face: Face,
+        output: &mut Vec<RealizedFrameFace>,
+    ) {
+        if let Err(conflict) = self.prepare_face_into_output(face, output) {
+            output.push(self.keep_existing_face(conflict));
+        }
+    }
+
+    /// [`Self::import_face`] for drawing.
+    pub(crate) fn import_drawn_face(&mut self, face: Face) -> RealizedFrameFace {
+        self.import_face(face)
+            .unwrap_or_else(|conflict| self.keep_existing_face(conflict))
+    }
+
+    /// [`Self::publish_face`] for drawing. `None` means that the face belongs
+    /// to another attempt.
+    pub(crate) fn publish_drawn_face(&mut self, face: &RealizedFrameFace) -> Option<FaceId> {
+        match self.publish_face(face) {
+            Ok(id) => Some(id),
+            Err(FrameFacePublicationError::ForeignAttempt) => None,
+            Err(FrameFacePublicationError::Conflict(conflict)) => {
+                let id = conflict.face_id;
+                let kept = conflict.keep_existing();
+                self.state.borrow_mut().faces.entry(id).or_insert(kept);
+                Some(id)
+            }
+        }
+    }
+
     /// Bind directly into caller-owned storage without transporting a large
-    /// success result. A failed identity check leaves the prior output intact.
-    pub(crate) fn bind_resolved_face_into(
+    /// success result.
+    pub(crate) fn bind_drawn_face_into(
         &self,
         id: FaceId,
         resolved: crate::neovm_bridge::ResolvedFace,
         output: &mut Option<ResolvedFrameFace>,
-    ) -> Result<(), FrameFaceConflict> {
+    ) {
         let face = crate::display_row::face_state::resolved_display_row_face(id, &resolved, None)
             .render_face();
         let publication = {
             let mut state = self.state.borrow_mut();
-            let publication = state.validate_face_with_publication(&face)?;
             state.record_gui_distant_face(&resolved);
-            publication
+            state.validate_face_with_publication(&face)
         };
-        *output = Some(ResolvedFrameFace {
-            resolved,
-            realized: RealizedFrameFace {
+        let realized = match publication {
+            Ok(publication) => RealizedFrameFace {
                 face,
                 attempt: Rc::downgrade(&self.state),
                 publication,
             },
-        });
-        Ok(())
+            Err(conflict) => self.keep_existing_face(conflict),
+        };
+        *output = Some(ResolvedFrameFace { resolved, realized });
     }
 
     /// Validate a row's realization without publishing speculative metrics.
@@ -949,6 +1023,15 @@ impl FrameFaceAttempt {
         let face = crate::display_row::face_state::resolved_display_row_face(id, resolved, None)
             .render_face();
         self.import_face(face)
+    }
+
+    /// [`Self::intern_resolved_face`] for drawing.
+    pub(crate) fn intern_drawn_face(
+        &mut self,
+        resolved: &crate::neovm_bridge::ResolvedFace,
+    ) -> RealizedFrameFace {
+        self.intern_resolved_face(resolved)
+            .unwrap_or_else(|conflict| self.keep_existing_face(conflict))
     }
 
     /// Checked import for row realizations and protocol fixtures that already

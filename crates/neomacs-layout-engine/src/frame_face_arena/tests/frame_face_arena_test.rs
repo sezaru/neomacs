@@ -1148,9 +1148,7 @@ fn resolved_binding_slot_matches_owned_binding_without_publishing() {
     let id = crate::display_row::face_state::stable_face_id_for_resolved(&mut attempt, &resolved);
     let expected = attempt.bind_resolved_face(id, resolved.clone()).unwrap();
     let mut output = None;
-    attempt
-        .bind_resolved_face_into(id, resolved.clone(), &mut output)
-        .unwrap();
+    attempt.bind_drawn_face_into(id, resolved.clone(), &mut output);
     let bound = output.as_ref().unwrap();
     assert_eq!(bound.face_id(), expected.face_id());
     assert_eq!(bound.resolved(), expected.resolved());
@@ -1180,29 +1178,43 @@ fn resolved_binding_slot_matches_owned_binding_without_publishing() {
 }
 
 #[test]
-fn conflicting_resolved_binding_leaves_caller_slot_and_publication_unchanged() {
+fn an_identity_with_a_second_rendering_is_drawn_with_the_first_one() {
     let mut attempt = FrameFaceArena::default().begin_attempt();
     let resolved = crate::neovm_bridge::ResolvedFace::default();
     let id = crate::display_row::face_state::stable_face_id_for_resolved(&mut attempt, &resolved);
     let mut output = None;
-    attempt
-        .bind_resolved_face_into(id, resolved.clone(), &mut output)
-        .unwrap();
+    attempt.bind_drawn_face_into(id, resolved.clone(), &mut output);
     let retained = output.as_ref().unwrap().realized(None);
     attempt.publish_face(&retained).unwrap();
     let before = attempt.faces();
     let mut conflicting = resolved.clone();
     conflicting.font_size *= 0.75;
-    assert!(
-        attempt
-            .bind_resolved_face_into(id, conflicting, &mut output)
-            .is_err()
-    );
-    let unchanged = output.as_ref().unwrap();
-    assert_eq!(unchanged.resolved(), &resolved);
-    assert_eq!(unchanged.realized(None).face(), retained.face());
+    let second = crate::display_row::face_state::resolved_display_row_face(id, &conflicting, None)
+        .render_face();
+    assert!(attempt.prepare_face(second.clone()).is_err());
+    assert!(attempt.bind_resolved_face(id, conflicting.clone()).is_err());
+
+    attempt.bind_drawn_face_into(id, conflicting.clone(), &mut output);
+    let kept = output.as_ref().unwrap().realized(None);
+    assert_eq!(kept.face(), retained.face());
+    assert_eq!(attempt.publish_drawn_face(&kept), Some(id));
+
+    let bound = attempt.bind_drawn_face(id, conflicting);
+    assert_eq!(bound.realized(None).face(), retained.face());
+
+    let imported = attempt.import_drawn_face(second.clone());
+    assert_eq!(imported.face(), retained.face());
+
+    let mut row = Vec::new();
+    attempt.prepare_drawn_face_into_output(second.clone(), &mut row);
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].face(), retained.face());
+
+    let mut stale = retained.clone();
+    stale.face = second;
+    stale.publication = FacePublicationState::Pending;
+    assert_eq!(attempt.publish_drawn_face(&stale), Some(id));
     assert_eq!(attempt.faces(), before);
-    assert_eq!(attempt.use_face(&unchanged.realized(None)).unwrap(), id);
 }
 
 #[test]

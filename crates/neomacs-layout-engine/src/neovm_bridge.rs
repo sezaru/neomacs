@@ -6502,10 +6502,11 @@ impl ResolvedFace {
     /// realized `struct face` (src/xfaces.c:5064-5075) — because every
     /// realized field is a deterministic function of that merged lface.
     /// Allocation identity of an interned source is the strict refinement of
-    /// the same key: the source IS the merged content. Two fields escape
+    /// the same key: the source IS the merged content. Some fields escape
     /// that implication and carry their own comparison — `font_size` may
-    /// fold a relative `:height` against different base faces, and
-    /// `lisp_name` is assigned by the named-face resolver after interning.
+    /// fold a relative `:height` against different base faces,
+    /// `lisp_name` is assigned by the named-face resolver after interning,
+    /// and the colors change when the terminal's colors are realized.
     /// Faces without a retained source answer `false`; callers fall back to
     /// full equality.
     pub(crate) fn shares_resolved_identity(&self, other: &Self) -> bool {
@@ -6522,6 +6523,20 @@ impl ResolvedFace {
             && self.underline_color == other.underline_color
             && self.terminal_underline_color == other.terminal_underline_color
             && self.preferred_charset == other.preferred_charset
+            && self.has_same_paint(other)
+    }
+
+    fn has_same_paint(&self, other: &Self) -> bool {
+        self.fg == other.fg
+            && self.bg == other.bg
+            && self.terminal_fg == other.terminal_fg
+            && self.terminal_bg == other.terminal_bg
+            && self.use_default_foreground == other.use_default_foreground
+            && self.use_default_background == other.use_default_background
+            && self.terminal_inverse_video == other.terminal_inverse_video
+            && self.strike_through_color == other.strike_through_color
+            && self.overline_color == other.overline_color
+            && self.box_color == other.box_color
     }
 
     /// Typed view of this bridge-side face id. `ResolvedFace.face_id` stays a

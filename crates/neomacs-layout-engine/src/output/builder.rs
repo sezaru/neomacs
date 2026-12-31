@@ -802,15 +802,12 @@ impl DisplayOutputBuilder {
         face: &crate::frame_face_arena::RealizedFrameFace,
     ) {
         self.face_attempt
-            .publish_face(face)
+            .publish_drawn_face(face)
             .expect("published face must belong to the output attempt");
     }
 
     pub(crate) fn import_output_face(&mut self, face: Face) {
-        let face = self
-            .face_attempt
-            .import_face(face)
-            .expect("one frame face id must have one immutable rendering");
+        let face = self.face_attempt.import_drawn_face(face);
         self.publish_output_face(&face);
     }
 
@@ -819,9 +816,7 @@ impl DisplayOutputBuilder {
         id: FaceId,
         face: &crate::neovm_bridge::ResolvedFace,
     ) -> crate::frame_face_arena::ResolvedFrameFace {
-        self.face_attempt
-            .bind_resolved_face(id, face.clone())
-            .expect("resolver identity must match its rendering")
+        self.face_attempt.bind_drawn_face(id, face.clone())
     }
 
     pub(crate) fn bind_resolved_face_into(
@@ -830,9 +825,7 @@ impl DisplayOutputBuilder {
         face: crate::neovm_bridge::ResolvedFace,
         output: &mut Option<crate::frame_face_arena::ResolvedFrameFace>,
     ) {
-        self.face_attempt
-            .bind_resolved_face_into(id, face, output)
-            .expect("resolver identity must match its rendering");
+        self.face_attempt.bind_drawn_face_into(id, face, output);
     }
 
     pub(crate) fn window_content_height_px(

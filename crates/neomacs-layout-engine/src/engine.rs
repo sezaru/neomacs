@@ -15161,9 +15161,7 @@ impl LayoutEngine {
                 metrics.ascent(),
                 metrics.row_height(),
             );
-            let registered = face_ids
-                .import_face(realized.render_face())
-                .expect("pointer face must preserve its realized identity");
+            let registered = face_ids.import_drawn_face(realized.render_face());
             self.frame_output.install_pointer_face(&registered);
             realized_mouse_faces.push((value, face_id));
         }
@@ -15251,9 +15249,7 @@ impl LayoutEngine {
             metrics.ascent(),
             metrics.row_height(),
         );
-        let registered = face_ids
-            .import_face(realized.render_face())
-            .expect("empty TTY tab-bar face must preserve its realized identity");
+        let registered = face_ids.import_drawn_face(realized.render_face());
         self.frame_output.install_frame_chrome_face(&registered);
 
         let row_height = tab_bar_height.max(1.0);

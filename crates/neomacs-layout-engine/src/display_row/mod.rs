@@ -1760,8 +1760,7 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
         for face in &row_faces {
             context
                 .face_ids()
-                .prepare_face_into_output(face.render_face(), &mut faces)
-                .expect("row rendering must preserve its realized face identity");
+                .prepare_drawn_face_into_output(face.render_face(), &mut faces);
         }
         Some(
             DisplayRowRenderIntoRowResult::new(progress, source_slots, faces, stop)

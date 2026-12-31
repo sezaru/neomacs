@@ -78,6 +78,19 @@ fn shared_source_identity_still_requires_the_escape_fields() {
     reterm.terminal_underline_color = None;
     assert!(!face.shares_resolved_identity(&reterm));
 
+    // A terminal color that is still being realized paints a placeholder.
+    let mut repainted = face.clone();
+    repainted.fg ^= 0x00FF00;
+    assert!(!face.shares_resolved_identity(&repainted));
+    let mut reindexed = face.clone();
+    reindexed.terminal_bg = Some(TerminalColor::Indexed(5));
+    assert!(!face.shares_resolved_identity(&reindexed));
+    let mut attempt = crate::frame_face_arena::FrameFaceArena::default().begin_attempt();
+    for face in [&face, &repainted, &reindexed] {
+        let id = crate::display_row::face_state::stable_face_id_for_resolved(&mut attempt, face);
+        assert!(attempt.bind_resolved_face(id, face.clone()).is_ok());
+    }
+
     // A forced basic role keeps distinct realizations apart.
     let mut roled = face.clone();
     roled.canonical_tty_role = Some(BasicFace::ModeLineInactive);

@@ -1584,9 +1584,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
         face_ids: &mut FrameFaceAttempt,
         face: &ResolvedFace,
     ) -> FaceId {
-        let registered = face_ids
-            .intern_resolved_face(face)
-            .expect("resolved face registration must preserve identity");
+        let registered = face_ids.intern_drawn_face(face);
         self.output_render
             .output
             .builder()
