@@ -720,6 +720,34 @@ fn the_cursor_at_the_end_of_the_buffer_is_behind_all_rows_of_its_strings() {
     }
 }
 
+const STRINGS_WITH_A_CURSOR: &str = "(save-excursion
+       (while (= 0 (forward-line 3))
+         (put-text-property (point) (min (point-max) (+ 2 (point)))
+                            'display (concat \" \" (propertize \"tag\" 'cursor t)))))";
+
+#[test]
+fn queries_after_scrolls_past_strings_with_a_cursor_match_a_full_layout() {
+    random_queries(
+        &format!("(progn (setq word-wrap t) {STRINGS_WITH_A_CURSOR})"),
+        SCROLLS,
+        25,
+    );
+}
+
+#[test]
+fn random_scrolls_past_strings_with_a_cursor_match_a_full_layout() {
+    for setup in [
+        "(setq word-wrap t)",
+        "(setq truncate-lines t auto-hscroll-mode nil)",
+    ] {
+        random_session(
+            &format!("(progn {setup} {STRINGS_WITH_A_CURSOR})"),
+            SCROLLS,
+            10,
+        );
+    }
+}
+
 #[test]
 fn random_changes_in_truncated_lines_match_a_full_layout() {
     random_session("(setq truncate-lines t auto-hscroll-mode nil)", TEXT, 20);

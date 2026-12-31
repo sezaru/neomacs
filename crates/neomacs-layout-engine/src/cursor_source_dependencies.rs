@@ -238,6 +238,12 @@ impl CursorSourceDependencies {
             .then_some(OrdinaryCursorSourceProof(()))
     }
 
+    /// Whether the rows and the places of their text are as they were. Where
+    /// the cursor is may have changed.
+    pub(crate) fn rows_unchanged(&self) -> bool {
+        self.leaves_cursor_to_text(|| StringCursorReach::PointHasGlyph) && self.unchanged()
+    }
+
     /// Whether no string inserted beside the text can take the cursor.
     pub(crate) fn leaves_cursor_to_text(&self, reach: impl FnOnce() -> StringCursorReach) -> bool {
         match self.cursor_strings() {

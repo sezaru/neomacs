@@ -433,10 +433,9 @@ impl LayoutEngine {
     /// Proves that the live window's published `redisplay_snapshot` is
     /// pointer-identical to a valid retained matrix in this engine, matches
     /// buffer char/prop/direct-text-prop mutation ticks, saw zero `display
-    /// (when ...)` sites, and holds an unconditional
-    /// `OrdinaryCursorSourceProof` (certifying both absence of explicit string
-    /// `'cursor` overrides and unchanged `CollectionReads` across all observed
-    /// strings, face plists, and cons/vector `display` specs).
+    /// (when ...)` sites, and that all observed strings, face plists, and
+    /// cons/vector `display` specs are unchanged. It says nothing about the
+    /// cursor, which a string with a `'cursor` property may take.
     fn validate_published_snapshot_base<'a>(
         &'a self,
         evaluator: &'a Context,
@@ -498,7 +497,9 @@ impl LayoutEngine {
             return None;
         }
         let sources = history.cursor_sources_ref(window_id)?;
-        sources.ordinary_cursor_source_proof()?;
+        if !sources.rows_unchanged() {
+            return None;
+        }
         Some(ValidatedPublishedSnapshotBase {
             live_frame,
             leaf,
@@ -519,6 +520,7 @@ impl LayoutEngine {
         requirements: PublishedGuiMatrixRequirements,
     ) -> Option<ValidatedPublishedGuiMatrix<'a>> {
         let base = self.validate_published_snapshot_base(evaluator, frame, window)?;
+        base.sources.ordinary_cursor_source_proof()?;
         if base.live_frame.effective_window_system().is_none() {
             return None;
         }
@@ -1439,9 +1441,9 @@ impl LayoutEngine {
     /// Shares [`Self::validate_published_snapshot_base`] with `Rows` and
     /// `TextExtentGeometry` so every published-snapshot consumer enforces
     /// `MatrixValidity::Valid`, pointer equality with `retained.display_snapshot`,
-    /// `text_props_mutation_tick`, `DisplayWhenRecord::NoSites`, and
-    /// unconditional `OrdinaryCursorSourceProof` (including `CollectionReads`
-    /// over observed strings, face plists, and cons/vector `display` specs).
+    /// `text_props_mutation_tick`, `DisplayWhenRecord::NoSites`, and unchanged
+    /// `CollectionReads` over observed strings, face plists, and cons/vector
+    /// `display` specs.
     pub(super) fn query_published_motion_snapshot(
         &self,
         evaluator: &Context,
@@ -1890,11 +1892,9 @@ impl LayoutEngine {
         if history.display_when_for(window_id)?.record != DisplayWhenRecord::NoSites {
             return None;
         }
-        // Unconditionally require a live `OrdinaryCursorSourceProof`: never
-        // bypass an invalidated or absent `CursorSourceDependencies` witness.
-        history
-            .cursor_sources_ref(window_id)?
-            .ordinary_cursor_source_proof()?;
+        if !history.cursor_sources_ref(window_id)?.rows_unchanged() {
+            return None;
+        }
 
         let recorded = published.layout_freshness.as_ref()?;
         let current =
