@@ -48,7 +48,6 @@ mod fileio_tests_fileio_test_rs;
 
 #[path = "emacs_core/system/fileio/tests/fix8_test.rs"]
 mod fileio_tests_fix8_test_rs;
-
 #[cfg(windows)]
 #[path = "emacs_core/system/fileio/tests/windows_attribute_notify_test.rs"]
 mod fileio_tests_windows_attribute_notify_test_rs;
@@ -137,9 +136,12 @@ mod sqlite_tests_disabled_test_rs;
 #[path = "emacs_core/system/sqlite/tests/enabled_test.rs"]
 mod sqlite_tests_enabled_test_rs;
 
+#[cfg(feature = "sqlite")]
+#[path = "emacs_core/system/sqlite/tests/text_columns_test.rs"]
+mod sqlite_tests_text_columns_test_rs;
+
 #[path = "emacs_core/system/timefns/tests/timefns_test.rs"]
 mod timefns_tests_timefns_test_rs;
-
 #[path = "emacs_core/system/timer/tests/timer_test.rs"]
 mod timer_tests_timer_test_rs;
 

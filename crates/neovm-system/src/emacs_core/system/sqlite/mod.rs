@@ -29,6 +29,7 @@ pub mod enabled {
     use strum::{EnumString, IntoStaticStr};
 
     use neovm_edit::buffer::CharPos0;
+    use neovm_text::emacs_core::coding::EolConversion;
     use neovm_value::error::{EvalResult, Flow, signal};
     use neovm_value::heap_types::LispString;
     use neovm_value::value::ValueKind;
@@ -759,7 +760,7 @@ pub mod enabled {
         Ok(())
     }
 
-    unsafe fn row_to_value(stmt: *mut ffi::sqlite3_stmt) -> Value {
+    unsafe fn row_to_value(stmt: *mut ffi::sqlite3_stmt, eol: EolConversion) -> Value {
         let len = unsafe { ffi::sqlite3_column_count(stmt) };
         let mut row = Vec::with_capacity(len as usize);
         for col in 0..len {
@@ -790,7 +791,9 @@ pub mod enabled {
                         unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len as usize) }
                             .to_vec()
                     };
-                    Value::multibyte_string(String::from_utf8_lossy(&bytes).into_owned())
+                    Value::heap_string(neovm_text::encoding::decode_bytes_to_lisp_string(
+                        &bytes, "utf-8", eol,
+                    ))
                 }
                 ffi::SQLITE_NULL => Value::NIL,
                 _ => Value::NIL,
@@ -990,7 +993,7 @@ pub mod enabled {
             let mut rows = Vec::new();
             let mut current = ret;
             while current == ffi::SQLITE_ROW {
-                rows.push(unsafe { row_to_value(statement.stmt) });
+                rows.push(unsafe { row_to_value(statement.stmt, eval.eol_conversion()) });
                 current = unsafe { ffi::sqlite3_step(statement.stmt) };
             }
             Ok(Value::list(rows))
@@ -1038,7 +1041,7 @@ pub mod enabled {
         let mut rows = Vec::new();
         let mut status = unsafe { ffi::sqlite3_step(statement.stmt) };
         while status == ffi::SQLITE_ROW {
-            rows.push(unsafe { row_to_value(statement.stmt) });
+            rows.push(unsafe { row_to_value(statement.stmt, eval.eol_conversion()) });
             status = unsafe { ffi::sqlite3_step(statement.stmt) };
         }
         if let Some(columns) = columns {
@@ -1053,7 +1056,7 @@ pub mod enabled {
 
     /// (sqlite-next SET) → row or nil
     #[doc(hidden)]
-    pub fn next(args: &[Value]) -> EvalResult {
+    pub fn next(eval: &mut neovm_eval::emacs_core::eval::Context, args: &[Value]) -> EvalResult {
         neovm_eval::emacs_core::builtins::expect_args("sqlite-next", &args, 1)?;
         let world = current_stmt_world_id()?;
         let id = expect_stmt(world, &args[0])?;
@@ -1070,7 +1073,7 @@ pub mod enabled {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ret = unsafe { ffi::sqlite3_step(set.stmt) };
         if ret == ffi::SQLITE_ROW {
-            Ok(unsafe { row_to_value(set.stmt) })
+            Ok(unsafe { row_to_value(set.stmt, eval.eol_conversion()) })
         } else if ret == ffi::SQLITE_OK || ret == ffi::SQLITE_DONE {
             drop(connection);
             set.eof = true;
@@ -1337,7 +1340,7 @@ pub mod enabled {
                 super::ffi::SQLITE_ROW
             );
             // SAFETY: `sqlite3_step` returned `SQLITE_ROW` on this live statement.
-            let row = unsafe { super::row_to_value(statement.stmt) };
+            let row = unsafe { super::row_to_value(statement.stmt, super::EolConversion::Enabled) };
             let cols = super::list_to_vec(&row).expect("row list");
             assert_eq!(cols.len(), 5);
             assert!(cols[0].is_nil());
@@ -1369,7 +1372,7 @@ pub mod enabled {
                 super::ffi::SQLITE_ROW
             );
             // SAFETY: `sqlite3_step` returned `SQLITE_ROW` on this live statement.
-            let row = unsafe { super::row_to_value(statement.stmt) };
+            let row = unsafe { super::row_to_value(statement.stmt, super::EolConversion::Enabled) };
             let cols = super::list_to_vec(&row).expect("second row list");
             assert_eq!(cols.len(), 5);
             assert_eq!(cols[0].as_int(), Some(-7));
