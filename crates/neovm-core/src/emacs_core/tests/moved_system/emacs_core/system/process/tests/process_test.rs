@@ -23364,3 +23364,56 @@ fn euc_byte_that_starts_no_character_does_not_wait_for_the_next_read() {
         )
     );
 }
+
+#[test]
+fn the_end_of_the_input_follows_all_text_sent_before() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let ((pass-on
+       (lambda (sender middle)
+         (let* ((got "") (done nil) (turns 0)
+                (start (lambda (name command filter next)
+                         (make-process
+                          :name name :command (list "sh" "-c" command)
+                          :connection-type 'pipe :coding 'binary :filter filter
+                          :sentinel (lambda (p _)
+                                      (unless (process-live-p p)
+                                        (if next (process-send-eof next)
+                                          (setq done t)))))))
+                (send-to (lambda (next) (lambda (_ text) (process-send-string next text))))
+                (counter (funcall start "counter" "sleep 0.1; wc -c"
+                                  (lambda (_ text) (setq got (concat got text))) nil))
+                (next (if middle
+                          (funcall start "middle" "sleep 0.1; cat"
+                                   (funcall send-to counter) counter)
+                        counter)))
+           (funcall start "sender" sender (funcall send-to next) next)
+           (while (and (not done) (< turns 500))
+             (accept-process-output nil 0.02)
+             (setq turns (1+ turns)))
+           (string-trim got)))))
+  (list (funcall pass-on "head -c 1000000 /dev/zero" nil)
+        (funcall pass-on "head -c 1000000 /dev/zero" t)
+        (funcall pass-on "head -c 1000000 /dev/zero; sleep 0.3" nil)))"##,
+    );
+    assert_eq!(result, r#"OK ("1000000" "1000000" "1000000")"#);
+}
+
+#[test]
+fn a_process_that_closed_the_pipe_by_exiting_is_not_live_in_the_handler() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let* ((log nil)
+       (p (make-process :name "p" :command '("sh" "-c" "exit 3") :connection-type 'pipe
+                        :sentinel (lambda (_ event) (push event log)))))
+  (sleep-for 0)
+  (call-process "sleep" nil nil nil "0.3")
+  (let ((answer (condition-case err
+                    (process-send-string p (make-string 100 ?x))
+                  (error (list (car err) (process-live-p p))))))
+    (while (null log) (accept-process-output nil 0.05))
+    (list answer (process-status p) (process-exit-status p) log)))"##,
+    );
+    assert_eq!(
+        result,
+        "OK ((error nil) exit 3 (\"exited abnormally with code 3\n\"))"
+    );
+}

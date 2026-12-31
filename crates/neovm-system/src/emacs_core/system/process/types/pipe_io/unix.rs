@@ -78,10 +78,7 @@ pub(in super::super) fn exec_failure_diagnostic(program: &std::ffi::OsStr, errno
 }
 
 /// Write MESSAGE where the stderr of a failed child on TTY would have been.
-pub(in super::super) fn write_exec_failure_diagnostic_to_tty(
-    tty: &std::path::Path,
-    message: &str,
-) {
+pub(in super::super) fn write_exec_failure_diagnostic_to_tty(tty: &std::path::Path, message: &str) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 

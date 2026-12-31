@@ -6122,6 +6122,11 @@ pub(super) fn send_eof_to_process(proc: &mut Process) -> EvalResult {
         return Ok(Value::NIL);
     }
 
+    if proc.input_disposition.writes_queued_text() && !proc.write_queue.is_nil() {
+        proc.input_disposition = ProcessInputDisposition::Closing;
+        return Ok(Value::NIL);
+    }
+
     if let Some(tls) = proc.live_io_mut().tls_stream_mut() {
         tls.send_close_notify(false)
             .map(|_| ())

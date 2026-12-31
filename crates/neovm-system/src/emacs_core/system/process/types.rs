@@ -4025,6 +4025,8 @@ pub trait SystemProcessExt {
     fn open_channel_for_module(&self, process: Value) -> Result<std::ffi::c_int, Flow>;
     fn send_input(&mut self, id: ProcessId, input: &LispString) -> Result<bool, Flow>;
     fn flush_process_write_queue(&mut self, id: ProcessId) -> Result<ProcessWriteFlush, Flow>;
+    fn finish_process_input(&mut self, id: ProcessId);
+    fn await_child_status_after_broken_pipe(&mut self, id: ProcessId);
     fn write_process_input_once(
         &mut self,
         id: ProcessId,
@@ -4326,7 +4328,7 @@ impl SystemProcessExt for ProcessManager {
         // GNU's `compute_write_mask` skips another thread's descriptors too
         // (src/process.c:665-676).
         let wants_write = !withheld
-            && proc.input_disposition == ProcessInputDisposition::Connected
+            && proc.input_disposition.writes_queued_text()
             && (proc.live_io().pending_network_connect().is_some() || !proc.write_queue.is_nil())
             && proc.live_io().child().stdin().is_none();
         // With the output on a pipe of its own this is about the terminal the
@@ -4700,9 +4702,7 @@ impl SystemProcessExt for ProcessManager {
         cmd.args(&argv_os[1..]);
         cmd.stdin(ChildStdio::Piped);
         let shared_output_reader = if let Some(writer) = stderr_transfer.writer() {
-            let child_writer = writer
-                .try_clone()
-                .map_err(ChildStartError::pipe)?;
+            let child_writer = writer.try_clone().map_err(ChildStartError::pipe)?;
             cmd.stdout(ChildStdio::Piped);
             cmd.stderr(child_writer);
             None
@@ -4711,9 +4711,7 @@ impl SystemProcessExt for ProcessManager {
                 crate::emacs_core::cloexec_pipe::os_pipe().map_err(ChildStartError::pipe)?;
             // GNU enlarges the child's stdout pipe before forking it.
             pipe_io::enlarge_child_output_pipe(&reader, readmax);
-            let stderr_writer = writer
-                .try_clone()
-                .map_err(ChildStartError::pipe)?;
+            let stderr_writer = writer.try_clone().map_err(ChildStartError::pipe)?;
             cmd.stdout(writer);
             cmd.stderr(stderr_writer);
             Some(reader)
@@ -5944,13 +5942,13 @@ impl SystemProcessExt for ProcessManager {
             return Ok(ProcessWriteFlush::Blocked);
         }
         if self.write_queue_is_empty(id) {
-            self.update_process_write_interest(id, ProcessWriteInterest::Readable);
+            self.finish_process_input(id);
             return Ok(ProcessWriteFlush::Drained);
         }
 
         loop {
             let Some(entry) = self.pop_process_write_queue(id) else {
-                self.update_process_write_interest(id, ProcessWriteInterest::Readable);
+                self.finish_process_input(id);
                 return Ok(ProcessWriteFlush::Drained);
             };
             if entry.len == 0 {
@@ -5999,6 +5997,30 @@ impl SystemProcessExt for ProcessManager {
         }
     }
 
+    fn finish_process_input(&mut self, id: ProcessId) {
+        self.update_process_write_interest(id, ProcessWriteInterest::Readable);
+        if let Some(proc) = self.get_mut(id)
+            && proc.input_disposition == ProcessInputDisposition::Closing
+        {
+            // A connection that is already gone reports that where it is read.
+            let _ = send_eof_to_process(proc);
+        }
+    }
+
+    fn await_child_status_after_broken_pipe(&mut self, id: ProcessId) {
+        // A program closes its input a moment before it can be waited for.
+        let deadline = Instant::now() + Duration::from_millis(20);
+        loop {
+            let exits_later = self
+                .get(id)
+                .is_some_and(|proc| SweepableChild::of(id, proc).is_some());
+            if !exits_later || self.check_child_status_change(id) || Instant::now() >= deadline {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
     fn write_process_input_once(
         &mut self,
         id: ProcessId,
@@ -6013,7 +6035,7 @@ impl SystemProcessExt for ProcessManager {
                 return Ok(ProcessWriteAttempt::Written(bytes.len()));
             }
             ProcessInputDisposition::Disconnected => return Ok(ProcessWriteAttempt::NoSource),
-            ProcessInputDisposition::Connected => {}
+            ProcessInputDisposition::Connected | ProcessInputDisposition::Closing => {}
         };
         let Some(endpoint) = ProcessInputEndpoint::select(proc) else {
             return Ok(ProcessWriteAttempt::NoSource);
@@ -6048,7 +6070,9 @@ impl SystemProcessExt for ProcessManager {
                 // Measured with lsp-mode against a crashing nixd:
                 // `lsp--handle-process-exit` never fired, the dead workspace
                 // stayed in the session, and every later send reported "not
-                // running: exited abnormally with code 256".
+                // running: exited abnormally with code 256".  A child
+                // that has exited is waited for before signalling, so that
+                // `process-live-p` answers nil in the handler of the error.
                 //
                 // The emacs-31.1 release (the parity reference) has the older
                 // arm (src/process.c:6923-6931, tick at :6927): it also
@@ -6087,6 +6111,7 @@ impl SystemProcessExt for ProcessManager {
                     self.deactivate_network_process_io(id);
                 } else {
                     self.update_process_write_interest(id, ProcessWriteInterest::Readable);
+                    self.await_child_status_after_broken_pipe(id);
                 }
                 Err(error)
             }
@@ -7882,6 +7907,13 @@ impl ProcessContextExt for neovm_eval::emacs_core::eval::Context {
                         false,
                         true,
                     ))?;
+                    if self
+                        .processes()
+                        .get_any(id)
+                        .is_some_and(|proc| proc.write_queue.is_nil())
+                    {
+                        return Ok(());
+                    }
                     if self
                         .processes_mut()
                         .observe(UpdateStatusSite::SendProcess, id)

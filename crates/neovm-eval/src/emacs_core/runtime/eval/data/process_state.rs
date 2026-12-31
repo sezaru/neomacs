@@ -795,7 +795,7 @@ pub struct Process {
     /// for network/serial/pipe connections that have no OS child, and stays
     /// independent of the internal `ProcessId` used to key the manager.
     pub os_pid: Option<u32>,
-    /// GNU's three write-side states, kept separate from bidirectional native
+    /// The write-side states, kept separate from bidirectional native
     /// resource ownership. See [`ProcessInputDisposition`].
     pub input_disposition: ProcessInputDisposition,
     /// True after Lisp explicitly called `process-send-eof' on this process.
@@ -1523,14 +1523,24 @@ pub enum GnutlsInitStage {
 /// `process-send-eof` replaces it with `/dev/null`, and EPIPE sets it to -1.
 /// Neomacs keeps bidirectional sockets, TLS streams, and serial ports in one
 /// Rust owner, so dropping the owner to express a closed write side would also
-/// discard still-readable output. Naming the three states preserves GNU's
+/// discard still-readable output. Naming the states preserves GNU's
 /// half-connection semantics independently of resource ownership.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcessInputDisposition {
     #[default]
     Connected,
+    /// End of file was sent while text was still queued: the queue is written
+    /// first, then the write side closes. New text goes nowhere.
+    Closing,
     Discard,
     Disconnected,
+}
+
+impl ProcessInputDisposition {
+    /// Whether queued text can still reach the process.
+    pub fn writes_queued_text(self) -> bool {
+        matches!(self, Self::Connected | Self::Closing)
+    }
 }
 
 /// OS socket owned by a network process.
@@ -3950,6 +3960,9 @@ impl ProcessManager {
         let Some(proc) = self.processes.get_mut(&id) else {
             return Ok(false);
         };
+        if proc.input_disposition == ProcessInputDisposition::Closing {
+            return Ok(true);
+        }
         proc.write_queue =
             write_queue_push(proc.write_queue, Value::heap_string(input.clone()), false);
         Ok(true)
