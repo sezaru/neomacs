@@ -1755,7 +1755,7 @@ pub(super) fn frame_with_a_divider() -> (crate::emacs_core::Context, crate::wind
 }
 
 /// The observation the render thread delivers ahead of a press at (`x`, `y`).
-fn region_observed_at(
+pub(super) fn region_observed_at(
     window: u64,
     kind: neomacs_display_protocol::PresentedRegionKind,
     bounds: neomacs_display_protocol::FrameRect,
@@ -1838,7 +1838,7 @@ fn tracked_mouse_motion_ignores_keyboard_modifiers_but_keeps_position() {
     }
 }
 
-fn feed(
+pub(super) fn feed(
     eval: &mut crate::emacs_core::Context,
     event: InputEvent,
     frame_id: crate::window::FrameId,

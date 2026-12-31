@@ -21,6 +21,7 @@ use crate::emacs_core::eval::keyboard::KeyEvent;
 use crate::emacs_core::eval::keyboard::{InputEvent, MouseButton};
 use crate::emacs_core::eval::keyboard_input::KeyboardInputDecoder;
 use neovm_edit::buffer::{CharLen, CharPos0, CharRange, TextPropertyTable};
+use crate::emacs_core::eval::mouse_scroll_bar::ScrollBarGrab;
 use neovm_value::intern::{WellKnown, intern};
 use neovm_value::tagged::value::SymbolMode;
 use neovm_value::value::Value;
@@ -694,6 +695,7 @@ pub(crate) struct LastMouseClick {
     /// Sequential click count: 1 = single, 2 = double, and so on.
     pub(crate) click_count: u32,
 }
+    pub(crate) scroll_bar: Option<ScrollBarGrab>,
 
 /// One entry of GNU's `button_down_location` table: the down event's
 /// position while its button is held.  The entry is taken on the matching

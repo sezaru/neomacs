@@ -1,15 +1,19 @@
 //! Lisp events of buttons and wheels. The expected values come from pointer
 //! input to GNU Emacs 31.
 
-use super::emacs_core_runtime_eval_keyboard_tests_keyboard_test_rs::frame_with_a_divider;
+use super::emacs_core_runtime_eval_keyboard_tests_keyboard_test_rs::{
+    feed, frame_with_a_divider, region_observed_at,
+};
 use crate::emacs_core::Context;
 use crate::emacs_core::eval::data::command_loop::{PresentedMouseArea, PresentedMouseTarget};
 use crate::emacs_core::print_value;
 use crate::keyboard::*;
 use crate::test_utils::runtime_startup_eval_one;
-use crate::window::{DisplayFrameManagerExt, FrameId};
+use crate::window::{DisplayFrameManagerExt, FrameId, WindowId};
 use neovm_value::heap_types::LispString;
+use neovm_value::heap_types::byte_positions::EmacsBytePos;
 use neovm_value::system_vocab::input::TtyInputDecoding;
+use neovm_value::value::positions::LispCharPos1;
 use neovm_value::value::{Value, list_to_vec};
 
 struct Pointer {
@@ -568,4 +572,109 @@ fn rows_for_a_later_scroll_are_not_laid_out_during_a_drag() {
     assert_eq!(waits(&mut pointer), 0);
     pointer.release(MouseButton::Left, (60.0, 12.0));
     assert_eq!(waits(&mut pointer), 1);
+}
+
+/// Pointer input to the scroll bar of a window that shows the first of 1,000
+/// characters. Its thumb is 20 pixels high and can go down by 180.
+#[test]
+fn a_scroll_bar_scrolls_like_that_of_gtk() {
+    let (mut eval, frame, window) = frame_with_a_divider();
+    let buffer = eval.buffer_manager().current_buffer_id().unwrap();
+    eval.buffer_manager_mut()
+        .get_mut(buffer)
+        .unwrap()
+        .insert(&"x".repeat(1000));
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .find_window_mut(WindowId(window))
+        .unwrap()
+        .set_window_end_from_positions(
+            LispCharPos1::new(1001),
+            EmacsBytePos::new(1000),
+            LispCharPos1::new(2),
+            EmacsBytePos::new(1),
+            0,
+        );
+    let mut pointer = Pointer {
+        eval,
+        frame,
+        modifiers: Modifiers::none(),
+    };
+    let bounds = neomacs_display_protocol::FrameRect::new(180.0, 10.0, 16.0, 200.0).unwrap();
+    let mut scroll = |modifiers: Modifiers, button: MouseButton, ys: &[f32]| {
+        pointer.modifiers = modifiers;
+        let observe = |y: f32| {
+            let kind = neomacs_display_protocol::PresentedRegionKind::RightScrollBar;
+            region_observed_at(window, kind, bounds, 188.0, 10.0 + y)
+        };
+        feed(&mut pointer.eval, observe(ys[0]), frame);
+        let mut events = vec![pointer.press(button, (188.0, 10.0 + ys[0]))];
+        for y in &ys[1..] {
+            let motion = InputEvent::MouseMove {
+                x: 188.0,
+                y: 10.0 + y,
+                modifiers: Modifiers::none(),
+                target_frame_id: frame.0,
+            };
+            assert!(
+                !pointer
+                    .eval
+                    .input_event_is_wait_request_special_now(&motion),
+                "a motion that scrolls is a command"
+            );
+            events.push(pointer.feed(motion));
+        }
+        events.push(pointer.release(button, (188.0, 10.0 + ys.last().unwrap())));
+        events
+            .iter()
+            .flatten()
+            .map(|event| {
+                let event = list_to_vec(event).unwrap();
+                assert_eq!(print_value(&event[0]), "mouse-1");
+                let position = list_to_vec(&event[1]).unwrap();
+                assert_eq!(position[0], Value::make_window(window));
+                assert_eq!(print_value(&position[1]), "vertical-scroll-bar");
+                format!(
+                    "{} {}",
+                    print_value(&position[4]),
+                    print_value(&position[2])
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = Modifiers::none();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let (left, middle, right) = (MouseButton::Left, MouseButton::Middle, MouseButton::Right);
+    let end = "end-scroll (0 . 0)";
+    // Beside the thumb: its middle goes to the pointer and follows it.
+    assert_eq!(
+        scroll(plain, left, &[100.0, 118.0, 118.0, 900.0]),
+        [
+            "handle (4995000 . 9990000)",
+            "handle (5994000 . 9990000)",
+            "handle (9990000 . 9990000)",
+            end
+        ]
+    );
+    // On the thumb: it is held where it was taken.
+    assert_eq!(scroll(plain, left, &[5.0]), [""; 0]);
+    assert_eq!(
+        scroll(plain, middle, &[5.0, 23.0]),
+        ["handle (999000 . 9990000)", end]
+    );
+    assert_eq!(
+        scroll(plain, middle, &[100.0]),
+        ["below-handle (0 . 0)", end]
+    );
+    assert_eq!(scroll(shift, left, &[100.0]), ["below-handle (0 . 0)", end]);
+    assert_eq!(scroll(plain, right, &[100.0]), [""; 0]);
+    // The next click elsewhere is an ordinary one.
+    assert_eq!(
+        heads(&pointer.click(MouseButton::Left, (22.0, 12.0))),
+        named(&[("down-mouse-1", None), ("mouse-1", None)])
+    );
 }

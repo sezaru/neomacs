@@ -716,7 +716,7 @@ fn window_divider_request_splits_wide_vertical_divider() {
 
 #[test]
 fn vertical_scroll_bar_metrics_follow_visible_buffer_span() {
-    let metrics = WindowScrollBarMetrics::vertical(31, 101, 0, 210, 70.0);
+    let metrics = VerticalScrollBarMetrics::new(31, 101, 0, 210, 70.0);
 
     assert_eq!(metrics.position, 30);
     assert_eq!(metrics.portion, 70);

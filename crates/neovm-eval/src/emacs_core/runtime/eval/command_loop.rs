@@ -4885,6 +4885,7 @@ impl Context {
             .value_in_buffer(self.edit.buffers.current_buffer(), TRACK_MOUSE.id())
             .unwrap_or(Value::NIL)
             .is_truthy()
+            || self.scroll_bar_is_held()
     }
 
     #[doc(hidden)]

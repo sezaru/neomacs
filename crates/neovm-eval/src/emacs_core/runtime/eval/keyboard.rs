@@ -32,6 +32,7 @@ pub use keysym::{native_key_android, native_key_macos, native_key_windows};
 
 use super::mouse_click::{PointerPlace, WheelTurn};
 use super::mouse_posn::{PresentedWindowClick, frame_bar_position};
+use super::mouse_scroll_bar::ScrollBarPress;
 pub(crate) use neovm_value::system_vocab::input::{
     ExecutingKbdMacroRuntimeSnapshot, KeySequenceBufferSelection, ReadKeySequenceOptions,
     TtyInputDecoding,
@@ -3637,7 +3638,7 @@ pub(super) struct MousePosnMetrics {
 /// Coordinate comparison precision for matching a cached
 /// `PresentedMouseObservation` against an incoming pointer event.
 #[derive(Clone, Copy, Debug)]
-enum PresentedCoordMatch {
+pub(super) enum PresentedCoordMatch {
     /// Bit-exact `f32` match (pointer press, drag edge, glyph bounds).
     ExactF32(f32, f32),
     /// Match of the pixel that the pointer is in (`help-echo` lookup).
@@ -3646,7 +3647,7 @@ enum PresentedCoordMatch {
 
 /// Result of validating `kboard.presented_mouse_observation` against a frame's
 /// active presentation AND live window tree (`Window::is_leaf`).
-enum PresentedHitLookup {
+pub(super) enum PresentedHitLookup {
     /// No active-presentation observation matches `(frame, coords)`, or `hit` is `None`.
     Absent,
     /// Active presentation hit a frame-level region (`region.window().is_none()`).
@@ -8077,7 +8078,11 @@ impl crate::emacs_core::eval::Context {
                     y,
                     frame_id: target_frame_id,
                 };
-                let event = self.mouse_press_event(button, &modifiers, at);
+                let event = match self.press_scroll_bar(button, &modifiers, at) {
+                    ScrollBarPress::Elsewhere => self.mouse_press_event(button, &modifiers, at),
+                    ScrollBarPress::Taken(Some(event)) => event,
+                    ScrollBarPress::Taken(None) => return Ok(ReadCharInputOutcome::Consumed),
+                };
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8096,6 +8101,13 @@ impl crate::emacs_core::eval::Context {
                 self.clear_current_message_for_keyboard_input()?;
                 let at = PointerPlace {
                     x,
+                if let ScrollBarPress::Taken(event) = self.release_scroll_bar(button) {
+                    let Some(event) = event else {
+                        return Ok(ReadCharInputOutcome::Consumed);
+                    };
+                    self.store_kbd_macro_char(event);
+                    return Ok(ReadCharInputOutcome::Event(event));
+                }
                     y,
                     frame_id: target_frame_id,
                 };
@@ -8422,6 +8434,13 @@ impl crate::emacs_core::eval::Context {
                     frame_id: target_frame_id,
                 };
                 if let Some(event) = self.window_entered_event(at) {
+                if self.scroll_bar_is_held() {
+                    let Some(event) = self.drag_scroll_bar(y) else {
+                        return Ok(ReadCharInputOutcome::SuppressedMotion);
+                    };
+                    self.store_kbd_macro_char(event);
+                    return Ok(ReadCharInputOutcome::Event(event));
+                }
                     if self.track_mouse_enabled() {
                         self.command_loop.keyboard.pending_input_events.push_front(
                             InputEvent::MouseMove {
@@ -10990,7 +11009,7 @@ impl crate::emacs_core::eval::Context {
     /// this single gate so a window deleted on the evaluator side before the
     /// next frame swap can never leak into mouse event posns, window-edge
     /// drags, `help-echo` events, or `last_mouse_glyph`.
-    fn lookup_presented_hit(
+    pub(super) fn lookup_presented_hit(
         frame: &crate::emacs_core::eval::data::window_state::Frame,
         coords: PresentedCoordMatch,
         eval: &Self,

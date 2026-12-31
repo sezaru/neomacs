@@ -9341,6 +9341,7 @@ pub mod lifecycle;
 pub mod main_job;
 mod mouse_click;
 pub mod mouse_posn;
+pub mod mouse_scroll_bar;
 pub mod perf;
 #[doc(hidden)]
 pub mod platform_host;
