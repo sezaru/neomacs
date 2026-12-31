@@ -40,8 +40,8 @@ impl<F: FnMut(TaggedValue)> ChildSink for VisitChild<F> {
     }
 }
 
-/// Entries of the mark stack that stay between collections. The roots of a
-/// full one are pushed in one go and take ten times as many.
+/// Entries of the mark stack that stay after a collection someone asked for.
+/// The roots of a full one are pushed in one go and take ten times as many.
 const MARK_STACK_KEPT: usize = 64 * 1024;
 
 impl TaggedHeap {
@@ -2055,7 +2055,6 @@ impl TaggedHeap {
         self.reclaim_unreached_deleted_frames();
         self.reclaim_unreached_deleted_windows();
         self.reclaim_unreached_native_handles();
-        self.gray_queue.shrink_to(MARK_STACK_KEPT);
         (finalizer_us, weak_us)
     }
 
@@ -2617,6 +2616,7 @@ impl TaggedHeap {
         // any stale stamp so the next concurrent cycle measures cleanly.
         self.pace_mark_start = None;
         self.forced_termination_pending = false;
+        self.gray_queue.shrink_to(MARK_STACK_KEPT);
 
         // End of the first partition cycle: every survivor is a permanent.
         // Promote them to the tenured old generation and blacken the dump so
