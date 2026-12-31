@@ -14,7 +14,6 @@ use super::{
 use super::{
     format_fixed_offset_name, tz_string_for_fixed_offset, tz_string_for_named_offset, with_tz_env,
 };
-use neovm_value::error::signal;
 use neovm_value::value::Value;
 
 /// Broken-down local instant together with its UTC offset, DST indicator, and
@@ -87,10 +86,7 @@ impl LocalZone {
         // SAFETY: both pointers are valid for the duration of the call.
         let tm_ptr = unsafe { libc::localtime_r(&mut time_val as *mut _, &mut tm as *mut _) };
         if tm_ptr.is_null() {
-            return Err(signal(
-                "error",
-                vec![Value::string("Invalid time specification")],
-            ));
+            return Err(time_error_overflow());
         }
         let utcoff = tm.tm_gmtoff as i64;
         let zone_name = if tm.tm_zone.is_null() {

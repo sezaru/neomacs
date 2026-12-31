@@ -191,12 +191,9 @@ impl TimeMicros {
         let usecs = &rem_psecs / &million;
         let psecs = &rem_psecs - &usecs * &million;
 
-        let secs = i64::try_from(&secs)
-            .map_err(|_| signal("error", vec![Value::string("Time value out of range")]))?;
-        let usecs = i64::try_from(&usecs)
-            .map_err(|_| signal("error", vec![Value::string("Time value out of range")]))?;
-        let psecs = i64::try_from(&psecs)
-            .map_err(|_| signal("error", vec![Value::string("Time value out of range")]))?;
+        let secs = i64::try_from(&secs).map_err(|_| time_error_overflow())?;
+        let usecs = i64::try_from(&usecs).map_err(|_| time_error_overflow())?;
+        let psecs = i64::try_from(&psecs).map_err(|_| time_error_overflow())?;
 
         Ok(TimeMicros { secs, usecs, psecs })
     }
@@ -416,8 +413,7 @@ pub fn parse_time_detailed(val: &Value) -> Result<ParsedTime, Flow> {
                 });
             }
             let (ticks, hz) = float_to_exact_ticks_hz(f)?;
-            let hz_i64 = i64::try_from(&hz)
-                .map_err(|_| signal("error", vec![Value::string("Time value out of range")]))?;
+            let hz_i64 = i64::try_from(&hz).map_err(|_| time_error_overflow())?;
             Ok(ParsedTime {
                 time: TimeMicros::from_exact_ticks_hz(&ticks, &hz)?,
                 hz: hz_i64,

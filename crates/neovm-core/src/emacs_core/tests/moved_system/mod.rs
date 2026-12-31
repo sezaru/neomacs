@@ -144,6 +144,9 @@ mod sqlite_tests_enabled_test_rs;
 #[path = "emacs_core/system/sqlite/tests/text_columns_test.rs"]
 mod sqlite_tests_text_columns_test_rs;
 
+#[cfg(test)]
+#[path = "emacs_core/system/timefns/tests/time_out_of_range_test.rs"]
+mod timefns_tests_time_out_of_range_test_rs;
 #[path = "emacs_core/system/timefns/tests/timefns_test.rs"]
 mod timefns_tests_timefns_test_rs;
 #[cfg(test)]
