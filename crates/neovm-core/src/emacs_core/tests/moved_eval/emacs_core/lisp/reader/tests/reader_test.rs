@@ -1763,6 +1763,40 @@ fn read_from_minibuffer_restores_calling_frame_after_frame_switch() {
     );
 }
 
+#[test]
+fn undo_in_a_minibuffer_leaves_the_prompt_and_the_initial_input() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let tx = HostInputPublisher::install(&mut ev);
+    for key in ['u', ' '] {
+        tx.send(crate::keyboard::InputEvent::key_press(
+            crate::keyboard::KeyEvent::char(key),
+        ))
+        .expect("queue minibuffer command");
+    }
+    let result = ev
+        .eval_str(
+            r##"(let ((map (make-sparse-keymap))
+                       (minibuffer-setup-hook (list (lambda () (insert "hook"))))
+                       (minibuffer-exit-hook nil)
+                       (seen nil))
+                   (define-key map " " #'exit-minibuffer)
+                   (define-key map "u"
+                     (lambda ()
+                       (interactive)
+                       (setq seen
+                             (list (condition-case error (undo) (error (cadr error)))
+                                   (buffer-substring-no-properties 1 (point-max))
+                                   buffer-undo-list))))
+                   (list (read-from-minibuffer "P: " "in" map) seen))"##,
+        )
+        .expect("the read ends");
+    assert_eq!(
+        format!("{result}"),
+        r#"("inhook" ("No further undo information" "P: inhook" nil))"#
+    );
+}
+
 type FocusProjection = Vec<(crate::window::FrameId, Option<crate::window::FrameId>)>;
 
 #[derive(Clone, Default)]

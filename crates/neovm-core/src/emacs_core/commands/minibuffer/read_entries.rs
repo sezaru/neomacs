@@ -1338,6 +1338,13 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
     }
     run_before_setup_hook(shared)?;
     shared.run_hook_if_bound("minibuffer-setup-hook")?;
+    // GNU `read_minibuf`: "Don't allow the user to undo past this point".
+    if let Some(current) = shared.edit.buffers.current_buffer_id() {
+        let _ = shared
+            .edit
+            .buffers
+            .configure_buffer_undo_list(current, Value::NIL);
+    }
 
     let command_outcome =
         MinibufferCommandOutcome::from_recursive_edit(shared.minibuffer_command_loop_inner());
