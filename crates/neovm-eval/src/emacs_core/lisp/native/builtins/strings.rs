@@ -449,10 +449,9 @@ pub fn builtin_number_to_string_1(
 ) -> EvalResult {
     match value.kind() {
         ValueKind::Fixnum(n) => {
-            let mut digits = Vec::with_capacity(21);
-            super::print::push_i64_decimal(&mut digits, n);
+            let decimal = super::print::Decimal::signed(n);
             Ok(Value::heap_string(
-                neovm_value::heap_types::LispString::from_unibyte_slice(&digits),
+                neovm_value::heap_types::LispString::from_unibyte_slice(decimal.as_bytes()),
             ))
         }
         ValueKind::Float => Ok(Value::string(
@@ -1523,31 +1522,13 @@ fn format_integer_digits(
     apply_integer_width(sign, prefix, &digits, spec, budget)
 }
 
-/// Render `n` as plain decimal digits appended to `out`, with no heap
-/// traffic: one backward stack-buffer pass, like GNU's sprintf into
-/// `sprintf_buf`.
+/// Render `n` as plain decimal digits appended to `out`, with no heap traffic.
 #[inline(always)]
 fn push_i64_decimal(
     out: &mut FormatOutput,
     n: i64,
 ) -> Result<(), neovm_value::alloc::AllocationFailure> {
-    // i64::MIN-safe: widen before unsigned_abs; the magnitude fits u64.
-    let mut val = (n as i128).unsigned_abs() as u64;
-    let mut buf = [0u8; 21];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (val % 10) as u8;
-        val /= 10;
-        if val == 0 {
-            break;
-        }
-    }
-    if n < 0 {
-        pos -= 1;
-        buf[pos] = b'-';
-    }
-    out.append(&buf[pos..])
+    out.append(super::print::Decimal::signed(n).as_bytes())
 }
 
 /// A fixnum integer conversion laid out without heap traffic, mirroring the

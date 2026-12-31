@@ -142,43 +142,65 @@ impl StatefulPrintOutput {
     }
 }
 
-/// Format an `i64` in base 10 directly into `out` via a stack buffer, avoiding
-/// `core::fmt::Formatter` dispatch and heap allocation.
-#[inline]
-pub(crate) fn push_i64_decimal(out: &mut Vec<u8>, value: i64) {
-    let mut buf = [0u8; 20];
-    let mut pos = buf.len();
-    let negative = value < 0;
-    let mut n = value.unsigned_abs();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
+const DIGIT_PAIRS: [[u8; 2]; 100] = {
+    let mut pairs = [[b'0'; 2]; 100];
+    let mut n = 0;
+    while n < 100 {
+        pairs[n] = [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8];
+        n += 1;
     }
-    if negative {
-        pos -= 1;
-        buf[pos] = b'-';
-    }
-    out.extend_from_slice(&buf[pos..]);
+    pairs
+};
+
+/// An integer in base 10, made in place.
+pub(crate) struct Decimal {
+    text: [u8; 20],
+    start: usize,
 }
 
-/// Format a `usize` in base 10 directly into `out` via a stack buffer.
-#[inline]
-pub(super) fn push_usize_decimal(out: &mut Vec<u8>, mut value: usize) {
-    let mut buf = [0u8; 20];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
+impl Decimal {
+    #[inline]
+    pub(crate) fn signed(value: i64) -> Self {
+        let mut decimal = Self::unsigned(value.unsigned_abs());
+        if value < 0 {
+            decimal.start -= 1;
+            decimal.text[decimal.start] = b'-';
         }
+        decimal
     }
-    out.extend_from_slice(&buf[pos..]);
+
+    #[inline]
+    pub(crate) fn unsigned(mut value: u64) -> Self {
+        let mut text = [0; 20];
+        let mut start = text.len();
+        while value >= 10 {
+            start -= 2;
+            text[start..start + 2].copy_from_slice(&DIGIT_PAIRS[(value % 100) as usize]);
+            value /= 100;
+        }
+        if value > 0 || start == text.len() {
+            start -= 1;
+            text[start] = b'0' + value as u8;
+        }
+        Self { text, start }
+    }
+
+    #[inline]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.text[self.start..]
+    }
+}
+
+/// Append `value` in base 10 to `out`.
+#[inline]
+pub(crate) fn push_i64_decimal(out: &mut Vec<u8>, value: i64) {
+    out.extend_from_slice(Decimal::signed(value).as_bytes());
+}
+
+/// Append `value` in base 10 to `out`.
+#[inline]
+pub(super) fn push_usize_decimal(out: &mut Vec<u8>, value: usize) {
+    out.extend_from_slice(Decimal::unsigned(value as u64).as_bytes());
 }
 
 /// Extract `(first, second)` when `value` is a proper 2-element list `(a b)`.

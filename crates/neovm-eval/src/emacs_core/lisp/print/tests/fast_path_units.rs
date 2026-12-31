@@ -114,7 +114,12 @@ fn bytes_into_lossy_string_zero_copy_and_fallback() {
 
 #[test]
 fn push_decimal_extremes() {
-    for value in [i64::MIN, i64::MIN + 1, -1000, -1, 0, 1, 42, i64::MAX] {
+    let powers = (0..19).map(|power| 10_i64.pow(power));
+    let around_powers = powers.flat_map(|power| [power - 1, power, power + 1, -power, 1 - power]);
+    for value in [i64::MIN, i64::MIN + 1, -1000, -1, 0, 1, 42, i64::MAX]
+        .into_iter()
+        .chain(around_powers)
+    {
         let mut out = Vec::new();
         push_i64_decimal(&mut out, value);
         assert_eq!(String::from_utf8(out).unwrap(), value.to_string());
