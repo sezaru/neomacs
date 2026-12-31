@@ -3464,14 +3464,9 @@ fn decode_via_utf16(
             unit.rewind();
             unit.take(2)?;
         }
-        sink.push(
-            if (0xD800..0xE000).contains(&first) {
-                u32::from(char::REPLACEMENT_CHARACTER)
-            } else {
-                u32::from(first)
-            },
-            None,
-        );
+        // An unpaired surrogate stays the character of its code, which encodes
+        // to the same bytes again.
+        sink.push(u32::from(first), None);
         Ok(())
     });
     decoded.consumed = SourceConsumed(signature + decoded.consumed.bytes());

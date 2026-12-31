@@ -2524,3 +2524,22 @@ fn shift_jis_2004_has_plane_2_of_jis_x_0213() {
         )
     );
 }
+
+/// A text with half a surrogate pair keeps it, so saving it changes nothing.
+#[test]
+fn an_unpaired_surrogate_survives_utf_16() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(list (mapcar (lambda (bytes)
+                           (string-to-list
+                            (decode-coding-string (apply #'unibyte-string bytes) 'utf-16be)))
+                         '((#xdc #x82 0 65) (0 66 #xdc #x82) (#xdf #xff #xdf #xff)
+                           (#xd8 #x3d #xde 0)))
+                 (let ((bytes (unibyte-string 0 65 #xd9 #xd2 0 66 #xdc #x82)))
+                   (equal bytes (encode-coding-string
+                                 (decode-coding-string bytes 'utf-16be) 'utf-16be))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((56450 65) (66 56450) (57343 57343) (128512)) t)"
+    );
+}
