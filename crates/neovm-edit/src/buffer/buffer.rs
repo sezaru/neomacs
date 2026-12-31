@@ -7291,7 +7291,8 @@ impl LiveBuffers {
         self.live
     }
     /// Install `buffer` under `id`, returning the buffer previously there.
-    fn insert(&mut self, id: BufferId, buffer: Buffer) -> Option<Buffer> {
+    fn insert(&mut self, id: BufferId, buffer: impl Into<Box<Buffer>>) -> Option<Box<Buffer>> {
+        let buffer = buffer.into();
         let index = id.0 as usize;
         // Ids come from `next_id` (a counter restored by pdump); a sparse id
         // would make this slab a memory bomb, so it is a bug, not a case.
@@ -7303,7 +7304,7 @@ impl LiveBuffers {
             self.slots.resize_with(index + 1, || None);
         }
         let indirect = buffer.base_buffer.is_some();
-        let previous = self.slots[index].replace(Box::new(buffer)).map(|b| *b);
+        let previous = self.slots[index].replace(buffer);
         if previous.is_none() {
             self.live += 1;
             // New ids are the largest yet, so this is a push; only a dump
@@ -7316,8 +7317,8 @@ impl LiveBuffers {
         self.indirect -= usize::from(previous.as_ref().is_some_and(|b| b.base_buffer.is_some()));
         previous
     }
-    fn remove(&mut self, id: &BufferId) -> Option<Buffer> {
-        let removed = self.slots.get_mut(id.0 as usize)?.take().map(|b| *b);
+    fn remove(&mut self, id: &BufferId) -> Option<Box<Buffer>> {
+        let removed = self.slots.get_mut(id.0 as usize)?.take();
         if let Some(removed) = removed.as_ref() {
             self.live -= 1;
             if let Ok(pos) = self.live_ids.binary_search(&(id.0 as u32)) {
@@ -7542,7 +7543,7 @@ pub struct BufferStorage {
     /// Killed buffer objects. GNU does not destroy the Lisp buffer object;
     /// it makes `BUFFER_LIVE_P` false while keeping slots like
     /// `last_name` and `filename` queryable.
-    dead_buffers: FxHashMap<BufferId, Buffer>,
+    dead_buffers: FxHashMap<BufferId, Box<Buffer>>,
     buffer_order: Vec<BufferId>,
     next_id: u64,
     labeled_restrictions: FxHashMap<BufferId, Vec<LabeledRestriction>>,
@@ -8723,12 +8724,14 @@ impl BufferManager {
     #[cfg(test)]
     /// Immutable access to a killed buffer by id.
     pub(crate) fn get_dead(&self, id: BufferId) -> Option<&Buffer> {
-        self.dead_buffers.get(&id)
+        self.dead_buffers.get(&id).map(|buffer| &**buffer)
     }
 
     /// Immutable access to a buffer object, live or killed.
     pub fn get_any(&self, id: BufferId) -> Option<&Buffer> {
-        self.buffers.get(&id).or_else(|| self.dead_buffers.get(&id))
+        self.buffers
+            .get(&id)
+            .or_else(|| self.dead_buffers.get(&id).map(|buffer| &**buffer))
     }
 
     /// Mutable access to a buffer by id.
@@ -9228,7 +9231,9 @@ impl BufferManager {
     /// concurrent mark terminates.
     #[doc(hidden)]
     pub fn killed_buffer_fields(&self, id: BufferId) -> Option<Vec<Value>> {
-        self.dead_buffers.get(&id).map(Buffer::killed_gc_fields)
+        self.dead_buffers
+            .get(&id)
+            .map(|buffer| buffer.killed_gc_fields())
     }
 
     /// Drop the killed buffers whose heap objects this collection reclaimed,
@@ -9252,7 +9257,9 @@ impl BufferManager {
 
     /// Return the last known name for a dead buffer id, if available.
     pub fn dead_buffer_last_name_value(&self, id: BufferId) -> Option<Value> {
-        self.dead_buffers.get(&id).map(Buffer::last_name_value)
+        self.dead_buffers
+            .get(&id)
+            .map(|buffer| buffer.last_name_value())
     }
 
     /// Own a GNU buffer-list cons-tail walk without borrowing the manager.
