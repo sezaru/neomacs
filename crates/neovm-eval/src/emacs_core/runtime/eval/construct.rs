@@ -186,7 +186,7 @@ impl RegistryHandles {
         }
     }
 
-    /// Project the 6 GC-traced shared registries out of [`RegistryHandles`] via
+    /// Project the 7 GC-traced shared registries out of [`RegistryHandles`] via
     /// an exhaustive destructure so adding any new shared registry fails
     /// compilation until an explicit root-tracing decision is recorded here.
     #[inline]
@@ -197,11 +197,9 @@ impl RegistryHandles {
             font,
             terminal,
             file_notify,
-            // WindowConfigurationSnapshot Lisp values are rooted by slot 3 of
-            // each live `WindowConfiguration` pseudovector
-            // (`builtins/hooks.rs:make_window_configuration_value`); tracing
-            // the side table as a strong root would leak dead configurations.
-            window_configuration: _,
+            // Only the registry's weak table is a root. The Lisp values of a
+            // snapshot belong to slot 3 of its `WindowConfiguration`.
+            window_configuration,
             dynamic_module,
             // `in_flight` is a World-shared `Arc<Mutex<...>>` cloned into every
             // Green owner via `ExecutionSeed`, rooted through each owner's
@@ -217,6 +215,7 @@ impl RegistryHandles {
             terminal,
             font,
             file_notify,
+            window_configuration,
             dynamic_module,
         }
     }
@@ -238,7 +237,7 @@ impl RegistryHandles {
     }
 }
 
-/// Borrowed view of the 6 GC-traced shared registries, allowing serial GC and
+/// Borrowed view of the 7 GC-traced shared registries, allowing serial GC and
 /// proof-1 capture to reuse the single canonical enumerator without cloning
 /// `Arc` handles on the hot path.
 pub(super) struct SharedRegistryRefs<'a> {
@@ -247,6 +246,7 @@ pub(super) struct SharedRegistryRefs<'a> {
     terminal: &'a crate::emacs_core::eval::data::terminal_state::TerminalRegistryHandle,
     font: &'a crate::emacs_core::eval::data::face_registry::FontRegistryHandle,
     file_notify: &'a super::super::builtins::FileNotifyRegistryHandle,
+    window_configuration: &'a super::super::builtins::WindowConfigurationRegistryHandle,
     dynamic_module: &'a super::data::dynamic_module_registry::DynamicModuleRegistryHandle,
 }
 
@@ -265,6 +265,7 @@ impl SharedRegistryRefs<'_> {
             terminal,
             font,
             file_notify,
+            window_configuration,
             dynamic_module,
         } = *self;
         group("ccl_registry");
@@ -294,6 +295,14 @@ impl SharedRegistryRefs<'_> {
         for root in scratch.drain(..) {
             visit(root);
         }
+        group("window_configuration_registry");
+        super::super::builtins::collect_window_configuration_registry_gc_roots(
+            window_configuration,
+            scratch,
+        );
+        for root in scratch.drain(..) {
+            visit(root);
+        }
         group("dynamic_module_registry");
         super::data::dynamic_module_registry::collect_dynamic_module_registry_gc_roots(
             dynamic_module,
@@ -306,7 +315,7 @@ impl SharedRegistryRefs<'_> {
 }
 
 impl Context {
-    /// Borrow this Context's 6 GC-traced shared registry handles for the single
+    /// Borrow this Context's 7 GC-traced shared registry handles for the single
     /// canonical shared-registry root enumerator.
     ///
     /// Tied at compile time to [`RegistryHandles`]: `Context::assemble`
@@ -326,6 +335,7 @@ impl Context {
             terminal: &self.terminal_registry,
             font: &self.font_registry,
             file_notify: &self.file_notify_registry,
+            window_configuration: &self.window_configuration_registry,
             dynamic_module: &self.dynamic_module_registry,
         }
     }

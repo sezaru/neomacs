@@ -8,6 +8,32 @@ fn gc_tls_ownership_window_snapshot_reset_discards_a_dropped_heap() {
 }
 
 #[test]
+fn window_snapshots_go_with_their_configurations() {
+    neovm_eval::test_support::authority::run_window_snapshots_go_with_their_configurations_for_test(
+        crate::test_utils::new_context,
+    );
+}
+
+#[test]
+fn a_window_configuration_is_restored_after_thousands_of_newer_ones() {
+    let mut ctx = crate::test_utils::new_context();
+    let age = ctx
+        .eval_str(
+            "(let ((window-persistent-parameters '((age . t))) (i 0) configuration)
+               (set-window-parameter nil 'age 'old)
+               (setq configuration (current-window-configuration))
+               (set-window-parameter nil 'age 'new)
+               (while (< i 5000)
+                 (current-window-configuration)
+                 (setq i (1+ i)))
+               (set-window-configuration configuration)
+               (window-parameter nil 'age))",
+        )
+        .unwrap();
+    assert_eq!(age, Value::symbol("old"));
+}
+
+#[test]
 fn gc_tls_ownership_window_snapshot_payload_is_rooted_by_its_configuration() {
     let mut ctx = crate::test_utils::new_context();
     ctx.eval_str(r#"(progn (setq window-persistent-parameters '((gc-tls-payload . t))) (set-window-parameter nil 'gc-tls-payload (vector "saved payload")) (setq gc-tls-configuration (current-window-configuration)) (set-window-parameter nil 'gc-tls-payload nil))"#).unwrap();

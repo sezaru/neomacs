@@ -191,9 +191,9 @@ impl WindowConfigurationSnapshot {
 
     /// A copy that keeps sharing this configuration's markers, for a restore
     /// that runs Lisp before it can copy the tree with
-    /// [`Self::clone_for_restore`].  That Lisp can evict this configuration
-    /// from the bounded registry, so the restore holds the copy and roots
-    /// it instead of looking the configuration up again.
+    /// [`Self::clone_for_restore`].  That Lisp can drop the last reference to
+    /// this configuration, so the restore holds the copy and roots it instead
+    /// of looking the configuration up again.
     #[doc(hidden)]
     pub fn share(&self) -> SharedWindowConfigurationSnapshot {
         SharedWindowConfigurationSnapshot(Self {
@@ -244,9 +244,68 @@ impl SharedWindowConfigurationSnapshot {
     }
 }
 
+/// The saved state behind the window configurations of one heap.
+#[derive(Default)]
+pub(crate) struct WindowConfigurationRegistry {
+    snapshots: HashMap<i64, WindowConfigurationSnapshot>,
+    /// Weak-key table from each configuration object to its serial. After a
+    /// collection it says which snapshots a program can still ask for.
+    live: Option<Value>,
+    prune_at: usize,
+}
+
+impl WindowConfigurationRegistry {
+    const FIRST_PRUNE: usize = 1024;
+
+    fn store(
+        &mut self,
+        configuration: Value,
+        serial: i64,
+        snapshot: WindowConfigurationSnapshot,
+    ) -> Result<(), Flow> {
+        if self.snapshots.len() >= self.prune_at.max(Self::FIRST_PRUNE) {
+            self.prune();
+        }
+        let live = *self.live.get_or_insert_with(|| {
+            Value::hash_table_with_options(
+                HashTableTest::Eq,
+                0,
+                Some(neovm_value::value::HashTableWeakness::Key),
+            )
+        });
+        super::builtin_puthash(&[configuration, Value::fixnum(serial), live])?;
+        self.snapshots.insert(serial, snapshot);
+        Ok(())
+    }
+
+    /// Drop the snapshots whose configuration was collected.
+    fn prune(&mut self) {
+        let mut serials = rustc_hash::FxHashSet::default();
+        if let Some(live) = self.live
+            && let Some(table) = live.as_hash_table()
+        {
+            serials.extend(table.data.values().filter_map(|serial| serial.as_fixnum()));
+        }
+        self.snapshots.retain(|serial, _| serials.contains(serial));
+        self.prune_at = self.snapshots.len().saturating_mul(2);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn is_empty(&self) -> bool {
+        self.snapshots.is_empty()
+    }
+}
+
+pub(crate) fn collect_window_configuration_registry_gc_roots(
+    registry: &WindowConfigurationRegistryHandle,
+    group: &mut Vec<Value>,
+) {
+    group.extend(registry.borrow_for_gc("window_configuration_registry").live);
+}
+
 thread_local! {
-    static WINDOW_CONFIGURATION_SNAPSHOTS: HeapRegistrySlot<HashMap<i64, WindowConfigurationSnapshot>> =
-        HeapRegistrySlot::new(HashMap::new());
+    static WINDOW_CONFIGURATION_SNAPSHOTS: HeapRegistrySlot<WindowConfigurationRegistry> =
+        HeapRegistrySlot::new(WindowConfigurationRegistry::default());
 }
 
 #[path = "window_configuration_detach.rs"]
@@ -254,7 +313,7 @@ mod window_configuration_detach;
 pub(crate) use window_configuration_detach::detach_window_configuration_registry;
 
 pub(super) fn reset_hooks_thread_locals() {
-    WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| slot.reset(HashMap::new()));
+    WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| slot.reset(WindowConfigurationRegistry::default()));
 }
 
 /// Carrier park: forget the installed window-configuration registry handle
@@ -263,8 +322,7 @@ pub(super) fn park_hooks_thread_locals() {
     WINDOW_CONFIGURATION_SNAPSHOTS.with(HeapRegistrySlot::park);
 }
 
-pub(crate) type WindowConfigurationRegistryHandle =
-    HeapRegistryHandle<HashMap<i64, WindowConfigurationSnapshot>>;
+pub(crate) type WindowConfigurationRegistryHandle = HeapRegistryHandle<WindowConfigurationRegistry>;
 
 pub(crate) fn current_window_configuration_registry_handle() -> WindowConfigurationRegistryHandle {
     WINDOW_CONFIGURATION_SNAPSHOTS.with(HeapRegistrySlot::current)
@@ -288,7 +346,10 @@ pub fn with_window_configuration_snapshots<R>(
 ) -> Option<R> {
     WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| {
         let store = slot.borrow();
-        match (store.get(&serial_a), store.get(&serial_b)) {
+        match (
+            store.snapshots.get(&serial_a),
+            store.snapshots.get(&serial_b),
+        ) {
             (Some(a), Some(b)) => Some(f(a, b)),
             _ => None,
         }
@@ -301,21 +362,19 @@ pub fn with_window_configuration_snapshot<R>(
     serial: i64,
     f: impl FnOnce(&WindowConfigurationSnapshot) -> R,
 ) -> Option<R> {
-    WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| slot.borrow().get(&serial).map(f))
+    WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| slot.borrow().snapshots.get(&serial).map(f))
 }
 
-/// Store a captured configuration in the bounded side table.
+/// Keep SNAPSHOT for as long as CONFIGURATION, the object it belongs to, is
+/// reachable.
 #[doc(hidden)]
-pub fn insert_window_configuration_snapshot(serial: i64, snapshot: WindowConfigurationSnapshot) {
-    WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| {
-        let mut store = slot.borrow_mut();
-        store.insert(serial, snapshot);
-        if store.len() > 4096
-            && let Some(oldest) = store.keys().min().copied()
-        {
-            store.remove(&oldest);
-        }
-    });
+pub fn store_window_configuration_snapshot(
+    configuration: Value,
+    serial: i64,
+    snapshot: WindowConfigurationSnapshot,
+) -> Result<(), Flow> {
+    WINDOW_CONFIGURATION_SNAPSHOTS
+        .with(|slot| slot.borrow_mut().store(configuration, serial, snapshot))
 }
 
 #[doc(hidden)]
@@ -435,4 +494,7 @@ pub(crate) fn carrier_tls_fingerprint(h: &mut u64) {
 #[path = "tests/gc_tls_window_configuration_class_b_driver.rs"]
 mod gc_tls_window_configuration_class_b_driver;
 #[cfg(feature = "test-support")]
-pub(crate) use gc_tls_window_configuration_class_b_driver::run_gc_tls_ownership_window_snapshot_reset_discards_a_dropped_heap_fixture;
+pub(crate) use gc_tls_window_configuration_class_b_driver::{
+    run_gc_tls_ownership_window_snapshot_reset_discards_a_dropped_heap_fixture,
+    run_window_snapshots_go_with_their_configurations_fixture,
+};

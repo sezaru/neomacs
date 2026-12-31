@@ -1989,6 +1989,7 @@ fn parking_traces_private_roots_without_world_cells() {
                     | "terminal_registry"
                     | "font_registry"
                     | "file_notify_registry"
+                    | "window_configuration_registry"
                     | "dynamic_module_registry"
                     | "obarray"
                     | "autoloads"

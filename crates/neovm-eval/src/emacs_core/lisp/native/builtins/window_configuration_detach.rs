@@ -1,5 +1,4 @@
-//! Cold local receipt for the window-configuration snapshot map. The snapshot
-//! type has no empty constructor beyond the map itself. No production caller
+//! Cold local receipt for the window-configuration registry. No production caller
 //! enters this detach.
 
 use super::WINDOW_CONFIGURATION_SNAPSHOTS;
@@ -7,22 +6,21 @@ use neovm_value::heap_registry::HeapRegistryHandle;
 use neovm_value::heap_registry::detachment::{
     DetachedRegistry, RegistryDetachFailure, RegistryRestoreFailure,
 };
-use std::collections::HashMap;
 
-use super::WindowConfigurationSnapshot;
+use super::WindowConfigurationRegistry;
 
 #[cold]
 pub(crate) fn detach_window_configuration_registry(
-    handle: &HeapRegistryHandle<HashMap<i64, WindowConfigurationSnapshot>>,
+    handle: &HeapRegistryHandle<WindowConfigurationRegistry>,
 ) -> Result<
-    DetachedRegistry<HashMap<i64, WindowConfigurationSnapshot>>,
-    RegistryDetachFailure<HashMap<i64, WindowConfigurationSnapshot>>,
+    DetachedRegistry<WindowConfigurationRegistry>,
+    RegistryDetachFailure<WindowConfigurationRegistry>,
 > {
     WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| {
         // SAFETY: the caller excluded every other use of this thread-local
         // slot for the receipt's lifetime. The receipt is a local effect. It
         // is not World authority and it does not resume a source.
-        unsafe { slot.detach(handle, HashMap::new()) }
+        unsafe { slot.detach(handle, WindowConfigurationRegistry::default()) }
     })
 }
 
@@ -35,8 +33,8 @@ pub(crate) fn detach_window_configuration_registry(
     )
 )]
 pub(crate) fn restore_window_configuration_registry(
-    receipt: DetachedRegistry<HashMap<i64, WindowConfigurationSnapshot>>,
-) -> Result<(), RegistryRestoreFailure<HashMap<i64, WindowConfigurationSnapshot>>> {
+    receipt: DetachedRegistry<WindowConfigurationRegistry>,
+) -> Result<(), RegistryRestoreFailure<WindowConfigurationRegistry>> {
     WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| receipt.restore(slot))
 }
 
@@ -47,7 +45,7 @@ mod tests {
     use neovm_value::heap_registry::HeapRegistrySlot;
     use neovm_value::heap_registry::detachment::RegistryDetachError;
 
-    type Handle = HeapRegistryHandle<HashMap<i64, WindowConfigurationSnapshot>>;
+    type Handle = HeapRegistryHandle<WindowConfigurationRegistry>;
 
     fn current() -> Handle {
         WINDOW_CONFIGURATION_SNAPSHOTS.with(HeapRegistrySlot::current)
@@ -83,7 +81,7 @@ mod tests {
     #[test]
     fn pentry_e2b_registry_adapter_window_configuration_foreign_preserved() {
         let installed = current();
-        let foreign_slot = HeapRegistrySlot::new(HashMap::new());
+        let foreign_slot = HeapRegistrySlot::new(WindowConfigurationRegistry::default());
         let foreign = foreign_slot.current();
         let receipt =
             detach_window_configuration_registry(&foreign).expect("foreign is already inactive");
@@ -96,7 +94,7 @@ mod tests {
     fn pentry_e2b_registry_adapter_window_configuration_displaced_restore() {
         let original = current();
         let receipt = detach_window_configuration_registry(&original).expect("original detach");
-        let newer = HeapRegistryHandle::new(HashMap::new());
+        let newer = HeapRegistryHandle::new(WindowConfigurationRegistry::default());
         WINDOW_CONFIGURATION_SNAPSHOTS.with(|slot| slot.install(&newer));
         let failure = restore_window_configuration_registry(receipt)
             .expect_err("newer installation preserved");

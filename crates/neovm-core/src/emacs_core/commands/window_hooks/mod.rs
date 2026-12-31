@@ -1177,8 +1177,7 @@ pub(crate) fn builtin_window_configuration_equal_p(args: &[Value]) -> EvalResult
 
     match result {
         Some(equal) => Ok(Value::bool_val(equal)),
-        // Fall back to a structural value comparison if a snapshot was evicted
-        // from the bounded side table (very old configurations).
+        // Configurations of a frame that was gone have no snapshot.
         None => Ok(Value::bool_val(equal_value(&args[0], &args[1], 0))),
     }
 }
@@ -1256,8 +1255,13 @@ pub(crate) fn builtin_current_window_configuration(
         );
         let roots = window_configuration_snapshot_roots(&snapshot);
         let serial = next_window_configuration_serial();
-        crate::emacs_core::builtins::hooks::insert_window_configuration_snapshot(serial, snapshot);
-        return Ok(make_window_configuration_value(frame, serial, roots));
+        let configuration = make_window_configuration_value(frame, serial, roots);
+        crate::emacs_core::builtins::hooks::store_window_configuration_snapshot(
+            configuration,
+            serial,
+            snapshot,
+        )?;
+        return Ok(configuration);
     }
 
     Ok(make_window_configuration_value(
@@ -1344,8 +1348,8 @@ pub(crate) fn set_window_configuration_with_options(
         let Some(saved) = saved else {
             break 'restore;
         };
-        // Lisp runs below, and it can evict this configuration from the
-        // bounded registry: root the saved state's markers through this copy
+        // Lisp runs below, and it can drop the last reference to this
+        // configuration: root the saved state's markers through this copy
         // until the restore ends.  A nonlocal exit leaves the roots to the
         // handler's `unbind_to`, like any specpdl entry.
         let roots = eval.save_specpdl_roots();

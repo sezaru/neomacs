@@ -303,10 +303,7 @@ drop_receipt!(
         Vec<Option<crate::emacs_core::eval::data::dynamic_module_registry::GlobalRefEntry>>,
     >,
     neovm_value::heap_registry::detachment::DetachedRegistry<
-        std::collections::HashMap<
-            i64,
-            crate::emacs_core::builtins::hooks::WindowConfigurationSnapshot,
-        >,
+        crate::emacs_core::builtins::hooks::WindowConfigurationRegistry,
     >,
     neovm_value::heap_registry::detachment::DetachedRegistry<
         crate::emacs_core::builtins::file_notify::FileNotifyState,

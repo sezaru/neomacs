@@ -16,7 +16,7 @@ use super::super::world::Baton;
 use super::source_entry::{SourceEntryRefusal, validate_serial_source_entry};
 use crate::emacs_core::builtins::arithmetic::DetachedIntegerWidthActivation;
 use crate::emacs_core::builtins::file_notify::FileNotifyState;
-use crate::emacs_core::builtins::hooks::WindowConfigurationSnapshot;
+use crate::emacs_core::builtins::hooks::WindowConfigurationRegistry;
 use crate::emacs_core::builtins::{
     file_notify::detach_file_notify_registry, hooks::detach_window_configuration_registry,
 };
@@ -30,7 +30,6 @@ use neovm_text::emacs_core::charset::{CharsetRegistry, detach_charset_registry};
 use neovm_value::error::{SourceShellInFlightReceipt, detach_source_shell_in_flight};
 use neovm_value::heap_registry::detachment::DetachedRegistry;
 use neovm_value::quit::quit_detach::{DetachedQuitActivation, detach_quit_activation};
-use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,8 +259,7 @@ type Charset = Effect<Ccl, DetachedRegistry<CharsetRegistry>>;
 type Font = Effect<Charset, DetachedRegistry<FaceAttrState>>;
 type Terminal = Effect<Font, DetachedRegistry<TerminalLispRegistry>>;
 type FileNotify = Effect<Terminal, DetachedRegistry<FileNotifyState>>;
-type WindowConfiguration =
-    Effect<FileNotify, DetachedRegistry<HashMap<i64, WindowConfigurationSnapshot>>>;
+type WindowConfiguration = Effect<FileNotify, DetachedRegistry<WindowConfigurationRegistry>>;
 type DynamicModule = Effect<WindowConfiguration, DetachedRegistry<Vec<Option<GlobalRefEntry>>>>;
 type InFlight = Effect<DynamicModule, SourceShellInFlightReceipt>;
 type IntegerWidth = Effect<InFlight, DetachedIntegerWidthActivation>;

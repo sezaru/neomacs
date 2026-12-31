@@ -189,6 +189,13 @@ pub mod authority {
         crate::emacs_core::builtins::file_notify::run_native_callback_can_remove_its_own_watch_fixture(make_context);
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn run_window_snapshots_go_with_their_configurations_for_test(
+        make_context: fn() -> crate::emacs_core::eval::Context,
+    ) {
+        crate::emacs_core::builtins::hooks::run_window_snapshots_go_with_their_configurations_fixture(make_context);
+    }
+
     /// Peer 5699: run the private-state fixture with core's real Context factory.
     /// The driver retains the original assertions; no private handle escapes.
     #[cfg(feature = "test-support")]
