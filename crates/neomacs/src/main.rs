@@ -140,7 +140,7 @@ use neovm_core::window::DisplayFrameManagerExt;
 use platform_host::PlatformHostState;
 use platform_startup::{
     exit_cancelled_gui_startup, increase_stack_limit, initialize_system_locale,
-    jemalloc_release_startup_slack,
+    jemalloc_purge_while_idle, jemalloc_release_startup_slack,
 };
 use render_loop_host::RenderLoopHost;
 use shown_gui_frames::ShownGuiFrames;
@@ -6894,6 +6894,7 @@ fn run_gui_evaluator_worker(
     // dispatch, and before `after-pdump-load-hook`: the marks trust the
     // manifest's per-name hashes, which describe the image as dumped.
     maybe_prepopulate_aot(mode, &evaluator);
+    jemalloc_purge_while_idle();
     prepare_first_recursive_edit(&mut evaluator);
     tracing::info!("Entering GNU command loop on GUI evaluator worker...");
     mark_jit_command_loop_entry();
@@ -7914,6 +7915,7 @@ fn run_terminal_session(
     // R2-C3: native-from-call-1 — mark the AOT preload members before first
     // dispatch, and before `after-pdump-load-hook` (see above).
     maybe_prepopulate_aot(mode, &evaluator);
+    jemalloc_purge_while_idle();
     prepare_first_recursive_edit(&mut evaluator);
     tracing::info!("Entering GNU command loop (recursive-edit)...");
     mark_jit_command_loop_entry();

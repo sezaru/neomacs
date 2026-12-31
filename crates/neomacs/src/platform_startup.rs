@@ -136,6 +136,35 @@ pub(super) fn jemalloc_release_startup_slack() {
     }
 }
 
+/// Let jemalloc give freed pages back from a thread of its own. Without it,
+/// decay runs on allocation ticks only, and an editor that waits for input
+/// keeps everything its last command and collection freed. This starts a
+/// thread: call it after the last fork that needs a single-threaded process.
+pub(super) fn jemalloc_purge_while_idle() {
+    std::cfg_select! {
+        all(
+            target_os = "linux",
+            any(feature = "platform-allocator", feature = "jemalloc"),
+        ) => {
+            let mut enable = true;
+            // SAFETY: "background_thread" reads one bool; there is no output.
+            let error = unsafe {
+                tikv_jemalloc_sys::mallctl(
+                    c"background_thread".as_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    (&raw mut enable).cast(),
+                    size_of::<bool>(),
+                )
+            };
+            if error != 0 {
+                tracing::debug!(error, "jemalloc background purging is unavailable");
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Apply an explicit CLI `-d`/`--display` target before any background
 /// threads spawn (`text_huge_pages`, tracing) so winit's `XOpenDisplay(NULL)`
 /// / Wayland socket lookup and X11 DPI/geometry helpers see the requested

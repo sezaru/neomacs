@@ -234,3 +234,62 @@ fn isolated_startup_font_probe() {
     );
     assert!(eval.eval_str("(font-get-system-font)").unwrap().is_nil());
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "platform-allocator", feature = "jemalloc")
+))]
+#[test]
+fn freed_memory_goes_back_to_the_system_while_nothing_allocates() {
+    use tikv_jemalloc_sys::{dallocx, mallctl, mallocx};
+    const BYTES: usize = 4 * 1024 * 1024;
+    const NO_THREAD_CACHE: i32 = 1 << 8;
+
+    platform_startup::jemalloc_purge_while_idle();
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let resident_pages = |block: *mut libc::c_void| {
+        let mut pages = vec![0_u8; BYTES.div_ceil(page)];
+        // An unmapped range fails with ENOMEM and leaves the zeros.
+        unsafe { libc::mincore(block, BYTES, pages.as_mut_ptr()) };
+        pages.iter().filter(|&&state| state & 1 != 0).count()
+    };
+    let block = unsafe {
+        let mut arena = 0_u32;
+        let mut length = size_of::<u32>();
+        let error = mallctl(
+            c"arenas.create".as_ptr(),
+            (&raw mut arena).cast(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        );
+        assert_eq!(error, 0);
+        for (setting, mut milliseconds) in [("dirty", 200_isize), ("muzzy", 0)] {
+            let name = std::ffi::CString::new(format!("arena.{arena}.{setting}_decay_ms")).unwrap();
+            let error = mallctl(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                (&raw mut milliseconds).cast(),
+                size_of::<isize>(),
+            );
+            assert_eq!(error, 0);
+        }
+        let flags = (arena as i32 + 1) << 20 | NO_THREAD_CACHE;
+        let block = mallocx(BYTES, flags);
+        assert!(!block.is_null());
+        block.cast::<u8>().write_bytes(1, BYTES);
+        assert_eq!(resident_pages(block), BYTES.div_ceil(page));
+        dallocx(block, flags);
+        block
+    };
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while resident_pages(block) > 0 {
+        assert!(
+            std::time::Instant::now() < limit,
+            "{} pages stay",
+            resident_pages(block)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
