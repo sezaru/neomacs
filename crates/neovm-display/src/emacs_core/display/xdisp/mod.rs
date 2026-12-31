@@ -125,6 +125,7 @@ use neovm_eval::emacs_core::eval::data::xdisp_column_spec::note_column_spec_cons
 pub use neovm_eval::emacs_core::eval::data::xdisp_column_spec::{
     column_spec_consumed, reset_column_spec_consumed,
 };
+use neovm_eval::emacs_core::eval::mouse_posn;
 use neovm_eval::emacs_core::eval::redisplay_hooks::{
     BufferContext, NamedHookCall, named_hook_value, safe_named_hook, window_buffer_id_in_state,
 };
@@ -10053,8 +10054,7 @@ pub fn builtin_move_point_visually(args: &[Value]) -> EvalResult {
 
 /// (lookup-image-map MAP X Y) -> symbol or nil
 ///
-/// Lookup an image map at coordinates. Stub implementation
-/// returns nil while preserving arity validation.
+/// The element `(AREA ID PLIST)` of an image map that holds a point.
 #[doc(hidden)]
 pub fn builtin_lookup_image_map(args: &[Value]) -> EvalResult {
     expect_args("lookup-image-map", &args, 3)?;
@@ -10062,7 +10062,10 @@ pub fn builtin_lookup_image_map(args: &[Value]) -> EvalResult {
         expect_fixnum_arg("fixnump", &args[1])?;
         expect_fixnum_arg("fixnump", &args[2])?;
     }
-    Ok(Value::NIL)
+    let (Some(x), Some(y)) = (args[1].as_fixnum(), args[2].as_fixnum()) else {
+        return Ok(Value::NIL);
+    };
+    Ok(mouse_posn::find_hot_spot(args[0], x, y))
 }
 
 /// (current-bidi-paragraph-direction &optional BUFFER) -> symbol
@@ -13966,6 +13969,33 @@ impl TextAreaClick {
     }
 }
 
+/// The image that a position in the text area shows.
+fn clicked_image(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    window: WindowId,
+    metrics: &ExactVisibleMetrics,
+) -> Option<mouse_posn::ClickedImage> {
+    let (width, height) = metrics.object_dimensions();
+    let place = mouse_posn::GlyphPlace {
+        dx: metrics.dx,
+        dy: metrics.dy,
+        width,
+        height,
+    };
+    let owner = if metrics.posn_string.is_cons() {
+        mouse_posn::ImageOwner::String {
+            string: metrics.posn_string.cons_car(),
+            index: metrics.posn_string.cons_cdr().as_fixnum()?,
+        }
+    } else {
+        mouse_posn::ImageOwner::Buffer {
+            window,
+            position: metrics.point.as_i64(),
+        }
+    };
+    eval.clicked_image(owner, place)
+}
+
 /// Build the posn `make_lispy_position` returns for a window part that is not
 /// the text area but still carries a buffer position -- the fringes, the
 /// margins, the vertical border, the scroll bars and the dividers.
@@ -14196,7 +14226,14 @@ fn posn_at_x_y_impl(
                                 point.buffer_pos(),
                             );
                         }
-                        Ok(make_window_part_position(hit.window, part, metrics))
+                        let image = (part == crate::window::WindowPart::Text)
+                            .then(|| clicked_image(eval, hit.window, &metrics))
+                            .flatten();
+                        let position = make_window_part_position(hit.window, part, metrics);
+                        Ok(match image {
+                            Some(image) => image.object_of(position),
+                            None => position,
+                        })
                     }
                     Err(crate::window::geometry::GeometryQueryError::CoordinateNotVisible {
                         ..
@@ -14359,7 +14396,15 @@ fn posn_at_x_y_impl(
                         metrics.object_extent =
                             Some(frame.retained_tty_posn_extent(hit.window, point.row, point.col));
                     }
-                    return Ok(make_window_part_position(hit.window, part, metrics));
+                    let image = (part == crate::window::WindowPart::Text
+                        && frame.effective_window_system().is_some())
+                    .then(|| clicked_image(eval, hit.window, &metrics))
+                    .flatten();
+                    let position = make_window_part_position(hit.window, part, metrics);
+                    return Ok(match image {
+                        Some(image) => image.object_of(position),
+                        None => position,
+                    });
                 }
                 return Ok(Value::NIL);
             }
