@@ -1709,7 +1709,6 @@ fn resolve_parsed_image_display_property(
         effective_margin,
         opaque_background,
         presentation,
-        truncate_ascent,
     ) = match lookup {
         neovm_core::emacs_core::image_catalog::ImageLookup::Failed(failed) => {
             // GNU `lookup_image` (`src/image.c:3573-3614`) uses fixnum
@@ -1730,7 +1729,6 @@ fn resolve_parsed_image_display_property(
                 crate::display_spec::DisplayImageMargin::default(),
                 None,
                 neomacs_display_protocol::ImageGlyphPresentation::FailedPlaceholder,
-                true,
             )
         }
         other => {
@@ -1746,7 +1744,6 @@ fn resolve_parsed_image_display_property(
                 margin,
                 opaque_background,
                 neomacs_display_protocol::ImageGlyphPresentation::Texture,
-                false,
             )
         }
     };
@@ -1763,18 +1760,17 @@ fn resolve_parsed_image_display_property(
             full_height,
         ),
     };
+    let margin_above = if source_rect.y() == 0.0 {
+        effective_margin.vertical
+    } else {
+        0.0
+    };
     let resolved_ascent = effective_ascent.resolve(
         height,
+        margin_above,
         params.fallback_metrics.row_height(),
         params.fallback_metrics.ascent(),
     );
-    // GNU `image_ascent` (`src/image.c:1921`) truncates `height * (50 / 100.0)`
-    // to `int` (e.g. 31 -> ascent 15, descent 16).
-    let resolved_ascent = if truncate_ascent {
-        resolved_ascent.trunc()
-    } else {
-        resolved_ascent
-    };
     Some(DisplayMediaReplacement::image(DisplayImageItem {
         image_id: display_media_id(image_id.get()),
         source_rect,

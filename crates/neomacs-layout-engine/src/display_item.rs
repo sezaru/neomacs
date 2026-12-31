@@ -1564,7 +1564,7 @@ impl DisplayMediaReplacement {
             },
             width: display_replacement_dimension(image.width) + 2.0 * horizontal_margin,
             height: display_replacement_dimension(image.height) + 2.0 * vertical_margin,
-            ascent: display_replacement_ascent(image.ascent) + vertical_margin,
+            ascent: display_replacement_ascent(image.ascent + vertical_margin),
             positive_box_line_width: 0.0,
         }
     }

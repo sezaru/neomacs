@@ -322,14 +322,28 @@ impl Default for DisplayImageAscentPolicy {
 }
 
 impl DisplayImageAscentPolicy {
-    pub(crate) fn resolve(self, image_height: f32, text_height: f32, text_ascent: f32) -> f32 {
-        match self {
-            Self::Percent(percent) => image_height * (percent / 100.0),
+    /// How much of an image is above the baseline, not counting `margin_above`.
+    ///
+    /// GNU `image_ascent` (`src/image.c:1887`) divides the image together with
+    /// the margin above it, and into whole pixels.
+    pub(crate) fn resolve(
+        self,
+        image_height: f32,
+        margin_above: f32,
+        text_height: f32,
+        text_ascent: f32,
+    ) -> f32 {
+        let height = image_height + margin_above;
+        let ascent = match self {
+            Self::Percent(percent) => {
+                (f64::from(height) * (f64::from(percent) / 100.0)).trunc() as f32
+            }
             Self::Center => {
                 let text_descent = (text_height - text_ascent).max(0.0);
-                ((image_height + text_ascent - text_descent + 1.0) / 2.0).floor()
+                ((height + text_ascent - text_descent + 1.0) / 2.0).trunc()
             }
-        }
+        };
+        ascent - margin_above
     }
 }
 

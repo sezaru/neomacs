@@ -198,6 +198,39 @@ fn image_ascent_parses_gnu_domain_and_defaults_invalid_values() {
 }
 
 #[test]
+fn an_image_is_divided_together_with_the_margin_above_it() {
+    let above = |ascent: Option<f32>, height: f32, margin: f32| {
+        ascent
+            .map_or(
+                DisplayImageAscentPolicy::Center,
+                DisplayImageAscentPolicy::Percent,
+            )
+            .resolve(height, margin, 18.0, 14.0)
+            + margin
+    };
+    for (height, ascent, expected) in [
+        (55.0, Some(50.0), [27.0, 30.0, 31.0]),
+        (55.0, Some(80.0), [44.0, 48.0, 50.0]),
+        (55.0, Some(29.0), [15.0, 17.0, 18.0]),
+        (55.0, Some(100.0), [55.0, 60.0, 63.0]),
+        (55.0, None, [33.0, 35.0, 37.0]),
+        (31.0, Some(50.0), [15.0, 18.0, 19.0]),
+        (31.0, Some(80.0), [24.0, 28.0, 31.0]),
+        (31.0, None, [21.0, 23.0, 25.0]),
+        (100.0, Some(29.0), [28.0, 30.0, 31.0]),
+        (100.0, None, [55.0, 58.0, 59.0]),
+    ] {
+        for (margin, expected) in [0.0, 5.0, 8.0].into_iter().zip(expected) {
+            assert_eq!(
+                above(ascent, height, margin),
+                expected,
+                "{height} {ascent:?} {margin}"
+            );
+        }
+    }
+}
+
+#[test]
 fn image_margin_preserves_gnu_scalar_and_pair_geometry() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     eval.setup_thread_locals();
