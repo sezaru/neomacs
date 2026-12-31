@@ -77,14 +77,39 @@ impl FromIterator<ImageId> for RetainedImageSet {
 ///
 /// Equality and hashing are the bytes': two handles to the same contents are
 /// one source, which is what a request keyed by them means.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EncodedBytes(Arc<Vec<u8>>);
+
+impl std::hash::Hash for EncodedBytes {
+    /// The length and samples: a source is long, and every lookup hashes it.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        const SAMPLE: usize = 16;
+        const SAMPLES: usize = 16;
+        let bytes = self.as_slice();
+        state.write_usize(bytes.len());
+        if bytes.len() <= SAMPLE * SAMPLES {
+            state.write(bytes);
+            return;
+        }
+        let step = (bytes.len() - SAMPLE) / (SAMPLES - 1);
+        for index in 0..SAMPLES {
+            let start = index * step;
+            state.write(&bytes[start..start + SAMPLE]);
+        }
+    }
+}
 
 impl EncodedBytes {
     /// Take ownership of the bytes, without copying them.
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
         Self(Arc::new(bytes))
+    }
+
+    /// A handle to bytes that something else already shares.
+    #[must_use]
+    pub const fn from_shared(bytes: Arc<Vec<u8>>) -> Self {
+        Self(bytes)
     }
 
     /// A handle to a copy of `bytes`.

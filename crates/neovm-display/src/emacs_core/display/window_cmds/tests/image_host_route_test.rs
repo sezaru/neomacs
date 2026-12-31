@@ -183,9 +183,7 @@ impl DisplayHost for ImageCatalogHost {
                 } else {
                     let diag = ImageDiagnostic::NotAFormat {
                         format: ImageFormatName::Png,
-                        subject: ImageDiagnosticSubject::Spec(
-                            request.identity.subject().as_str().to_owned(),
-                        ),
+                        subject: request.identity.subject().clone(),
                     };
                     self.state
                         .pending_diagnostics
@@ -205,7 +203,7 @@ impl DisplayHost for ImageCatalogHost {
                 self.state.pending_diagnostics.borrow_mut().push(diagnostic);
                 let diag = ImageDiagnostic::NotAFormat {
                     format: ImageFormatName::Png,
-                    subject: ImageDiagnosticSubject::Spec("broken".to_owned()),
+                    subject: ImageDiagnosticSubject::Spec("broken".into()),
                 };
                 ImageSyncResolution::LoadFailed(
                     PendingImage::new(test_load(9), failed_extent.placement_extent()).failed_with(

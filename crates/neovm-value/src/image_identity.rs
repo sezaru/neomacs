@@ -1,9 +1,11 @@
 //! Owned catalog identity, shared by image requests and layout freshness.
 //! Host-side machinery; this is not a port of GNU's Lisp hash-table keys.
+use crate::heap_types::LispString;
 use crate::intern::WellKnown;
 use crate::value::{HashKey, HashTableTest, Value, list_to_vec};
-use rustc_hash::FxHashMap;
-use std::sync::Arc;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// Structural image-spec identity, including decoder-specific properties.
 ///
@@ -18,9 +20,69 @@ pub struct ImageSpecIdentity(Arc<[Token]>);
 enum Token {
     Cons,
     Vector(usize),
-    String { chars: usize, bytes: Arc<[u8]> },
+    String(StringToken),
     Cycle(usize),
     Other(HashKey),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct StringToken {
+    chars: usize,
+    bytes: Arc<Vec<u8>>,
+}
+
+impl Hash for StringToken {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.chars.hash(state);
+        hash_sampled(&self.bytes, state);
+    }
+}
+
+/// Hash the length and samples of `bytes`, as GNU's `hash_string` does. Image
+/// data is long, and every lookup of a displayed image hashes it.
+fn hash_sampled<H: Hasher>(bytes: &[u8], state: &mut H) {
+    const SAMPLE: usize = 16;
+    const SAMPLES: usize = 16;
+    state.write_usize(bytes.len());
+    if bytes.len() <= SAMPLE * SAMPLES {
+        state.write(bytes);
+        return;
+    }
+    let step = (bytes.len() - SAMPLE) / (SAMPLES - 1);
+    for index in 0..SAMPLES {
+        let start = index * step;
+        state.write(&bytes[start..start + SAMPLE]);
+    }
+}
+
+/// Strings shorter than this are cheaper to copy than to look up.
+const SHARED_BYTES_MIN: usize = 1024;
+
+/// The bytes of an image source, one copy for everything that names it.
+///
+/// Every redisplay of a `:data` image describes it again from the Lisp
+/// specification. The copy made the first time is handed out for as long as
+/// something holds it and the string still has the same contents.
+#[must_use]
+pub fn shared_image_bytes(string: &LispString) -> Arc<Vec<u8>> {
+    static SHARED: Mutex<FxHashMap<usize, Weak<Vec<u8>>>> =
+        Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
+    let bytes = string.as_bytes();
+    if bytes.len() < SHARED_BYTES_MIN {
+        return Arc::new(bytes.to_vec());
+    }
+    let address = bytes.as_ptr().addr();
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = shared.get(&address).and_then(Weak::upgrade)
+        && known.as_slice() == bytes
+    {
+        return known;
+    }
+    let copy = Arc::new(bytes.to_vec());
+    shared.retain(|_, known| known.strong_count() > 0);
+    shared.insert(address, Arc::downgrade(&copy));
+    copy
 }
 
 enum Work {
@@ -56,10 +118,10 @@ fn push_value_tokens(root: Value, tokens: &mut Vec<Token>) {
             Work::Visit(value) => value,
         };
         if let Some(string) = value.as_lisp_string() {
-            tokens.push(Token::String {
+            tokens.push(Token::String(StringToken {
                 chars: string.schars(),
-                bytes: string.as_bytes().into(),
-            });
+                bytes: shared_image_bytes(string),
+            }));
         } else if value.is_cons() || value.is_vector() {
             if let Some(&ancestor) = active.get(&value.bits()) {
                 tokens.push(Token::Cycle(ancestor));

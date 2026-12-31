@@ -473,7 +473,7 @@ pub(crate) fn parse_display_image_layout_with_colors(
     }
 
     let source = image_resolve_source_from_items(&items)?;
-    let identity = image_load_identity(prop_val, &items);
+    let identity = image_load_identity(&items);
     let spec = ImageSpecIdentity::from_lisp_spec(prop_val)?;
     // Kept apart per GNU: `:width`/`:height` are targets, `:max-*` are clamps.
     let (mut width, mut max_width) = (None, None);

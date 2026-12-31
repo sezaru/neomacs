@@ -40,7 +40,7 @@ fn undecodable_data_names_the_spec_not_a_file() {
     let diagnostic = ImageDiagnostic::NotAFormat {
         format: ImageFormatName::Png,
         subject: ImageDiagnosticSubject::Spec(
-            "(image :type png :data definitely not an image :scale default)".to_owned(),
+            "(image :type png :data definitely not an image :scale default)".into(),
         ),
     };
     assert_eq!(
@@ -141,7 +141,7 @@ fn every_variant_carries_gnu_text() {
         },
         ImageDiagnostic::NotAFormat {
             format: ImageFormatName::Png,
-            subject: ImageDiagnosticSubject::Spec("s".to_owned()),
+            subject: ImageDiagnosticSubject::Spec("s".into()),
         },
         ImageDiagnostic::FormatError {
             format: ImageFormatName::Gif,

@@ -164,7 +164,7 @@ fn retry_load_file_request(
     ImageResolveRequest {
         font: neomacs_display_protocol::ImageFontContext::Standalone,
         spec: ImageSpecIdentity::from_lisp_spec(&spec).expect("PNG image spec identity"),
-        identity: image_load_identity(&spec, &items),
+        identity: image_load_identity(&items),
         source: ImageResolveSource::File(ImageFileName::from_utf8(path)),
         size: ImageSizeSpec::new(AxisSize::Native, AxisSize::Native),
         rotation: Default::default(),

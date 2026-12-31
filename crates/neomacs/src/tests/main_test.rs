@@ -186,7 +186,7 @@ fn test_data_image_identity() -> ImageLoadIdentity {
     use neomacs_display_protocol::image_diagnostic::{ImageDiagnosticSubject, ImageFormatName};
     ImageLoadIdentity::new(
         ImageFormatName::Png,
-        ImageDiagnosticSubject::Spec(String::new()),
+        ImageDiagnosticSubject::Spec(String::new().into()),
     )
 }
 

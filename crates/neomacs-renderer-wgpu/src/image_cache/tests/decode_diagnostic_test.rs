@@ -63,7 +63,7 @@ fn png_file_identity(path: &str) -> ImageLoadIdentity {
 fn png_data_identity(printed_spec: &str) -> ImageLoadIdentity {
     ImageLoadIdentity::new(
         ImageFormatName::Png,
-        ImageDiagnosticSubject::Spec(printed_spec.to_owned()),
+        ImageDiagnosticSubject::Spec(printed_spec.into()),
     )
 }
 

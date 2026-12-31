@@ -12,6 +12,7 @@ use neomacs_display_protocol::image_diagnostic::{
 };
 use neovm_eval::emacs_core::eval::{DisplayHost, GuiFrameHostRequest};
 use neovm_value::error::{FlowRef, FlowResultExt as _};
+use neovm_value::heap_types::LispString;
 use neovm_value::value::list_to_vec;
 use std::sync::{Arc, Mutex};
 
@@ -24,7 +25,6 @@ fn test_image_load(id: u32) -> ImageLoadToken {
 
 #[test]
 fn image_source_spellings_preserve_bytes_mode_and_decoder_input() {
-    use neovm_value::heap_types::LispString;
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     fn hash(value: &impl Hash) -> u64 {
@@ -68,8 +68,6 @@ fn image_source_spellings_preserve_bytes_mode_and_decoder_input() {
 
 #[test]
 fn image_source_materializes_base_uri_without_lisp_properties() {
-    use neovm_value::heap_types::LispString;
-
     let mut eval = Context::new(crate::test_utils::unit_runtime());
     eval.setup_thread_locals();
     let mut uri = LispString::from_utf8("/images/字/");
@@ -2764,7 +2762,7 @@ fn a_file_image_is_named_by_its_file() {
         Value::symbol("default"),
     ]);
     let items = list_to_vec(&spec).expect("image spec is a list");
-    let identity = image_load_identity(&spec, &items);
+    let identity = image_load_identity(&items);
 
     assert_eq!(identity.format(), &ImageFormatName::Png);
     assert_eq!(
@@ -2795,17 +2793,66 @@ fn a_data_image_is_named_by_its_princ_printed_specification() {
         Value::symbol("default"),
     ]);
     let items = list_to_vec(&spec).expect("image spec is a list");
-    let identity = image_load_identity(&spec, &items);
+    let identity = image_load_identity(&items);
 
     assert_eq!(identity.format(), &ImageFormatName::Png);
     assert_eq!(
-        identity.subject().as_str(),
+        identity.subject().to_string(),
         "(image :type png :data definitely not an image :scale default)"
     );
     assert_eq!(
         identity.wrong_format().message(),
         "Not a PNG image: `(image :type png :data definitely not an image :scale default)'"
     );
+}
+
+/// GNU 31.1 logs `Not a PNG image: (image :type png :data
+/// \211PNG :scale default)` for the first four bytes of a PNG file.
+#[test]
+fn a_data_image_shows_its_raw_bytes_in_octal() {
+    crate::test_utils::init_test_tracing();
+    let _unit = crate::test_utils::unit_context();
+    let spec = Value::list(vec![
+        Value::symbol("image"),
+        ImageSpecKey::Type.value(),
+        Value::symbol("png"),
+        ImageSpecKey::Data.value(),
+        Value::heap_string(LispString::from_unibyte(b"\x89PNG".to_vec())),
+        ImageSpecKey::Scale.value(),
+        Value::symbol("default"),
+    ]);
+    let items = list_to_vec(&spec).expect("image spec is a list");
+
+    assert_eq!(
+        image_load_identity(&items).subject().to_string(),
+        "(image :type png :data \\211PNG :scale default)"
+    );
+}
+
+#[test]
+fn describing_a_data_image_again_does_not_copy_its_data() {
+    crate::test_utils::init_test_tracing();
+    let _unit = crate::test_utils::unit_context();
+    let data = Value::heap_string(LispString::from_unibyte(vec![b'x'; 5000]));
+    let items = [
+        Value::symbol("image"),
+        ImageSpecKey::Type.value(),
+        Value::symbol("pbm"),
+        ImageSpecKey::Data.value(),
+        data,
+    ];
+    let buffer = || match image_resolve_source_from_items(&items) {
+        Some(ImageResolveSource::Data(source)) => source,
+        other => panic!("a :data image, not {other:?}"),
+    };
+
+    let first = buffer();
+    assert_eq!(first.bytes().as_ptr(), buffer().bytes().as_ptr());
+
+    data.with_lisp_string_mut(|string| string.mutate_bytes(|bytes| bytes[4000] = b'y'));
+    let changed = buffer();
+    assert_eq!(changed.bytes()[4000], b'y');
+    assert_eq!(first.bytes()[4000], b'x');
 }
 
 #[test]

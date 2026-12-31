@@ -20,7 +20,9 @@
 //! `Context::log_pending_image_diagnostics`), so a diagnostic must not be
 //! pre-quoted here.
 
+use crate::EncodedBytes;
 use std::fmt::{self, Display, Formatter};
+use std::sync::Arc;
 
 /// GNU's name for an image type, as its loaders spell it in diagnostics.
 ///
@@ -112,21 +114,111 @@ pub enum ImageDiagnosticSubject {
     /// The image's `:file` value (`image_spec_value (spec, QCfile, NULL)`).
     File(String),
     /// The printed image specification, for a source with no file.
-    Spec(String),
-}
-
-impl ImageDiagnosticSubject {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::File(path) | Self::Spec(path) => path,
-        }
-    }
+    Spec(PrintedImageSpec),
 }
 
 impl Display for ImageDiagnosticSubject {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        match self {
+            Self::File(path) => f.write_str(path),
+            Self::Spec(spec) => spec.fmt(f),
+        }
+    }
+}
+
+/// An image specification as `princ` prints it, with its image data left as
+/// bytes until a diagnostic is worded.
+///
+/// Every request carries its subject, and almost none fails. Printing the data
+/// of a photo for each request costs more than displaying it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PrintedImageSpec(Arc<[PrintedPart]>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+enum PrintedPart {
+    Text(String),
+    Data {
+        bytes: EncodedBytes,
+        multibyte: bool,
+    },
+}
+
+impl PrintedImageSpec {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for PrintedImageSpec {
+    fn from(text: String) -> Self {
+        let mut printer = ImageSpecPrinter::default();
+        printer.text(&text);
+        printer.finish()
+    }
+}
+
+impl From<&str> for PrintedImageSpec {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl Display for PrintedImageSpec {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for part in self.0.iter() {
+            match part {
+                PrintedPart::Text(text) => f.write_str(text)?,
+                PrintedPart::Data {
+                    bytes,
+                    multibyte: true,
+                } => f.write_str(&String::from_utf8_lossy(bytes))?,
+                PrintedPart::Data {
+                    bytes,
+                    multibyte: false,
+                } => {
+                    for chunk in bytes.chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
+                        match std::str::from_utf8(chunk) {
+                            Ok(ascii) if chunk[0].is_ascii() => f.write_str(ascii)?,
+                            // `print` writes a raw byte in octal.
+                            _ => {
+                                for byte in chunk {
+                                    write!(f, "\\{byte:03o}")?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Collects a [`PrintedImageSpec`].
+#[derive(Default)]
+pub struct ImageSpecPrinter {
+    parts: Vec<PrintedPart>,
+}
+
+impl ImageSpecPrinter {
+    pub fn text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        match self.parts.last_mut() {
+            Some(PrintedPart::Text(last)) => last.push_str(text),
+            _ => self.parts.push(PrintedPart::Text(text.to_owned())),
+        }
+    }
+
+    /// The contents of a Lisp string, in the representation the string has.
+    pub fn data(&mut self, bytes: EncodedBytes, multibyte: bool) {
+        self.parts.push(PrintedPart::Data { bytes, multibyte });
+    }
+
+    #[must_use]
+    pub fn finish(self) -> PrintedImageSpec {
+        PrintedImageSpec(self.parts.into())
     }
 }
 
@@ -173,7 +265,7 @@ impl ImageLoadIdentity {
     pub fn unspecified() -> Self {
         Self {
             format: ImageFormatName::Other(String::new()),
-            subject: ImageDiagnosticSubject::Spec(String::new()),
+            subject: ImageDiagnosticSubject::Spec(String::new().into()),
         }
     }
 
@@ -343,7 +435,7 @@ impl ImageLoadIdentity {
     #[must_use]
     pub fn not_found(&self) -> ImageDiagnostic {
         ImageDiagnostic::FileNotFound {
-            file: self.subject.as_str().to_owned(),
+            file: self.subject.to_string(),
         }
     }
 }

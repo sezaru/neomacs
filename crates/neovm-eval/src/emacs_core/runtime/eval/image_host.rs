@@ -508,7 +508,7 @@ mod tests {
             realization: ImageRealization::new(1.5, 2.0),
             identity: ImageLoadIdentity::new(
                 ImageFormatName::Png,
-                ImageDiagnosticSubject::Spec("(image :type png)".to_owned()),
+                ImageDiagnosticSubject::Spec("(image :type png)".into()),
             ),
             failed_extent: FailedImageExtent::new(30, 30),
             file_plan: None,

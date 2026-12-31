@@ -43,7 +43,7 @@ fn file_request_on_active_heap(path: &str) -> ImageResolveRequest {
     ImageResolveRequest {
         font: neomacs_display_protocol::ImageFontContext::Standalone,
         spec: ImageSpecIdentity::from_lisp_spec(&spec).expect("test image spec"),
-        identity: image_load_identity(&spec, &items),
+        identity: image_load_identity(&items),
         source: ImageResolveSource::File(ImageFileName::from_utf8(path)),
         size: ImageSizeSpec::new(AxisSize::AtMost(24), AxisSize::AtMost(24)),
         rotation: Default::default(),
@@ -898,7 +898,7 @@ fn animation_bookkeeping_mutations_hit_existing_catalog_entry_for_file_and_data(
         ImageResolveRequest {
             font: neomacs_display_protocol::ImageFontContext::Standalone,
             spec: ImageSpecIdentity::from_lisp_spec(&spec).expect("data spec identity"),
-            identity: image_load_identity(&spec, &items),
+            identity: image_load_identity(&items),
             source: ImageResolveSource::Data(ImageDataSource::Isolated(EncodedBytes::copy_of(
                 b"GIF89a",
             ))),
@@ -1004,7 +1004,7 @@ fn unchanged_header_probe_marks_pending_extent_resolved() {
     let request = ImageResolveRequest {
         font: neomacs_display_protocol::ImageFontContext::Standalone,
         spec: ImageSpecIdentity::from_lisp_spec(&spec).expect("test image spec"),
-        identity: image_load_identity(&spec, &items),
+        identity: image_load_identity(&items),
         source: ImageResolveSource::Data(
             neovm_core::emacs_core::image_catalog::ImageDataSource::Isolated(
                 neovm_core::emacs_core::image_catalog::EncodedBytes::copy_of(&xbm),
@@ -1115,7 +1115,7 @@ fn sync_resolve_accounts_emacs_cache_bytes_synchronously_before_gpu_ready() {
         ImageResolveRequest {
             font: neomacs_display_protocol::ImageFontContext::Standalone,
             spec: ImageSpecIdentity::from_lisp_spec(&spec).expect("test image spec"),
-            identity: image_load_identity(&spec, &items),
+            identity: image_load_identity(&items),
             source: ImageResolveSource::Data(
                 neovm_core::emacs_core::image_catalog::ImageDataSource::Isolated(
                     neovm_core::emacs_core::image_catalog::EncodedBytes::copy_of(data.as_bytes()),

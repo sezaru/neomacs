@@ -24,7 +24,9 @@ use crate::emacs_core::image_catalog::{ImageDimension, ImageDimensionEnvironment
 use crate::window::DisplayFrameManagerExt;
 use crate::window::FRAME_ID_BASE;
 use neomacs_display_protocol::ImageColorSymbols;
-use neomacs_display_protocol::image_diagnostic::{ImageDiagnosticSubject, ImageFormatName};
+use neomacs_display_protocol::image_diagnostic::{
+    ImageDiagnosticSubject, ImageFormatName, ImageSpecPrinter, PrintedImageSpec,
+};
 use neomacs_display_protocol::{ImageFaceFont, ImageFontContext};
 use neovm_eval::emacs_core::eval::Context;
 use neovm_value::display_vocab::ImageFilenameType;
@@ -32,6 +34,7 @@ pub use neovm_value::display_vocab::ImageType;
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_args_range, expect_max_args, expect_min_args};
+use neovm_value::image_identity::shared_image_bytes;
 use neovm_value::intern::{WellKnown, intern};
 use neovm_value::tagged::SymbolMode;
 use neovm_value::value::*;
@@ -303,7 +306,7 @@ pub fn image_resolve_source_from_items(items: &[Value]) -> Option<ImageResolveSo
                 // than a copy of it.
                 data_source = value
                     .as_lisp_string()
-                    .map(|data| EncodedBytes::new(data.as_bytes().to_vec()));
+                    .map(|data| EncodedBytes::from_shared(shared_image_bytes(data)));
             }
             ImageSpecKey::BaseUri => {
                 base_uri = value.as_lisp_string().map(ImageBaseUri::from);
@@ -387,7 +390,7 @@ fn validate_image_area(area: Value) -> Result<(), Flow> {
 /// the whole printed specification, because it has no file to report
 /// (`src/image.c:8285`, `:8302`, `:8323`).
 #[must_use]
-pub fn image_load_identity(spec: &Value, items: &[Value]) -> ImageLoadIdentity {
+pub fn image_load_identity(items: &[Value]) -> ImageLoadIdentity {
     let mut format = None;
     let mut file = None;
     for (key, value) in image_spec_properties(items) {
@@ -407,15 +410,33 @@ pub fn image_load_identity(spec: &Value, items: &[Value]) -> ImageLoadIdentity {
         Some(path) if format != Some(ImageFormatName::Heic) => ImageDiagnosticSubject::File(path),
         // GNU reaches the specification through `%s`, which is `princ`: the
         // strings inside it lose their quotes (`:data x`, not `:data "x"`).
-        _ => ImageDiagnosticSubject::Spec(neovm_eval::emacs_core::print::print_value_with_options(
-            spec,
-            neovm_eval::emacs_core::print::PrintOptions::princ(),
-        )),
+        _ => ImageDiagnosticSubject::Spec(princ_image_spec(items)),
     };
     ImageLoadIdentity::new(
         format.unwrap_or_else(|| ImageFormatName::Other(String::new())),
         subject,
     )
+}
+
+fn princ_image_spec(items: &[Value]) -> PrintedImageSpec {
+    let mut printer = ImageSpecPrinter::default();
+    let mut separator = "(";
+    for item in items {
+        printer.text(separator);
+        separator = " ";
+        match item.as_lisp_string() {
+            Some(string) => printer.data(
+                EncodedBytes::from_shared(shared_image_bytes(string)),
+                string.is_multibyte(),
+            ),
+            None => printer.text(&neovm_eval::emacs_core::print::print_value_with_options(
+                item,
+                neovm_eval::emacs_core::print::PrintOptions::princ(),
+            )),
+        }
+    }
+    printer.text(")");
+    printer.finish()
 }
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -701,7 +722,7 @@ fn image_resolve_request_with_context(
     // Built before `spec` is consumed into its opaque cache identity: GNU's
     // `:data` diagnostic prints the specification, and this is the last point
     // that still owns one.
-    let identity = image_load_identity(spec, &items);
+    let identity = image_load_identity(&items);
 
     let spec = ImageSpecIdentity::from_lisp_spec(spec)?;
     // GNU keeps these four apart: `:width`/`:height` are targets that override
