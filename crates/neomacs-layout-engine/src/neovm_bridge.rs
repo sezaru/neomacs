@@ -5451,15 +5451,13 @@ impl<'a, B: LayoutBufferView + ?Sized> RustTextPropAccess<'a, B> {
         // the position.  Zero-length completion overlays sit at point/EOB and
         // carry their displayed candidates in `before-string', so `overlays_at'
         // would miss exactly the strings redisplay must show.
-        let mut overlay_ranges = overlays.overlays_with_ranges_in_emacs_byte_range(scan_range);
-        // Deduplicate by object identity (`eq`), NOT `Value::eq` (Lisp `equal`):
-        // two distinct overlays at the same endpoints with equal-text
-        // `before-string`s (e.g. `" "` carrying different `display` fringe specs)
-        // compare `equal` because Lisp `equal` ignores string text properties.
-        overlay_ranges.sort_by_key(|(v, _)| v.bits());
-        overlay_ranges.dedup_by_key(|(v, _)| v.bits());
-
-        for (oid, range) in overlay_ranges {
+        // GNU goes through its overlay tree in descending order, which decides
+        // between strings that `compare_overlay_entries' finds equal.
+        for (oid, range) in overlays
+            .overlays_with_ranges_in_emacs_byte_range(scan_range)
+            .into_iter()
+            .rev()
+        {
             let starts_here = range.start() == bytepos;
             let ends_here = range.end() == bytepos;
             // "Skip this overlay if it doesn't start or end at IT's current

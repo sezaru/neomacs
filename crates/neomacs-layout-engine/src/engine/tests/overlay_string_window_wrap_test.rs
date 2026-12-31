@@ -446,3 +446,82 @@ fn automatic_overlay_composition_preserves_display_replacement_boundaries() {
         "the replaced mark cannot also be emitted as an automatic extender"
     );
 }
+
+/// The order in which Emacs 31 shows the strings of overlays at one place that
+/// have the same priority.
+#[test]
+fn strings_of_several_overlays_keep_the_order_of_the_overlay_tree() {
+    let nine: String = (1..=9)
+        .rev()
+        .map(|index| format!("(ov {} 11 'after-string \"[{index}]\")", 11 - index))
+        .collect();
+    let cases = [
+        (
+            "(ov 2 8 'after-string \"[1]\") (ov 5 8 'after-string \"[2]\")",
+            "[2][1]",
+        ),
+        (
+            "(ov 5 8 'after-string \"[1]\") (ov 2 8 'after-string \"[2]\")",
+            "[1][2]",
+        ),
+        (
+            "(ov 2 8 'after-string \"[1]\") (ov 2 8 'after-string \"[2]\")
+             (ov 2 8 'after-string \"[3]\")",
+            "[1][2][3]",
+        ),
+        (
+            "(ov 8 8 'before-string \"[1]\") (ov 8 8 'before-string \"[2]\")
+             (ov 8 8 'before-string \"[3]\")",
+            "[1][2][3]",
+        ),
+        (
+            "(ov 4 8 'before-string \"[1]\") (ov 4 5 'before-string \"[2]\")
+             (ov 4 10 'before-string \"[3]\")",
+            "[1][2][3]",
+        ),
+        (
+            "(ov 8 9 'before-string \"[1]\") (ov 5 8 'after-string \"[2]\")
+             (ov 8 8 'before-string \"[3]\") (ov 2 8 'after-string \"[4]\")",
+            "[2][4][1][3]",
+        ),
+        (
+            "(let ((first (ov 8 8 'before-string \"[1]\")))
+               (ov 8 8 'before-string \"[2]\") (ov 8 8 'before-string \"[3]\")
+               (move-overlay first 3 3) (move-overlay first 8 8))",
+            "[2][3][1]",
+        ),
+        (
+            "(ov 3 6 'before-string \"[1]\") (ov 5 6 'before-string \"[2]\")
+             (ov 4 6 'before-string \"[3]\") (delete-region 3 6)",
+            "[2][3][1]",
+        ),
+        (
+            "(overlay-put (ov 8 8 'after-string \"[1]\") 'priority 5)
+             (overlay-put (ov 8 8 'after-string \"[2]\") 'priority 9)
+             (overlay-put (ov 8 8 'after-string \"[3]\") 'priority 5)
+             (ov 8 8 'after-string \"[4]\")",
+            "[2][1][3][4]",
+        ),
+        (nine.as_str(), "[1][2][3][4][5][6][7][8][9]"),
+    ];
+    for (setup, expected) in cases {
+        let setup = setup.to_owned();
+        let (_eval, _buffer, _frame, rows, _cw, _ch) =
+            layout_main_text_rows_with("abcdefghij\nnext\n", |eval, buffer| {
+                eval.buffer_manager_mut().set_current(buffer);
+                eval.eval_str(&format!(
+                    "(progn (fset 'ov #'(lambda (start end property string)
+                       (let ((overlay (make-overlay start end)))
+                         (overlay-put overlay property string)
+                         overlay)))
+                     {setup})"
+                ))
+                .expect("overlays");
+            });
+        let shown: String = glyphs_logical_text(&rows[0].glyphs[1])
+            .chars()
+            .filter(|character| !character.is_ascii_lowercase() && *character != ' ')
+            .collect();
+        assert_eq!(shown, expected, "{setup}");
+    }
+}

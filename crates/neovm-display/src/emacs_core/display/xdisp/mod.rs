@@ -4190,13 +4190,12 @@ fn collect_overlay_strings_at(buf: &Buffer, pos: usize, before: bool) -> Vec<Ove
         EmacsBytePos::new(pos.saturating_sub(1)),
         EmacsBytePos::new(pos + 1),
     );
-    let mut overlay_ids = buf.overlays().overlays_in_emacs_byte_range(scan_range);
-    // Deduplicate by object identity (`eq`), not `Value::eq` (Lisp `equal`).
-    overlay_ids.sort_by_key(|v| v.bits());
-    overlay_ids.dedup_by_key(|v| v.bits());
+    // GNU goes through its overlay tree in descending order, which decides
+    // between strings that `compare_overlay_entries' finds equal.
+    let overlay_ids = buf.overlays().overlays_in_emacs_byte_range(scan_range);
 
     let mut entries = Vec::new();
-    for oid in overlay_ids {
+    for oid in overlay_ids.into_iter().rev() {
         let priority = overlay_string_priority(oid);
 
         if before
