@@ -1614,7 +1614,7 @@ pub fn builtin_char_to_string_1(val: Value) -> EvalResult {
     if code <= 0x7f {
         // ASCII → unibyte
         Ok(Value::heap_string(
-            neovm_value::heap_types::LispString::from_unibyte(vec![code as u8]),
+            neovm_value::heap_types::LispString::from_unibyte_slice(&[code as u8]),
         ))
     } else {
         // GNU Fchar_to_string uses CHAR_STRING followed by
@@ -1624,7 +1624,7 @@ pub fn builtin_char_to_string_1(val: Value) -> EvalResult {
         let mut buf = [0u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
         let len = neovm_value::emacs_char::char_string(code, &mut buf);
         Ok(Value::heap_string(
-            neovm_value::heap_types::LispString::from_emacs_bytes(buf[..len].to_vec()),
+            neovm_value::heap_types::LispString::from_slice(&buf[..len], true),
         ))
     }
 }

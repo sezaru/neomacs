@@ -7663,13 +7663,10 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
         }
         let bytes = lisp_string_coding_source_bytes(
             args[0].as_lisp_string().expect("string validated above"),
-        )
-        .into_owned();
-        return Ok(Value::heap_string(if encode {
-            neovm_value::heap_types::LispString::from_unibyte(bytes)
-        } else {
-            neovm_value::heap_types::LispString::from_emacs_bytes(bytes)
-        }));
+        );
+        return Ok(Value::heap_string(
+            neovm_value::heap_types::LispString::from_slice(&bytes, !encode),
+        ));
     }
     // `undecided` / `prefer-utf-8` decode by detecting the byte pattern and
     // decoding as the resolved concrete coding system (GNU detect_coding).

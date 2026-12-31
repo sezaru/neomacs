@@ -808,6 +808,18 @@ impl LispString {
         Self::from_unibyte(Self::copy_payload(bytes))
     }
 
+    /// [`Self::from_emacs_bytes`] or [`Self::from_unibyte`] from a borrowed
+    /// slice, copying with the spare NUL slot up front.
+    #[doc(hidden)]
+    pub fn from_slice(bytes: &[u8], multibyte: bool) -> Self {
+        let payload = Self::copy_payload(bytes);
+        if multibyte {
+            Self::from_emacs_bytes(payload)
+        } else {
+            Self::from_unibyte(payload)
+        }
+    }
+
     /// Create a unibyte string.  Each byte is one character; `size_byte` = -1.
     pub fn from_unibyte(data: Vec<u8>) -> Self {
         let size = data.len();

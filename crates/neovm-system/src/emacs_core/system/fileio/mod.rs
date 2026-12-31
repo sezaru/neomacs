@@ -138,8 +138,12 @@ fn file_truename_lisp_inner(
     remaining_links: &mut i64,
     prev_dirs: &mut HashMap<Vec<u8>, neovm_value::heap_types::LispString>,
 ) -> Result<neovm_value::heap_types::LispString, Flow> {
-    let filename = lisp_file_name_normalize_directory_separators(filename);
-    let default_dir = lisp_file_name_normalize_directory_separators(default_dir);
+    let filename =
+        lisp_file_name_normalize_directory_separators(filename.as_bytes(), filename.is_multibyte());
+    let default_dir = lisp_file_name_normalize_directory_separators(
+        default_dir.as_bytes(),
+        default_dir.is_multibyte(),
+    );
     let mut filename = if lisp_file_name_absolute_system_p(&filename) {
         filename
     } else {
@@ -1126,15 +1130,17 @@ fn lisp_file_name_directory(
         .last()
         .is_some_and(|&byte| file_name_directory_separator_byte(byte))
     {
-        return (!bytes.is_empty())
-            .then(|| lisp_file_name_normalize_directory_separators(filename));
+        return (!bytes.is_empty()).then(|| {
+            lisp_file_name_normalize_directory_separators(bytes, filename.is_multibyte())
+        });
     }
     if let Some(pos) = bytes
         .iter()
         .rposition(|&byte| file_name_directory_separator_byte(byte))
     {
         return Some(lisp_file_name_normalize_directory_separators(
-            &file_name_lisp_from_bytes(bytes[..=pos].to_vec(), filename.is_multibyte()),
+            &bytes[..=pos],
+            filename.is_multibyte(),
         ));
     }
     if let Some(drive_bytes) = sys::drive_prefix_directory(bytes) {
@@ -1147,14 +1153,16 @@ fn lisp_file_name_directory(
 }
 
 fn lisp_file_name_normalize_directory_separators(
-    filename: &neovm_value::heap_types::LispString,
+    name: &[u8],
+    multibyte: bool,
 ) -> neovm_value::heap_types::LispString {
     // GNU's Ffile_name_directory allocates (`make_specified_string`), so text
     // properties never leak, and under DOS_NT normalizes drive letter casing
     // and separators via `dostounix_filename`.
-    let mut bytes = filename.as_bytes().to_vec();
+    let mut bytes = Vec::with_capacity(name.len() + 1);
+    bytes.extend_from_slice(name);
     sys::normalize_directory_separators(&mut bytes);
-    file_name_lisp_from_bytes(bytes, filename.is_multibyte())
+    file_name_lisp_from_bytes(bytes, multibyte)
 }
 
 fn lisp_file_name_nondirectory(
@@ -1171,12 +1179,15 @@ fn lisp_file_name_nondirectory(
         .iter()
         .rposition(|&byte| file_name_directory_separator_byte(byte))
     {
-        Some(pos) => file_name_lisp_from_bytes(bytes[pos + 1..].to_vec(), filename.is_multibyte()),
+        Some(pos) => neovm_value::heap_types::LispString::from_slice(
+            &bytes[pos + 1..],
+            filename.is_multibyte(),
+        ),
         // GNU's Ffile_name_nondirectory returns `make_specified_string`,
         // a fresh property-free string even when there is no separator.
         // `filename.clone()` would carry the input's text properties (the
         // company-c-headers `directory` property leak).
-        None => file_name_lisp_from_bytes(bytes.to_vec(), filename.is_multibyte()),
+        None => neovm_value::heap_types::LispString::from_slice(bytes, filename.is_multibyte()),
     }
 }
 
@@ -1190,8 +1201,10 @@ fn lisp_file_name_as_directory(
     // the last byte is already `IS_DIRECTORY_SEP`, then run
     // `dostounix_filename` under DOS_NT. Always allocates a fresh string so
     // input text properties do not reach the result.
-    let mut bytes = filename.as_bytes().to_vec();
-    if !bytes
+    let name = filename.as_bytes();
+    let mut bytes = Vec::with_capacity(name.len() + 2);
+    bytes.extend_from_slice(name);
+    if !name
         .last()
         .is_some_and(|&byte| file_name_directory_separator_byte(byte))
     {
@@ -1226,9 +1239,7 @@ pub fn lisp_directory_file_name(
             srclen -= 1;
         }
     }
-    let mut out = bytes[..srclen].to_vec();
-    sys::normalize_directory_separators(&mut out);
-    file_name_lisp_from_bytes(out, filename.is_multibyte())
+    lisp_file_name_normalize_directory_separators(&bytes[..srclen], filename.is_multibyte())
 }
 
 /// HOME for `expand-file-name`, as Emacs-internal-encoding bytes to feed the
@@ -1264,11 +1275,10 @@ pub(crate) fn lisp_string_strip_ascii_prefix(
     prefix: &[u8],
 ) -> Option<neovm_value::heap_types::LispString> {
     let rest = value.as_bytes().strip_prefix(prefix)?;
-    Some(if value.is_multibyte() {
-        neovm_value::heap_types::LispString::from_emacs_bytes(rest.to_vec())
-    } else {
-        neovm_value::heap_types::LispString::from_unibyte(rest.to_vec())
-    })
+    Some(neovm_value::heap_types::LispString::from_slice(
+        rest,
+        value.is_multibyte(),
+    ))
 }
 
 fn expand_and_dir_to_file_lisp_for_eval(

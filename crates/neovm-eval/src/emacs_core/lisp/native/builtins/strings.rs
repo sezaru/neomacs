@@ -448,7 +448,13 @@ pub fn builtin_number_to_string_1(
     value: Value,
 ) -> EvalResult {
     match value.kind() {
-        ValueKind::Fixnum(n) => Ok(Value::string(n.to_string())),
+        ValueKind::Fixnum(n) => {
+            let mut digits = Vec::with_capacity(21);
+            super::print::push_i64_decimal(&mut digits, n);
+            Ok(Value::heap_string(
+                neovm_value::heap_types::LispString::from_unibyte_slice(&digits),
+            ))
+        }
         ValueKind::Float => Ok(Value::string(
             super::print::format_float_with_output_format(
                 value.xfloat(),
