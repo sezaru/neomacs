@@ -2806,6 +2806,19 @@ impl Window {
         }
     }
 
+    /// Whether `window-resize-apply-total` has assigned a size in characters
+    /// since the last resize in pixels.
+    #[must_use]
+    pub fn has_committed_cell_totals(&self) -> bool {
+        let (Self::Leaf {
+            cell_dimensions, ..
+        }
+        | Self::Internal {
+            cell_dimensions, ..
+        }) = self;
+        *cell_dimensions != WindowCellDimensions::default()
+    }
+
     #[doc(hidden)]
     pub fn commit_cell_total(&mut self, horizontal: bool, total: i64) {
         match self {

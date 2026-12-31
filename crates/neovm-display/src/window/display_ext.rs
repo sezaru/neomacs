@@ -222,6 +222,8 @@ pub trait DisplayFrameExt {
 
     fn sync_window_area_bounds(&mut self);
 
+    fn rederive_cell_totals(&mut self);
+
     fn set_window_layout_text_size(&mut self, cols: i64, text_lines: i64);
     fn set_window_layout_root_bounds(&mut self, root_bounds: Rect);
 
@@ -704,6 +706,14 @@ impl DisplayFrameExt for Frame {
             return;
         }
         apply_window_area_bounds(self, root_bounds);
+    }
+
+    /// Count the lines and columns of the windows again, in characters of the
+    /// size the frame has now.
+    fn rederive_cell_totals(&mut self) {
+        let root = self.tree.root_id();
+        let (char_width, char_height) = (self.char_width, self.char_height);
+        sync_window_character_edges_from_bounds(&mut self.tree, root, char_width, char_height);
     }
 
     /// Lay this frame's windows out to an explicit TEXT size in characters.
@@ -4280,6 +4290,15 @@ fn window_area_geometry_matches(frame: &Frame, root_bounds: Rect) -> bool {
         .minibuffer_leaf
         .as_ref()
         .map(|mini| expected_minibuffer_below_root(frame, root_bounds, mini.bounds().height));
+    // Totals that `window-resize-apply-total` assigned stay until a window
+    // changes its pixel size. They need not agree with it: 934 pixels of 18
+    // are 52 lines after `window--pixel-to-total` and 51 after a resize.
+    if frame.root_window().has_committed_cell_totals() {
+        return match (&frame.minibuffer_leaf, expected_mini) {
+            (Some(mini), Some(expected)) => *mini.bounds() == expected.bounds,
+            (mini, expected) => mini.is_none() && expected.is_none(),
+        };
+    }
     if !minibuffer_matches_placement(frame, expected_mini) {
         return false;
     }

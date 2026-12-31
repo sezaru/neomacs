@@ -1319,6 +1319,7 @@ pub(crate) fn install_live_frame_font_in_state(
         frame.shrink_mini_window();
     }
     if geometry_changed {
+        frame.rederive_cell_totals();
         frame.sync_tab_bar_height_from_parameters();
         frame.sync_bar_heights_from_parameters();
         // A font metric change at an unchanged pixel allocation on a

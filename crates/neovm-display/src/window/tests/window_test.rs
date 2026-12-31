@@ -6308,3 +6308,37 @@ fn retained_snapshot_prefix_fontification_reuses_fontified_prefix_with_unfontifi
     assert_eq!(cloned_row0.next_sourced_row_start, None);
     assert!(cloned.prefix_row_span(1).is_none());
 }
+
+/// Numbers of Emacs 31 in a frame of 952 pixels with lines of 18: the root
+/// window has 934 of them, 52 lines after `window--pixel-to-total` and 51
+/// after its size in pixels has changed.
+#[test]
+fn assigned_cell_totals_stay_until_the_window_is_resized() {
+    crate::test_utils::init_test_tracing();
+    let mut mgr = FrameManager::new();
+    let fid = mgr.create_frame("F1", 784, 952, BufferId(1));
+    let frame = mgr.get_mut(fid).unwrap();
+    frame.char_width = 8.0;
+    frame.char_height = 18.0;
+    if let Some(mini) = frame.minibuffer_leaf.as_mut() {
+        let mut bounds = *mini.bounds();
+        bounds.height = 18.0;
+        mini.set_bounds(bounds);
+    }
+    frame.sync_window_area_bounds();
+    assert_eq!(frame.root_window().bounds().height, 934.0);
+    assert_eq!(frame.root_window().total_lines(18.0), 51);
+
+    frame.root_window_mut().commit_cell_total(false, 52);
+    frame.sync_window_area_bounds();
+    assert_eq!(frame.root_window().total_lines(18.0), 52);
+
+    frame.grow_mini_window_with_max_lines(2, 50.0);
+    assert_eq!(frame.root_window().bounds().height, 898.0);
+    assert_eq!(frame.root_window().total_lines(18.0), 49);
+
+    frame.root_window_mut().commit_cell_total(false, 50);
+    frame.char_height = 20.0;
+    frame.rederive_cell_totals();
+    assert_eq!(frame.root_window().total_lines(20.0), 44);
+}
