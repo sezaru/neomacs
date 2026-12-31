@@ -37,6 +37,7 @@ fn target_policy_distinguishes_unibyte_strings_and_buffers() {
         CaseAction::Up,
         CaseTarget::String,
         standard_word_predicate,
+        |_| false,
         &cases,
         |_| {},
     );
@@ -45,6 +46,7 @@ fn target_policy_distinguishes_unibyte_strings_and_buffers() {
         CaseAction::Up,
         CaseTarget::Buffer,
         standard_word_predicate,
+        |_| false,
         &cases,
         |_| {},
     );

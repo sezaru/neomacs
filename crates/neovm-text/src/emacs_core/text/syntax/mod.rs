@@ -5487,6 +5487,20 @@ pub(crate) fn builtin_char_syntax_in_buffers(
     Ok(Value::char(class.to_char()))
 }
 
+/// Whether a character of the current buffer has the prefix flag, for casing.
+#[doc(hidden)]
+pub fn casing_prefix_predicate<H: TextHost>(eval: &H) -> impl Fn(u32) -> bool + Copy + 'static {
+    let chartable = eval
+        .buffers()
+        .current_buffer()
+        .map(|buf| SyntaxTable::for_buffer(buf).chartable);
+    move |code: u32| {
+        chartable
+            .and_then(|table| syntax_entry_at_char_code(&table, code))
+            .is_some_and(|entry| entry.flags.contains(SyntaxFlags::PREFIX))
+    }
+}
+
 /// Word-boundary predicate for the casing operations (capitalize /
 /// upcase-initials / *-word / *-region). GNU decides word constituency in
 /// `case_ch_is_word` (`src/casefiddle.c`) purely from the buffer syntax table:

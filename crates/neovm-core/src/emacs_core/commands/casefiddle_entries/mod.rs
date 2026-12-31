@@ -112,14 +112,15 @@ fn casify_replace_current_buffer_region(
         )
     };
     let casetab = case_table_override_for_current_buffer(eval)?;
+    let is_prefix = crate::emacs_core::syntax::casing_prefix_predicate(eval);
     let replacement = match action {
         CaseAction::Up => {
             let is_word = upcase_word_predicate(eval, &casetab);
-            casify_region_text(&text, action, is_word, &casetab)
+            casify_region_text(&text, action, is_word, is_prefix, &casetab)
         }
         CaseAction::Down | CaseAction::Capitalize | CaseAction::Initials => {
             let is_word = crate::emacs_core::syntax::casing_word_predicate(eval);
-            casify_region_text(&text, action, is_word, &casetab)
+            casify_region_text(&text, action, is_word, is_prefix, &casetab)
         }
     };
     let change = super::editfns::text_change_for_lisp_string_replacement_in_manager(

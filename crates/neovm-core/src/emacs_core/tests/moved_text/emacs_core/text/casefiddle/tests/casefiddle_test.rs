@@ -208,6 +208,31 @@ fn upcase_leaves_the_long_s() {
 }
 
 #[test]
+fn a_quote_that_can_prefix_a_word_does_not_begin_it_in_a_buffer() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"
+(with-temp-buffer
+  (text-mode)
+  (let ((text "'one don't 'TWO' ''three é'x")
+        (run (lambda (text function)
+               (erase-buffer) (insert text) (goto-char (point-min)) (funcall function)
+               (buffer-string))))
+    (list (funcall run text (lambda () (capitalize-region (point-min) (point-max))))
+          (funcall run text (lambda () (upcase-initials-region (point-min) (point-max))))
+          (funcall run "'one two" (lambda () (capitalize-word 1)))
+          (capitalize "'one don't") (upcase-initials "'one")
+          (progn (set-buffer-multibyte nil)
+                 (funcall run "'one don't"
+                          (lambda () (capitalize-region (point-min) (point-max))))))))"#
+        ),
+        "OK (\"'One Don't 'Two' ''Three É'x\" \"'One Don't 'TWO' ''Three É'x\" \"'One two\" \
+         \"'one Don't\" \"'one\" \"'One Don't\")"
+    );
+}
+
+#[test]
 fn casing_a_word_runs_syntax_propertize_before_it_looks_for_the_end() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

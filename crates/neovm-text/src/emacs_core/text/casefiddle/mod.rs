@@ -284,6 +284,24 @@ enum CasingWordState {
     Inside,
 }
 
+impl CasingWordState {
+    /// The state after `code`. In a buffer a prefix character such as the quote
+    /// of a text mode is part of a word but doesn't begin one.
+    #[inline(always)]
+    fn after(
+        self,
+        code: u32,
+        is_word: &impl Fn(u32) -> bool,
+        is_prefix: &impl Fn(u32) -> bool,
+    ) -> Self {
+        if is_word(code) && (self == Self::Inside || !is_prefix(code)) {
+            Self::Inside
+        } else {
+            Self::Outside
+        }
+    }
+}
+
 /// The current buffer's encoding projection. This reads buffer state and
 /// therefore stays with the text-side casing operations above the plain
 /// [`CaseEncoding`] data.
@@ -471,7 +489,15 @@ pub(crate) fn casify_lisp_string_with_extents(
     casetab: &CaseTableOverride,
     extent: impl FnMut(CaseExtent),
 ) -> LispString {
-    casify_text_with_extents(text, action, CaseTarget::String, is_word, casetab, extent)
+    casify_text_with_extents(
+        text,
+        action,
+        CaseTarget::String,
+        is_word,
+        |_| false,
+        casetab,
+        extent,
+    )
 }
 
 /// GNU's unibyte loops case one byte at a time (casefiddle.c:330-345,451-460).
@@ -483,6 +509,7 @@ fn casify_standard_unibyte_with_extents(
     bytes: &[u8],
     action: CaseAction,
     is_word: impl Fn(u32) -> bool,
+    is_prefix: impl Fn(u32) -> bool,
     mut extent: impl FnMut(CaseExtent),
 ) -> LispString {
     // One more for the NUL every string ends in.
@@ -524,11 +551,7 @@ fn casify_standard_unibyte_with_extents(
                     CharacterCaseAction::Unchanged => *byte,
                 };
                 report_extent(source_index);
-                word_state = if is_word(code) {
-                    CasingWordState::Inside
-                } else {
-                    CasingWordState::Outside
-                };
+                word_state = word_state.after(code, &is_word, &is_prefix);
             }
         }
     }
@@ -546,13 +569,14 @@ pub(crate) fn casify_text_with_extents(
     action: CaseAction,
     target: CaseTarget,
     is_word: impl Fn(u32) -> bool,
+    is_prefix: impl Fn(u32) -> bool,
     casetab: &CaseTableOverride,
     mut extent: impl FnMut(CaseExtent),
 ) -> LispString {
     let multibyte = text.is_multibyte();
     let bytes = text.as_bytes();
     if !multibyte && !casetab.is_custom() {
-        return casify_standard_unibyte_with_extents(bytes, action, is_word, extent);
+        return casify_standard_unibyte_with_extents(bytes, action, is_word, is_prefix, extent);
     }
     let mut out = Vec::with_capacity(bytes.len() + 1);
     let mut pos = 0;
@@ -582,11 +606,7 @@ pub(crate) fn casify_text_with_extents(
                 output_extent: unit,
             });
             source_index += 1;
-            word_state = if is_word(code) {
-                CasingWordState::Inside
-            } else {
-                CasingWordState::Outside
-            };
+            word_state = word_state.after(code, &is_word, &is_prefix);
             continue;
         }
         let was_inword = matches!(word_state, CasingWordState::Inside);
@@ -735,11 +755,7 @@ pub(crate) fn casify_text_with_extents(
             CaseAction::Up if !casetab.is_custom() => CasingWordState::Outside,
             CaseAction::Down if !multibyte => CasingWordState::Outside,
             CaseAction::Up | CaseAction::Down | CaseAction::Capitalize | CaseAction::Initials => {
-                if is_word(code) {
-                    CasingWordState::Inside
-                } else {
-                    CasingWordState::Outside
-                }
+                word_state.after(code, &is_word, &is_prefix)
             }
         };
     }
@@ -862,6 +878,7 @@ pub fn casify_region_text(
     text: &LispString,
     action: CaseAction,
     is_word: impl Fn(u32) -> bool,
+    is_prefix: impl Fn(u32) -> bool,
     casetab: &CaseTableOverride,
 ) -> CasedRegion {
     let mut expansions = Vec::new();
@@ -871,6 +888,7 @@ pub fn casify_region_text(
         action,
         CaseTarget::Buffer,
         is_word,
+        is_prefix,
         casetab,
         |extent| {
             if extent.source_extent() != extent.output_extent() {
