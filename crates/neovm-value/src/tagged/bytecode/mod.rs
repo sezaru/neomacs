@@ -21,4 +21,6 @@ pub mod decode_data;
 #[doc(hidden)]
 pub mod function_slots;
 #[doc(hidden)]
+pub mod on_demand;
+#[doc(hidden)]
 pub mod opcode;

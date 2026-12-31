@@ -411,7 +411,7 @@ fn generational_worker_bytecode_routes_each_symbol_field_and_keeps_legacy_heap_f
         function.set_env(Some(symbols[2]));
         function.doc_form = Some(symbols[3]);
         function.interactive = Some(symbols[4]);
-        function.extra_slots = vec![symbols[5], symbols[0]];
+        function.extra_slots = vec![symbols[5], symbols[0]].into();
         let value = roots.keep(heap.alloc_bytecode(function));
         heap.close_alloc_regions();
         let job = claim_job(&heap, major);

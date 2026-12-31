@@ -15,6 +15,7 @@ use crate::tagged::value::ValueKind;
 
 use super::decode_data::StackProof;
 use super::function_slots::{FunctionParams, StackDepth};
+use super::on_demand::{OnDemand, OnDemandHandle};
 use super::opcode::Op;
 use super::{LambdaParams, Value};
 
@@ -368,6 +369,64 @@ pub struct ByteCodeStructuralParts<'a> {
     pub(crate) extras: std::slice::Iter<'a, Value>,
 }
 
+/// The `&rest ELEMENTS` of a function that was given any, in one word.
+/// Hardly any function has them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ExtraSlots(Option<Box<Vec<Value>>>);
+
+impl std::ops::Deref for ExtraSlots {
+    type Target = [Value];
+
+    #[inline]
+    fn deref(&self) -> &[Value] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl From<Vec<Value>> for ExtraSlots {
+    fn from(slots: Vec<Value>) -> Self {
+        Self((!slots.is_empty()).then(|| Box::new(slots)))
+    }
+}
+
+impl<'a> IntoIterator for &'a ExtraSlots {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl ExtraSlots {
+    pub fn push(&mut self, value: Value) {
+        self.0.get_or_insert_default().push(value);
+    }
+
+    #[inline]
+    pub(crate) fn owned_bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, |slots| {
+            size_of::<Vec<Value>>() + slots.capacity() * size_of::<Value>()
+        })
+    }
+}
+
+// SAFETY: one `Arc`.
+unsafe impl OnDemandHandle for std::sync::Arc<LazyGnuCode> {
+    fn make() -> Self {
+        Self::new(LazyGnuCode::new())
+    }
+}
+
+// SAFETY: `Runtime` is one `Arc`.
+#[cfg(feature = "jit")]
+unsafe impl OnDemandHandle for Runtime {
+    fn make() -> Self {
+        Self::new()
+    }
+}
+
 /// A compiled bytecode function.
 #[derive(Debug)]
 pub struct ByteCodeFunction {
@@ -441,7 +500,7 @@ pub struct ByteCodeFunction {
     ///
     /// Crate-private. A write cannot change a shared lazy cell: its map is
     /// decoded from the byte string, and this Vec is cloned per value.
-    pub(crate) gnu_byte_offset_map: Option<Vec<GnuByteOffsetMapEntry>>,
+    pub(crate) gnu_byte_offset_map: Option<Box<[GnuByteOffsetMapEntry]>>,
     /// Original GNU-format bytecode bytes from the .elc file or `make-byte-code`
     /// call.  NeoVM normally executes from `ops` (decoded IR), but elisp code
     /// like `byte-compile-make-closure` does `(aref FUN 1)` to read the raw
@@ -453,7 +512,10 @@ pub struct ByteCodeFunction {
     /// with a cold one, so a clone's bytes are not decoded into the prototype.
     gnu_bytecode_bytes: Option<crate::tagged::header::LispByteVec>,
     /// Optional docstring.
-    pub docstring: Option<LispString>,
+    ///
+    /// Shared with every clone, so a `make-closure` instance of a documented
+    /// function copies one pointer.
+    pub docstring: Option<std::sync::Arc<LispString>>,
     /// Optional documentation form (e.g., oclosure type symbol in slot 4).
     pub doc_form: Option<Value>,
     /// Interactive spec from GNU closure slot 5 (CLOSURE_INTERACTIVE).
@@ -467,7 +529,7 @@ pub struct ByteCodeFunction {
     pub closure_slot_count: usize,
     /// GNU accepts `&rest ELEMENTS` after the interactive slot.  They have no
     /// execution significance, but remain observable through closure slots.
-    pub extra_slots: Vec<Value>,
+    pub extra_slots: ExtraSlots,
     /// Runtime tiering/profiling state (the JIT path): a handle SHARED with
     /// every `make-closure` instance of this source (same lifetime as
     /// `source_id`). NOT part of the dumped representation — pure runtime
@@ -479,8 +541,10 @@ pub struct ByteCodeFunction {
     /// process-independent bit pattern an `Arc`-backed handle has. Every
     /// executable function carries `Some`; read through
     /// [`Self::jit_runtime`], never the field.
+    ///
+    /// Allocated at the first call or the first clone.
     #[cfg(feature = "jit")]
-    pub(crate) runtime: Option<Runtime>,
+    pub(crate) runtime: OnDemand<Runtime>,
     /// Present for GNU-backed functions whose validated decoded IR has been
     /// released until first execution. One pointer (an `Arc`), so ordinary
     /// bytecode objects continue to fit the existing 384-byte arena slot —
@@ -490,7 +554,9 @@ pub struct ByteCodeFunction {
     /// copies unchanged, so re-decoding per instance was pure waste (1,366
     /// decodes = 8% of the type-sim window; GNU runs its byte string directly
     /// and never pays a decode at all).
-    pub(crate) lazy_gnu_code: Option<std::sync::Arc<LazyGnuCode>>,
+    ///
+    /// The cell is allocated at the first call or the first clone.
+    pub(crate) lazy_gnu_code: OnDemand<std::sync::Arc<LazyGnuCode>>,
 }
 
 impl ByteCodeFunction {
@@ -756,10 +822,10 @@ impl ByteCodeFunction {
             doc_form: None,
             interactive: None,
             closure_slot_count: 4,
-            extra_slots: Vec::new(),
+            extra_slots: ExtraSlots::default(),
             #[cfg(feature = "jit")]
-            runtime: Some(Runtime::new()),
-            lazy_gnu_code: None,
+            runtime: OnDemand::wanted(),
+            lazy_gnu_code: OnDemand::absent(),
         }
     }
 
@@ -780,7 +846,7 @@ impl ByteCodeFunction {
     #[inline(always)]
     #[doc(hidden)]
     pub fn executes_sealed_ops(&self) -> bool {
-        self.lazy_gnu_code.is_some() || self.ops_sealed
+        self.lazy_gnu_code.is_set() || self.ops_sealed
     }
 
     /// A lazy pdump stub awaiting materialization from its mapped extras.
@@ -812,57 +878,72 @@ impl ByteCodeFunction {
         self.ops_sealed && self.ops.is_empty()
     }
 
+    /// Whether the instructions come from a deferred decode, run or not.
+    #[inline]
+    pub(crate) fn has_deferred_decode(&self) -> bool {
+        self.lazy_gnu_code.is_set()
+    }
+
+    /// The deferred decode, if it ran.
+    #[inline]
+    fn resident_decode(&self) -> Option<&DecodedGnuCode> {
+        self.lazy_gnu_code.made()?.decoded.get()
+    }
+
     /// Decoded instructions that are resident now, without materializing a
     /// cold function. Used by heap diagnostics and capacity accounting.
     #[inline]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn resident_ops(&self) -> &[Op] {
-        match &self.lazy_gnu_code {
-            Some(lazy) => lazy
-                .decoded
-                .get()
-                .map(|decoded| decoded.ops.as_slice())
-                .unwrap_or_default(),
-            None => &self.ops,
+        if self.has_deferred_decode() {
+            self.resident_decode()
+                .map_or(&[], |decoded| decoded.ops.as_slice())
+        } else {
+            &self.ops
         }
     }
 
     #[inline]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn resident_ops_capacity(&self) -> usize {
-        match &self.lazy_gnu_code {
-            Some(lazy) => lazy
-                .decoded
-                .get()
-                .map(|decoded| decoded.ops.capacity())
-                .unwrap_or(0),
-            None => self.ops.capacity(),
+        if self.has_deferred_decode() {
+            self.resident_decode()
+                .map_or(0, |decoded| decoded.ops.capacity())
+        } else {
+            self.ops.capacity()
         }
     }
 
     /// Resident GNU offset map without forcing deferred IR initialization.
     #[inline]
     pub(crate) fn resident_gnu_byte_offset_map(&self) -> Option<&[GnuByteOffsetMapEntry]> {
-        match &self.lazy_gnu_code {
-            Some(lazy) => lazy
-                .decoded
-                .get()
+        if self.has_deferred_decode() {
+            self.resident_decode()
                 .map(|decoded| decoded.byte_offset_map.as_slice())
-                .filter(|map| !map.is_empty()),
-            None => self.gnu_byte_offset_map.as_deref(),
+                .filter(|map| !map.is_empty())
+        } else {
+            self.gnu_byte_offset_map.as_deref()
         }
     }
 
     #[inline]
     pub(crate) fn resident_gnu_byte_offset_map_capacity(&self) -> usize {
-        match &self.lazy_gnu_code {
-            Some(lazy) => lazy
-                .decoded
-                .get()
-                .map(|decoded| decoded.byte_offset_map.capacity())
-                .unwrap_or(0),
-            None => self.gnu_byte_offset_map.as_ref().map_or(0, Vec::capacity),
+        if self.has_deferred_decode() {
+            self.resident_decode()
+                .map_or(0, |decoded| decoded.byte_offset_map.capacity())
+        } else {
+            self.gnu_byte_offset_map.as_ref().map_or(0, |map| map.len())
         }
+    }
+
+    /// Whether the decode cell and the profile were allocated.
+    #[cfg(all(feature = "jit", any(test, feature = "test-support")))]
+    #[doc(hidden)]
+    pub fn run_state_made_for_test(&self) -> (bool, bool) {
+        (
+            self.lazy_gnu_code.made().is_some(),
+            self.runtime.made().is_some(),
+        )
     }
 
     /// The structural evidence for this function: GNU's observable shape and
@@ -1012,8 +1093,8 @@ impl ByteCodeFunction {
     /// `set_env` and a decoded `set_max_stack` do not call this: those keep
     /// the Arc, and the live shape is checked against the proof at use.
     fn reinstall_lazy_gnu_code(&mut self) {
-        if self.lazy_gnu_code.is_some() {
-            self.lazy_gnu_code = Some(std::sync::Arc::new(LazyGnuCode::new()));
+        if self.lazy_gnu_code.is_set() {
+            self.lazy_gnu_code = OnDemand::wanted();
         }
     }
 
@@ -1091,7 +1172,7 @@ impl ByteCodeFunction {
         // A cold cell would publish this limit into every other clone.
         if self
             .lazy_gnu_code
-            .as_ref()
+            .made()
             .is_some_and(|lazy| lazy.decoded_ready().is_none())
         {
             self.reinstall_lazy_gnu_code();
@@ -1187,13 +1268,13 @@ impl ByteCodeFunction {
     /// not shared with that cell.
     #[inline]
     pub fn set_gnu_byte_offset_map(&mut self, map: Option<Vec<GnuByteOffsetMapEntry>>) {
-        self.gnu_byte_offset_map = map;
+        self.gnu_byte_offset_map = map.map(Vec::into_boxed_slice);
     }
 
     #[inline]
     #[doc(hidden)]
     pub fn lazy_gnu_code(&self) -> &Option<std::sync::Arc<LazyGnuCode>> {
-        &self.lazy_gnu_code
+        self.lazy_gnu_code.get()
     }
 
     /// Lock-free fast-path check for open-era Bcall tiering (`S4`): true when
@@ -1206,9 +1287,9 @@ impl ByteCodeFunction {
     #[inline(always)]
     #[doc(hidden)]
     pub fn is_nmjit_ssa_ineligible_fast(&self) -> bool {
-        if let Some(lazy) = self.lazy_gnu_code.as_deref() {
+        if let Some(lazy) = self.lazy_gnu_code() {
             lazy.nmjit_ssa_memo() == LazyGnuCode::NMJIT_SSA_MEMO_INELIGIBLE
-        } else if let Some(rt) = self.runtime.as_deref() {
+        } else if let Some(rt) = self.runtime() {
             rt.is_nmjit_loop_ineligible_relaxed()
         } else {
             true
@@ -1222,7 +1303,7 @@ impl ByteCodeFunction {
     #[doc(hidden)]
     pub fn is_nmjit_ssa_candidate_memo(&self) -> bool {
         self.lazy_gnu_code
-            .as_deref()
+            .made()
             .is_some_and(|lazy| lazy.nmjit_ssa_memo() == LazyGnuCode::NMJIT_SSA_MEMO_CANDIDATE)
     }
 
@@ -1232,7 +1313,7 @@ impl ByteCodeFunction {
     #[inline]
     #[doc(hidden)]
     pub fn mark_nmjit_ssa_ineligible_memo(&self) {
-        if let Some(lazy) = self.lazy_gnu_code.as_deref() {
+        if let Some(lazy) = self.lazy_gnu_code() {
             lazy.set_nmjit_ssa_ineligible();
         }
     }
@@ -1243,7 +1324,7 @@ impl ByteCodeFunction {
     #[inline]
     #[doc(hidden)]
     pub fn mark_nmjit_ssa_candidate_memo(&self) {
-        if let Some(lazy) = self.lazy_gnu_code.as_deref() {
+        if let Some(lazy) = self.lazy_gnu_code() {
             lazy.set_nmjit_ssa_candidate();
         }
     }
@@ -1333,7 +1414,7 @@ impl ByteCodeFunction {
     #[doc(hidden)]
     pub unsafe fn gnu_byte_offset_map_ptr(
         this: *mut Self,
-    ) -> *mut Option<Vec<GnuByteOffsetMapEntry>> {
+    ) -> *mut Option<Box<[GnuByteOffsetMapEntry]>> {
         // SAFETY: the caller guarantees the place.
         unsafe { &raw mut (*this).gnu_byte_offset_map }
     }
@@ -1341,7 +1422,7 @@ impl ByteCodeFunction {
     #[inline]
     #[doc(hidden)]
     pub fn runtime(&self) -> &Option<Runtime> {
-        &self.runtime
+        self.runtime.get()
     }
     /// Test-support setter for the tiering handle on a bytecode function the
     /// test owns: the moved eval bench gives a local clone its own `Runtime`
@@ -1350,7 +1431,7 @@ impl ByteCodeFunction {
     #[cfg(all(feature = "jit", any(test, feature = "test-support")))]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn set_jit_runtime_for_test(&mut self, runtime: Option<Runtime>) {
-        self.runtime = runtime;
+        self.runtime = runtime.into();
     }
     /// Copied identity of the SHARED JIT runtime state for the value
     /// arena-reuse test. Identity only; never rebuild a pointer from it.
@@ -1359,7 +1440,7 @@ impl ByteCodeFunction {
     pub(crate) fn jit_runtime_identity_for_test(&self) -> usize {
         std::sync::Arc::as_ptr(
             &self
-                .runtime
+                .runtime()
                 .as_ref()
                 .expect("jit runtime on a materialized function")
                 .shared,
@@ -1391,12 +1472,12 @@ impl ByteCodeFunction {
     pub fn reset_to_deferred_gnu(&mut self) {
         self.ops_sealed = false;
         self.stack_verified = false;
-        self.lazy_gnu_code = Some(std::sync::Arc::new(LazyGnuCode::new()));
+        self.lazy_gnu_code = OnDemand::wanted();
     }
     /// Clear the lazy decode cell (deferred restore).
     #[doc(hidden)]
     pub fn clear_lazy_gnu_code(&mut self) {
-        self.lazy_gnu_code = None;
+        self.lazy_gnu_code = OnDemand::absent();
     }
 }
 
@@ -1452,16 +1533,16 @@ impl ByteCodeFunction {
             arglist,
             lexical,
             env,
-            gnu_byte_offset_map,
+            gnu_byte_offset_map: gnu_byte_offset_map.map(Vec::into_boxed_slice),
             gnu_bytecode_bytes,
-            docstring,
+            docstring: docstring.map(std::sync::Arc::new),
             doc_form,
             interactive,
             closure_slot_count,
-            extra_slots,
+            extra_slots: extra_slots.into(),
             #[cfg(feature = "jit")]
-            runtime: Some(Runtime::new()),
-            lazy_gnu_code: None,
+            runtime: OnDemand::wanted(),
+            lazy_gnu_code: OnDemand::absent(),
         }
     }
 
@@ -1541,16 +1622,16 @@ pub(crate) struct ByteCodeInstanceImage {
     arglist: Value,
     lexical: bool,
     env: Option<Value>,
-    gnu_byte_offset_map: Option<Vec<GnuByteOffsetMapEntry>>,
+    gnu_byte_offset_map: Option<Box<[GnuByteOffsetMapEntry]>>,
     gnu_bytecode_bytes: Option<crate::tagged::header::LispByteVec>,
-    docstring: Option<LispString>,
+    docstring: Option<std::sync::Arc<LispString>>,
     doc_form: Option<Value>,
     interactive: Option<Value>,
     closure_slot_count: usize,
-    extra_slots: Vec<Value>,
+    extra_slots: ExtraSlots,
     #[cfg(feature = "jit")]
-    runtime: Option<Runtime>,
-    lazy_gnu_code: Option<std::sync::Arc<LazyGnuCode>>,
+    runtime: OnDemand<Runtime>,
+    lazy_gnu_code: OnDemand<std::sync::Arc<LazyGnuCode>>,
 }
 
 impl ByteCodeInstanceImage {
@@ -1625,6 +1706,51 @@ impl DecodedGnuCode {
             byte_offset_map,
             stack_verified,
         }
+    }
+}
+
+#[cfg(all(test, feature = "jit"))]
+mod run_state_tests {
+    use super::*;
+
+    fn read_but_never_run() -> ByteCodeFunction {
+        let mut function = ByteCodeFunction::new(LambdaParams::simple(vec![]));
+        function.set_gnu_bytecode_bytes(Some(crate::tagged::header::LispByteVec::owned(vec![
+            0xC0, 0x87,
+        ])));
+        function.reset_to_deferred_gnu();
+        function
+    }
+
+    #[test]
+    fn a_function_that_never_ran_has_no_decode_cell_and_no_profile() {
+        let mut function = read_but_never_run();
+        function.set_max_stack(StackDepth::for_test(1));
+        assert!(function.executes_sealed_ops());
+        assert!(function.resident_ops().is_empty());
+        assert_eq!(function.resident_ops_capacity(), 0);
+        assert!(!function.is_nmjit_ssa_candidate_memo());
+        assert_eq!(function.run_state_made_for_test(), (false, false));
+
+        assert!(function.lazy_gnu_code().is_some());
+        assert_eq!(function.run_state_made_for_test(), (true, false));
+        assert!(function.runtime().is_some());
+        assert_eq!(function.run_state_made_for_test(), (true, true));
+    }
+
+    #[test]
+    fn a_clone_shares_what_its_source_had_not_made_yet() {
+        let function = read_but_never_run();
+        let clone = function.clone();
+        assert_eq!(function.run_state_made_for_test(), (true, true));
+        assert!(std::sync::Arc::ptr_eq(
+            function.lazy_gnu_code().as_ref().expect("decode cell"),
+            clone.lazy_gnu_code().as_ref().expect("decode cell"),
+        ));
+        assert_eq!(
+            function.jit_runtime_identity_for_test(),
+            clone.jit_runtime_identity_for_test()
+        );
     }
 }
 

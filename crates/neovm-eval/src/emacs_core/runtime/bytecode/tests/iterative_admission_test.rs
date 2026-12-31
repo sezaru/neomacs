@@ -303,13 +303,13 @@ fn bytecode_lazy_iterative_admission_preserves_shared_layout_and_eager_fallback(
         lexical: bool,
         env: Option<Value>,
         gnu_byte_offset_map:
-            Option<Vec<neovm_value::tagged::bytecode::chunk::GnuByteOffsetMapEntry>>,
+            Option<Box<[neovm_value::tagged::bytecode::chunk::GnuByteOffsetMapEntry]>>,
         gnu_bytecode_bytes: Option<neovm_value::tagged::header::LispByteVec>,
-        docstring: Option<neovm_value::heap_types::LispString>,
+        docstring: Option<std::sync::Arc<neovm_value::heap_types::LispString>>,
         doc_form: Option<Value>,
         interactive: Option<Value>,
         closure_slot_count: usize,
-        extra_slots: Vec<Value>,
+        extra_slots: neovm_value::tagged::bytecode::chunk::ExtraSlots,
         #[cfg(feature = "jit")]
         runtime: Option<crate::emacs_core::jit::Runtime>,
         lazy_gnu_code: Option<std::sync::Arc<LazyGnuCode>>,

@@ -747,7 +747,7 @@ pub(crate) fn baked_stub_template(extras_len: usize) -> Box<[u8]> {
             std::mem::size_of::<crate::emacs_core::bytecode::FunctionParams>(),
         );
         addr_of_mut!((*p).closure_slot_count).write(extras_len);
-        addr_of_mut!((*p).extra_slots).write(Vec::new());
+        addr_of_mut!((*p).extra_slots).write(Default::default());
         write_canonical_none(ByteCodeFunction::env_ptr(p), None, Option::is_none);
         write_canonical_none(
             ByteCodeFunction::gnu_byte_offset_map_ptr(p),

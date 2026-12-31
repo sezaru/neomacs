@@ -31,7 +31,7 @@ fn p6_pdump_round_trip_preserves_mapped_and_descriptor_parameter_modes() {
     for (name, params) in [
         (
             "p6-dump-named",
-            FunctionParams::Named(LambdaParams::simple(vec![symbol])),
+            FunctionParams::Named(Box::new(LambdaParams::simple(vec![symbol]))),
         ),
         (
             "p6-dump-dynamic-decoded",

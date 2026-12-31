@@ -86,7 +86,9 @@ pub enum FormalListError {
 pub enum FunctionParams {
     Stack(ArgTemplate) = 0,
     Dynamic(DynamicArglist) = 1,
-    Named(LambdaParams) = 2,
+    /// Boxed: only functions with a written-out parameter list have one, and
+    /// inline it would widen every function object by six words.
+    Named(Box<LambdaParams>) = 2,
 }
 
 /// Nonnegative Lisp-fixnum stack depth. It stays full width in every consumer.
@@ -186,7 +188,7 @@ impl DynamicArglist {
 
 impl From<LambdaParams> for FunctionParams {
     fn from(params: LambdaParams) -> Self {
-        Self::Named(params)
+        Self::Named(Box::new(params))
     }
 }
 

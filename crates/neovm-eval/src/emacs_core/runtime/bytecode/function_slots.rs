@@ -5,7 +5,7 @@
 //! that evaluator is active, and publish no views to another mutator.
 
 use neovm_value::error::{Flow, LispCondition, signal};
-use neovm_value::value::{LambdaParams, Value};
+use neovm_value::value::Value;
 
 pub use neovm_value::tagged::bytecode::function_slots::{
     ArgTemplate, BytecodeSlotError, DynamicArglist, FunctionParams, ParamShapeError, RestSlot,
@@ -530,10 +530,7 @@ impl FrameStorageError {
     }
 }
 
-const _: () = assert!(
-    std::mem::size_of::<FunctionParams>()
-        == std::mem::size_of::<LambdaParams>() + std::mem::align_of::<LambdaParams>()
-);
+const _: () = assert!(std::mem::size_of::<FunctionParams>() == 2 * std::mem::size_of::<usize>());
 
 #[cfg(test)]
 #[path = "tests/function_slots.rs"]

@@ -63,10 +63,10 @@ fn bc_constant(v: TaggedValue, i: usize) -> TaggedValue {
     obj.data.constants()[i]
 }
 
-/// (a) PAGE-SPAN ORACLE EXACTNESS for the 448B stride: owned for a live
+/// (a) PAGE-SPAN ORACLE EXACTNESS for the 288B stride: owned for a live
 /// slot base ONLY — false for freed slots, interior/unaligned addresses,
 /// never-bumped slots, and (unique to the non-power-of-two stride) the
-/// stride-aligned first byte of the 192B page TAIL. Cross-class
+/// stride-aligned first byte of the 160B page TAIL. Cross-class
 /// registries never collide.
 #[test]
 fn bytecode_page_span_oracle_freed_slot_exactness() {
@@ -103,10 +103,10 @@ fn bytecode_page_span_oracle_freed_slot_exactness() {
     let page_base = ObjectPage::<ByteCodeObj>::page_base_for_ptr(b_addr as *const ByteCodeObj);
     let beyond_bump = page_base + 100 * <ByteCodeObj as PagedObject>::SLOT_BYTES;
     assert!(!heap.bytecode_arena.owns(beyond_bump as *const u8));
-    // THE PAGE TAIL: slot index SLOTS (byte 65408) is stride-aligned but
+    // THE PAGE TAIL: slot index SLOTS (byte 65376) is stride-aligned but
     // past the last real slot — the explicit `< SLOTS` bound in `owns`
     // must answer NOT-owned (a power-of-two-stride oracle never sees
-    // this case; the 448B class does).
+    // this case; the 288B class does).
     assert_eq!(ObjectPage::<ByteCodeObj>::SLOTS, BYTECODE_PAGE_SLOTS);
     let tail = page_base + BYTECODE_PAGE_SLOTS * <ByteCodeObj as PagedObject>::SLOT_BYTES;
     assert!(
@@ -307,7 +307,7 @@ fn deferred_bytecode_resolves_at_termination_body(verify: bool) {
         f.set_env(Some(c_env));
         f.doc_form = Some(c_doc);
         f.interactive = Some(c_int);
-        f.extra_slots = vec![c_extra];
+        f.extra_slots = vec![c_extra].into();
         heap.alloc_bytecode(f)
     };
     list = heap.alloc_cons(full, list);
@@ -691,7 +691,7 @@ fn concurrent_mid_cycle_bytecode_in_reused_slot_keeps_child_alive() {
 /// Drop-dispatch garbage `Vec` pointers if any reader trusted it) is
 /// never read by the sweep, verifiers, or teardown; reallocation
 /// FULL-HEADER-WRITEs every stale byte away. The trailing link word
-/// (bytes 440..448) is arena metadata the adversary leaves alone.
+/// (bytes 280..288) is arena metadata the adversary leaves alone.
 fn bytecode_freed_slot_garbage_never_read_body(verify: bool) {
     crate::test_utils::init_test_tracing();
     let mut heap = TaggedHeap::new();
@@ -918,7 +918,7 @@ fn bytecode_sweep_live_bytes_track_variable_payload_sizes() {
         .sum::<usize>();
     let expected = expected_objects + cons_count * size_of::<ConsCell>();
     // The payload really is variable-size (ops + constants + raw bytes
-    // dominate the 448B slot).
+    // dominate the 288B slot).
     assert!(expected_objects > 2 * size_of::<ByteCodeObj>() + 1_000 * size_of::<Op>() + 10_000);
 
     // Eager (finalize_collection) recompute site.
@@ -1146,8 +1146,8 @@ fn bytecode_payload_pages_freed_at_heap_drop_body(mid_mark: bool) {
         let mut root = TaggedValue::fixnum(0);
         for i in 0..300 {
             let mut f = bytecode_fn(vec![TaggedValue::fixnum(i); 16], 128, 1024);
-            f.docstring = Some(crate::heap_types::LispString::from_utf8(
-                "payload-bearing bytecode docstring",
+            f.docstring = Some(std::sync::Arc::new(
+                crate::heap_types::LispString::from_utf8("payload-bearing bytecode docstring"),
             ));
             let b = heap.alloc_bytecode(f);
             // Root every other one; the rest dies at the collection
@@ -1356,12 +1356,14 @@ fn full_prototype_fn(constants: Vec<TaggedValue>) -> ByteCodeFunction {
     f.set_max_stack(crate::tagged::bytecode::function_slots::StackDepth::for_test(11));
     f.ops_sealed = true;
     f.stack_verified = true;
-    f.gnu_byte_offset_map = Some(vec![GnuByteOffsetMapEntry::new(0, 0)]);
-    f.docstring = Some(crate::heap_types::LispString::from_utf8("Instance doc."));
+    f.gnu_byte_offset_map = Some(Box::new([GnuByteOffsetMapEntry::new(0, 0)]));
+    f.docstring = Some(std::sync::Arc::new(
+        crate::heap_types::LispString::from_utf8("Instance doc."),
+    ));
     f.doc_form = Some(TaggedValue::fixnum(41));
     f.interactive = Some(TaggedValue::fixnum(42));
     f.closure_slot_count = 8;
-    f.extra_slots = vec![TaggedValue::fixnum(43), TaggedValue::fixnum(44)];
+    f.extra_slots = vec![TaggedValue::fixnum(43), TaggedValue::fixnum(44)].into();
     f
 }
 
@@ -1447,7 +1449,7 @@ fn bytecode_instance_reads_back_as_the_prototype_with_its_own_pool() {
         i.jit_runtime_identity_for_test(),
         p.jit_runtime_identity_for_test()
     );
-    assert_eq!(i.lazy_gnu_code.is_some(), p.lazy_gnu_code.is_some());
+    assert_eq!(i.lazy_gnu_code().is_some(), p.lazy_gnu_code().is_some());
 
     // The instance survives on its own, and the prototype's sweep leaves
     // everything the instance shares intact.

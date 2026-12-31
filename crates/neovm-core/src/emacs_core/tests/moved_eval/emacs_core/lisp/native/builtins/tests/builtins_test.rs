@@ -834,7 +834,7 @@ fn pure_dispatch_typed_length_tracks_bytecode_doc_slot() {
     crate::test_utils::init_test_tracing();
     let mut bc =
         crate::emacs_core::bytecode::ByteCodeFunction::new(LambdaParams::simple(vec![intern("x")]));
-    bc.docstring = Some(neovm_value::heap_types::LispString::from_utf8("doc"));
+    bc.docstring = Some(neovm_value::heap_types::LispString::from_utf8("doc").into());
     let bc = Value::make_bytecode(bc);
 
     let len = dispatch_builtin_pure("length", vec![bc])
@@ -9690,10 +9690,7 @@ fn make_byte_code_from_parts_preserves_raw_unibyte_docstring() {
     let bytecode = value
         .get_bytecode_data()
         .expect("constructor should return a bytecode function");
-    assert_eq!(
-        bytecode.docstring,
-        Some(raw.as_lisp_string().expect("raw docstring string").clone())
-    );
+    assert_eq!(bytecode.docstring.as_deref(), raw.as_lisp_string());
     assert_eq!(bytecode.doc_form, None);
 }
 

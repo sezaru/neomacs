@@ -2153,8 +2153,8 @@ impl TaggedHeap {
                 .extra_slots
                 .len()
                 .saturating_mul(size_of::<TaggedValue>()),
-            capacity_bytes: Self::vector_storage_bytes(&data.extra_slots),
-            owned: data.extra_slots.capacity() > 0,
+            capacity_bytes: data.extra_slots.owned_bytes(),
+            owned: !data.extra_slots.is_empty(),
             mapped: false,
         });
         if let Some(docstring) = &data.docstring {

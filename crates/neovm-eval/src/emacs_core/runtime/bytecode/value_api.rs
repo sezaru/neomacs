@@ -467,7 +467,7 @@ impl TaggedValueBytecodeSlotCreationExt for TaggedValue {
                     return doc_form;
                 }
                 match bc.docstring.as_ref() {
-                    Some(doc) => Value::heap_string(doc.clone()),
+                    Some(doc) => Value::heap_string((**doc).clone()),
                     None => return Value::NIL,
                 }
             }

@@ -465,3 +465,38 @@ fn make_closure_by_clone_keeps_the_decoded_certificate() {
     ctx.set_variable("mci-seal-clone", by_clone);
     assert_eq!(eval(&mut ctx, "(funcall mci-seal-clone)"), Value::fixnum(7));
 }
+
+/// Most functions of a loaded library are never called, so reading and
+/// defining one does not allocate what only running it needs.
+#[cfg(feature = "jit")]
+#[test]
+fn a_defined_function_gets_its_run_state_at_the_first_call() {
+    let mut ctx = Context::new(crate::test_utils::unit_runtime());
+    for (name, definition) in [
+        (
+            "mci-made",
+            "(defalias 'mci-made (make-byte-code 0 \"\\300\\207\" [mci-idle] 1))",
+        ),
+        (
+            "mci-read",
+            "(defalias 'mci-read #[0 \"\\300\\207\" [mci-idle] 1 \"Doc.\"])",
+        ),
+    ] {
+        eval(&mut ctx, definition);
+        let function = eval(&mut ctx, &format!("(symbol-function '{name})"));
+        assert_eq!(
+            data(function).run_state_made_for_test(),
+            (false, false),
+            "{name} was only defined"
+        );
+        assert_eq!(
+            eval(&mut ctx, &format!("({name})")),
+            Value::symbol("mci-idle")
+        );
+        assert_eq!(
+            data(function).run_state_made_for_test(),
+            (true, true),
+            "{name} was called"
+        );
+    }
+}

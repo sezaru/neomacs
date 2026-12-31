@@ -503,10 +503,8 @@ fn the_runtime_word_is_the_field_and_the_constant_base_is_the_pool() {
     crate::emacs_core::eval::push_scratch_gc_root(g);
     let object = (f.bits() & !neovm_value::tagged::value::TAG_MASK) as *const u8;
     let data = f.get_bytecode_data().expect("byte-code");
-    assert_eq!(
-        words_at(object, BYTECODE_RUNTIME_WORD_OFFSET),
-        runtime_identity_word(data.jit_runtime())
-    );
+    let runtime = runtime_identity_word(data.jit_runtime());
+    assert_eq!(words_at(object, BYTECODE_RUNTIME_WORD_OFFSET), runtime);
     let other = g.get_bytecode_data().expect("byte-code");
     assert_ne!(
         runtime_identity_word(data.jit_runtime()),

@@ -27,10 +27,6 @@ impl super::TaggedHeap {
             .fold(0, u64::saturating_add)
     }
 
-    pub(super) fn vector_storage_bytes<T>(values: &Vec<T>) -> usize {
-        values.capacity().saturating_mul(size_of::<T>())
-    }
-
     pub(super) fn lisp_value_vec_storage_bytes(values: &LispValueVec) -> usize {
         values
             .owned_capacity()
@@ -73,7 +69,7 @@ impl super::TaggedHeap {
                 data.gnu_bytecode_bytes()
                     .map_or(0, |bytes| bytes.owned_bytes()),
             )
-            .saturating_add(Self::vector_storage_bytes(&data.extra_slots))
+            .saturating_add(data.extra_slots.owned_bytes())
             .saturating_add(data.docstring.as_ref().map_or(0, |doc| doc.sbytes()))
     }
 

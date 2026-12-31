@@ -4485,15 +4485,9 @@ impl TaggedValue {
             return None;
         }
         let ptr = (self.bits() & !TAG_MASK) as *const ByteCodeObj;
-        // SAFETY: a live byte-code object (the type test above); the field
-        // is one word (`Option<Runtime>`'s null niche, asserted in
-        // `bytecode::chunk`), read without forming a reference to the
-        // function, which a stub has not filled.
-        Some(unsafe {
-            std::ptr::addr_of!((*ptr).data.runtime)
-                .cast::<usize>()
-                .read()
-        })
+        // SAFETY: a live byte-code object (the type test above). The
+        // reference is to the one field: a stub has not filled the function.
+        Some(unsafe { &(*ptr).data.runtime }.identity_word())
     }
 
     /// Get the buffer ID from a buffer value.

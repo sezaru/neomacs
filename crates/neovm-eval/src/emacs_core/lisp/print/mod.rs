@@ -3058,7 +3058,11 @@ fn with_bytecode_literal_slots<R>(value: &Value, f: impl FnOnce(&[Value]) -> R) 
             doc
         } else {
             bc.doc_form
-                .or_else(|| bc.docstring.as_ref().map(|d| Value::heap_string(d.clone())))
+                .or_else(|| {
+                    bc.docstring
+                        .as_ref()
+                        .map(|d| Value::heap_string((**d).clone()))
+                })
                 .unwrap_or(Value::NIL)
         };
     crate::emacs_core::eval::push_scratch_gc_root(doc);

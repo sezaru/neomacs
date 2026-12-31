@@ -98,20 +98,20 @@ const _: () = assert!(
      its own larger stride instead of silently overlapping the link word",
 );
 // ByteCode (task 03/3a): `ByteCodeObj` is VecLikeHeader 24 + ByteCodeFunction
-// (~320B of vecs/options/params + the jit Runtime) + the `aref` slot-object
-// words (24B: code, constants, and the GNU slot vector the reader's
-// substitution walk can materialize) → 448B slots. The free-list link lives
-// in the slot bytes after the live object; the assert below bounds the live
-// size at 440, so bytes 440..448 are always free for it. 448 is NOT a power of
-// two: a page holds floor(64KB / 448) = 146 slots and the trailing 192 bytes
+// 224 + the four `aref` slot-object words 32 → 288B slots. The free-list link
+// lives in the slot bytes after the live object; the assert below bounds the
+// live size at 280, so bytes 280..288 are always free for it. Every
+// `make-closure` instance takes a slot, so a field only few functions use
+// belongs behind a pointer. 288 is NOT a power of
+// two: a page holds floor(64KB / 288) = 227 slots and the trailing 160 bytes
 // are a permanently unused tail (never bump-reached, no alloc bit —
 // `ObjectArena::owns` bounds the slot index explicitly so a stride-aligned
 // tail address answers NOT-owned). If this assert fails the ByteCodeFunction
 // grew — BUMP THE STRIDE (and say so in the commit); never squeeze the link
 // into live bytes.
 const _: () = assert!(
-    size_of::<ByteCodeObj>() <= 440,
-    "ByteCodeObj must fit a 448-byte slot, leaving bytes 440..448 for its \
+    size_of::<ByteCodeObj>() <= 280,
+    "ByteCodeObj must fit a 288-byte slot, leaving bytes 280..288 for its \
      trailing free-list link; bump the bytecode stride if the struct grew",
 );
 // Lambda/Macro (task 03/3b): each is VecLikeHeader 24 + LispValueVec 24 +
@@ -298,9 +298,9 @@ impl PagedObject for VectorObj {
 }
 
 impl PagedObject for ByteCodeObj {
-    // First non-power-of-two stride: 146 slots/page + a 192B unused tail
+    // First non-power-of-two stride: 227 slots/page + a 160B unused tail
     // (see the ByteCodeObj const assert above).
-    const SLOT_BYTES: usize = 448;
+    const SLOT_BYTES: usize = 288;
     const KIND: HeapObjectKind = HeapObjectKind::VecLike;
     const CLASS: &'static str = "bytecode";
     const CHUNK_CLASS: ChunkClass = ChunkClass::ByteCode;
@@ -363,8 +363,8 @@ impl PagedObject for SymbolWithPosObj {
 #[cfg(test)]
 pub(super) const FLOAT_PAGE_SLOTS: usize =
     OBJECT_PAGE_BYTES / <FloatObj as PagedObject>::SLOT_BYTES;
-/// Slot count of a bytecode page (146: the 448B stride does not divide 64KB;
-/// the 192B page tail is never allocated).
+/// Slot count of a bytecode page (227: the 288B stride does not divide 64KB;
+/// the 160B page tail is never allocated).
 #[cfg(test)]
 pub(super) const BYTECODE_PAGE_SLOTS: usize =
     OBJECT_PAGE_BYTES / <ByteCodeObj as PagedObject>::SLOT_BYTES;
