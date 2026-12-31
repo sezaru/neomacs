@@ -46,7 +46,7 @@ fn immutable_symbol_name_resolution_reads_the_registry_once_per_thread() {
 }
 
 #[test]
-fn atom_only_symbol_names_are_cached_and_rooted_per_heap_identity() {
+fn atom_only_symbol_names_are_cached_per_heap_identity() {
     crate::test_utils::init_test_tracing();
     let symbol = intern("atom-only-symbol-name-per-heap-probe");
 
@@ -74,15 +74,14 @@ fn atom_only_symbol_names_are_cached_and_rooted_per_heap_identity() {
     assert_eq!(materialize_symbol_name_value(symbol).bits(), first.bits());
     let mut first_roots = Vec::new();
     collect_symbol_name_gc_roots(&mut first_roots, first_heap_id);
-    assert!(first_roots.iter().any(|root| root.bits() == first.bits()));
+    assert!(!first_roots.iter().any(|root| root.bits() == first.bits()));
 
     // SAFETY: bare `TaggedHeap` unit test switching heaps on this thread.
     unsafe { crate::tagged::gc::clear_tagged_heap_if_installed(&first_heap) };
     crate::tagged::gc::set_tagged_heap(&mut second_heap);
     let mut second_roots = Vec::new();
     collect_symbol_name_gc_roots(&mut second_roots, second_heap_id);
-    assert!(second_roots.iter().any(|root| root.bits() == second.bits()));
-    assert!(!second_roots.iter().any(|root| root.bits() == first.bits()));
+    assert!(second_roots.is_empty());
 }
 
 #[test]
@@ -1049,9 +1048,8 @@ fn reader_name_materialization_preserves_encoding_identity_mutation_and_heap_own
         resolve_lisp_visible_symbol_name(symbol).text().as_bytes()[0],
         b'X'
     );
-    collect_symbol_name_gc_roots(&mut roots, first_heap_id);
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].bits(), first.bits());
+    first_heap.collect_rooted(std::iter::empty());
+    assert_eq!(materialize_symbol_name_value(symbol).bits(), first.bits());
     let mut second_heap = crate::tagged::gc::TaggedHeap::new();
     // SAFETY: bare `TaggedHeap` unit test switching heaps on this thread.
     unsafe { crate::tagged::gc::clear_tagged_heap_if_installed(&first_heap) };
@@ -1061,10 +1059,8 @@ fn reader_name_materialization_preserves_encoding_identity_mutation_and_heap_own
     assert_ne!(first.bits(), second.bits());
     assert!(second.as_lisp_string().unwrap().is_multibyte());
     assert_eq!(second.as_lisp_string().unwrap().as_bytes()[0], b'r');
-    roots.clear();
     collect_symbol_name_gc_roots(&mut roots, second_heap_id);
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].bits(), second.bits());
+    assert!(roots.is_empty());
 }
 
 #[test]

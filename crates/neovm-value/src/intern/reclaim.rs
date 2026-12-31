@@ -17,6 +17,11 @@
 //!    registry drops their name objects and puts their ids on the free list
 //!    once G6 QSBR confirms all participants have passed a quiescent epoch.
 //!
+//! The name object `symbol-name` makes for a symbol whose name is an atom is
+//! weak: a full collection forgets it unless something else refers to it or
+//! Lisp has changed it. One `mapatoms` over the names would otherwise keep a
+//! second copy of every name in the heap.
+//!
 //! `HeapOnly` (`make-symbol`) and `ReaderAtom` (`#:foo`) uninterned symbols do
 //! not intern a permanent `StringInterner` atom on creation, so repeated unique
 //! uninterned names leak zero process-global atoms. Canonical/interned symbols
@@ -223,6 +228,34 @@ impl SymbolReclaimLock {
         }
     }
 
+    /// Visit the name objects `heap` made on demand, each with whether it still
+    /// is a plain copy of the symbol's atom.
+    pub(crate) fn visit_lazy_names(&self, heap: usize, visit: impl FnMut(TaggedValue, bool)) {
+        match &self.0 {
+            SymbolReclaimLockInner::Locked(held) => {
+                held.guard.visit_lazy_names(SymbolNameHeapId(heap), visit);
+            }
+            SymbolReclaimLockInner::KeepAll => {
+                debug_assert_not_holding_reclaim_write_lock("visit_lazy_names");
+                let registry = global_symbol_registry().read_recursive();
+                registry.visit_lazy_names(SymbolNameHeapId(heap), visit);
+            }
+        }
+    }
+
+    /// Forget the name objects `heap` made on demand that `is_marked` rejects.
+    /// Call it after the last mark and before the sweep; no-op when `KeepAll`.
+    pub(crate) fn forget_unmarked_lazy_names(
+        &mut self,
+        heap: usize,
+        is_marked: impl FnMut(TaggedValue) -> bool,
+    ) {
+        if let SymbolReclaimLockInner::Locked(held) = &mut self.0 {
+            held.guard
+                .forget_unmarked_lazy_names(SymbolNameHeapId(heap), is_marked);
+        }
+    }
+
     /// Condemn every unreached collectable symbol born on `heap` before
     /// `cycle_start` (and drain any [`BirthState::PinnedAwaitingBirthScan`]
     /// entries whose names were just marked) when `Locked`; no-op when `KeepAll`.
@@ -411,6 +444,42 @@ impl SymbolRegistry {
         }
     }
 
+    fn visit_lazy_names(&self, heap: SymbolNameHeapId, mut visit: impl FnMut(TaggedValue, bool)) {
+        for (key, word) in &self.materialized_name_values {
+            if key.heap_id != heap {
+                continue;
+            }
+            let name = word.value();
+            let plain = name.as_lisp_string().is_some_and(|string| {
+                !string.has_intervals()
+                    && self
+                        .try_resolve_name_template(key.symbol)
+                        .is_some_and(|atom| {
+                            string.is_multibyte() == atom.is_multibyte()
+                                && string.as_bytes() == atom.as_bytes()
+                        })
+            });
+            visit(name, plain);
+        }
+    }
+
+    fn forget_unmarked_lazy_names(
+        &mut self,
+        heap: SymbolNameHeapId,
+        mut is_marked: impl FnMut(TaggedValue) -> bool,
+    ) {
+        let names = &mut self.materialized_name_values;
+        let before = names.len();
+        names.retain(|key, word| key.heap_id != heap || is_marked(word.value()));
+        if names.len() == before {
+            return;
+        }
+        if names.len() < names.capacity() / 4 {
+            names.shrink_to(names.len() * 2);
+        }
+        SYMBOL_NAME_MATERIALIZATION_EPOCH.fetch_add(1, Ordering::Release);
+    }
+
     fn condemn_unmarked(
         &mut self,
         heap: SymbolNameHeapId,
@@ -525,12 +594,7 @@ impl SymbolRegistry {
                 heap_id: heap,
                 symbol: id,
             };
-            if let Some(word) = self.materialized_name_values.remove(&key) {
-                self.name_value_roots.release(SymbolNameValue {
-                    word,
-                    heap_id: heap,
-                });
-            }
+            self.materialized_name_values.remove(&key);
             released.push(id);
         }
         released

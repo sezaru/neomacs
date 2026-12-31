@@ -1381,6 +1381,10 @@ struct SymbolRegistry {
     /// as a Rust/process-lifetime atom.  GNU always stores one Lisp string in
     /// every symbol; this cache supplies the equivalent object without making
     /// every process-global [`SymbolSlot`] carry a heap-local pointer.
+    ///
+    /// Weak: a full collection forgets an object nothing else refers to, and
+    /// the next read makes an equal one from the atom. An object that Lisp has
+    /// changed stays (see `reclaim`).
     materialized_name_values: FxHashMap<MaterializedSymbolNameKey, HeapNameWord>,
     /// Per-heap set of exact Lisp name objects. This is deliberately indexed
     /// by object identity rather than symbol id: many uninterned symbols can
@@ -2216,13 +2220,6 @@ impl SymbolRegistry {
                 }
                 unique.insert(SymbolNameObjectId::of(name_value.word), name_value.word);
             }
-            for value in self
-                .materialized_name_values
-                .iter()
-                .filter_map(|(key, value)| (key.heap_id == heap_id).then_some(value))
-            {
-                unique.insert(SymbolNameObjectId::of(*value), *value);
-            }
             assert_eq!(
                 self.name_value_roots.root_count(heap_id),
                 unique.len(),
@@ -2905,12 +2902,13 @@ thread_local! {
         RefCell::new(VisibleSymbolNameCache::default());
 }
 
-// The only transition of an existing (heap, symbol) name is Atom -> LispObject.
+// The transitions of an existing (heap, symbol) name are Atom -> LispObject and,
+// for an unchanged object that a full collection found unreferenced, back.
 // Exact names are installed when a fresh symbol ID is allocated; unintern and
-// dump restoration never replace an existing ID's name. Publishing a lazy name
-// object invalidates atom views on every thread before releasing the write lock.
-// Heap IDs are unique across heap lifetimes. Object views are already rooted by
-// the registry's per-heap index and the collector does not move their objects.
+// dump restoration never replace an existing ID's name. Publishing or forgetting
+// a lazy name object invalidates the views of every thread before releasing the
+// write lock. Heap IDs are unique across heap lifetimes, and the collector does
+// not move the objects.
 static SYMBOL_NAME_MATERIALIZATION_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[inline(never)]
@@ -3009,10 +3007,6 @@ pub fn materialize_symbol_name_value(id: SymId) -> TaggedValue {
         old.is_none(),
         "materialized symbol name replaced after lookup"
     );
-    registry.name_value_roots.insert(SymbolNameValue {
-        word: HeapNameWord::of(materialized),
-        heap_id,
-    });
     if registry.is_tls_cacheable_id(id) {
         SYMBOL_NAME_MATERIALIZATION_EPOCH.fetch_add(1, Ordering::Release);
     }

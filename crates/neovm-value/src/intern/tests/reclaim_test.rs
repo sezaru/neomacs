@@ -803,3 +803,59 @@ fn heap_drop_after_drained_pin_preserves_heap_only_symbol_name() {
     let vis = resolve_lisp_visible_symbol_name(sym);
     assert_eq!(vis.text().as_bytes(), b"drained-pin-survives-heap-drop");
 }
+
+#[test]
+fn a_full_collection_forgets_plain_symbol_names_nothing_refers_to() {
+    let mut heap = TestHeap::new();
+    let heap_id = SymbolNameHeapId(heap.tagged_heap_identity());
+    let known = |symbol| {
+        global_symbol_registry()
+            .read()
+            .resolve_name_value_in_heap(symbol, heap_id)
+            .map(|name| name.bits())
+    };
+    let symbols = ["dropped", "held", "changed", "propertied"]
+        .map(|name| intern(&format!("lazy-name-of-a-{name}-symbol")));
+    let [dropped, held, changed, propertied] = symbols;
+    let names = symbols.map(materialize_symbol_name_value);
+    names[2].set_string_byte_same_char_count(0, b'X');
+    let value = heap.alloc_cons(TaggedValue::fixnum(7), TaggedValue::NIL);
+    crate::value::set_string_text_properties_for_value(
+        names[3],
+        vec![crate::value::StringTextPropertyRun {
+            start: 0,
+            end: 2,
+            plist: TaggedValue::list(vec![TaggedValue::symbol("lazy-name-property"), value]),
+        }],
+    );
+    assert!(matches!(
+        resolve_lisp_visible_symbol_name(dropped),
+        LispVisibleSymbolName::LispObject(_)
+    ));
+
+    heap.collect_rooted(std::iter::once(names[1]));
+
+    assert_eq!(known(dropped), None);
+    assert!(matches!(
+        resolve_lisp_visible_symbol_name(dropped),
+        LispVisibleSymbolName::Atom { .. }
+    ));
+    assert_eq!(known(held), Some(names[1].bits()));
+    assert_eq!(known(changed), Some(names[2].bits()));
+    assert_eq!(known(propertied), Some(names[3].bits()));
+    for i in 0..256 {
+        let _ = TaggedValue::string(&format!("lazy-name-churn-{i}"));
+        let _ = heap.alloc_cons(TaggedValue::fixnum(-1), TaggedValue::fixnum(i));
+    }
+    assert_eq!(value.cons_car().as_fixnum(), Some(7));
+    let again = materialize_symbol_name_value(dropped);
+    assert_eq!(
+        again.as_lisp_string().unwrap().as_bytes(),
+        b"lazy-name-of-a-dropped-symbol"
+    );
+    assert_eq!(materialize_symbol_name_value(dropped).bits(), again.bits());
+    assert_eq!(
+        resolve_lisp_visible_symbol_name(changed).text().as_bytes()[0],
+        b'X'
+    );
+}

@@ -101,8 +101,11 @@ fn gc_tls_ownership_visible_name_cache_revalidates_after_heap_drop() {
     assert!(
         matches!(resolve_lisp_visible_symbol_name(id), LispVisibleSymbolName::LispObject(value) if value.bits() == own.bits())
     );
+    let roots = next.save_specpdl_roots();
+    next.push_specpdl_root(own);
     next.gc_collect_exact();
     assert_eq!(own.as_utf8_str(), Some("gc-tls-dropped-name"));
+    next.restore_specpdl_roots(roots);
 }
 
 #[test]

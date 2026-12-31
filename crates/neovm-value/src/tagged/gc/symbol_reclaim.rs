@@ -217,6 +217,35 @@ impl TaggedHeap {
         pushed_children
     }
 
+    /// Mark the symbol names made on demand that the cycle must keep: the ones
+    /// Lisp has changed, and all of them when it forgets none.
+    pub(super) fn mark_kept_lazy_symbol_names(
+        &mut self,
+        reclaim_lock: &crate::intern::SymbolReclaimLock,
+    ) {
+        let heap_id = self.tagged_heap_identity();
+        let keep_all = reclaim_lock.keep_all();
+        let mut pushed_children = false;
+        reclaim_lock.visit_lazy_names(heap_id, |name, plain| {
+            if keep_all || !plain {
+                pushed_children |= self.mark_string_value(name);
+            }
+        });
+        if pushed_children {
+            self.mark_all();
+        }
+    }
+
+    /// Forget the symbol names made on demand that this cycle left unmarked.
+    pub(super) fn forget_unreached_lazy_symbol_names(
+        &mut self,
+        reclaim_lock: &mut crate::intern::SymbolReclaimLock,
+    ) {
+        reclaim_lock.forget_unmarked_lazy_names(self.tagged_heap_identity(), |name| {
+            self.is_value_marked(name)
+        });
+    }
+
     /// Condemn the collectable uninterned symbols this cycle left unmarked
     /// through the `reclaim_lock` already acquired at the start of
     /// `finish_stopped_mark_adapters`.

@@ -2022,6 +2022,7 @@ impl TaggedHeap {
             !(self.is_minor_collection() || self.is_partition_first_cycle()),
         );
         self.mark_pending_pinned_symbols_for_cycle(&reclaim_lock);
+        self.mark_kept_lazy_symbol_names(&reclaim_lock);
         self.mark_reached_ephemeron_records_to_fixpoint(&reclaim_lock);
         // Queue doomed finalizers before the weak sweep (GNU
         // `queue_doomed_finalizers` runs before
@@ -2039,6 +2040,7 @@ impl TaggedHeap {
         self.mark_and_sweep_weak_tables(&reclaim_lock);
         let weak_us = weak_t0.elapsed().as_micros() as u64;
         self.condemn_unreached_uninterned_symbols(&mut reclaim_lock);
+        self.forget_unreached_lazy_symbol_names(&mut reclaim_lock);
         drop(reclaim_lock);
         debug_assert!(
             self.weak_hash_tables.is_empty(),
