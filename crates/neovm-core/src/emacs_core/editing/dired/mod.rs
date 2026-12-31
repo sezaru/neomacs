@@ -876,9 +876,27 @@ impl AmbiguousPrefix<'_> {
     }
 
     fn settled_by(&self, first: &LispString, other: &LispString) -> bool {
-        common_prefix_byte_len(first.as_bytes(), other.as_bytes(), false)
-            <= self.file.as_bytes().len()
+        common_prefix_is_settled(first, other, self.file, false)
     }
+}
+
+/// Whether no further name can change the common prefix of FIRST and OTHER,
+/// both completions of FILE. When case is ignored, a later name can still
+/// decide the case of what was typed, unless nothing is common.
+fn common_prefix_is_settled(
+    first: &LispString,
+    other: &LispString,
+    file: &LispString,
+    ignore_case: bool,
+) -> bool {
+    let (first, other) = (first.as_bytes(), other.as_bytes());
+    if ignore_case {
+        return first
+            .first()
+            .zip(other.first())
+            .is_some_and(|(a, b)| a.is_ascii() && b.is_ascii() && !a.eq_ignore_ascii_case(b));
+    }
+    common_prefix_byte_len(first, other, false) <= file.as_bytes().len()
 }
 
 fn collect_file_name_completions_with_parity(
@@ -1270,7 +1288,9 @@ pub(crate) fn finish_file_name_completion_with_eval_predicate(
             filter_completions_by_callable_predicate(
                 use_absolute,
                 &directory,
+                &file,
                 completions,
+                true,
                 |arg| {
                     with_default_directory_binding(eval, &directory, |eval| {
                         eval.apply(predicate, vec![arg])
@@ -1334,7 +1354,9 @@ pub(crate) fn finish_file_name_completion_with_callable_predicate(
     let completions = filter_completions_by_callable_predicate(
         use_absolute_path,
         &directory,
+        &file,
         completions,
+        ignore_case,
         predicate_call,
     )?;
     Ok(resolve_file_name_completion(
@@ -1462,16 +1484,34 @@ fn join_dir_candidate_lisp(directory: &LispString, candidate: &LispString) -> Li
 fn filter_completions_by_callable_predicate(
     use_absolute_path: bool,
     directory: &LispString,
+    file: &LispString,
     completions: Vec<LispString>,
+    ignore_case: bool,
     mut predicate_call: impl FnMut(Value) -> Result<Value, Flow>,
 ) -> Result<Vec<LispString>, Flow> {
-    let mut filtered = Vec::new();
+    let mut filtered: Vec<LispString> = Vec::new();
+    let mut first_kept = None;
     for candidate in completions {
         let predicate_arg =
             predicate_argument_for_callable_predicate(use_absolute_path, directory, &candidate);
         let keep = predicate_call(predicate_arg)?.is_truthy();
         if keep {
+            let dots = matches!(candidate.as_bytes(), b"./" | b"../");
             filtered.push(candidate);
+            let last = filtered.len() - 1;
+            if !dots {
+                let first = *first_kept.get_or_insert(last);
+                if first != last
+                    && common_prefix_is_settled(
+                        &filtered[first],
+                        &filtered[last],
+                        file,
+                        ignore_case,
+                    )
+                {
+                    break;
+                }
+            }
         }
     }
     Ok(filtered)

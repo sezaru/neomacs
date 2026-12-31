@@ -1563,6 +1563,34 @@ fn file_name_completion_skips_ignored_names_only_when_others_match_like_gnu() {
     );
 }
 
+/// Once two names share no more than what was typed, GNU asks the predicate
+/// about no further name.
+#[test]
+fn file_name_completion_stops_asking_the_predicate_when_the_answer_is_settled() {
+    crate::test_utils::init_test_tracing();
+    let src = r#"(let ((folder (file-name-as-directory (make-temp-file "completion" t))) asked)
+  (unwind-protect
+      (progn
+        (dolist (name '("alpha" "beta" "gamma" "delta" "stone" "stack" "sticky"))
+          (write-region "" nil (expand-file-name name folder) nil 'silent))
+        (mapcar
+         (lambda (case)
+           (setq asked 0)
+           (let ((completion-ignore-case (nth 0 case)))
+             (list (file-name-completion (nth 1 case) folder
+                                         (lambda (name) (setq asked (1+ asked)) (nth 2 case)))
+                   (if (<= asked (nth 3 case)) 'settled asked))))
+         '((nil "" t 4) (t "" t 4) (nil "st" t 2) (t "st" t 2) (nil "sta" t 1) (nil "" nil 6))))
+    (delete-directory folder t)))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(src),
+        concat!(
+            r#"OK (("" settled) ("" settled) ("st" settled) ("st" 3) "#,
+            r#"("stack" settled) (nil 7))"#
+        )
+    );
+}
+
 #[cfg(test)]
 #[path = "compare_case_table_test.rs"]
 mod compare_case_table;
