@@ -808,9 +808,11 @@ where
 
         let reserve_right_border_col =
             reserve_right_border_col && params.measurement_width.is_none();
-        let reserve_right_special_col = params.measurement_width.is_none()
-            && !frame_params.window_system
-            && params.right_fringe_width == 0.0;
+        let reserve_right_special_col = if frame_params.window_system {
+            params.reserves_graphical_edge_glyph()
+        } else {
+            params.measurement_width.is_none() && params.right_fringe_width == 0.0
+        };
         let mut walk_setup = BufferSourceWalkSetupRequest::from_window_geometry(
             text_source,
             params,

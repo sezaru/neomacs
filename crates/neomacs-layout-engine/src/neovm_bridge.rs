@@ -3237,6 +3237,9 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
         visual_cursors,
         left_fringe_width: left_fringe,
         right_fringe_width: right_fringe,
+        no_special_glyphs: frame
+            .known_parameter(neovm_core::window::FrameParam::NoSpecialGlyphs)
+            .is_some_and(|value| !value.is_nil()),
         fringes_outside_margins: window
             .display()
             .is_some_and(|display| display.fringes_outside_margins),

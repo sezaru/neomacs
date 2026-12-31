@@ -12008,6 +12008,7 @@ fn test_display_space_window_params() -> WindowParams {
         visual_cursors: Vec::new(),
         left_fringe_width: 0.0,
         right_fringe_width: 0.0,
+        no_special_glyphs: false,
         fringes_outside_margins: false,
         indicate_empty_lines: 0,
         show_trailing_whitespace: false,

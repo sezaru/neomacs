@@ -1090,6 +1090,8 @@ impl LayoutEngine {
             || key.selective_display != 0
             || key.show_trailing_whitespace
             || key.display_line_numbers != crate::types::DisplayLineNumbersMode::Off
+            // Only the walk of a window installs the glyphs at the edge.
+            || key.edge_glyph
             || !key.line_prefix.is_empty()
             || !key.wrap_prefix.is_empty()
             || key.indicate_empty_lines != 0

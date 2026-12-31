@@ -26,6 +26,7 @@ fn synthetic_key(window_start: i64, point: i64) -> RetainedWindowKey {
                 ..Default::default()
             },
         ),
+        edge_glyph: false,
         hscroll: 0,
         vscroll: VscrollMode::ZERO_GUI,
         wrap_mode: LineWrapMode::Truncate,

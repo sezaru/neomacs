@@ -15,7 +15,20 @@ struct Screen {
 impl Screen {
     /// A window whose text is `columns` columns and `rest` pixels wide.
     fn new(text: &str, columns: i64, rest: i64) -> Self {
-        let width = 700;
+        let mut screen = Self::framed(text, 700);
+        screen.lisp("(setq truncate-lines t)");
+        let spare = screen.number("(window-body-width nil t)") - columns * screen.column - rest;
+        assert!(spare >= 0, "{spare}");
+        screen.lisp(&format!("(set-window-fringes nil 8 (+ 8 {spare}))"));
+        screen.redisplay();
+        assert_eq!(
+            screen.number("(window-body-width nil t)"),
+            columns * screen.column + rest
+        );
+        screen
+    }
+
+    fn framed(text: &str, width: u32) -> Self {
         let (mut eval, frame, _, _) = incr_editing_frame(text, width, 320);
         realize_test_gui_frame(&mut eval, frame);
         eval.set_variable("noninteractive", Value::NIL);
@@ -33,7 +46,7 @@ impl Screen {
             }
         })
         .expect("install the layout-query handler");
-        eval.eval_str("(setq truncate-lines t auto-hscroll-mode nil mode-line-format nil)")
+        eval.eval_str("(setq auto-hscroll-mode nil mode-line-format nil)")
             .unwrap();
         eval.eval_str(
             "(progn (fset 'cadr (lambda (list) (car (cdr list))))
@@ -48,14 +61,6 @@ impl Screen {
         };
         screen.redisplay();
         screen.column = screen.number("(frame-char-width)");
-        let spare = screen.number("(window-body-width nil t)") - columns * screen.column - rest;
-        assert!(spare >= 0, "{spare}");
-        screen.lisp(&format!("(set-window-fringes nil 8 (+ 8 {spare}))"));
-        screen.redisplay();
-        assert_eq!(
-            screen.number("(window-body-width nil t)"),
-            columns * screen.column + rest
-        );
         screen
     }
 
@@ -76,6 +81,10 @@ impl Screen {
     }
 
     fn row(&self, index: usize) -> GlyphRow {
+        self.rows().swap_remove(index)
+    }
+
+    fn rows(&self) -> Vec<GlyphRow> {
         let window = self
             .eval
             .frame_manager()
@@ -95,10 +104,8 @@ impl Screen {
             .rows
             .iter()
             .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
-            .nth(index)
-            .unwrap()
-            .as_ref()
-            .clone()
+            .map(|row| row.as_ref().clone())
+            .collect()
     }
 }
 
@@ -479,4 +486,124 @@ fn a_line_that_goes_on_past_the_edge_is_as_wide_as_the_window() {
     let past = "(/ (- (window-body-width nil t) (car (window-text-pixel-size)))
                    (frame-char-width))";
     assert_eq!(screen.number(past), 1 - 12);
+}
+
+/// Starts of the rows that are drawn, and the glyphs that end them where a line
+/// goes on.
+fn drawn_rows(screen: &mut Screen, rows: usize) -> (Vec<i64>, String) {
+    screen.redisplay();
+    let edge = screen.number("(window-body-width nil t)") as f32;
+    let mut marks = String::new();
+    let starts = screen
+        .rows()
+        .iter()
+        .take(rows)
+        .map(|row| {
+            let last = row.glyphs[GlyphArea::Text.index()]
+                .iter()
+                .rfind(|glyph| !glyph.padding);
+            marks.push(match last.map(|glyph| &glyph.glyph_type) {
+                Some(GlyphType::Char { ch }) if matches!(ch, '\\' | '$') => {
+                    assert_eq!(shown_width(row), edge);
+                    *ch
+                }
+                _ => '.',
+            });
+            row.start_charpos as i64 + 1
+        })
+        .collect();
+    (starts, marks)
+}
+
+/// Emacs keeps a column for the mark as soon as one of the fringes is missing.
+#[test]
+fn a_missing_fringe_costs_the_wrapped_lines_a_column() {
+    let text = format!(
+        "plain\n{}\n{}\n{}\n{}\nend\n",
+        "a".repeat(49),
+        "b".repeat(50),
+        "c".repeat(51),
+        "g".repeat(48) + "\tT",
+    );
+    let column = Screen::framed("\n", 700).column;
+    // Columns and fringes of the window, whether the frame has no marks, row
+    // starts and marks of Emacs, and the column behind the tab.
+    let cases = [
+        (
+            50,
+            (0, 0),
+            false,
+            vec![1, 7, 57, 106, 108, 157, 160, 208, 211],
+            "..\\.\\.\\..",
+            7,
+        ),
+        (
+            49,
+            (8, 0),
+            false,
+            vec![1, 7, 55, 57, 105, 108, 156, 160, 208, 211],
+            ".\\.\\.\\.\\..",
+            8,
+        ),
+        (
+            49,
+            (0, 8),
+            false,
+            vec![1, 7, 55, 57, 105, 108, 156, 160, 208, 211],
+            "..........",
+            8,
+        ),
+        (
+            49,
+            (0, 8),
+            true,
+            vec![1, 7, 57, 106, 108, 157, 160, 208, 211],
+            ".........",
+            7,
+        ),
+        (
+            49,
+            (8, 8),
+            false,
+            vec![1, 7, 57, 106, 108, 157, 160, 208, 211],
+            ".........",
+            7,
+        ),
+    ];
+    for (columns, (left, right), unmarked, starts, marks, behind_tab) in cases {
+        let context = format!("{columns} {left} {right} {unmarked}");
+        let mut screen = Screen::framed(&text, (columns * column + left + right) as u32);
+        screen.lisp(&format!(
+            "(progn (set-window-scroll-bars nil 0 nil 0 nil)
+                    (set-window-fringes nil {left} {right})
+                    (modify-frame-parameters nil '((no-special-glyphs . {}))))",
+            if unmarked { "t" } else { "nil" }
+        ));
+        let drawn = drawn_rows(&mut screen, starts.len());
+        assert_eq!(
+            screen.number("(window-body-width nil t)"),
+            columns * column,
+            "{context}"
+        );
+        assert_eq!(drawn, (starts.clone(), marks.to_string()), "{context}");
+        assert_eq!(
+            screen.number("(car (pos-visible-in-window-p 209 nil t))"),
+            behind_tab * column,
+            "{context}"
+        );
+        // Emacs itself steps over a tab that starts a row.
+        for (row, start) in starts
+            .iter()
+            .enumerate()
+            .filter(|(_, start)| **start != 208)
+        {
+            assert_eq!(
+                screen.number(&format!(
+                    "(progn (goto-char 1) (vertical-motion {row}) (point))"
+                )),
+                *start,
+                "{context} {row}"
+            );
+        }
+    }
 }

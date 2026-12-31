@@ -92,7 +92,8 @@ impl BufferSourceRowPreludeRequestContext {
         let (scroll_px, columns, char_width, marker) = settings.unwrap_or_else(|| {
             // Auto is resolved from canonical retained glyphs at row finish.
             // Preserve a candidate for either possible hscroll-side fringe.
-            let marker = (params.left_fringe_width <= 0.0 || params.right_fringe_width <= 0.0)
+            let marker = (!params.no_special_glyphs
+                && (params.left_fringe_width <= 0.0 || params.right_fringe_width <= 0.0))
                 .then(|| {
                     crate::display_row::source_append::BufferSyntheticTextRenderContext::with_face_attempt(
                         append_surface,

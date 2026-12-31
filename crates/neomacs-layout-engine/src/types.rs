@@ -543,6 +543,9 @@ pub struct WindowParams {
     /// Fringe widths in pixels
     pub left_fringe_width: f32,
     pub right_fringe_width: f32,
+    /// The frame's `no-special-glyphs` parameter: rows end without a
+    /// truncation or continuation glyph even where no fringe has one.
+    pub no_special_glyphs: bool,
     /// Whether fringes are outside margins in the horizontal band ordering.
     pub fringes_outside_margins: bool,
     /// indicate-empty-lines: 0=off, 1=left, 2=right
@@ -607,6 +610,16 @@ const DISPLAY_LINE_SCAN_SLACK_CHARS: usize = 16;
 impl WindowParams {
     pub const fn is_minibuffer(&self) -> bool {
         self.kind.is_minibuffer()
+    }
+
+    /// Whether the rows of a graphical window keep a column for the glyph that
+    /// marks a cut or continued line. GNU `init_iterator` takes it from
+    /// `last_visible_x` as soon as one of the fringes is missing.
+    pub(crate) fn reserves_graphical_edge_glyph(&self) -> bool {
+        self.window_system
+            && self.measurement_width.is_none()
+            && !self.no_special_glyphs
+            && (self.left_fringe_width <= 0.0 || self.right_fringe_width <= 0.0)
     }
 
     /// Initial source-interpretation coverage for this walk. Fontification,

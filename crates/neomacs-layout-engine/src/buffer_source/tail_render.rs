@@ -308,11 +308,7 @@ impl<'a> BufferSourceTailRequestContext<'a> {
             .request(
                 self.window_start,
                 self.params.walk_end_charpos().get(),
-                self.reserve_right_special_col
-                    || (self.params.window_system
-                        && self.params.measurement_width.is_none()
-                        && (self.params.left_fringe_width == 0.0
-                            || self.params.right_fringe_width == 0.0)),
+                self.reserve_right_special_col,
                 self.reserve_right_border_col,
                 row_flags,
                 self.right_edge_face_id,

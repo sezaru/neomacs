@@ -300,12 +300,12 @@ pub(crate) struct DisplayRowAppendSurface {
 /// GNU never reserves: `display_line` fills every column and then OVERWRITES
 /// the last glyph with the special one (`produce_special_glyphs` at
 /// src/xdisp.c:26611-26632), so the character under the marker is one the row
-/// really produced.  This port reserves on a terminal frame with no right
-/// fringe, so the character under the marker is one the row STOPPED before --
+/// really produced.  This port reserves in windows without a fringe for the
+/// marker, so the character under the marker is one the row STOPPED before --
 /// and it is the same character, which is why the reservation is exactly the
 /// condition under which the marker's column needs a slot of its own.  Where
-/// nothing is reserved (window-system frames, where GNU marks truncation in the
-/// fringe instead), the last column carries a real glyph and answers for itself.
+/// nothing is reserved (the fringes have the marks), the last column carries a
+/// real glyph and answers for itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RightEdgeMarkerColumn {
     #[default]

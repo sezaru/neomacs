@@ -2088,6 +2088,7 @@ fn test_window_params() -> WindowParams {
         visual_cursors: Vec::new(),
         left_fringe_width: 0.0,
         right_fringe_width: 0.0,
+        no_special_glyphs: false,
         fringes_outside_margins: false,
         indicate_empty_lines: 0,
         show_trailing_whitespace: false,
@@ -19809,8 +19810,8 @@ fn layout_frame_rust_crops_an_xwidget_wider_than_its_window_like_gnu() {
         .expect("body rows carry the text-area clip");
     assert_eq!(
         cropped.width,
-        clip.x + clip.width - cropped.x,
-        "GNU crops the layout slot at the graphical text area's right edge"
+        clip.x + clip.width - cropped.x - 8.0,
+        "GNU crops the layout slot before the column of the truncation glyph"
     );
     // The crop narrows the glyph, not the widget: the native view is still
     // sized from `xww->width` and clipped to the text area.
