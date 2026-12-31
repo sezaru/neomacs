@@ -4062,12 +4062,11 @@ impl<'a> Reader<'a> {
         // cannot rewrite and the original core identity remains canonical.
         // A custom obarray must create its own nil/t, as GNU does, so the
         // obarray is consulted only for these two spellings.
-        if !self.shorthands.has_active_shorthands()
-            && let Some(id) = match token.bytes.as_slice() {
-                b"nil" => Some(neovm_value::intern::NIL_SYM_ID),
-                b"t" => Some(neovm_value::intern::T_SYM_ID),
-                _ => None,
-            }
+        if let Some(id) = match token.bytes.as_slice() {
+            b"nil" => Some(neovm_value::intern::NIL_SYM_ID),
+            b"t" => Some(neovm_value::intern::T_SYM_ID),
+            _ => None,
+        } && !self.shorthands.has_active_shorthands()
             && neovm_value::intern::is_canonical_id(id)
             && self.obarray.custom_obarray().is_none()
         {
@@ -4152,13 +4151,16 @@ impl<'a> Reader<'a> {
     }
 
     /// An integer of so few digits that it is a fixnum, with its delimiter in
-    /// the same run. Everything else is left to the token.
+    /// the same run or the end of the source behind it. Everything else is left
+    /// to the token.
     #[inline]
     fn read_short_integer(&mut self) -> Option<Value> {
         const DIGITS: usize = 18;
         if self.original_string_is_non_ascii() {
             return None;
         }
+        // The run of a buffer is a window on its text.
+        let runs_to_the_end = !matches!(self.source, ReaderSource::LiveBuffer(_));
         let (number, taken) = self.with_source_run(|src| {
             let run = self.ascii_run(src);
             let sign = usize::from(matches!(run.first(), Some(b'-' | b'+')));
@@ -4171,9 +4173,10 @@ impl<'a> Reader<'a> {
                 number = number * 10 + i64::from(byte - b'0');
                 p += 1;
             }
-            let ends = run
-                .get(p)
-                .is_some_and(|byte| byte.is_ascii() && is_symbol_delimiter_code(u32::from(*byte)));
+            let ends = match run.get(p) {
+                Some(byte) => byte.is_ascii() && is_symbol_delimiter_code(u32::from(*byte)),
+                None => runs_to_the_end,
+            };
             (p > sign && ends).then(|| (if run[0] == b'-' { -number } else { number }, p))
         })??;
         self.advance_ascii_to(EmacsBytePos::new(self.pos + taken));

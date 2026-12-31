@@ -7150,3 +7150,28 @@ fn a_reused_minibuffer_starts_writable_and_without_a_file() {
         r#"OK ((nil nil nil nil 0 nil nil t nil nil t) "é" (nil nil nil nil 0 nil nil t nil nil t) "é")"#
     );
 }
+
+/// Printed values from Emacs 31.2.
+#[test]
+fn numbers_that_end_with_their_string_read_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let read = |arguments: &str| {
+        crate::test_utils::runtime_startup_eval_one(&format!("(read-from-string {arguments})"))
+    };
+    for (arguments, expected) in [
+        ("\"123\"", "OK (123 . 3)"),
+        ("\"-5\"", "OK (-5 . 2)"),
+        ("\"+7\"", "OK (7 . 2)"),
+        ("\"1234\" 0 2", "OK (12 . 2)"),
+        ("\"1234\" 1", "OK (234 . 4)"),
+        ("\"9\" -1", "OK (9 . 1)"),
+        ("\"-\"", "OK (- . 1)"),
+        ("\"12.\"", "OK (12 . 3)"),
+        ("\"é1\" 1", "OK (1 . 2)"),
+        ("\"12\\0\"", "OK (12 . 2)"),
+        ("\"1é\"", "OK (1é . 2)"),
+        ("\"12345678901234567890\"", "OK (12345678901234567890 . 20)"),
+    ] {
+        assert_eq!(read(arguments), expected, "{arguments}");
+    }
+}
