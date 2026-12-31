@@ -5633,6 +5633,22 @@ impl Buffer {
 
     /// Restrict the accessible portion to the Emacs-byte range.
     pub fn narrow_to_emacs_byte_range(&mut self, range: EmacsByteRange) {
+        self.set_accessible_region_and_point_from_emacs_bytes(range, self.point_emacs_byte_pos());
+    }
+
+    /// Set the accessible byte range and point as one coherent buffer state.
+    ///
+    /// This mirrors GNU's invariant that `PT`/`PT_BYTE`, `BEGV`/`BEGV_BYTE`
+    /// and `ZV`/`ZV_BYTE` are paired coordinates.  Callers provide byte
+    /// positions; the active text backend recomputes the matching character
+    /// positions.  The old point is not looked at: after a conversion of the
+    /// text it can lie inside a character.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn set_accessible_region_and_point_from_emacs_bytes(
+        &mut self,
+        range: EmacsByteRange,
+        point: EmacsBytePos,
+    ) {
         let total = self.total_emacs_byte_end_pos();
         let start_byte = range.start().min(total);
         let end_byte = range.end().clamp(start_byte, total);
@@ -5640,26 +5656,8 @@ impl Buffer {
         let end = self.text_anchor_for_emacs_byte_pos(end_byte);
         self.note_mode_line_restriction_change(start, end);
         self.set_accessible_region_anchors_unchecked(start, end);
-        // Clamp point into the new accessible region.
-        self.goto_emacs_byte_pos(self.point_emacs_byte_pos());
-        crate::emacs_core::indent::invalidate_current_column();
-    }
-
-    #[cfg(feature = "test-support")]
-    /// Set the accessible byte range and point as one coherent buffer state.
-    ///
-    /// This mirrors GNU's invariant that `PT`/`PT_BYTE`, `BEGV`/`BEGV_BYTE`
-    /// and `ZV`/`ZV_BYTE` are paired coordinates.  Callers provide byte
-    /// positions; the active text backend recomputes the matching character
-    /// positions.
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn set_accessible_region_and_point_from_emacs_bytes(
-        &mut self,
-        range: EmacsByteRange,
-        point: EmacsBytePos,
-    ) {
-        self.narrow_to_emacs_byte_range(range);
         self.goto_emacs_byte_pos(point);
+        crate::emacs_core::indent::invalidate_current_column();
     }
 
     /// Remove narrowing — make the entire buffer accessible again.
@@ -10451,6 +10449,20 @@ impl BufferManager {
             .buffers
             .get_mut(&id)?
             .narrow_to_emacs_byte_range(range);
+        let _ = self.record_buffer_state_markers(id);
+        Some(())
+    }
+
+    pub fn set_buffer_restriction_and_point(
+        &mut self,
+        id: BufferId,
+        range: EmacsByteRange,
+        point: EmacsBytePos,
+    ) -> Option<()> {
+        self.storage_mut()
+            .buffers
+            .get_mut(&id)?
+            .set_accessible_region_and_point_from_emacs_bytes(range, point);
         let _ = self.record_buffer_state_markers(id);
         Some(())
     }

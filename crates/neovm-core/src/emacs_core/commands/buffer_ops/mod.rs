@@ -564,14 +564,11 @@ pub(crate) fn builtin_set_buffer_multibyte(
 
         eval.edit
             .buffers
-            .restore_buffer_emacs_byte_restriction(
+            .set_buffer_restriction_and_point(
                 snapshot.id,
                 EmacsByteRange::new(EmacsBytePos::new(begv_byte), EmacsBytePos::new(zv_byte)),
+                EmacsBytePos::new(pt_byte),
             )
-            .ok_or_else(|| signal("error", vec![Value::string("Missing shared buffer")]))?;
-        eval.edit
-            .buffers
-            .goto_buffer_emacs_byte_pos(snapshot.id, EmacsBytePos::new(pt_byte))
             .ok_or_else(|| signal("error", vec![Value::string("Missing shared buffer")]))?;
 
         if let Some(mark_byte) = mark_byte {

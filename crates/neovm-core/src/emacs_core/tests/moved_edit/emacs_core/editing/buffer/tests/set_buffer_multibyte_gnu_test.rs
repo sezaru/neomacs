@@ -114,3 +114,24 @@ fn convert(bytes: &str, flag: &str, point: i64) -> String {
                        (car buffer-undo-list)))))"#
     )))
 }
+
+#[test]
+fn point_behind_raw_bytes_survives_a_round_trip_with_an_indirect_buffer() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let rendered = format_eval_result(&eval.eval_str(
+        r#"(let ((ind (make-indirect-buffer (current-buffer) "round-trip")) (i 0) l)
+             (insert (make-string 40 ?한) (make-string 2 #x3fffff) (make-string 40 ?한))
+             (while (< i 6)
+               (goto-char (+ 40 i))
+               (set-buffer-multibyte nil)
+               (set-buffer-multibyte t)
+               (setq l (cons (list (point) (position-bytes (point))) l)
+                     i (1+ i)))
+             (nreverse l))"#,
+    ));
+    assert_eq!(
+        rendered,
+        "OK ((40 118) (41 121) (42 123) (43 125) (44 128) (45 131))"
+    );
+}

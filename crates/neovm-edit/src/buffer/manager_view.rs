@@ -494,6 +494,17 @@ impl<'a> BufferManagerMut<'a> {
     }
 
     #[inline]
+    pub fn set_buffer_restriction_and_point(
+        &mut self,
+        id: BufferId,
+        range: EmacsByteRange,
+        point: EmacsBytePos,
+    ) -> Option<()> {
+        self.manager
+            .set_buffer_restriction_and_point(id, range, point)
+    }
+
+    #[inline]
     pub fn restore_buffer_accessible_region(
         &mut self,
         id: BufferId,
