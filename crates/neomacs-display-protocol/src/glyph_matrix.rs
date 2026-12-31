@@ -3515,8 +3515,10 @@ impl FrameDisplayState {
         } else {
             self.presented_hit_index.clone()
         };
-        buf.install_presented_hit_index(hit_index)
-            .expect("FrameDisplayState hit index must match its presentation");
+        if let Err(error) = buf.install_hit_index_with_or_without_pointer(hit_index) {
+            debug_assert!(false, "a frame and its mouse areas disagree: {error}");
+            tracing::error!(%error, "a frame and its mouse areas disagree");
+        }
 
         (buf, media)
     }

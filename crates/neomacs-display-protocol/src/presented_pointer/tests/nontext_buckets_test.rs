@@ -644,6 +644,20 @@ fn nontext_valid_queries_initialize_one_shared_payload_concurrently() {
 }
 
 #[test]
+fn a_pointer_region_is_cut_to_its_semantic_region() {
+    let p = PresentationId::new(601);
+    let mut value = fixture(p);
+    let owner = PresentedRegionId::new(Some(DisplayWindowId::new(1)), PresentedRegionKind::TabLine);
+    let region = |bounds| {
+        PresentedPointerRegion::new_owned(owner, bounds, Some(InteractionId::new(9)), None)
+    };
+    value
+        .bind_pointer_regions(&[region(rect(36.0, 18.0, 9.0, 14.0))])
+        .unwrap();
+    assert_eq!(value.pointer_regions, [region(rect(36.0, 20.0, 4.0, 10.0))]);
+}
+
+#[test]
 fn nontext_successful_writers_reset_and_failed_pointer_writers_preserve_cache() {
     let p = PresentationId::new(600);
     let mut value = fixture(p);
@@ -677,7 +691,7 @@ fn nontext_successful_writers_reset_and_failed_pointer_writers_preserve_cache() 
         (
             PresentedPointerRegion::new_owned(
                 owner,
-                rect(39.0, 1.0, 2.0, 2.0),
+                rect(40.0, 1.0, 2.0, 2.0),
                 Some(InteractionId::new(9)),
                 None,
             ),

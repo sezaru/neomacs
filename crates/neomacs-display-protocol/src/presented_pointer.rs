@@ -1115,11 +1115,13 @@ impl PresentedHitIndex {
     }
 
     /// Validate pointer ownership once and attach it to this immutable query
-    /// object. Runtime input never merges independently resolved maps.
+    /// object. Runtime input never merges independently resolved maps. The
+    /// edge of a window can cut off a region of its mode line.
     pub(crate) fn bind_pointer_regions(
         &mut self,
         pointer_regions: &[PresentedPointerRegion],
     ) -> Result<(), PresentedHitError> {
+        let mut bound = Vec::with_capacity(pointer_regions.len());
         for pointer in pointer_regions {
             let owner = pointer
                 .owner()
@@ -1129,12 +1131,18 @@ impl PresentedHitIndex {
                 .iter()
                 .find(|region| region.id() == owner)
                 .ok_or(PresentedHitError::UnknownPointerSemanticOwner(owner))?;
-            if !rect_contains_rect(semantic.bounds(), pointer.bounds()) {
-                return Err(PresentedHitError::PointerOutsideSemanticRegion);
-            }
+            let bounds = if rect_contains_rect(semantic.bounds(), pointer.bounds()) {
+                pointer.bounds()
+            } else {
+                rect_intersection(semantic.bounds(), pointer.bounds())
+                    .ok_or(PresentedHitError::PointerOutsideSemanticRegion)?
+            };
+            bound.push(PresentedPointerRegion {
+                bounds,
+                ..pointer.clone()
+            });
         }
-        let pointer_regions = pointer_regions.to_vec();
-        self.pointer_regions = pointer_regions;
+        self.pointer_regions = bound;
         let _ = self.nontext_buckets.take();
         Ok(())
     }
@@ -1596,6 +1604,17 @@ fn rect_contains_rect(outer: FrameRect, inner: FrameRect) -> bool {
         && inner.y() + CONTAINMENT_EPSILON >= outer.y()
         && inner.x() + inner.width() <= outer.x() + outer.width() + CONTAINMENT_EPSILON
         && inner.y() + inner.height() <= outer.y() + outer.height() + CONTAINMENT_EPSILON
+}
+
+fn rect_intersection(left: FrameRect, right: FrameRect) -> Option<FrameRect> {
+    let x = left.x().max(right.x());
+    let y = left.y().max(right.y());
+    let width = (left.x() + left.width()).min(right.x() + right.width()) - x;
+    let height = left.bottom().min(right.bottom()) - y;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    FrameRect::new(x, y, width, height).ok()
 }
 
 fn find_presented_pointer_candidate<'a>(

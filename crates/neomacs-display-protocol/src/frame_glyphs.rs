@@ -1758,6 +1758,33 @@ impl FrameGlyphBuffer {
         Ok(())
     }
 
+    /// The same, but a pointer map that doesn't fit INDEX is left out. Returns
+    /// what was wrong with it.
+    pub(crate) fn install_hit_index_with_or_without_pointer(
+        &mut self,
+        mut index: crate::presented_pointer::PresentedHitIndex,
+    ) -> Result<(), crate::presented_pointer::PresentedHitError> {
+        let mut result = Ok(());
+        if index.presentation() != self.presentation_id {
+            result = Err(
+                crate::presented_pointer::PresentedHitError::StalePresentation {
+                    expected: self.presentation_id,
+                    requested: index.presentation(),
+                },
+            );
+            index = crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
+        }
+        if !self.presented_pointer.is_empty()
+            && let Err(error) = index.bind_pointer_regions(self.presented_pointer.regions())
+        {
+            self.presented_pointer = crate::presented_pointer::PresentedPointerMap::empty();
+            self.presented_pointer_source = None;
+            result = result.and(Err(error));
+        }
+        self.presented_hit_index = index;
+        result
+    }
+
     /// Validated pointer metadata installed for this exact frame snapshot.
     pub fn presented_pointer(&self) -> &crate::presented_pointer::PresentedPointerMap {
         &self.presented_pointer
