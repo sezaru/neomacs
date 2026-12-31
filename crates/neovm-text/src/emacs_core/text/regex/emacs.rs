@@ -3645,6 +3645,63 @@ fn has_capturing_epsilon_cycle(bytecode: &[u8]) -> bool {
     false
 }
 
+impl CompiledPattern {
+    /// Whether a search that fails looks at the syntax of the character AT its
+    /// limit, which no match can take: an attempt there does so for `\<`,
+    /// `\_<`, `\b` and `\B`. BEFORE is the byte before the limit, `None` when
+    /// the search starts there.
+    #[doc(hidden)]
+    pub fn failed_search_reads_limit(&self, before: Option<u8>, line_start: bool, at: u8) -> bool {
+        if !(self.uses_word_boundary || self.uses_symbol_boundary) {
+            return false;
+        }
+        // The first-byte check skips up to the limit without a look at the
+        // character there. Only an attempt or an anchor right before it leads
+        // to the check of that one too.
+        let anchored = self.buffer.first() == Some(&(RegexOp::BegLine as u8));
+        let skipped_to =
+            !anchored && before.is_some_and(|byte| byte >= 0x80 || !self.may_start_with_byte(byte));
+        if !self.can_be_null && !skipped_to && !self.may_start_with_byte(at) {
+            return false;
+        }
+        let bytecode = &self.buffer;
+        let mut stack = vec![0usize];
+        let mut visited = vec![false; bytecode.len()];
+        while let Some(pc) = stack.pop() {
+            if pc >= bytecode.len() || std::mem::replace(&mut visited[pc], true) {
+                continue;
+            }
+            match RegexOp::from_byte(bytecode[pc]) {
+                Some(
+                    RegexOp::WordBeg | RegexOp::SymBeg | RegexOp::WordBound | RegexOp::NotWordBound,
+                ) => return true,
+                Some(RegexOp::BegLine) if !line_start => {}
+                Some(
+                    RegexOp::EndLine
+                    | RegexOp::BegBuf
+                    | RegexOp::EndBuf
+                    | RegexOp::AtDot
+                    | RegexOp::WordEnd
+                    | RegexOp::SymEnd,
+                ) => {}
+                _ => stack.extend(epsilon_successors(bytecode, pc)),
+            }
+        }
+        false
+    }
+
+    fn may_start_with_byte(&self, byte: u8) -> bool {
+        match &self.translate {
+            Some(_) if self.target_multibyte && byte >= 0x80 => true,
+            Some(table) if self.target_multibyte => {
+                self.fastmap_translated[ascii_translated_leading_code(table, byte)]
+            }
+            Some(table) => self.fastmap[table.translate_byte(byte) as usize],
+            None => self.fastmap[byte as usize],
+        }
+    }
+}
+
 /// DFS over epsilon edges: can `start` reach itself without consuming?
 fn epsilon_node_on_cycle(bytecode: &[u8], start: usize) -> bool {
     let mut stack: Vec<usize> = epsilon_successors(bytecode, start).to_vec();

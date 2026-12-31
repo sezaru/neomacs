@@ -609,6 +609,37 @@ fn skip_syntax_backward_prepares_and_reads_syntax_table_properties() {
 }
 
 #[test]
+fn a_failed_search_propertizes_the_character_at_its_limit() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"
+        (let (out)
+          (with-temp-buffer
+            (insert "alpha beta gamma\nzeta zz delta\n  zq (zeta) \"x\"\nend of it\n")
+            (setq-local parse-sexp-lookup-properties t)
+            (dolist (re '("\\_<zz\\>" "\\<ZZ" "\\bzx" "zx\\_>" "^\\_<zx" "^[ \t]*\\(\\_<zx\\|x\\)"
+                          "\\(?:a\\|b\\)\\_<zx" "\\(?:\\s-\\|\\_<\\)zx" "\\_<\\(?:zx\\)?q" "\\_<" "[a-z]zx"))
+              (let ((calls ""))
+                (dolist (limit '(12 18 19 23 26 32 34 35 48 58))
+                  (dolist (start (list 11 limit))
+                    (let (called)
+                      (setq-local syntax-propertize-function
+                                  (lambda (_s _e) (setq called t) (error "Unseen")))
+                      (setq syntax-propertize--done 10)
+                      (goto-char start)
+                      (re-search-forward re limit t)
+                      (setq calls (concat calls (if called "p" "-"))))))
+                (push (cons re calls) out))))
+          (nreverse out))
+        "#,
+    );
+    assert_eq!(
+        result,
+        "OK ((\"\\\\_<zz\\\\>\" . \"p-ppp-ppp-p-ppp-p-p-\") (\"\\\\<ZZ\" . \"p-ppp-ppp-p-ppp-p-p-\") (\"\\\\bzx\" . \"p-ppp-ppp-p-ppp-p-p-\") (\"zx\\\\_>\" . \"--------------------\") (\"^\\\\_<zx\" . \"--ppp-p-p-p-p-p-p-p-\") (\"^[ \t]*\\\\(\\\\_<zx\\\\|x\\\\)\" . \"--ppp-p-p-ppp-p-p-p-\") (\"\\\\(?:a\\\\|b\\\\)\\\\_<zx\" . \"--p-p-p-p-p-p-p-p-p-\") (\"\\\\(?:\\\\s-\\\\|\\\\_<\\\\)zx\" . \"ppppppppppppppppppp-\") (\"\\\\_<\\\\(?:zx\\\\)?q\" . \"p-ppp-ppp-p-ppppp-p-\") (\"\\\\_<\" . \"ppppppppppppppppppp-\") (\"[a-z]zx\" . \"--------------------\"))"
+    );
+}
+
+#[test]
 fn skip_syntax_asks_only_for_the_properties_it_reads_like_gnu() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(

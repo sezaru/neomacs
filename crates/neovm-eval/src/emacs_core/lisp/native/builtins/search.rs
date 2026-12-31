@@ -1592,6 +1592,7 @@ enum RegexpSearchPrep {
         direction: SearchDirection,
         region_end_char: usize,
         bound_byte: Option<usize>,
+        reads_limit: bool,
     },
 }
 
@@ -1666,6 +1667,7 @@ fn prepare_buffer_regexp_search(
                     direction: SearchDirection::Backward,
                     region_end_char,
                     bound_byte: opts.bound.map(|bound| bound.get()),
+                    reads_limit: false,
                 });
             }
             Some(start_char.saturating_add(i64::from(reads_after_point)))
@@ -1719,7 +1721,7 @@ fn prepare_buffer_regexp_search(
                 .buffers
                 .current_buffer()
                 .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-            let (dependency, _) =
+            let (dependency, compiled) =
                 super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
                     buf,
                     pattern,
@@ -1731,18 +1733,23 @@ fn prepare_buffer_regexp_search(
                 .map_err(regex_error_signal)?;
             dependency.is_buffer_syntax_dependent().then(|| {
                 let accessible_end = buf.accessible_char_region().end().get();
+                let reads_limit = opts
+                    .bound
+                    .is_some_and(|bound| failed_search_reads_bound(buf, &compiled, bound));
                 // TARGET holds BOUND + 1.
-                target
+                let region_end_char = target
                     .map(|t| ((t - 1).max(1) as usize).min(accessible_end))
-                    .unwrap_or(accessible_end)
+                    .unwrap_or(accessible_end);
+                (region_end_char, reads_limit)
             })
         };
-        if let Some(region_end_char) = region_end_char {
+        if let Some((region_end_char, reads_limit)) = region_end_char {
             return Ok(RegexpSearchPrep::Lazy {
                 syntax_properties: BufferRegexpSyntaxProperties::Honor,
                 direction: SearchDirection::Forward,
                 region_end_char,
                 bound_byte: opts.bound.map(|bound| bound.get()),
+                reads_limit,
             });
         }
     }
@@ -1783,6 +1790,7 @@ fn resolve_regexp_search_prep(
             direction,
             region_end_char,
             bound_byte,
+            reads_limit,
         } => {
             propertize_for_regexp(
                 eval,
@@ -1794,6 +1802,7 @@ fn resolve_regexp_search_prep(
                 direction,
                 region_end_char,
                 bound_byte,
+                reads_limit,
             )?;
             Ok(ReadyRegexpSearch {
                 syntax_properties,
@@ -1808,6 +1817,29 @@ fn regexp_reads_after_match(
     compiled: &neovm_text::emacs_core::regex_emacs::CompiledPattern,
 ) -> bool {
     compiled.uses_word_boundary || compiled.uses_symbol_boundary
+}
+
+/// Whether a forward search from point that fails looks at the syntax of the
+/// character at BOUND, for which GNU's matcher runs `syntax-propertize`.
+fn failed_search_reads_bound(
+    buf: &neovm_edit::buffer::Buffer,
+    compiled: &neovm_text::emacs_core::regex_emacs::CompiledPattern,
+    bound: EmacsBytePos,
+) -> bool {
+    let accessible = buf.accessible_emacs_byte_region();
+    if bound >= accessible.end() {
+        return false;
+    }
+    let before = (bound > accessible.start())
+        .then(|| buf.emacs_byte_at_pos(EmacsBytePos::new(bound.get() - 1)))
+        .flatten();
+    buf.emacs_byte_at_pos(bound).is_some_and(|at| {
+        compiled.failed_search_reads_limit(
+            before.filter(|_| buf.point_emacs_byte_pos() < bound),
+            before.is_none_or(|byte| byte == b'\n'),
+            at,
+        )
+    })
 }
 
 /// Propertize just enough of the buffer for a regexp search. GNU's
@@ -1833,6 +1865,7 @@ fn propertize_for_regexp(
     direction: SearchDirection,
     region_end_char: usize,
     bound_byte: Option<usize>,
+    reads_limit: bool,
 ) -> Result<(), Flow> {
     // `syntax-propertize` goes `syntax-propertize-chunk-size` further by
     // itself. An edit flushes what lies behind it, so in a loop that replaces
@@ -1864,7 +1897,7 @@ fn propertize_for_regexp(
         };
         // A regexp error, like any other result, is the committed search's to
         // report once everything it depends on is propertized.
-        let _ = match direction {
+        let found = match direction {
             SearchDirection::Forward => {
                 super::regex::re_search_forward_lisp_with_posix_and_whitespace(
                     buf,
@@ -1876,7 +1909,7 @@ fn propertize_for_regexp(
                     whitespace_regexp,
                     match_context,
                 )
-                .map(|_| ())
+                .is_ok_and(|hit| hit.is_some())
             }
             SearchDirection::Backward => {
                 super::regex::re_search_backward_lisp_with_posix_and_whitespace_into_with_quit(
@@ -1891,10 +1924,19 @@ fn propertize_for_regexp(
                     &mut Default::default(),
                     &mut Default::default(),
                 )
-                .map(|_| ())
+                .is_ok_and(|hit| hit.is_some())
             }
         };
         let Some(crossed) = crossed.get() else {
+            // The last attempt of a failed search is at the limit. What it
+            // reads there can't make it match, but the text gets propertized
+            // now, and an error of `syntax-propertize-function` stays unseen.
+            if !found && reads_limit {
+                neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
+                    eval,
+                    region_end_char.saturating_add(1),
+                )?;
+            }
             return Ok(());
         };
         let crossed_char = buf.emacs_byte_pos_to_char_pos_clamped(crossed).get();
@@ -2445,6 +2487,7 @@ fn buffer_regexp_search_fast(
             && neovm_text::emacs_core::syntax::parse_sexp_lookup_properties_enabled(eval);
         let mut frontier = None;
         let mut reach = 0;
+        let mut reads_bound = false;
         if honor {
             let buf = eval.edit.buffers.get(context.buffer)?;
             // 1-based point-max, the conservative target; a BOUND caps a
@@ -2488,6 +2531,11 @@ fn buffer_regexp_search_fast(
                 let next = AnchoredPropertize::frontier_byte(eval, true);
                 frontier = next.filter(|_| next != previous_frontier);
                 previous_frontier = next;
+                reads_bound = matches!(context.opts.direction, SearchDirection::Forward)
+                    && context
+                        .opts
+                        .bound
+                        .is_some_and(|bound| failed_search_reads_bound(buf, &compiled, bound));
             }
         }
         let crossed = std::cell::Cell::new(None);
@@ -2531,6 +2579,19 @@ fn buffer_regexp_search_fast(
             quit_ctrl,
         );
         let Some(crossed) = crossed.get().filter(|_| !quit_ctrl.aborted()) else {
+            // The last attempt of a failed search is at BOUND. What it reads
+            // there can't make it match, but the text gets propertized now,
+            // and an error of `syntax-propertize-function` stays unseen.
+            let found = matches!(&result, Ok(value) if !value.is_nil());
+            if reads_bound
+                && frontier.is_some()
+                && !found
+                && !quit_ctrl.aborted()
+                && let Err(flow) =
+                    neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(eval, reach)
+            {
+                return Some(Err(flow));
+            }
             return Some(result);
         };
         let buf = eval.edit.buffers.get(context.buffer)?;
