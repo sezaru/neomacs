@@ -1429,3 +1429,20 @@ fn commands_steer_the_macro_that_runs_them_through_its_variables() {
          (\"axx3ac\" 8 nil) (\"abbc\" 7 nil))"
     );
 }
+
+#[test]
+fn quitting_a_minibuffer_does_not_end_the_macro() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((run (lambda (keys)
+             (switch-to-buffer (generate-new-buffer "macro"))
+             (use-local-map (make-sparse-keymap))
+             (local-set-key [f5] (lambda () (interactive) (read-string "x: ")))
+             (list (condition-case error (execute-kbd-macro (kbd keys)) (quit error))
+                   (buffer-string) (minibuffer-depth)))))
+  (mapcar run '("M-x C-g a" "<f5> C-g a" "<f5> b C-g a" "<f5> b RET a" "a C-g b")))"#
+        ),
+        "OK ((nil \"a\" 0) (nil \"a\" 0) (nil \"a\" 0) (nil \"a\" 0) ((quit) \"a\" 0))"
+    );
+}

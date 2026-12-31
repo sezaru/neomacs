@@ -542,15 +542,22 @@ impl CommandLoopHost for Context {
                 {
                     return Err(Flow::shutdown(request));
                 }
-                Err(flow @ FlowKind::Signal(_))
+                // Quitting a minibuffer doesn't end the macro that opened it.
+                Err(FlowKind::Signal(sig))
                     if self
                         .command_loop()
                         .keyboard
                         .kboard
                         .executing_kbd_macro
-                        .is_some() =>
+                        .is_some()
+                        && !neovm_value::errors::signal_matches_hierarchical_sym(
+                            self.obarray(),
+                            sig.symbol,
+                            neovm_value::intern::intern("minibuffer-quit"),
+                            self.symbol_mode(),
+                        ) =>
                 {
-                    return Err(Flow::from_kind(flow));
+                    return Err(Flow::from_kind(FlowKind::Signal(sig)));
                 }
                 Err(FlowKind::Signal(sig)) => {
                     // GNU `command_loop_2' is the sole recovery owner:
