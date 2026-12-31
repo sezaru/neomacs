@@ -1455,10 +1455,9 @@ impl LayoutEngine {
         {
             return None;
         }
-        let buffer_z = neovm_core::buffer::LispCharPos1::from_one_based_usize(
-            base.buffer.point_max_char_pos().get().saturating_add(1),
-        );
-        let query_end = base.leaf.window_end_charpos(buffer_z)?;
+        let query_end = base
+            .leaf
+            .window_end_charpos(base.buffer.z_lisp_char_pos())?;
         let current = evaluator.window_display_snapshot_freshness_at_live_point(
             frame,
             window,

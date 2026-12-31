@@ -66,7 +66,7 @@ mod face_sources;
 use face_sources::{FaceTableRoots, RootedFace};
 
 use neovm_core::buffer::{
-    Buffer, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange, LispCharPos1,
+    Buffer, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange,
     buffer::{BufferSlotInfo, lookup_buffer_slot_by_sym_id},
     overlay::{
         LiveOverlayView, OverlayList, OverlayPropertyAtPoint, OverlayPropertyFilter,
@@ -3140,9 +3140,7 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
         // normalize to the layout engine's 0-based space.
         previous_visible_end: match window_end {
             WindowEndState::Current(record) => {
-                let buffer_z = LispCharPos1::from_one_based_usize(
-                    buffer.point_max_char_pos().get().saturating_add(1),
-                );
+                let buffer_z = buffer.z_lisp_char_pos();
                 let end = lisp_char_pos_to_layout_i64(record.charpos_from_z(buffer_z));
                 // A change at the end or below leaves the distance from Z
                 // without a meaning: any text may have been on the screen.

@@ -74,3 +74,81 @@ fn a_far_jump_lands_where_the_rows_of_the_old_window_put_it() {
     }
     assert!(decided > 15, "only {decided} jumps were decided at once");
 }
+
+/// The region narrowed to lies far from the window as it was.
+#[test]
+fn narrowing_away_from_the_window_shows_point() {
+    let text: String = (0..400)
+        .map(|line| format!("line {line} with some text\n"))
+        .collect();
+    let (mut ev, frame, _, _) = incr_editing_frame(&text, 700, 900);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    let number =
+        |ev: &mut Context, form: &str| ev.eval_str(form).expect(form).as_fixnum().expect(form);
+    for truncate in ["t", "nil"] {
+        for conservatively in [0, 1, 50, 100, 101, 1000] {
+            for (from, to, point) in [
+                (1, 2000, 1900),
+                (1, 2000, 2000),
+                (6000, 9000, 6000),
+                (6000, 9000, 6100),
+                (3500, 3800, 3800),
+            ] {
+                let case = format!("{truncate} {conservatively} {from}-{to} {point}");
+                ev.eval_str(&format!(
+                    "(progn (widen) (setq truncate-lines {truncate} scroll-conservatively 0)
+                            (goto-char 4300) (set-window-start nil 4000))"
+                ))
+                .unwrap();
+                engine.layout_frame_rust(&mut ev, frame);
+                let end = number(&mut ev, "(window-end)");
+                assert!(end > 4300, "{case}: {end}");
+                ev.eval_str(&format!(
+                    "(progn (setq scroll-conservatively {conservatively})
+                            (narrow-to-region {from} {to}) (goto-char {point}))"
+                ))
+                .unwrap();
+                assert_eq!(number(&mut ev, "(window-end)"), end, "{case}");
+                engine.layout_frame_rust(&mut ev, frame);
+                let (start, shown_to) = (
+                    number(&mut ev, "(window-start)"),
+                    number(&mut ev, "(window-end)"),
+                );
+                assert!(
+                    start <= point && point <= shown_to && start < to,
+                    "{case}: shows {start} to {shown_to}"
+                );
+                if from == 6000 {
+                    assert_eq!(start, 6000, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Selecting another window makes redisplay look for the line a window starts
+/// in, which is not the last line of the region when the start lies behind it.
+#[test]
+fn a_start_behind_the_region_is_chosen_anew_after_another_window_was_selected() {
+    let text: String = (0..400)
+        .map(|line| format!("line {line} with some text\n"))
+        .collect();
+    let (mut ev, frame, _, _) = incr_editing_frame(&text, 700, 900);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    ev.eval_str(
+        "(progn (setq truncate-lines t) (goto-char 4300) (set-window-start nil 3995)
+                (set-window-new-pixel nil (/ (window-pixel-height) 2))
+                (split-window-internal nil (/ (window-pixel-height) 2) nil nil))",
+    )
+    .unwrap();
+    engine.layout_frame_rust(&mut ev, frame);
+    ev.eval_str("(progn (narrow-to-region 3700 3800) (select-window (next-window)))")
+        .unwrap();
+    engine.layout_frame_rust(&mut ev, frame);
+    let starts = ev
+        .eval_str("(+ (* 10000 (window-start)) (window-start (next-window)))")
+        .unwrap()
+        .as_fixnum()
+        .unwrap();
+    assert_eq!((starts / 10000, starts % 10000), (3700, 3700));
+}

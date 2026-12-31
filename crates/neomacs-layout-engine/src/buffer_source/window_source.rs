@@ -472,7 +472,11 @@ impl BufferWindowSourceRequest {
     }
 
     fn previous_viewport_point_relation(self) -> PreviousViewportPointRelation {
-        let Some(previous) = self.previous_viewport else {
+        // The rows that ended there began at the start that narrowing cut off,
+        // not at the one this pass begins with.
+        let start_was_cut_off = self.requested_window_start < self.accessible_start
+            || self.requested_window_start > self.accessible_end;
+        let Some(previous) = self.previous_viewport.filter(|_| !start_was_cut_off) else {
             return PreviousViewportPointRelation::Unknown;
         };
         let end = previous.visible_end_exclusive;

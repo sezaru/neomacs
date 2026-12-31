@@ -512,12 +512,10 @@ where
             .get(self.frame_id)?
             .find_window(self.window_id)?;
         let record = window.window_end_state()?.record()?;
-        let z = neovm_core::buffer::LispCharPos1::from_one_based_usize(
-            self.buffer
-                .layout_point_max_char_pos()
-                .get()
-                .saturating_add(1),
-        );
+        let z = evaluator
+            .buffer_manager()
+            .get(window.buffer_id()?)?
+            .z_lisp_char_pos();
         let end = crate::coords::lisp_char_pos_to_layout_i64(record.charpos_from_z(z));
         usize::try_from(end - self.resolved_window_start.get()).ok()
     }

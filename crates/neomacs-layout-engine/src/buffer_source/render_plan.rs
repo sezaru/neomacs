@@ -1114,10 +1114,20 @@ impl BufferSourceOutputSetup {
             neovm_core::window::geometry::CellOrigin::new(params.left_col, params.top_line),
             layout_box.regions(),
         );
+        // GNU counts the end from `Z`, which narrowing does not move.
+        let buffer_z = output.evaluator().buffer_manager().get(buffer_id).map_or(
+            source.accessible_end_position(),
+            |buffer| {
+                neovm_core::buffer::TextPositionAnchor::new(
+                    buffer.total_char_end_pos(),
+                    buffer.total_emacs_byte_end_pos(),
+                )
+            },
+        );
         let publish_request = BufferSourceRedisplayPublishRequest::new(
             self.begin_request.frame_id(),
             self.begin_request.window_id(),
-            source.accessible_end_position(),
+            buffer_z,
             self.position_publication,
         );
 

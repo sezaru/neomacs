@@ -6673,13 +6673,15 @@ impl LayoutEngine {
                         let window_start_lisp = crate::coords::layout_i64_char_pos_to_lisp_char_pos(
                             skip.retained_key.window_start,
                         );
-                        let buffer_z_lisp = crate::coords::layout_i64_char_pos_to_lisp_char_pos(
-                            skip.retained_key.buffer_size,
-                        );
                         let window_end_lisp = skip
                             .display_snapshot
                             .window_end_record
-                            .map(|record| record.charpos_from_z(buffer_z_lisp))
+                            .zip(
+                                evaluator
+                                    .buffer_manager()
+                                    .get(neovm_core::buffer::BufferId(skip.retained_key.buffer_id)),
+                            )
+                            .map(|(record, buffer)| record.charpos_from_z(buffer.z_lisp_char_pos()))
                             .unwrap_or(window_start_lisp);
                         crate::window_output::record_text_window_display_range(
                             self.frame_output.text_window_output_target(),
@@ -7822,10 +7824,10 @@ impl LayoutEngine {
                             let params = window_params_list
                                 .iter()
                                 .find(|params| params.window_id == target.0 as i64)?;
-                            let buffer_z = crate::coords::layout_i64_char_pos_to_lisp_char_pos(
-                                params.accessible_end_charpos().get(),
-                            );
-                            Some(record.charpos_from_z(buffer_z))
+                            let buffer = evaluator
+                                .buffer_manager()
+                                .get(neovm_core::buffer::BufferId(params.buffer_id))?;
+                            Some(record.charpos_from_z(buffer.z_lisp_char_pos()))
                         })
                         .unwrap_or_else(|| {
                             // A zero-area leaf has no matrix row to carry an end
@@ -12134,8 +12136,8 @@ impl LayoutEngine {
         let begv = buffer.emacs_byte_pos_to_char_pos_clamped(begv_byte);
         let zv_byte = buffer.point_max_emacs_byte_pos();
         let zv = buffer.point_max_char_pos();
-        let start_pos = CharPos0::new(params.window_start.max(0) as usize).clamp(begv, zv);
-        if start_pos <= begv {
+        let start_pos = CharPos0::new(params.window_start.max(0) as usize);
+        if start_pos <= begv || start_pos > zv {
             return None;
         }
         let start_byte = buffer.char_pos_to_emacs_byte_pos_clamped(start_pos);

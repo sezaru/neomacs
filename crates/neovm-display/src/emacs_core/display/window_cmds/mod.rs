@@ -3329,9 +3329,7 @@ fn current_buffer_z(
 ) -> LispCharPos1 {
     buffers
         .get(buffer_id)
-        .map(|buffer| {
-            LispCharPos1::from_one_based_usize(buffer.point_max_char_pos().get().saturating_add(1))
-        })
+        .map(|buffer| buffer.z_lisp_char_pos())
         .unwrap_or(fallback)
 }
 
@@ -5316,6 +5314,8 @@ pub(crate) fn split_window_internal_impl_in_state_with_normal(
     // sibling, not just the split target, and `window.el' has already staged
     // each sibling's share -- so the primitive must apply that plan instead of
     // computing a layout of its own.
+    frames.apply_staged_split_sizes(fid, new_wid, Some(request.size()), normal_size, direction);
+
     // The new window shows its buffer like any window that begins to show it:
     // at the buffer's point and last start, not at those of the old window.
     let display = buffers.get(buf_id).map(FreshWindowDisplay::of_buffer);
@@ -5326,8 +5326,6 @@ pub(crate) fn split_window_internal_impl_in_state_with_normal(
     {
         new_window.show_fresh(display);
     }
-
-    frames.apply_staged_split_sizes(fid, new_wid, Some(request.size()), normal_size, direction);
 
     // GNU allocates independent start/point/old-point markers for the new
     // live leaf.  `FrameManager::split_window` intentionally clears marker IDs

@@ -5714,9 +5714,7 @@ fn build_mode_line_percent_context<T: TargetPolicy>(
             // 0-indexed to match buffer begv/zv.
             ctx.window_start = window_start.to_char_pos().get();
             if let Some(buf) = context_buffer {
-                let buffer_z = LispCharPos1::from_one_based_usize(
-                    buf.point_max_char_pos().get().saturating_add(1),
-                );
+                let buffer_z = buf.z_lisp_char_pos();
                 ctx.window_end = window
                     .window_end_charpos(buffer_z)
                     .unwrap_or(buffer_z)
