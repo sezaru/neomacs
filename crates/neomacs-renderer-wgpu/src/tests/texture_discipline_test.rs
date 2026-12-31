@@ -61,8 +61,8 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
         ),
         (
             "src/glyph_atlas/pages.rs",
-            "Atlas pages are page_size square, fixed at atlas construction and \
-             independent of the window. They are counted as a page census \
+            "Atlas pages are square, at most page_size, which is fixed at atlas \
+             construction, and independent of the window. They are counted as a page census \
              under UnpooledTexture::GlyphAtlas, reported per frame from \
              WgpuGlyphAtlas::resident_bytes.",
         ),

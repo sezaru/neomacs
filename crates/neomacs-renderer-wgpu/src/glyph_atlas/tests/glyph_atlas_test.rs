@@ -1,9 +1,9 @@
 #[cfg(target_os = "linux")]
 use super::OutlinePolicy;
 use super::{
-    AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder, GlyphAtlasError, GlyphCoverageBlend,
-    GlyphKey, GlyphPixelKind, RasterizeResult, SampledSubGlyph, SingleCharGlyph, SubGlyph,
-    SubpixelBin, SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
+    AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder, GlyphAtlasConfig, GlyphAtlasError,
+    GlyphCoverageBlend, GlyphKey, GlyphPixelKind, PixelSize, RasterizeResult, SampledSubGlyph,
+    SingleCharGlyph, SubGlyph, SubpixelBin, SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
     frame_font_bindings_identity, glyph_font_identity, key_uses_default_font_metrics,
     normalize_subpixel_mask, rasterize_missing_glyph_box, resolved_glyph_stream_identity,
 };
@@ -2064,4 +2064,87 @@ fn macos_synthetic_styles_render_through_core_graphics() {
         ink(&upright)
     );
     assert_ne!(italic.data, upright.data, "a synthetic italic is sheared");
+}
+
+#[test]
+fn only_the_first_color_page_is_small() {
+    let config = GlyphAtlasConfig::default();
+    let emoji = PixelSize::new(64, 64).unwrap();
+    let banner = PixelSize::new(GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE, 64).unwrap();
+
+    assert_eq!(
+        config.color_page_size(0, emoji),
+        GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE
+    );
+    assert_eq!(config.color_page_size(1, emoji), config.page_size);
+    assert_eq!(
+        config.color_page_size(0, banner),
+        config.page_size,
+        "a glyph that does not fit in the small page gets one that holds it"
+    );
+
+    let tiny = GlyphAtlasConfig {
+        page_size: 256,
+        ..config
+    };
+    assert_eq!(tiny.color_page_size(0, emoji), 256);
+}
+
+#[test]
+fn a_full_first_color_page_is_followed_by_a_page_of_the_full_size() {
+    let Some((device, _, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    let before = atlas.resident_bytes();
+    let glyph = PixelSize::new(500, 500).unwrap();
+    let side = |atlas: &WgpuGlyphAtlas, id| {
+        let page = atlas.atlas_pages.color_page(id).expect("resident page");
+        assert_eq!(page.texture.width(), page.size);
+        page.size
+    };
+
+    let first = atlas
+        .allocate_color_with_eviction(glyph, &device)
+        .expect("first glyph");
+    assert_eq!(
+        side(&atlas, first.page_id),
+        GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE
+    );
+    assert_eq!(atlas.resident_bytes() - before, 4 << 20);
+
+    let mut last = first.page_id;
+    for _ in 0..4 {
+        last = atlas
+            .allocate_color_with_eviction(glyph, &device)
+            .expect("further glyphs")
+            .page_id;
+    }
+    assert_ne!(last, first.page_id);
+    assert_eq!(side(&atlas, last), GlyphAtlasConfig::DEFAULT_PAGE_SIZE);
+    assert_eq!(atlas.resident_bytes() - before, (4 + 16) << 20);
+}
+
+#[test]
+fn a_glyph_too_large_for_the_small_color_page_empties_a_full_one() {
+    let Some((device, _, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    let small = PixelSize::new(1000, 1000).unwrap();
+    let large = PixelSize::new(2000, 2000).unwrap();
+    let first = atlas
+        .allocate_color_with_eviction(small, &device)
+        .expect("small page")
+        .page_id;
+    for _ in 1..atlas.atlas_config.max_pages_per_material {
+        atlas
+            .allocate_color_with_eviction(large, &device)
+            .expect("full page");
+    }
+
+    atlas.advance_generation();
+    let page = atlas
+        .allocate_color_with_eviction(large, &device)
+        .expect("one of the full pages is emptied")
+        .page_id;
+    assert_ne!(page, first);
 }

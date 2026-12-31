@@ -3330,7 +3330,7 @@ impl WgpuGlyphAtlas {
 
         let victim =
             self.atlas_pages
-                .lru_unpinned_color()
+                .lru_unpinned_color(size)
                 .ok_or(GlyphAtlasError::AllPagesPinned {
                     material: GlyphMaterialKind::ColorRgba,
                 })?;
@@ -3463,7 +3463,7 @@ impl WgpuGlyphAtlas {
                     size.height(),
                     ColorRgba::BYTES_PER_PIXEL,
                 );
-                let uv = UvRect::from_content_rect(allocation.content_rect, page_size);
+                let uv = UvRect::from_content_rect(allocation.content_rect, page.size);
                 Ok(AnyAtlasEntry::Color(
                     AtlasEntry::new_with_sampling_and_blend(
                         page_id,

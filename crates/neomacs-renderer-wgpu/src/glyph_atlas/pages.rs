@@ -5,6 +5,7 @@ use super::types::*;
 
 pub(crate) struct AtlasPage<M: GlyphMaterial> {
     pub id: PageId<M>,
+    pub size: u32,
     pub texture: wgpu::Texture,
     pub linear_bind_group: wgpu::BindGroup,
     pub nearest_bind_group: wgpu::BindGroup,
@@ -60,15 +61,13 @@ impl GlyphAtlasPages {
     }
 
     pub fn resident_bytes(&self) -> u64 {
-        let page_bytes = |pages: usize, bytes_per_pixel: u32| -> u64 {
-            pages as u64
-                * u64::from(self.config.page_size)
-                * u64::from(self.config.page_size)
-                * u64::from(bytes_per_pixel)
-        };
-        page_bytes(self.alpha.len(), AlphaMask::BYTES_PER_PIXEL)
-            + page_bytes(self.subpixel.len(), SubpixelMask::BYTES_PER_PIXEL)
-            + page_bytes(self.color.len(), ColorRgba::BYTES_PER_PIXEL)
+        fn bytes<M: GlyphMaterial>(pages: &[AtlasPage<M>]) -> u64 {
+            pages
+                .iter()
+                .map(|page| u64::from(page.size).pow(2) * u64::from(M::BYTES_PER_PIXEL))
+                .sum()
+        }
+        bytes(&self.alpha) + bytes(&self.subpixel) + bytes(&self.color)
     }
 
     fn create_page_texture(
@@ -169,6 +168,7 @@ impl GlyphAtlasPages {
         let allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
         self.alpha.push(AtlasPage {
             id,
+            size: self.config.page_size,
             texture,
             linear_bind_group,
             nearest_bind_group,
@@ -238,6 +238,7 @@ impl GlyphAtlasPages {
         let allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
         self.subpixel.push(AtlasPage {
             id,
+            size: self.config.page_size,
             texture,
             linear_bind_group,
             nearest_bind_group,
@@ -283,11 +284,12 @@ impl GlyphAtlasPages {
         if self.color.len() >= self.config.max_pages_per_material {
             return None;
         }
+        let page_size = self.config.color_page_size(self.color.len(), size);
         let id = PageId::new(self.next_page_id_raw());
         let (texture, view) = Self::create_page_texture(
             device,
             ColorRgba::TEXTURE_FORMAT,
-            self.config.page_size,
+            page_size,
             "Atlas Color Page",
         );
         let linear_bind_group = Self::create_bind_group(
@@ -304,9 +306,10 @@ impl GlyphAtlasPages {
             &view,
             "Atlas Color Page Nearest Bind Group",
         );
-        let allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
+        let allocator = ShelfAllocator::new(page_size, self.config.padding);
         self.color.push(AtlasPage {
             id,
+            size: page_size,
             texture,
             linear_bind_group,
             nearest_bind_group,
@@ -388,11 +391,12 @@ impl GlyphAtlasPages {
             .map(|(i, _)| i)
     }
 
-    pub fn lru_unpinned_color(&self) -> Option<usize> {
+    /// The page to empty for a glyph of SIZE.
+    pub fn lru_unpinned_color(&self, size: PixelSize) -> Option<usize> {
         self.color
             .iter()
             .enumerate()
-            .filter(|(_, p)| !p.pinned_this_frame)
+            .filter(|(_, p)| !p.pinned_this_frame && self.config.fits_page(p.size, size))
             .min_by_key(|(_, p)| p.last_used_frame)
             .map(|(i, _)| i)
     }
@@ -404,7 +408,7 @@ impl GlyphAtlasPages {
     ) -> Option<(PageId<AlphaMask>, u32)> {
         let page = self.alpha.get_mut(index)?;
         page.generation = page.generation.wrapping_add(1);
-        page.allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
+        page.allocator = ShelfAllocator::new(page.size, self.config.padding);
         page.pinned_this_frame = true;
         page.last_used_frame = frame;
         Some((page.id, page.generation))
@@ -417,7 +421,7 @@ impl GlyphAtlasPages {
     ) -> Option<(PageId<SubpixelMask>, u32)> {
         let page = self.subpixel.get_mut(index)?;
         page.generation = page.generation.wrapping_add(1);
-        page.allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
+        page.allocator = ShelfAllocator::new(page.size, self.config.padding);
         page.pinned_this_frame = true;
         page.last_used_frame = frame;
         Some((page.id, page.generation))
@@ -430,7 +434,7 @@ impl GlyphAtlasPages {
     ) -> Option<(PageId<ColorRgba>, u32)> {
         let page = self.color.get_mut(index)?;
         page.generation = page.generation.wrapping_add(1);
-        page.allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
+        page.allocator = ShelfAllocator::new(page.size, self.config.padding);
         page.pinned_this_frame = true;
         page.last_used_frame = frame;
         Some((page.id, page.generation))

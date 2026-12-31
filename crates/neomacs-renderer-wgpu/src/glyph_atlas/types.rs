@@ -654,6 +654,9 @@ pub struct GlyphAtlasConfig {
 
 impl GlyphAtlasConfig {
     pub const DEFAULT_PAGE_SIZE: u32 = 2048;
+    /// A color page of the full size takes 16 MB, and most sessions show a
+    /// handful of emoji. This one takes 4 MB and holds several hundred.
+    pub const FIRST_COLOR_PAGE_SIZE: u32 = 1024;
     pub const DEFAULT_PADDING: u32 = 1;
     pub const DEFAULT_MAX_PAGES: usize = 8;
 
@@ -670,8 +673,22 @@ impl GlyphAtlasConfig {
     }
 
     pub fn can_fit(self, size: PixelSize) -> bool {
-        let max_content = self.max_content_size();
+        self.fits_page(self.page_size, size)
+    }
+
+    pub fn fits_page(self, page_size: u32, size: PixelSize) -> bool {
+        let max_content = page_size.saturating_sub(2 * self.padding);
         size.width() <= max_content && size.height() <= max_content
+    }
+
+    /// The size of a new color page for a glyph of SIZE.
+    pub fn color_page_size(self, resident_pages: usize, size: PixelSize) -> u32 {
+        let first = Self::FIRST_COLOR_PAGE_SIZE.min(self.page_size);
+        if resident_pages == 0 && self.fits_page(first, size) {
+            first
+        } else {
+            self.page_size
+        }
     }
 }
 
