@@ -34,14 +34,14 @@ fn every_context_offset_is_mains() {
     // frame-input growth, less 16 for the CommandLoop::prefix_arg removal
     // recorded below, plus 8 for the GcRuntimeSettingsCache growth recorded
     // below, less 16 for the redisplay-signature epoch removal recorded
-    // below); MatchData is 232 bytes in
-    // debug and 224 in release, so every later field moves by that word in a
+    // below); MatchData is 224 bytes in
+    // debug and 216 in release, so every later field moves by that word in a
     // debug build. Pinning the size of MatchData makes a future layout change
     // fail here instead of being absorbed by the offset adjustment.
     #[cfg(debug_assertions)]
-    assert_eq!(size_of::<MatchData>(), 232, "MatchData size (debug)");
+    assert_eq!(size_of::<MatchData>(), 224, "MatchData size (debug)");
     #[cfg(not(debug_assertions))]
-    assert_eq!(size_of::<MatchData>(), 224, "MatchData size (release)");
+    assert_eq!(size_of::<MatchData>(), 216, "MatchData size (release)");
     // These inline owners retain test-only state. Pin every owner and each
     // extra independently: subtracting a measured owner size would silently
     // accept future production or instrumentation growth. The release table
@@ -226,9 +226,14 @@ fn every_context_offset_is_mains() {
     // compared with, the buttons of a wheel that turns sideways and an optional
     // count of macro iterations add another 152 bytes.
     const COMMAND_LOOP_GROWTH: usize = 1328 - 1136;
+    // A string header has no word for spare bytes. Five fields hold one string
+    // each: `current_message`, `command_loop`, `last_redisplay_signature`,
+    // `match_data` and `kmacro`.
+    const STRING_CAPACITY_WORD: usize = 8;
+    const STRING_FIELDS: [usize; 5] = [16, 464, 2512, 2800, 3928];
     assert_eq!(
         size_of::<crate::emacs_core::eval::data::command_loop::CommandLoop>(),
-        1328,
+        1328 - STRING_CAPACITY_WORD,
         "CommandLoop size"
     );
     // #1211 replaces `automatic_retired_processes: Option<Vec<ProcessId>>`
@@ -266,7 +271,8 @@ fn every_context_offset_is_mains() {
             + RECLAIM_PARTICIPANT_EXTRA
             + KEY_READER_SCOPES_EXTRA
             + GRAPHICAL_ESTABLISHER_EXTRA
-            - FORM_HEAD_CACHE_REDUCTION,
+            - FORM_HEAD_CACHE_REDUCTION
+            - STRING_FIELDS.len() * STRING_CAPACITY_WORD,
         "Context size (debug with test instrumentation)"
     );
     #[cfg(not(debug_assertions))]
@@ -280,7 +286,8 @@ fn every_context_offset_is_mains() {
             + RECLAIM_PARTICIPANT_EXTRA
             + KEY_READER_SCOPES_EXTRA
             + GRAPHICAL_ESTABLISHER_EXTRA
-            - FORM_HEAD_CACHE_REDUCTION,
+            - FORM_HEAD_CACHE_REDUCTION
+            - STRING_FIELDS.len() * STRING_CAPACITY_WORD,
         "Context size (release with test instrumentation)"
     );
     let table: &[(usize, usize, &str)] = &[
@@ -925,7 +932,7 @@ fn every_context_offset_is_mains() {
     // use the table's production coordinates, never actual shifted offsets.
     // WorldSlot reserves its T's full size, so inline owner instrumentation
     // shifts exactly the later fields, while every production pin stays fixed.
-    let debug_extra = size_of::<MatchData>() - 224;
+    let debug_extra = size_of::<MatchData>() - 216;
     let adjusted = |pinned: usize| {
         pinned
             - if pinned > 5880 {
@@ -938,6 +945,7 @@ fn every_context_offset_is_mains() {
             } else {
                 0
             }
+            - STRING_FIELDS.iter().filter(|field| pinned > **field).count() * STRING_CAPACITY_WORD
             // `command_loop` sits at 464; every later pin moves with it.
             // `automatic_ephemerons` follows the last pinned field, so its
             // reduction shows only in the totals above.

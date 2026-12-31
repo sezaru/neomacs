@@ -620,7 +620,7 @@ pub(crate) struct RedisplaySignature {
     compositor_pixel_scroll: bool,
     /// Presence tag for `active_minibuffer_window` (packed into the bool
     /// padding alongside `compositor_pixel_scroll` so `other_visible_frames`
-    /// keeps `Option<RedisplaySignature>` at its exact 288-byte footprint and
+    /// keeps `Option<RedisplaySignature>` at its exact 280-byte footprint and
     /// shifts zero `Context` offsets).
     has_active_minibuffer_window: bool,
     input_checkpoint: Vec<neomacs_display_protocol::input_progress::InputCheckpoint>,
@@ -642,7 +642,7 @@ pub(crate) struct RedisplaySignature {
 }
 
 #[cfg(target_pointer_width = "64")]
-static_assertions::const_assert_eq!(std::mem::size_of::<Option<RedisplaySignature>>(), 288);
+static_assertions::const_assert_eq!(std::mem::size_of::<Option<RedisplaySignature>>(), 280);
 
 /// Revision of GNU's frame menu-bar rebuild boundary.
 ///

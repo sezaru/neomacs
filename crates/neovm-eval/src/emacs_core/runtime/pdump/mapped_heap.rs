@@ -74,7 +74,6 @@ struct RawStringObj {
     size_byte: i64,
     intervals: usize,
     data: usize,
-    storage: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1561,7 +1560,6 @@ impl MappedHeapBuilder {
             size_byte,
             intervals: 0,
             data: data_word,
-            storage: 0,
         };
         self.write_bytes(offset, bytemuck::bytes_of(&raw));
     }

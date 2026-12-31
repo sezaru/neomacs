@@ -80,7 +80,7 @@ pub(super) trait PagedObject: Sized {
 // A size that grows here grows every slot of its class: put a field only few
 // objects use behind a pointer instead.
 const _: () = assert!(size_of::<FloatObj>() == 24, "FloatObj must stay 24 bytes");
-const _: () = assert!(size_of::<StringObj>() <= 56, "StringObj grew");
+const _: () = assert!(size_of::<StringObj>() <= 48, "StringObj grew");
 const _: () = assert!(
     size_of::<VectorObj>() <= 48,
     "VectorObj grew: the niche packing of LispValueVec (24 bytes) broke",

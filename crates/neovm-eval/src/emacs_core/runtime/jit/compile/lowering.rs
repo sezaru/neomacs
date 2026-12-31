@@ -1303,18 +1303,18 @@ fn emit_inline_string_aset(
     // gate: a marked owner refuses to the setter, which journals it.
     let observed =
         super::jit_gen0_collection_journal_on() && !super::jit_gen0_collection_journal_eager();
-    // Capacity is ordinary exclusive payload state, exactly as in OFF.
-    let capacity = fb.ins().load(
+    let ownership = fb.ins().load(
         types::I64,
         flags,
         object,
-        (base + LispString::JIT_STORAGE_CAPACITY_OFFSET) as i32,
+        (base + LispString::JIT_OWNED_WORD_OFFSET) as i32,
     );
     let i = sshr_imm_p(fb, index, FIXNUM_SHIFT as i64);
     let code = sshr_imm_p(fb, value, FIXNUM_SHIFT as i64);
     // Unsigned: a negative index or code is out of range too.
     let in_range = fb.ins().icmp(IntCC::UnsignedLessThan, i, size);
-    let owned = icmp_imm_p(fb, IntCC::NotEqual, capacity, 0);
+    let owned = band_imm_p(fb, ownership, LispString::JIT_OWNED_BIT as i64);
+    let owned = icmp_imm_p(fb, IntCC::NotEqual, owned, 0);
     let store = if observed {
         let basic_ok = fb.ins().band(in_range, owned);
         emit_observed_string_aset_admission(

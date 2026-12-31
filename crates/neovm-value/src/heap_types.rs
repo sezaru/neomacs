@@ -107,6 +107,10 @@ pub struct LispString {
     /// means no interval tree; null is also what a raw mapped string object
     /// contains before load installs Neomacs sidecars.
     ///
+    /// The lowest bit ([`Self::JIT_OWNED_BIT`]) says that `data` belongs to
+    /// this string: a boxed slice of `sbytes() + 1` bytes, the last one the
+    /// NUL. Clear means borrowed mapped/static bytes.
+    ///
     /// CONCURRENT GC (interval-free string claiming): retyped from
     /// `Option<Box<TextPropertyTable>>` to a raw atomic pointer — same size,
     /// same null niche, same `#[repr(C)]` offset, and the mapped pdump image
@@ -124,12 +128,9 @@ pub struct LispString {
     /// Direct string byte pointer, like GNU's `Lisp_String.u.s.data`.
     ///
     data: *const u8,
-    /// Capacity of allocator-owned storage, including the trailing NUL. Zero
-    /// denotes borrowed mapped/static bytes. The logical length comes from
-    /// `size`/`size_byte`, so this one word is enough to reconstruct the Vec
-    /// for mutation or drop without a separately allocated storage sidecar.
-    storage_capacity: usize,
 }
+
+const _: () = assert!(std::mem::align_of::<TextPropertyTable>() > LispString::JIT_OWNED_BIT);
 
 const SIZE_BYTE_UNIBYTE_NORMAL: i64 = -1;
 const SIZE_BYTE_UNIBYTE_RODATA: i64 = -2;
@@ -355,6 +356,9 @@ static_assertions::assert_impl_all!(GnuStringCharPosError: Send, Sync);
 const _: () = assert!(std::mem::size_of::<GnuStringCharPos>() == std::mem::size_of::<i64>());
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
+/// The string's bytes, without the NUL, on loan as a growable buffer. Ending
+/// the loan, by unwinding too, gives the buffer back with its NUL and
+/// recounts the characters.
 struct OwnedStringDataGuard<'a> {
     string: &'a mut LispString,
     data: ManuallyDrop<Vec<u8>>,
@@ -376,8 +380,11 @@ impl DerefMut for OwnedStringDataGuard<'_> {
 
 impl Drop for OwnedStringDataGuard<'_> {
     fn drop(&mut self) {
-        self.string.data = self.data.as_ptr();
-        self.string.storage_capacity = self.data.capacity();
+        // SAFETY: the guard is going away, so the buffer is taken once.
+        let payload = unsafe { ManuallyDrop::take(&mut self.data) };
+        let byte_len = payload.len();
+        self.string.data = LispString::leak_payload(payload);
+        self.string.recompute_size(byte_len);
     }
 }
 
@@ -403,7 +410,7 @@ impl LispString {
     // character is one stored byte when the string is unibyte (`size_byte <
     // 0`) or multibyte with `size_byte == size` (all ASCII, see
     // [`LispString::has_one_byte_characters`]), and a byte may be stored in
-    // place only into owned storage (`storage_capacity != 0`) of a normally
+    // place only into owned storage ([`Self::JIT_OWNED_BIT`]) of a normally
     // allocated unibyte string or an all-ASCII multibyte one.
 
     /// Offset of the encoded character count word: `schars` plus the count
@@ -420,10 +427,12 @@ impl LispString {
     /// Offset of the byte pointer.
     #[doc(hidden)]
     pub const JIT_DATA_OFFSET: usize = std::mem::offset_of!(LispString, data);
-    /// Offset of the owned-storage capacity (zero for borrowed bytes).
+    /// Offset of the property table word, whose [`Self::JIT_OWNED_BIT`] is
+    /// set when the bytes belong to the string.
     #[doc(hidden)]
-    pub const JIT_STORAGE_CAPACITY_OFFSET: usize =
-        std::mem::offset_of!(LispString, storage_capacity);
+    pub const JIT_OWNED_WORD_OFFSET: usize = std::mem::offset_of!(LispString, intervals);
+    #[doc(hidden)]
+    pub const JIT_OWNED_BIT: usize = 1;
     /// `size_byte` of a normally allocated unibyte string (GNU's `-1`).
     #[doc(hidden)]
     pub const JIT_SIZE_BYTE_UNIBYTE: i64 = SIZE_BYTE_UNIBYTE_NORMAL;
@@ -503,42 +512,86 @@ impl LispString {
         payload
     }
 
-    /// Append the NUL every owned payload carries. A producer that sized its
-    /// buffer exactly (most do: `to_vec`, `with_capacity(len)`, an encoder's
-    /// output) leaves no room for it, and a plain `push` would then double
-    /// the capacity -- a fresh allocation and a copy of the whole payload.
-    /// Growing by exactly one byte usually stays inside the allocation's
-    /// size class, where the allocator extends it in place.
+    /// Append the NUL every owned payload carries and give up exactly that
+    /// many bytes. A producer that sized its buffer exactly (most do:
+    /// `to_vec`, `with_capacity(len)`, an encoder's output) leaves no room for
+    /// the NUL, and a plain `push` would then double the capacity -- a fresh
+    /// allocation and a copy of the whole payload. Growing by one byte, or
+    /// giving back the spare ones, usually stays inside the allocation's size
+    /// class, where the allocator does it in place.
     #[inline]
-    fn push_terminator(payload: &mut Vec<u8>) {
+    fn leak_payload(mut payload: Vec<u8>) -> *const u8 {
         if payload.len() == payload.capacity() {
             payload.reserve_exact(1);
         }
         payload.push(0);
+        Box::into_raw(payload.into_boxed_slice()).cast::<u8>()
     }
 
-    fn from_owned_payload(mut payload: Vec<u8>, size: usize, size_byte: i64) -> Self {
+    /// Release a payload of `len` bytes, NUL included.
+    ///
+    /// # Safety
+    /// `data` came from [`Self::leak_payload`] with that length and nothing
+    /// uses it any more.
+    #[inline]
+    unsafe fn free_payload(data: *const u8, len: usize) {
+        let payload = std::ptr::slice_from_raw_parts_mut(data.cast_mut(), len);
+        // SAFETY: the caller owns the leaked box.
+        drop(unsafe { Box::from_raw(payload) });
+    }
+
+    /// The property table word of a string without properties.
+    #[inline]
+    fn untabled(owned: bool) -> AtomicPtr<TextPropertyTable> {
+        let word = if owned { Self::JIT_OWNED_BIT } else { 0 };
+        AtomicPtr::new(std::ptr::without_provenance_mut(word))
+    }
+
+    /// Whether `data` belongs to this string.
+    #[inline]
+    pub(crate) fn has_owned_storage(&self) -> bool {
+        self.intervals.load(Ordering::Relaxed).addr() & Self::JIT_OWNED_BIT != 0
+    }
+
+    /// Replace the property table pointer, keeping the owned bit. Returns the
+    /// old one. Only the mutator writes the word.
+    #[inline]
+    fn replace_table(&mut self, table: *mut TextPropertyTable) -> *mut TextPropertyTable {
+        let old = self.intervals.load(Ordering::Acquire);
+        let owned = old.addr() & Self::JIT_OWNED_BIT;
+        self.intervals
+            .store(table.map_addr(|addr| addr | owned), Ordering::Release);
+        old.map_addr(|addr| addr & !Self::JIT_OWNED_BIT)
+    }
+
+    /// Say whether `data` belongs to this string, keeping the table pointer.
+    #[inline]
+    fn set_owned_storage(&mut self, owned: bool) {
+        let bit = usize::from(owned) * Self::JIT_OWNED_BIT;
+        let word = self.intervals.load(Ordering::Acquire);
+        self.intervals.store(
+            word.map_addr(|addr| (addr & !Self::JIT_OWNED_BIT) | bit),
+            Ordering::Release,
+        );
+    }
+
+    fn from_owned_payload(payload: Vec<u8>, size: usize, size_byte: i64) -> Self {
         let size_byte = Self::normalize_size_byte(size_byte, false);
         Self::assert_valid_size_byte(size_byte);
         Self::assert_unibyte_count_has_no_proof(size, size_byte);
         // Release builds must refuse a header that names more bytes than the
         // allocation. A debug-only check let `from_dump` publish that header,
-        // and the owned destructor then rebuilt the Vec with `len > capacity`.
+        // and the owned destructor then freed more bytes than were allocated.
         assert_eq!(
             payload.len(),
             Self::payload_len_for(size, size_byte),
             "LispString storage length must match GNU size/size_byte fields"
         );
-        Self::push_terminator(&mut payload);
-        let data = payload.as_ptr();
-        let storage_capacity = payload.capacity();
-        std::mem::forget(payload);
         Self {
             size,
             size_byte,
-            intervals: AtomicPtr::new(std::ptr::null_mut()),
-            data,
-            storage_capacity,
+            intervals: Self::untabled(true),
+            data: Self::leak_payload(payload),
         }
     }
 
@@ -558,43 +611,43 @@ impl LispString {
         Self {
             size,
             size_byte,
-            intervals: AtomicPtr::new(std::ptr::null_mut()),
+            intervals: Self::untabled(false),
             data: ptr,
-            storage_capacity: 0,
         }
     }
 
     fn release_owned_storage(&mut self) {
-        if self.storage_capacity == 0 {
+        if !self.has_owned_storage() {
             return;
         }
-        let len = self.sbytes() + 1;
-        let capacity = self.storage_capacity;
-        debug_assert!(capacity >= len);
-        drop(unsafe { Vec::from_raw_parts(self.data as *mut u8, len, capacity) });
+        // SAFETY: owned storage is a leaked payload of `sbytes() + 1` bytes.
+        unsafe { Self::free_payload(self.data, self.sbytes() + 1) };
         self.data = std::ptr::null();
-        self.storage_capacity = 0;
+        self.set_owned_storage(false);
     }
 
-    fn replace_owned_payload(&mut self, mut payload: Vec<u8>) {
+    /// Install a payload of the same length.
+    fn replace_owned_payload(&mut self, payload: Vec<u8>) {
+        assert_eq!(payload.len(), self.sbytes());
+        self.install_owned_payload(payload);
+    }
+
+    /// Install a payload; the caller sets the size when it has another length.
+    fn install_owned_payload(&mut self, payload: Vec<u8>) {
         // Finish allocating the replacement before detaching the current payload.
-        Self::push_terminator(&mut payload);
-        let old_data = self.data;
-        let old_len = self.sbytes() + 1;
-        let old_capacity = self.storage_capacity;
-        self.data = payload.as_ptr();
-        self.storage_capacity = payload.capacity();
-        std::mem::forget(payload);
-        if old_capacity != 0 {
-            // SAFETY: the old payload is a separate owned Vec allocation whose
-            // original length and capacity were saved before replacement. The
-            // exclusive string borrow prevents another payload owner.
-            drop(unsafe { Vec::from_raw_parts(old_data as *mut u8, old_len, old_capacity) });
+        let data = Self::leak_payload(payload);
+        let old_data = std::mem::replace(&mut self.data, data);
+        if self.has_owned_storage() {
+            // SAFETY: the old payload is a separate allocation, the size still
+            // is that of its contents, and the exclusive string borrow prevents
+            // another owner.
+            unsafe { Self::free_payload(old_data, self.sbytes() + 1) };
         }
+        self.set_owned_storage(true);
     }
 
     fn ensure_owned(&mut self) {
-        if self.storage_capacity != 0 {
+        if self.has_owned_storage() {
             return;
         }
         let payload = Self::copy_payload(self.as_bytes());
@@ -604,19 +657,20 @@ impl LispString {
     /// Materialize borrowed bytes for a published mutation. The caller owns
     /// allocation accounting; detached builders continue to use ensure_owned.
     pub(crate) fn materialize_owned_storage(&mut self) -> usize {
-        if self.storage_capacity != 0 {
+        if self.has_owned_storage() {
             return 0;
         }
         self.ensure_owned();
-        self.storage_capacity
+        self.owned_capacity()
     }
 
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     fn owned_data_guard(&mut self) -> OwnedStringDataGuard<'_> {
         self.ensure_owned();
-        let len = self.sbytes() + 1;
-        let capacity = self.storage_capacity;
-        let data = unsafe { Vec::from_raw_parts(self.data as *mut u8, len, capacity) };
+        let len = self.sbytes();
+        // SAFETY: owned storage is a leaked payload of `len + 1` bytes; the
+        // guard gives it back before anything else can use the string.
+        let data = unsafe { Vec::from_raw_parts(self.data.cast_mut(), len, len + 1) };
         OwnedStringDataGuard {
             string: self,
             data: ManuallyDrop::new(data),
@@ -645,7 +699,7 @@ impl LispString {
         if !crate::tagged::gc::concurrent_mark_active() {
             return;
         }
-        let ptr = self.intervals.load(Ordering::Acquire);
+        let ptr = self.intervals_ptr();
         if ptr.is_null() {
             return;
         }
@@ -659,13 +713,13 @@ impl LispString {
     fn ensure_intervals(&mut self) -> &mut TextPropertyTable {
         // Barrier BEFORE the mutation the returned `&mut` enables.
         self.note_interval_preimage_for_satb();
-        let mut ptr = self.intervals.load(Ordering::Acquire);
+        let mut ptr = self.intervals_ptr();
         if ptr.is_null() {
             ptr = Box::into_raw(Box::new(TextPropertyTable::new()));
             // Release-publish the fully-constructed (empty) table: the
             // concurrent GC thread's raw word load must never observe the
             // pointer before the table's memory is initialized.
-            self.intervals.store(ptr, Ordering::Release);
+            self.replace_table(ptr);
         }
         // Safety: `ptr` is this string's live, uniquely-owned table (`&mut
         // self` excludes other mutator references; the GC thread never
@@ -875,7 +929,7 @@ impl LispString {
         // SAFETY: `lookup_static_rodata` returns a NUL-terminated static slice of `len` bytes.
         unsafe { self.validate_storage_install(ptr, len)? };
         self.data = ptr;
-        self.storage_capacity = 0;
+        self.set_owned_storage(false);
         Ok(())
     }
 
@@ -899,7 +953,7 @@ impl LispString {
         // SAFETY: `lookup_static_rodata` returns a NUL-terminated static slice of `len` bytes.
         unsafe { self.validate_storage_install(ptr, len)? };
         self.data = ptr;
-        self.storage_capacity = 0;
+        self.set_owned_storage(false);
         Ok(())
     }
 
@@ -1127,7 +1181,9 @@ impl LispString {
     /// dereference.
     #[inline]
     pub(crate) fn intervals_ptr(&self) -> *mut TextPropertyTable {
-        self.intervals.load(Ordering::Acquire)
+        self.intervals
+            .load(Ordering::Acquire)
+            .map_addr(|addr| addr & !Self::JIT_OWNED_BIT)
     }
 
     /// Text-property interval tree attached to this string, like GNU's
@@ -1141,7 +1197,7 @@ impl LispString {
     /// `intervals_ptr`; a dereference here on the GC thread is a
     /// use-after-free).
     pub fn intervals(&self) -> TextPropertiesRef<'_> {
-        let ptr = self.intervals.load(Ordering::Acquire);
+        let ptr = self.intervals_ptr();
         if ptr.is_null() {
             EmptyTextProperties::new().view()
         } else {
@@ -1154,7 +1210,7 @@ impl LispString {
     }
 
     pub fn has_intervals(&self) -> bool {
-        !self.intervals.load(Ordering::Acquire).is_null()
+        !self.intervals_ptr().is_null()
     }
 
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -1164,9 +1220,9 @@ impl LispString {
         // cycle, so this log is the only thing keeping the dropped children
         // of a mid-mark clear alive.
         self.note_interval_preimage_for_satb();
-        let ptr = self.intervals.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        let ptr = self.replace_table(std::ptr::null_mut());
         if !ptr.is_null() {
-            // Safety: the swap took the unique owning pointer. The concurrent
+            // Safety: this took the unique owning pointer. The concurrent
             // GC thread may still read the STALE non-null word this cycle but
             // never dereferences it (a spurious defer at worst).
             drop(unsafe { Box::from_raw(ptr) });
@@ -1180,7 +1236,7 @@ impl LispString {
     /// eliminated as dead stores. Borrowed dump and static storage is untouched.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     fn erase_owned_payload(&mut self) {
-        if self.storage_capacity == 0 {
+        if !self.has_owned_storage() {
             return;
         }
         let len = self.sbytes() + 1;
@@ -1238,8 +1294,7 @@ impl LispString {
         let mut allocated = 0;
         self.clear_intervals();
         if len != 0 || self.is_multibyte() {
-            if self.storage_capacity != 0
-                && (len <= CLEAR_STRING_RETAIN_BYTES || self.is_immovable())
+            if self.has_owned_storage() && (len <= CLEAR_STRING_RETAIN_BYTES || self.is_immovable())
             {
                 self.erase_owned_payload();
             } else {
@@ -1250,7 +1305,7 @@ impl LispString {
                 replacement.truncate(len);
                 self.erase_owned_payload();
                 self.replace_owned_payload(replacement);
-                allocated = self.storage_capacity;
+                allocated = self.owned_capacity();
             }
             self.size = len;
             self.size_byte = SIZE_BYTE_UNIBYTE_NORMAL;
@@ -1282,7 +1337,7 @@ impl LispString {
         if self.has_intervals() {
             *self.intervals_mut() = table;
         } else {
-            *self.intervals.get_mut() = Box::into_raw(Box::new(table));
+            self.replace_table(Box::into_raw(Box::new(table)));
         }
         self
     }
@@ -1352,13 +1407,16 @@ impl LispString {
         GnuStringCharPos::new(char_pos)
     }
 
-    /// Heap bytes reserved by an owned byte backing, including capacity for
-    /// GNU's trailing NUL. Mapped/static strings reserve no allocator-backed
-    /// payload bytes in this process; their bytes belong to the pdump mapping
+    /// Heap bytes of an owned byte backing, including GNU's trailing NUL.
+    /// Mapped/static strings own none; their bytes belong to the pdump mapping
     /// or executable image instead.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn owned_capacity(&self) -> usize {
-        self.storage_capacity
+        if self.has_owned_storage() {
+            self.sbytes() + 1
+        } else {
+            0
+        }
     }
 
     /// Copy the identity of a published owned allocation for GC charging.
@@ -1367,11 +1425,8 @@ impl LispString {
     /// uses the shared empty-slice pointer. Borrowed bytes own no allocation.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn owned_storage_identity(&self) -> Option<(usize, usize)> {
-        (self.storage_capacity != 0).then_some((self.data as usize, self.storage_capacity))
-    }
-
-    pub(crate) fn has_owned_storage(&self) -> bool {
-        self.storage_capacity != 0
+        self.has_owned_storage()
+            .then(|| (self.data as usize, self.owned_capacity()))
     }
 
     #[doc(hidden)]
@@ -1431,21 +1486,7 @@ impl LispString {
         if self.is_rodata() {
             self.size_byte = SIZE_BYTE_UNIBYTE_NORMAL;
         }
-        let (result, byte_len) = {
-            let mut data = self.owned_data_guard();
-            debug_assert_eq!(
-                data.last().copied(),
-                Some(0),
-                "owned LispString storage must include trailing NUL"
-            );
-            data.pop();
-            let result = f(&mut data);
-            let byte_len = data.len();
-            data.push(0);
-            (result, byte_len)
-        };
-        self.recompute_size(byte_len);
-        result
+        f(&mut self.owned_data_guard())
     }
 
     /// Recompute cached `size` (and `size_byte`) from the current data.
@@ -1620,7 +1661,7 @@ impl LispString {
     /// multibyte/unibyte flag.
     pub fn set_from_str(&mut self, s: &str) {
         let was_rodata = self.is_rodata();
-        self.replace_owned_payload(Self::copy_payload(s.as_bytes()));
+        self.install_owned_payload(Self::copy_payload(s.as_bytes()));
         if was_rodata {
             self.size_byte = SIZE_BYTE_UNIBYTE_NORMAL;
         }
@@ -1636,7 +1677,7 @@ impl LispString {
 
 impl LispString {
     /// Cheap alias of a string whose bytes are BORROWED (mapped pdump image /
-    /// static rodata, `storage_capacity == 0`) and interval-free: copies the
+    /// static rodata) and interval-free: copies the
     /// header words and shares the byte pointer — no allocation, no byte
     /// copy, and dropping the alias frees nothing. `None` for allocator-owned
     /// or interval-carrying strings (use `clone`).
@@ -1647,15 +1688,14 @@ impl LispString {
     /// on).
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn borrowed_alias(&self) -> Option<LispString> {
-        if self.storage_capacity != 0 || self.has_intervals() {
+        if self.has_owned_storage() || self.has_intervals() {
             return None;
         }
         Some(LispString {
             size: self.size,
             size_byte: self.size_byte,
-            intervals: AtomicPtr::new(std::ptr::null_mut()),
+            intervals: Self::untabled(false),
             data: self.data,
-            storage_capacity: 0,
         })
     }
 }
@@ -1673,7 +1713,7 @@ impl Clone for LispString {
             self.size,
             self.size_byte,
         );
-        cloned.intervals = AtomicPtr::new(intervals);
+        cloned.replace_table(intervals);
         cloned
     }
 }
@@ -1692,10 +1732,7 @@ impl crate::gc_trace::GcTrace for LispString {
 
 impl Drop for LispString {
     fn drop(&mut self) {
-        // `&mut self` during drop: no concurrent GC read can be in flight for
-        // a string being freed (sweeps never overlap a concurrent mark), so
-        // `get_mut` needs no atomics.
-        let ptr = *self.intervals.get_mut();
+        let ptr = self.intervals_ptr();
         if !ptr.is_null() {
             // Safety: unique owner of a table created by `Box::into_raw` in
             // `ensure_intervals`/`clone`.
@@ -1716,7 +1753,7 @@ impl Drop for LispString {
         //
         // `release_owned_storage` above only nulls a string that OWNED its
         // bytes; a borrowed / mapped / static-rodata payload
-        // (`storage_capacity == 0`) returns early, which left a swept pdump
+        // returns early, which left a swept pdump
         // string byte-identical to a live one and a stale borrow of it
         // silently readable.  Null it unconditionally, as GNU does.
         self.data = std::ptr::null();
@@ -2282,7 +2319,7 @@ impl LispString {
     }
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn storage_capacity(&self) -> usize {
-        self.storage_capacity
+        self.owned_capacity()
     }
 }
 

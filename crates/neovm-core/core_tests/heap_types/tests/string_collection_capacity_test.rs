@@ -25,17 +25,12 @@ fn assert_owned_string(owner: TaggedValue) {
     assert!(object.header.collection_observed());
     assert!(neovm_value::test_support::heap_types_lisp_string_has_owned_storage(&object.data));
     assert_eq!(object.data.storage_capacity(), object.data.owned_capacity());
-    assert!(object.data.owned_capacity() >= object.data.sbytes() + 1);
+    assert_eq!(object.data.owned_capacity(), object.data.sbytes() + 1);
     assert!(object.data.has_trailing_nul());
 }
 
 #[test]
-fn string_owner_observation_preserves_plain_capacity_and_layout() {
-    #[cfg(target_pointer_width = "64")]
-    {
-        assert_eq!(LispString::JIT_STORAGE_CAPACITY_OFFSET, 32);
-        assert_eq!(std::mem::size_of::<LispString>(), 40);
-    }
+fn string_owner_observation_preserves_plain_capacity() {
     let payload = LispString::from_unibyte(b"abc".to_vec());
     let capacity = payload.owned_capacity();
     let (_heap, owner) = string_owner(payload);
@@ -168,4 +163,64 @@ fn string_shared_observers_publish_header_without_touching_capacity() {
     assert_eq!(owner.data.storage_capacity(), capacity);
     assert_eq!(owner.data.as_bytes(), b"abc");
     clear_collection_observed_for_test(&owner.header);
+}
+
+#[test]
+fn properties_and_byte_ownership_do_not_disturb_each_other() {
+    crate::test_utils::init_test_tracing();
+    for owned in [false, true] {
+        let string = if owned {
+            LispString::from_unibyte(b"abc".to_vec())
+        } else {
+            LispString::from_rodata_unibyte(b"abc\0")
+        };
+        assert_eq!(string.owned_capacity(), if owned { 4 } else { 0 });
+        assert!(!string.has_intervals());
+        let mut string = string.with_text_properties(crate::buffer::TextPropertyTable::new());
+        assert_eq!(string.owned_capacity(), if owned { 4 } else { 0 });
+        assert!(string.has_intervals());
+
+        let copy = string.clone();
+        assert_eq!(copy.owned_capacity(), 4);
+        assert!(copy.has_intervals());
+
+        string.set_byte_same_char_count(0, b'x');
+        assert_eq!(string.as_bytes(), b"xbc");
+        assert_eq!(string.owned_capacity(), 4);
+        assert!(string.has_intervals());
+
+        string.clear_intervals();
+        assert!(!string.has_intervals());
+        assert_eq!(string.owned_capacity(), 4);
+        assert_eq!(string.as_bytes(), b"xbc");
+        assert_eq!(copy.as_bytes(), b"abc");
+    }
+}
+
+#[test]
+fn an_owned_payload_holds_the_bytes_and_the_nul_only() {
+    crate::test_utils::init_test_tracing();
+    let mut roomy = Vec::with_capacity(4096);
+    roomy.extend_from_slice("aé".as_bytes());
+    let mut string = LispString::from_emacs_bytes(roomy);
+    assert_eq!(string.owned_capacity(), 4);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        string.mutate_bytes(|bytes| {
+            bytes.extend_from_slice("ñb".as_bytes());
+            bytes.reserve(1000);
+            panic!("unwind a growing edit");
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(string.as_bytes(), "aéñb".as_bytes());
+    assert_eq!((string.schars(), string.sbytes()), (4, 6));
+    assert_eq!(string.owned_capacity(), 7);
+    assert!(string.has_trailing_nul());
+
+    string.mutate_bytes(|bytes| bytes.truncate(1));
+    assert_eq!((string.schars(), string.owned_capacity()), (1, 2));
+    string.mutate_bytes(|bytes| bytes.clear());
+    assert_eq!((string.schars(), string.owned_capacity()), (0, 1));
+    assert!(string.has_trailing_nul());
 }

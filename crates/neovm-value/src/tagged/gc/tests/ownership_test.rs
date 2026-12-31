@@ -2349,7 +2349,7 @@ fn a_reclaimed_cons_is_recognizable_as_dead() {
 ///
 /// and reads the marker back at :1851 and :1892.  `LispString::drop` only
 /// nulled `data` for a string that OWNED its bytes
-/// (`release_owned_storage` returns early when `storage_capacity == 0`),
+/// (`release_owned_storage` returns early for bytes it does not own),
 /// so a swept BORROWED payload — every pdump-mapped and static-rodata
 /// string — stayed byte-identical to a live one and a stale borrow of it
 /// read on silently (DIVERGENCES.md 163).
@@ -2392,7 +2392,7 @@ fn a_reclaimed_string_is_recognizable_as_dead() {
 fn a_reclaimed_string_with_borrowed_bytes_is_also_marked_free() {
     crate::test_utils::init_test_tracing();
     // Static, NUL-terminated: exactly the shape a pdump-mapped or
-    // static-rodata payload has (`storage_capacity == 0`).
+    // static-rodata payload has (no owned bytes).
     static BYTES: &[u8] = b"borrowed\0";
     let borrowed =
         unsafe { crate::heap_types::LispString::from_mapped_bytes(BYTES.as_ptr(), 8, 8, -1) }
@@ -3550,7 +3550,7 @@ pub(crate) fn run_ownership_upper_test(
 /// The physical counter reports the arena slot stride and each owned payload's
 /// exact capacity (NUL included), not GNU's logical header+STRING_BYTES
 /// census. This is the per-string footprint the representation design (Neo
-/// 64-byte slot vs GNU's 32-byte in-band-marked header) is measured against;
+/// 48-byte slot vs GNU's 32-byte in-band-marked header) is measured against;
 /// it is deliberately separate from the Lisp GC budget.
 #[test]
 fn string_physical_bytes_counter_reports_slot_plus_owned_payload_capacity() {
@@ -3566,8 +3566,8 @@ fn string_physical_bytes_counter_reports_slot_plus_owned_payload_capacity() {
     assert_eq!(strings, lengths.len());
     assert_eq!(
         slot_bytes,
-        lengths.len() * 64,
-        "a StringObj occupies one 64-byte arena slot"
+        lengths.len() * 48,
+        "a StringObj occupies one 48-byte arena slot"
     );
     assert_eq!(
         payload_capacity_bytes,

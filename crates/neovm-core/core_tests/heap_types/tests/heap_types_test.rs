@@ -1,16 +1,15 @@
 use super::LispString;
 
 #[test]
-fn lisp_string_layout_keeps_gnu_fields_before_storage_metadata() {
+fn lisp_string_is_as_large_as_gnus() {
     // Rubric 7 (LEAD 14:0xZ): the layout oracle uses the production-public
     // JIT offset constants instead of naming the private size_byte/intervals
     // fields; the interval word is pinned by the exact gap arithmetic below.
     assert_eq!(LispString::JIT_SIZE_OFFSET, 0);
     assert!(LispString::JIT_SIZE_BYTE_OFFSET > LispString::JIT_SIZE_OFFSET);
     assert!(LispString::JIT_DATA_OFFSET > LispString::JIT_SIZE_BYTE_OFFSET);
-    assert!(LispString::JIT_STORAGE_CAPACITY_OFFSET > LispString::JIT_DATA_OFFSET);
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(std::mem::size_of::<LispString>(), 40);
+    assert_eq!(std::mem::size_of::<LispString>(), 32);
     // The private interval pointer sits exactly one AtomicPtr word between
     // size_byte and data (GNU Lisp_String layout).
     assert_eq!(
