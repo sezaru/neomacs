@@ -2479,13 +2479,9 @@ pub enum WindowCoordinate {
 /// window whose `mode-line-format` was set to nil without a redisplay still
 /// reports a mode line here.
 ///
-/// Scroll bars and window dividers are not among the fields. GNU reads their
-/// widths off the window (`WINDOW_SCROLL_BAR_AREA_WIDTH`,
-/// `WINDOW_RIGHT_DIVIDER_WIDTH`), and on a terminal frame -- the frames this
-/// classifier serves -- they are all zero. A window-system frame answers a
-/// coordinate from its published presentation regions instead, which carry the
-/// scroll bar and divider rectangles directly; [`WindowPart`] still names them
-/// so both routes share one table of AREA symbols.
+/// Scroll bars and window dividers are zero on a terminal frame. The mouse on a
+/// window-system frame is answered from the published presentation regions;
+/// `posn-at-x-y` asks this classifier there too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowPartGeometry {
     /// `WINDOW_LEFT_EDGE_X` / `WINDOW_RIGHT_EDGE_X`.
@@ -2510,8 +2506,14 @@ pub struct WindowPartGeometry {
     /// `grabbable_width`.
     pub column_width: i64,
     /// `WINDOW_RIGHTMOST_P`: a window that is not rightmost owns a vertical
-    /// border in its last column on a terminal frame.
+    /// border in its last column when it has neither divider nor scroll bar.
     pub rightmost: bool,
+    /// `WINDOW_RIGHT_DIVIDER_WIDTH` / `WINDOW_BOTTOM_DIVIDER_WIDTH`.
+    pub right_divider_width: i64,
+    pub bottom_divider_width: i64,
+    /// `WINDOW_LEFT_SCROLL_BAR_AREA_WIDTH` / `WINDOW_RIGHT_SCROLL_BAR_AREA_WIDTH`.
+    pub left_scroll_bar_width: i64,
+    pub right_scroll_bar_width: i64,
 }
 
 /// Immutable process policy, safely published by OnceLock. Independent
@@ -8138,6 +8140,10 @@ impl WindowPartGeometry {
             right_margin_width: right_margin_width.max(0),
             column_width: column_width.max(1),
             rightmost,
+            right_divider_width: 0,
+            bottom_divider_width: 0,
+            left_scroll_bar_width: 0,
+            right_scroll_bar_width: 0,
         }
     }
 
@@ -8175,9 +8181,19 @@ impl WindowPartGeometry {
             return None;
         }
 
+        // The bottom divider prevails over the right one.
+        let chrome_bottom = self.bottom_y - self.bottom_divider_width;
+        if self.bottom_divider_width > 0 && y >= chrome_bottom {
+            return Some(WindowPart::BottomDivider);
+        }
+        let divided_right = self.right_x - self.right_divider_width;
+        if !self.rightmost && self.right_divider_width > 0 && x >= divided_right {
+            return Some(WindowPart::RightDivider);
+        }
+
         // The mode/tab/header line test, src/window.c:1389-1421. GNU's own
         // `||` chain: whichever matches first wins, and the mode line is first.
-        if self.mode_line_height > 0 && y >= self.bottom_y - self.mode_line_height {
+        if self.mode_line_height > 0 && y >= chrome_bottom - self.mode_line_height {
             return Some(WindowPart::ModeLine);
         }
         if self.tab_line_height > 0 && y < self.top_y + self.tab_line_height {
@@ -8187,8 +8203,8 @@ impl WindowPartGeometry {
             return Some(WindowPart::HeaderLine);
         }
 
-        let box_left = self.left_x;
-        let box_right = self.right_x - 1;
+        let box_left = self.left_x + self.left_scroll_bar_width;
+        let box_right = divided_right - self.right_scroll_bar_width - 1;
         if x < box_left || x > box_right {
             return Some(WindowPart::VerticalScrollBar);
         }
@@ -8196,7 +8212,12 @@ impl WindowPartGeometry {
         // "Need to say x > right_x rather than >=, since on character
         // terminals, the vertical line's x coordinate is right_x."
         // (src/window.c:1455-1462)
-        if !self.rightmost && x > box_right - self.column_width {
+        if !self.rightmost
+            && self.right_divider_width == 0
+            && self.left_scroll_bar_width == 0
+            && self.right_scroll_bar_width == 0
+            && x > box_right - self.column_width
+        {
             return Some(WindowPart::VerticalBorder);
         }
 
@@ -10618,7 +10639,11 @@ impl Frame {
             snapshot.map_or(0, |snapshot| snapshot.regions.right_margin_columns),
             snapshot.and_then(|snapshot| snapshot.regions.right_margin),
         );
-        Some(WindowPartGeometry::new(
+        let regions = snapshot.map(|snapshot| &snapshot.regions);
+        let width_of = |rect: Option<neomacs_display_protocol::Rect>| {
+            rect.map_or(0, |rect| rect.width.round().max(0.0) as i64)
+        };
+        let mut geometry = WindowPartGeometry::new(
             bounds,
             tab_line_height,
             header_line_height,
@@ -10629,7 +10654,16 @@ impl Frame {
             right_margin,
             self.char_width.max(1.0).round() as i64,
             bounds.right().round() as i64 >= self.width as i64,
-        ))
+        );
+        if let Some(regions) = regions {
+            geometry.right_divider_width = width_of(regions.right_divider);
+            geometry.bottom_divider_width = regions
+                .bottom_divider
+                .map_or(0, |rect| rect.height.round().max(0.0) as i64);
+            geometry.left_scroll_bar_width = width_of(regions.left_scroll_bar);
+            geometry.right_scroll_bar_width = width_of(regions.right_scroll_bar);
+        }
+        Some(geometry)
     }
 }
 

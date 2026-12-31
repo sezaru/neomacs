@@ -146,3 +146,44 @@ fn the_last_column_of_a_non_rightmost_terminal_window_is_the_border() {
     assert_eq!(geometry.classify(55, 5), Some(WindowPart::VerticalBorder));
     assert_eq!(geometry.classify(54, 5), Some(WindowPart::Text));
 }
+
+#[test]
+fn dividers_and_scroll_bars_leave_the_columns_beside_them_to_the_text() {
+    let mut geometry = WindowPartGeometry::new(
+        Rect::new(0.0, 0.0, 403.0, 100.0),
+        0,
+        0,
+        18,
+        8,
+        382,
+        0,
+        0,
+        8,
+        false,
+    );
+    assert_eq!(geometry.classify(395, 5), Some(WindowPart::VerticalBorder));
+    geometry.right_divider_width = 5;
+    let parts = [389, 390, 397, 398, 402].map(|x| geometry.classify(x, 5));
+    assert_eq!(
+        parts,
+        [
+            Some(WindowPart::Text),
+            Some(WindowPart::RightFringe),
+            Some(WindowPart::RightFringe),
+            Some(WindowPart::RightDivider),
+            Some(WindowPart::RightDivider),
+        ]
+    );
+    assert_eq!(geometry.classify(400, 90), Some(WindowPart::RightDivider));
+    geometry.bottom_divider_width = 3;
+    assert_eq!(geometry.classify(400, 97), Some(WindowPart::BottomDivider));
+    assert_eq!(geometry.classify(100, 80), Some(WindowPart::ModeLine));
+    assert_eq!(geometry.classify(100, 78), Some(WindowPart::Text));
+    geometry.right_divider_width = 0;
+    geometry.right_scroll_bar_width = 5;
+    assert_eq!(
+        geometry.classify(398, 5),
+        Some(WindowPart::VerticalScrollBar)
+    );
+    assert_eq!(geometry.classify(397, 5), Some(WindowPart::RightFringe));
+}
