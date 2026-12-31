@@ -4286,6 +4286,43 @@ impl crate::emacs_core::eval::Context {
         })
     }
 
+    /// GNU `read_key_sequence` replays the sequence after a translation of
+    /// `input-decode-map`.  `keyremap_step` passes all of the decoded keys
+    /// at the first one, and may only translate the key it stands at.
+    fn apply_function_key_map_to_decoded_events(
+        &mut self,
+        map: Value,
+        mut events: Vec<Value>,
+        settled: usize,
+        prompt: Value,
+    ) -> Result<CurrentKeySequenceTranslation, neovm_value::error::Flow> {
+        use super::keymap_lookup::{DefaultBindingMode, resolve_active_key_binding};
+
+        let rest = events.split_off(1);
+        let first =
+            resolve_active_key_binding(self, &events, DefaultBindingMode::Accept, false, None)?
+                .lookup;
+        let first_is_undefined =
+            first.is_nil() || self.symbol_mode().unwrap(first) == Value::symbol(&UNDEFINED_SYMBOL);
+        let mut translation = if settled == 0 && first_is_undefined {
+            self.apply_translation_map_to_events(map, events, 0, prompt)?
+        } else {
+            CurrentKeySequenceTranslation {
+                translated_events: events,
+                has_pending_translation_prefix: false,
+                application: KeySequenceTranslationApplication::NotApplied,
+            }
+        };
+        translation.translated_events.extend(rest);
+        translation.has_pending_translation_prefix = self
+            .translation_map_has_pending_suffix_prefix(
+                map,
+                &translation.translated_events,
+                settled,
+            );
+        Ok(translation)
+    }
+
     #[doc(hidden)]
     pub fn translate_upper_case_key_bindings_enabled(&self) -> bool {
         self.eval_symbol_by_id(TRANSLATE_UPPER_CASE_KEY_BINDINGS.id())
@@ -6888,14 +6925,29 @@ impl crate::emacs_core::eval::Context {
             let mut has_pending_translation_prefix =
                 input_decode_translation.has_pending_translation_prefix;
             if pre_function_key_undefined || pre_function_key_is_prefix {
-                let function_key_translation = match self.apply_translation_map_to_events(
-                    self.command_loop.keyboard.local_function_key_map(),
-                    translated_events,
-                    shift_translation
-                        .as_ref()
-                        .map_or(0, KeySequenceShiftTranslation::settled),
-                    options.prompt,
-                ) {
+                let settled = shift_translation
+                    .as_ref()
+                    .map_or(0, KeySequenceShiftTranslation::settled);
+                let function_key_map = self.command_loop.keyboard.local_function_key_map();
+                let translation = if input_decode_translation.application
+                    == KeySequenceTranslationApplication::Applied
+                    && translated_events.len() > 1
+                {
+                    self.apply_function_key_map_to_decoded_events(
+                        function_key_map,
+                        translated_events,
+                        settled,
+                        options.prompt,
+                    )
+                } else {
+                    self.apply_translation_map_to_events(
+                        function_key_map,
+                        translated_events,
+                        settled,
+                        options.prompt,
+                    )
+                };
+                let function_key_translation = match translation {
                     Ok(translation) => translation,
                     Err(err) => {
                         self.restore_delayed_selection_event(&mut delayed_selection_event);

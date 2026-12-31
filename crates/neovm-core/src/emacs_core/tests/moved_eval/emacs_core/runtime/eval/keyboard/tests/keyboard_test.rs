@@ -5865,3 +5865,25 @@ fn discard_input_drops_typed_keys_and_ends_the_macro_definition() {
         }
     }
 }
+
+/// The expected sequences come from GNU Emacs 31.2 in a terminal.
+#[test]
+fn a_decoded_key_behind_another_is_not_translated_by_the_function_key_map() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((input-decode-map (make-sparse-keymap)))
+                 (define-key input-decode-map "\eZ" [return])
+                 (define-key input-decode-map "\eX" [?a kp-1])
+                 (define-key input-decode-map "\eW" [kp-1 kp-2])
+                 (define-key input-decode-map "\eV" [kp-2])
+                 (global-set-key [f7 ?q] 'ignore)
+                 (mapcar (lambda (keys)
+                           (let ((unread-command-events (append keys '(zz))))
+                             (read-key-sequence-vector nil)))
+                         '([27 ?Z] [27 ?V] [24 27 ?Z] [24 27 ?V] [24 kp-2] [27 ?X]
+                           [27 ?W] [24 27 ?W] [f7 27 ?Z])))"#
+        ),
+        "OK ([13] [50] [24 return] [24 kp-2] [24 50] [97 kp-1] \
+         [49 kp-2] [24 kp-1 kp-2] [f7 return])"
+    );
+}
