@@ -14008,6 +14008,12 @@ impl TextAreaClick {
         }
     }
 
+    /// Whether GNU's walk ends at the left edge, before the line number.
+    /// Below the last line it goes on to the end of the text.
+    fn stops_at_left_edge(self, metrics: &ExactVisibleMetrics) -> bool {
+        self.x == 0 && metrics.x > 0 && self.y.saturating_sub(metrics.y) < metrics.height
+    }
+
     /// Rewrite the two coordinate cells of a resolved posn the way
     /// `make_lispy_position` and `buffer_posn_from_coords` fill them.
     ///
@@ -14031,7 +14037,7 @@ impl TextAreaClick {
         // `maybe_produce_line_number` when `to_x == it->first_visible_x`
         // (`self.x == 0`), so clicking x=0 of a line-numbered row stops before
         // the gutter with both `dx = 0` and `col = 0`.
-        let at_gutter_col0 = self.x == 0 && metrics.x > 0;
+        let at_gutter_col0 = self.stops_at_left_edge(&metrics);
         let dx = if at_gutter_col0 {
             0
         } else if tty_cell_grid
@@ -14071,7 +14077,7 @@ impl TextAreaClick {
         // `move_it_in_display_line_to` (`src/xdisp.c:10185`): when `to_x == 0`
         // (`self.x == 0`) on a line-numbered row, GNU skips
         // `maybe_produce_line_number`, so both `dx` and `col` are 0.
-        let at_gutter_col0 = self.x == 0 && metrics.x > 0;
+        let at_gutter_col0 = self.stops_at_left_edge(&metrics);
         let dx = if at_gutter_col0 {
             0
         } else {

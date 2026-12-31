@@ -1687,13 +1687,13 @@ fn positions_in_a_mini_window_scrolled_by_pixels() {
                     (set-window-point mini 1)
                     (set-window-vscroll mini (cdr scrolled) t t)
                     (let ((posn (posn-at-x-y 0 4 mini)))
-                      (list (nth 5 posn) (nth 2 posn) (cdr (nth 8 posn)))))
+                      (list (nth 5 posn) (nth 2 posn) (nth 8 posn))))
                   '(("" . 8) ("" . 24) ("abc" . 8) ("abc" . 24))))"#,
         )
         .unwrap();
     assert_eq!(
         neovm_core::emacs_core::print::print_value(&result),
-        "((1 (0 . 4) 12) (1 (0 . 4) 28) (1 (0 . 4) 12) (4 (0 . 4) 28))"
+        "((1 (0 . 4) (0 . 12)) (1 (0 . 4) (0 . 28)) (1 (0 . 4) (0 . 12)) (4 (0 . 4) (-24 . 28)))"
     );
 }
 
