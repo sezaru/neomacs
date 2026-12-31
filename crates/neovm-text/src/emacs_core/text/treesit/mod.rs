@@ -1978,6 +1978,22 @@ pub fn query_id(value: Value) -> Option<u64> {
     record_id_with_tag(value, TREESIT_COMPILED_QUERY_TAG, QUERY_SLOT_ID)
 }
 
+/// How GNU prints a parser or a compiled query, which are records here.
+#[doc(hidden)]
+pub fn printed_handle(value: Value) -> Option<String> {
+    match value.as_record_data()?.first()?.as_bare_symbol_name()? {
+        TREESIT_PARSER_TAG => Some(format!(
+            "#<treesit-parser for {}>",
+            value
+                .as_record_data()?
+                .get(PARSER_SLOT_LANGUAGE)?
+                .as_bare_symbol_name()?
+        )),
+        TREESIT_COMPILED_QUERY_TAG => Some("#<treesit-compiled-query>".to_owned()),
+        _ => None,
+    }
+}
+
 #[doc(hidden)]
 pub fn is_parser(value: Value) -> bool {
     record_tag_is(value, TREESIT_PARSER_TAG)

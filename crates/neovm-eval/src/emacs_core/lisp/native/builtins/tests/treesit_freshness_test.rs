@@ -720,3 +720,17 @@ fn the_first_parse_of_an_empty_buffer_changed_all_of_it() {
         ["((1 . 1))"]
     );
 }
+
+#[test]
+fn parsers_and_queries_print_like_opaque_objects() {
+    assert_eq!(
+        printed_values(
+            "[]",
+            &[
+                "(list ts-p)",
+                "(treesit-query-compile 'json \"(array) @a\")"
+            ]
+        ),
+        ["(#<treesit-parser for json>)", "#<treesit-compiled-query>"]
+    );
+}

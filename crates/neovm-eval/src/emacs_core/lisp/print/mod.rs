@@ -1140,9 +1140,9 @@ fn unreadable_object(value: Value) -> bool {
             | VecLikeType::Lambda
             | VecLikeType::CharTable
             | VecLikeType::SubCharTable
-            | VecLikeType::Record
             | VecLikeType::Macro
             | VecLikeType::ByteCode => false,
+            VecLikeType::Record => neovm_text::emacs_core::treesit::printed_handle(value).is_some(),
             VecLikeType::Marker
             | VecLikeType::Overlay
             | VecLikeType::Finalizer
@@ -2777,6 +2777,10 @@ fn write_value_stateful_inner(
             });
         }
         ValueKind::Veclike(VecLikeType::Record) => {
+            if let Some(handle) = neovm_text::emacs_core::treesit::printed_handle(*value) {
+                out.push_str(&handle);
+                return;
+            }
             with_default_cycle_guard(value, out, state, |out, state| {
                 let mut depth_guard = PrintDepthGuard::enter(state);
                 let state = depth_guard.state();
