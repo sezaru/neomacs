@@ -626,8 +626,9 @@ pub fn update_auto_hscroll_after_layout(ctx: &mut Context, frame_id: FrameId) ->
         // `LayoutBusy`, `Failed`), skip the commit: GNU never derives the
         // amount from the matrix cursor, and the next redisplay retries.
         let hidden_px = cur_hscroll.saturating_mul(column_width.px());
+        let row_start = row.start_buffer_pos;
         let Some(walk) = infinite_line_x(
-            ctx, frame_id, win_id, buffer_id, point_lisp, hidden_px, gutter_px,
+            ctx, frame_id, win_id, buffer_id, point_lisp, row_start, hidden_px, gutter_px,
         ) else {
             continue;
         };
@@ -700,12 +701,14 @@ fn window_point_lisp(window: &Window) -> neovm_edit::buffer::LispCharPos1 {
 /// GNU adds the line number when the walk enters the visible part of the line
 /// (`line_number_pending` in `move_it_in_display_line_to`), so a point left of
 /// it has an x without the number.  The projection always has it.
+#[allow(clippy::too_many_arguments)]
 fn infinite_line_x(
     ctx: &mut Context,
     frame_id: FrameId,
     window_id: WindowId,
     buffer_id: neovm_edit::buffer::BufferId,
     point: neovm_edit::buffer::LispCharPos1,
+    row_start: Option<neovm_edit::buffer::LispCharPos1>,
     hidden_px: i64,
     gutter_px: i64,
 ) -> Option<LineX> {
@@ -733,6 +736,8 @@ fn infinite_line_x(
             threshold,
         )
     };
+    // The row begins further up when a newline before point is not shown.
+    let line_start = row_start.map_or(line_start, |start| start.min(line_start));
     if point <= line_start {
         return Some(LineX::new(0));
     }

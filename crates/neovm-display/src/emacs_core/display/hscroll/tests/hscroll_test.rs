@@ -526,6 +526,52 @@ fn post_layout_decision_scrolls_a_right_margin_cursor() {
     assert_eq!(window_hscroll(&ctx, frame_id, window_id), 38);
 }
 
+/// A line goes on behind a newline that is invisible, and point's x counts
+/// from where it begins.
+#[test]
+fn post_layout_decision_measures_across_a_hidden_newline() {
+    let (mut ctx, frame_id, window_id) = post_layout_context();
+    let first = {
+        let buffer = ctx.edit.buffers.current_buffer_mut().expect("buffer");
+        let end = buffer.point_max_emacs_byte_pos();
+        buffer.goto_emacs_byte_pos(end);
+        buffer.insert(&format!("{}\n{}", "a".repeat(70), "b".repeat(70)));
+        end.get() as i64 + 1
+    };
+    ctx.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .char_width = 10.0;
+    set_point(&mut ctx, first + 99);
+    let row = crate::window::DisplayRowSnapshot {
+        row: 0,
+        start_buffer_pos: Some(LispCharPos1::new(first)),
+        end_buffer_pos: Some(LispCharPos1::new(first + 79)),
+        truncated_end_buffer_pos: Some(LispCharPos1::new(first + 141)),
+        end_x: 780,
+        ..Default::default()
+    };
+    publish_rows(
+        &mut ctx,
+        frame_id,
+        window_id,
+        vec![point(first, 0), point(first + 79, 780)],
+        row,
+        (780, 79),
+    );
+    let measured_from = std::rc::Rc::new(std::cell::Cell::new(None));
+    let asked = measured_from.clone();
+    ctx.install_window_layout_query(move |_eval, _frame, _window, scope| {
+        if let crate::window::WindowLayoutQueryScope::TextExtent { start, .. } = scope {
+            asked.set(Some(start.as_i64()));
+        }
+        crate::window::WindowLayoutQueryOutcome::Unavailable
+    })
+    .expect("install the walk");
+    update_auto_hscroll_after_layout(&mut ctx, frame_id);
+    assert_eq!(measured_from.get(), Some(first));
+}
+
 /// Point left of the visible part of a line whose window shows line numbers.
 ///
 /// Expected values are from GNU 31.2 with a number field of 5 columns,
@@ -704,7 +750,7 @@ fn a_scroll_set_after_an_edit_at_point_stays() {
     let (mut ctx, frame_id, window_id) = post_layout_context();
     let buffer_id = ctx.edit.buffers.current_buffer_id().unwrap();
     ctx.create_window_markers_for_root(frame_id, buffer_id);
-    ctx.eval_str("(goto-char 1)").unwrap();
+    set_point(&mut ctx, 1);
     update_auto_hscroll_before_redisplay(&mut ctx);
     let suspended = |ctx: &Context| {
         ctx.frame_manager()
@@ -714,25 +760,21 @@ fn a_scroll_set_after_an_edit_at_point_stays() {
             .unwrap()
             .suspend_auto_hscroll()
     };
-    for (form, kept) in [
-        (
-            "(progn (insert \"xy\") (goto-char 1) (set-window-hscroll nil 5))",
-            true,
-        ),
-        (
-            "(progn (set-window-hscroll nil 6) (insert \"xy\") (goto-char 1))",
-            false,
-        ),
-    ] {
-        ctx.edit
-            .buffers
-            .current_buffer_mut()
-            .unwrap()
-            .reset_unchanged_region();
-        ctx.eval_str(form).unwrap();
+    for edit_first in [true, false] {
+        let buffer = ctx.edit.buffers.current_buffer_mut().unwrap();
+        buffer.reset_unchanged_region();
+        if edit_first {
+            buffer.insert("xy");
+            set_point(&mut ctx, 1);
+            ctx.eval_str("(set-window-hscroll nil 5)").unwrap();
+        } else {
+            ctx.eval_str("(set-window-hscroll nil 6)").unwrap();
+            ctx.edit.buffers.current_buffer_mut().unwrap().insert("xy");
+            set_point(&mut ctx, 1);
+        }
         ctx.sync_window_positions(buffer_id);
         update_auto_hscroll_before_redisplay(&mut ctx);
-        assert_eq!(suspended(&ctx), kept, "{form}");
+        assert_eq!(suspended(&ctx), edit_first);
     }
 }
 
