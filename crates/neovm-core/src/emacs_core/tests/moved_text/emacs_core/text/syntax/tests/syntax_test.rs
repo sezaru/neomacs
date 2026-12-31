@@ -51,11 +51,10 @@ fn char_syntax_accepts_full_emacs_character_codes() {
 }
 
 #[test]
-fn char_syntax_unibyte_buffer_maps_through_make_char_multibyte() {
-    // GNU `Fchar_syntax`: in a unibyte buffer the character is mapped through
-    // `make_char_multibyte` before the syntax lookup. Bytes 0x80-0xFF become
-    // their eight-bit (word) character; codes >= 0x100 map past MAX_CHAR to an
-    // invalid character whose syntax is the default whitespace.
+fn char_syntax_in_a_unibyte_buffer_takes_high_bytes_as_raw_bytes() {
+    // GNU `Fchar_syntax`: in a unibyte buffer 0x80-0xFF are raw bytes, whose
+    // eight-bit characters are word constituents, and every other character is
+    // itself.
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
 
@@ -70,14 +69,13 @@ fn char_syntax_unibyte_buffer_maps_through_make_char_multibyte() {
         .buffers
         .set_buffer_multibyte_flag(id, false)
         .unwrap();
-    // CJK and other >= 0x100 codes collapse to whitespace.
     assert_eq!(
         builtin_char_syntax_1(&mut eval, Value::fixnum(0x4e16)).unwrap(),
-        Value::char(' ')
+        Value::char('w')
     );
     assert_eq!(
         builtin_char_syntax_1(&mut eval, Value::fixnum(0x100)).unwrap(),
-        Value::char(' ')
+        Value::char('w')
     );
     // ASCII keeps its real syntax; high bytes become eight-bit word chars.
     assert_eq!(

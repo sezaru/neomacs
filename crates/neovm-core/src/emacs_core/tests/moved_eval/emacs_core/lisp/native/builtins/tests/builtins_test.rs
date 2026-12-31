@@ -11884,8 +11884,12 @@ fn treesit_query_compile_and_capture_accept_sexp_queries() {
     .unwrap();
 
     assert_eq!(
-        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[compiled]).unwrap(),
+        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[query]).unwrap(),
         Value::string("(object) @obj")
+    );
+    assert!(
+        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[compiled]).is_err(),
+        "a compiled query is no sequence of patterns"
     );
 
     let parser = crate::emacs_core::builtins::builtin_treesit_parser_create(
