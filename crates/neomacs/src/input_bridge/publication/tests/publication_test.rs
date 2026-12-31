@@ -581,6 +581,25 @@ fn raw_quit_request_precedes_the_first_core_enqueue() {
 }
 
 #[test]
+fn quit_characters_that_arrive_together_on_the_terminal_are_one_interrupt() {
+    let mut context = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let input = HostInputPublisher::install(&mut context);
+    let primary_size = Arc::new(Mutex::new(PrimaryWindowSize {
+        width: 80,
+        height: 24,
+    }));
+    let quit = context.quit_requested.clone();
+    let mut publisher = InputPublisher::new(input, InputRoute::Tty, primary_size, quit);
+
+    delivered(publisher.publish_display(&raw(b"\x07\x07\x07")));
+    assert_eq!(context.quit_requested.take_count(), 1);
+
+    delivered(publisher.publish_display(&raw(b"\x07")));
+    delivered(publisher.publish_display(&raw(b"\x07")));
+    assert_eq!(context.quit_requested.take_count(), 2);
+}
+
+#[test]
 fn failed_wake_after_commit_maps_to_delivered_without_republication() {
     delivered(publication_result(finish_host_input_publication(Err(
         HostInputPublishError::WakeAfterCommit(std::io::Error::other(

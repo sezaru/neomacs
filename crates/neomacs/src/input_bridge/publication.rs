@@ -47,6 +47,18 @@ impl InputRoute {
         }
     }
 
+    /// How many of COUNT quit characters that arrived together interrupt.
+    ///
+    /// On the controlling terminal GNU gets them as `SIGINT`, and signals sent
+    /// at the same moment are one signal.  A second interrupt would mean that
+    /// the first one was not served: it suspends the editor.
+    fn presses_noticed(&self, count: u32) -> u32 {
+        match self {
+            Self::Tty => count.min(1),
+            Self::Gui { .. } => count,
+        }
+    }
+
     fn resolve(&self, mut event: KbInputEvent) -> RoutedInput {
         match self {
             Self::Tty => {}
@@ -243,7 +255,8 @@ impl<Q: PublicationQuit> InputPublisher<Q> {
             QuitDisposition::QueueForKeyboard => (0, Some(input)),
         };
         if quit_count != 0 {
-            self.quit_requested.request_n(quit_count);
+            self.quit_requested
+                .request_n(self.route.presses_noticed(quit_count));
         }
         #[cfg(test)]
         if let Some(ref event) = remainder {
