@@ -626,13 +626,8 @@ impl DisplayRowTextOverflowDecision {
         line_wrap: DisplayRowLineWrap,
         word_wrap: Option<WordWrapBreakCandidate>,
     ) -> Self {
-        // A tab past the edge fills the row, unless its line can break earlier.
-        let fills_row = ch == '\t'
-            && match line_wrap {
-                DisplayRowLineWrap::Truncate => true,
-                DisplayRowLineWrap::Cut => false,
-                _ => word_wrap.is_none(),
-            };
+        // Emacs shows the rest of a tab on the next row of its line.
+        let fills_row = ch == '\t' && line_wrap == DisplayRowLineWrap::Truncate;
         if fills_row || !line_wrap.overflows(x_px, advance_px, right_edge_px) {
             Self::Fits
         } else if !line_wrap.wraps() {

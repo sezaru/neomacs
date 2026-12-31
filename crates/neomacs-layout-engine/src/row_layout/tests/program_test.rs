@@ -327,10 +327,17 @@ fn wrapped_program_bounds_visual_rows_and_total_glyphs() {
 
 #[test]
 fn wrapped_program_supports_tab_after_continuation_and_rejects_cancellation() {
-    let rows = ascii_wrapped_program("abcdefghijkl\tz")
-        .compute_visual_rows(16, || false)
-        .unwrap();
-    assert_eq!(rows.last().unwrap().end_kind, ComputedRowEnd::Newline);
+    for (text, slots) in [
+        ("abcdefghijkl\tz", vec![4, 4, 4, 1, 1]),
+        ("abcde\tz", vec![4, 2, 1]),
+    ] {
+        let rows = ascii_wrapped_program(text)
+            .compute_visual_rows(16, || false)
+            .unwrap();
+        assert_eq!(rows.last().unwrap().end_kind, ComputedRowEnd::Newline);
+        let shown: Vec<_> = rows.iter().map(|row| row.slots.len()).collect();
+        assert_eq!(shown, slots, "{text:?}");
+    }
     let calls = std::cell::Cell::new(0);
     assert!(matches!(
         ascii_wrapped_program("abcdefghijkl").compute_visual_rows(16, || {

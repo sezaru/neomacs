@@ -322,3 +322,55 @@ fn spaces_in_a_wrapped_line_end_where_emacs_ends_them() {
         }
     }
 }
+
+#[test]
+fn a_tab_that_reaches_the_edge_goes_on_in_the_next_row() {
+    let tab = |letters: usize| format!("(make-string {letters} ?x) \"\\tcd\\te\"");
+    let words = "(make-string 30 ?x) \" yyyyyyyy\\tcd\\te\"";
+    let cases: [(&str, bool, &str, [(i64, i64); 3], [i64; 2]); 14] = [
+        (&tab(38), false, "nil", [(1, 1), (7, 1), (8, 1)], [41, 9]),
+        (&tab(40), false, "nil", [(9, 1), (15, 1), (16, 1)], [41, 17]),
+        (&tab(41), false, "nil", [(9, 1), (15, 1), (16, 1)], [41, 17]),
+        (&tab(42), false, "nil", [(9, 1), (15, 1), (16, 1)], [41, 17]),
+        (words, false, "nil", [(1, 1), (7, 1), (8, 1)], [41, 9]),
+        (
+            &tab(38),
+            false,
+            "\"== \"",
+            [(4, 1), (10, 1), (11, 1)],
+            [41, 12],
+        ),
+        (
+            &tab(40),
+            false,
+            "\"== \"",
+            [(12, 1), (18, 1), (19, 1)],
+            [41, 20],
+        ),
+        (
+            &tab(41),
+            false,
+            "\"== \"",
+            [(12, 1), (18, 1), (19, 1)],
+            [41, 20],
+        ),
+        (&tab(38), true, "nil", [(2, 1), (8, 1), (9, 1)], [40, 10]),
+        (&tab(40), true, "nil", [(9, 1), (15, 1), (16, 1)], [41, 17]),
+        (&tab(41), true, "nil", [(9, 1), (15, 1), (16, 1)], [41, 17]),
+        (words, true, "nil", [(2, 1), (8, 1), (9, 1)], [40, 10]),
+        (
+            &tab(40),
+            true,
+            "\"== \"",
+            [(12, 1), (18, 1), (19, 1)],
+            [41, 20],
+        ),
+        (words, true, "\"== \"", [(5, 1), (11, 1), (12, 1)], [40, 13]),
+    ];
+    for (line, words, prefix, expected, expected_widths) in cases {
+        let (places, widths) = wrapped(line, words, prefix);
+        let context = format!("{line} {words} {prefix}");
+        assert_eq!(places[1..], expected, "{context}");
+        assert_eq!(widths[1..], expected_widths[1..], "{context}");
+    }
+}

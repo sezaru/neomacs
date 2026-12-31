@@ -1060,7 +1060,7 @@ impl RowProgram {
                     predecessor_extend,
                 );
             }
-            let progress = DisplayRowProgressWriter::with_text_run_measurement_and_glyph_measurer_for_area_and_start_policy(
+            let writer = DisplayRowProgressWriter::with_text_run_measurement_and_glyph_measurer_for_area_and_start_policy(
                 &item_layout, &mut row, plan, &mut self.measurements, position, self.geometry.right_edge(),
                 self.geometry.text_origin, GlyphArea::Text,
                 match render_item.source_item().span.start {
@@ -1068,7 +1068,14 @@ impl RowProgram {
                     | DisplaySourcePosition::LispString { .. }
                     | DisplaySourcePosition::Synthetic { .. } => DisplayRowAppendStartPolicy::SourcePosition,
                 },
-            ).with_buffer_tab_admission().push_item(render_item.row_item_for_write());
+            );
+            // A tab past the edge goes on in the next row where lines wrap.
+            let mut writer = if self.geometry.line_wrap().wraps() {
+                writer
+            } else {
+                writer.with_buffer_tab_admission()
+            };
+            let progress = writer.push_item(render_item.row_item_for_write());
             if self.measurements.missing {
                 return Err(RowProgramError::MissingMeasurement);
             }
@@ -1458,9 +1465,18 @@ impl RowProgram {
                 if rows.len() == row_limit {
                     return Ok(rows);
                 }
-                physical_line_tabs.continue_after_visual_row(
-                    self.geometry.text_origin.window_local(position.x_px()),
+                let next_is_tab = matches!(
+                    &operations[next_index].0.kind,
+                    DisplayItemKind::TextRun(run)
+                        if run.text.chars().nth(next_offset) == Some('\t')
                 );
+                let row_end = if next_is_tab {
+                    position.x_px().max(self.geometry.right_edge())
+                } else {
+                    position.x_px()
+                };
+                physical_line_tabs
+                    .continue_after_visual_row(self.geometry.text_origin.window_local(row_end));
                 row = new_display_row(&layout);
                 position = DisplayRowPosition::new(self.geometry.text_origin.frame_x(), 0)
                     .with_tab_coordinates(physical_line_tabs.coordinates());
@@ -1535,13 +1551,6 @@ impl RowProgram {
                 Ok(rows)
             };
         }
-        crate::glyph_row_writer::normalize_external_row(&mut row);
-        rows.push(ComputedRow {
-            row,
-            slots: slots
-                .into_iter()
-                .map(|slot| slot.into_window_local(self.geometry.text_origin))
-                .collect(),
         if self
             .geometry
             .line_wrap()
@@ -1549,6 +1558,13 @@ impl RowProgram {
         {
             return Err(RowProgramError::Overflow);
         }
+        crate::glyph_row_writer::normalize_external_row(&mut row);
+        rows.push(ComputedRow {
+            row,
+            slots: slots
+                .into_iter()
+                .map(|slot| slot.into_window_local(self.geometry.text_origin))
+                .collect(),
             slot_heights,
             slot_overlay_anchors,
             source: SourceSpan::new(

@@ -2221,7 +2221,7 @@ fn worker_prepares_long_physical_lines_across_bounded_capture_steps() {
 #[test]
 fn worker_prepares_tabs_after_wrapped_text_with_physical_line_origin() {
     for word_wrap in ["nil", "t"] {
-        for width in [48, 49, 50, 51, 74, 75, 76, 180] {
+        for width in [48, 49, 50, 51, 74, 75, 76, 77, 78, 180] {
             for tail in ["\tend", "\t\tend", "word \t tail"] {
                 first_visit_with_setup(
                     None,
