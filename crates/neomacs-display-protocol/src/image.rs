@@ -1617,9 +1617,7 @@ impl ImageRealization {
 
     /// Convert an integer logical extent to physical texture pixels.
     fn raster_dimension(self, layout_dimension: u32) -> u32 {
-        ((f64::from(layout_dimension) * f64::from(self.device_scale()))
-            .ceil()
-            .max(1.0)) as u32
+        ceil_scaled(f64::from(layout_dimension) * f64::from(self.device_scale())).max(1.0) as u32
     }
 
     /// Physical texture extent for a resolved logical layout extent.
@@ -2047,13 +2045,19 @@ impl ImageSizeSpec {
     }
 }
 
+/// Round up, but not only because the factor came from an `f32`: 0.4 is a
+/// little more than 0.4 there, and 40 pixels would become 41.
+fn ceil_scaled(scaled: f64) -> f64 {
+    (scaled * (1.0 - 1e-6)).ceil()
+}
+
 /// GNU `scale_image_size` (src/image.c:2700): `size * multiplier / divisor`.
 ///
 /// Uses `ceil` like GNU so fractional SVG/device pixels are never discarded.
 fn scale_size(size: u32, divisor: f64, multiplier: f64) -> u32 {
     let scaled = f64::from(size) * multiplier / divisor;
     if scaled.is_finite() && scaled >= 1.0 {
-        scaled.ceil() as u32
+        ceil_scaled(scaled) as u32
     } else {
         1
     }

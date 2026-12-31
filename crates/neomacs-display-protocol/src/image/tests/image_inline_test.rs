@@ -1,5 +1,5 @@
 mod image_test;
-use super::{AxisSize, ImageRealization, ImageRotation, ImageSizeSpec};
+use super::{AxisSize, ImageNativeExtent, ImageRealization, ImageRotation, ImageSizeSpec};
 
 #[test]
 fn intrinsic_extent_rejects_invalid_dimensions_without_rounding_valid_ones() {
@@ -249,4 +249,15 @@ fn hidpi_realization_preserves_logical_layout_and_ceils_physical_raster() {
     let realization = ImageRealization::new(1.0, 1.25);
     assert_eq!(realization.layout_dimension(333), 333);
     assert_eq!(realization.raster_dimension(333), 417); // ceil(333*1.25)
+}
+
+#[test]
+fn a_factor_that_an_f32_cannot_hold_adds_no_pixel() {
+    let geometry = ImageRealization::new(0.4, 1.2).resolve_geometry(
+        ImageSizeSpec::default(),
+        ImageNativeExtent::new(100, 60),
+        ImageRotation::None,
+    );
+    assert_eq!(geometry.layout().dimensions(), (40, 24));
+    assert_eq!(geometry.raster().dimensions(), (48, 29));
 }
