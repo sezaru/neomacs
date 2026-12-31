@@ -27,7 +27,7 @@ impl Panicking {
     fn new() -> Self {
         crate::test_utils::init_test_tracing();
         let mut ev = runtime_startup_context();
-        neovm_eval::test_support::authority::set_noninteractive_for_test(&mut ev, false);
+        ev.set_variable("noninteractive", Value::NIL);
         contain_panics_on_this_thread();
         let dir = tempfile::tempdir().unwrap();
         let buffer = ev.buffer_manager_mut().create_buffer("notes");
