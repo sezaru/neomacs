@@ -74,6 +74,15 @@ fn requested_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
         .or_worse_values_from(adapter_limits)
 }
 
+/// How the device reserves memory.
+///
+/// The default reserves blocks of 128 MB for textures and 64 MB for buffers,
+/// each on first use. An editor needs a fraction of that, and on a GPU that
+/// shares the main memory the rest is taken from everything else.
+fn requested_memory_hints() -> wgpu::MemoryHints {
+    wgpu::MemoryHints::MemoryUsage
+}
+
 /// Create the renderer's device and queue with platform interop enabled when
 /// the selected adapter can support it.
 ///
@@ -91,7 +100,7 @@ pub async fn request_renderer_device(
         // 8192 cap, so texture dimensions come from the adapter; everything
         // else is the WebGPU defaults clamped to the adapter.
         required_limits: requested_limits(&adapter.limits()),
-        memory_hints: Default::default(),
+        memory_hints: requested_memory_hints(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         trace: wgpu::Trace::Off,
     };
