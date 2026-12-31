@@ -29,6 +29,7 @@ const LIVE: &str = "emacs_core::window_cmds::live_geometry";
 const CMDS: &str = "emacs_core::window_cmds";
 const EXT: &str = "window::display_ext";
 const HSCROLL: &str = "emacs_core::hscroll";
+const MINIMUM: &str = "window::minimum_size";
 
 const CALLS: &[&str] = &[
     "redisplay_snapshot",
@@ -96,6 +97,18 @@ const ALLOWED: &[Allowed] = &[
         &["ScrollBarFitChrome"],
     ),
     item(CMDS, "", &["scroll_origin"], &["shared_redisplay_snapshot"]),
+    // GNU `window-min-size` counts the heights of the lines last shown.
+    item(
+        MINIMUM,
+        "",
+        &["decoration_height"],
+        &[
+            "redisplay_snapshot",
+            "mode_line_height",
+            "header_line_height",
+            "tab_line_height",
+        ],
+    ),
     // GNU `hscroll_window_tree` reads `w->current_matrix`, the rows the
     // redisplay just produced; the shared snapshot IS that matrix for the
     // window, and the unit only decides when to scroll (src/xdisp.c:16745).

@@ -3379,6 +3379,18 @@ fn frame_resize_pixelwise_keeps_the_least_size_of_a_window() {
             )
             .unwrap();
         let frame = mgr.get_mut(fid).unwrap();
+        let shares = [old, new].map(|id| {
+            let bounds = *frame.find_window(id).unwrap().bounds();
+            (
+                f64::from(bounds.width) / 80.0,
+                f64::from(bounds.height) / 24.0,
+            )
+        });
+        for (id, (width, height)) in [old, new].into_iter().zip(shares) {
+            let window = frame.find_window_mut(id).unwrap();
+            window.set_normal_cols(Value::make_float(width));
+            window.set_normal_lines(Value::make_float(height));
+        }
         frame_sizes
             .iter()
             .map(|&(width, height)| {

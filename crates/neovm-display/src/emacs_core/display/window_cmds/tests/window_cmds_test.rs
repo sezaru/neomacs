@@ -2990,6 +2990,7 @@ fn x_create_frame_creates_opening_frame_and_notifies_host() {
     crate::test_utils::init_test_tracing();
     let mut ev = Context::new(crate::test_utils::unit_runtime());
     let scratch = ev.edit.buffers.create_buffer("*scratch*");
+    ev.edit.buffers.set_current(scratch);
     let fid = ev
         .frame_manager_mut()
         .create_frame("bootstrap", 960, 640, scratch);
