@@ -2331,3 +2331,38 @@ fn format_time_string_pads_numbers_like_gnu() {
         r#"OK "+05:35|+05:35:30|+05:35:30|+0535|    +5:35|02023|   15|3|001700000000|+535""#
     );
 }
+
+#[test]
+fn time_arithmetic_is_exact_for_small_and_large_times() {
+    crate::test_utils::init_test_tracing();
+    // The digests cover every pair of the listed times.
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((times (list 0 1 -1 1.5 -0.1 0.3 1e10 1e-7 1700000000 most-positive-fixnum
+                              (1+ most-positive-fixnum) '(3 . 7) '(-5 . 2) '(1700000000123 . 1000)
+                              (cons 1 most-positive-fixnum) '(26000 1) '(26000 1 5) '(26000 1 . 7)
+                              '(26000 1 999999 999999) '(-1 -1 -1 -1) '(26000 1 2000000 -3)
+                              (list most-positive-fixnum most-positive-fixnum 5 5)))
+                      (small (list 1.5 '(26000 1 999999 999999) '(3 . 7) 10)))
+                 (list (time-add '(26000 1 999999 999999) 0.3)
+                       (time-subtract '(26000 1 0 1) '(1700000000123 . 1000))
+                       (time-add '(26000 1 999999 999999) 10)
+                       (mapcar (lambda (time) (time-convert time 'list)) small)
+                       (mapcar (lambda (time) (time-less-p time '(26000 2))) small)
+                       (md5 (mapconcat
+                             (lambda (a)
+                               (mapconcat
+                                (lambda (b)
+                                  (format "%S" (list (time-add a b) (time-subtract a b)
+                                                     (time-less-p a b) (time-equal-p a b))))
+                                times ""))
+                             times "\n"))
+                       (md5 (format "%S" (mapcar (lambda (time)
+                                                   (list (time-convert time 'list)
+                                                         (time-convert time 'integer)
+                                                         (time-convert time t)))
+                                                 times)))))"#
+        ),
+        r#"OK ((7493989790060012319534801904660771 . 4398046511104000000000000) (3936000877000000001 . 1000000000000) (26000 11 999999 999999) ((0 1 500000 0) (26000 1 999999 999999) (0 0 428571 428571) (0 10 0 0)) (t t t t) "a9fa018ce32c095f7b76a639ac36191e" "e9b7f7dd18e28d64a7898f5da9a14667")"#
+    );
+}

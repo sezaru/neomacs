@@ -797,10 +797,186 @@ pub fn ticks_hz_hz_ticks(t: &TicksHz, hz_out: &Integer) -> Result<Integer, Flow>
     }
     Ok(integer_div_floor(&(&t.ticks * hz_out), &t.hz))
 }
+/// An exact time whose ticks and frequency are machine integers: every time
+/// that `current-time`, timers and file times are made of. The arithmetic
+/// answers `None` when a result needs more, and the big integers take over.
+struct SmallTime {
+    ticks: i128,
+    hz: i128,
+    form: TimeInputForm,
+}
+const SMALL_MILLION: i128 = 1_000_000;
+const SMALL_TRILLION: i128 = 1_000_000_000_000;
+impl SmallTime {
+    fn decode(val: &Value) -> Option<Self> {
+        let (ticks, hz, form) = match val.kind() {
+            ValueKind::Nil => {
+                let now = TimeMicros::now();
+                let nanos = i128::from(now.usecs * 1000 + now.psecs / 1000);
+                (
+                    i128::from(now.secs) * 1_000_000_000 + nanos,
+                    1_000_000_000,
+                    TimeInputForm::List,
+                )
+            }
+            ValueKind::Fixnum(n) => (i128::from(n), 1, TimeInputForm::Scalar),
+            ValueKind::Float => {
+                let (ticks, hz) = float_to_small_ticks_hz(val.xfloat())?;
+                (ticks, hz, TimeInputForm::List)
+            }
+            ValueKind::Cons if !val.cons_cdr().is_cons() => {
+                let hz = val.cons_cdr().as_fixnum().filter(|hz| *hz > 0)?;
+                (
+                    i128::from(val.cons_car().as_fixnum()?),
+                    i128::from(hz),
+                    TimeInputForm::TicksHz,
+                )
+            }
+            ValueKind::Cons => {
+                let high = i128::from(val.cons_car().as_fixnum()?);
+                let rest = val.cons_cdr();
+                let low = i128::from(rest.cons_car().as_fixnum()?);
+                let tail = rest.cons_cdr();
+                let (usec, psec, hz) = if tail.is_nil() {
+                    (0, 0, 1)
+                } else if !tail.is_cons() {
+                    (tail.as_fixnum()?, 0, SMALL_MILLION)
+                } else {
+                    let usec = tail.cons_car().as_fixnum()?;
+                    let tail = tail.cons_cdr();
+                    if tail.is_cons() {
+                        (usec, tail.cons_car().as_fixnum()?, SMALL_TRILLION)
+                    } else {
+                        (usec, 0, SMALL_MILLION)
+                    }
+                };
+                let usec = usec + psec.div_euclid(1_000_000);
+                let psec = i128::from(psec.rem_euclid(1_000_000));
+                let secs = (high << 16) + low + i128::from(usec.div_euclid(1_000_000));
+                let usec = i128::from(usec.rem_euclid(1_000_000));
+                let ticks = match hz {
+                    1 => secs,
+                    SMALL_MILLION => secs * SMALL_MILLION + usec,
+                    _ => secs * SMALL_TRILLION + usec * SMALL_MILLION + psec,
+                };
+                (ticks, hz, TimeInputForm::List)
+            }
+            _ => return None,
+        };
+        Some(Self { ticks, hz, form })
+    }
+}
+/// [`float_to_exact_ticks_hz`] for the floats whose ticks and frequency are
+/// small.
+fn float_to_small_ticks_hz(f: f64) -> Option<(i128, i128)> {
+    if f == 0.0 {
+        return Some((0, 1));
+    }
+    let bits = f.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if !(-10..=62).contains(&exponent) {
+        return None;
+    }
+    let mantissa = i128::from((1u64 << 52) | (bits & ((1u64 << 52) - 1)));
+    let ticks = mantissa << (exponent - 52).max(0);
+    let hz = 1i128 << (52 - exponent).max(0);
+    Some((if bits >> 63 == 0 { ticks } else { -ticks }, hz))
+}
+fn small_gcd(a: i128, b: i128) -> i128 {
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
+    while b != 0 {
+        if let (Ok(mut x), Ok(mut y)) = (u64::try_from(a), u64::try_from(b)) {
+            while y != 0 {
+                (x, y) = (y, x % y);
+            }
+            return i128::from(x);
+        }
+        (a, b) = (b, a % b);
+    }
+    i128::try_from(a).unwrap_or(1)
+}
+fn small_integer(n: i128) -> Value {
+    match i64::try_from(n) {
+        Ok(n) => Value::make_int(n),
+        Err(_) => Value::make_integer(Integer::from(n)),
+    }
+}
+fn small_ticks_hz_list4(ticks: i128, hz: i128) -> Option<Value> {
+    let ticks = if SMALL_TRILLION % hz == 0 {
+        ticks.checked_mul(SMALL_TRILLION / hz)?
+    } else {
+        ticks.checked_mul(SMALL_TRILLION)?.div_euclid(hz)
+    };
+    let secs = ticks.div_euclid(SMALL_TRILLION);
+    let sub = i64::try_from(ticks - secs * SMALL_TRILLION).ok()?;
+    Some(Value::list(vec![
+        small_integer(secs >> 16),
+        small_integer(secs & 0xffff),
+        Value::fixnum(sub / 1_000_000),
+        Value::fixnum(sub % 1_000_000),
+    ]))
+}
+/// `(HI LO US PS)` of a time made of machine integers, `None` for any other.
+#[doc(hidden)]
+pub fn small_time_list4(val: &Value) -> Option<Value> {
+    let time = SmallTime::decode(val)?;
+    small_ticks_hz_list4(time.ticks, time.hz)
+}
+fn small_time_arith(a: &Value, b: &Value, subtract: bool) -> Option<Value> {
+    let (a, b) = (SmallTime::decode(a)?, SmallTime::decode(b)?);
+    let combine = |a: i128, b: i128| {
+        if subtract {
+            a.checked_sub(b)
+        } else {
+            a.checked_add(b)
+        }
+    };
+    let (ticks, hz) = if a.hz == b.hz {
+        (combine(a.ticks, b.ticks)?, a.hz)
+    } else {
+        let common = small_gcd(a.hz, b.hz);
+        let (fa, fb) = (a.hz / common, b.hz / common);
+        let mut hz = fa.checked_mul(b.hz)?;
+        let mut ticks = combine(fb.checked_mul(a.ticks)?, fa.checked_mul(b.ticks)?)?;
+        let common = small_gcd(ticks, hz);
+        if common > 1 {
+            ticks /= common;
+            hz /= common;
+            let coarser = a.hz.min(b.hz);
+            if hz < coarser {
+                let rescale = coarser.div_euclid(hz) + i128::from(coarser % hz != 0);
+                ticks = ticks.checked_mul(rescale)?;
+                hz = hz.checked_mul(rescale)?;
+            }
+        }
+        (ticks, hz)
+    };
+    if hz == 1 {
+        Some(small_integer(ticks))
+    } else if a.form == TimeInputForm::TicksHz
+        || b.form == TimeInputForm::TicksHz
+        || SMALL_TRILLION % hz != 0
+    {
+        Some(Value::cons(small_integer(ticks), small_integer(hz)))
+    } else {
+        small_ticks_hz_list4(ticks, hz)
+    }
+}
+fn small_time_cmp(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    let (a, b) = (SmallTime::decode(a)?, SmallTime::decode(b)?);
+    if a.hz == b.hz {
+        return Some(a.ticks.cmp(&b.ticks));
+    }
+    let (left, right) = (a.ticks.checked_mul(b.hz)?, b.ticks.checked_mul(a.hz)?);
+    Some(left.cmp(&right))
+}
 /// GNU `time_arith` (`src/timefns.c:1127`): add (or subtract) two Lisp time
 /// values exactly and choose the GNU result representation.
 #[doc(hidden)]
 pub fn time_arith(a: &Value, b: &Value, subtract: bool) -> Result<Value, Flow> {
+    if let Some(result) = small_time_arith(a, b, subtract) {
+        return Ok(result);
+    }
     let da = decode_lisp_time(a)?;
     let db = decode_lisp_time(b)?;
 
@@ -876,6 +1052,9 @@ pub fn time_arith_to_lisp(
 /// cross-multiplying ATICKS*BHZ vs BTICKS*AHZ.
 #[doc(hidden)]
 pub fn time_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, Flow> {
+    if let Some(ordering) = small_time_cmp(a, b) {
+        return Ok(ordering);
+    }
     let da = decode_lisp_time(a)?;
     let db = decode_lisp_time(b)?;
     let lhs = &da.th.ticks * &db.th.hz;

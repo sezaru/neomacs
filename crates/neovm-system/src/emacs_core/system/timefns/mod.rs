@@ -17,8 +17,8 @@
 pub use neovm_value::time_core::{
     LispTimeOutput, TimeConvertForm, TimeMicros, current_time_value, decode_lisp_time,
     frac_to_double, integer_fdiv_qr, make_lisp_time, parse_time, parse_time_detailed,
-    ticks_hz_hz_ticks, ticks_hz_list4, ticks_hz_seconds, time_arith, time_cmp, time_error_overflow,
-    time_spec_invalid, time_value_seconds_and_nanos, value_to_integer,
+    small_time_list4, ticks_hz_hz_ticks, ticks_hz_list4, ticks_hz_seconds, time_arith, time_cmp,
+    time_error_overflow, time_spec_invalid, time_value_seconds_and_nanos, value_to_integer,
 };
 
 #[doc(hidden)]
@@ -1221,15 +1221,15 @@ fn builtin_time_convert_with_default_output(
     // arithmetic produces from a float delay) convert losslessly. Mirrors GNU
     // `Ftime_convert` (`src/timefns.c:1780`), which works entirely on the exact
     // `(TICKS . HZ)` pair.
+    let form = parse_time_convert_form(args.get(1).unwrap_or(&Value::NIL), default_output);
+    if matches!(form, Ok(TimeConvertForm::List))
+        && let Some(list) = small_time_list4(&args[0])
+    {
+        return Ok(list);
+    }
     let t = decode_lisp_time(&args[0])?.th;
 
-    let form = if args.len() > 1 {
-        &args[1]
-    } else {
-        &Value::NIL
-    };
-
-    match parse_time_convert_form(form, default_output)? {
+    match form? {
         TimeConvertForm::List => Ok(ticks_hz_list4(&t.ticks, &t.hz)),
         TimeConvertForm::Integer => {
             // GNU returns the input unchanged if it was already an integer.
