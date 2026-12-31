@@ -4,6 +4,8 @@ use std::cell::Cell;
 
 use crate::window::{FrameManager, ModeLineBase, Window, WindowId};
 use neovm_edit::buffer::{Buffer, BufferId, BufferManager, CharPos0, EmacsBytePos};
+use neovm_edit::emacs_core::indent;
+use neovm_value::value::Value;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Field {
@@ -69,6 +71,22 @@ pub(super) struct PointContext {
     // Snapshot entry points cannot mutate FrameManager. Never authoritative on
     // a Live path, and never copied back over the live window after eval.
     snapshot_base: Cell<Option<ModeLineBase>>,
+    display_column: Cell<Option<DisplayColumnAt>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplayColumnAt {
+    buffer: BufferId,
+    point: EmacsBytePos,
+    column: usize,
+}
+
+/// Whether the mode line string can hold `%c` or `%C`.
+fn may_show_column(value: &Value) -> bool {
+    value.as_lisp_string().is_some_and(|string| {
+        let bytes = string.as_bytes();
+        bytes.contains(&b'%') && bytes.iter().any(|byte| byte.eq_ignore_ascii_case(&b'c'))
+    })
 }
 
 fn fresh(buffer: &Buffer, base: Option<ModeLineBase>) -> bool {
@@ -100,6 +118,7 @@ impl PointContext {
             snapshot_start: start,
             snapshot_height: height,
             snapshot_base: Cell::new(base.filter(|_| fresh(buffer, base))),
+            display_column: Cell::new(None),
         }
     }
 
@@ -282,7 +301,49 @@ impl PointContext {
         (value, next)
     }
 
+    /// GNU `decode_mode_spec` shows `current_column ()`, which counts tabs,
+    /// wide characters, hidden text and `display` properties as displayed. That
+    /// scan reads the whole editor state, so it runs before the native borrow.
+    pub(super) fn measure_column(
+        &self,
+        eval: &mut neovm_eval::emacs_core::eval::Context,
+        value: &Value,
+    ) {
+        if !may_show_column(value) {
+            return;
+        }
+        let Some((id, live, point)) = eval.edit.buffers.current_buffer().map(|buffer| {
+            let live = buffer.point_emacs_byte_pos();
+            (buffer.id(), live, self.point(buffer))
+        }) else {
+            return;
+        };
+        let column = if point == live {
+            indent::current_column(eval)
+                .ok()
+                .and_then(|column| usize::try_from(column.as_fixnum()?).ok())
+        } else {
+            indent::display_column_at_emacs_byte_pos(eval, id, point).ok()
+        };
+        self.display_column
+            .set(column.map(|column| DisplayColumnAt {
+                buffer: id,
+                point,
+                column,
+            }));
+    }
+
+    pub(super) fn measured_column(&self, buffer: &Buffer) -> Option<usize> {
+        self.display_column
+            .get()
+            .filter(|at| at.buffer == buffer.id() && at.point == self.point(buffer))
+            .map(|at| at.column)
+    }
+
     pub(super) fn column(&self, buffer: &Buffer) -> usize {
+        if let Some(column) = self.measured_column(buffer) {
+            return column;
+        }
         let point = self.point(buffer);
         let origin = buffer.point_min_emacs_byte_pos();
         let bol = buffer

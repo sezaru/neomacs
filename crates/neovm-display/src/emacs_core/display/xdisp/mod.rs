@@ -7325,6 +7325,11 @@ fn append_mode_line_string_in_eval_with_field_limit<T: TargetPolicy>(
     literal: ModeLineLiteral,
     limit: impl ModeLineNativeFieldLimit,
 ) {
+    if literal == ModeLineLiteral::Expand
+        && let PointFieldPolicy::Live = pctx.target.point_fields()
+    {
+        pctx.point.measure_column(eval, value);
+    }
     let command_loop_depth = eval.recursive_command_loop_depth();
     let (obarray, owner, frames, buffers, processes, coding_systems) = eval.mode_line_inputs_mut();
     let vars = VariableView::new(obarray, owner);
@@ -7979,7 +7984,8 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
         match field {
             mode_line_point::Field::Line => {
                 let value = pctx.point.line_and_column(buffer, point_access);
-                cache.column_memo = Some(DisplayColumn::new(value.column));
+                let column = pctx.point.measured_column(buffer);
+                cache.column_memo = Some(DisplayColumn::new(column.unwrap_or(value.column)));
                 value.line
             }
             mode_line_point::Field::Column => cache

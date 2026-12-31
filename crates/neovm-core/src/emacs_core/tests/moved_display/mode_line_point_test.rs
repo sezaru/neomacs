@@ -66,6 +66,39 @@ fn mode_line_display_point_tracks_eval_moves_and_restrictions() {
     );
 }
 
+/// The column of the mode line is that of `current-column`.
+#[test]
+fn mode_line_column_counts_what_is_displayed() {
+    let mut eval = crate::test_utils::new_context();
+    eval.set_variable("noninteractive", Value::NIL);
+    eval.eval_str(
+        r#"(progn
+             (erase-buffer)
+             (setq tab-width 4 buffer-invisibility-spec t)
+             (insert "one " (propertize "hidden" 'invisible t) " two\tx"
+                     (propertize "yy" 'display "long string")
+                     "end\u6f22\C-a!"))"#,
+    )
+    .expect("column fixture");
+    let buffer = eval.edit.buffers.current_buffer_id().unwrap();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("columns", 120, 40, buffer);
+    assert!(eval.frame_manager_mut().select_frame(frame));
+    let columns = eval
+        .eval_str(
+            r#"(mapconcat (lambda (position)
+                            (goto-char position)
+                            (format-mode-line "%l:%c|%C"))
+                          '(5 11 14 16 18 19 20 21 23 24 25) " ")"#,
+        )
+        .unwrap();
+    assert_eq!(
+        columns.as_utf8_str(),
+        Some("1:4|5 1:4|5 1:7|8 1:12|13 1:24|25 1:24|25 1:25|26 1:26|27 1:29|30 1:31|32 1:32|33")
+    );
+}
+
 /// GNU `redisplay_window` puts `PT` at `w->pointm` for every window but the
 /// selected one (`src/xdisp.c:20614-20641`). The selected window of a frame
 /// that is not selected is no exception.

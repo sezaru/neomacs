@@ -603,6 +603,11 @@ impl PercentAppendDriver for StoredAppendDriver<'_, '_, '_, '_> {
             }
             None => None,
         };
+        if matches!(native_spec, Some('c' | 'C'))
+            && let PointFieldPolicy::Live = self.pctx.target.point_fields()
+        {
+            self.pctx.point.measure_column(self.eval, &self.prepared);
+        }
         let mut rendered = ModeLineRendered::default();
         let action = {
             let command_loop_depth =
