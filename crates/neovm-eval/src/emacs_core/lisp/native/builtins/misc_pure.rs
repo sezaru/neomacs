@@ -410,11 +410,12 @@ fn message_log_lines_before_last(
 ) -> Option<neovm_edit::buffer::TextEditRange> {
     let start = neovm_edit::buffer::EmacsBytePos::ZERO;
     let buf = ctx.edit.buffers.get(buf_id)?;
-    let mut line_end = buf.full_emacs_byte_range().end();
-    for _ in 0..=keep {
-        line_end = buf.prev_newline_emacs_byte(line_end, start)?;
-    }
-    let front_end = neovm_edit::buffer::EmacsBytePos::new(line_end.get() + 1);
+    let end = buf.full_emacs_byte_range().end();
+    let excess = buf
+        .count_newlines_emacs_byte(start, end)
+        .checked_sub(keep)
+        .filter(|&lines| lines > 0)?;
+    let (front_end, _) = buf.nth_newline_emacs_byte(start, end, excess);
     neovm_edit::emacs_core::editfns::buffer_edit_range_for_byte_range_in_manager(
         &ctx.edit.buffers,
         buf_id,
