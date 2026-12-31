@@ -3,7 +3,7 @@
 /// The production path builds the same value by mapping through the projection
 /// the frame was drawn with; a settled projection maps by identity, so these
 /// tests state the point they mean while still going through the real witness.
-fn settled_point(
+pub(super) fn settled_point(
     presentation: neomacs_display_protocol::PresentationId,
     x: f32,
     y: f32,
@@ -1286,6 +1286,7 @@ fn a_click_beside_the_text_has_the_nearest_position() {
         .unwrap();
         column
     };
+    let offsets = std::cell::RefCell::new(Vec::new());
     let mut click = |x: f32, y: f32| {
         let hit = hit_index
             .resolve(PresentedHitQuery::new(settled_point(
@@ -1313,6 +1314,14 @@ fn a_click_beside_the_text_has_the_nearest_position() {
                 parts[6].cons_cdr().as_fixnum(),
             )
         });
+        assert_eq!(parts[4], Value::NIL);
+        let from_glyph = parts[8].is_cons().then(|| {
+            (
+                parts[8].cons_car().as_fixnum().unwrap(),
+                parts[8].cons_cdr().as_fixnum().unwrap(),
+            )
+        });
+        offsets.borrow_mut().push(from_glyph);
         (parts[1], parts[5].as_fixnum(), cell)
     };
 
@@ -1341,6 +1350,110 @@ fn a_click_beside_the_text_has_the_nearest_position() {
         )
     );
     assert_eq!(click(150.0, 240.0).1, None);
+    // The distance from the nearest glyph, or into the fringe.
+    assert_eq!(
+        offsets.borrow()[..4],
+        [
+            Some((5 * column, 124)),
+            Some((-2 * column, 124)),
+            Some((5, 20)),
+            Some((15, 5)),
+        ]
+    );
+}
+
+#[test]
+fn the_edge_of_a_window_is_a_border_unless_it_has_a_divider() {
+    use neomacs_display_protocol::types::Rect;
+    for (divider, part, size) in [
+        (None, "vertical-line", 1),
+        (Some(Rect::new(182.0, 5.0, 8.0, 75.0)), "right-divider", 8),
+    ] {
+        let mut eval = crate::test_utils::new_context();
+        let buffer = eval.buffer_manager_mut().create_buffer("window-edge");
+        let frame_id = eval
+            .frame_manager_mut()
+            .create_frame("window-edge", 200, 100, buffer);
+        let frame = eval.frame_manager_mut().get_mut(frame_id).unwrap();
+        let window_id = frame.selected_window;
+        frame.set_window_system(Some(Value::symbol("neo")));
+        neovm_display::test_support::authority::prepare_and_activate_display_presentation_for_test(
+            frame,
+            crate::window::geometry::PresentationId::new(1),
+            vec![crate::window::WindowDisplaySnapshot {
+                window_id,
+                regions: crate::window::PresentedWindowRegions {
+                    outer: Rect::new(10.0, 5.0, 180.0, 90.0),
+                    text_body: Rect::new(20.0, 10.0, 160.0, 70.0),
+                    mode_line: Some(Rect::new(10.0, 80.0, 180.0, 15.0)),
+                    right_divider: divider,
+                    ..Default::default()
+                },
+                points: vec![crate::window::DisplayPointSnapshot {
+                    role: crate::window::DisplayPointRole::Glyph,
+                    buffer_pos: neovm_edit::buffer::LispCharPos1::ONE,
+                    x: 0,
+                    y: 0,
+                    width: 8,
+                    height: 16,
+                    row: 0,
+                    col: 0,
+                }],
+                regions_materialized: true,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let hit = neomacs_display_protocol::PresentedHitIndex::from_parts(
+            neomacs_display_protocol::PresentationId::new(1),
+            vec![neomacs_display_protocol::PresentedHitRegion::new(
+                Some(neomacs_display_protocol::DisplayWindowId::new(
+                    window_id.0 as i64,
+                )),
+                neomacs_display_protocol::PresentedRegionKind::RightDivider,
+                neomacs_display_protocol::FrameRect::new(182.0, 5.0, 8.0, 75.0).unwrap(),
+                30,
+            )],
+            vec![],
+        )
+        .unwrap()
+        .resolve(neomacs_display_protocol::PresentedHitQuery::new(
+            settled_point(
+                neomacs_display_protocol::PresentationId::new(1),
+                185.0,
+                40.0,
+            ),
+        ))
+        .unwrap();
+        feed(
+            &mut eval,
+            InputEvent::PresentedRegion {
+                presentation: 1,
+                hit,
+                x: 185.0,
+                y: 40.0,
+                target_frame_id: frame_id.0,
+            },
+            frame_id,
+        );
+        let event = eval
+            .handle_read_char_input_event(
+                InputEvent::MousePress {
+                    button: MouseButton::Left,
+                    x: 185.0,
+                    y: 40.0,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: frame_id.0,
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+            .unwrap();
+        let event = neovm_value::value::list_to_vec(&event).unwrap();
+        let position = neovm_value::value::list_to_vec(&event[1]).unwrap();
+        assert_eq!(position[1].as_bare_symbol_name(), Some(part));
+        assert_eq!(position[9].cons_car(), Value::fixnum(size));
+    }
 }
 
 #[test]
@@ -1384,6 +1497,9 @@ fn presented_region_drives_exact_gnu_mouse_position_and_rejects_stale_observatio
                     mode_line: Some(neomacs_display_protocol::types::Rect::new(
                         10.0, 80.0, 180.0, 15.0,
                     )),
+                    right_divider: Some(neomacs_display_protocol::types::Rect::new(
+                        182.0, 5.0, 8.0, 75.0,
+                    )),
                     ..Default::default()
                 },
                 regions_materialized: true,
@@ -1401,7 +1517,7 @@ fn presented_region_drives_exact_gnu_mouse_position_and_rejects_stale_observatio
                 }],
                 body_rows: vec![crate::window::PresentedBodyRowSnapshot {
                     output_row: 3,
-                    body_row: 0,
+                    body_row: 3,
                     body_y: 0,
                 }],
                 ..Default::default()
@@ -1599,7 +1715,7 @@ fn presented_region_drives_exact_gnu_mouse_position_and_rejects_stale_observatio
 }
 
 /// A GUI frame whose active presentation has a text body and a right divider.
-fn frame_with_a_divider() -> (crate::emacs_core::Context, crate::window::FrameId, u64) {
+pub(super) fn frame_with_a_divider() -> (crate::emacs_core::Context, crate::window::FrameId, u64) {
     let mut eval = crate::test_utils::new_context();
     let buffer = eval.buffer_manager_mut().create_buffer("window-edge-drag");
     eval.buffer_manager_mut().set_current(buffer);

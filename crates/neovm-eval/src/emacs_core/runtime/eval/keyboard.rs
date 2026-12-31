@@ -30,6 +30,7 @@ mod unread;
 
 pub use keysym::{native_key_android, native_key_macos, native_key_windows};
 
+use super::mouse_posn::{PresentedWindowClick, frame_bar_position};
 pub(crate) use neovm_value::system_vocab::input::{
     ExecutingKbdMacroRuntimeSnapshot, KeySequenceBufferSelection, ReadKeySequenceOptions,
     TtyInputDecoding,
@@ -3604,15 +3605,15 @@ fn apply_opening_gui_frame_size_in_keyboard_runtime(
     Some(fid)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct MousePosnMetrics {
-    point: Option<i64>,
-    col: Option<i64>,
-    row: Option<i64>,
-    width: Option<i64>,
-    height: Option<i64>,
-    anchor_x: Option<i64>,
-    anchor_y: Option<i64>,
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MousePosnMetrics {
+    pub(super) point: Option<i64>,
+    pub(super) col: Option<i64>,
+    pub(super) row: Option<i64>,
+    pub(super) width: Option<i64>,
+    pub(super) height: Option<i64>,
+    pub(super) anchor_x: Option<i64>,
+    pub(super) anchor_y: Option<i64>,
 }
 
 /// Coordinate comparison precision for matching a cached
@@ -3621,8 +3622,8 @@ struct MousePosnMetrics {
 enum PresentedCoordMatch {
     /// Bit-exact `f32` match (pointer press, drag edge, glyph bounds).
     ExactF32(f32, f32),
-    /// Rounded integer pixel match (`help-echo` lookup).
-    RoundedI64(i64, i64),
+    /// Match of the pixel that the pointer is in (`help-echo` lookup).
+    Pixel(i64, i64),
 }
 
 /// Result of validating `kboard.presented_mouse_observation` against a frame's
@@ -3658,12 +3659,12 @@ enum PresentedMousePosition {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct MousePosnDescriptor {
-    window_or_frame: Value,
-    area: Option<&'static str>,
-    x: i64,
-    y: i64,
-    metrics: MousePosnMetrics,
+pub(super) struct MousePosnDescriptor {
+    pub(super) window_or_frame: Value,
+    pub(super) area: Option<&'static str>,
+    pub(super) x: i64,
+    pub(super) y: i64,
+    pub(super) metrics: MousePosnMetrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9544,7 +9545,7 @@ impl crate::emacs_core::eval::Context {
         let frame = self.frames.get(frame_id)?;
         let (window_id, buffer_position, presented_generation) = match Self::lookup_presented_hit(
             frame,
-            PresentedCoordMatch::RoundedI64(x, y),
+            PresentedCoordMatch::Pixel(x, y),
             self,
         ) {
             PresentedHitLookup::LiveWindow {
@@ -9844,8 +9845,8 @@ impl crate::emacs_core::eval::Context {
     pub fn note_mouse_move_input_event(&mut self, x: f32, y: f32, target_frame_id: u64) {
         self.note_mouse_move_for_frame(
             self.resolve_input_frame_id(target_frame_id),
-            x.round() as i64,
-            y.round() as i64,
+            x.floor() as i64,
+            y.floor() as i64,
         );
     }
 
@@ -9885,8 +9886,8 @@ impl crate::emacs_core::eval::Context {
             self.forget_last_mouse_glyph();
             return true;
         };
-        let px = x.round() as i64;
-        let py = y.round() as i64;
+        let px = x.floor() as i64;
+        let py = y.floor() as i64;
         let fine_grained = self.mouse_fine_grained_tracking_enabled();
 
         if let Some(prev) = frame.last_mouse_glyph
@@ -10581,7 +10582,7 @@ impl crate::emacs_core::eval::Context {
         ])
     }
 
-    fn mouse_posn_descriptor_value(desc: MousePosnDescriptor) -> Value {
+    pub(super) fn mouse_posn_descriptor_value(desc: MousePosnDescriptor) -> Value {
         let area_or_pos = match desc.area {
             Some(area) => Value::symbol(area),
             None => desc.metrics.point.map(Value::fixnum).unwrap_or(Value::NIL),
@@ -11054,8 +11055,8 @@ impl crate::emacs_core::eval::Context {
             PresentedCoordMatch::ExactF32(x, y) => {
                 observation.x.to_bits() == x.to_bits() && observation.y.to_bits() == y.to_bits()
             }
-            PresentedCoordMatch::RoundedI64(x, y) => {
-                observation.x.round() as i64 == x && observation.y.round() as i64 == y
+            PresentedCoordMatch::Pixel(x, y) => {
+                observation.x.floor() as i64 == x && observation.y.floor() as i64 == y
             }
         };
         if observation.frame_id != frame.id.0
@@ -11165,16 +11166,10 @@ impl crate::emacs_core::eval::Context {
                 } => (presentation, hit, Some(window_id)),
             };
         let region = hit.region();
-        // Delegated, not re-derived: `WindowPart::posn` is GNU's own table
-        // (src/keyboard.c:5900-5990), and the hand-written copy that used to
-        // live here had drifted from it on both dividers.
-        let part =
-            crate::emacs_core::eval::data::posn_object_extent::window_part_of_region(region.kind());
-        let area = match part {
-            Some(part) => part.area_symbol(),
-            // Not part of a window at all — the frame bars replace the window
-            // in GNU's posn, so they name themselves.
-            None => match region.kind() {
+        let Some(window_id) = window_id else {
+            // The frame bars replace the window in GNU's posn, so they name
+            // themselves.
+            let area = match region.kind() {
                 neomacs_display_protocol::PresentedRegionKind::ToolBar => Some("tool-bar"),
                 neomacs_display_protocol::PresentedRegionKind::TabBar => Some("tab-bar"),
                 // A compact bar is a menu bar that has swallowed the tab bar,
@@ -11182,9 +11177,7 @@ impl crate::emacs_core::eval::Context {
                 neomacs_display_protocol::PresentedRegionKind::MenuBar
                 | neomacs_display_protocol::PresentedRegionKind::CompactBar => Some("menu-bar"),
                 _ => None,
-            },
-        };
-        let Some(window_id) = window_id else {
+            };
             if area.is_none() {
                 return PresentedMousePosition::Resolved(Self::make_frame_mouse_position(
                     frame,
@@ -11193,232 +11186,17 @@ impl crate::emacs_core::eval::Context {
                     None,
                 ));
             }
-            return PresentedMousePosition::Resolved(Self::mouse_posn_descriptor_value(
-                MousePosnDescriptor {
-                    window_or_frame: Value::make_frame(frame.id.0),
-                    area,
-                    x: x.round() as i64,
-                    y: y.round() as i64,
-                    metrics: MousePosnMetrics {
-                        point: None,
-                        col: None,
-                        row: None,
-                        width: None,
-                        height: None,
-                        anchor_x: None,
-                        anchor_y: None,
-                    },
-                },
+            return PresentedMousePosition::Resolved(frame_bar_position(
+                frame.id,
+                area,
+                (x, y),
+                None,
             ));
         };
-        let Some(publication) = frame.active_presentation_geometry() else {
-            return PresentedMousePosition::NoObservation;
-        };
-        let Some(regions) = crate::emacs_core::eval::display_query_hooks::window_regions_at(
-            &publication,
-            crate::emacs_core::eval::data::window_state::PresentationId::new(presentation),
-            window_id,
-        ) else {
-            return PresentedMousePosition::NoObservation;
-        };
-        let outer = regions.outer();
-        let origins =
-            crate::emacs_core::eval::data::window_state::PosnOrigins::from_regions(&regions);
-        let (posn_x, posn_y) = match part {
-            // The click stays in the publication's units; `posn_coordinate`
-            // rounds the composed difference once.
-            Some(part) => part.posn_coordinate((x, y), origins).xy(),
-            None => (
-                (x - outer.origin().x().get()).round() as i64,
-                (y - outer.origin().y().get()).round() as i64,
-            ),
-        };
-        let fallback_point = frame.find_window(window_id).and_then(Self::window_point);
-        // A presented text position is only a position in the window's own
-        // buffer for the `LiveWindow` variant. An inactive mini-window's
-        // geometry describes an echo buffer, not `w->contents`; matching the
-        // publication enum keeps that semantic permission attached to the
-        // snapshot instead of reconstructing it with a separate boolean.
-        let Some(active_window_presentation) = frame.active_window_presentation(window_id) else {
-            return PresentedMousePosition::NoObservation;
-        };
-        let metrics = match (active_window_presentation, hit.text_position()) {
-            (
-                crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(
-                    snapshot,
-                ),
-                Some(point),
-            ) => {
-                let bounds = point.bounds();
-                let mut object_dimensions = (
-                    bounds.width().round().max(1.0) as i64,
-                    bounds.height().round().max(1.0) as i64,
-                );
-                if region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody
-                    && frame.effective_window_system().is_none()
-                    && frame.posn_object_extent_mode().enabled()
-                {
-                    let output_row = snapshot
-                        .body_rows
-                        .iter()
-                        .find(|row| row.body_row == point.row())
-                        .map(|row| row.output_row)
-                        .unwrap_or(point.row());
-                    let mut matrix_position = (output_row, point.column());
-                    if point.point_role() == neomacs_display_protocol::posn_object_extent::PosnPointRole::SyntheticBoundary {
-                        if let Some(at) = crate::emacs_core::eval::data::window_state::WindowPart::Text.text_area_coordinate(
-                            (x - regions.text_body().origin().x().get()).round() as i64,
-                            (y - outer.origin().y().get()).round() as i64,
-                            snapshot.header_line_height + snapshot.tab_line_height)
-                            && let Some(walked) = snapshot.point_at_coords(at)
-                        { matrix_position = (walked.row, walked.col); }
-                    }
-                    object_dimensions = crate::emacs_core::eval::data::posn_object_extent::retained_posn_extent(
-                        Some(snapshot),
-                        matrix_position.0,
-                        matrix_position.1,
-                        neomacs_display_protocol::glyph_matrix::GlyphArea::Text,
-                    )
-                    .dimensions();
-                }
-                MousePosnMetrics {
-                    point: Some(point.buffer_position()),
-                    col: Some(point.column()),
-                    row: Some(point.row()),
-                    width: Some(object_dimensions.0),
-                    height: Some(object_dimensions.1),
-                    anchor_x: None,
-                    anchor_y: None,
-                }
-            }
-            // A click below the text, beside it or on a blank has the position
-            // that is nearest to it.
-            (
-                crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(
-                    snapshot,
-                ),
-                None,
-            ) => {
-                let text_x = (x - regions.text_body().origin().x().get()).round() as i64;
-                let nearest = part
-                    .and_then(|part| {
-                        part.nearest_text_coordinate(
-                            text_x,
-                            (y - outer.origin().y().get()).round() as i64,
-                            snapshot.header_line_height + snapshot.tab_line_height,
-                        )
-                    })
-                    .and_then(|at| snapshot.point_at_coords(at));
-                let on_text =
-                    region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody;
-                let extent = (on_text
-                    && frame.effective_window_system().is_none()
-                    && frame.posn_object_extent_mode().enabled())
-                .then(|| {
-                    nearest.as_ref().map_or(
-                        neomacs_display_protocol::posn_object_extent::PosnObjectExtent::Undrawn,
-                        |point| {
-                            crate::emacs_core::eval::data::posn_object_extent::retained_posn_extent(
-                                Some(snapshot),
-                                point.row,
-                                point.col,
-                                neomacs_display_protocol::glyph_matrix::GlyphArea::Text,
-                            )
-                        },
-                    )
-                    .dimensions()
-                });
-                let shows_text = part.is_some_and(|part| part.chrome_line().is_none());
-                match nearest {
-                    Some(point) => {
-                        let (width, height) =
-                            extent.unwrap_or((point.width.max(1), point.height.max(1)));
-                        let column_width = frame.char_width.max(1.0).round() as i64;
-                        MousePosnMetrics {
-                            point: Some(point.buffer_pos.as_i64()),
-                            col: Some(if on_text {
-                                point.column_for_click(text_x, column_width)
-                            } else {
-                                0
-                            }),
-                            row: Some(
-                                snapshot
-                                    .body_rows
-                                    .iter()
-                                    .find(|row| row.output_row == point.row)
-                                    .map_or(point.row, |row| row.body_row),
-                            ),
-                            width: Some(width),
-                            height: Some(height),
-                            anchor_x: None,
-                            anchor_y: None,
-                        }
-                    }
-                    None => MousePosnMetrics {
-                        point: fallback_point.filter(|_| shows_text || part.is_none()),
-                        col: None,
-                        row: None,
-                        width: extent.map(|(width, _)| width),
-                        height: extent.map(|(_, height)| height),
-                        anchor_x: None,
-                        anchor_y: None,
-                    },
-                }
-            }
-            (
-                crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::GeometryOnly(
-                    _,
-                ),
-                _,
-            ) => MousePosnMetrics {
-                point: fallback_point,
-                col: None,
-                row: None,
-                width: None,
-                height: None,
-                anchor_x: None,
-                anchor_y: None,
-            },
-        };
-        let position = Self::mouse_posn_descriptor_value(MousePosnDescriptor {
-            window_or_frame: Value::make_window(window_id.0),
-            area,
-            x: posn_x,
-            y: posn_y,
-            metrics,
-        });
-        let posn_string = Self::presented_string_position_value(eval, frame, window_id, hit)
-            .or_else(|| {
-                if area.is_some() {
-                    return None;
-                }
-                let point = hit.text_position()?;
-                let snapshot = active_window_presentation.display_snapshot();
-                let output_row = snapshot
-                    .body_rows
-                    .iter()
-                    .find(|row| row.body_row == point.row())
-                    .map(|row| row.output_row)
-                    .unwrap_or(point.row());
-                let body_x =
-                    (point.bounds().x() - regions.text_body().origin().x().get()).round() as i64;
-                let (root, charpos) = snapshot.display_strings.lookup(
-                    output_row,
-                    body_x,
-                    point.column(),
-                    neovm_edit::buffer::LispCharPos1::new(point.buffer_position()),
-                )?;
-                let object = eval.materialize(root).ok()?.value();
-                Some(Value::cons(object, Value::fixnum(i64::from(charpos))))
-            });
-        let Some(posn_string) = posn_string else {
-            return PresentedMousePosition::Resolved(position);
-        };
-        let Some(mut parts) = neovm_value::value::list_to_vec(&position) else {
-            return PresentedMousePosition::Resolved(position);
-        };
-        parts[4] = posn_string;
-        PresentedMousePosition::Resolved(Value::list(parts))
+        match PresentedWindowClick::new(frame, window_id, presentation, hit, (x, y)) {
+            Some(click) => PresentedMousePosition::Resolved(eval.presented_window_position(click)),
+            None => PresentedMousePosition::NoObservation,
+        }
     }
 
     #[doc(hidden)]
