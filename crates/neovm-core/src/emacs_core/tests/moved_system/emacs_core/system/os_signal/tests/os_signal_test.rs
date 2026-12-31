@@ -1929,7 +1929,8 @@ fn texts_after_death(test: &str, die: fn()) -> (i32, tempfile::TempDir) {
         .stderr(std::process::Stdio::null())
         .status()
         .expect("run the test again");
-    (status.signal().expect("death by a signal"), directory)
+    let end = status.signal().or(status.code());
+    (end.expect("a signal or an exit code"), directory)
 }
 
 #[cfg(unix)]
@@ -1987,6 +1988,17 @@ fn an_abort_saves_the_texts() {
         cannot_unwind();
     });
     assert_eq!(signal, libc::SIGABRT);
+    assert_texts_saved(directory.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_panic_that_ends_the_editor_saves_the_texts() {
+    let (status, directory) =
+        texts_after_death("a_panic_that_ends_the_editor_saves_the_texts", || {
+            panic!("on purpose");
+        });
+    assert_eq!(status, 101);
     assert_texts_saved(directory.path());
 }
 

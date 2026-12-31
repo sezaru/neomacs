@@ -1,5 +1,5 @@
-//! Auto-saves when a fault ends the process, or a request to end it that the
-//! editor does not react to.
+//! Auto-saves when a fault or a panic ends the process, or a request to end it
+//! that the editor does not react to.
 //!
 //! The thread that runs Lisp may be stopped anywhere, so no Lisp runs here.  A
 //! thread that waits from the start writes the texts, because a signal handler
@@ -93,6 +93,12 @@ pub(super) fn restore_terminal_with(restore: fn()) {
 
 impl Drop for SavedOnFault {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A panic that the editor could not contain, as one in a garbage
+            // collection, ends the process as well.
+            // SAFETY: this is the thread of the editor, and `enter` got it.
+            unsafe { save_texts(EDITOR.load(Ordering::Acquire)) };
+        }
         EDITOR.store(std::ptr::null_mut(), Ordering::Release);
     }
 }
