@@ -2743,6 +2743,33 @@ fn window_set_buffer_resets_position() {
 }
 
 #[test]
+fn a_buffer_shown_in_a_mini_window_begins_at_its_top() {
+    crate::test_utils::init_test_tracing();
+    let mut mgr = FrameManager::new();
+    let fid = mgr.create_frame("F1", 800, 600, BufferId(1));
+    let mini = mgr.get(fid).unwrap().minibuffer_window.unwrap();
+    let window = mgr.get_mut(fid).unwrap().find_window_mut(mini).unwrap();
+    if let Window::Leaf {
+        vscroll,
+        preserve_vscroll_p,
+        ..
+    } = window
+    {
+        *vscroll = -30;
+        *preserve_vscroll_p = true;
+    }
+    window.set_buffer(BufferId(2));
+    assert!(matches!(
+        window,
+        Window::Leaf {
+            vscroll: 0,
+            preserve_vscroll_p: false,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn window_start_marker_stays_before_insert_at_start() {
     crate::test_utils::init_test_tracing();
     let mut buffers = neovm_edit::buffer::BufferManager::new();

@@ -3311,6 +3311,8 @@ impl Window {
             point,
             min_hscroll,
             suspend_auto_hscroll,
+            vscroll,
+            preserve_vscroll_p,
             mode_line_base,
             ..
         } = self
@@ -3329,6 +3331,8 @@ impl Window {
             // window-start/point reinitialization path.
             *min_hscroll = 0;
             *suspend_auto_hscroll = false;
+            *vscroll = 0;
+            *preserve_vscroll_p = false;
         }
     }
 
