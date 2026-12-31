@@ -6722,6 +6722,31 @@ fn failed_read_from_buffer_leaves_point_where_reading_stopped() {
     }
 }
 
+/// Expectations measured under GNU Emacs 31.2.
+#[test]
+fn integers_and_tokens_end_at_the_same_character() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let ((texts '("(1 -2 +3 -0 007 1. -1. +1.5 1+ -1+ 1- + - 1e3)" "(123456789012345678 -123456789012345678 1234567890123456789 -2305843009213693952 2305843009213693952)"
+                      "[1(2)3\"4\"5'6`7,8;9
+10#1=11 #1#]" "5" "5 6" "-5)" "é 5 6" "(é 5 6é 7 8\\ 9 -\\5 日1)" "(1\u00a02)" "(1\u00072\f3)" "(1 . 2)" "(1 .2 . 3)" "(12 #x-1f 13 ?a14)")))
+              (list
+              (mapcar (lambda (text) (condition-case e (read-from-string text) (error e))) texts)
+              (mapcar (lambda (text)
+                        (with-temp-buffer
+                          (insert text) (goto-char (point-min))
+                          (let (l) (condition-case e (while t (push (read (current-buffer)) l)) (error (push (car e) l)))
+                            (list (nreverse l) (point)))))
+                      texts)
+              (read-from-string "(12 é 345 6)" 3) (read-from-string "(12 é 345 6)" 6 9) (read-from-string "1234" 1 3)
+              (with-temp-buffer (insert "12 34") (goto-char 3) (insert (make-string 5000 ?\s)) (goto-char 2) (list (read (current-buffer)) (point) (read (current-buffer))))))"##,
+    );
+    assert_eq!(
+        result,
+        r##"OK ((((1 -2 3 0 7 1 -1 1.5 1+ -1+ 1- + - 1000.0) . 46) ((123456789012345678 -123456789012345678 1234567890123456789 -2305843009213693952 2305843009213693952) . 101) ([1 (2) 3 "4" 5 '6 `7 (\, 8) 10 11 11] . 31) (5 . 1) (5 . 1) (-5 . 2) (é . 1) ((é 5 6é 7 8\ 9 \-5 日1) . 22) ((1 2) . 5) ((1 2 3) . 7) ((1 . 2) . 7) ((1 0.2 . 3) . 10) (invalid-read-syntax "?")) ((((1 -2 3 0 7 1 -1 1.5 1+ -1+ 1- + - 1000.0) end-of-file) 47) (((123456789012345678 -123456789012345678 1234567890123456789 -2305843009213693952 2305843009213693952) end-of-file) 102) (([1 (2) 3 "4" 5 '6 `7 (\, 8) 10 11 11] end-of-file) 32) ((5 end-of-file) 2) ((5 6 end-of-file) 4) ((-5 invalid-read-syntax) 4) ((é 5 6 end-of-file) 6) (((é 5 6é 7 8\ 9 \-5 日1) end-of-file) 23) (((1 2) end-of-file) 6) (((1 2 3) end-of-file) 8) (((1 . 2) end-of-file) 8) (((1 0.2 . 3) end-of-file) 11) ((invalid-read-syntax) 16)) (é . 5) (345 . 9) (23 . 3) (2 3 34))"##
+    );
+}
+
 #[cfg(test)]
 mod symbol_reader_gnu;
 

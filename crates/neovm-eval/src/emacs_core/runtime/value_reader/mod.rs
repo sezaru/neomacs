@@ -2111,10 +2111,16 @@ impl<'a> Reader<'a> {
                     }
                     break;
                 }
-                p
+                let at_form = run
+                    .get(p)
+                    .is_some_and(|byte| byte.is_ascii() && !matches!(byte, b';' | b'#'));
+                (p, at_form)
             });
-            if let Some(skipped) = skipped {
+            if let Some((skipped, at_form)) = skipped {
                 self.advance_ascii_to(EmacsBytePos::new(self.pos + skipped));
+                if at_form {
+                    return true;
+                }
             }
             let Some(ch) = self.current_code() else {
                 return false;
@@ -2261,6 +2267,11 @@ impl<'a> Reader<'a> {
             x if x == b'"' as u32 => self.read_string(),
             x if x == b'?' as u32 => self.read_char_literal(),
             x if x == b'#' as u32 => self.read_hash_syntax(),
+            x if matches!(x, 0x2B | 0x2D | 0x30..=0x39)
+                && let Some(number) = self.read_short_integer() =>
+            {
+                Ok(number)
+            }
             _ => self.read_atom(),
         }?;
 
@@ -4140,6 +4151,35 @@ impl<'a> Reader<'a> {
         Ok(self.finalize_global_symbol(id))
     }
 
+    /// An integer of so few digits that it is a fixnum, with its delimiter in
+    /// the same run. Everything else is left to the token.
+    #[inline]
+    fn read_short_integer(&mut self) -> Option<Value> {
+        const DIGITS: usize = 18;
+        if self.original_string_is_non_ascii() {
+            return None;
+        }
+        let (number, taken) = self.with_source_run(|src| {
+            let run = self.ascii_run(src);
+            let sign = usize::from(matches!(run.first(), Some(b'-' | b'+')));
+            let mut p = sign;
+            let mut number = 0i64;
+            while let Some(byte @ b'0'..=b'9') = run.get(p) {
+                if p - sign == DIGITS {
+                    return None;
+                }
+                number = number * 10 + i64::from(byte - b'0');
+                p += 1;
+            }
+            let ends = run
+                .get(p)
+                .is_some_and(|byte| byte.is_ascii() && is_symbol_delimiter_code(u32::from(*byte)));
+            (p > sign && ends).then(|| (if run[0] == b'-' { -number } else { number }, p))
+        })??;
+        self.advance_ascii_to(EmacsBytePos::new(self.pos + taken));
+        Some(Value::fixnum(number))
+    }
+
     /// Intern NAME into the custom OBARRAY exactly as GNU's reader does
     /// (`lread.c:4217-4249`), validating it first so a non-obarray value
     /// signals `(wrong-type-argument obarrayp V)` at the token, as GNU does.
@@ -4224,11 +4264,7 @@ impl<'a> Reader<'a> {
             let taken = self.with_source_run(|src| {
                 let mut p = 0;
                 let run = self.ascii_run(src);
-                while p < run.len() {
-                    let b = run[p];
-                    if b >= 0x80 || b == b'\\' || is_symbol_delimiter_code(u32::from(b)) {
-                        break;
-                    }
+                while p < run.len() && PLAIN_TOKEN_BYTES[usize::from(run[p])] {
                     p += 1;
                 }
                 bytes.extend_from_slice(&run[..p]);
@@ -5205,7 +5241,18 @@ fn is_char_literal_delimiter_code(code: u32) -> bool {
         )
 }
 
-fn is_symbol_delimiter_code(code: u32) -> bool {
+/// The ASCII bytes that continue a token and stand for themselves.
+static PLAIN_TOKEN_BYTES: [bool; 256] = {
+    let mut plain = [false; 256];
+    let mut byte = 0;
+    while byte < 0x80 {
+        plain[byte] = byte != b'\\' as usize && !is_symbol_delimiter_code(byte as u32);
+        byte += 1;
+    }
+    plain
+};
+
+const fn is_symbol_delimiter_code(code: u32) -> bool {
     is_reader_whitespace_code(code)
         || matches!(code, 40 | 41 | 91 | 93 | 39 | 96 | 44 | 34 | 59 | 35)
 }
@@ -5215,7 +5262,7 @@ fn is_symbol_delimiter_code(code: u32) -> bool {
 /// controls (character codes 0 through 32) and NO-BREAK SPACE terminate a
 /// token and are skipped between forms.  Keep that rule at the reader boundary
 /// instead of borrowing Rust's narrower `is_ascii_whitespace` semantics.
-fn is_reader_whitespace_code(code: u32) -> bool {
+const fn is_reader_whitespace_code(code: u32) -> bool {
     code <= 32 || code == 0xA0
 }
 
