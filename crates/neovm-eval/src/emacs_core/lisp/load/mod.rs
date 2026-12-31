@@ -2951,11 +2951,6 @@ impl LoadMessagePolicy {
             Self::Report
         }
     }
-
-    #[doc(hidden)]
-    pub const fn as_nomessage(self) -> bool {
-        matches!(self, Self::Suppress)
-    }
 }
 
 /// Caller-selected GNU `load` policy.
@@ -3183,6 +3178,45 @@ fn warn_unescaped_character_literals(
     Ok(())
 }
 
+/// What a load reads, as its progress messages name it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoadedFileKind {
+    Module,
+    Source,
+    Compiled,
+    CompiledOlderThanSource,
+}
+
+impl LoadedFileKind {
+    const fn started(self) -> &'static str {
+        match self {
+            Self::Module => "Loading %s (module)...",
+            Self::Source => "Loading %s (source)...",
+            Self::Compiled => "Loading %s...",
+            Self::CompiledOlderThanSource => "Loading %s (compiled; note, source file is newer)...",
+        }
+    }
+
+    const fn finished(self) -> &'static str {
+        match self {
+            Self::Module => "Loading %s (module)...done",
+            Self::Source => "Loading %s (source)...done",
+            Self::Compiled => "Loading %s...done",
+            Self::CompiledOlderThanSource => {
+                "Loading %s (compiled; note, source file is newer)...done"
+            }
+        }
+    }
+}
+
+fn load_message(
+    eval: &mut super::eval::Context,
+    format: &str,
+    file: Value,
+) -> Result<(), EvalError> {
+    super::builtins::message_with_string(eval, format, file).map_err(map_flow)
+}
+
 /// Whether a `.elc` still implements the `.el` it was compiled from.
 ///
 /// This exists because `is_elc: bool` could not hold the answer.  A bool says
@@ -3223,12 +3257,6 @@ impl CompiledFreshness {
             return Self::Current;
         };
         if source_mtime <= compiled_mtime {
-            return Self::Current;
-        }
-        // GNU suppresses the message for bootstrap "compile-first" `.elc`
-        // whose timestamps are set to the epoch (`src/lread.c:1387-1390`,
-        // bug#58224).
-        if compiled_mtime == std::time::UNIX_EPOCH {
             return Self::Current;
         }
         Self::SourceNewer {
@@ -3539,10 +3567,31 @@ fn load_file_body(
 ) -> Result<Value, EvalError> {
     let is_elc = path.extension().and_then(|e| e.to_str()) == Some("elc");
     let hist_file_name = load_hist_file_name(eval, requested, found);
+    let reports_progress = options.messages == LoadMessagePolicy::Report
+        || eval
+            .visible_variable_value_or_nil("force-load-messages")
+            .is_truthy();
+    let report_start = |eval: &mut super::eval::Context, kind: LoadedFileKind| {
+        if !reports_progress {
+            return Ok(());
+        }
+        load_message(eval, kind.started(), Value::heap_string(requested.clone()))
+    };
+    // Batch Emacs reports only the start: the end has a use where the echo
+    // area keeps showing the last message.
+    let report_end = |eval: &mut super::eval::Context, kind: LoadedFileKind| {
+        if !reports_progress || eval.noninteractive() {
+            return Ok(());
+        }
+        load_message(eval, kind.finished(), Value::heap_string(requested.clone()))
+    };
 
     if is_module_path(path) {
-        return crate::emacs_core::eval::lifecycle::load_module(eval, path.to_path_buf())
-            .map_err(crate::emacs_core::print::map_flow);
+        report_start(eval, LoadedFileKind::Module)?;
+        let result = crate::emacs_core::eval::lifecycle::load_module(eval, path.to_path_buf())
+            .map_err(crate::emacs_core::print::map_flow)?;
+        report_end(eval, LoadedFileKind::Module)?;
+        return Ok(result);
     }
 
     if !is_elc
@@ -3558,7 +3607,7 @@ fn load_file_body(
                     full_name,
                     Value::heap_string(hist_file_name.clone()),
                     Value::bool_val(options.missing_file.as_noerror()),
-                    Value::bool_val(options.messages.as_nomessage()),
+                    Value::bool_val(!reports_progress),
                 ],
             )
             .map_err(crate::emacs_core::print::map_flow);
@@ -3593,32 +3642,30 @@ fn load_file_body(
     // Emacs-bytes LispString and reads via the LispString reader, so source
     // characters — including non-Unicode literals — keep their real codes and
     // never round-trip through the in-Unicode storage-string form (issue #131).
-    let result = if is_elc {
-        // GNU `Fload`, src/lread.c:1368-1398: having opened a `.elc`, stat the
-        // `.el` beside it and say so when the source is newer.  GNU skips the
-        // comparison when `load-prefer-newer' is on, because then `openp'
-        // already chose by mtime and a `.elc` in hand IS the newer file.
-        //
-        // Nothing in this port emitted this message before ledger 202, so a
-        // load that ran superseded bytecode ran it silently -- and four
-        // separate sessions read the resulting behaviour difference as a code
-        // defect instead of a build fault.
-        if !eval
-            .visible_variable_value_or_nil("load-prefer-newer")
-            .is_truthy()
-            && let CompiledFreshness::SourceNewer { source, .. } =
-                CompiledFreshness::of_compiled(path)
-        {
-            let stale_message = format!(
-                "Source file `{}' newer than byte-compiled file; using older file",
-                source.display()
-            );
-            let _ = super::builtins::dispatch_builtin(
+    let kind = if !is_elc {
+        LoadedFileKind::Source
+    } else if let CompiledFreshness::SourceNewer {
+        source,
+        compiled_mtime,
+        ..
+    } = compiled_freshness(eval, path)
+    {
+        // A load that reports its progress says it in that message.  GNU says
+        // nothing for the "compile-first" files of a bootstrap, whose times
+        // are set to the epoch (bug#58224).
+        if !reports_progress && compiled_mtime != std::time::UNIX_EPOCH {
+            load_message(
                 eval,
-                "message",
-                vec![Value::string(stale_message)],
-            );
+                "Source file `%s' newer than byte-compiled file; using older file",
+                Value::string(source.display().to_string()),
+            )?;
         }
+        LoadedFileKind::CompiledOlderThanSource
+    } else {
+        LoadedFileKind::Compiled
+    };
+    report_start(eval, kind)?;
+    let result = if is_elc {
         let content_start = skip_elc_header(&raw_bytes);
         let content = &raw_bytes[content_start..];
         let lexical_binding = elc_has_lexical_binding(&raw_bytes);
@@ -3686,9 +3733,23 @@ fn load_file_body(
     // callbacks see the caller's restored lexenv.
     if result.is_ok() {
         run_after_load_evaluation(eval, &hist_file_name)?;
+        report_end(eval, kind)?;
     }
 
     result
+}
+
+/// GNU skips the comparison when `load-prefer-newer' is on, because then
+/// `openp' already chose by time and a `.elc` in hand is the newer file.
+fn compiled_freshness(eval: &super::eval::Context, path: &Path) -> CompiledFreshness {
+    if eval
+        .visible_variable_value_or_nil("load-prefer-newer")
+        .is_truthy()
+    {
+        CompiledFreshness::Current
+    } else {
+        CompiledFreshness::of_compiled(path)
+    }
 }
 
 /// Run a readevalloop over a source file's text on behalf of a caller that

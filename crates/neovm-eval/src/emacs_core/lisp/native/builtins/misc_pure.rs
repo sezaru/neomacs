@@ -731,6 +731,32 @@ pub fn builtin_message(ctx: &mut super::eval::Context, args: &[Value]) -> EvalRe
     Ok(formatted)
 }
 
+/// GNU `message_with_string` (`src/xdisp.c`): FORMAT shown with its one
+/// argument STRING.  Batch Emacs only prints it: it is not logged, and
+/// `inhibit-message` does not hold it back.
+pub(crate) fn message_with_string(
+    ctx: &mut super::eval::Context,
+    format: &str,
+    string: Value,
+) -> Result<(), neovm_value::error::Flow> {
+    ctx.note_output_effect();
+    let root_scope = ctx.save_vm_roots();
+    ctx.push_vm_frame_root(string);
+    let result = super::strings::builtin_format_message(ctx, &[Value::string(format), string])
+        .and_then(|message| {
+            ctx.push_vm_frame_root(message);
+            if ctx.noninteractive() {
+                let text = ctx.lisp_string(message).cloned();
+                write_message_to_stderr(ctx, text.as_ref());
+                Ok(())
+            } else {
+                display_message(ctx, message)
+            }
+        });
+    ctx.restore_vm_roots(root_scope);
+    result
+}
+
 /// GNU `message3`: log MESSAGE, then show it. The caller keeps it rooted.
 pub(super) fn display_message(
     ctx: &mut super::eval::Context,

@@ -194,14 +194,12 @@ fn loading_bytecode_older_than_its_source_says_so_the_way_gnu_does() {
     );
 
     let mut eval = crate::test_utils::new_context();
-    neovm_eval::emacs_core::load::load_file(&mut eval, &fixture.root.join("probe.elc"))
+    // Batch GNU only prints this message to stderr (`message_with_string`,
+    // `src/xdisp.c`); an interactive session logs it too.
+    neovm_eval::test_support::authority::set_noninteractive_for_test(&mut eval, false);
+    let probe = fixture.root.join("probe.elc");
+    eval.eval_str(&format!("(load {:?} nil t)", probe.display().to_string()))
         .expect("load fixture");
-
-    // `*Messages*` and not `(current-message)`: this build faithfully takes
-    // GNU's batch branch, where `message3` logs to `*Messages*` and prints to
-    // stderr but never calls `set_message`, so the echo area -- and therefore
-    // `current-message` -- stays empty (`xdisp.c` `message3_frame_nolog`,
-    // `FRAME_INITIAL_P`).  `message_dolog` runs unconditionally.
     let messages_id = eval
         .edit
         .buffers
