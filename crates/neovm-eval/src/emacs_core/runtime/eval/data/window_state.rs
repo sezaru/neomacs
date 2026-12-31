@@ -5689,6 +5689,26 @@ impl WindowDisplaySnapshotFreshness {
         )
     }
 
+    /// Every layout input matches but the text itself, which may even be in
+    /// another buffer. The caller has to know everything about the text.
+    pub fn same_but_for_text(&self, current: &Self) -> bool {
+        let mut expected = current.clone();
+        expected.window.buffer_id = self.window.buffer_id;
+        expected.window.point = self.window.point;
+        expected.redisplay_generation = self.redisplay_generation;
+        let (text, own) = (&mut expected.buffer, &self.buffer);
+        text.id = own.id;
+        text.modified_tick = own.modified_tick;
+        text.chars_modified_tick = own.chars_modified_tick;
+        text.props_modified_tick = own.props_modified_tick;
+        text.overlay_modified_tick = own.overlay_modified_tick;
+        text.accessible_chars = own.accessible_chars;
+        text.accessible_bytes = own.accessible_bytes;
+        text.total_chars = own.total_chars;
+        text.total_emacs_bytes = own.total_emacs_bytes;
+        self == &expected
+    }
+
     /// Compare layout freshness under an explicit [`SnapshotReuseScope`] and
     /// [`FontificationHookMatch`] policy, returning a [`PinnedBufferSpanProof`]
     /// certifying that the buffer span is pinned for pending-fontification checks.

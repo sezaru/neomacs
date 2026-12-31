@@ -13,6 +13,7 @@ mod diagnostic_knobs;
 mod far_position;
 mod kept_rows;
 mod leaf_cursor_checkpoint;
+mod plain_message;
 mod plain_rows;
 mod window_input_ownership;
 use neovm_core::window::DisplayFrameExt;
@@ -1813,6 +1814,7 @@ pub struct LayoutEngine {
     /// The mini-window laid out by that preparation, for showing it at once.
     mini_rows: Option<neomacs_display_protocol::glyph_matrix::FrameDisplayState>,
     mini_window_update: Option<neomacs_display_protocol::mini_window_update::MiniWindowUpdate>,
+    plain_message: Option<plain_message::ShownPlainMessage>,
     /// Granted only by the canonical walk's semantic reuse barrier. Geometry
     /// queries with evaluated Lisp conditions must never skip that walk.
     query_body_cache_state: QueryBodyCacheState,
@@ -3876,6 +3878,7 @@ impl LayoutEngine {
             mini_rows_wanted: false,
             mini_rows: None,
             mini_window_update: None,
+            plain_message: None,
             query_body_cache_state: QueryBodyCacheState::Disabled,
             query_cache: Default::default(),
             chrome_measure_builder: crate::output::builder::DisplayOutputBuilder::new(),
@@ -4003,6 +4006,7 @@ impl LayoutEngine {
             mini_rows_wanted: false,
             mini_rows: None,
             mini_window_update: None,
+            plain_message: None,
             query_body_cache_state: QueryBodyCacheState::Disabled,
             query_cache: Default::default(),
             chrome_measure_builder: crate::output::builder::DisplayOutputBuilder::new(),
@@ -9448,47 +9452,22 @@ impl LayoutEngine {
         let max_lines = max_mini_window_lines_from_value(raw_maximum, frame_rows);
         let echo_walk_eligible = Self::echo_preparation_buffer_is_pure(evaluator, request);
         let face_change_before = evaluator.face_change_count();
-        self.mini_preparation_height = None;
-        self.mini_rows = None;
-        self.mini_rows_wanted = request.paint;
-        self.query_body_cache_state = if echo_walk_eligible {
-            QueryBodyCacheState::Produced
-        } else {
-            QueryBodyCacheState::Disabled
-        };
         evaluator.sync_runtime_faces_for_frame(request.frame);
-        let query = self.layout_frame_rust_for_purpose_inner(
-            evaluator,
-            request.frame,
-            LayoutPurpose::MiniPreparation {
-                window_id: request.window,
-            },
-            None,
-            #[cfg(test)]
-            None,
-        );
-        self.mini_rows_wanted = false;
-        let rows = self.mini_rows.take();
-        let cache_walk_pure = self.query_body_cache_state == QueryBodyCacheState::Produced;
-        self.query_body_cache_state = QueryBodyCacheState::Disabled;
-        self.report_image_failures(evaluator);
-        // Drain any deferred non-local exit (e.g. `fontification-functions` or
-        // `display (when ...)` throw during mini preparation) BEFORE mapping
-        // `None` to `DidNotConverge` so the real throw propagates and cannot
-        // leak into a subsequent unrelated command.
-        if let Some(flow) = evaluator.take_deferred_display_flow() {
-            return Err(flow);
-        }
-        let query = query.ok_or_else(|| {
-            evaluator.failed_redisplay_mini_preparation(
-                neovm_core::emacs_core::eval::RedisplayMiniPreparationFailure::DidNotConverge,
-            )
-        })?;
-        let height = self
-            .mini_preparation_height
-            .take()
-            .unwrap_or(char_height)
-            .max(char_height);
+        let max_height = (max_lines * char_height).max(char_height).min(inner_height);
+        let message = (request.paint && echo_walk_eligible)
+            .then(|| plain_message::PlainMessage::read(evaluator, request))
+            .flatten();
+        let followed = message
+            .as_ref()
+            .and_then(|message| self.follow_plain_message(message, max_height));
+        let (height, followed, walk) = match followed {
+            Some((update, height)) => (height, Some(update), None),
+            None => {
+                let walk = self.walk_mini_window(evaluator, request, echo_walk_eligible)?;
+                let height = walk.height.unwrap_or(char_height).max(char_height);
+                (height, None, Some(walk))
+            }
+        };
         let empty = evaluator
             .buffer_manager()
             .get(request.buffer)
@@ -9518,10 +9497,9 @@ impl LayoutEngine {
         // The display-row producer supplies exact source anchors, including
         // overlay/display-string rows. Choose the last screenful from these
         // rows, rather than counting physical newlines or measuring a prefix.
-        let max_height = (max_lines * char_height).max(char_height).min(inner_height);
+        let geometry = walk.as_ref().and_then(|walk| walk.query.geometry());
         let start = if height > max_height && adhoc {
-            query
-                .geometry()
+            geometry
                 .and_then(|snapshot| {
                     let target_y = snapshot
                         .rows
@@ -9561,23 +9539,34 @@ impl LayoutEngine {
             start,
             height > max_height && adhoc,
         );
+        let first_row = geometry
+            .filter(|_| start != begv)
+            .and_then(|snapshot| {
+                snapshot
+                    .rows
+                    .iter()
+                    .find(|row| row.start_buffer_pos == Some(start))
+            })
+            .map_or(0, |row| usize::try_from(row.row).unwrap_or(0));
+        let follows = followed.is_some();
+        let walk_pure = walk.as_ref().is_none_or(|walk| walk.pure);
+        let pure = echo_walk_eligible
+            && walk_pure
+            && start == begv
+            && height <= max_height
+            && evaluator.face_change_count() == face_change_before;
         if resize.is_none()
-            && let Some(rows) = rows
-        {
-            let first_row = query
-                .geometry()
-                .filter(|_| start != begv)
-                .and_then(|snapshot| {
-                    snapshot
-                        .rows
-                        .iter()
-                        .find(|row| row.start_buffer_pos == Some(start))
-                })
-                .map_or(0, |row| usize::try_from(row.row).unwrap_or(0));
-            self.mini_window_update =
+            && let Some(update) = followed.or_else(|| {
                 neomacs_display_protocol::mini_window_update::MiniWindowUpdate::from_state(
-                    rows, first_row,
-                );
+                    walk?.rows?,
+                    first_row,
+                )
+            })
+        {
+            if let Some(message) = message.filter(|_| pure && !follows) {
+                self.remember_plain_message(message, &update, height);
+            }
+            self.mini_window_update = Some(update);
             // The rows of the last frame are no longer the ones on the screen.
             self.retained_window_matrices
                 .remove(&DisplayWindowId::new(request.window.0 as i64));
@@ -9588,15 +9577,61 @@ impl LayoutEngine {
                 request.window,
                 resize.height_px(),
             )?;
-        } else if echo_walk_eligible
-            && cache_walk_pure
-            && start == begv
-            && height <= max_height
-            && evaluator.face_change_count() == face_change_before
-        {
+        } else if pure {
             evaluator.gnu_note_pure_echo_preparation_walk();
         }
         Ok(Value::NIL)
+    }
+
+    /// Lay out the whole text of the mini-window to measure it, and keep the
+    /// rows if REQUEST wants to show them.
+    fn walk_mini_window(
+        &mut self,
+        evaluator: &mut neovm_core::emacs_core::Context,
+        request: neovm_core::emacs_core::eval::RedisplayMiniGeometryRequest,
+        pure_source: bool,
+    ) -> Result<plain_message::MiniWindowWalk, neovm_core::emacs_core::error::Flow> {
+        self.mini_preparation_height = None;
+        self.mini_rows = None;
+        self.mini_rows_wanted = request.paint;
+        self.query_body_cache_state = if pure_source {
+            QueryBodyCacheState::Produced
+        } else {
+            QueryBodyCacheState::Disabled
+        };
+        let query = self.layout_frame_rust_for_purpose_inner(
+            evaluator,
+            request.frame,
+            LayoutPurpose::MiniPreparation {
+                window_id: request.window,
+            },
+            None,
+            #[cfg(test)]
+            None,
+        );
+        self.mini_rows_wanted = false;
+        let rows = self.mini_rows.take();
+        let pure = self.query_body_cache_state == QueryBodyCacheState::Produced;
+        self.query_body_cache_state = QueryBodyCacheState::Disabled;
+        self.report_image_failures(evaluator);
+        // Drain any deferred non-local exit (e.g. `fontification-functions` or
+        // `display (when ...)` throw during mini preparation) BEFORE mapping
+        // `None` to `DidNotConverge` so the real throw propagates and cannot
+        // leak into a subsequent unrelated command.
+        if let Some(flow) = evaluator.take_deferred_display_flow() {
+            return Err(flow);
+        }
+        let query = query.ok_or_else(|| {
+            evaluator.failed_redisplay_mini_preparation(
+                neovm_core::emacs_core::eval::RedisplayMiniPreparationFailure::DidNotConverge,
+            )
+        })?;
+        Ok(plain_message::MiniWindowWalk {
+            query,
+            rows,
+            height: self.mini_preparation_height.take(),
+            pure,
+        })
     }
 
     /// The rows the last mini-window preparation was asked to show.

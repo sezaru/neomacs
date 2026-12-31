@@ -41983,6 +41983,10 @@ fn unchanged_frame_with_resolved_pending_image_walks_once() {
 mod point_rows_test;
 
 #[cfg(test)]
+#[path = "plain_message_test.rs"]
+mod plain_message_test;
+
+#[cfg(test)]
 #[path = "mini_scroll_sites_test.rs"]
 mod mini_scroll_sites;
 

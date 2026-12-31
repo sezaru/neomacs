@@ -159,6 +159,39 @@ fn no_glyphless_overrides(
     chars.all(|chars| char_table_is_nil_over(table, chars, symbol_mode))
 }
 
+/// The text of BUFFER if it is one line of printable ASCII without text
+/// properties, and no table shows such characters as something else.
+pub(super) fn plain_line_text(
+    evaluator: &Context,
+    buffer: &Buffer,
+    window: &Window,
+) -> Option<String> {
+    let range = buffer.accessible_emacs_byte_range();
+    if range.is_empty() || range.end().get() - range.start().get() > 1000 {
+        return None;
+    }
+    if !buffer.text_props_is_empty() || !buffer.overlays().is_empty() {
+        return None;
+    }
+    let Window::Leaf { display, .. } = window else {
+        return None;
+    };
+    let vars = evaluator.variables();
+    let symbol_mode = evaluator.symbol_mode();
+    let chars = 0x20..=0x7E;
+    if !display_table_keeps(buffer, display.display_table, vars, symbol_mode, chars)
+        || !no_automatic_compositions(buffer, vars, symbol_mode, std::iter::once(0x20..=0x7E))
+        || !no_glyphless_overrides(buffer, vars, symbol_mode, std::iter::once(0x20..=0x7E))
+    {
+        return None;
+    }
+    let mut text = Vec::new();
+    buffer.copy_emacs_byte_range_to(range, &mut text);
+    text.iter()
+        .all(|byte| (0x20..=0x7E).contains(byte))
+        .then(|| String::from_utf8(text).ok())?
+}
+
 /// Whether nothing in the settings of `buffer`, its window and its frame
 /// changes the geometry or the glyphs of plain lines, which hold `others`
 /// besides ASCII. Faces, text properties, overlays and fontification are the

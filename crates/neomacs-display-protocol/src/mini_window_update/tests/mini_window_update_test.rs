@@ -154,3 +154,40 @@ fn a_long_message_begins_with_the_first_row_that_fits() {
     assert_eq!(shown_text(&frame.window_matrices[1]), ["2", "3", "4", "5"]);
     assert_eq!(frame.window_matrices[1].matrix.rows[0].pixel_y, 0.0);
 }
+
+#[test]
+fn a_plain_line_gives_each_character_the_width_it_was_seen_with() {
+    let bounds = Rect::new(0.0, 320.0, 60.0, 16.0);
+    let mut shown = row("abc", 0.0, 40);
+    for (glyph, width) in MatrixRow::make_mut(&mut shown).glyphs[1]
+        .iter_mut()
+        .zip([5.0, 7.0, 9.0])
+    {
+        glyph.pixel_width = width;
+    }
+    let first = update(bounds, vec![shown], 0);
+    let line = PlainLine::new(&first, "abc").unwrap();
+    let row = |text| {
+        let update = line.with_text(text)?;
+        let row = &update.entry.matrix.rows[0];
+        let glyphs = row.glyphs[1].iter().enumerate().map(|(index, glyph)| {
+            assert_eq!(glyph.provenance, GlyphProvenance::buffer(index));
+            (glyph.glyph_type.clone(), glyph.pixel_width)
+        });
+        assert_ne!(row.hash, first.entry.matrix.rows[0].hash);
+        Some(glyphs.collect::<Vec<_>>())
+    };
+    let glyph = |ch, width| (GlyphType::Char { ch }, width);
+    assert_eq!(
+        row("cabb"),
+        Some(vec![
+            glyph('c', 9.0),
+            glyph('a', 5.0),
+            glyph('b', 7.0),
+            glyph('b', 7.0),
+        ])
+    );
+    assert_eq!(row("abd"), None, "an unknown character");
+    assert_eq!(row("cccccc"), None, "nearly as wide as the window");
+    assert!(PlainLine::new(&first, "abx").is_none());
+}
