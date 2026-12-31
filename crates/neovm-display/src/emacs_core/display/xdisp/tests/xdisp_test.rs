@@ -910,6 +910,79 @@ fn mode_line_display_preserves_nested_literal_string_sources() {
     assert_eq!(output.source_spans()[1].source_position(10), Some(3));
 }
 
+/// Expected: the help under the pointer on each part in GNU Emacs 31.
+#[test]
+fn mode_line_sources_have_the_properties_that_are_shown() {
+    let mut eval = interactive_context();
+    let buffer_id = eval
+        .edit
+        .buffers
+        .current_buffer()
+        .expect("current buffer")
+        .id();
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("mode-line-sources", 800, 600, buffer_id);
+    let window_id = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+    let format = eval
+        .eval_str(
+            r#"(progn
+                 (setq m-plain #("abc" 0 3 (help-echo "plain")))
+                 (setq m-risky #("ABC" 0 3 (help-echo "risky")))
+                 (put 'm-risky 'risky-local-variable t)
+                 '("" m-plain "-" m-risky
+                   (:propertize m-plain help-echo "w")
+                   (:propertize ("" m-risky (:propertize "in " help-echo "in")) help-echo "out")
+                   (:propertize "0" help-echo "e") "/" (:propertize "0" help-echo "f")))"#,
+        )
+        .expect("format");
+    let output = format_mode_line_for_display_with_sources(
+        &mut eval,
+        format,
+        Value::make_window(window_id.0),
+        Value::make_buffer(buffer_id),
+        80,
+    );
+    let shown: Vec<_> = output
+        .source_spans()
+        .iter()
+        .map(|span| {
+            let source = span.source();
+            let help = neovm_edit::emacs_core::textprop::builtin_get_text_property_in_state(
+                eval.variables(),
+                &eval.edit.buffers,
+                &[
+                    Value::fixnum(span.source_start() as i64),
+                    Value::symbol("help-echo"),
+                    source,
+                ],
+            )
+            .unwrap();
+            (
+                source.as_utf8_str().unwrap().to_string(),
+                help.as_utf8_str().map(str::to_string),
+            )
+        })
+        .collect();
+    let expected = [
+        ("abc", None),
+        ("-", None),
+        ("ABC", Some("risky")),
+        ("abc", Some("w")),
+        ("ABC", Some("out")),
+        ("in ", Some("in")),
+        ("0", Some("e")),
+        ("/", None),
+        ("0", Some("f")),
+    ]
+    .map(|(text, help)| (text.to_string(), help.map(str::to_string)));
+    assert_eq!(shown, expected);
+}
+
 #[test]
 fn mode_line_percent_field_padding_inherits_the_format_string_face() {
     crate::test_utils::init_test_tracing();

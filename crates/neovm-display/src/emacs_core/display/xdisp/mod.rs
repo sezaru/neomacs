@@ -5988,6 +5988,24 @@ fn with_mode_line_string_properties<R>(
     }
 }
 
+/// A copy of a string that has only the properties that `fill` puts there.
+fn copy_of_mode_line_string(
+    string: Value,
+    fill: impl FnOnce(&mut TextPropertyTable),
+) -> Option<Value> {
+    let source = string.as_lisp_string()?;
+    let copy = Value::heap_string(mode_line_lisp_string_from_codes(
+        &mode_line_string_char_codes(source),
+        source.is_multibyte(),
+    ));
+    let mut props = TextPropertyTable::default();
+    fill(&mut props);
+    if !props.is_empty() {
+        set_string_text_properties_table_for_value(copy, props);
+    }
+    Some(copy)
+}
+
 /// The product always grafts directly. Unit tests retain the former two-step
 /// operation as an explicit reference, absent from production code.
 #[cfg(any(test, feature = "test-support"))]
@@ -6084,6 +6102,9 @@ struct ModeLineRendered {
     /// Lisp values there before any later element can evaluate Lisp.
     gc_roots: Option<mode_line_gc::AccumulatorRoots>,
     numeric_padding: mode_line_numeric_padding::PaddingRanges,
+    /// What a `:propertize` made: the properties of an outer one do not reach
+    /// it.
+    propertized: mode_line_numeric_padding::PaddingRanges,
 }
 
 /// One `display (min-width WIDTH-SPEC)` run in GNU's direct mode-line
@@ -6260,6 +6281,8 @@ impl ModeLineRendered {
         self.multibyte |= other.multibyte;
         self.numeric_padding
             .append_shifted(&other.numeric_padding, char_offset);
+        self.propertized
+            .append_shifted(&other.propertized, char_offset);
         self.text.extend_from_slice(&other.text);
         self.append_properties(&other.text_props, CharLen::new(char_offset));
         for span in &other.source_spans {
@@ -6321,6 +6344,31 @@ impl ModeLineRendered {
             source,
             source_start,
         ));
+    }
+
+    /// GNU gives the glyphs of a propertized string a copy of it that has the
+    /// properties they are shown with.
+    fn propertize_sources(&mut self) {
+        let mut spans = std::mem::take(&mut self.source_spans);
+        for span in &mut spans {
+            if self.propertized.contains(span.output_start) {
+                continue;
+            }
+            let Some(copy) = copy_of_mode_line_string(span.source, |props| {
+                props.append_source_slice_at_char_offset(
+                    &self.text_props,
+                    display_char_range(span.output_start, span.output_end),
+                    CharLen::new(span.source_start),
+                );
+            }) else {
+                continue;
+            };
+            self.pin_value(copy);
+            span.source = copy;
+        }
+        self.source_spans = spans;
+        self.propertized = Default::default();
+        self.propertized.mark(0..self.char_len());
     }
 
     fn append_lisp_string_text(&mut self, string: &neovm_value::heap_types::LispString) {
@@ -6465,6 +6513,7 @@ impl ModeLineRendered {
             // like GNU `substring'.
             multibyte: self.multibyte,
             numeric_padding: self.numeric_padding.clipped(precision),
+            propertized: self.propertized.clipped(precision),
             text: self.text.iter().take(precision).copied().collect(),
             text_props: self
                 .text_props
@@ -6705,6 +6754,7 @@ impl ModeLineRendered {
         }
         let at = at.min(self.text.len());
         self.numeric_padding.insert_unmarked(at, columns);
+        self.propertized.insert_unmarked(at, columns);
         self.text
             .splice(at..at, std::iter::repeat_n(' ' as u32, columns));
         self.text_props
@@ -6762,11 +6812,17 @@ impl ModeLineRendered {
             }
             let end = self.char_len();
             self.numeric_padding.for_each_unmarked_range(end, |range| {
-                self.text_props.put_property_in_char_range(
-                    display_char_range(range.start, range.end),
-                    chunk[0],
-                    chunk[1],
-                );
+                self.propertized.for_each_unmarked_range(end, |outer| {
+                    let start = range.start.max(outer.start);
+                    let end = range.end.min(outer.end);
+                    if start < end {
+                        self.text_props.put_property_in_char_range(
+                            display_char_range(start, end),
+                            chunk[0],
+                            chunk[1],
+                        );
+                    }
+                });
             });
         }
         self.pin_properties();

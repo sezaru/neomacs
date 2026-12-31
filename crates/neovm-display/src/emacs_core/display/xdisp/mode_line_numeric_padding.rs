@@ -35,7 +35,8 @@ pub(crate) fn force_for_test(value: Option<bool>) -> Option<bool> {
     OVERRIDE.with(|v| v.replace(value))
 }
 
-/// Sorted, disjoint character ranges produced by numeric wrapper padding.
+/// Sorted, disjoint character ranges, as those that numeric wrapper padding
+/// makes.
 /// This numeric-only sidecar belongs exclusively to one synchronous formatter
 /// accumulator; it retains no Lisp pointers and is never shared across mutators.
 #[derive(Clone, Debug, Default)]
@@ -54,6 +55,10 @@ impl PaddingRanges {
             }
         }
         self.0.push(range);
+    }
+
+    pub(super) fn contains(&self, at: usize) -> bool {
+        self.0.iter().any(|range| range.contains(&at))
     }
 
     pub(super) fn append_shifted(&mut self, other: &Self, offset: usize) {

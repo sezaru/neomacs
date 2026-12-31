@@ -394,6 +394,7 @@ pub(super) fn walk<P: WalkPolicy>(
                     match P::SYMBOL_TRANSFER {
                         Transfer::Child => {
                             // DISPLAY symbol text is literal WITHOUT another entry.
+                            let controls = symbol_risk::<P>(eval, symbol, controls);
                             used = P::append_text(
                                 eval,
                                 pctx,
@@ -648,6 +649,7 @@ impl ChildEnvelope<DisplayTarget> for DisplayEnvelope {
             DisplayFinish::PropertizeLive(cdr) => {
                 // IMPORTANT: read AFTER the child, retaining baseline mutation timing.
                 rendered.apply_propertize_properties(cdr.cons_cdr(), &pctx.target);
+                rendered.propertize_sources();
                 parent.append_rendered(&rendered);
             }
             DisplayFinish::Numeric(limit) => {
@@ -675,7 +677,7 @@ impl WalkPolicy for DisplayTarget {
         pctx: &ModeLinePercentContext<Self>,
         result: &mut ModeLineRendered,
         value: &Value,
-        _controls: Risk,
+        controls: Risk,
         origin: TextOrigin,
         _depth: ElementDepth,
         _selection: Option<&mut mode_line_flow_policy::FormatSelection>,
@@ -684,11 +686,19 @@ impl WalkPolicy for DisplayTarget {
             TextOrigin::CurrentControls => ModeLineLiteral::Expand,
             TextOrigin::ForcedLiteral => ModeLineLiteral::Literal,
         };
+        let mut value = *value;
+        if matches!(controls, Risk::Untrusted)
+            && with_mode_line_string_properties(value, |props| !props.is_empty()) == Some(true)
+            && let Some(bare) = copy_of_mode_line_string(value, |_| {})
+        {
+            result.pin_value(bare);
+            value = bare;
+        }
         append_mode_line_string_in_eval_with_field_limit(
             eval,
             pctx,
             result,
-            value,
+            &value,
             literal,
             NoModeLineNativeFieldLimit,
         );
