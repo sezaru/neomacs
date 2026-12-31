@@ -572,6 +572,9 @@ impl TaggedHeap {
 
         let candidates = self.cons_allocator.take_empty_candidates();
         let _released_cons_blocks = self.release_empty_cons_candidates(candidates);
+        // SAFETY: the sweep has ended, no region is open and the collector
+        // still holds the stopped heap.
+        unsafe { self.cons_allocator.stopped_world() }.order_fullest_last();
         let _released_object_pages = self.release_empty_object_pages();
 
         if self.generational.major_in_progress {
@@ -1416,6 +1419,9 @@ impl TaggedHeap {
 
         let _ = self.cons_allocator.take_completed_sweep_freed();
         let _ = self.cons_allocator.take_empty_candidates();
+        // SAFETY: the sweep has ended, no region is open and the collector
+        // still holds the stopped heap.
+        unsafe { self.cons_allocator.stopped_world() }.order_fullest_last();
         self.cons_live_count = new_live;
         self.current_mutator_gc_mut().allocated_count = self
             .current_mutator_gc()

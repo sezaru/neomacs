@@ -57,3 +57,30 @@ fn strings_go_to_the_fullest_page_first() {
     heap.collect_rooted(kept.iter().copied());
     assert_eq!(heap.string_arena.pages.len(), 2);
 }
+
+#[test]
+fn conses_go_to_the_fullest_block_first() {
+    let mut heap = TaggedHeap::new();
+    let cells: Vec<TaggedValue> = (0..3 * CONS_BLOCK_SIZE)
+        .map(|_| heap.alloc_cons(TaggedValue::NIL, TaggedValue::NIL))
+        .collect();
+    let block_of = |value: TaggedValue| ConsBlockBase::of_cell(value.as_cons_ptr().unwrap());
+    let blocks = [0, 1, 2].map(|index| block_of(cells[index * CONS_BLOCK_SIZE]));
+    let kept: Vec<TaggedValue> = cells
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| match id / CONS_BLOCK_SIZE {
+            0 => id % 2 == 0,
+            1 => id % CONS_BLOCK_SIZE >= 10,
+            _ => id % CONS_BLOCK_SIZE == 0,
+        })
+        .map(|(_, value)| *value)
+        .collect();
+    heap.collect_rooted(kept.iter().copied());
+
+    let next: Vec<ConsBlockBase> = (0..11)
+        .map(|_| block_of(heap.alloc_cons(TaggedValue::NIL, TaggedValue::NIL)))
+        .collect();
+    assert_eq!(next[..10], [blocks[1]; 10]);
+    assert_eq!(next[10], blocks[0]);
+}

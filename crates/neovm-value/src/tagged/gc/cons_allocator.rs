@@ -725,6 +725,18 @@ impl AllocatorState {
         }
     }
 
+    /// Let new cells fill the fullest blocks: allocation takes the last block
+    /// of the list. Blocks with few live cells get none, empty with time and
+    /// are released.
+    fn order_fullest_last(&mut self) {
+        let mut order = std::mem::take(&mut self.blocks_with_free);
+        order.sort_unstable_by_key(|&slot| std::cmp::Reverse(self.block(slot).count));
+        for (available_slot, &slot) in order.iter().enumerate() {
+            self.block_mut(slot).available_slot = Some(available_slot);
+        }
+        self.blocks_with_free = order;
+    }
+
     fn attach_if_ready(&mut self, block_slot: BlockSlot) {
         let available_slot = self.blocks_with_free.len();
         let block = self.block_mut(block_slot);
@@ -2031,6 +2043,12 @@ impl CapturedParallelYoung {
 static_assertions::assert_not_impl_any!(CapturedParallelYoung: Send, Sync, Clone, Copy);
 
 impl ConsStopAll<'_> {
+    /// Call it when a sweep of every block has ended.
+    #[cold]
+    pub(in crate::tagged::gc) fn order_fullest_last(&mut self) {
+        self.state.order_fullest_last();
+    }
+
     /// Capture every owner's pending young blocks before an eager major.
     /// Existing promotion clears their flags only after marking finishes.
     #[cold]
