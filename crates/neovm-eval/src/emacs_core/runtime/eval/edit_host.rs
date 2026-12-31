@@ -298,6 +298,7 @@ impl EditHost for Context {
             });
             self.owner_locals_reset(buffer, before);
         }
+        self.treesit.detach_parsers(buffer);
         // A mirrored variable (`max-lisp-eval-depth`, `quit-flag`, ...) whose
         // local this reset dropped shows another value in `buffer` now (GNU
         // `reset_buffer_local_variables` swaps in the global binding,

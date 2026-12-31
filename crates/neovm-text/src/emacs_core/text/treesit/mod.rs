@@ -388,6 +388,8 @@ pub struct ParserEntry {
     pub(crate) walk_clones: Arc<AtomicU32>,
     pub(crate) need_to_gc_buffer: bool,
     pub(crate) deleted: bool,
+    /// Not in the parser list of its buffer any more, but usable.
+    pub(crate) detached: bool,
     pub(crate) tracking_linecol: bool,
     /// A parse, or a notifier it called, is running.
     pub(crate) within_reparse: bool,
@@ -417,6 +419,8 @@ pub struct ParserEntry {
     pub(crate) walk_clones: Arc<AtomicU32>,
     pub(crate) need_to_gc_buffer: bool,
     pub(crate) deleted: bool,
+    /// Not in the parser list of its buffer any more, but usable.
+    pub(crate) detached: bool,
     pub(crate) tracking_linecol: bool,
     /// A parse, or a notifier it called, is running.
     pub(crate) within_reparse: bool,
@@ -1041,7 +1045,8 @@ impl TreeSitterManager {
     }
 
     /// Hand the collector every handle that only Lisp can be holding: the
-    /// queries, and the parsers that were deleted or whose buffer is gone.
+    /// queries, and the parsers that were deleted, detached, or whose buffer
+    /// is gone.
     /// Until [`Self::release_handles`] or [`Self::keep_armed_handles`] these
     /// are left out of [`Self::roots`].
     #[doc(hidden)]
@@ -1051,7 +1056,7 @@ impl TreeSitterManager {
     ) -> Vec<(NativeHandle, Value)> {
         let mut handles = Vec::new();
         for (&id, parser) in &mut self.parsers {
-            if parser.deleted || !buffer_live(parser.orig_buffer_id) {
+            if parser.deleted || parser.detached || !buffer_live(parser.orig_buffer_id) {
                 parser.armed = true;
                 handles.push((NativeHandle::TreesitParser(id), parser.value));
             }
@@ -1155,6 +1160,7 @@ impl TreeSitterManager {
             .values()
             .find(|entry| {
                 !entry.deleted
+                    && !entry.detached
                     && entry.orig_buffer_id == orig_buffer_id
                     && entry.language == language
                     && entry.tag == tag
@@ -1193,6 +1199,7 @@ impl TreeSitterManager {
                 walk_clones: Arc::new(AtomicU32::new(0)),
                 need_to_gc_buffer: false,
                 deleted: false,
+                detached: false,
                 tracking_linecol,
                 within_reparse: false,
                 last_changed_ranges: Vec::new(),
@@ -1229,7 +1236,7 @@ impl TreeSitterManager {
                 {
                     return None;
                 }
-                if entry.deleted {
+                if entry.deleted || entry.detached {
                     return None;
                 }
                 if let Some(language) = language
@@ -1254,6 +1261,17 @@ impl TreeSitterManager {
         };
         entry.deleted = true;
         true
+    }
+
+    /// Empty the parser list of a buffer, which holds the parsers of its
+    /// indirect buffers too. Lisp can go on with the ones it still has.
+    #[doc(hidden)]
+    pub fn detach_parsers(&mut self, root_buffer_id: BufferId) {
+        for parser in self.parsers.values_mut() {
+            if parser.root_buffer_id == root_buffer_id {
+                parser.detached = true;
+            }
+        }
     }
 
     /// Store a node belonging to `parser_id`'s current live tree.

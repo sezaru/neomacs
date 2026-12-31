@@ -795,6 +795,87 @@ fn parsers_and_queries_print_like_opaque_objects() {
 }
 
 #[test]
+fn killing_the_local_variables_empties_the_parser_list() {
+    let count = "(length (treesit-parser-list nil nil t))";
+    assert_eq!(
+        printed_values(
+            "{\"a\": [1, 2]}",
+            &[
+                "(progn (treesit-parser-create 'json nil t 'tagged)
+                        (setq ts-n (treesit-parser-root-node ts-p)) nil)",
+                count,
+                "(progn (kill-all-local-variables) nil)",
+                count,
+                "(treesit-node-type ts-n)",
+                "(list (treesit-node-check ts-n 'outdated) (treesit-node-check ts-n 'live))",
+                "(treesit-node-type (treesit-parser-root-node ts-p))",
+                "(eq ts-p (treesit-parser-create 'json))",
+                count,
+                "(progn (kill-all-local-variables t) nil)",
+                count,
+            ]
+        ),
+        [
+            "nil",
+            "2",
+            "nil",
+            "0",
+            "\"document\"",
+            "(nil t)",
+            "\"document\"",
+            "nil",
+            "1",
+            "nil",
+            "0",
+        ]
+    );
+}
+
+#[test]
+fn the_parser_list_of_an_indirect_buffer_belongs_to_its_base() {
+    let counts = "(list (length (treesit-parser-list ts-i nil t))
+                        (length (treesit-parser-list ts-b nil t)))";
+    assert_eq!(
+        printed_values(
+            "[1]",
+            &[
+                "(progn (setq ts-b (current-buffer))
+                        (setq ts-i (make-indirect-buffer ts-b \"ts-indirect\"))
+                        (set-buffer ts-i) (treesit-parser-create 'json) nil)",
+                counts,
+                "(progn (kill-all-local-variables) nil)",
+                counts,
+                "(progn (set-buffer ts-b) (kill-all-local-variables) nil)",
+                counts,
+            ]
+        ),
+        ["nil", "(1 1)", "nil", "(1 1)", "nil", "(0 0)"]
+    );
+}
+
+#[test]
+fn a_collection_frees_the_parsers_of_the_mode_before() {
+    crate::test_utils::init_test_tracing();
+    let (mut eval, held) = eval_with_json_parser("[1]");
+    eval.set_variable("treesit-test-held", held);
+    eval.eval_str(
+        "(progn (treesit-parser-create 'json nil t 'lost) (kill-all-local-variables)
+                (treesit-parser-create 'json))",
+    )
+    .expect("parsers");
+    assert_eq!(native_counts(&eval).0, 3);
+    eval.gc_collect_exact();
+    assert_eq!(
+        native_counts(&eval).0,
+        2,
+        "the held one and the one in the list"
+    );
+    eval.set_variable("treesit-test-held", Value::NIL);
+    eval.gc_collect_exact();
+    assert_eq!(native_counts(&eval).0, 1);
+}
+
+#[test]
 fn a_quoted_lambda_is_a_predicate() {
     let find = |predicate: &str| {
         format!(
