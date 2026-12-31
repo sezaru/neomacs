@@ -87,6 +87,9 @@ const OTHER_FRAME_SITES: &[(&str, &[&str])] = &[
             "apply_named_bytecode_inner",
             "apply1_resolved_subr",
             "apply2_resolved_subr",
+            // As `apply1_bytecode`: every way out after the push goes through
+            // `finish_traced_call`.
+            "apply0_bytecode",
             "apply1_bytecode",
             "apply2_bytecode_impl",
             "apply_named_callable_by_id",

@@ -80,6 +80,12 @@ const LEGACY_JIT_SEAMS: &[LegacyJitSeam] = &[
         definition: ("emacs_core/runtime/jit/cache.rs", "run_armed_leaf"),
         callers: &[
             ("emacs_core/runtime/eval/apply.rs", "execute_bytecode_call"),
+            // As the one- and two-argument entries, for a function called
+            // without arguments; it checks the withdrawal before the leaf.
+            (
+                "emacs_core/runtime/eval/apply.rs",
+                "execute_bytecode_call_0",
+            ),
             (
                 "emacs_core/runtime/eval/apply.rs",
                 "execute_bytecode_call_1",
@@ -133,7 +139,7 @@ const LEGACY_JIT_SEAMS: &[LegacyJitSeam] = &[
 ];
 
 /// Functions whose production body must directly check or assert
-/// `legacy_jit_withdrawn()` (all 5 outer `apply.rs` bytecode entry seams,
+/// `legacy_jit_withdrawn()` (all 6 outer `apply.rs` bytecode entry seams,
 /// `vm.rs`'s `from_context` / `dispatch_bytecode_tier` / interpreter call
 /// resolution, and all 5 fail-closed `cache.rs` entry assertions).
 const REQUIRED_WITHDRAWN_CHECKS: &[(&str, &str)] = &[
@@ -141,6 +147,10 @@ const REQUIRED_WITHDRAWN_CHECKS: &[(&str, &str)] = &[
     (
         "emacs_core/runtime/eval/apply.rs",
         "execute_bytecode_call_dispatched",
+    ),
+    (
+        "emacs_core/runtime/eval/apply.rs",
+        "execute_bytecode_call_0",
     ),
     (
         "emacs_core/runtime/eval/apply.rs",
