@@ -239,3 +239,125 @@ fn word_wrap_preserves_ordered_anchor_strings_and_replays_later_overlay_once() {
         "the ordered strings remain together exactly once: {displayed:?}"
     );
 }
+
+/// The rows of BUFFER_TEXT in a window of about eighty columns whose words
+/// are not broken. REPLACED names the one-based positions of the characters
+/// that show a `display` string.
+fn word_wrapped_rows(buffer_text: &str, replaced: &[(i64, &str)]) -> Vec<String> {
+    let (mut eval, frame, _buffer, window) = incr_editing_frame(buffer_text, 640, 480);
+    {
+        let frame = eval.frame_manager_mut().get_mut(frame).expect("frame");
+        frame.window_system = Some(Value::symbol("neomacs"));
+        frame.char_width = 8.0;
+        frame.char_height = 16.0;
+        frame.font_pixel_size = 16.0;
+    }
+    eval.eval_str(
+        "(setq mode-line-format nil header-line-format nil tab-line-format nil
+               truncate-lines nil word-wrap t)",
+    )
+    .expect("plain wrapped window");
+    for &(position, string) in replaced {
+        eval.eval_form(Value::list(vec![
+            Value::symbol("put-text-property"),
+            Value::fixnum(position),
+            Value::fixnum(position + 1),
+            Value::list(vec![Value::symbol("quote"), Value::symbol("display")]),
+            Value::string(string),
+        ]))
+        .expect("display string");
+    }
+    eval.eval_str("(goto-char (point-max))").expect("point");
+    let mut engine = LayoutEngine::new_without_font_metrics();
+    engine.layout_frame_rust(&mut eval, frame);
+    engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("display state")
+        .window_matrices
+        .iter()
+        .find(|entry| entry.window_id.get() == window.0 as i64)
+        .expect("selected window")
+        .matrix
+        .rows
+        .iter()
+        .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
+        .map(|row| glyphs_logical_text(&row.glyphs[1]).trim_end().to_owned())
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[test]
+fn a_word_is_broken_beside_a_display_string_only_at_its_spaces() {
+    let tail = "b".repeat(74);
+    let long = "l".repeat(72);
+    // " w" "or" "k " and the tail
+    assert_eq!(
+        word_wrapped_rows(&format!("see work{tail}\n"), &[(5, " w"), (8, "k ")]),
+        ["see  work", tail.as_str()]
+    );
+    // no space at the end of the string
+    assert_eq!(
+        word_wrapped_rows(&format!("see work{tail}\n"), &[(5, "w")]),
+        ["see", &format!("work{tail}")]
+    );
+    // the string itself does not fit
+    assert_eq!(
+        word_wrapped_rows("see the word\n", &[(9, long.as_str())]),
+        ["see the", &format!("{long}ord")]
+    );
+}
+
+/// Point is at the end of the text, on a string of one space that asks for the
+/// cursor, which completion prompts have there.
+#[test]
+fn the_cursor_goes_to_the_next_row_with_a_string_that_does_not_fit() {
+    let (mut eval, frame, _buffer, window) = incr_editing_frame("", 640, 480);
+    {
+        let frame = eval.frame_manager_mut().get_mut(frame).expect("frame");
+        frame.window_system = Some(Value::symbol("neomacs"));
+        frame.char_width = 8.0;
+        frame.char_height = 16.0;
+        frame.font_pixel_size = 16.0;
+    }
+    eval.eval_str(
+        "(progn
+           (setq mode-line-format nil header-line-format nil tab-line-format nil
+                 truncate-lines nil word-wrap nil)
+           (setq prompt-end (make-overlay 1 1 nil t t))
+           (overlay-put prompt-end 'after-string (propertize \" \" 'cursor t)))",
+    )
+    .expect("prompt");
+    let mut shown = |length: usize| {
+        eval.eval_str(&format!(
+            "(progn (erase-buffer) (insert (make-string {length} ?x))
+                    (move-overlay prompt-end (point-max) (point-max)))"
+        ))
+        .expect("text");
+        let mut engine = LayoutEngine::new_without_font_metrics();
+        engine.layout_frame_rust(&mut eval, frame);
+        let state = engine.last_frame_display_state.as_ref().expect("state");
+        let rows = &state
+            .window_matrices
+            .iter()
+            .find(|entry| entry.window_id.get() == window.0 as i64)
+            .expect("selected window")
+            .matrix
+            .rows;
+        let first = rows
+            .iter()
+            .position(|row| row.enabled && row.role == GlyphRowRole::Text)
+            .expect("text row");
+        let columns = glyphs_logical_text(&rows[first].glyphs[1]).trim_end().len();
+        let cursor = state.phys_cursor.as_ref().expect("cursor");
+        (columns, (cursor.row - first, usize::from(cursor.col)))
+    };
+    let (columns, _) = shown(200);
+    for length in columns - 2..=columns + 2 {
+        assert_eq!(
+            shown(length).1,
+            (length / columns, length % columns),
+            "{length} characters in rows of {columns}"
+        );
+    }
+}

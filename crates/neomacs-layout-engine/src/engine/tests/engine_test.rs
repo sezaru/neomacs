@@ -952,6 +952,27 @@ fn cursor_capture_state_uses_last_noninteger_fallback_on_point_row() {
 }
 
 #[test]
+fn a_string_cursor_on_a_later_row_replaces_only_an_approximation() {
+    let context = DisplayStringCursorContext::for_overlay(None, CharPos0::new(0), CharPos0::new(0));
+    let string_cursors = [(9.0, 1), (3.0, 3), (4.0, 3), (5.0, 4)]
+        .map(|(x, row)| context.resolve(Value::T, cursor_info_at(x, row)).unwrap());
+    let mut state = CursorCaptureState::new();
+    state.capture_approximation_once(cursor_info_at(80.0, 2));
+    for cursor in string_cursors {
+        state.capture_display_string_cursor(cursor);
+    }
+    let captured = state.captured().expect("cursor");
+    assert_eq!((captured.x, captured.display_row_offset), (4.0, 3));
+
+    let mut state = CursorCaptureState::new();
+    state.capture_once(cursor_info_at(80.0, 2));
+    for cursor in string_cursors {
+        state.capture_display_string_cursor(cursor);
+    }
+    assert_eq!(state.captured().expect("cursor").x, 80.0);
+}
+
+#[test]
 fn gnu_box_cursor_uses_glyph_background_as_its_glyph_foreground() {
     let paint = ResolvedBoxCursorPaint::resolve_gnu(
         Color::BLACK,
@@ -9369,6 +9390,74 @@ fn layout_frame_rust_display_table_decodes_cons_glyph_code() {
         rendered.contains("a<>b"),
         "both cons-form and face-packed glyph codes must decode to their char, got {rendered:?}"
     );
+}
+
+/// The glyphs of the display table are ` [..]`, all but the space in the face
+/// `fold-mark`, which only has a foreground.
+#[test]
+fn the_ellipsis_has_the_faces_of_its_glyph_codes() {
+    let (mut eval, frame, buffer, _window) = incr_editing_frame("head\nbody\nnext\n", 640, 480);
+    eval.eval_str(
+        "(progn
+           (setq mode-line-format nil header-line-format nil tab-line-format nil)
+           (internal-make-lisp-face 'fold-mark)
+           (internal-set-lisp-face-attribute 'fold-mark :foreground \"#ff0000\" t)
+           (internal-set-lisp-face-attribute
+            'fold-mark :foreground \"#ff0000\" (selected-frame))
+           (put-text-property 1 16 'face '(:foreground \"#0000ff\" :background \"#00ff00\"))
+           (setq buffer-invisibility-spec '((fold . t)))
+           (put-text-property 5 10 'invisible 'fold))",
+    )
+    .expect("folded text");
+    let face_id = eval
+        .eval_str("(get 'fold-mark 'face)")
+        .expect("face id")
+        .as_fixnum()
+        .expect("a face has a number");
+    let glyph = |ch: char| Value::cons(Value::fixnum(ch as i64), Value::fixnum(face_id));
+    let table = Value::make_char_table(
+        Value::symbol("display-table"),
+        Value::NIL,
+        neovm_core::emacs_core::chartable::DISP_TABLE_EXTRA_SLOTS,
+    );
+    let ellipsis = Value::vector(vec![
+        Value::fixnum(' ' as i64),
+        glyph('['),
+        glyph('.'),
+        glyph('.'),
+        glyph(']'),
+    ]);
+    table
+        .with_char_table_mut(|table| table.set_extra(4, ellipsis))
+        .expect("display table");
+    eval.buffer_manager_mut()
+        .get_mut(buffer)
+        .expect("buffer")
+        .set_buffer_local("buffer-display-table", table);
+
+    let mut engine = LayoutEngine::new_without_font_metrics();
+    engine.layout_frame_rust(&mut eval, frame);
+    let state = engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("display state");
+    let row = state
+        .window_matrices
+        .iter()
+        .flat_map(|entry| entry.matrix.rows.iter())
+        .find(|row| row.enabled && glyphs_logical_text(&row.glyphs[1]).starts_with("head"))
+        .expect("folded row");
+    assert_eq!(glyphs_logical_text(&row.glyphs[1]).trim_end(), "head [..]");
+    let colors: Vec<_> = row.glyphs[1][..9]
+        .iter()
+        .map(|glyph| {
+            let face = state.faces.get(&glyph.face_id).expect("face");
+            [face.foreground, face.background].map(|color| [color.r, color.g, color.b])
+        })
+        .collect();
+    let (red, green, blue) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    assert_eq!(colors[..5], [[blue, green]; 5]);
+    assert_eq!(colors[5..], [[red, green]; 4]);
 }
 
 #[test]

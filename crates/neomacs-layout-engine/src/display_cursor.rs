@@ -1573,35 +1573,38 @@ impl CursorCaptureState {
                 .map(BufferCursorCandidate::approximation)
         });
 
-        let point_row = buffer_candidate.map(|candidate| candidate.info.display_row_offset)?;
-        let integer_override = self
+        let BufferCursorCandidate { info, kind } = buffer_candidate?;
+        let point_row = info.display_row_offset;
+        let on_row = |candidates: &[CapturedCursorInfo], row: usize| {
+            candidates
+                .iter()
+                .rposition(|candidate| candidate.display_row_offset == row)
+        };
+        if let Some(integer_override) = self
             .integer_string_overrides
             .iter()
-            .find(|candidate| candidate.display_row_offset == point_row);
-        if let Some(integer_override) = integer_override {
+            .find(|candidate| candidate.display_row_offset == point_row)
+        {
             return Some(*integer_override);
         }
-
-        let fallback = match buffer_candidate {
-            Some(BufferCursorCandidate {
-                info,
-                kind: BufferCursorCandidateKind::Approximation,
-            }) => self
-                .string_fallbacks
-                .iter()
-                .rev()
-                .find(|candidate| candidate.display_row_offset == info.display_row_offset),
-            Some(BufferCursorCandidate {
-                kind: BufferCursorCandidateKind::ExactVisibleGlyph,
-                ..
-            }) => None,
-            None => unreachable!("point row proof above requires a buffer cursor candidate"),
-        };
-        if let Some(fallback) = fallback {
-            return Some(*fallback);
+        if kind == BufferCursorCandidateKind::ExactVisibleGlyph {
+            return Some(info);
         }
-
-        buffer_candidate.map(|candidate| candidate.info)
+        if let Some(index) = on_row(&self.string_fallbacks, point_row) {
+            return Some(self.string_fallbacks[index]);
+        }
+        // GNU `row_for_charpos_p`: a later row shows the cursor instead when
+        // the string at point only gets to its `cursor` property there.
+        [&self.integer_string_overrides, &self.string_fallbacks]
+            .into_iter()
+            .find_map(|candidates| {
+                let row = candidates
+                    .iter()
+                    .map(|candidate| candidate.display_row_offset)
+                    .find(|row| *row > point_row)?;
+                Some(candidates[on_row(candidates, row)?])
+            })
+            .or(Some(info))
     }
 }
 
