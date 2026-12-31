@@ -180,12 +180,10 @@ fn repeated_failed_lookup_walks_fallback_once_and_published_font_heals_it() {
     let (mut face, mut key) = face_and_key();
     face.font_family = "Noto Color Emoji".into();
     key.charcode = '\u{1f347}' as u32;
-    let mut faces = FrameFaceMap::default();
-    faces.insert(face.id, face.clone());
     let empty_fonts = ResolvedFontTable::default();
     let chars = CharFontTable::default();
     let clusters = ShapedClusterTable::default();
-    atlas.install_frame_fonts(&faces, &empty_fonts, &chars, &clusters);
+    atlas.install_frame_fonts(&empty_fonts, &chars, &clusters);
     let before = atlas.fallback_shape_attempts_total();
     for _ in 0..20 {
         assert_eq!(
@@ -218,14 +216,13 @@ fn repeated_failed_lookup_walks_fallback_once_and_published_font_heals_it() {
     );
     for suffix in 0..20 {
         let other = FaceId::new(818 + suffix % 2);
-        faces.insert(other, Face::new(other));
         let mut unrelated = ShapedClusterTable::default();
         unrelated
             .entry(other)
             .or_default()
             .insert(format!("suffix-{suffix}").into(), Vec::new());
         atlas.begin_frame_fonts();
-        atlas.install_frame_fonts(&faces, &empty_fonts, &chars, &unrelated);
+        atlas.install_frame_fonts(&empty_fonts, &chars, &unrelated);
         assert_eq!(
             lookup(&mut atlas, &device, &queue, &key, &face).err(),
             Some(GlyphAtlasError::RasterizeFailed)
@@ -239,7 +236,7 @@ fn repeated_failed_lookup_walks_fallback_once_and_published_font_heals_it() {
     let font = fixture_font(file, "Noto Color Emoji");
     let mut fonts = ResolvedFontTable::default();
     fonts.insert(font.id, font);
-    atlas.install_frame_fonts(&faces, &fonts, &chars, &clusters);
+    atlas.install_frame_fonts(&fonts, &chars, &clusters);
     assert!(
         lookup(&mut atlas, &device, &queue, &key, &face)
             .unwrap()

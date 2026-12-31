@@ -280,6 +280,13 @@ impl WgpuRenderer {
         let enable_subpixel = matches!(blend_mode, TextBlendMode::FromFrame)
             && glyph_atlas.subpixel_enabled()
             && frame_glyphs.background_alpha == 1.0;
+        let allow_store = !want_overlay && params.row_damage.is_some();
+        let font_bindings = if allow_store {
+            self.row_reuse
+                .learn_fonts(frame_id, frame_glyphs.font_bindings())
+        } else {
+            Default::default()
+        };
         let ctx = row_reuse::ReusePassCtx {
             damage: params.row_damage,
             scale_bits: self.scale_factor.to_bits(),
@@ -287,7 +294,7 @@ impl WgpuRenderer {
             scale_factor: self.scale_factor,
             background_bits: row_reuse::background_bits(frame_glyphs),
             atlas_generation: glyph_atlas.eviction_generation(),
-            font_bindings_identity: glyph_atlas.frame_font_bindings_identity(),
+            font_bindings,
             cursor_row,
             global_effects_active,
             invalidated_rows: Some(&invalidated_rows),
@@ -462,6 +469,13 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                         cached_face_identity,
                         *char,
                     );
+
+                    if !self
+                        .atlas
+                        .has_layout_glyph(face, *char, composed.as_deref())
+                    {
+                        tessellation.unbound = true;
+                    }
 
                     let is_cursor_inverse_video = cursor_visible
                         && self.params.cursor_inverse_video.is_some_and(|inverse| {

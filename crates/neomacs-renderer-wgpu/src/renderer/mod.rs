@@ -36,6 +36,7 @@ mod target;
 pub use target::{NativeContentPlacement, NativePlacementError, RenderTarget, SnapshotRegion};
 mod effect_common;
 mod effects_state;
+mod font_binding_history;
 pub(crate) mod frame_pass;
 mod fringe_paint;
 mod full_frame_texture;

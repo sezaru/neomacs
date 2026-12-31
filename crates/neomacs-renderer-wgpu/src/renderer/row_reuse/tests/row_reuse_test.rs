@@ -17,7 +17,6 @@ use neomacs_display_protocol::frame_glyphs::{DisplaySlotId, FrameGlyph, GlyphRow
 use neomacs_display_protocol::glyph_matrix::RowDamage;
 use neomacs_display_protocol::types::{DisplayWindowId, Rect};
 
-use super::super::super::glyph_atlas::FrameFontBindingsIdentity;
 use super::super::super::glyph_atlas::types::{
     AlphaMask, AnyAtlasEntry, AtlasContentRect, AtlasEntry, ColorRgba, GlyphMaterialKind,
     GlyphMetrics, PageId, SubpixelMask, UvRect,
@@ -186,6 +185,7 @@ struct FakeConfig {
     fail_revalidate: bool,
     gradient_faces: std::collections::HashSet<FaceId>,
     clip_band: Option<(f32, f32)>,
+    unbound: bool,
 }
 
 struct FakeTessellator<'a> {
@@ -232,6 +232,7 @@ impl RowTessellator for FakeTessellator<'_> {
             if row_role.is_chrome() != self.want_overlay {
                 continue;
             }
+            tessellation.unbound = self.config.unbound;
             if self.config.gradient_faces.contains(face_id) {
                 tessellation.verbatim_only = true;
             }
@@ -466,7 +467,7 @@ fn base_ctx<'a>(
         scale_factor: 1.0,
         background_bits: BackgroundBits::default(),
         atlas_generation: 1,
-        font_bindings_identity: FrameFontBindingsIdentity::default(),
+        font_bindings: FontBindingStamp::default(),
         cursor_row: None,
         global_effects_active: false,
         invalidated_rows: None,
@@ -722,10 +723,29 @@ fn adversarial_atlas_generation_bump_forces_full_retess() {
 
 #[test]
 fn changed_frame_font_bindings_force_full_retessellation() {
-    assert_all_rows_bail(
-        |ctx| ctx.font_bindings_identity = FrameFontBindingsIdentity(1),
-        4,
-    );
+    assert_all_rows_bail(|ctx| ctx.font_bindings.generation = 1, 4);
+}
+
+#[test]
+fn rows_survive_a_new_character_elsewhere_unless_one_of_theirs_had_no_glyph() {
+    let glyphs = two_window_glyphs(0.0);
+    let origins = origins();
+    let damage = all_rows(|_, _| RowDamage::Reused);
+    for unbound in [false, true] {
+        let config = FakeConfig {
+            unbound,
+            ..FakeConfig::default()
+        };
+        let cache = warm_cache_with(&glyphs, &origins, &config);
+        let mut ctx = base_ctx(Some(&damage), &origins);
+        ctx.font_bindings.known += 1;
+        let ran = run_pass_with(&glyphs, &ctx, &cache, &config);
+        assert_eq!(
+            ran.stats.rows_reused_verbatim,
+            if unbound { 0 } else { 4 },
+            "unbound {unbound}"
+        );
+    }
 }
 
 #[test]

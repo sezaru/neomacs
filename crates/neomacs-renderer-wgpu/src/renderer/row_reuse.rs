@@ -48,11 +48,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use neomacs_display_protocol::font::FrameFontBindings;
 use neomacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use neomacs_display_protocol::glyph_matrix::{FrameDisplayState, RowDamage};
 
 use super::super::glyph_atlas::AnyAtlasEntry;
 use super::super::vertex::{CoverageGlyphVertex, GlyphVertex};
+use super::font_binding_history::{FontBindingHistory, FontBindingStamp};
 use super::glyphs::RenderedCharBounds;
 
 // ---------------------------------------------------------------------------
@@ -436,7 +438,9 @@ pub(super) struct CachedRow {
     origin_bits: (u32, u32),
     row_y_bits: u32,
     atlas_generation: u64,
-    font_bindings_identity: super::super::glyph_atlas::FrameFontBindingsIdentity,
+    font_bindings: FontBindingStamp,
+    /// The layout chose the glyph of every character in the row.
+    all_bound: bool,
     /// Row may only be reused at its captured y (dy == 0): it contains
     /// y-dependent vertex data the row hash does not cover (gradient-face
     /// background samples, clip-band y-trims).
@@ -458,6 +462,8 @@ pub(super) struct CachedRow {
 #[derive(Default)]
 pub(crate) struct RowReuseCache {
     rows: HashMap<RowKey, CachedRow>,
+    fonts: HashMap<u64, (FontBindingHistory, u64)>,
+    font_generations: u64,
     staged: KeptRows,
     tick: u64,
 }
@@ -478,6 +484,27 @@ pub(super) struct KeptRows {
 const CACHE_STALE_TICKS: u64 = 600;
 
 impl RowReuseCache {
+    /// Take over the font bindings of the presentation of FRAME_ID that is
+    /// about to be drawn.
+    pub(super) fn learn_fonts(
+        &mut self,
+        frame_id: u64,
+        bindings: FrameFontBindings<'_>,
+    ) -> FontBindingStamp {
+        if let Some((history, tick)) = self.fonts.get_mut(&frame_id)
+            && history.learn(bindings)
+        {
+            *tick = self.tick;
+            return history.stamp();
+        }
+        self.font_generations += 1;
+        let mut history = FontBindingHistory::starting_at(self.font_generations);
+        let _ = history.learn(bindings);
+        let stamp = history.stamp();
+        self.fonts.insert(frame_id, (history, self.tick));
+        stamp
+    }
+
     pub(super) fn stage(&mut self, kept: KeptRows) {
         self.staged.captured.extend(kept.captured);
         self.staged.unmoved.extend(kept.unmoved);
@@ -504,6 +531,8 @@ impl RowReuseCache {
         if self.tick.is_multiple_of(64) {
             self.rows
                 .retain(|_, row| tick.saturating_sub(row.tick) < CACHE_STALE_TICKS);
+            self.fonts
+                .retain(|_, (_, used)| tick.saturating_sub(*used) < CACHE_STALE_TICKS);
         }
     }
 
@@ -541,7 +570,7 @@ pub(super) struct ReusePassCtx<'a> {
     /// Glyph vertices carry the color that they are blended over.
     pub(super) background_bits: BackgroundBits,
     pub(super) atlas_generation: u64,
-    pub(super) font_bindings_identity: super::super::glyph_atlas::FrameFontBindingsIdentity,
+    pub(super) font_bindings: FontBindingStamp,
     /// The active cursor's row, if any: vertices there carry the
     /// inverse-video swap and are never cached or spliced.
     pub(super) cursor_row: Option<(i64, u32)>,
@@ -569,6 +598,8 @@ pub(super) struct RowTessellation {
     /// (gradient-face background sample, clip-band y-trim/edge-touch): the
     /// captured row must never be spliced shifted.
     pub(super) verbatim_only: bool,
+    /// The layout published no glyph for one of the characters.
+    pub(super) unbound: bool,
 }
 
 /// The tessellation backend the driver drives. Production implements this
@@ -635,7 +666,9 @@ fn classify(chunk: &RowChunk, ctx: &ReusePassCtx<'_>, cache: &RowReuseCache) -> 
         || cached.scale_bits != ctx.scale_bits
         || cached.background_bits != ctx.background_bits
         || cached.atlas_generation != ctx.atlas_generation
-        || cached.font_bindings_identity != ctx.font_bindings_identity
+        || !cached
+            .font_bindings
+            .holds_under(ctx.font_bindings, cached.all_bound)
         || (ctx.collect_debug_bounds && !cached.has_debug_bounds)
     {
         return tess(true);
@@ -797,7 +830,8 @@ fn assemble_chunk_slice(
                             origin_bits: cached.origin_bits,
                             row_y_bits: chunk.row_y.to_bits(),
                             atlas_generation: ctx.atlas_generation,
-                            font_bindings_identity: ctx.font_bindings_identity,
+                            font_bindings: ctx.font_bindings,
+                            all_bound: cached.all_bound,
                             verbatim_only: cached.verbatim_only,
                             has_debug_bounds: ctx.collect_debug_bounds,
                             streams: out.segment_since(marks),
@@ -855,7 +889,8 @@ fn capture_after_tessellation(
             origin_bits: origin,
             row_y_bits: chunk.row_y.to_bits(),
             atlas_generation: ctx.atlas_generation,
-            font_bindings_identity: ctx.font_bindings_identity,
+            font_bindings: ctx.font_bindings,
+            all_bound: !tessellation.unbound,
             verbatim_only: tessellation.verbatim_only,
             has_debug_bounds: ctx.collect_debug_bounds,
             streams: out.segment_since(marks),

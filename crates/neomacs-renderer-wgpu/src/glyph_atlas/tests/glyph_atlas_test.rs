@@ -4,14 +4,13 @@ use super::{
     AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder, GlyphAtlasConfig, GlyphAtlasError,
     GlyphCoverageBlend, GlyphKey, GlyphPixelKind, PixelSize, RasterizeResult, SampledSubGlyph,
     SingleCharGlyph, SubGlyph, SubpixelBin, SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
-    frame_font_bindings_identity, glyph_font_identity, key_uses_default_font_metrics,
-    normalize_subpixel_mask, rasterize_missing_glyph_box, resolved_glyph_stream_identity,
+    glyph_font_identity, key_uses_default_font_metrics, normalize_subpixel_mask,
+    rasterize_missing_glyph_box, resolved_glyph_stream_identity,
 };
 use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::font::{
-    CharFontTable, FontFileAsset, FontOutlineAsset, FontReplay, FontSynthesis, GlyphSampling,
-    ResolvedCharGlyph, ResolvedFont, ResolvedFontId, ResolvedFontIdentity, ResolvedGlyph,
-    ResolvedGlyphId,
+    FontFileAsset, FontOutlineAsset, FontReplay, FontSynthesis, GlyphSampling, ResolvedFont,
+    ResolvedFontId, ResolvedFontIdentity, ResolvedGlyph, ResolvedGlyphId,
 };
 use neomacs_display_protocol::types::FaceId;
 
@@ -153,70 +152,6 @@ fn color_bitmap_pixels_always_keep_linear_sampling() {
             GlyphSampling::Nearest,
         ),
         GlyphSampling::Linear
-    );
-}
-
-#[test]
-fn frame_font_binding_identity_changes_with_an_exact_char_binding() {
-    let mut original = CharFontTable::default();
-    original.entry(FaceId::new(7)).or_default().insert(
-        '©',
-        ResolvedCharGlyph {
-            resolved_font_id: ResolvedFontId(1),
-            glyph_id: ResolvedGlyphId::new(2),
-            advance_px: 8.0,
-        },
-    );
-    let mut changed = original.clone();
-    changed.get_mut(&FaceId::new(7)).unwrap().insert(
-        '©',
-        ResolvedCharGlyph {
-            resolved_font_id: ResolvedFontId(3),
-            glyph_id: ResolvedGlyphId::new(4),
-            advance_px: 8.0,
-        },
-    );
-
-    assert_ne!(
-        frame_font_bindings_identity(
-            &Default::default(),
-            &Default::default(),
-            &original,
-            &Default::default()
-        ),
-        frame_font_bindings_identity(
-            &Default::default(),
-            &Default::default(),
-            &changed,
-            &Default::default()
-        )
-    );
-}
-
-#[test]
-fn frame_font_binding_identity_includes_each_faces_primary_font() {
-    use neomacs_display_protocol::face::Face;
-
-    let mut first_face = Face::new(FaceId::new(7));
-    first_face.default_resolved_font_id = Some(ResolvedFontId(1));
-    let mut second_face = first_face.clone();
-    second_face.default_resolved_font_id = Some(ResolvedFontId(2));
-    let first = [(first_face.id, first_face)].into_iter().collect();
-    let second = [(second_face.id, second_face)].into_iter().collect();
-
-    assert_ne!(
-        frame_font_bindings_identity(
-            &first,
-            &Default::default(),
-            &Default::default(),
-            &Default::default()
-        ),
-        frame_font_bindings_identity(
-            &second,
-            &Default::default(),
-            &Default::default(),
-            &Default::default()
-        )
     );
 }
 
@@ -749,7 +684,6 @@ fn macos_resolved_cluster_applies_backing_scale() {
         raster_policy: neomacs_display_protocol::FaceRasterPolicy::Unmatched,
     };
     atlas.install_frame_fonts(
-        &Default::default(),
         &[(id, font.clone())].into_iter().collect(),
         &Default::default(),
         &Default::default(),
@@ -1001,7 +935,6 @@ fn renderer_keeps_missing_ascii_on_primary_font() {
         raster_policy: neomacs_display_protocol::FaceRasterPolicy::Unmatched,
     };
     atlas.install_frame_fonts(
-        &Default::default(),
         &[(id, font)].into_iter().collect(),
         &Default::default(),
         &Default::default(),
@@ -1054,7 +987,6 @@ fn renderer_uses_layouts_published_fixed_cell_advance() {
     };
     let id = resolved.id;
     atlas.install_frame_fonts(
-        &Default::default(),
         &[(id, resolved)].into_iter().collect(),
         &Default::default(),
         &Default::default(),
@@ -1212,7 +1144,6 @@ fn renderer_replays_the_same_decoded_woff_face_as_layout() {
         raster_policy: neomacs_display_protocol::FaceRasterPolicy::Unmatched,
     };
     atlas.install_frame_fonts(
-        &Default::default(),
         &[(id, font.clone())].into_iter().collect(),
         &Default::default(),
         &Default::default(),
@@ -1290,7 +1221,6 @@ fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
         raster_policy: neomacs_display_protocol::FaceRasterPolicy::Unmatched,
     };
     atlas.install_frame_fonts(
-        &Default::default(),
         &[(id, font.clone())].into_iter().collect(),
         &Default::default(),
         &Default::default(),
@@ -1369,22 +1299,12 @@ fn reused_resolved_font_id_invalidates_renderer_identity_caches() {
     };
     let mut first = ResolvedFontTable::default();
     first.insert(id, font("/fonts/first.ttf"));
-    atlas.install_frame_fonts(
-        &Default::default(),
-        &first,
-        &Default::default(),
-        &Default::default(),
-    );
+    atlas.install_frame_fonts(&first, &Default::default(), &Default::default());
     atlas.resolved_fontdb_ids.insert(id, None);
 
     let mut replacement = ResolvedFontTable::default();
     replacement.insert(id, font("/fonts/replacement.ttf"));
-    atlas.install_frame_fonts(
-        &Default::default(),
-        &replacement,
-        &Default::default(),
-        &Default::default(),
-    );
+    atlas.install_frame_fonts(&replacement, &Default::default(), &Default::default());
 
     assert!(!atlas.resolved_fontdb_ids.contains_key(&id));
     assert_eq!(
@@ -1433,12 +1353,7 @@ fn install_colrv1_memory_face(atlas: &mut WgpuGlyphAtlas) -> (ResolvedFontId, Re
     };
     let mut fonts = ResolvedFontTable::default();
     fonts.insert(id, font.clone());
-    atlas.install_frame_fonts(
-        &Default::default(),
-        &fonts,
-        &Default::default(),
-        &Default::default(),
-    );
+    atlas.install_frame_fonts(&fonts, &Default::default(), &Default::default());
     (id, font)
 }
 
@@ -1526,12 +1441,7 @@ fn install_nabla_memory_face(
     };
     let mut fonts = ResolvedFontTable::default();
     fonts.insert(resolved_id, font.clone());
-    atlas.install_frame_fonts(
-        &Default::default(),
-        &fonts,
-        &Default::default(),
-        &Default::default(),
-    );
+    atlas.install_frame_fonts(&fonts, &Default::default(), &Default::default());
     (resolved_id, font)
 }
 
@@ -1809,12 +1719,7 @@ fn mask_glyph_identities_ignore_the_foreground() {
     let mut fonts = ResolvedFontTable::default();
     fonts.insert(color_id, atlas.frame_fonts.get(&color_id).unwrap().clone());
     fonts.insert(outline_id, outline_font);
-    atlas.install_frame_fonts(
-        &Default::default(),
-        &fonts,
-        &Default::default(),
-        &Default::default(),
-    );
+    atlas.install_frame_fonts(&fonts, &Default::default(), &Default::default());
 
     let face_for = |resolved: ResolvedFontId, foreground: neomacs_display_protocol::Color| {
         let mut face = Face::new(FaceId::new(21));

@@ -21,7 +21,6 @@ pub use types::{
     SubpixelRequest,
 };
 
-use neomacs_display_protocol::FrameFaceMap;
 use neomacs_display_protocol::types::FaceId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
@@ -234,71 +233,6 @@ pub fn resolved_glyph_stream_identity(glyphs: &[ResolvedGlyph]) -> ResolvedGlyph
         glyph.cluster_end.hash(&mut hasher);
     }
     ResolvedGlyphStreamIdentity(hasher.finish())
-}
-
-/// Identity of the complete font projection installed for one frame draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct FrameFontBindingsIdentity(pub(crate) u64);
-
-fn frame_font_bindings_identity(
-    faces: &FrameFaceMap,
-    fonts: &ResolvedFontTable,
-    char_fonts: &CharFontTable,
-    shaped_clusters: &ShapedClusterTable,
-) -> FrameFontBindingsIdentity {
-    let mut hasher = DefaultHasher::new();
-
-    let mut face_entries: Vec<_> = faces.iter().collect();
-    face_entries.sort_unstable_by_key(|(face_id, _)| face_id.get());
-    for (face_id, face) in face_entries {
-        face_id.hash(&mut hasher);
-        face.default_resolved_font_id.hash(&mut hasher);
-    }
-
-    let mut font_entries: Vec<_> = fonts.iter().collect();
-    font_entries.sort_unstable_by_key(|(id, _)| **id);
-    for (id, font) in font_entries {
-        id.hash(&mut hasher);
-        font.identity.hash(&mut hasher);
-        font.replay.hash(&mut hasher);
-        font.family.hash(&mut hasher);
-        font.weight.hash(&mut hasher);
-        font.slant.hash(&mut hasher);
-        font.width.hash(&mut hasher);
-        font.pixel_size.to_bits().hash(&mut hasher);
-        font.ascent_px.to_bits().hash(&mut hasher);
-        font.descent_px.to_bits().hash(&mut hasher);
-        font.space_advance_px.to_bits().hash(&mut hasher);
-        font.glyph_advance.hash(&mut hasher);
-    }
-
-    let mut char_faces: Vec<_> = char_fonts.iter().collect();
-    char_faces.sort_unstable_by_key(|(face_id, _)| face_id.get());
-    for (face_id, by_char) in char_faces {
-        face_id.hash(&mut hasher);
-        let mut chars: Vec<_> = by_char.iter().collect();
-        chars.sort_unstable_by_key(|(ch, _)| **ch);
-        for (ch, glyph) in chars {
-            ch.hash(&mut hasher);
-            glyph.resolved_font_id.hash(&mut hasher);
-            glyph.glyph_id.hash(&mut hasher);
-            glyph.advance_px.to_bits().hash(&mut hasher);
-        }
-    }
-
-    let mut shaped_faces: Vec<_> = shaped_clusters.iter().collect();
-    shaped_faces.sort_unstable_by_key(|(face_id, _)| face_id.get());
-    for (face_id, by_text) in shaped_faces {
-        face_id.hash(&mut hasher);
-        let mut clusters: Vec<_> = by_text.iter().collect();
-        clusters.sort_unstable_by_key(|(start, _)| *start);
-        for (text, glyphs) in clusters {
-            text.hash(&mut hasher);
-            resolved_glyph_stream_identity(glyphs).hash(&mut hasher);
-        }
-    }
-
-    FrameFontBindingsIdentity(hasher.finish())
 }
 
 /// Pass-local precomputed face raster identity so per-character lookups inside
@@ -849,7 +783,6 @@ pub struct WgpuGlyphAtlas {
     /// glyphs`). Consulted before re-shaping cluster text. Cleared per
     /// render pass like `frame_char_fonts` (face-id keyed).
     frame_shaped_clusters: ShapedClusterTable,
-    frame_font_bindings_identity: FrameFontBindingsIdentity,
     /// Last layout catalog generation installed into this atlas.
     font_catalog_generation: Option<FontCatalogGeneration>,
     /// Cache: resolved font identity → this FontSystem's fontdb face id.
@@ -993,7 +926,6 @@ impl WgpuGlyphAtlas {
             frame_fonts: ResolvedFontTable::default(),
             frame_char_fonts: CharFontTable::default(),
             frame_shaped_clusters: ShapedClusterTable::default(),
-            frame_font_bindings_identity: FrameFontBindingsIdentity::default(),
             font_catalog_generation: None,
             resolved_fontdb_ids: HashMap::new(),
             resolved_fonts_by_fontdb: HashMap::new(),
@@ -2187,7 +2119,6 @@ impl WgpuGlyphAtlas {
     pub fn begin_frame_fonts(&mut self) {
         self.frame_char_fonts.clear();
         self.frame_shaped_clusters.clear();
-        self.frame_font_bindings_identity = FrameFontBindingsIdentity::default();
     }
 
     /// Install a frame's layout-resolved font tables before its text draws.
@@ -2199,7 +2130,6 @@ impl WgpuGlyphAtlas {
     /// face-id-keyed tables are only valid for the current frame.
     pub(crate) fn install_frame_fonts(
         &mut self,
-        faces: &FrameFaceMap,
         fonts: &ResolvedFontTable,
         char_fonts: &CharFontTable,
         shaped_clusters: &ShapedClusterTable,
@@ -2217,8 +2147,6 @@ impl WgpuGlyphAtlas {
                 entry.entry(text.clone()).or_insert_with(|| glyphs.clone());
             }
         }
-        self.frame_font_bindings_identity =
-            frame_font_bindings_identity(faces, fonts, char_fonts, shaped_clusters);
     }
 
     /// Upsert one frame's resolved fonts, and classify which of them carry a
@@ -2282,7 +2210,6 @@ impl WgpuGlyphAtlas {
         }
         self.begin_frame_fonts();
         self.install_frame_fonts(
-            bindings.faces,
             bindings.fonts,
             bindings.char_fonts,
             bindings.shaped_clusters,
@@ -2454,8 +2381,20 @@ impl WgpuGlyphAtlas {
             .map(|glyphs| resolved_glyph_stream_identity(glyphs))
     }
 
-    pub(crate) fn frame_font_bindings_identity(&self) -> FrameFontBindingsIdentity {
-        self.frame_font_bindings_identity
+    /// Whether the layout published the glyph of a character or cluster.
+    pub(crate) fn has_layout_glyph(
+        &self,
+        face: Option<&Face>,
+        c: char,
+        composed: Option<&str>,
+    ) -> bool {
+        face.is_some_and(|face| match composed {
+            Some(text) => self
+                .frame_shaped_clusters
+                .get(&face.id)
+                .is_some_and(|clusters| clusters.contains_key(text)),
+            None => self.resolved_glyph_for_char(c, face).is_some(),
+        })
     }
 
     /// Build cosmic Attrs that replay a layout-resolved font verbatim: the
