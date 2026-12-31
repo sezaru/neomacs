@@ -61,6 +61,44 @@ fn assert_row_geometry_eq(
     }
 }
 
+/// GNU Emacs 31.2: `string-pixel-width` in a frame whose windows have no line.
+#[test]
+fn text_has_its_size_in_a_window_without_a_line() {
+    let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("hello world\nab");
+    let scope = WindowLayoutQueryScope::TextExtent {
+        buffer: buf_id,
+        start: LispCharPos1::ONE,
+        end: LispCharPos1::new(15),
+        width: None,
+        height: None,
+    };
+    let mut rows = |eval: &mut Context| {
+        engine
+            .query_window_layout(eval, frame_id, window_id, scope)
+            .expect("measurement")
+            .geometry()
+            .map(|geometry| {
+                geometry
+                    .rows
+                    .iter()
+                    .map(|row| (row.end_x, row.height))
+                    .collect::<Vec<_>>()
+            })
+    };
+    let expected = rows(&mut eval);
+    assert_eq!(expected.as_ref().map(Vec::len), Some(2));
+
+    let root = eval
+        .frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .root_window_mut();
+    let mut bounds = *root.bounds();
+    bounds.height = 0.0;
+    root.set_bounds(bounds);
+    assert_eq!(rows(&mut eval), expected);
+}
+
 #[test]
 fn prepared_gui_fonts_cache_hits_and_invalidates_1182() {
     let (mut eval, frame_id, buf_id, window_id, mut engine) = gui_text_frame("hello world\n");

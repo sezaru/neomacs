@@ -878,7 +878,11 @@ where
         .with_position_publication(position_publication)
         .with_remeasure_chrome(remeasure_chrome);
 
-        if geometry.text_height <= 0.0 {
+        // The size of a text does not depend on the height of the window it is
+        // measured in.
+        if geometry.text_height <= 0.0
+            && position_publication != WindowPositionPublication::SynchronousQueryTextExtent
+        {
             return output_setup.measure_chrome_for_empty_body(
                 state,
                 chrome_plan.render_request(
