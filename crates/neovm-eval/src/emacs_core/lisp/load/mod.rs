@@ -2605,6 +2605,18 @@ fn streaming_readevalloop(
     Ok(loop_result)
 }
 
+/// The form after OFFSET bytes of BUFFER's text is evaluated next: Emacs reads from the buffer
+/// itself, so its point shows how far a load got.
+fn move_load_buffer_point(eval: &mut super::eval::Context, buffer: Value, offset: usize) {
+    if let Some(buffer) = buffer
+        .as_buffer_id()
+        .and_then(|id| eval.edit.buffers.get_mut(id))
+    {
+        let start = buffer.point_min_emacs_byte_pos();
+        buffer.goto_emacs_byte_pos(start.add_len(neovm_edit::buffer::EmacsByteLen::new(offset)));
+    }
+}
+
 fn streaming_readevalloop_lisp_source(
     eval: &mut super::eval::Context,
     path: &Path,
@@ -2749,6 +2761,10 @@ fn streaming_readevalloop_lisp_source(
                     form_idx,
                     preview.replace('\n', " ")
                 );
+            }
+
+            if let super::reader::ReadSourceObject::Buffer(buffer) = source {
+                move_load_buffer_point(eval, buffer, next_pos);
             }
 
             let eval_roots = eval.save_specpdl_roots();

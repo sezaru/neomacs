@@ -4399,7 +4399,7 @@ impl SavedMatchData {
 /// closure boundary makes restoration unavoidable on both `Ok` and `Flow`
 /// exits, while the rooted [`SavedMatchData`] keeps its marker list alive
 /// across arbitrary Lisp execution and GC.
-pub(crate) fn with_preserved_match_data<T>(
+pub fn with_preserved_match_data<T>(
     eval: &mut super::eval::Context,
     operation: impl FnOnce(&mut super::eval::Context) -> Result<T, Flow>,
 ) -> Result<T, Flow> {

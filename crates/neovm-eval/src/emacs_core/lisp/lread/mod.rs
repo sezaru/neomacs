@@ -341,6 +341,7 @@ pub fn builtin_eval_buffer(eval: &mut super::eval::Context, args: &[Value]) -> E
                     &source,
                     super::reader::ReadSourceObject::Buffer(buffer_value),
                 )
+                .map(|_| Value::NIL)
                 .map_err(map_eval_error_to_flow)
             }
             FormReader::Internal => readevalloop_buffer(

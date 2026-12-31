@@ -45,10 +45,12 @@ pub(crate) fn builtin_unicode_property_table_internal(
             return Ok(table);
         };
         let load_name = Value::string(format!("international/{file_name}"));
-        let _ = crate::emacs_core::load::builtin_load_in_vm_runtime(
-            eval,
-            &[load_name, Value::T, Value::T, Value::T, Value::T],
-        )?;
+        crate::emacs_core::builtins::search::with_preserved_match_data(eval, |eval| {
+            crate::emacs_core::load::builtin_load_in_vm_runtime(
+                eval,
+                &[load_name, Value::T, Value::T, Value::T, Value::T],
+            )
+        })?;
         cell = char_code_property_cell(eval, prop)?;
         if cell.is_nil() {
             return Ok(Value::NIL);
