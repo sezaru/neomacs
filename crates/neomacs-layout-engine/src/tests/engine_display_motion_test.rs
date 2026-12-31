@@ -2257,6 +2257,24 @@ fn numbered_lines_window() -> (Context, neovm_core::window::FrameId) {
 
 /// The answers are GNU's.
 #[test]
+fn a_window_that_starts_at_the_end_of_its_text_stays_there() {
+    let (mut eval, _) = numbered_lines_window();
+    for narrow in ["(widen)", "(narrow-to-region 1 96)"] {
+        for arg in ["0", "3", "-1", "nil"] {
+            let form = format!(
+                "(progn
+                   {narrow} (goto-char 1) (set-window-start nil (point-max) t)
+                   (let ((moved (move-to-window-line {arg})))
+                     (and (= moved 0) (= (point) (point-max))
+                          (= (window-start) (point-max)))))"
+            );
+            assert!(eval.eval_str(&form).expect("move").is_t(), "{narrow} {arg}");
+        }
+    }
+}
+
+/// The answers are GNU's.
+#[test]
 fn window_lines_are_counted_below_a_pixel_offset() {
     let (mut eval, _) = numbered_lines_window();
     for (start, offset, last, middle, third_last) in [

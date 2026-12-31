@@ -10453,14 +10453,10 @@ pub fn builtin_move_to_window_line(
         ));
     }
 
-    let (accessible, first_pos, last_pos) = match eval.edit.buffers.get(buf_id) {
+    let (first_pos, last_pos) = match eval.edit.buffers.get(buf_id) {
         Some(buf) => {
             let chars = buf.accessible_char_region();
-            (
-                buf.accessible_emacs_byte_region(),
-                chars.start_lisp(),
-                chars.end_lisp(),
-            )
+            (chars.start_lisp(), chars.end_lisp())
         }
         None => return Err(signal("error", vec![Value::string("No buffer")])),
     };
@@ -10506,7 +10502,8 @@ pub fn builtin_move_to_window_line(
 
     // GNU: when `w->start' is outside the accessible portion, recenter first;
     // otherwise simply start counting screen lines from `window-start'.
-    match start_byte.filter(|byte| accessible.contains(*byte)) {
+    let start_is_accessible = (first_pos..=last_pos).contains(&window_start);
+    match start_byte.filter(|_| start_is_accessible) {
         Some(byte) => {
             let _ = eval
                 .edit
