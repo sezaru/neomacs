@@ -14321,8 +14321,14 @@ impl LayoutEngine {
                 // (span re-wrapped / re-measured / lost position continuity).
                 // Re-lay this window from scratch with no fast-path plan —
                 // replay-free layout cannot mispredict, so this terminates.
+                let mut retry_params = params.clone();
+                if retry_params.window_start != orig_params.window_start {
+                    // The recorded end belongs to the start before the scroll;
+                    // measured from it, the next attempt would scroll again.
+                    retry_params.previous_visible_end = None;
+                }
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
-                    params: params.clone(),
+                    params: retry_params,
                     remaining_visibility_retries,
                     viewport_resolution: viewport_resolution.clone(),
                     tall_point_row_settled,

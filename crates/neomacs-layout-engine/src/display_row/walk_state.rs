@@ -1489,7 +1489,11 @@ pub(crate) fn next_window_start_for_partially_visible_point_row(
     let text_area_height = text_area_bottom.saturating_sub(text_area_top);
     let point_row_index = rows.iter().position(|row| {
         let start = row_start_charpos(row).unwrap_or(i64::MAX);
-        let end = row_end_charpos(row).unwrap_or(i64::MIN);
+        let end = row
+            .truncated_end_buffer_pos
+            .map(lisp_char_pos_to_layout_i64)
+            .or_else(|| row_end_charpos(row))
+            .unwrap_or(i64::MIN);
         start <= point && point <= end
     })?;
     let point_row = &rows[point_row_index];

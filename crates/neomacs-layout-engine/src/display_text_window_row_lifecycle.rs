@@ -1250,7 +1250,8 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                         .is_some_and(|start| start <= point_lisp)
                         && row.end_buffer_pos.is_some_and(|end| point_lisp <= end)
                 })
-            });
+            })
+            .or_else(|| self.cut_row_of(point_lisp));
         let point_row = point_row_index.map(|idx| &self.rows[idx]);
         let point_row_shown = point_row.is_some_and(|row| {
             row.y >= self.text_area_top
@@ -1567,6 +1568,15 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         })
     }
 
+    /// The row of a cut line whose hidden rest holds `point`.
+    fn cut_row_of(&self, point: LispCharPos1) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            row.end_buffer_pos
+                .zip(row.truncated_end_buffer_pos)
+                .is_some_and(|(shown, end)| shown < point && point <= end)
+        })
+    }
+
     /// Whether the start was to put point in the middle, and a layout moves it
     /// down because the rows between them are taller or point's lines shorter
     /// than counted.
@@ -1722,7 +1732,9 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // Which display row point landed on. Inside the laid-out rows this is
         // exact — it accounts for wrapped lines and for text the display hides.
         // Below them nothing was measured, so estimate one row per newline.
-        let point_row_in_rows = self.row_of(point_lisp);
+        let point_row_in_rows = self
+            .row_of(point_lisp)
+            .or_else(|| self.cut_row_of(point_lisp));
         // Point on a cut-off last row may be fine. From further down it comes
         // up to the last whole one (GNU `partial_line_height`).
         let window_rows = if point_row_in_rows.is_none() && point_beyond_visible_span {
@@ -1740,7 +1752,8 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             None if point_beyond_visible_span => {
                 // The rest of a line that is cut off belongs to its row.
                 let cut_end = self.rows[..laid_out]
-                    .last()
+                    .iter()
+                    .rfind(|row| row.end_buffer_pos.is_some())
                     .and_then(|row| row.truncated_end_buffer_pos);
                 let first_hidden = visible_end_lisp
                     .max(cut_end)
@@ -1762,11 +1775,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
                         self.scroll_margin,
                     );
                 }
-                let on_last_row = cut_end.is_some_and(|end| self.point_charpos < end.as_i64());
-                (
-                    laid_out_rows + extra_lines - i64::from(on_last_row),
-                    bounded,
-                )
+                (laid_out_rows + extra_lines, bounded)
             }
             None => return ViewportDecision::Keep,
         };

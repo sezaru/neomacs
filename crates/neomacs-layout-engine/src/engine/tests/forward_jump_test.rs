@@ -283,3 +283,49 @@ fn text_appended_behind_cut_lines_moves_the_window_by_as_many_lines() {
         }
     }
 }
+
+/// Point goes to the end of a cut line below the window: the line comes to the
+/// last whole row, not to the top.
+#[test]
+fn a_jump_to_the_end_of_a_cut_line_scrolls_just_far_enough() {
+    let lengths = [
+        0, 165, 373, 394, 36, 0, 311, 397, 297, 422, 247, 197, 41, 65, 37, 0, 397, 0, 0, 452, 0,
+        108, 413, 344, 463, 380, 462, 0, 30, 310, 0, 0, 0,
+    ];
+    let text: String = lengths
+        .iter()
+        .chain([0; 60].iter())
+        .map(|&length| "w".repeat(length) + "\n")
+        .collect();
+    let line_end = |line: usize| lengths[..=line].iter().sum::<usize>() + line + 1;
+    let mut wrong = Vec::new();
+    for (height, graphical) in (290..=325).flat_map(|height| [(height, false), (height, true)]) {
+        for jump in 16..=32 {
+            let (mut ev, frame, _, window) = incr_editing_frame(&text, 480, height);
+            if graphical {
+                realize_test_gui_frame(&mut ev, frame);
+            }
+            ev.eval_str(
+                "(progn (setq truncate-lines t auto-hscroll-mode nil scroll-conservatively 101)
+                        (goto-char 1))",
+            )
+            .unwrap();
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            engine.layout_frame_rust(&mut ev, frame);
+            ev.eval_str(&format!("(goto-char {})", line_end(jump)))
+                .unwrap();
+            engine.layout_frame_rust(&mut ev, frame);
+            let start = ev.eval_str("(window-start)").unwrap().as_fixnum().unwrap() as usize - 1;
+            let top = text[..start].matches('\n').count();
+            let frame = ev.frame_manager().get(frame).unwrap();
+            let snapshot = frame.redisplay_snapshot(window).unwrap();
+            let body = snapshot.regions.text_body.height as i64;
+            let row = &snapshot.rows[jump - top];
+            let bottom = row.y + row.height;
+            if top > 0 && bottom + row.height <= body || bottom > body {
+                wrong.push((height, graphical, jump, top, bottom, body));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:?}", wrong.len());
+}

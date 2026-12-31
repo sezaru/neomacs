@@ -180,7 +180,7 @@ impl ForwardViewportMeasurement {
     ) -> ViewportDecision {
         let point_row_in_probe = rows.iter().position(|row| {
             row.start_buffer_pos
-                .zip(row.end_buffer_pos)
+                .zip(row.truncated_end_buffer_pos.or(row.end_buffer_pos))
                 .is_some_and(|(start, end)| start <= point && point <= end)
         });
         let point_row = point_row_in_probe.map(|row| self.rows_before_probe + row as i64);
