@@ -5163,6 +5163,12 @@ fn encode_process_send_input_in_context(
         .coding()
         .expect("input selection requires a descriptor");
     eval.set_variable("last-coding-system-used", Value::symbol(reported.symbol()));
+    if input.is_multibyte()
+        && neovm_text::encoding::encoding_copies_internal_text(eval, coding)
+        && !neovm_text::encoding::internal_text_has_raw_bytes(input.as_bytes())
+    {
+        return Ok(LispString::from_unibyte_slice(input.as_bytes()));
+    }
     let encoded = neovm_text::encoding::encode_process_text_in_context(eval, input, coding, id)?;
     Ok(LispString::from_unibyte(encoded))
 }
