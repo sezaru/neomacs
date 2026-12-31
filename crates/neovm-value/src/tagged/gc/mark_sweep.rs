@@ -40,6 +40,10 @@ impl<F: FnMut(TaggedValue)> ChildSink for VisitChild<F> {
     }
 }
 
+/// Entries of the mark stack that stay between collections. The roots of a
+/// full one are pushed in one go and take ten times as many.
+const MARK_STACK_KEPT: usize = 64 * 1024;
+
 impl TaggedHeap {
     /// Run a full mark-sweep garbage collection.
     ///
@@ -2051,6 +2055,7 @@ impl TaggedHeap {
         self.reclaim_unreached_deleted_frames();
         self.reclaim_unreached_deleted_windows();
         self.reclaim_unreached_native_handles();
+        self.gray_queue.shrink_to(MARK_STACK_KEPT);
         (finalizer_us, weak_us)
     }
 
