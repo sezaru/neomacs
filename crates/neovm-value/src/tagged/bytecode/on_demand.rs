@@ -43,12 +43,16 @@ impl<T: OnDemandHandle> OnDemand<T> {
         }
     }
 
-    fn word_of(handle: Option<T>) -> *mut () {
+    /// The storage as the handle it holds.
+    ///
+    /// # Safety
+    /// The word is not [`WANTED`].
+    unsafe fn slot(&mut self) -> &mut Option<T> {
         const { assert!(size_of::<Option<T>>() == size_of::<*mut ()>()) };
-        let handle = std::mem::ManuallyDrop::new(handle);
-        // SAFETY: `OnDemandHandle` says this is one pointer word, and the
-        // word takes over the handle's reference.
-        unsafe { std::mem::transmute_copy(&handle) }
+        const { assert!(align_of::<Option<T>>() == align_of::<*mut ()>()) };
+        // SAFETY: `OnDemandHandle` says a null word is `None` and any other
+        // but `WANTED` is a handle.
+        unsafe { &mut *std::ptr::from_mut(&mut self.word).cast::<Option<T>>() }
     }
 
     /// Whether there is a handle or one will be made when asked for.
@@ -92,20 +96,24 @@ impl<T: OnDemandHandle> OnDemand<T> {
     #[cold]
     #[inline(never)]
     fn make(&self) {
-        let made = Self::word_of(Some(T::make()));
+        let mut made = Self::from(Some(T::make()));
+        let word = *made.word.get_mut();
         if self
             .word
-            .compare_exchange(WANTED, made, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+            .compare_exchange(WANTED, word, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
         {
-            drop(Self::from_word(made));
+            std::mem::forget(made);
         }
     }
 }
 
 impl<T: OnDemandHandle> From<Option<T>> for OnDemand<T> {
     fn from(handle: Option<T>) -> Self {
-        Self::from_word(Self::word_of(handle))
+        let mut cell = Self::absent();
+        // SAFETY: the word is null.
+        unsafe { *cell.slot() = handle };
+        cell
     }
 }
 
@@ -121,13 +129,12 @@ impl<T: OnDemandHandle> Clone for OnDemand<T> {
 impl<T: OnDemandHandle> Drop for OnDemand<T> {
     #[inline]
     fn drop(&mut self) {
-        let word = std::mem::replace(self.word.get_mut(), std::ptr::null_mut());
+        let word = *self.word.get_mut();
         if word.is_null() || word == WANTED {
             return;
         }
-        // SAFETY: the word is a handle whose reference this cell owns, and
-        // it was just taken out.
-        drop(unsafe { std::mem::transmute_copy::<*mut (), Option<T>>(&word) });
+        // SAFETY: the word was just compared with `WANTED`.
+        unsafe { *self.slot() = None };
     }
 }
 
