@@ -436,6 +436,13 @@ impl ScrollCoverage {
         source.char_fonts = self.char_fonts.clone();
         source.shaped_clusters = self.shaped_clusters.clone();
         source.window_matrices.push(self.content.clone());
+        source.window_infos.extend(
+            frame
+                .window_infos
+                .iter()
+                .filter(|info| info.window_id == window)
+                .cloned(),
+        );
         source.scroll_bars.extend(
             frame
                 .scroll_bars
@@ -445,7 +452,7 @@ impl ScrollCoverage {
         );
         let mut glyphs = Vec::with_capacity(glyph_count);
         let mut scroll_bar_glyphs = Vec::new();
-        // Scroll bars supply fringe geometry but remain stationary frame chrome.
+        // The scroll bars are stationary frame chrome.
         source.for_each_glyph(|glyph| {
             if matches!(glyph, FrameGlyph::ScrollBar { .. }) {
                 scroll_bar_glyphs.push(glyph);

@@ -3664,41 +3664,7 @@ impl FrameDisplayState {
             let window_id = entry.window_id;
             let text_area_clip = entry.text_area_clip_rect();
 
-            // Horizontal fringe geometry is constant per window, so resolve it
-            // once. GNU (`fringe.c` draw_fringe_bitmap_1) positions fringe
-            // bitmaps against `window_box_left/right(TEXT_AREA)` and keeps the
-            // vertical scroll bar OUTSIDE the fringe — the fringe is exactly the
-            // gap between the text area and the bar (WINDOW_*_FRINGE_WIDTH).
-            // If the column instead ran to the window edge it swallowed the
-            // scroll-bar column, and centering the arrow inside that wide span
-            // dropped it behind the (opaque, later-drawn) bar — so a right-side
-            // scroll bar hid EVERY truncation / continuation arrow (the left
-            // fringe rendered only because it had no bar over it). Clamp each
-            // fringe column to the scroll-bar edge so the arrow stays in the
-            // real fringe, adjacent to the text.
-            let window_left = entry.pixel_bounds.x;
-            let window_right = entry.pixel_bounds.x + entry.pixel_bounds.width;
-            let text_left = entry.text_pixel_bounds.x;
-            let text_right = entry.text_pixel_bounds.x + entry.text_pixel_bounds.width;
-            let mut left_fringe_start = window_left;
-            let mut right_fringe_end = window_right;
-            for sb in &self.scroll_bars {
-                if sb.window_id != window_id || sb.horizontal {
-                    continue;
-                }
-                // A bar left of the text bounds the left fringe on its left; a
-                // bar right of the text bounds the right fringe on its right.
-                if sb.x + sb.width <= text_left {
-                    left_fringe_start = left_fringe_start.max(sb.x + sb.width);
-                }
-                if sb.x >= text_right {
-                    right_fringe_end = right_fringe_end.min(sb.x);
-                }
-            }
-            let left_fringe_x = left_fringe_start;
-            let left_fringe_width = (text_left - left_fringe_start).max(0.0);
-            let right_fringe_x = text_right;
-            let right_fringe_width = (right_fringe_end - text_right).max(0.0);
+            let (left_fringe, right_fringe) = self.fringe_columns(entry);
 
             for (row_idx, glyph_row) in entry.matrix.rows.iter().enumerate() {
                 if !glyph_row.enabled {
@@ -3742,9 +3708,9 @@ impl FrameDisplayState {
                         window_id,
                         row_role: glyph_row.role,
                         clip_rect,
-                        x: left_fringe_x,
+                        x: left_fringe.start,
                         y,
-                        width: left_fringe_width,
+                        width: left_fringe.end - left_fringe.start,
                         height,
                         bitmap_index: info.bitmap_index,
                         face_id: info.face_id,
@@ -3761,9 +3727,9 @@ impl FrameDisplayState {
                         window_id,
                         row_role: glyph_row.role,
                         clip_rect,
-                        x: left_fringe_x,
+                        x: left_fringe.start,
                         y,
-                        width: left_fringe_width,
+                        width: left_fringe.end - left_fringe.start,
                         height,
                         bitmap_index: info.bitmap_index,
                         face_id: info.face_id,
@@ -3776,9 +3742,9 @@ impl FrameDisplayState {
                         window_id,
                         row_role: glyph_row.role,
                         clip_rect,
-                        x: right_fringe_x,
+                        x: right_fringe.start,
                         y,
-                        width: right_fringe_width,
+                        width: right_fringe.end - right_fringe.start,
                         height,
                         bitmap_index: info.bitmap_index,
                         face_id: info.face_id,
@@ -3823,6 +3789,48 @@ impl FrameDisplayState {
                 thumb_color: sb.thumb_color,
             });
         }
+    }
+
+    /// The horizontal pixels of the left and the right fringe of a window.
+    /// Margins, scroll bars and the divider are not part of a fringe, so its
+    /// bitmaps are centered between its own edges (GNU `fringe.c`,
+    /// `draw_fringe_bitmap_1`).
+    fn fringe_columns(
+        &self,
+        entry: &WindowMatrixEntry,
+    ) -> (std::ops::Range<f32>, std::ops::Range<f32>) {
+        let geometry = self
+            .window_infos
+            .iter()
+            .find(|info| info.window_id == entry.window_id)
+            .map(|info| info.geometry);
+        if let Some(PresentedWindowGeometry::Complete { regions, .. }) = geometry {
+            let columns = |rect: Option<Rect>, at: f32| {
+                rect.map_or(at..at, |rect| rect.x..rect.x + rect.width)
+            };
+            let body = regions.text_body;
+            return (
+                columns(regions.left_fringe, body.x),
+                columns(regions.right_fringe, body.x + body.width),
+            );
+        }
+        let text = entry.text_pixel_bounds;
+        let mut left = entry.pixel_bounds.x..text.x;
+        let mut right = text.x + text.width..entry.pixel_bounds.x + entry.pixel_bounds.width;
+        for bar in &self.scroll_bars {
+            if bar.window_id != entry.window_id || bar.horizontal {
+                continue;
+            }
+            if bar.x + bar.width <= left.end {
+                left.start = left.start.max(bar.x + bar.width);
+            }
+            if bar.x >= right.start {
+                right.end = right.end.min(bar.x);
+            }
+        }
+        left.end = left.end.max(left.start);
+        right.end = right.end.max(right.start);
+        (left, right)
     }
 
     /// The glyphs [`Self::for_each_glyph`] materializes for the window-matrix

@@ -1748,6 +1748,61 @@ fn right_fringe_bitmap_column_stops_at_the_scroll_bar_not_the_window_edge() {
     }
 }
 
+/// Margins lie outside of the fringes and the divider behind everything, so
+/// neither belongs to the columns in which the marks are centered.
+#[test]
+fn fringe_marks_stay_between_the_margins_and_the_text() {
+    let window = DisplayWindowId::new(1);
+    let text = Rect::new(24.0, 0.0, 576.0, 16.0);
+    let mut state = FrameDisplayState::new(4, 1, 8.0, 16.0);
+    install_complete_window_geometry(&mut state, window, text);
+    let crate::PresentedWindowGeometry::Complete { regions, .. } =
+        &mut state.window_infos[0].geometry
+    else {
+        panic!("complete geometry");
+    };
+    let column = |x, width| Some(Rect::new(x, 0.0, width, 16.0));
+    regions.outer = Rect::new(0.0, 0.0, 629.0, 16.0);
+    regions.left_margin = column(0.0, 16.0);
+    regions.left_fringe = column(16.0, 8.0);
+    regions.right_fringe = column(600.0, 8.0);
+    regions.right_margin = column(608.0, 16.0);
+    regions.right_divider = column(624.0, 5.0);
+
+    let mut matrix = GlyphMatrix::new(1, 4);
+    let row = crate::glyph_matrix::MatrixRow::make_mut(&mut matrix.rows[0]);
+    row.enabled = true;
+    row.height_px = 16.0;
+    let mark = FringeBitmapInfo {
+        bitmap_index: 4,
+        face_id: FaceId::new(0),
+    };
+    row.left_fringe_bitmap = Some(mark);
+    row.right_fringe_bitmap = Some(mark);
+    state.window_matrices.push(WindowMatrixEntry {
+        window_id: window,
+        matrix,
+        pixel_bounds: Rect::new(0.0, 0.0, 629.0, 16.0),
+        // up to the right margin when the divider does not count
+        text_pixel_bounds: Rect::new(24.0, 0.0, 581.0, 16.0),
+        text_clip_bounds: Some(text),
+        selected: true,
+    });
+    let mut marks = Vec::new();
+    state.for_each_glyph(|glyph| {
+        if let FrameGlyph::FringeBitmap { side, x, width, .. } = glyph {
+            marks.push((side, x, width));
+        }
+    });
+    assert_eq!(
+        marks,
+        [
+            (FringeSide::Left, 16.0, 8.0),
+            (FringeSide::Right, 600.0, 8.0)
+        ]
+    );
+}
+
 #[test]
 fn for_each_glyph_matches_materialize_glyphs() {
     // Build a state exercising several glyph kinds at once: a background, a
