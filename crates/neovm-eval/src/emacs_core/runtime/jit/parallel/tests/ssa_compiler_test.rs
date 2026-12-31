@@ -7653,7 +7653,7 @@ fn nmjit_osr_mid_loop_retire_defers_across_multiple_stops_and_reclaims() {
                         (main-res (s33-osr-spin s33-osr-flag))
                         (driver-res (thread-join green-driver))
                         (kick-res (thread-join kick)))
-                   (list (and (> main-res 30000) (< main-res 100000000000)) driver-res kick-res)))"#
+                   (list (and (> main-res 6000) (< main-res 100000000000)) driver-res kick-res)))"#
         ),
     );
     done_flag.store(true, Ordering::Release);

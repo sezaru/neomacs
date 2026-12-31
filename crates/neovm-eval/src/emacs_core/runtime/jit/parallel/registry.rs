@@ -1811,7 +1811,7 @@ impl NmjitCodeRegistry {
     ///   zero atomic RMW).
     /// - Unclassified templates accumulate call heat (plus loop-wrap heat via
     ///   `note_loop_work`) and compile only once `heat >= hot_threshold()`
-    ///   (default `1000`, honoring `NEOVM_JIT_THRESHOLD`).
+    ///   (default `200`, honoring `NEOVM_JIT_THRESHOLD`).
     #[cfg(all(test, feature = "jit"))]
     #[inline(always)]
     pub(crate) fn lookup_or_compile_loop_fast(

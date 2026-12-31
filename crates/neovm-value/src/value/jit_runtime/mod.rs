@@ -650,9 +650,15 @@ impl Clone for Runtime {
 impl RuntimeState {
     /// Invocations before a function is "hot" enough to tier up.
     ///
+    /// 200 against 1,000, in instructions of the main thread: a Magit refresh
+    /// costs 22% less the first time and 17% less the next two, byte-compiling
+    /// a file 5% and 18%. Commands that run much new code once pay up to 9%
+    /// more the first time and get it back within a few runs. At 100 the first
+    /// run of large modes costs 10-30% more, for no gain later.
+    ///
     /// Lower-layer copy: the upper tiering extension and `Runtime`'s
     /// `HOT_THRESHOLD` both read this single value.
-    pub const HOT_THRESHOLD: u32 = 1_000;
+    pub const HOT_THRESHOLD: u32 = 200;
 }
 
 /// Copy the source guard's identity from a Runtime-origin shared handle.

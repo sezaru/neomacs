@@ -26,8 +26,8 @@
 //! | Knob | Default | Meaning |
 //! |---|---|---|
 //! | `NEOVM_JIT` | on | Kill switch: `0`/`off`/`false`/`no` forces the pure interpreter (the A/B baseline). |
-//! | `NEOVM_JIT_THRESHOLD` | 1000 | Tier-up heat threshold ([`Runtime::HOT_THRESHOLD`]); `=1` compiles every compilable function — the differential soak and the strictest oracle configuration. |
-//! | `NEOVM_JIT_LOOP_HEAT` | 8 | Heat credited per 256-iteration back-edge wrap (32 iterations ≈ one call; a hot loop tiers up near 32k iterations); `=0` disables loop heat — the pre-loop-heat baseline. |
+//! | `NEOVM_JIT_THRESHOLD` | 200 | Tier-up heat threshold ([`Runtime::HOT_THRESHOLD`]); `=1` compiles every compilable function — the differential soak and the strictest oracle configuration. |
+//! | `NEOVM_JIT_LOOP_HEAT` | 8 | Heat credited per 256-iteration back-edge wrap (32 iterations ≈ one call; a hot loop tiers up near 6,400 iterations); `=0` disables loop heat — the pre-loop-heat baseline. |
 //! | `NEOVM_JIT_LEVER1` | on | Residual-rooting non-heap skip; `=off` reverts to an unconditional gc_push per residual (single-build A/B). |
 //! | `NEOVM_JIT_OSR` | on | Mid-loop interpreter→native transfer (on-stack replacement); `=off` disables. |
 //! | `NEOVM_JIT_PROFIT` | on | Profitability gate (calls ≤ arith); `=off` also compiles call-heavy bodies. |
@@ -132,7 +132,7 @@
 //! | `NEOVM_JIT_REGALLOC` | Force one Cranelift register allocator for every JIT compile: `backtracking` (regalloc2 ion) or `single_pass` (fastalloc). Unset = the policy in `lowering::choose_regalloc` (fast for straight-line bodies, full for loops/OSR, re-tier when hot). |
 //! | `NEOVM_JIT_REGALLOC_SMALL_MAX` | Bytecode-op cap for using the full (backtracking) allocator regardless of body shape; default `0` preserves today's allocator policy and CLIF. The forced `NEOVM_JIT_REGALLOC` choice takes precedence; larger bodies keep the original rule. Read once per process, before lowering and ISA selection, including the MIR tier. |
 //! | `NEOVM_JIT_PROFIT_DEFER` | Override [`RuntimeState::PROFIT_DEFER_FACTOR`] (4): a body the profitability gate refuses tiers up anyway at `factor × hot_threshold()` calls (`0` = never, the former veto). |
-//! | `NEOVM_JIT_RETIER_FACTOR` | Override [`RuntimeState::RETIER_FACTOR`] (16): a fast-allocator leaf is rebuilt with the full allocator at `factor × hot_threshold()` heat; `0` = never. |
+//! | `NEOVM_JIT_RETIER_FACTOR` | Override [`RuntimeState::RETIER_FACTOR`] (80): a fast-allocator leaf is rebuilt with the full allocator at `factor × hot_threshold()` heat; `0` = never. |
 //! | `NEOVM_JIT_REGALLOC_CHECKER=1` | Run regalloc2's checker after every allocation (verification harness for the allocator choice). |
 //! | `NEOVM_JIT_MEMQ_STEPS` | `=<1..64>`: the bound of `NEOVM_JIT_INTRINSICS=memq`'s inline walk (default 16), for measurement. Read at compile time. |
 //! | `NEOVM_JIT_LEAF_ONLY` | `=<name>,<name>` (the builtins' Lisp names, e.g. `nth,gethash`): restrict `NEOVM_JIT_LEAF`'s sites to these leaves -- per-builtin measurement and bisection. Unset = every leaf. Read at compile time. |
@@ -782,8 +782,8 @@ pub(crate) fn loop_heat_per_wrap() -> u32 {
             .ok()
             .and_then(|s| s.parse().ok())
             // 8 ⇒ 32 loop iterations ≈ one invocation ⇒ a loop tiers up (and
-            // OSR fires) near 32k total iterations. The old credit of 1
-            // needed 256k iterations — a 60k-iteration hot loop in a
+            // OSR fires) near 6,400 total iterations. A credit of 1 needs
+            // 51,200 iterations — a hot loop of fewer in a
             // once-called function (the realworld buffer bench's insert and
             // scan loops) never left the interpreter.
             .unwrap_or(8)
@@ -1019,7 +1019,7 @@ pub(crate) trait RuntimeStateTieringExt {
     const SIZE_UNIT: u32;
     /// Default [`retier_heat`] factor: a leaf compiled with the fast register
     /// allocator (`lowering::RegallocChoice::Fast`) is rebuilt with the full
-    /// one once its heat reaches this many [`hot_threshold`]s. 16 = 16,000
+    /// one once its heat reaches this many [`hot_threshold`]s. 80 = 16,000
     /// calls at the default threshold: the call-heavy benchmark (3M calls)
     /// spends 0.5% of them on the fast code; an editing session's leaves
     /// (hundreds to a few thousand calls) never pay the second compile.
@@ -1388,11 +1388,11 @@ impl RuntimeStateTieringExt for RuntimeState {
 
     /// Default [`retier_heat`] factor: a leaf compiled with the fast register
     /// allocator (`lowering::RegallocChoice::Fast`) is rebuilt with the full
-    /// one once its heat reaches this many [`hot_threshold`]s. 16 = 16,000
+    /// one once its heat reaches this many [`hot_threshold`]s. 80 = 16,000
     /// calls at the default threshold: the call-heavy benchmark (3M calls)
     /// spends 0.5% of them on the fast code; an editing session's leaves
     /// (hundreds to a few thousand calls) never pay the second compile.
-    const RETIER_FACTOR: u32 = 16;
+    const RETIER_FACTOR: u32 = 80;
 
     /// Default [`profit_defer_factor`]: `0` keeps the profitability gate a
     /// veto (a refused body never compiles); `K` defers the compile to
