@@ -796,16 +796,14 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         position: DisplayRowPosition,
         kind: DisplayRowAppendKind,
     ) -> Option<f32> {
-        // Independent scalars cannot inspect or grow an earlier cluster. With
-        // an authoritative source pen their width can be probed by the
-        // canonical renderer on an empty row, avoiding a copy of the growing
-        // output row for every character. Tabs, contextual text, replacement
-        // items and row-tail-relative clients keep the full probe.
+        // Such an item cannot inspect or grow an earlier cluster. With an
+        // authoritative source pen its width can be probed by the canonical
+        // renderer on an empty row, avoiding a copy of the growing output row
+        // for every cluster. Tabs, contextual text, replacement items and
+        // row-tail-relative clients keep the full probe.
         if self.start_policy == DisplayRowAppendStartPolicy::SourcePosition
             && !item.layout.break_after_row
-            && let DisplayItemKind::TextRun(run) = &item.kind
-            && run.composition == crate::display_item::DisplayTextComposition::Independent
-            && is_one_printable_scalar(&run.text)
+            && stands_apart_from_the_text_before(&item.kind)
         {
             let prepared = self.prepare_item(item, position, kind);
             let (item, face_id, kind, position) = prepared.into_parts();
@@ -832,6 +830,25 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         let fallback_width_px = fallback_width.resolve_to_text_row(&self.frame);
         self.measure_width_naturally(state, item, position, kind)
             .unwrap_or(fallback_width_px)
+    }
+}
+
+fn stands_apart_from_the_text_before(kind: &DisplayItemKind) -> bool {
+    use crate::display_item::DisplayTextComposition;
+    match kind {
+        DisplayItemKind::TextRun(run) => match run.composition {
+            DisplayTextComposition::Independent => is_one_printable_scalar(&run.text),
+            DisplayTextComposition::Automatic(_) => true,
+            DisplayTextComposition::UnicodeFallback => false,
+        },
+        DisplayItemKind::SourceMappedText(text) => {
+            !text.text.is_empty()
+                && text
+                    .text
+                    .bytes()
+                    .all(|byte| byte == b' ' || byte.is_ascii_graphic())
+        }
+        _ => false,
     }
 }
 

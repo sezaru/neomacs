@@ -14205,6 +14205,73 @@ fn live_buffer_display_property_mapped_text_replacement_matrix() {
 }
 
 #[test]
+fn a_composed_or_escaped_character_is_measured_without_copying_the_row() {
+    use crate::display_current_row_output::SCRATCH_GLYPHS_COPIED;
+    use crate::display_item::{DisplaySourceMappedText, DisplayTextRun, SourceSpan};
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let table = FaceTable::new();
+    let resolver = FaceResolver::new(&table, 0xffffff, 0, 14.0, None);
+    let active = test_active_face_state(FaceId::new(7), 8.0);
+    let mut metrics = None;
+    let mut builder = crate::output::builder::DisplayOutputBuilder::new();
+    builder.begin_window(1, 1, 20, Rect::new(0.0, 0.0, 160.0, 16.0), true);
+    builder.begin_row(0, GlyphRowRole::Text);
+    let context = SingleDisplayItemAppendContext::for_source_walk(
+        active.resolved_face(),
+        active.face_id(),
+        test_append_frame(8.0, 8.0, DisplayTabPolicy::every(8)),
+    );
+    let pen = DisplayRowPosition::new(647.25, 83);
+    let kinds = [
+        DisplayItemKind::TextRun(DisplayTextRun::automatic("e\u{301}\u{302}")),
+        DisplayItemKind::TextRun(DisplayTextRun::automatic("\u{1f1e7}\u{1f1f7}")),
+        DisplayItemKind::TextRun(DisplayTextRun::automatic(
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        )),
+        DisplayItemKind::TextRun(DisplayTextRun::automatic_with_advance("fi", Some(13.0))),
+        DisplayItemKind::TextRun(DisplayTextRun::stacked("ox")),
+        DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new("\\233")),
+    ];
+    for prefix in ['W', '\u{1f1e7}', '\u{200d}', '\u{301}'] {
+        builder
+            .edit_current_row_for_test(|row| row.glyphs[1].clear())
+            .unwrap();
+        for i in 0..80 {
+            write_char_to_current_row_with_width(&mut builder, prefix, FaceId::new(7), i, 8.0);
+        }
+        for kind in &kinds {
+            let item = DisplayItem::new(
+                SourceSpan::synthetic(123, 0, 1),
+                RenderFaceRef::FaceId(active.face_id()),
+                kind.clone(),
+            );
+            let mut state =
+                text_row_source_measure_state(&mut builder, &mut eval, &mut metrics, &resolver);
+            let expected = context
+                .measure_width_with_policy(
+                    &mut state,
+                    item.clone(),
+                    pen,
+                    DisplayRowAppendKind::SourceText,
+                    &mut DisplaySourceAppendRenderPolicy::natural(),
+                )
+                .unwrap();
+            SCRATCH_GLYPHS_COPIED.with(|count| count.set(0));
+            let measured = context
+                .measure_width_naturally(&mut state, item, pen, DisplayRowAppendKind::SourceText)
+                .unwrap();
+            assert!(expected > 0.0, "prefix={prefix:?} {kind:?}");
+            assert_eq!(measured, expected, "prefix={prefix:?} {kind:?}");
+            assert_eq!(
+                SCRATCH_GLYPHS_COPIED.with(|count| count.get()),
+                0,
+                "prefix={prefix:?} {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn independent_source_width_probes_do_not_copy_preceding_glyphs() {
     use crate::display_current_row_output::SCRATCH_GLYPHS_COPIED;
     use crate::display_item::{DisplayTextRun, SourceSpan};
