@@ -1403,6 +1403,7 @@ impl CharsetRegistry {
         let mut reordered = Vec::with_capacity(self.priority.len() + requested.len());
 
         for &name in requested {
+            let name = self.resolve_name(name);
             if seen.insert(name) {
                 reordered.push(name);
             }
