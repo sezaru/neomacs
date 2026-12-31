@@ -935,6 +935,10 @@ fn parser_reparse_request(
         ParserInputRevision::for_buffer(buffer)
     };
 
+    let had_tree = eval
+        .treesit
+        .parser(parser_id)
+        .is_some_and(|parser| parser.tree().is_some());
     // GNU catches up with the narrowing situation before it consults
     // `need_reparse`, because syncing can set it (`src/treesit.c:1908-1914`).
     {
@@ -961,6 +965,9 @@ fn parser_reparse_request(
     let Some(reparse_kind) = reparse_kind else {
         return Ok(None);
     };
+    if had_tree {
+        sync_included_ranges(eval, parser_id, parser_value)?;
+    }
     let visible = {
         let buffer = eval.edit.buffers.get(orig_buffer_id).ok_or_else(|| {
             signal(
@@ -977,6 +984,91 @@ fn parser_reparse_request(
         kind: reparse_kind,
         visible,
     }))
+}
+
+/// The end of GNU `treesit_sync_visible_region`: cut the included ranges down
+/// to the restriction, in the list the parser keeps, and give them to
+/// tree-sitter again. They count characters, so an edit moved the bytes they
+/// stand for.
+fn sync_included_ranges(
+    eval: &mut super::eval::Context,
+    parser_id: u64,
+    parser_value: Value,
+) -> Result<(), Flow> {
+    let ranges = parser_record_slot(parser_value, runtime::PARSER_SLOT_INCLUDED_RANGES)?;
+    if !ranges.is_cons() {
+        return Ok(());
+    }
+    let Some(buffer) = eval
+        .treesit
+        .parser(parser_id)
+        .and_then(|parser| eval.edit.buffers.get(parser.orig_buffer_id()))
+    else {
+        return Ok(());
+    };
+    let region = buffer.accessible_char_region();
+    let (begv, zv) = (region.start_lisp().as_i64(), region.end_lisp().as_i64());
+    let mut head = ranges;
+    let mut kept = Value::NIL;
+    let mut tail = ranges;
+    let mut ts_ranges = Vec::new();
+    while tail.is_cons() {
+        let range = tail.cons_car();
+        let (Some(beg), Some(end)) = (
+            range
+                .is_cons()
+                .then(|| range.cons_car().as_fixnum())
+                .flatten(),
+            range
+                .is_cons()
+                .then(|| range.cons_cdr().as_fixnum())
+                .flatten(),
+        ) else {
+            break;
+        };
+        if beg >= zv && end > begv {
+            if kept.is_nil() {
+                head = Value::NIL;
+            } else {
+                kept.set_cdr(Value::NIL);
+            }
+            break;
+        }
+        if end <= begv {
+            head = tail.cons_cdr();
+        } else {
+            if beg < begv {
+                range.set_car(Value::fixnum(begv));
+            }
+            if end > zv {
+                range.set_cdr(Value::fixnum(zv));
+            }
+            ts_ranges.push(included_ts_range(buffer, beg.max(begv), end.min(zv)));
+            kept = tail;
+        }
+        tail = tail.cons_cdr();
+    }
+    if head.is_nil() {
+        head = Value::list(vec![Value::cons(Value::fixnum(begv), Value::fixnum(begv))]);
+        ts_ranges.push(included_ts_range(buffer, begv, begv));
+    }
+    if head != ranges {
+        parser_value.set_record_slot(runtime::PARSER_SLOT_INCLUDED_RANGES, head);
+    }
+    if let Some(parser) = eval.treesit.parser_mut(parser_id) {
+        let _ = parser.parser_mut().set_included_ranges(&ts_ranges);
+    }
+    Ok(())
+}
+
+/// GNU `treesit_make_ts_ranges`: the points are dummies.
+fn included_ts_range(buffer: &Buffer, beg: i64, end: i64) -> TSRange {
+    TSRange {
+        start_byte: lisp_pos_to_relative_byte(buffer, beg),
+        end_byte: lisp_pos_to_relative_byte(buffer, end),
+        start_point: Point { row: 0, column: 0 },
+        end_point: Point { row: 0, column: 0 },
+    }
 }
 
 /// GNU `treesit_ensure_parsed`: parse when the text or the restriction changed
@@ -3308,7 +3400,21 @@ pub fn builtin_treesit_parser_included_ranges(
     args: &[Value],
 ) -> EvalResult {
     expect_args("treesit-parser-included-ranges", &args, 1)?;
-    let _ = expect_live_parser_id(eval, "treesit-parser-included-ranges", args[0])?;
+    let parser_id = expect_live_parser_id(eval, "treesit-parser-included-ranges", args[0])?;
+    let had_tree = eval
+        .treesit
+        .parser(parser_id)
+        .is_some_and(|parser| parser.tree().is_some());
+    if had_tree && !parser_record_slot(args[0], runtime::PARSER_SLOT_INCLUDED_RANGES)?.is_nil() {
+        let buffer = eval
+            .treesit
+            .parser(parser_id)
+            .and_then(|parser| eval.edit.buffers.get(parser.orig_buffer_id()));
+        if let Some(buffer) = buffer {
+            eval.treesit.sync_visible_region(parser_id, buffer);
+        }
+        sync_included_ranges(eval, parser_id, args[0])?;
+    }
     parser_record_slot(args[0], runtime::PARSER_SLOT_INCLUDED_RANGES)
 }
 
@@ -3478,17 +3584,7 @@ pub fn builtin_treesit_parser_set_included_ranges(
         for value in range_values {
             let (start_pos, end_pos) =
                 validate_treesit_included_range(buffer, value, args[1], &mut last_point)?;
-            let start = lisp_pos_to_relative_byte(buffer, start_pos);
-            let end = lisp_pos_to_relative_byte(buffer, end_pos);
-            // GNU `treesit_make_ts_ranges`: "We don't care about points, put
-            // in dummy values."  Computing real ones meant copying the whole
-            // buffer and scanning it for line breaks on every call.
-            ranges.push(TSRange {
-                start_byte: start,
-                end_byte: end,
-                start_point: Point { row: 0, column: 0 },
-                end_point: Point { row: 0, column: 0 },
-            });
+            ranges.push(included_ts_range(buffer, start_pos, end_pos));
         }
         ranges
     };

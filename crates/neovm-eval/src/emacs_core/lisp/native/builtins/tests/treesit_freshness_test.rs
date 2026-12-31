@@ -722,6 +722,65 @@ fn the_first_parse_of_an_empty_buffer_changed_all_of_it() {
 }
 
 #[test]
+fn included_ranges_follow_edits_and_the_restriction() {
+    let set =
+        "(treesit-parser-set-included-ranges ts-p (list (cons 3 6) (cons 7 10) (cons 11 14)))";
+    let ranges = "(treesit-parser-included-ranges ts-p)";
+    let printed = printed_values(
+        "\u{e9}[1] [2] [3] \u{e9} [4]",
+        &[
+            "(treesit-parser-set-included-ranges ts-p (list (cons 2 5) (cons 6 9) (cons 16 19)))",
+            "(ts-numbers)",
+            "(progn (goto-char 1) (insert \"\u{e9}\") (ts-numbers))",
+            ranges,
+            set,
+            "(ts-numbers)",
+            "(progn (narrow-to-region 4 9) nil)",
+            ranges,
+            "(ts-numbers)",
+            "(progn (widen) (ts-numbers))",
+            ranges,
+            set,
+            "(progn (ts-numbers) (narrow-to-region 7 9) (ts-numbers))",
+            ranges,
+            "(progn (widen) (narrow-to-region 15 17) (ts-numbers))",
+            ranges,
+            "(progn (widen) (ts-numbers))",
+            set,
+            "(progn (ts-numbers) (delete-region 8 20) nil)",
+            ranges,
+            "(ts-numbers)",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "nil",
+            "((3 . 4) (7 . 8) (17 . 18))",
+            "((4 . 5) (8 . 9) (18 . 19))",
+            "((2 . 5) (6 . 9) (16 . 19))",
+            "nil",
+            "((4 . 5) (8 . 9) (12 . 13))",
+            "nil",
+            "((4 . 6) (7 . 9))",
+            "((4 . 5) (8 . 9))",
+            "((4 . 5) (8 . 9))",
+            "((4 . 6) (7 . 9))",
+            "nil",
+            "((8 . 9))",
+            "((7 . 9))",
+            "nil",
+            "((15 . 15))",
+            "nil",
+            "nil",
+            "nil",
+            "((3 . 6) (7 . 8))",
+            "((4 . 5))",
+        ]
+    );
+}
+
+#[test]
 fn parsers_and_queries_print_like_opaque_objects() {
     assert_eq!(
         printed_values(
