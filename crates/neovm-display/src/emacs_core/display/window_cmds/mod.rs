@@ -9557,6 +9557,16 @@ pub fn builtin_x_create_frame(
         if has_explicit_icon_type {
             super::frame::apply_initial_icon_type(eval, frame_id)?;
         }
+        // GNU `init_frame_faces` starts without any attribute. Those of another
+        // frame would hide from the frame parameters that Lisp gives this one
+        // the same colors.
+        if eval
+            .frame_manager()
+            .get(frame_id)
+            .is_some_and(|frame| frame.effective_window_system().is_some())
+        {
+            super::xfaces::clear_frame_lisp_face(eval, frame_id, "default");
+        }
         if needs_graphical_face_defaults
             && eval.frame_manager().get(frame_id).is_some_and(|frame| {
                 frame.parent_frame.is_nil()

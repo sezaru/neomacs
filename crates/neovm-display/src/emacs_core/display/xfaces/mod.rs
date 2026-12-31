@@ -3321,6 +3321,22 @@ pub(crate) fn ensure_frame_lisp_face_vector(
     )
 }
 
+/// Leaves the face without any attribute on `frame_id`, where
+/// [`init_frame_lisp_faces`] gave it those last set on any frame.
+pub(crate) fn clear_frame_lisp_face(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame_id: FrameId,
+    face_name: &str,
+) {
+    if let Some(frame) = eval.frame_manager_mut().get_mut(frame_id) {
+        upsert_frame_face_hash_entry(
+            frame.face_hash_table(),
+            Value::from_sym_id(intern(face_name)),
+            make_lisp_face_vector(),
+        );
+    }
+}
+
 /// The vector of FACE on `frame_id`. One that is not there yet starts from
 /// what the build knows about a standard face, or without any attribute.
 fn ensure_frame_lisp_face_vector_for_resolved(

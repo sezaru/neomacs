@@ -723,3 +723,28 @@ fn daemon_created_gui_frame_translates_function_keys_with_isolated_kboard_maps()
         "unbinding local-function-key-map while another terminal is selected must restore GUI KBoard",
     );
 }
+
+/// The answers are GNU's.
+#[test]
+fn a_new_frame_does_not_start_with_the_colors_of_another() {
+    let mut eval = terminal_startup_context();
+    eval.set_display_host(Box::new(initial_host()));
+    let observed = eval.eval_str(
+        "(let* ((colors
+                 #'(lambda (frame)
+                     (list (frame-parameter frame 'background-color)
+                           (internal-get-lisp-face-attribute 'default :background frame))))
+                (first (x-create-frame '((visibility . nil)))) second)
+           (internal-set-lisp-face-attribute 'default :background \"#101010\" first)
+           (setq second (x-create-frame '((visibility . nil))))
+           (list (funcall colors first) (funcall colors second)
+                 (progn
+                   (internal-set-lisp-face-attribute
+                    'default :background \"#101010\" second)
+                   (funcall colors second))))",
+    );
+    assert_eq!(
+        format_eval_result(&observed),
+        "OK ((\"#101010\" \"#101010\") (\"white\" \"white\") (\"#101010\" \"#101010\"))"
+    );
+}
