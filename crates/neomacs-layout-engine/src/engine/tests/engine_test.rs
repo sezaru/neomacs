@@ -35020,6 +35020,40 @@ fn test_resolve_cursor_vertical_metrics_preserves_eob_origin() {
     assert_eq!(ascent, 14.0);
 }
 
+#[test]
+fn a_bar_cursor_is_as_tall_as_its_row_and_a_box_as_its_glyph() {
+    use crate::display_cursor::resolve_cursor_geometry;
+    use neomacs_display_protocol::frame_glyphs::CursorStyle;
+    use neomacs_display_protocol::types::{Color, DisplayWindowId};
+
+    let source = CursorGeometrySource {
+        slot_id: DisplaySlotId {
+            window_id: DisplayWindowId::new(1),
+            row: 2,
+            col: 0,
+        },
+        x: 56.0,
+        y: 53.0,
+        slot_width: 9.0,
+        face_height: 22.0,
+        face_ascent: 17.0,
+        row_height: 29.0,
+        row_ascent: 17.0,
+        default_line_height: 22.0,
+        stretch_like: false,
+        ends_at_visible_eob: false,
+        glyph_face: CursorGlyphFaceColors::new(Color::BLACK, Color::WHITE),
+    };
+    let extent = |style| {
+        let cursor = resolve_cursor_geometry(style, source, false, 9.0, Color::BLUE, Color::WHITE);
+        (cursor.y, cursor.y + cursor.height)
+    };
+    assert_eq!(extent(CursorStyle::Bar(2.0)), (53.0, 82.0));
+    assert_eq!(extent(CursorStyle::Hbar(2.0)), (53.0, 82.0));
+    assert_eq!(extent(CursorStyle::FilledBox), (53.0, 75.0));
+    assert_eq!(extent(CursorStyle::Hollow), (53.0, 75.0));
+}
+
 /// Child-frame independence (Slice 4 characterization; guards the Slice 5
 /// mock-frame migration + the posframe face/width-independence property).
 ///

@@ -1772,15 +1772,22 @@ pub(crate) fn resolve_cursor_geometry(
         x_stretch_cursor,
         fallback_char_width,
     );
-    let (y, height, ascent) = resolve_cursor_vertical_metrics(
-        source.y,
-        source.face_height,
-        source.face_ascent,
-        source.row_height,
-        source.row_ascent,
-        source.default_line_height,
-        source.ends_at_visible_eob,
-    );
+    let (y, height, ascent) = match style {
+        // A box fits its glyph, a bar stands on the whole row.
+        CursorStyle::Bar(_) | CursorStyle::Hbar(_) => {
+            let height = source.row_height.max(1.0);
+            (source.y, height, source.row_ascent.clamp(0.0, height))
+        }
+        CursorStyle::FilledBox | CursorStyle::Hollow => resolve_cursor_vertical_metrics(
+            source.y,
+            source.face_height,
+            source.face_ascent,
+            source.row_height,
+            source.row_ascent,
+            source.default_line_height,
+            source.ends_at_visible_eob,
+        ),
+    };
 
     let paint =
         ResolvedBoxCursorPaint::resolve_gnu(color, source.glyph_face, frame_cursor_foreground);
