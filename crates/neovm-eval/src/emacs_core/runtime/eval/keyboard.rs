@@ -6463,7 +6463,8 @@ impl crate::emacs_core::eval::Context {
 
     /// Whether `read_key_sequence` holds back the selection event EVENT
     /// until the sequence is done: unless it comes first and the caller
-    /// accepts a bare selection event.
+    /// accepts a bare selection event.  A sequence that a decoding function
+    /// turned into nothing leaves the next event first.
     fn key_sequence_defers_selection_event(
         &self,
         event: &Value,
@@ -6475,7 +6476,7 @@ impl crate::emacs_core::eval::Context {
                 .keyboard
                 .kboard
                 .current_key_sequence
-                .raw_events()
+                .translated_events()
                 .is_empty()
                 || !options.can_return_switch_frame)
     }

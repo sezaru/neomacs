@@ -379,6 +379,29 @@ fn a_hot_spot_of_an_image_map_is_found_by_its_shape() {
 }
 
 #[test]
+fn a_window_selection_queued_by_a_decoding_function_is_the_next_event() {
+    assert_eq!(
+        runtime_startup_eval_one(
+            r#"(let ((read (lambda (keys can-return)
+                   (let ((input-decode-map (make-sparse-keymap))
+                         (unread-command-events (append keys nil)))
+                     (define-key input-decode-map "\e[M"
+                                 (lambda (_)
+                                   (push '(select-window (window)) unread-command-events)
+                                   []))
+                     (list (read-key-sequence-vector nil nil nil can-return)
+                           unread-command-events)))))
+                 (list (funcall read "\e[M" t)
+                       (funcall read "\e[Mz" t)
+                       (funcall read "\e[Mz" nil)
+                       (funcall read "\C-x\e[Mz" t)))"#
+        ),
+        "OK (([(select-window (window))] nil) ([(select-window (window))] (122)) \
+         ([122] nil) ([24 122] nil))"
+    );
+}
+
+#[test]
 fn a_mouse_event_decoded_from_terminal_input_gets_its_area_as_a_prefix() {
     assert_eq!(
         runtime_startup_eval_one(
