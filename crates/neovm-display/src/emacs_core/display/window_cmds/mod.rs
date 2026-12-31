@@ -5526,6 +5526,8 @@ pub fn builtin_delete_other_windows_internal(
         return Err(eval.signal_c_error("Can't expand minibuffer to full frame"));
     }
 
+    let shown_text = ShownText::read(eval, fid, keep_wid);
+
     // GNU `Fdelete_other_windows_internal` (`src/window.c:3526-3573`) ensures
     // the kept window (or a surviving leaf inside a kept internal window) is
     // selected before modifying the tree:
@@ -5672,11 +5674,96 @@ pub fn builtin_delete_other_windows_internal(
         fid,
         resize_planner::ResizeDimension::Width,
     )?;
+    if let Some(shown_text) = shown_text {
+        shown_text.keep_in_place(eval, fid, keep_wid)?;
+    }
     adjust_frame_glyph_matrices(eval, fid);
     eval.gnu_mark_frame_redisplay(fid);
     eval.gnu_mark_frame_window_change(fid);
     Ok(Value::NIL)
 }
+
+/// The text a window shows, before `delete-other-windows-internal` makes the
+/// window larger.
+struct ShownText {
+    buffer: BufferId,
+    start: LispCharPos1,
+    /// The window's first line below the bars at the top of the frame.
+    top: i64,
+}
+
+impl ShownText {
+    /// `None` for a window without a buffer.
+    fn read(
+        eval: &neovm_eval::emacs_core::eval::Context,
+        fid: FrameId,
+        wid: WindowId,
+    ) -> Option<Self> {
+        let frame = eval.frame_manager().get(fid)?;
+        let window = frame.find_window(wid)?;
+        Some(Self {
+            buffer: window.buffer_id()?,
+            start: window.window_start()?,
+            top: window.top_line() - frame.frame_top_margin(),
+        })
+    }
+
+    /// Move the start of the window so that its text stays at the same place
+    /// on the frame.  A start outside of the narrowing stays as it is.
+    fn keep_in_place(
+        self,
+        eval: &mut neovm_eval::emacs_core::eval::Context,
+        fid: FrameId,
+        wid: WindowId,
+    ) -> Result<(), Flow> {
+        if Self::read(eval, fid, wid).is_none_or(|now| now.top == self.top) {
+            return Ok(());
+        }
+        let Some(start) = eval.edit.buffers.get(self.buffer).and_then(|buffer| {
+            (buffer.point_min_lisp_char_pos()..=buffer.point_max_lisp_char_pos())
+                .contains(&self.start)
+                .then(|| buffer.lisp_pos_to_emacs_byte_pos(self.start))
+        }) else {
+            return Ok(());
+        };
+        let (start, _) = neovm_edit::emacs_core::indent::vmotion_target(
+            eval,
+            self.buffer,
+            start,
+            Some(window_value(wid)),
+            -self.top,
+        )?;
+        let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
+        let Some(start) = buffers
+            .get(self.buffer)
+            .map(|buffer| buffer.emacs_byte_pos_to_lisp_char_pos(start))
+        else {
+            return Ok(());
+        };
+        if let Some(window) = frames
+            .get_mut(fid)
+            .and_then(|frame| frame.find_window_mut(wid))
+        {
+            crate::window::window_markers::set_window_start_with_marker(
+                &mut buffers,
+                window,
+                start,
+            );
+            window.invalidate_window_end();
+            if let Window::Leaf {
+                vscroll,
+                preserve_vscroll_p,
+                ..
+            } = window
+            {
+                *vscroll = 0;
+                *preserve_vscroll_p = false;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[doc(hidden)]
 pub fn remember_selected_window_point_in_state(
     frames: &mut FrameManager,

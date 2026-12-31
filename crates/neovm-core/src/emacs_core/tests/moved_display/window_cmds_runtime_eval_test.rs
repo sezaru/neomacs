@@ -1707,6 +1707,39 @@ fn only_selecting_a_window_makes_its_buffer_the_most_recent_one() {
     );
 }
 
+/// Values of Emacs in batch mode.
+#[test]
+fn delete_other_windows_keeps_the_text_at_its_place_on_the_frame() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((log nil))
+  (switch-to-buffer "place")
+  (dotimes (i 300) (insert (format "line %d\n" i)))
+  (goto-char 1200)
+  (dolist (start '(1000 1 60))
+    (let ((window (split-window-below)))
+      (set-window-start window start)
+      (delete-other-windows window)
+      (push (list (window-start window) (window-point window)) log)))
+  (let ((window (split-window-below)))
+    (set-window-start window 1000)
+    (narrow-to-region 1100 1300)
+    (delete-other-windows window)
+    (push (window-start window) log)
+    (widen))
+  (let ((window (split-window-right)))
+    (set-window-start window 1000)
+    (delete-other-windows window)
+    (push (window-start window) log))
+  (let ((window (split-window-below)))
+    (set-window-start nil 1000)
+    (delete-other-windows)
+    (push (window-start) log))
+  (nreverse log))"#,
+    );
+    assert_eq!(result, "OK ((890 1200) (1 1200) (1 1200) 1000 1000 1000)");
+}
+
 #[test]
 fn category_word_wrap_projection_tracks_inherited_sets_and_nested_observations() {
     use crate::window::WordWrapDirection;
