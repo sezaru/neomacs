@@ -28,7 +28,7 @@ const START_INSERTION_TYPE: InsertionType = InsertionType::Before;
 /// The insertion type of a window's point and old-point markers while it
 /// shows BUFFER_ID: a local `window-point-insertion-type` of the buffer makes
 /// them follow text inserted at them (`src/window.c:4394-4395`). The default
-/// value needs the obarray; `set-window-buffer` applies it with
+/// value needs the obarray; whoever has it applies it with
 /// [`set_window_point_insertion_type`].
 fn point_insertion_type(bm: &BufferManager, buffer_id: BufferId) -> InsertionType {
     let follows = bm
@@ -373,13 +373,7 @@ pub fn clone_window_tree_with_independent_position_markers(
     source: &WindowTree,
 ) -> WindowTree {
     let mut cloned = source.clone();
-    cloned.for_each_leaf_mut(|leaf| {
-        refresh_cloned_leaf_from_shared_markers(leaf);
-        detach_cloned_leaf_marker_handles(leaf);
-    });
-    cloned.for_each_leaf_mut(|leaf| {
-        attach_cloned_leaf_independent_markers(leaf, bm);
-    });
+    cloned.for_each_leaf_mut(|leaf| give_cloned_leaf_independent_markers(leaf, bm));
     cloned
 }
 
@@ -392,10 +386,29 @@ pub fn clone_window_leaf_with_independent_position_markers(
     source: &Window,
 ) -> Window {
     let mut cloned = source.clone();
-    refresh_cloned_leaf_from_shared_markers(&mut cloned);
-    detach_cloned_leaf_marker_handles(&mut cloned);
-    attach_cloned_leaf_independent_markers(&mut cloned, bm);
+    give_cloned_leaf_independent_markers(&mut cloned, bm);
     cloned
+}
+
+fn give_cloned_leaf_independent_markers(leaf: &mut Window, bm: &mut BufferManagerMut<'_>) {
+    refresh_cloned_leaf_from_shared_markers(leaf);
+    let follows_text = point_marker_follows_text(leaf);
+    detach_cloned_leaf_marker_handles(leaf);
+    attach_cloned_leaf_independent_markers(leaf, bm);
+    if let Some(follows_text) = follows_text {
+        set_window_point_insertion_type(leaf, follows_text);
+    }
+}
+
+fn point_marker_follows_text(window: &Window) -> Option<bool> {
+    let Window::Leaf {
+        position_markers, ..
+    } = window
+    else {
+        return None;
+    };
+    let marker = position_markers.attached()?.point().root();
+    Some(marker.as_marker_data()?.insertion_type())
 }
 
 fn refresh_cloned_leaf_from_shared_markers(window: &mut Window) {

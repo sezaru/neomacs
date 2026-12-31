@@ -308,6 +308,13 @@ pub fn builtin_split_window_internal(
         eval.gnu_mark_frame_redisplay(frame);
         eval.gnu_mark_frame_window_change(frame);
         eval.gnu_mark_window_mode_line(window);
+        let shown = eval
+            .frame_manager()
+            .get(frame)
+            .and_then(|frame| frame.find_window(window)?.buffer_id());
+        if let Some(buffer) = shown {
+            apply_window_point_insertion_type(eval, frame, window, buffer);
+        }
         super::xdisp::run_window_scroll_functions_for_window(eval, result)?;
     }
     // GNU does NOT run `window-configuration-change-hook' eagerly from
@@ -316,6 +323,30 @@ pub fn builtin_split_window_internal(
     // `run_redisplay_window_change_hooks'.  Firing it here diverged from GNU in
     // batch (no redisplay), where the hook must not run.
     Ok(result)
+}
+
+/// Give the point markers of a window that begins to show BUFFER the insertion
+/// type `window-point-insertion-type` has in that buffer
+/// (`src/window.c:4388-4395`).
+fn apply_window_point_insertion_type(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame: FrameId,
+    window: WindowId,
+    buffer: BufferId,
+) {
+    let follows_text = eval
+        .variable_value_in_buffer(
+            eval.buffer_manager().get(buffer),
+            neovm_value::intern::intern("window-point-insertion-type"),
+        )
+        .is_some_and(|value| value.is_truthy());
+    if let Some(window) = eval
+        .frame_manager_mut()
+        .get_mut(frame)
+        .and_then(|frame| frame.find_window_mut(window))
+    {
+        crate::window::window_markers::set_window_point_insertion_type(window, follows_text);
+    }
 }
 
 /// GNU's `decode_live_window` (`src/window.c`): nil is the SELECTED window and
@@ -6593,24 +6624,8 @@ pub fn builtin_set_window_buffer(
         // so a chrome error cannot skip the mark.
         eval.gnu_mark_window_redisplay(wid);
         eval.mark_chrome_dirty_window(wid);
-        // GNU reads the variable with the new buffer current
-        // (`src/window.c:4388-4395`).
-        let point_follows_text = eval
-            .variable_value_in_buffer(
-                eval.buffer_manager().get(buf_id),
-                neovm_value::intern::intern("window-point-insertion-type"),
-            )
-            .is_some_and(|value| value.is_truthy());
+        apply_window_point_insertion_type(eval, fid, wid, buf_id);
         let (frames, buffers) = eval.frame_manager_and_buffer_view_mut();
-        if let Some(window) = frames
-            .get_mut(fid)
-            .and_then(|frame| frame.find_window_mut(wid))
-        {
-            crate::window::window_markers::set_window_point_insertion_type(
-                window,
-                point_follows_text,
-            );
-        }
         fringes_changed = frames.apply_set_window_buffer_chrome(bookkept, defaults, &buffers)?;
         // GNU clears current rows even for the same buffer when margins are
         // reset. Adjustment can then repopulate only a changed real allocation;

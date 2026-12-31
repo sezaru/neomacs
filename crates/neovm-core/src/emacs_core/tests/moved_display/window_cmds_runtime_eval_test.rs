@@ -2007,3 +2007,32 @@ fn a_window_excursion_leaves_point_of_its_buffer_where_a_window_shows_it() {
         "OK ((3 3 11 \"other\") (8 3 6 6) (5 3 5) (7 3 \"shown\"))"
     );
 }
+
+/// Values of Emacs in batch mode.
+#[test]
+fn window_point_insertion_type_counts_for_split_and_restored_windows() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((log (get-buffer-create "log")) (other (get-buffer-create "other"))
+      (edit (lambda ()
+              (with-current-buffer "log"
+                (save-excursion (goto-char (point-max)) (insert "line\n")))
+              (mapcar (lambda (window) (list (buffer-name (window-buffer window)) (window-point window)))
+                      (window-list nil 'nomini (frame-first-window))))))
+  (setq-default window-point-insertion-type t)
+  (switch-to-buffer log)
+  (list
+   (progn (split-window) (funcall edit))
+   (progn (save-window-excursion (delete-other-windows) (switch-to-buffer other)) (funcall edit))
+   (progn (setq-default window-point-insertion-type nil)
+          (goto-char (point-max))
+          (save-window-excursion (switch-to-buffer other))
+          (funcall edit))
+   (progn (split-window) (funcall edit))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (((\"log\" 1) (\"log\" 6)) ((\"log\" 1) (\"log\" 11)) \
+         ((\"log\" 11) (\"log\" 16)) ((\"log\" 11) (\"log\" 11) (\"log\" 21)))"
+    );
+}
