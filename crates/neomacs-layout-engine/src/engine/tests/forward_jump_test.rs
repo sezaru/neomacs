@@ -152,3 +152,59 @@ fn a_start_behind_the_region_is_chosen_anew_after_another_window_was_selected() 
         .unwrap();
     assert_eq!((starts / 10000, starts % 10000), (3700, 3700));
 }
+
+/// Narrowing in one window leaves the point of another one on the same text
+/// outside of the region. That window shows the edge of the region then.
+#[test]
+fn a_window_whose_point_was_cut_off_shows_the_edge_of_the_region() {
+    let text: String = (0..400)
+        .map(|line| format!("line {line} with some text\n"))
+        .collect();
+    let (mut ev, frame, _, _) = incr_editing_frame(&text, 700, 900);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    ev.eval_str(
+        "(progn (goto-char 1950) (set-window-start nil 1693)
+                (set-window-new-pixel nil (/ (window-pixel-height) 2))
+                (setq other (split-window-internal nil (/ (window-pixel-height) 2) nil nil)))",
+    )
+    .unwrap();
+    let number =
+        |ev: &mut Context, form: &str| ev.eval_str(form).expect(form).as_fixnum().expect(form);
+    for truncate in ["t", "nil"] {
+        for conservatively in [0, 10, 101] {
+            for (from, to, start, point, moved) in [
+                (1, 2000, 1693, 1900, 6100),
+                (1, 2000, 1693, 1900, 2100),
+                (1693, 6000, 1900, 2100, 1),
+                (1693, 3000, 1900, 2100, 4000),
+            ] {
+                let case = format!("{truncate} {conservatively} {from}-{to} {moved}");
+                ev.eval_str(&format!(
+                    "(progn (widen) (goto-char 1950) (set-window-start nil 1693)
+                            (setq truncate-lines {truncate} scroll-conservatively 0)
+                            (set-window-start other {start}) (set-window-point other {point}))"
+                ))
+                .unwrap();
+                engine.layout_frame_rust(&mut ev, frame);
+                ev.eval_str(&format!(
+                    "(progn (setq scroll-conservatively {conservatively})
+                            (set-window-point other {moved}) (narrow-to-region {from} {to}))"
+                ))
+                .unwrap();
+                engine.layout_frame_rust(&mut ev, frame);
+                let shown = (
+                    number(&mut ev, "(window-start other)"),
+                    number(&mut ev, "(window-end other)"),
+                );
+                let edge = moved.clamp(from, to);
+                assert!(
+                    shown.0 <= edge && edge <= shown.1 && shown.0 < to,
+                    "{case}: shows {shown:?}"
+                );
+                if to == 2000 || edge == from {
+                    assert_eq!(shown.0, 1693, "{case}");
+                }
+            }
+        }
+    }
+}

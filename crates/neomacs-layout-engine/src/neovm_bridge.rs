@@ -3179,7 +3179,11 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
         point: if is_selected {
             buffer.point_char_pos().get() as i64
         } else {
-            lisp_char_pos_to_layout_i64(point)
+            // Narrowing by another window can leave this one's point outside.
+            lisp_char_pos_to_layout_i64(point).clamp(
+                buffer.point_min_char_pos().get() as i64,
+                buffer.point_max_char_pos().get() as i64,
+            )
         },
         buffer_size: buffer.point_max_char_pos().get() as i64,
         buffer_modiff: buffer.modified_tick(),
