@@ -1169,7 +1169,7 @@ pub trait IntoConditionSym {
 }
 
 impl IntoConditionSym for LispCondition {
-    #[inline]
+    #[inline(always)]
     fn condition_sym(self) -> SymId {
         static SYMBOLS: [OnceLock<SymId>; LispCondition::COUNT] =
             [const { OnceLock::new() }; LispCondition::COUNT];
