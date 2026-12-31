@@ -2823,6 +2823,9 @@ pub(crate) mod fake_image;
 #[path = "gc/tests/fake_image.rs"]
 pub mod fake_image;
 #[cfg(test)]
+#[path = "gc/tests/fullest_first_test.rs"]
+mod fullest_first_tests;
+#[cfg(test)]
 #[path = "gc/tests/generational_verifier_test.rs"]
 mod generational_verifier_tests;
 #[cfg(test)]

@@ -1634,6 +1634,7 @@ impl<T: PagedObject> ObjectArena<T> {
             .iter()
             .any(|page| page.allocated == 0 && !page.retired)
         {
+            self.chain_fullest_pages_first();
             return 0;
         }
 
@@ -1651,8 +1652,7 @@ impl<T: PagedObject> ObjectArena<T> {
 
         self.page_index_by_base =
             FxHashMap::with_capacity_and_hasher(self.pages.len(), Default::default());
-        self.partial_head = PAGE_NONE;
-        for (page_index, page) in self.pages.iter_mut().enumerate() {
+        for (page_index, page) in self.pages.iter().enumerate() {
             let previous = self.page_index_by_base.insert(page.base_addr(), page_index);
             debug_assert!(previous.is_none(), "arena page base registered twice");
             if let Some(map) = self.chunk_map.as_deref() {
@@ -1661,17 +1661,39 @@ impl<T: PagedObject> ObjectArena<T> {
                     ChunkEntry::new(T::CHUNK_CLASS, page_index),
                 );
             }
-
-            page.next_partial = PAGE_NONE;
-            page.on_partial = false;
-            if page.free_head != PAGE_NONE {
-                page.on_partial = true;
-                page.next_partial = self.partial_head;
-                self.partial_head = page_index;
-            }
         }
+        self.chain_fullest_pages_first();
 
         old_len - self.pages.len()
+    }
+
+    /// Chain the pages with free slots so that new objects fill the fullest
+    /// ones. Pages with few live objects are left alone then, lose them, and
+    /// go back to the allocator.
+    fn chain_fullest_pages_first(&mut self) {
+        const LEVELS: usize = 16;
+        let mut chains = [(PAGE_NONE, PAGE_NONE); LEVELS];
+        for (page_index, page) in self.pages.iter_mut().enumerate() {
+            page.on_partial = page.free_head != PAGE_NONE;
+            page.next_partial = PAGE_NONE;
+            if !page.on_partial {
+                continue;
+            }
+            let level = (page.allocated * LEVELS / ObjectPage::<T>::SLOTS).min(LEVELS - 1);
+            let (head, tail) = &mut chains[level];
+            page.next_partial = *head;
+            if *head == PAGE_NONE {
+                *tail = page_index;
+            }
+            *head = page_index;
+        }
+        self.partial_head = PAGE_NONE;
+        for (head, tail) in chains {
+            if head != PAGE_NONE {
+                self.pages[tail].next_partial = self.partial_head;
+                self.partial_head = head;
+            }
+        }
     }
 
     /// Collect raw pointers to every ALLOCATED slot (allocated-bit-first;
