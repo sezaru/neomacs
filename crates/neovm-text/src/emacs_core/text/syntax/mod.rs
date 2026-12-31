@@ -1461,7 +1461,6 @@ pub fn word_motion_with_table<H: TextHost>(
     wbtable: Value,
 ) -> Result<(TextPositionAnchor, bool), Flow> {
     let symbol_mode = eval.symbol_mode();
-    let boundaries = super::regex_emacs::current_word_boundary_lookup(eval);
     let forward = count > 0;
     let n = count.unsigned_abs();
     let mut completed = true;
