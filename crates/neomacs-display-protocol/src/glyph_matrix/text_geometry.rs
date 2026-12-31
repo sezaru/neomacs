@@ -120,7 +120,7 @@ impl<'row> TextRowGeometry<'row> {
                 }
             }
         } else {
-            row.pixel_x.max(0.0)
+            row.pixel_x
         };
         Self {
             row,

@@ -100,7 +100,7 @@ pub(crate) fn window_pointer_source_map(
                 let row_origin = if row.reversed_p {
                     row_bounds.x
                 } else {
-                    row_bounds.x + row.pixel_x.max(0.0)
+                    row_bounds.x + row.pixel_x
                 };
                 let x = row_origin + run.x;
                 let visible_left = x.max(row_clip.x);
