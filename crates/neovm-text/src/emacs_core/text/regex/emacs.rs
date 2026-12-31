@@ -1308,6 +1308,37 @@ impl CaseTranslation {
         }
     }
 
+    /// The characters that translate to `canonical`, with itself.
+    ///
+    /// GNU's Boyer-Moore search takes them from the same place: the table of
+    /// equivalences that a case-canon table carries. `None` without one, and
+    /// for a longer round than the letters of any script make.
+    pub(super) fn spellings(&self, canonical: u32) -> Option<smallvec::SmallVec<[u32; 4]>> {
+        let CaseTranslationBacking::CharTable(ct) = &self.backing else {
+            return None;
+        };
+        let equivalences = crate::emacs_core::casetab::case_table_extra(ct.table, 2);
+        if !crate::emacs_core::chartable::is_char_table(&equivalences) {
+            return None;
+        }
+        let mut spellings = smallvec::SmallVec::new();
+        let mut spelling = canonical;
+        while spellings.len() < 4 {
+            spellings.push(spelling);
+            let next = crate::emacs_core::chartable::ct_lookup_with_symbols(
+                &equivalences,
+                i64::from(spelling),
+                ct.symbol_mode,
+            )
+            .ok()?;
+            spelling = next.as_fixnum().and_then(|next| u32::try_from(next).ok())?;
+            if spelling == canonical {
+                return Some(spellings);
+            }
+        }
+        None
+    }
+
     #[inline(never)]
     fn translate_wide(&self, ct: &CharTableTranslation, c: u32) -> u32 {
         ct.wide

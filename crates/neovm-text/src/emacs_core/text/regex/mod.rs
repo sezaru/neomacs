@@ -3838,6 +3838,81 @@ fn canon_fold_match_at(
     Some(ti)
 }
 
+/// The character of a folded literal that a search looks for: the text holds
+/// it only where the last byte of one of its spellings is.
+struct FoldedAnchor {
+    /// The characters of the literal in front of it.
+    chars_before: usize,
+    last_bytes: smallvec::SmallVec<[u8; 3]>,
+}
+
+impl FoldedAnchor {
+    /// The character of `literal` whose last byte is probably the rarest.
+    /// `None` when its spellings are unknown or end in more than three bytes.
+    fn of(literal: &[u8], pat: &[u32], multibyte: bool, trt: &CaseTranslation) -> Option<Self> {
+        let ends_character =
+            |i: &usize| !multibyte || literal.get(i + 1).is_none_or(|next| next & 0xC0 != 0x80);
+        let ends: smallvec::SmallVec<[u8; 32]> = (0..literal.len())
+            .filter(ends_character)
+            .map(|i| literal[i])
+            .collect();
+        let chars_before = memchr::arch::all::packedpair::Pair::new(&ends)
+            .map_or(0, |pair| usize::from(pair.index1()));
+        let mut last_bytes = smallvec::SmallVec::new();
+        for spelling in trt.spellings(*pat.get(chars_before)?)? {
+            let last = if multibyte {
+                let mut bytes = [0; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH];
+                let len = neovm_value::emacs_char::char_string(spelling, &mut bytes);
+                bytes[len - 1]
+            } else if let Ok(byte) = u8::try_from(spelling) {
+                byte
+            } else {
+                continue;
+            };
+            if !last_bytes.contains(&last) {
+                last_bytes.push(last);
+            }
+        }
+        (last_bytes.len() <= 3).then_some(Self {
+            chars_before,
+            last_bytes,
+        })
+    }
+
+    fn find(&self, text: &[u8]) -> Option<usize> {
+        match *self.last_bytes {
+            [one] => memchr::memchr(one, text),
+            [one, two] => memchr::memchr2(one, two, text),
+            [one, two, three] => memchr::memchr3(one, two, three, text),
+            _ => None,
+        }
+    }
+
+    fn rfind(&self, text: &[u8]) -> Option<usize> {
+        match *self.last_bytes {
+            [one] => memchr::memrchr(one, text),
+            [one, two] => memchr::memrchr2(one, two, text),
+            [one, two, three] => memchr::memrchr3(one, two, three, text),
+            _ => None,
+        }
+    }
+
+    /// Where the literal starts if the byte at `at` is the last one of the
+    /// anchor.
+    fn literal_start(&self, text: &[u8], at: usize, multibyte: bool) -> Option<usize> {
+        if !multibyte {
+            return at.checked_sub(self.chars_before);
+        }
+        text[..=at]
+            .iter()
+            .rev()
+            .enumerate()
+            .filter(|(_, byte)| *byte & 0xC0 != 0x80)
+            .nth(self.chars_before)
+            .map(|(back, _)| at - back)
+    }
+}
+
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 /// Forward literal search that folds through the buffer's case-canon table
 /// (including the installed standard table). GNU's
@@ -3861,54 +3936,19 @@ fn canon_fold_literal_find(
     if pat.is_empty() {
         return Some(SliceByteRange::new(0, 0));
     }
-    // Anchor lane instead of verifying at every char: enumerate the ASCII
-    // bytes that canonicalize to the pattern's first char (memo lookups),
-    // then scan ASCII stretches with SIMD (is_ascii + memchr) and verify
-    // only at anchor bytes. A non-ASCII char can also canonicalize into
-    // the anchor (e.g. U+212A KELVIN SIGN -> k), so any non-ASCII window
-    // falls back to the per-char verify walk for its span.
-    if let Some((n_anchors, anchors)) = ascii_canon_anchors(trt, pat[0]) {
-        const WINDOW: usize = 512;
-        let mut at = 0usize;
-        while at < text.len() {
-            let wend = at.saturating_add(WINDOW).min(text.len());
-            let window = &text[at..wend];
-            if window.is_ascii() {
-                let hit = match n_anchors {
-                    0 => None,
-                    1 => memchr::memchr(anchors[0], window),
-                    _ => memchr::memchr2(anchors[0], anchors[1], window),
-                };
-                match hit {
-                    Some(rel) => {
-                        let cand = at + rel;
-                        if let Some(end) = canon_fold_match_at(text, cand, &pat, multibyte, trt) {
-                            return Some(SliceByteRange::new(cand, end));
-                        }
-                        at = cand + 1;
-                    }
-                    None => at = wend,
-                }
-            } else {
-                let mut wat = at;
-                while wat < wend {
-                    let b = text[wat];
-                    if (b >= 0x80
-                        || (n_anchors >= 1 && b == anchors[0])
-                        || (n_anchors == 2 && b == anchors[1]))
-                        && let Some(end) = canon_fold_match_at(text, wat, &pat, multibyte, trt)
-                    {
-                        return Some(SliceByteRange::new(wat, end));
-                    }
-                    let (_code, len) = next_char_at(text, wat, multibyte);
-                    wat += len;
-                }
-                at = wat;
+    if let Some(anchor) = FoldedAnchor::of(literal, &pat, multibyte, trt) {
+        let mut from = 0;
+        while let Some(found) = anchor.find(&text[from..]) {
+            let at = from + found;
+            if let Some(start) = anchor.literal_start(text, at, multibyte)
+                && let Some(end) = canon_fold_match_at(text, start, &pat, multibyte, trt)
+            {
+                return Some(SliceByteRange::new(start, end));
             }
+            from = at + 1;
         }
         return None;
     }
-    // Odd tables (3+ ASCII sources for one canonical char): original walk.
     let mut at = 0;
     loop {
         if let Some(end) = canon_fold_match_at(text, at, &pat, multibyte, trt) {
@@ -3922,10 +3962,8 @@ fn canon_fold_literal_find(
     }
 }
 
-/// Backward analogue of `canon_fold_literal_find`: returns the rightmost match.
-/// The ASCII bytes that canonicalize to `canon` under `trt` — the anchor
-/// set for SIMD candidate scans. `None` when more than two do (odd table);
-/// callers fall back to the verify-every-char walk then.
+/// The ASCII bytes that canonicalize to `canon` under `trt`. `None` when more
+/// than two do (odd table).
 fn ascii_canon_anchors(trt: &CaseTranslation, canon: u32) -> Option<(usize, [u8; 2])> {
     let mut anchors = [0u8; 2];
     let mut n_anchors = 0usize;
@@ -3941,6 +3979,7 @@ fn ascii_canon_anchors(trt: &CaseTranslation, canon: u32) -> Option<(usize, [u8;
     Some((n_anchors, anchors))
 }
 
+/// Backward analogue of `canon_fold_literal_find`: returns the rightmost match.
 fn canon_fold_literal_rfind(
     text: &[u8],
     literal: &[u8],
@@ -3957,80 +3996,30 @@ fn canon_fold_literal_rfind(
     if pat.is_empty() {
         return Some(SliceByteRange::new(text.len(), text.len()));
     }
-    let Some((n_anchors, anchors)) = ascii_canon_anchors(trt, pat[0]) else {
-        // Odd tables (3+ ASCII sources for one canonical char): the
-        // original verify-every-char walk, keeping the last hit.
-        let mut last = None;
-        let mut at = 0;
-        loop {
-            if let Some(end) = canon_fold_match_at(text, at, &pat, multibyte, trt) {
-                last = Some(SliceByteRange::new(at, end));
+    if let Some(anchor) = FoldedAnchor::of(literal, &pat, multibyte, trt) {
+        let mut upto = text.len();
+        while let Some(at) = anchor.rfind(&text[..upto]) {
+            if let Some(start) = anchor.literal_start(text, at, multibyte)
+                && let Some(end) = canon_fold_match_at(text, start, &pat, multibyte, trt)
+            {
+                return Some(SliceByteRange::new(start, end));
             }
-            if at >= text.len() {
-                return last;
-            }
-            let (_code, len) = next_char_at(text, at, multibyte);
-            at += len;
+            upto = at;
         }
-    };
-    // Reverse windows, candidates checked right-to-left: the first verified
-    // candidate is the rightmost match start, which is what the forward
-    // walk's keep-the-last produced. An ASCII window implies its start is a
-    // char boundary (a multibyte char reaching in would put a continuation
-    // byte >= 0x80 inside); mixed windows walk forward per char and check
-    // their collected candidates in reverse — a non-ASCII char can
-    // canonicalize into the anchor (e.g. U+212A -> k), so every one is a
-    // candidate.
-    const WINDOW: usize = 512;
-    let mut wend = text.len();
-    while wend > 0 {
-        let mut wstart = wend.saturating_sub(WINDOW);
-        if multibyte {
-            let mut steps = 0;
-            while wstart > 0 && steps < 4 && text[wstart] & 0xC0 == 0x80 {
-                wstart -= 1;
-                steps += 1;
-            }
-        }
-        let window = &text[wstart..wend];
-        if window.is_ascii() {
-            let mut upto = window.len();
-            while upto > 0 {
-                let rel = match n_anchors {
-                    0 => None,
-                    1 => memchr::memrchr(anchors[0], &window[..upto]),
-                    _ => memchr::memrchr2(anchors[0], anchors[1], &window[..upto]),
-                };
-                let Some(rel) = rel else { break };
-                let cand = wstart + rel;
-                if let Some(end) = canon_fold_match_at(text, cand, &pat, multibyte, trt) {
-                    return Some(SliceByteRange::new(cand, end));
-                }
-                upto = rel;
-            }
-        } else {
-            let mut cands: smallvec::SmallVec<[usize; 32]> = smallvec::SmallVec::new();
-            let mut wat = wstart;
-            while wat < wend {
-                let b = text[wat];
-                if b >= 0x80
-                    || (n_anchors >= 1 && b == anchors[0])
-                    || (n_anchors == 2 && b == anchors[1])
-                {
-                    cands.push(wat);
-                }
-                let (_code, len) = next_char_at(text, wat, multibyte);
-                wat += len;
-            }
-            for &cand in cands.iter().rev() {
-                if let Some(end) = canon_fold_match_at(text, cand, &pat, multibyte, trt) {
-                    return Some(SliceByteRange::new(cand, end));
-                }
-            }
-        }
-        wend = wstart;
+        return None;
     }
-    None
+    let mut last = None;
+    let mut at = 0;
+    loop {
+        if let Some(end) = canon_fold_match_at(text, at, &pat, multibyte, trt) {
+            last = Some(SliceByteRange::new(at, end));
+        }
+        if at >= text.len() {
+            return last;
+        }
+        let (_code, len) = next_char_at(text, at, multibyte);
+        at += len;
+    }
 }
 
 /// Internal literal seam without an installed buffer table. Folded callers

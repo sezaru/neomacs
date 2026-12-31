@@ -1745,6 +1745,101 @@ fn a_regexp_search_propertizes_only_what_it_reads() {
     );
 }
 
+fn matches_of(eval: &mut crate::emacs_core::Context, text: &str, needle: &str) -> String {
+    let result = eval
+        .eval_str(&format!(
+            "(progn
+               (erase-buffer)
+               (insert \"{text}\")
+               (setq case-fold-search t)
+               (let ((forward nil) (backward nil))
+                 (goto-char (point-min))
+                 (while (search-forward \"{needle}\" nil t)
+                   (setq forward (cons (match-beginning 0) forward)))
+                 (goto-char (point-max))
+                 (while (search-backward \"{needle}\" nil t)
+                   (setq backward (cons (point) backward)))
+                 (format \"%S %S\" (nreverse forward) backward)))"
+        ))
+        .expect("search");
+    result.as_utf8_str().expect("a string").to_owned()
+}
+
+#[test]
+fn folded_search_finds_words_with_accents() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let text = "Ação AÇÃO ação; Σίσυφος ΣΊΣΥΦΟΣ pão PÃO ú Ú é";
+    for (needle, expected) in [
+        ("ação", "(1 6 11) (1 6 11)"),
+        ("ÇÃO", "(2 7 12) (2 7 12)"),
+        ("ão", "(3 8 13 34 38) (3 8 13 34 38)"),
+        ("ú", "(41 43) (41 43)"),
+        ("σίσυφοσ", "(17 25) (17 25)"),
+        ("ς", "(17 19 23 25 27 31) (17 19 23 25 27 31)"),
+        ("pão", "(33 37) (33 37)"),
+        ("não", "nil nil"),
+        ("é", "(45) (45)"),
+        ("é;", "nil nil"),
+    ] {
+        assert_eq!(matches_of(&mut eval, text, needle), expected, "{needle}");
+    }
+}
+
+#[test]
+fn folded_search_equals_a_comparison_at_each_character() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let mut seed = 11u32;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+        (seed >> 8) as usize % below
+    };
+    let fold = |c: char| match c {
+        'ς' => 'σ',
+        c => c.to_lowercase().next().unwrap(),
+    };
+    let mut found = 0;
+    for round in 0..600 {
+        let letters: Vec<char> = ["aAãÃ", "çÇãoO", "éÉe£", "σςΣα ", "a日本ã"][round % 5]
+            .chars()
+            .collect();
+        let mut word = |longest: usize| -> Vec<char> {
+            (0..random(longest) + 1)
+                .map(|_| letters[random(letters.len())])
+                .collect()
+        };
+        let (text, needle) = (word(60), word(4));
+        let mut starts = Vec::new();
+        let mut at = 0;
+        while at + needle.len() <= text.len() {
+            if text[at..]
+                .iter()
+                .zip(&needle)
+                .all(|(a, b)| fold(*a) == fold(*b))
+            {
+                starts.push((at + 1).to_string());
+                at += needle.len();
+            } else {
+                at += 1;
+            }
+        }
+        found += starts.len();
+        let forward = if starts.is_empty() {
+            "nil".to_owned()
+        } else {
+            format!("({})", starts.join(" "))
+        };
+        let (text, needle) = (String::from_iter(text), String::from_iter(needle));
+        let result = matches_of(&mut eval, &text, &needle);
+        assert!(
+            result.starts_with(&format!("{forward} ")),
+            "{text:?} {needle:?} {result}"
+        );
+    }
+    assert!(found > 1000, "{found}");
+}
+
 #[test]
 fn char_equal_folds_through_the_downcase_table() {
     crate::test_utils::init_test_tracing();
