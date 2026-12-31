@@ -82,6 +82,7 @@ impl FramePreparation {
             .name("neomacs-frame-prepare".into())
             .spawn(move || {
                 let mut next_repetition = observe_platform_now();
+                let mut lost = std::collections::HashSet::new();
                 loop {
                     if stopped.try_recv().is_ok() {
                         break;
@@ -107,7 +108,21 @@ impl FramePreparation {
                     if state.is_repetition() {
                         next_repetition = observe_platform_now().plus(REPETITION_INTERVAL);
                     }
-                    let prepared = PreparedFrame::from_queued(state);
+                    let frame = state.state.frame_placement.frame();
+                    // Without this thread nothing would be drawn any more, so
+                    // a frame that cannot be prepared is left out. The panic
+                    // hook has reported it.
+                    let Ok(mut prepared) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            PreparedFrame::from_queued(state)
+                        }))
+                    else {
+                        lost.insert(frame);
+                        continue;
+                    };
+                    if lost.remove(&frame) {
+                        prepared.invalidate_row_reuse();
+                    }
                     select! {
                         recv(stopped) -> _ => break,
                         send(completed, prepared) -> sent => if sent.is_err() { break; },
