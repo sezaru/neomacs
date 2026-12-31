@@ -32,7 +32,7 @@ use crate::emacs_core::fontset::{
 };
 use crate::emacs_core::format_eval_result;
 use crate::test_utils::load_minimal_gnu_help_runtime;
-use neovm_value::intern::{intern, resolve_sym};
+use neovm_value::intern::{intern, resolve_sym, resolve_sym_lisp_string};
 use neovm_value::value::{HashTableTest, Value, ValueKind, VecLikeType, equal_value, list_to_vec};
 use std::fs;
 #[cfg(unix)]
@@ -11266,7 +11266,7 @@ fn load_replaces_t_user_init_file_with_found_filename() {
 }
 
 #[test]
-fn after_load_error_formatting_handles_raw_unibyte_signal_names() {
+fn an_after_load_error_with_a_raw_unibyte_name_leaves_load() {
     crate::test_utils::init_test_tracing();
     let temp = tempdir().expect("tempdir");
     let file = temp.path().join("after-load-raw-signal.el");
@@ -11282,9 +11282,12 @@ fn after_load_error_formatting_handles_raw_unibyte_signal_names() {
     )
     .expect("install raw-signal after-load hook");
 
-    let loaded = load_file(&mut eval, &file)
-        .expect("a raw condition name in an after-load error must remain reportable");
-    assert_eq!(loaded, Value::T);
+    let EvalError::Signal { symbol, .. } =
+        load_file(&mut eval, &file).expect_err("`load' does not hold an after-load error back")
+    else {
+        panic!("a signal");
+    };
+    assert_eq!(resolve_sym_lisp_string(symbol).as_bytes(), [255]);
     assert_eq!(
         eval.obarray()
             .symbol_value_copied("vm-after-load-raw-signal-file-loaded"),

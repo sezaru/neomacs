@@ -7,7 +7,7 @@ use crate::emacs_core::bytecode::value_api::TaggedValueBytecodeExt;
 use crate::emacs_core::eval::VariableView;
 use crate::emacs_core::eval::hooks_proof::EvalHooksInstalled;
 use crate::emacs_core::eval::keymap_lookup::is_list_keymap;
-use neovm_value::error::{EvalError, Flow, FlowRef, signal};
+use neovm_value::error::{EvalError, Flow, signal};
 use neovm_value::error::{LispCondition, signal_error_with_arg};
 use neovm_value::heap_types::LispString;
 use neovm_value::intern::{format_symbol_name_for_diagnostic, intern, resolve_sym};
@@ -3648,7 +3648,7 @@ fn load_file_body(
     // run after the load context is unwound. Keep the latter order so
     // callbacks see the caller's restored lexenv.
     if result.is_ok() {
-        run_after_load_evaluation(eval, &hist_file_name);
+        run_after_load_evaluation(eval, &hist_file_name)?;
     }
 
     result
@@ -3818,36 +3818,26 @@ fn filter_load_history_without_filename(
     filtered
 }
 
-fn run_after_load_evaluation(eval: &mut super::eval::Context, path_lisp: &LispString) {
-    let path_str = load_display_string(path_lisp);
-    let roots = eval.save_specpdl_roots();
-    // GNU Emacs lread.c:1540-1541: after loading a file, call
-    // (do-after-load-evaluation FILENAME) to run eval-after-load hooks.
+/// GNU `Fload` (lread.c:1539-1540): an error, a quit or a throw in an after-load
+/// form leaves `load` like one in the file itself.
+fn run_after_load_evaluation(
+    eval: &mut super::eval::Context,
+    path_lisp: &LispString,
+) -> Result<(), EvalError> {
     let dale_id = neovm_value::intern::intern("do-after-load-evaluation");
     let is_fboundp = eval
         .obarray()
         .symbol_function_id(dale_id)
         .is_some_and(|f| !f.is_nil());
-    if is_fboundp {
-        let abs_path = Value::heap_string(path_lisp.clone());
-        eval.push_specpdl_root(abs_path);
-        if let Err(e) = eval.apply1(Value::symbol(dale_id), abs_path) {
-            let err_msg = match e.kind() {
-                FlowRef::Signal(sig) => {
-                    let sym = format_symbol_name_for_diagnostic(sig.symbol);
-                    let data: Vec<String> = sig.data.iter().map(format_value_for_error).collect();
-                    format!("({} {})", sym, data.join(" "))
-                }
-                other => format!("{other:?}"),
-            };
-            tracing::warn!(
-                "do-after-load-evaluation error for {}: {}",
-                path_str,
-                err_msg
-            );
-        }
+    if !is_fboundp {
+        return Ok(());
     }
+    let roots = eval.save_specpdl_roots();
+    let abs_path = Value::heap_string(path_lisp.clone());
+    eval.push_specpdl_root(abs_path);
+    let outcome = eval.apply1(Value::symbol(dale_id), abs_path);
     eval.restore_specpdl_roots(roots);
+    outcome.map(|_| ()).map_err(super::print::map_flow)
 }
 
 /// Register bootstrap variables owned by the file-loading subsystem.

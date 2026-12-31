@@ -1,6 +1,6 @@
 //! Shutdown hook walks requiring the canonical Core runtime.
 
-use crate::emacs_core::error::EvalResult;
+use crate::emacs_core::error::{EvalError, EvalResult};
 use crate::emacs_core::eval::keyboard::{FatalSignal, FatalSignalShutdown};
 use crate::emacs_core::eval::{Context, ShutdownPhase, ShutdownRequest};
 use crate::emacs_core::hook_runtime::{hook_symbol_by_name, hook_value_by_id, run_hook_value};
@@ -716,4 +716,44 @@ fn display_disconnected_on_sole_gui_terminal_exits_70_when_running_and_preserves
         in_hook.eval_str("hook-runs").expect("hook-runs"),
         Value::fixnum(1)
     );
+}
+
+/// Load a file that sets `loaded`, with `after` as the after-load function.
+fn load_with_after_load_function(ctx: &mut Context, after: &str) -> Result<Value, EvalError> {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let file = dir.path().join("after-load.el");
+    std::fs::write(&file, ";;; -*- lexical-binding: t; -*-\n(setq loaded t)\n")
+        .expect("write the file to load");
+    ctx.set_variable(
+        "after-load-test-file",
+        Value::string(file.to_str().expect("file name")),
+    );
+    ctx.eval_str(&format!(
+        "(progn (setq loaded nil went-on nil)
+                (fset 'do-after-load-evaluation #'(lambda (_file) {after})))"
+    ))
+    .expect("install the after-load function");
+    ctx.eval_str("(progn (load after-load-test-file nil t) (setq went-on t))")
+}
+
+#[test]
+fn a_shutdown_in_an_after_load_function_leaves_the_load() {
+    let mut ctx = crate::test_utils::new_context();
+    let _recorder = install_recording_shutdown_auto_save(&mut ctx);
+    let flow = load_with_after_load_function(&mut ctx, "(kill-emacs 15)").expect_err("shutdown");
+    assert!(matches!(flow, EvalError::Shutdown(_)));
+    assert!(ctx.eval_str("loaded").expect("loaded").is_t());
+    assert!(ctx.eval_str("went-on").expect("went-on").is_nil());
+}
+
+#[test]
+fn errors_and_throws_in_an_after_load_function_leave_the_load() {
+    let mut ctx = crate::test_utils::new_context();
+    let flow = load_with_after_load_function(&mut ctx, "(error \"No\")").expect_err("error");
+    assert!(matches!(flow, EvalError::Signal { .. }));
+    assert!(ctx.eval_str("loaded").expect("loaded").is_t());
+    assert!(ctx.eval_str("went-on").expect("went-on").is_nil());
+
+    load_with_after_load_function(&mut ctx, "nil").expect("load");
+    assert!(ctx.eval_str("went-on").expect("went-on").is_t());
 }
