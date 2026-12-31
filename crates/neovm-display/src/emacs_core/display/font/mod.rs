@@ -2528,9 +2528,11 @@ fn font_parse_fcname_enum_word(elems: &mut Vec<Value>, word: &str) {
         | "semibold" | "demibold" | "bold" | "ultra-bold" | "black" | "heavy" | "ultra-heavy" => {
             font_parse_set_style(elems, "weight", word);
         }
-        "roman" | "italic" | "oblique" => {
+        "italic" | "oblique" => {
             font_parse_set_style(elems, "slant", word);
         }
+        // Not in the slant table: GNU learns the word as an upright slant.
+        "roman" => font_parse_set(elems, "slant", Value::symbol("roman")),
         "charcell" => font_parse_set(elems, "spacing", Value::fixnum(110)),
         "mono" => font_parse_set(elems, "spacing", Value::fixnum(100)),
         "proportional" => font_parse_set(elems, "spacing", Value::fixnum(0)),

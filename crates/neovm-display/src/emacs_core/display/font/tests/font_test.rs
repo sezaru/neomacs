@@ -7080,6 +7080,22 @@ fn realized_font_object_key_and_ref_hash_equivalently_and_canonicalize_relative_
 }
 
 #[test]
+fn fcname_roman_word_is_a_slant() {
+    for (name, slant) in [
+        ("Foo:light:roman", "roman"),
+        ("Foo:italic:roman", "roman"),
+        ("Foo:roman:oblique", "oblique"),
+    ] {
+        let spec = font_spec_from_name(name).expect("parse").expect("spec");
+        assert_eq!(
+            font_get(&[spec, Value::keyword("slant")]).unwrap(),
+            Value::symbol(slant),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn fcname_integer_size_keyval_parses_as_pixel_fixnum_like_gnu() {
     crate::test_utils::init_test_tracing();
 
