@@ -8106,6 +8106,55 @@ fn message_log_keeps_the_lines_of_message_log_max() {
     );
 }
 
+#[test]
+fn message_log_is_trimmed_at_a_line_wherever_its_gap_is() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let ((messages-buffer-name "vm-message-log")
+                     (inhibit-message t))
+                 (mapcar (lambda (gap)
+                           (with-current-buffer (get-buffer-create messages-buffer-name)
+                             (let ((inhibit-read-only t))
+                               (erase-buffer)
+                               (dotimes (n 40) (insert (format "é%d\n" n)))
+                               (goto-char gap)
+                               (insert "ü")
+                               (goto-char gap)
+                               (let ((message-log-max 3)) (message "last"))
+                               (list (split-string (buffer-string) "\n") (point)))))
+                         '(1 60 153 157)))"#
+        ),
+        r#"OK ((("é38" "é39" "last" "") 1) (("é38" "é39" "last" "") 1) (("é38" "é39" "ülast" "") 15) (("é38" "é39" "ülast" "") 15))"#
+    );
+}
+
+#[test]
+fn overlay_put_on_attached_and_deleted_overlays() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(with-temp-buffer
+                 (put 'vm-c1 'zz 5)
+                 (let ((o (make-overlay 1 1)) (p (make-overlay 1 1)))
+                   (delete-overlay p)
+                   (list (overlay-put o 'face nil)
+                         (overlay-properties o)
+                         (overlay-put o 'category 'vm-c1)
+                         (overlay-get o 'zz)
+                         (progn (overlay-put o 'category 'vm-c2) (overlay-get o 'zz))
+                         (progn (overlay-put p 'zz 1) (overlay-put p 'category 'vm-c1)
+                                (overlay-get p 'zz))
+                         (progn (overlay-put p 'zz nil) (overlay-properties p))
+                         (progn (insert "abc") (move-overlay p 1 3) (overlay-put p 'zz 2)
+                                (get-char-property 2 'zz))
+                         (progn (overlay-put o 'evaporate t) (overlay-buffer o))
+                         (progn (overlay-put p 'evaporate t) (overlay-end p)))))"#
+        ),
+        "OK (nil (face nil) vm-c1 5 nil 1 (category vm-c1 zz nil) 2 nil 3)"
+    );
+}
+
 /// Regression for the symbol-redirect refactor §7.3 (Phase 7).
 /// Mirrors GNU's `let_shadows_buffer_binding_p` invariant: a
 /// `(let ((buffer-local-var ...)) ...)` form in buffer A must NOT

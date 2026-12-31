@@ -2252,17 +2252,22 @@ impl OverlayList {
         // This inner plist step runs no Lisp and only changes the plist.
         // builtin_overlay_put_in_buffers performs any evaporate deletion
         // after we return, through the ordinary owner deletion path.
-        // Membership and positions stay fixed through hashing, key accounting
-        // and snapshot mirroring; resolve them once for the whole write.
-        let range = self.index.range(overlay);
         // A property redisplay never reads cannot move the digest, so its
         // write leaves this overlay's component alone.
-        let previous_component = match OverlayPropertyRelevance::of(prop) {
-            OverlayPropertyRelevance::Unrendered => None,
-            OverlayPropertyRelevance::Rendered | OverlayPropertyRelevance::CategoryIndirection => {
-                self.tracked_content_component(overlay, range)
-            }
-        };
+        let tracked = !self.content_dirty.get()
+            && match OverlayPropertyRelevance::of(prop) {
+                OverlayPropertyRelevance::Unrendered => false,
+                OverlayPropertyRelevance::Rendered
+                | OverlayPropertyRelevance::CategoryIndirection => true,
+            };
+        // Membership and positions stay fixed through hashing, key accounting
+        // and snapshot mirroring; resolve them once for the whole write. With
+        // neither a digest nor a snapshot to keep, no position is needed.
+        let position =
+            (tracked || self.snapshot.get_mut().is_some()).then(|| self.index.range(overlay));
+        let previous_component = position
+            .filter(|_| tracked)
+            .map(|range| Self::overlay_content_component_at_range(overlay, range));
         let (changed, plist_replaced, prev_value) = overlay
             .with_overlay_data_mut(|data| {
                 let (plist, changed, prev_value) = overlay_plist_put(data.plist, prop, value);
@@ -2274,7 +2279,13 @@ impl OverlayList {
         // Adding a previously absent nil property changes the plist even
         // though GNU's display-change flag remains false.
         if changed || plist_replaced {
-            let category_delta = if range.is_some() && prop.bits() == category_property_bits() {
+            let is_category = prop.bits() == category_property_bits();
+            let is_member = match position {
+                Some(range) => range.is_some(),
+                None => (plist_replaced || is_category) && self.index.contains(overlay),
+            };
+            let range = position.flatten();
+            let category_delta = if is_member && is_category {
                 let old_cat = prev_value.and_then(category_symbol_id_from_value);
                 let new_cat = category_symbol_id_from_value(value);
                 (old_cat != new_cat).then_some((old_cat, new_cat))
@@ -2282,7 +2293,7 @@ impl OverlayList {
                 None
             };
             self.bump_snapshot_copy_revision(overlay);
-            if plist_replaced && range.is_some() {
+            if plist_replaced && is_member {
                 self.index
                     .overlay_property_key_added_to_member(overlay, prop, category_delta);
             } else if let Some((old_cat, new_cat)) = category_delta {
