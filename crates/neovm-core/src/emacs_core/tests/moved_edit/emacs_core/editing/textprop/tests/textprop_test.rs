@@ -4056,3 +4056,22 @@ fn single_property_change_answers_match_gnu_after_random_edits() {
         r#"OK (947 "8f8418c3b2e9ac646767fc588d384972")"#
     );
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn a_limit_past_the_narrowing_finds_the_change_in_the_hidden_text() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(with-temp-buffer
+  (insert "abcdefghijklmnopqrst")
+  (put-text-property 13 15 'p 1)
+  (narrow-to-region 9 12)
+  (mapcar (lambda (limit)
+            (list (next-single-property-change 9 'p nil limit)
+                  (next-property-change 9 nil limit)
+                  (next-single-property-change 9 'q nil limit)))
+          '(nil 11 13 14 18 30)))"#
+        ),
+        "OK ((nil nil nil) (11 11 11) (13 13 13) (13 13 14) (13 13 18) (13 13 30))"
+    );
+}

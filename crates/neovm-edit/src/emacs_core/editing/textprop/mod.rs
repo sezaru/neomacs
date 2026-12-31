@@ -3937,7 +3937,7 @@ pub fn builtin_next_single_property_change_in_state<'a, Vars: EditVariableRead<'
     let outcome = walk_single_property_change(
         &resolver,
         validate_buffer_property_point_char_pos_raw(buf, pos, args[0])?,
-        buf.point_max_char_pos(),
+        next_change_search_end(buf, limit),
         limit,
         |pos| pos.to_lisp().as_i64(),
         |pos, f| buf.text_props_for_each_interval_from_char_pos_asking(pos, prop, f),
@@ -4207,15 +4207,24 @@ fn walk_buffer_single_property_change(
     limit: Option<i64>,
 ) -> Result<SinglePropertyWalk, Flow> {
     let char_pos = validate_buffer_property_point_char_pos_raw(buffer, position, position_arg)?;
-    let buffer_end = buffer.point_max_char_pos();
     Ok(walk_single_property_change(
         resolver,
         char_pos,
-        buffer_end,
+        next_change_search_end(buffer, limit),
         limit,
         |pos| pos.to_lisp().as_i64(),
         |pos, f| buffer.text_props_for_each_interval_from_char_pos_asking(pos, resolver.prop, f),
     ))
+}
+
+/// GNU's forward property searches stop at the narrowing only without a LIMIT;
+/// with one they also report a change in the hidden text before it.
+fn next_change_search_end(buffer: &Buffer, limit: Option<i64>) -> CharPos0 {
+    if limit.is_some() {
+        buffer.total_char_end_pos()
+    } else {
+        buffer.point_max_char_pos()
+    }
 }
 
 /// Where a forward single-property walk stopped.
@@ -4513,11 +4522,17 @@ pub fn builtin_next_property_change_in_buffers(
         }
         _ => (None, None),
     };
-    let buf_end = buf.accessible_emacs_byte_region().end();
     // GNU `Fnext_property_change' stops its interval walk at LIMIT (or ZV);
     // an unbounded walk made a limited call on a long uniform run O(buffer).
-    let zv_char = buf.point_max_char_pos().get();
-    let bound = limit_pos.map_or(zv_char, |lim| ((lim - 1).max(0) as usize).min(zv_char));
+    let search_end = next_change_search_end(buf, limit_pos);
+    let buf_end = if limit_pos.is_some() {
+        buf.total_emacs_byte_end_pos()
+    } else {
+        buf.accessible_emacs_byte_region().end()
+    };
+    let bound = limit_pos.map_or(search_end.get(), |lim| {
+        ((lim - 1).max(0) as usize).min(search_end.get())
+    });
 
     match buf.text_props_next_change_after_emacs_byte_pos_before(byte_pos, CharPos0::new(bound)) {
         Some(next) => {
