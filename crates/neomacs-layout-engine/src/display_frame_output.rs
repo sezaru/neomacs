@@ -265,6 +265,10 @@ impl FrameOutputOwner {
         request.render_and_apply(self.frame_output_target());
     }
 
+    pub(crate) fn render_internal_border(&mut self, request: InternalBorderRenderRequest<'_>) {
+        request.render_and_apply(self.frame_output_target());
+    }
+
     pub(crate) fn render_window_info(&mut self, request: WindowFrameInfoRenderRequest<'_>) {
         request.render_and_apply(self.frame_output_target());
     }
@@ -500,6 +504,42 @@ impl<'a> FrameOutputStateRenderRequest<'a> {
                 .bind_resolved_face(FaceId::new(0), self.default_face);
             state.install_resolved_face(&bound, self.default_metrics)
         };
+    }
+}
+
+/// The border between the windows and the edge of a frame of its own. The
+/// border of a child frame belongs to the frame identity.
+pub(crate) struct InternalBorderRenderRequest<'a> {
+    frame_params: &'a FrameParams,
+    color: Color,
+}
+
+impl<'a> InternalBorderRenderRequest<'a> {
+    pub(crate) fn new(frame_params: &'a FrameParams, color: Color) -> Self {
+        Self {
+            frame_params,
+            color,
+        }
+    }
+
+    fn render_and_apply(self, mut state: FrameOutputTarget<'_>) {
+        let frame = self.frame_params;
+        let border = frame.internal_border_width;
+        let top = frame.menu_bar_height
+            + frame.tool_bar_height
+            + frame.compact_bar_height
+            + frame.tab_bar_height;
+        let sides = frame.height - top - 2.0 * border;
+        for (x, y, width, height) in [
+            (0.0, top, frame.width, border),
+            (0.0, frame.height - border, frame.width, border),
+            (0.0, top + border, border, sides),
+            (frame.width - border, top + border, border, sides),
+        ] {
+            if width > 0.0 && height > 0.0 {
+                state.add_background(Rect::new(x, y, width, height), self.color);
+            }
+        }
     }
 }
 

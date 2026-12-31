@@ -87,9 +87,10 @@ use crate::display_cursor::{CapturedCursorInfo, CapturedCursorPlacement, Capture
 use crate::display_cursor::{CursorSlotWidthRequest, VisualCursorGeometryContext};
 use crate::display_frame_output::{
     FrameContentTransitionHintRenderRequest, FrameOutputIdentity, FrameOutputOwner,
-    FrameOutputStateRenderRequest, NavigationIntentObservation, WindowContentTransitionMode,
-    WindowFrameDecorationsRenderRequest, WindowFrameGeometry, WindowFrameGeometryRequest,
-    WindowFrameInfoEffectsRenderRequest, WindowFrameInfoRenderRequest, WindowFrameMetadata,
+    FrameOutputStateRenderRequest, InternalBorderRenderRequest, NavigationIntentObservation,
+    WindowContentTransitionMode, WindowFrameDecorationsRenderRequest, WindowFrameGeometry,
+    WindowFrameGeometryRequest, WindowFrameInfoEffectsRenderRequest, WindowFrameInfoRenderRequest,
+    WindowFrameMetadata,
 };
 use crate::display_mock_frame::layout_mock_frame_content;
 use crate::display_origin::DisplayOrigin;
@@ -5659,6 +5660,23 @@ impl LayoutEngine {
                     default_resolved,
                     default_metrics,
                 ));
+            if frame_params.internal_border_width > 0.0
+                && presentation_mode.needs_frame_identity()
+                && evaluator
+                    .frame_manager()
+                    .get(frame_id)
+                    .is_some_and(|frame| frame.parent_frame.is_nil())
+            {
+                let border = face_resolver
+                    .resolve_fixed_face(neovm_core::emacs_core::intern::WellKnown::InternalBorder);
+                if border.bg != frame_params.background {
+                    self.frame_output
+                        .render_internal_border(InternalBorderRenderRequest::new(
+                            &frame_params,
+                            Color::from_pixel(border.bg),
+                        ));
+                }
+            }
 
             // Tab-bar Lisp was evaluated once by the logical GUI-chrome
             // preflight above. Clone only the rooted semantic payload here;

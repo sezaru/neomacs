@@ -20693,6 +20693,53 @@ fn layout_frame_rust_tty_display_space_align_stays_one_cell_high() {
 }
 
 #[test]
+fn the_internal_border_has_the_color_of_its_face() {
+    let (mut eval, frame_id, _buffer, _window) = incr_editing_frame("text\n", 300, 200);
+    let frame = eval.frame_manager_mut().get_mut(frame_id).expect("frame");
+    frame.set_window_system(Some(Value::symbol("neo")));
+    frame.set_parameter(Value::symbol("internal-border-width"), Value::fixnum(8));
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    let mut red_bounds = |eval: &mut Context| -> Vec<(f32, f32, f32, f32)> {
+        engine.layout_frame_rust(eval, frame_id);
+        engine
+            .last_frame_display_state
+            .as_ref()
+            .expect("display state")
+            .backgrounds
+            .iter()
+            .filter(|background| background.color == Color::from_pixel(0xff0000))
+            .map(|background| {
+                let bounds = background.bounds;
+                (bounds.x, bounds.y, bounds.width, bounds.height)
+            })
+            .collect()
+    };
+    assert_eq!(red_bounds(&mut eval), []);
+    eval.eval_str(
+        "(progn
+           (internal-make-lisp-face 'internal-border)
+           (internal-make-lisp-face 'internal-border (selected-frame))
+           (internal-set-lisp-face-attribute
+            'internal-border :background \"#ff0000\" (selected-frame)))",
+    )
+    .expect("face");
+    let top = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .chrome_top_height();
+    assert_eq!(
+        red_bounds(&mut eval),
+        [
+            (0.0, top, 300.0, 8.0),
+            (0.0, 192.0, 300.0, 8.0),
+            (0.0, top + 8.0, 8.0, 184.0 - top),
+            (292.0, top + 8.0, 8.0, 184.0 - top),
+        ]
+    );
+}
+
+#[test]
 fn layout_frame_rust_emits_pixel_window_divider_geometry() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let left_buf_id = eval
