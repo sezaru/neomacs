@@ -6760,6 +6760,11 @@ pub(crate) fn builtin_insert_file_contents(
             };
             #[cfg(not(unix))]
             let blocking_read = None;
+            if regular && let Some(limit) = limit {
+                let rest = metadata.len().saturating_sub(begin as u64).min(limit);
+                // Without the room, the read itself reports the error.
+                let _ = contents_bytes.try_reserve_exact(rest as usize);
+            }
             let read_result = blocking_read.unwrap_or_else(|| {
                 eval.with_reclaim_suspended_for_os_wait(
                     "fileio::insert_file_contents::read_to_end",
@@ -6981,6 +6986,9 @@ pub(crate) fn builtin_insert_file_contents(
         decision.coding_system(),
         target,
     )?;
+    // A big file need not be in memory three times.
+    drop(coding_source);
+    drop(contents_bytes);
     let (coding, base_inserted_count, replace_point) = match contents {
         DecodedFileContents::Text {
             text,
