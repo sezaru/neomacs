@@ -922,6 +922,26 @@ pub fn small_time_list4(val: &Value) -> Option<Value> {
     let time = SmallTime::decode(val)?;
     small_ticks_hz_list4(time.ticks, time.hz)
 }
+/// The nearest double to the seconds of a time made of machine integers,
+/// `None` for any other.
+#[doc(hidden)]
+pub fn small_time_seconds(val: &Value) -> Option<f64> {
+    const EXACT: u128 = 1 << f64::MANTISSA_DIGITS;
+    let time = SmallTime::decode(val)?;
+    let (ticks, hz) = (time.ticks.unsigned_abs(), time.hz.unsigned_abs());
+    let seconds = if ticks == 0 || (ticks <= EXACT && hz <= EXACT) {
+        ticks as f64 / hz as f64
+    } else {
+        // HZ is below 2^63, so the quotient has more bits than decide the
+        // rounding, and one of them stands for everything that was cut off.
+        let shift = ticks.leading_zeros();
+        let scaled = ticks << shift;
+        let quotient = scaled / hz;
+        let inexact = u128::from(quotient * hz != scaled);
+        (quotient | inexact) as f64 / 2f64.powi(shift as i32)
+    };
+    Some(if time.ticks < 0 { -seconds } else { seconds })
+}
 fn small_time_arith(a: &Value, b: &Value, subtract: bool) -> Option<Value> {
     let (a, b) = (SmallTime::decode(a)?, SmallTime::decode(b)?);
     let combine = |a: i128, b: i128| {

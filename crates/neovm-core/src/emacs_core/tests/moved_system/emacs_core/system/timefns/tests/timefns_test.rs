@@ -404,6 +404,45 @@ fn builtin_float_time_from_list() {
     }
 }
 
+/// The exact fraction of the big integers decides what the nearest double is.
+#[test]
+fn float_time_of_machine_integers_is_the_nearest_double() {
+    crate::test_utils::init_test_tracing();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |bits: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> (64 - bits)) as i64
+    };
+    for round in 0..4000 {
+        let (high, low) = (next(16) - (1 << 15), next(17));
+        let (usec, psec) = (next(21) - 1000, next(21));
+        let fixnum = Value::fixnum;
+        let time = match round % 6 {
+            0 => Value::list(vec![fixnum(high), fixnum(low)]),
+            1 => Value::list(vec![fixnum(high), fixnum(low), fixnum(usec)]),
+            2 | 3 => Value::list(vec![fixnum(high), fixnum(low), fixnum(usec), fixnum(psec)]),
+            4 => Value::cons(fixnum(next(60) - (1 << 59)), fixnum(next(61) + 1)),
+            _ => Value::cons(fixnum(next(61) - (1 << 60)), fixnum(next(20) + 1)),
+        };
+        let exact = decode_lisp_time(&time).unwrap().th;
+        let expected = frac_to_double(&exact.ticks, &exact.hz);
+        let result = builtin_float_time(&[time]).unwrap().as_float().unwrap();
+        assert_eq!(result.to_bits(), expected.to_bits(), "{exact:?}");
+    }
+    for (time, expected) in [
+        (Value::cons(Value::fixnum(0), Value::fixnum(1 << 60)), 0.0),
+        (Value::fixnum(-3), -3.0),
+        (Value::cons(Value::fixnum(1), Value::fixnum(3)), 1.0 / 3.0),
+    ] {
+        assert_eq!(
+            builtin_float_time(&[time]).unwrap().as_float(),
+            Some(expected)
+        );
+    }
+}
+
 #[test]
 fn builtin_float_time_from_integer() {
     crate::test_utils::init_test_tracing();

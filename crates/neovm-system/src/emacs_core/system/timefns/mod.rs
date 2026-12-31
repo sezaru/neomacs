@@ -17,8 +17,9 @@
 pub use neovm_value::time_core::{
     LispTimeOutput, TimeConvertForm, TimeMicros, current_time_value, decode_lisp_time,
     frac_to_double, integer_fdiv_qr, make_lisp_time, parse_time, parse_time_detailed,
-    small_time_list4, ticks_hz_hz_ticks, ticks_hz_list4, ticks_hz_seconds, time_arith, time_cmp,
-    time_error_overflow, time_spec_invalid, time_value_seconds_and_nanos, value_to_integer,
+    small_time_list4, small_time_seconds, ticks_hz_hz_ticks, ticks_hz_list4, ticks_hz_seconds,
+    time_arith, time_cmp, time_error_overflow, time_spec_invalid, time_value_seconds_and_nanos,
+    value_to_integer,
 };
 
 #[doc(hidden)]
@@ -891,6 +892,9 @@ pub(crate) fn builtin_float_time(args: &[Value]) -> EvalResult {
     let arg = if args.is_empty() { Value::NIL } else { args[0] };
     if matches!(arg.kind(), ValueKind::Float) {
         return Ok(arg);
+    }
+    if let Some(seconds) = small_time_seconds(&arg) {
+        return Ok(Value::make_float(seconds));
     }
     let th = decode_lisp_time(&arg)?.th;
     Ok(Value::make_float(frac_to_double(&th.ticks, &th.hz)))
