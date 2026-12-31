@@ -1025,14 +1025,8 @@ impl WgpuRenderer {
         let border_fill = self.upload_transition_ink(border);
         // The coverage stencil must match the color target, which may be a
         // composition picture rather than the installed surface.
-        let previous_stencil = (
-            self.stencil.texture.view().texture().width(),
-            self.stencil.texture.view().texture().height(),
-        );
-        let resize_stencil =
-            background_fill.is_some() && previous_stencil != (surface_width, surface_height);
-        if resize_stencil {
-            self.install_stencil_targets(surface_width, surface_height);
+        if background_fill.is_some() {
+            self.cover_with_stencil(surface_width, surface_height);
         }
         // The rect pipeline has no stencil, so it cannot be bound in the pass
         // that page curl uses. `stencil_rect` reads the coverage the pictures
@@ -1137,9 +1131,6 @@ impl WgpuRenderer {
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
-        if resize_stencil {
-            self.install_stencil_targets(previous_stencil.0, previous_stencil.1);
-        }
     }
 
     /// Crossfade: alpha blend old → new within content bounds.

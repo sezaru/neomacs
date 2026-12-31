@@ -499,15 +499,6 @@ impl WgpuRenderer {
         atlas.set_current_frame_fonts(child.font_bindings());
         let w = picture.size().width();
         let h = picture.size().height();
-        // Only the target-local clip attachment changes. Do not resize or
-        // reconfigure an installed native surface to the capture dimensions.
-        let previous_size = (
-            self.stencil.texture.view().texture().width(),
-            self.stencil.texture.view().texture().height(),
-        );
-        if previous_size != (w, h) {
-            self.install_stencil_targets(w, h);
-        }
         self.render_child_frame_picture(
             picture.view(),
             child,
@@ -535,9 +526,6 @@ impl WgpuRenderer {
             1.0,
             [0.0; 2],
         );
-        if previous_size != (w, h) {
-            self.install_stencil_targets(previous_size.0, previous_size.1);
-        }
     }
 
     fn clear_child_picture(&self, view: &wgpu::TextureView) {
@@ -826,6 +814,7 @@ impl WgpuRenderer {
         // Stencil-write pass: write rounded rect shape into stencil buffer
         // so content rendering clips to the rounded corners.
         if corner_radius > 0.0 {
+            self.cover_with_stencil(surface_width, surface_height);
             let mut stencil_verts: Vec<RoundedRectVertex> = Vec::new();
             self.add_rounded_rect(
                 &mut stencil_verts,

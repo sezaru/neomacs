@@ -83,7 +83,7 @@ pub(crate) fn stencil_clip_size(width: u32, height: u32) -> SnapshotSize {
 }
 
 /// Stencil texture/view used to clip child frames to rounded corners.
-/// Recreated on resize.
+/// Made when something needs clipping, dropped on resize.
 pub(crate) struct StencilTargets {
     /// A [`FullFrameTexture`] rather than a raw handle: this is the one
     /// renderer-owned allocation that tracks the window size, so it has to
@@ -118,12 +118,7 @@ impl StencilTargets {
         }
     }
 
-    /// A one-texel target for the moment before the renderer exists.
-    ///
-    /// The renderer is built by a struct literal, and a literal cannot call
-    /// the method that reports the budget. Starting from a target that costs a
-    /// byte, then installing the real one, keeps `install_stencil_targets` the
-    /// single allocation site rather than the second of two.
+    /// A one-texel target for the time in which nothing needs clipping.
     pub(crate) fn placeholder(device: &wgpu::Device) -> Self {
         Self::new(device, 1, 1)
     }

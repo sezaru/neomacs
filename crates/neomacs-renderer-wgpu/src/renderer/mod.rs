@@ -602,7 +602,7 @@ impl WgpuRenderer {
                 std::time::Duration::from_millis(16),
             ),
         };
-        renderer.install_stencil_targets(width, height);
+        renderer.release_stencil_targets();
         renderer
     }
 
@@ -663,9 +663,9 @@ impl WgpuRenderer {
         ))
     }
 
-    /// Allocate the stencil clip target at `width`x`height` and charge it.
+    /// Use `targets` from now on and charge them.
     ///
-    /// The one place a stencil target is allocated, and it charges the budget
+    /// The one place a stencil target starts being used, and it charges the budget
     /// in the same statement — so the census cannot describe a texture other
     /// than the one that exists, and no future resize path can add a second
     /// allocation site that forgets to pay for it.
@@ -678,12 +678,26 @@ impl WgpuRenderer {
     ///
     /// Set semantics make repetition exact: a window resized back to a size it
     /// held before re-states the same figure rather than adding to it.
-    fn install_stencil_targets(&mut self, width: u32, height: u32) {
-        let targets = StencilTargets::new(&self.device, width, height);
+    fn install_stencil_targets(&mut self, targets: StencilTargets) {
         self.snapshots
             .budget_mut()
             .record_full_frame_texture(GpuBudgetOwner::Renderer, &targets.texture);
         self.stencil = targets;
+    }
+
+    /// Make the clip target as large as the picture that is about to be
+    /// clipped. Only a rounded child frame and a page curl with a background
+    /// need it, so a session without them never pays for one.
+    pub(crate) fn cover_with_stencil(&mut self, width: u32, height: u32) {
+        let size = resources::stencil_clip_size(width, height);
+        let texture = self.stencil.texture.view().texture();
+        if (texture.width(), texture.height()) != (size.width(), size.height()) {
+            self.install_stencil_targets(StencilTargets::new(&self.device, width, height));
+        }
+    }
+
+    fn release_stencil_targets(&mut self) {
+        self.install_stencil_targets(StencilTargets::placeholder(&self.device));
     }
 
     /// Resize the render target, reapplying only what the new geometry
@@ -717,7 +731,7 @@ impl WgpuRenderer {
                 surface.configure(&self.device, config);
             }
 
-            self.install_stencil_targets(width, height);
+            self.release_stencil_targets();
         }
     }
 

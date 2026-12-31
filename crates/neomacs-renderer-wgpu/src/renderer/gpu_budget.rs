@@ -77,10 +77,10 @@ pub enum UnpooledTexture {
     /// The renderer's `Stencil8` clip target, used to clip child frames to
     /// rounded corners.
     ///
-    /// One texture for the whole renderer, recreated at the size of whichever
-    /// window is being drawn — so at a large single window it is full-frame
-    /// sized and permanently resident, which is exactly the shape of thing
-    /// this budget exists to count. It is a byte per texel rather than four,
+    /// One texture for the whole renderer, made at the size of the picture
+    /// that needs clipping and kept until the window is resized — so at a
+    /// large single window it is full-frame sized, which is exactly the shape
+    /// of thing this budget exists to count. It is a byte per texel rather than four,
     /// which is why it was easy to leave out and why leaving it out was still
     /// a hole: the ceiling is a ceiling, and a megabyte nobody counts is a
     /// megabyte the pool believes it can lease twice.

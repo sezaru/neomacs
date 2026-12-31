@@ -283,7 +283,11 @@ fn static_scene(shrink: bool) {
     ));
     let result = admitted(&mut renderer, &mut render, &root, &full_plan());
     assert!(render.compositor.retained_static.is_none());
-    assert_eq!(renderer.gpu_budget().unpooled_bytes(), u64::from(W * H)); // live stencil, not stale census
+    assert_eq!(
+        renderer.gpu_budget().unpooled_bytes(),
+        1,
+        "only the placeholder clip target may stay charged"
+    );
     present(&mut renderer, &mut render, &root, result);
     drop(pressure);
 }

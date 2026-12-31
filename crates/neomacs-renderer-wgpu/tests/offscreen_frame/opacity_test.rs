@@ -639,6 +639,7 @@ fn child_background_alpha_and_lifecycle_opacity_apply_once() {
     let mut parent = FrameGlyphBuffer::with_size(W as f32, H as f32);
     parent.background_alpha = 0.0;
     let child = picture();
+    let unclipped = h.renderer.gpu_budget().unpooled_bytes();
     for radius in [0.0, 8.0] {
         for alpha in [1.0, 0.5] {
             h.renderer.render_frame_glyphs(
@@ -686,8 +687,15 @@ fn child_background_alpha_and_lifecycle_opacity_apply_once() {
             if alpha == 1.0 {
                 assert!(opaque_text(&pixels) > 0);
             }
+            assert_eq!(
+                h.renderer.gpu_budget().unpooled_bytes() > unclipped,
+                radius > 0.0,
+                "only a rounded child frame needs a clip target"
+            );
         }
     }
+    h.renderer.resize(W + 1, H);
+    assert_eq!(h.renderer.gpu_budget().unpooled_bytes(), unclipped);
 }
 
 #[test]
