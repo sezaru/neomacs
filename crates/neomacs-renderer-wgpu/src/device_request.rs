@@ -25,32 +25,65 @@ fn requested_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features() & requested
 }
 
+/// What an error that no scope caught means for the editor.
+#[derive(Debug, PartialEq, Eq)]
+enum UncapturedError {
+    /// The compositor can exit, a monitor can be unplugged, or a window can be
+    /// destroyed while its final resize is still queued. winit reports the dead
+    /// display.
+    Surface,
+    OutOfMemory,
+    Bug,
+}
+
+impl UncapturedError {
+    fn of(error: &wgpu::Error) -> Self {
+        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+            return Self::OutOfMemory;
+        }
+        let text = error.to_string();
+        let surface = [
+            "Surface::configure",
+            "Surface::get_current_texture",
+            "surface lost",
+            "SURFACE_LOST",
+        ];
+        if surface.iter().any(|part| text.contains(part)) {
+            Self::Surface
+        } else {
+            Self::Bug
+        }
+    }
+}
+
+/// The distinct errors that are logged. A frame that fails is drawn again and
+/// again.
+const LOGGED_ERRORS: usize = 50;
+
+#[derive(Default)]
+struct UncapturedErrorLog(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl UncapturedErrorLog {
+    fn is_new(&self, text: &str) -> bool {
+        let mut seen = self.0.lock().unwrap_or_else(|seen| seen.into_inner());
+        seen.len() < LOGGED_ERRORS && seen.insert(text.to_owned())
+    }
+}
+
 /// Install the uncaptured-error handler for a freshly created device.
 ///
-/// wgpu's default handler panics for every uncaptured error ("Handling wgpu
-/// errors as fatal by default").  A lost presentation surface is a RUNTIME
-/// condition, not a programming error: the compositor can exit, a monitor can
-/// be unplugged, or a window can be destroyed while its final resize is still
-/// queued.  Panicking there aborts the editor with status 101 instead of
-/// letting winit report the dead display and take the display-loss exit path
-/// that the `startup_failure` LoseDisplay scenarios assert (a non-zero exit,
-/// never a panic).
-///
-/// Only surface acquisition/configure failures are tolerated, and they stay
-/// visible at error level; every other uncaptured error keeps wgpu's fatal
-/// behaviour, so a genuine validation bug still fails loudly instead of being
-/// logged away.
+/// wgpu's default handler panics, which would end the editor. Whatever the
+/// failed call was about is missing on the screen instead. Development builds
+/// still stop at a bug.
 fn install_error_handler(device: &wgpu::Device) {
-    device.on_uncaptured_error(std::sync::Arc::new(|error| {
-        let text = error.to_string();
-        let surface_lost = text.contains("Surface::configure")
-            || text.contains("Surface::get_current_texture")
-            || text.contains("surface lost")
-            || text.contains("SURFACE_LOST");
-        if surface_lost {
-            tracing::error!(%error, "wgpu surface error (logged, not fatal)");
-        } else {
+    let log = UncapturedErrorLog::default();
+    device.on_uncaptured_error(std::sync::Arc::new(move |error| {
+        let kind = UncapturedError::of(&error);
+        if cfg!(debug_assertions) && kind == UncapturedError::Bug {
             panic!("wgpu error: {error}");
+        }
+        if log.is_new(&error.to_string()) {
+            tracing::error!(%error, ?kind, "wgpu error (logged, not fatal)");
         }
     }));
 }

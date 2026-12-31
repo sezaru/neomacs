@@ -1,4 +1,6 @@
-use super::{requested_limits, requested_memory_hints};
+use super::{
+    LOGGED_ERRORS, UncapturedError, UncapturedErrorLog, requested_limits, requested_memory_hints,
+};
 
 /// Representative downlevel OpenGL limits. The zero compute fields model
 /// #648; the uniform count exercises another below-WebGPU limit without
@@ -63,4 +65,37 @@ fn the_device_reserves_small_blocks_of_memory() {
         requested_memory_hints(),
         wgpu::MemoryHints::MemoryUsage
     ));
+}
+
+#[test]
+fn only_a_wrong_call_is_a_bug() {
+    let validation = |description: &str| wgpu::Error::Validation {
+        source: "source".into(),
+        description: description.to_owned(),
+    };
+    assert_eq!(
+        UncapturedError::of(&wgpu::Error::OutOfMemory {
+            source: "source".into()
+        }),
+        UncapturedError::OutOfMemory
+    );
+    assert_eq!(
+        UncapturedError::of(&validation("In Surface::configure: gone")),
+        UncapturedError::Surface
+    );
+    assert_eq!(
+        UncapturedError::of(&validation("In Device::create_buffer: too large")),
+        UncapturedError::Bug
+    );
+}
+
+#[test]
+fn an_error_of_every_frame_is_logged_once() {
+    let log = UncapturedErrorLog::default();
+    assert!(log.is_new("0"));
+    assert!(!log.is_new("0"));
+    for error in 1..LOGGED_ERRORS {
+        assert!(log.is_new(&error.to_string()));
+    }
+    assert!(!log.is_new("one more"));
 }
