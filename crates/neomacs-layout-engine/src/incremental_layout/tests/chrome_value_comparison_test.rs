@@ -1,4 +1,6 @@
-use super::super::{MAX_DEPTH, NODE_BUDGET, NotPlain, PlainEncoder, PropertyScope, tag};
+use super::super::{
+    MAX_DEPTH, NODE_BUDGET, NotPlain, PlainEncoder, PropertyScope, display_is_plain_data, tag,
+};
 use super::*;
 use neovm_core::buffer::{CharLen, CharPos0};
 use neovm_core::emacs_core::emacs_char::{EmacsChar, MAX_5_BYTE_CHAR};
@@ -338,7 +340,7 @@ impl CoreEqualityEncoder {
                 self.reference_value(name, depth + 1)?;
                 match scope {
                     PropertyScope::Root => {
-                        if name == display && !value.is_nil() {
+                        if name == display && !display_is_plain_data(value) {
                             return Err(NotPlain);
                         }
                         if name_only.contains(&name) {
@@ -422,6 +424,10 @@ fn chrome_captured_memo_keys_preserve_recursive_property_encoding_and_admission(
         Value::list(vec![
             Value::symbol("display"),
             Value::list(vec![Value::symbol("space")]),
+        ]),
+        Value::list(vec![
+            Value::symbol("display"),
+            Value::list(vec![Value::symbol("when"), Value::T, Value::string("on")]),
         ]),
         Value::list(vec![Value::symbol("help-echo"), detached_marker()]),
         Value::list(vec![face, detached_marker()]),

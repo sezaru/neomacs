@@ -301,14 +301,66 @@ fn a_changed_help_echo_is_presented_from_this_evaluation() {
 }
 
 #[test]
-fn a_mode_line_with_a_display_property_is_never_memoized() {
+fn a_mode_line_with_icons_and_an_aligned_part_comes_from_the_memo() {
+    let _memo = MemoGuard::set(ChromeMemoMode::On);
+    let mut frame = MemoFrame::new(30, 10);
+    frame
+        .eval
+        .eval_str(
+            r##"(set (make-local-variable 'mode-line-format)
+                 '((:propertize "i" display (raise -0.2)) "%b" neo-modified
+                   (:propertize " " display #("s" 0 1 (face bold display (raise 0.0))))
+                   (:propertize " " display (space :align-to (- right 4))) "end"))"##,
+        )
+        .expect("mode line");
+    let edit = "(progn (insert \"x\") (set-buffer-modified-p t))";
+    frame.step(edit);
+    for _ in 0..2 {
+        assert_eq!(frame.step(edit).chrome_memo_hits, 1);
+    }
+    let changed = frame.step("(progn (setq neo-modified \"*\") (set-buffer-modified-p t))");
+    assert_eq!(changed.chrome_memo_hits, 0);
+    assert!(changed.relaid_chrome_rows > 0, "{changed:?}");
+}
+
+#[test]
+fn a_position_query_measures_an_unchanged_mode_line_from_the_memo() {
+    let _memo = MemoGuard::set(ChromeMemoMode::On);
+    let mut frame = MemoFrame::new(30, 10);
+    frame.step("(progn (insert \"x\") (set-buffer-modified-p t))");
+    frame.eval.eval_str("(insert \"y\")").expect("edit");
+    let evals = frame.eval.eval_str("neo-evals").unwrap();
+    let scope = neovm_core::window::WindowLayoutQueryScope::Position {
+        target: neovm_core::buffer::LispCharPos1::from_one_based_usize(SOURCE_LINE.len() * 12),
+    };
+    crate::incremental_layout::chrome_memo::take_chrome_memo_hits();
+    let query = frame
+        .engine
+        .query_window_layout(&mut frame.eval, frame.frame_id, frame.window, scope)
+        .expect("query");
+    assert_eq!(
+        crate::incremental_layout::chrome_memo::take_chrome_memo_hits(),
+        1,
+        "the measurement"
+    );
+    assert_ne!(frame.eval.eval_str("neo-evals").unwrap(), evals);
+    let fresh = crate::font::metrics::test_catalog::layout_engine()
+        .query_window_layout(&mut frame.eval, frame.frame_id, frame.window, scope)
+        .expect("query");
+    let (query, fresh) = (query.geometry().unwrap(), fresh.geometry().unwrap());
+    assert_eq!(query.mode_line_height, fresh.mode_line_height);
+    assert_eq!(query.regions, fresh.regions);
+}
+
+#[test]
+fn a_mode_line_with_a_conditional_display_is_never_memoized() {
     let _memo = MemoGuard::set(ChromeMemoMode::On);
     let mut frame = MemoFrame::new(30, 10);
     frame
         .eval
         .eval_str(
             r#"(set (make-local-variable 'mode-line-format)
-                 '("-" (:propertize " " display (space :align-to 20)) "%b"))"#,
+                 '("-" (:propertize " " display (when t . (space :align-to 20))) "%b"))"#,
         )
         .expect("mode line");
     for _ in 0..3 {

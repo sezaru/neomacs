@@ -115,11 +115,14 @@ fn mouse_target_properties_are_fingerprinted_by_name_only() {
 }
 
 #[test]
-fn a_display_property_or_an_opaque_value_refuses_the_memo() {
+fn a_conditional_display_or_an_opaque_value_refuses_the_memo() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     for refused in [
-        // A display spec can read variables and evaluate `(when ...)`.
-        r#"(propertize "x" 'display '(space :align-to 10))"#,
+        r#"(propertize "x" 'display '(when some-variable . (raise 0.1)))"#,
+        r#"(propertize "x" 'display '((raise 0.1) (when t . (space :width 2))))"#,
+        r#"(propertize "x" 'display '((margin left-margin) "text"))"#,
+        r#"(propertize "x" 'display '(left-fringe right-arrow))"#,
+        r#"(propertize "x" 'display '(height (lambda () 2)))"#,
         r#"(propertize "x" 'face (make-marker))"#,
         r#"(propertize "x" 'mouse-face (lambda () 'highlight))"#,
     ] {
@@ -128,6 +131,59 @@ fn a_display_property_or_an_opaque_value_refuses_the_memo() {
     assert!(
         fingerprint(&mut eval, r#"(propertize "x" 'display nil)"#).is_some(),
         "a nil display property displays the text"
+    );
+}
+
+#[test]
+fn a_display_value_that_settles_what_it_shows_is_part_of_the_fingerprint() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let mut seen = Vec::new();
+    for form in [
+        "(raise 0.1)",
+        "(raise 0.2)",
+        "(height 1.2)",
+        "((raise 0.1) (height 1.2))",
+        "[(raise 0.1) (height 1.3)]",
+        "(min-width (5))",
+        "(space :width 3)",
+        "(space :align-to (- (+ right right-fringe right-margin) 12))",
+        "(space :align-to (- (+ right right-fringe right-margin) 13))",
+        r#"(image :type pbm :data "P1\n1 2\n1\n1\n" :foreground "red" :ascent center)"#,
+        r#"(image :type pbm :data "P1\n1 2\n1\n1\n" :foreground "blue" :ascent center)"#,
+        r#""y""#,
+        r##"#("y" 0 1 (face bold display (raise 0.1)))"##,
+        r##"#("y" 0 1 (face italic display (raise 0.1)))"##,
+        r##"#("y" 0 1 (face italic display (raise 0.2)))"##,
+        r##"((raise 0.1) #("y" 0 1 (face italic display "z")))"##,
+    ] {
+        let form = format!(r#"(propertize "x" 'display '{form})"#);
+        let first = fingerprint(&mut eval, &form).unwrap_or_else(|| panic!("{form}"));
+        assert_eq!(Some(&first), fingerprint(&mut eval, &form).as_ref());
+        assert!(!seen.contains(&first), "{form} equals an earlier value");
+        seen.push(first);
+    }
+}
+
+#[test]
+fn a_string_that_shows_more_than_its_value_tells_is_refused() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    for form in [
+        r##"#("y" 0 1 (display (when t . "z")))"##,
+        r##"#("y" 0 1 (display (height (lambda (size) size))))"##,
+        r##"#("y" 0 1 (category some-category))"##,
+        r##"#("y" 0 1 (display ((margin left-margin) "z")))"##,
+    ] {
+        let form = format!(r#"(propertize "x" 'display '{form})"#);
+        assert_eq!(fingerprint(&mut eval, &form), None, "{form}");
+    }
+    assert_eq!(
+        fingerprint(
+            &mut eval,
+            r#"(let ((s (copy-sequence "y")))
+                 (put-text-property 0 1 'display s s)
+                 (propertize "x" 'display s))"#,
+        ),
+        None
     );
 }
 

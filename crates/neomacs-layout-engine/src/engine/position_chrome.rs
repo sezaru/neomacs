@@ -84,6 +84,7 @@ struct ChromeMeasureContext<'a> {
     builder: &'a mut DisplayOutputBuilder,
     pass_records: &'a mut crate::pass_records::PassRecords,
     captured_chrome: &'a mut crate::display_status_line::CapturedChromeOutputs,
+    memo: Option<&'a crate::incremental_layout::chrome_memo::ChromeMemo>,
 }
 
 impl MeasuredPositionChrome {
@@ -102,6 +103,7 @@ impl MeasuredPositionChrome {
             builder,
             pass_records,
             captured_chrome,
+            memo,
         } = ctx;
         let window = neovm_core::window::WindowId(params.window_id as u64);
         let buffer = neovm_core::buffer::BufferId(params.buffer_id);
@@ -183,7 +185,10 @@ impl MeasuredPositionChrome {
         let request = plan.render_request(
             params,
             layout_box,
-            2,
+            memo.and_then(|memo| {
+                memo.row_index(crate::display_row::measured_state::WindowChromeKind::ModeLine)
+            })
+            .unwrap_or(2),
             geometry.reserve_terminal_right_border_col,
             DisplayRowFallbackMetrics::from_window_defaults(params),
             &name,
@@ -203,7 +208,7 @@ impl MeasuredPositionChrome {
             &mut emitter,
             evaluator,
             services,
-            None,
+            memo,
             crate::display_status_line::WindowChromeEvalMode::ReplayOrCapture {
                 captured: captured_chrome,
             },
@@ -539,6 +544,12 @@ impl<'run> UnmeasuredQueryRun<'run> {
             .frame_face_arenas
             .get(&frame)
             .filter(|arena| arena.face_epoch() == face_epoch);
+        // The same mode line has the same height.
+        let shown = DisplayWindowId::new(inputs.window.window_id);
+        let memo = (self.engine.retained_frame == Some(frame)
+            && !self.engine.window_must_probe_timed_out_image(frame, shown))
+        .then(|| self.engine.retained_chrome_memo(&inputs.window))
+        .flatten();
         let measured = MeasuredPositionChrome::measure(
             self.evaluator,
             frame,
@@ -552,6 +563,7 @@ impl<'run> UnmeasuredQueryRun<'run> {
                 builder: &mut self.engine.chrome_measure_builder,
                 pass_records: &mut self.engine.pass_records,
                 captured_chrome: &mut self.lisp_ledger.captured_chrome_outputs,
+                memo: memo.as_ref(),
             },
         );
         // An invalid-face diagnostic from an earlier row survives a later

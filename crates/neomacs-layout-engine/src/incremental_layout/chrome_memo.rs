@@ -15,9 +15,10 @@
 //! (bounds, active face, fallback metrics, tab policy, the face, character
 //! table and media revisions). No Lisp `Value` is kept: symbols, fixnums and
 //! floats are immediates, strings are copied, and anything else -- a marker,
-//! a closure, a char-table -- makes the row unmemoizable. A `display`
-//! property also does: a display spec can read variables and evaluate
-//! `(when ...)` conditions that no fingerprint of the string sees.
+//! a closure, a char-table -- makes the row unmemoizable. So does a `display`
+//! property whose effect its value does not settle, such as a `(when ...)`
+//! condition; an icon that is raised, a space that aligns the text behind it,
+//! an image and a string of such things do not depend on anything else.
 //!
 //! Mouse targets are never memoized. A hit publishes the fresh string's
 //! sources, so `help-echo`, `local-map` and `keymap` come from this frame's
@@ -44,11 +45,15 @@ pub(crate) use source_projection::{
 };
 use value_comparison::{CapturedMemoKey, MemoKeyScope};
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::glyph_matrix::{GlyphRow, MatrixRow};
 use neomacs_display_protocol::types::Rect;
+use neovm_core::emacs_core::display_spec::{
+    DisplayPropertySpecs, DisplaySpecKind, display_spec_kind,
+};
 use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
 use neovm_core::emacs_core::value::{Value, ValueKind, VecLikeType};
 use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
@@ -391,6 +396,72 @@ pub(crate) fn encode_symbol_values<'a>(
     Some(encoder.finish())
 }
 
+/// Whether what a `display` value shows is a function of the value and of the
+/// other inputs of the row.
+fn display_is_plain_data(value: Value) -> bool {
+    display_is_plain_data_in(value, 0)
+}
+
+fn display_is_plain_data_in(value: Value, strings: u32) -> bool {
+    let specs = DisplayPropertySpecs::of(value);
+    let mut plain = true;
+    specs.for_each(|spec| {
+        plain = match display_spec_kind(spec, specs.eval) {
+            DisplaySpecKind::Space
+            | DisplaySpecKind::Image
+            | DisplaySpecKind::Raise
+            | DisplaySpecKind::SpaceWidth
+            | DisplaySpecKind::MinWidth
+            | DisplaySpecKind::Slice
+            | DisplaySpecKind::KeywordPlist
+            | DisplaySpecKind::Other => true,
+            DisplaySpecKind::Height => {
+                let rest = spec.cons_cdr();
+                rest.is_cons() && rest.cons_car().as_number_f64().is_some()
+            }
+            DisplaySpecKind::Text => text_is_plain_data(spec, strings),
+            DisplaySpecKind::When
+            | DisplaySpecKind::Margin
+            | DisplaySpecKind::LeftFringe
+            | DisplaySpecKind::RightFringe
+            | DisplaySpecKind::Xwidget
+            | DisplaySpecKind::Media(_) => false,
+        };
+        if plain {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    });
+    plain
+}
+
+/// Whether a string shown by a `display` value, `strings` deep, is plain data.
+/// The properties behind a `category` of it are not part of the comparison.
+fn text_is_plain_data(value: Value, strings: u32) -> bool {
+    const MAX_STRINGS: u32 = 4;
+    let Some(string) = value.as_lisp_string().filter(|_| strings < MAX_STRINGS) else {
+        return false;
+    };
+    let display = Value::symbol(&crate::fixed_symbols::DISPLAY);
+    let category = Value::symbol(&crate::fixed_symbols::CATEGORY);
+    let intervals = string.intervals();
+    intervals.is_empty()
+        || intervals
+            .object_interval_plist_runs_for_char_len(neovm_core::buffer::CharLen::new(
+                string.schars(),
+            ))
+            .into_iter()
+            .all(|run| {
+                run.plist().entries().all(|(name, value)| {
+                    name.bits() != category.bits()
+                        && (name.bits() != display.bits()
+                            || value
+                                .is_none_or(|value| display_is_plain_data_in(value, strings + 1)))
+                })
+            })
+}
+
 /// Encoding gave up: the value is not plain data, or too large.
 #[derive(Debug)]
 struct NotPlain;
@@ -402,8 +473,9 @@ const MAX_DEPTH: u32 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PropertyScope {
-    /// The formatted chrome string: `display` refuses the memo, and the
-    /// three mouse-target properties are fingerprinted by name.
+    /// The formatted chrome string: a `display` value that is not plain data
+    /// refuses the memo, and the three mouse-target properties are
+    /// fingerprinted by name.
     Root,
     /// A string inside a property value: encoded whole.
     Nested,
@@ -545,7 +617,7 @@ impl PlainEncoder {
                 self.value(name.original(), depth + 1)?;
                 match scope {
                     PropertyScope::Root => {
-                        if name.equivalent(&display) && !value.is_nil() {
+                        if name.equivalent(&display) && !display_is_plain_data(*value) {
                             return Err(NotPlain);
                         }
                         if name_only.iter().any(|key| key.equivalent(name)) {
@@ -588,6 +660,15 @@ impl ChromeMemo {
     /// Every row the memo may install (their face ids must be admitted).
     pub(crate) fn rows(&self) -> impl Iterator<Item = &GlyphRow> {
         self.chrome.rows.iter().map(|(_, row)| row.as_ref())
+    }
+
+    /// The matrix row that holds the row of this kind.
+    pub(crate) fn row_index(&self, kind: WindowChromeKind) -> Option<usize> {
+        let role = chrome_row_role(kind);
+        self.chrome
+            .rows
+            .iter()
+            .find_map(|(index, row)| (row.role == role).then_some(*index))
     }
 
     /// Why `fingerprint` misses, for the diagnostics.

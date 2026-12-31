@@ -435,7 +435,7 @@ fn resolved_pending_extent_owes_no_second_walk() {
         "a decoded-but-not-uploaded slot is never synchronously resolved again"
     );
     // Steady frame after chrome convergence: forcing a header walk must cost
-    // exactly ONE walk and ONE lookup, with zero image-resolve retries.
+    // exactly ONE walk and no lookup, with zero image-resolve retries.
     let win = selected_window(&eval, frame_id);
     let before = lookups.load(Ordering::Acquire);
     eval.eval_str("(force-mode-line-update t)")
@@ -448,8 +448,8 @@ fn resolved_pending_extent_owes_no_second_walk() {
     );
     assert_eq!(
         lookups.load(Ordering::Acquire) - before,
-        1,
-        "a resolved pending extent must consult the image catalog once per steady redisplay"
+        0,
+        "an equal header takes over its row without looking its image up"
     );
     assert_eq!(calls.load(Ordering::Acquire), 0);
 }
@@ -475,8 +475,8 @@ fn header_svg_982_callgrind_twenty_redisplays(
     }
     assert_eq!(
         lookups.load(Ordering::Acquire) - start_lookups,
-        20,
-        "twenty steady header-SVG redisplays must perform exactly 20 image lookups"
+        0,
+        "an equal header takes over its row without looking its image up"
     );
 }
 
