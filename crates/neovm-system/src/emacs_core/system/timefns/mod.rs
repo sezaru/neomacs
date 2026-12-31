@@ -587,21 +587,18 @@ fn parse_zone_rule(zone: &Value) -> Result<ZoneRule, Flow> {
                 .expect("ValueKind::String must carry LispString payload"),
         )),
         ValueKind::Cons => {
-            let items = list_to_vec(zone).ok_or_else(|| invalid_time_zone_spec(zone))?;
-            if items.len() != 2 {
-                return Err(invalid_time_zone_spec(zone));
-            }
-            let Some(offset) = items[0].as_int() else {
+            let rest = zone.cons_cdr();
+            let (Some(offset), true) = (zone.cons_car().as_fixnum(), rest.is_cons()) else {
                 return Err(invalid_time_zone_spec(zone));
             };
-            let name = match items[1].kind() {
-                ValueKind::String => items[1]
-                    .as_lisp_string()
-                    .map(|ls| neovm_value::emacs_char::to_utf8_lossy(ls.as_bytes()))
-                    .expect("ValueKind::String must carry LispString payload"),
-                ValueKind::Symbol(id) => resolve_sym(id).to_owned(),
-                _ => return Err(invalid_time_zone_spec(zone)),
+            let name = rest.cons_car();
+            let Some(name) = name.as_lisp_string() else {
+                return Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("stringp"), name],
+                ));
             };
+            let name = neovm_value::emacs_char::to_utf8_lossy(name.as_bytes());
             Ok(ZoneRule::FixedNamedOffset(offset, name))
         }
         _ => Err(invalid_time_zone_spec(zone)),
@@ -1009,6 +1006,10 @@ pub(crate) fn builtin_current_time_zone_in_context(
     };
 
     let rule = effective_zone_rule(args.get(1))?;
+    // The year overflows a C int only beyond 2**55 seconds.
+    if tm.secs.unsigned_abs() >= 1 << 55 {
+        decode_time_for_zone(&rule, tm.secs)?;
+    }
 
     let (offset, abbreviation) = zone_rule_to_offset_name(&rule, tm.secs);
     let name = decode_zone_abbreviation(eval, &abbreviation)?;

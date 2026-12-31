@@ -142,6 +142,10 @@ mod sqlite_tests_text_columns_test_rs;
 
 #[path = "emacs_core/system/timefns/tests/timefns_test.rs"]
 mod timefns_tests_timefns_test_rs;
+#[cfg(test)]
+#[path = "emacs_core/system/timefns/tests/zone_rule_test.rs"]
+mod timefns_tests_zone_rule_test_rs;
+
 #[path = "emacs_core/system/timer/tests/timer_test.rs"]
 mod timer_tests_timer_test_rs;
 
