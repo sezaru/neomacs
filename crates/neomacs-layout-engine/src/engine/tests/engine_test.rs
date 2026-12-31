@@ -188,6 +188,8 @@ mod cut_off_last_row_test;
 mod display_line_numbers_scroll_perf_test;
 #[path = "far_position_test.rs"]
 mod far_position_test;
+#[path = "kept_rows_test.rs"]
+mod kept_rows_test;
 #[path = "fontified_scroll_test.rs"]
 mod fontified_scroll_test;
 #[path = "fontset_context_test.rs"]

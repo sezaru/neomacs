@@ -11,6 +11,7 @@ use neovm_core::window::display::WindowDisplayContextExt;
 mod cursor_geometry_log;
 mod diagnostic_knobs;
 mod far_position;
+mod kept_rows;
 mod leaf_cursor_checkpoint;
 mod plain_rows;
 mod window_input_ownership;
@@ -1750,6 +1751,7 @@ pub(crate) struct FrameFontScope<'e> {
 /// Evidence that the caller runs inside a [`FrameFontScope`].  Only the scope
 /// mints it, so the per-frame bodies that require it cannot be reached with
 /// another frame's font access.
+#[derive(Clone, Copy)]
 pub(crate) struct InFrameFontScope(());
 
 impl FrameFontScope<'_> {
@@ -1883,6 +1885,10 @@ pub struct LayoutEngine {
     plain_row_hits: usize,
     #[cfg(test)]
     plain_rows_off: bool,
+    #[cfg(test)]
+    kept_rows_off: bool,
+    #[cfg(test)]
+    kept_rows_hits: usize,
     #[cfg(test)]
     far_position_hits: usize,
     /// Last accepted layout per window, used by cursor, scroll, and edit
@@ -3884,6 +3890,10 @@ impl LayoutEngine {
             #[cfg(test)]
             plain_rows_off: false,
             #[cfg(test)]
+            kept_rows_off: false,
+            #[cfg(test)]
+            kept_rows_hits: 0,
+            #[cfg(test)]
             far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
             retained_composition_advances: rustc_hash::FxHashMap::default(),
@@ -4003,6 +4013,10 @@ impl LayoutEngine {
             plain_row_hits: 0,
             #[cfg(test)]
             plain_rows_off: false,
+            #[cfg(test)]
+            kept_rows_off: false,
+            #[cfg(test)]
+            kept_rows_hits: 0,
             #[cfg(test)]
             far_position_hits: 0,
             retained_window_matrices: rustc_hash::FxHashMap::default(),
@@ -9758,6 +9772,22 @@ impl LayoutEngine {
             }
             if let Some(query) =
                 self.query_published_gui_rows(evaluator, frame_id, window_id, scope)
+            {
+                self.query_body_cache_state = QueryBodyCacheState::Reused;
+                return Ok(query);
+            }
+            if matches!(
+                prefix_policy,
+                retained_rows_query::PartialDirtyTextExtentPolicy::AllowPrefixReuse
+            ) && let neovm_core::window::WindowLayoutQueryScope::PixelsGeometryUntil {
+                start,
+                height,
+                stop_after,
+                ..
+            } = scope
+                && let Some(query) = self.query_rows_around_kept(
+                    in_scope, evaluator, frame_id, window_id, policy, start, height, stop_after,
+                )?
             {
                 self.query_body_cache_state = QueryBodyCacheState::Reused;
                 return Ok(query);

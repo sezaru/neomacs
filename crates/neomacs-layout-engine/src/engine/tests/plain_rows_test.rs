@@ -50,7 +50,7 @@ fn face(rng: &mut Lcg) -> String {
 }
 
 /// Lines that wrap, some of which fill their last row.
-fn wrapping_source(rng: &mut Lcg, lines: usize) -> String {
+pub(super) fn wrapping_source(rng: &mut Lcg, lines: usize) -> String {
     (0..lines)
         .map(|_| {
             let chars = [3, 40, 97, 98, 99, 100, 196, 300, 900][rng.below(9)];
@@ -88,7 +88,7 @@ fn source(rng: &mut Lcg, lines: usize, plain: bool) -> String {
     text
 }
 
-fn rows(rows: &[DisplayRowSnapshot]) -> Vec<String> {
+pub(super) fn rows(rows: &[DisplayRowSnapshot]) -> Vec<String> {
     rows.iter()
         .map(|row| {
             format!(
@@ -114,7 +114,7 @@ fn rows(rows: &[DisplayRowSnapshot]) -> Vec<String> {
         .collect()
 }
 
-fn assert_same(
+pub(super) fn assert_same(
     measured: Vec<String>,
     expected: Vec<String>,
     context: &str,
@@ -178,7 +178,7 @@ impl Session {
         Self::with_text(rng, seed, text, setup)
     }
 
-    fn with_text(rng: Lcg, seed: u64, text: String, setup: &str) -> Self {
+    pub(super) fn with_text(rng: Lcg, seed: u64, text: String, setup: &str) -> Self {
         let (mut eval, frame, buffer, _) = incr_editing_frame(&text, 800, 600);
         realize_test_gui_frame(&mut eval, frame);
         install_test_gnu_line_number_face_inheritance(&mut eval);

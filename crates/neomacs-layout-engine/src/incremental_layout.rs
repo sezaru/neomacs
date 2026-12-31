@@ -1575,7 +1575,7 @@ impl EditReplayPositions {
         }
     }
     #[inline]
-    fn start(self) -> i64 {
+    pub(crate) fn start(self) -> i64 {
         self.span_start
     }
     #[inline]
