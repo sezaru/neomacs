@@ -100,3 +100,35 @@ fn sort_capture_direct_numeric_lessp_takes_the_numeric_path() {
     };
     assert_eq!(subr, builtin);
 }
+
+#[test]
+fn sort_with_compiled_predicates_and_keys_matches_gnu() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((less (byte-compile (lambda (a b) (< (car a) (car b)))))
+                  (optional (byte-compile (lambda (a b &optional c &rest d)
+                                            (and (null c) (null d) (< (car a) (car b))))))
+                  (items (mapcar (lambda (n) (cons (mod (* n 7) 5) n)) (number-sequence 0 7))))
+             (list (sort items :lessp less)
+                   (sort items :lessp less :reverse t)
+                   (equal (sort items :key (byte-compile (lambda (a) (car a))))
+                          (sort items :lessp optional))
+                   (append (sort (vconcat items) :lessp less
+                                 :key (byte-compile (lambda (a) (list (- (cdr a))))))
+                           nil)
+                   (condition-case err
+                       (sort items (byte-compile (lambda (a) a)))
+                     (error (list (car err) (length err))))
+                   (condition-case err
+                       (sort items (byte-compile (lambda (a _b) (signal 'quit (list (cdr a))))))
+                     (quit err))
+                   (catch 'found
+                     (sort items (byte-compile
+                                  (lambda (a b)
+                                    (when (= (car a) 3) (throw 'found (cdr a)))
+                                    (< (car a) (car b))))))))"#
+        ),
+        "OK (((0 . 0) (0 . 5) (1 . 3) (2 . 1) (2 . 6) (3 . 4) (4 . 2) (4 . 7)) ((4 . 2) (4 . 7) (3 . 4) (2 . 1) (2 . 6) (1 . 3) (0 . 0) (0 . 5)) t ((4 . 7) (2 . 6) (0 . 5) (3 . 4) (1 . 3) (4 . 2) (2 . 1) (0 . 0)) (wrong-number-of-arguments 3) (quit 1) 4)"
+    );
+}

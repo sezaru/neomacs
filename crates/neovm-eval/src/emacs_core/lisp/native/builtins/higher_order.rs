@@ -1180,6 +1180,10 @@ impl SortRuntime for super::eval::Context {
         resolve_sort_function(self, key)
     }
     fn call_sort_function1(&mut self, function: Value, arg: Value) -> Result<Value, Flow> {
+        #[cfg(feature = "jit")]
+        if function.is_bytecode() {
+            return self.apply1_bytecode::<true>(function, arg);
+        }
         let mut args = LispArgVec::new();
         args.push(arg);
         self.apply(function, args)
@@ -1191,6 +1195,10 @@ impl SortRuntime for super::eval::Context {
         arg0: Value,
         arg1: Value,
     ) -> Result<Value, Flow> {
+        #[cfg(feature = "jit")]
+        if function.is_bytecode() {
+            return self.apply2_bytecode(function, arg0, arg1);
+        }
         let mut args = LispArgVec::new();
         args.push(arg0);
         args.push(arg1);
