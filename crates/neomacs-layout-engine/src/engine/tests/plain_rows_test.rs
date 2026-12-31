@@ -641,6 +641,39 @@ fn rows_of_other_lines_match_the_full_layout() {
 }
 
 #[test]
+fn a_string_beside_the_text_keeps_the_height_of_an_empty_last_line() {
+    for property in [
+        "'before-string (propertize \"o\" 'display '((margin right-margin) \"now\"))",
+        "'after-string (propertize \"o\" 'display '((margin left-margin) \"now\"))",
+        "'after-string (propertize \" \" 'display '(left-fringe question-mark))",
+    ] {
+        let setup = format!(
+            "(progn (set-window-margins nil 2 9)
+                    (overlay-put (make-overlay (point-max) (point-max)) {property}))"
+        );
+        let mut session = Session::with_text(Lcg(1), 1, "one\ntwo\n".to_owned(), &setup);
+        session.engine.plain_rows_off = true;
+        let window = session
+            .eval
+            .frame_manager()
+            .get(session.frame)
+            .expect("frame")
+            .selected_window;
+        let scope = WindowLayoutQueryScope::RowGeometry {
+            start: LispCharPos1::new(5),
+            count: NonZeroUsize::new(2).expect("nonzero"),
+        };
+        let query = session
+            .engine
+            .query_window_layout(&mut session.eval, session.frame, window, scope)
+            .expect("row query");
+        let rows = &query.geometry().expect("laid out rows").rows;
+        assert_eq!(rows.len(), 2, "{property}");
+        assert_eq!(rows[1].height, rows[0].height, "{property}");
+    }
+}
+
+#[test]
 fn rows_at_the_end_of_the_text_match_the_full_layout() {
     let at_end = [
         "'before-string (propertize \"o\" 'display '((margin right-margin) \"now\"))",

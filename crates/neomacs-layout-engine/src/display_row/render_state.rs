@@ -462,6 +462,8 @@ impl CurrentTextRowRenderOutcome {
     }
 
     /// Apply authoritative newline metrics even for the default height policy.
+    /// A string shown beside the text puts nothing on the row, which keeps its
+    /// default height.
     pub(crate) fn include_vertical_metrics(&self, geometry: &mut DisplayRowGeometryState) {
         if let Some(metrics) = self.resolved_row_metrics {
             geometry.replace_current_row_metrics(metrics.height_px(), metrics.ascent_px());
@@ -471,7 +473,7 @@ impl CurrentTextRowRenderOutcome {
                 if row_break.line_height != DisplayLineHeightPolicy::Default
         ) {
             geometry.replace_current_row_metrics(self.row_height_px, self.row_ascent_px);
-        } else {
+        } else if self.row_height_px > 0.0 || !self.source_slots.is_empty() {
             geometry.include_glyph_vertical_metrics(self.row_height_px, self.row_ascent_px);
         }
     }
