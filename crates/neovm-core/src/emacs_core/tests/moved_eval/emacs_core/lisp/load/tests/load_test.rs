@@ -253,6 +253,54 @@ fn runtime_load_path_without_empty_element_appends_defaults() {
 }
 
 #[test]
+fn the_start_finds_no_directory_twice_in_load_path() {
+    crate::test_utils::init_test_tracing();
+    let temp = tempdir().expect("tempdir");
+    let lisp_dir = temp.path().join("lisp");
+    let own = temp.path().join("own");
+    for dir in [&lisp_dir.join("vc"), &lisp_dir.join("org"), &own] {
+        std::fs::create_dir_all(dir).expect("create dir");
+    }
+    let names = |dirs: &[PathBuf]| {
+        dirs.iter()
+            .map(|dir| crate::emacs_core::fileio::host_path_to_lisp_file_name_string(dir))
+            .collect::<Vec<_>>()
+    };
+    let all = [
+        lisp_dir.join("org"),
+        lisp_dir.clone(),
+        lisp_dir.join("vc"),
+        lisp_dir.join("org"),
+        own.clone(),
+        lisp_dir.join("vc"),
+    ];
+    let mut eval = crate::emacs_core::eval_hook_installers::new_context();
+    let left = |eval: &mut Context| {
+        eval.set_variable(
+            "load-path",
+            Value::list(names(&all).into_iter().map(Value::string).collect()),
+        );
+        leave_subdirectories_to_startup(eval);
+        let value = eval
+            .builtin_var_value_by_name("load-path")
+            .expect("load-path");
+        load_path_entry_strings(&list_to_vec(&value).expect("list"))
+    };
+
+    assert_eq!(left(&mut eval), names(&all));
+    std::fs::write(lisp_dir.join("subdirs.el"), "").expect("write subdirs.el");
+    assert_eq!(
+        left(&mut eval),
+        names(&[
+            lisp_dir.join("org"),
+            lisp_dir.clone(),
+            own.clone(),
+            lisp_dir.join("vc"),
+        ])
+    );
+}
+
+#[test]
 fn site_lisp_directories_lead_the_default_load_path() {
     crate::test_utils::init_test_tracing();
     // GNU `init_lread` prepends the site-lisp directories to the default

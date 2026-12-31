@@ -6971,6 +6971,46 @@ fn default_load_path_entries(lisp_dir: &Path, site_lisp: &[PathBuf]) -> Vec<Valu
     entries
 }
 
+/// Take the subdirectories that a `subdirs.el` names out of `load-path`.
+///
+/// `normal-top-level` loads the `subdirs.el` of every directory of the list,
+/// which puts them behind that directory; they must not be there already.
+/// Without that file, as in a tree that is being built, they stay.
+pub fn leave_subdirectories_to_startup(eval: &mut super::eval::Context) {
+    let Some(entries) = eval
+        .builtin_var_value_by_name("load-path")
+        .and_then(|value| neovm_value::value::list_to_vec(&value))
+    else {
+        return;
+    };
+    let mut kept = Vec::with_capacity(entries.len());
+    let mut supplied: Vec<Vec<u8>> = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.as_lisp_string() else {
+            supplied.clear();
+            kept.push(entry);
+            continue;
+        };
+        if supplied.iter().any(|known| known == name.as_bytes()) {
+            continue;
+        }
+        supplied.clear();
+        if neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf(name)
+            .join("subdirs.el")
+            .is_file()
+        {
+            supplied.extend(
+                BOOTSTRAP_LOAD_PATH_SUBDIRS
+                    .iter()
+                    .filter(|subdirectory| !subdirectory.is_empty())
+                    .map(|subdirectory| [name.as_bytes(), b"/", subdirectory.as_bytes()].concat()),
+            );
+        }
+        kept.push(entry);
+    }
+    eval.set_variable("load-path", Value::list(kept));
+}
+
 /// GNU's C-level `no_site_lisp` global (`src/emacs.c:2126`), which
 /// `init_lread` consults before prepending the site-lisp directories
 /// (`src/lread.c:5514`).  Neomacs' core never parses argv, so the frontend

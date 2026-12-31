@@ -9081,6 +9081,13 @@ fn bootstrap_gui_startup_terminal(eval: &mut Context) -> FrameId {
 }
 
 fn configure_gnu_startup_state(eval: &mut Context, frame_id: FrameId, startup: &StartupOptions) {
+    if eval
+        .builtin_var_value_by_name("top-level")
+        .filter(|form| form.is_cons())
+        .is_some_and(|form| form.cons_car().as_bare_symbol_name() == Some("normal-top-level"))
+    {
+        neovm_core::emacs_core::load::leave_subdirectories_to_startup(eval);
+    }
     // Doom and similar configs deliberately raise `gc-cons-threshold` during
     // startup. Keep the measured arena-fragmentation ceiling active through
     // GNU's complete `normal-top-level`; startup.el clears this private flag
