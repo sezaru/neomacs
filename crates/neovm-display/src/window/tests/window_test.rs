@@ -3156,6 +3156,25 @@ fn width_only_frame_resize_preserves_expanded_minibuffer_height() {
 }
 
 #[test]
+fn bars_take_their_lines_from_a_minibuffer_that_fills_the_frame() {
+    crate::test_utils::init_test_tracing();
+    for (mini_lines, tab_bar_lines, mini, root) in
+        [(11, 2, 11.0, 16.0), (26, 2, 26.0, 1.0), (28, 2, 1.0, 26.0)]
+    {
+        let mut frames = expanded_mini_frame_for_resize_control();
+        let frame = frames.selected_frame_mut().expect("frame");
+        frame.displays_chrome = true;
+        frame.shrink_mini_window();
+        frame.grow_mini_window_with_max_lines(mini_lines - 1, 28.0);
+        frame.set_parameter(Value::symbol("tab-bar-lines"), Value::fixnum(tab_bar_lines));
+        frame.sync_tab_bar_height_from_parameters();
+        let leaf = frame.minibuffer_leaf.as_ref().expect("mini");
+        assert_eq!(leaf.bounds().height, mini);
+        assert_eq!(frame.root_window().bounds().height, root);
+    }
+}
+
+#[test]
 fn same_size_frame_refresh_preserves_expanded_minibuffer_height() {
     crate::test_utils::init_test_tracing();
     let mut frames = expanded_mini_frame_for_resize_control();

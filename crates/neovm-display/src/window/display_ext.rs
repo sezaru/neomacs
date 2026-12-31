@@ -701,6 +701,7 @@ impl DisplayFrameExt for Frame {
         // Invariant (GNU `adjust_frame_size`, `src/frame.c:1014-1026`):
         // geometry sync invalidates published display state only when window
         // geometry actually changes.
+        shrink_mini_window_that_fills_the_frame(self);
         let root_bounds = self.window_text_area_bounds();
         if window_area_geometry_matches(self, root_bounds) {
             return;
@@ -4294,6 +4295,60 @@ fn expected_tty_root_top_line(frame: &Frame, root_bounds: Rect) -> Option<i64> {
         .then(|| (root_bounds.y / frame.char_height.max(1.0)).round() as i64)
 }
 
+/// The height of the mini-window with one line of text. The rest of its
+/// height is what its current matrix published.
+fn one_line_mini_window_height(frame: &Frame) -> Option<f32> {
+    let mini = frame.minibuffer_leaf.as_ref()?;
+    let nontext = frame.redisplay_snapshot(mini.id()).map_or(0.0, |snapshot| {
+        if snapshot.regions_materialized {
+            (snapshot.regions.outer.height - snapshot.regions.text_body.height).max(0.0)
+        } else {
+            (snapshot.tab_line_height.max(0)
+                + snapshot.header_line_height.max(0)
+                + snapshot.mode_line_height.max(0)) as f32
+        }
+    });
+    Some(frame.char_height.max(1.0) + nontext)
+}
+
+/// How many windows stand above one another in WINDOW at most.
+fn stacked_windows(tree: &WindowTree, window: WindowId) -> usize {
+    let Some(node) = tree.find(window) else {
+        return 0;
+    };
+    let children = node
+        .children()
+        .iter()
+        .map(|&child| stacked_windows(tree, child));
+    match node {
+        Window::Leaf { .. } => 1,
+        Window::Internal {
+            direction: SplitDirection::Vertical,
+            ..
+        } => children.sum(),
+        Window::Internal { .. } => children.max().unwrap_or(0),
+    }
+}
+
+/// Give the lines of a grown mini-window back when the bars above the windows
+/// leave less than a line for one of the others. The next redisplay grows it
+/// again as far as they allow, as after GNU `resize_frame_windows`.
+fn shrink_mini_window_that_fills_the_frame(frame: &mut Frame) {
+    let area = frame.window_area_bounds_with_chrome(frame.displays_chrome);
+    let Some(one_line) = one_line_mini_window_height(frame) else {
+        return;
+    };
+    let others = stacked_windows(&frame.tree, frame.tree.root_id());
+    let room = area.height - others as f32 * frame.char_height.max(1.0);
+    if let Some(mini) = frame.minibuffer_leaf.as_mut()
+        && mini.bounds().height > one_line.max(room)
+    {
+        let mut bounds = *mini.bounds();
+        bounds.height = one_line;
+        mini.set_bounds(bounds);
+    }
+}
+
 fn window_area_geometry_matches(frame: &Frame, root_bounds: Rect) -> bool {
     let step = AxisStepPx::from_cell_size(frame.char_width, frame.char_height);
     if !window_subtree_bounds_match_with_step(&frame.tree, frame.tree.root_id(), root_bounds, step)
@@ -4445,25 +4500,9 @@ impl FramePixelwiseResizePlan {
         let native_size_changed = horizontal_geometry_changed || vertical_geometry_changed;
         // GNU resize_frame_windows resets the ordinary minibuffer's text
         // body to one line on a vertical frame resize, before redisplay
-        // regrows it through window.el's root minimum policy. Preserve the
-        // nontext geometry published by its current matrix.
+        // regrows it through window.el's root minimum policy.
         let resized_mini_height = vertical_geometry_changed
-            .then(|| {
-                frame.minibuffer_leaf.as_ref().map(|mini| {
-                    let nontext = frame.redisplay_snapshot(mini.id()).map_or(0.0, |snapshot| {
-                        if snapshot.regions_materialized {
-                            (snapshot.regions.outer.height - snapshot.regions.text_body.height)
-                                .max(0.0)
-                        } else {
-                            (snapshot.tab_line_height.max(0)
-                                + snapshot.header_line_height.max(0)
-                                + snapshot.mode_line_height.max(0))
-                                as f32
-                        }
-                    });
-                    frame.char_height.max(1.0) + nontext
-                })
-            })
+            .then(|| one_line_mini_window_height(frame))
             .flatten();
 
         let area_bounds = frame.window_area_bounds_for_size(width, height, frame.displays_chrome);
