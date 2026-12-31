@@ -896,9 +896,9 @@ pub fn builtin_compare_buffer_substrings(
     eval: &mut super::eval::Context,
     args: &[Value],
 ) -> EvalResult {
-    let case_fold = dynamic_or_global_symbol_value(eval, "case-fold-search")
-        .map(|value| !value.is_nil())
-        .unwrap_or(true);
+    let case_fold = eval
+        .builtin_var_value(symbol_id!("case-fold-search"))
+        .is_none_or(|value| !value.is_nil());
     // GNU includes the standard equivalence classes (sigma/final sigma,
     // micro sign) through the current buffer's canonical case table.
     let canon = if case_fold {
