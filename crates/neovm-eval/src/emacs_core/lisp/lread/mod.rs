@@ -1061,11 +1061,9 @@ pub(crate) fn builtin_locate_file(eval: &mut super::eval::Context, args: &[Value
     expect_min_args("locate-file", &args, 2)?;
     expect_max_args("locate-file", &args, 4)?;
     let filename = expect_lisp_string(&args[0])?;
-    let path = parse_path_argument(&args[1])?;
-    let suffixes = if args.len() > 2 {
-        parse_suffixes_argument(&args[2])?
-    } else {
-        Vec::new()
+    let suffixes = parse_suffixes_argument(args.get(2).copied().unwrap_or(Value::NIL))?;
+    let (Some(path), Some(suffixes)) = (parse_path_argument(args[1]), suffixes) else {
+        return Ok(Value::NIL);
     };
     let predicate = match args.get(3).copied() {
         Some(predicate) => Some(normalize_locate_file_public_predicate(eval, predicate)?),
@@ -1092,13 +1090,15 @@ pub(crate) fn builtin_locate_file(eval: &mut super::eval::Context, args: &[Value
 pub fn builtin_locate_file_internal(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_min_args("locate-file-internal", &args, 2)?;
     expect_max_args("locate-file-internal", &args, 4)?;
-    let filename = expect_lisp_string(&args[0])?.clone();
-    let path = parse_path_argument(&args[1])?;
-    // GNU Emacs: SUFFIXES is optional (nil when omitted)
-    let suffixes = if args.len() > 2 {
-        parse_suffixes_argument(&args[2])?
-    } else {
-        Vec::new()
+    let filename = args[0].as_lisp_string().cloned().ok_or_else(|| {
+        signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("stringp"), args[0]],
+        )
+    })?;
+    let suffixes = parse_suffixes_argument(args.get(2).copied().unwrap_or(Value::NIL))?;
+    let (Some(path), Some(suffixes)) = (parse_path_argument(args[1]), suffixes) else {
+        return Ok(Value::NIL);
     };
     let mut roots = crate::emacs_core::eval::data::file_coding::FileCodingRoots::enter(eval);
     roots.root_slice(args);
@@ -1120,47 +1120,57 @@ pub fn builtin_locate_file_internal(eval: &mut super::eval::Context, args: &[Val
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-fn expect_list(value: &Value) -> Result<Vec<Value>, Flow> {
-    list_to_vec(value).ok_or_else(|| {
-        signal(
-            LispCondition::WrongTypeArgument,
-            vec![Value::symbol("listp"), *value],
-        )
+/// The elements of a list that may be circular or have a dotted end, each at
+/// least once: GNU's `FOR_EACH_TAIL_SAFE`.
+fn elements_of_any_list(value: Value) -> Vec<Value> {
+    let mut elements = Vec::new();
+    let (mut tail, mut mark, mut limit) = (value, value, 2);
+    while tail.is_cons() {
+        elements.push(tail.cons_car());
+        tail = tail.cons_cdr();
+        if tail == mark {
+            break;
+        }
+        if elements.len() == limit {
+            (mark, limit) = (tail, limit * 2);
+        }
+    }
+    elements
+}
+
+/// The directories of PATH; none when PATH is neither a list nor nil, which
+/// finds no file.
+fn parse_path_argument(path: Value) -> Option<Vec<LispString>> {
+    (path.is_nil() || path.is_cons()).then(|| {
+        elements_of_any_list(path)
+            .into_iter()
+            .map(|entry| match entry.as_lisp_string() {
+                Some(directory) => directory.clone(),
+                None if entry.is_nil() => LispString::from_unibyte(b".".to_vec()),
+                None => LispString::from_unibyte(b"/".to_vec()),
+            })
+            .collect()
     })
 }
 
-fn parse_path_argument(value: &Value) -> Result<Vec<LispString>, Flow> {
-    let mut path = Vec::new();
-    let Some(entries) = list_to_vec(value) else {
-        return Ok(path);
-    };
-    for entry in entries {
-        match entry.kind() {
-            ValueKind::Nil => path.push(LispString::from_unibyte(b".".to_vec())),
-            ValueKind::String => path.push(entry.as_lisp_string().expect("checked string").clone()),
-            _ => {}
-        }
+/// The suffixes to try; none when SUFFIXES is neither a list nor nil, which
+/// finds no file.
+fn parse_suffixes_argument(suffixes: Value) -> Result<Option<Vec<LispString>>, Flow> {
+    if !suffixes.is_nil() && !suffixes.is_cons() {
+        return Ok(None);
     }
-    Ok(path)
-}
-
-fn parse_suffixes_argument(value: &Value) -> Result<Vec<LispString>, Flow> {
-    let mut suffixes = Vec::new();
-    for entry in expect_list(value)? {
-        match entry.kind() {
-            ValueKind::Nil => suffixes.push(LispString::from_unibyte(Vec::new())),
-            ValueKind::String => {
-                suffixes.push(entry.as_lisp_string().expect("checked string").clone())
-            }
-            _other => {
-                return Err(signal(
+    elements_of_any_list(suffixes)
+        .into_iter()
+        .map(|entry| {
+            entry.as_lisp_string().cloned().ok_or_else(|| {
+                signal(
                     LispCondition::WrongTypeArgument,
                     vec![Value::symbol("stringp"), entry],
-                ));
-            }
-        }
-    }
-    Ok(suffixes)
+                )
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -1286,7 +1296,10 @@ fn candidate_matches_openp(
     predicate: Option<&Value>,
     candidate: &LispString,
 ) -> Result<bool, Flow> {
-    if let Some(mask) = predicate.and_then(|value| value.as_fixnum()) {
+    if let Some(mask) = predicate
+        .and_then(|value| value.as_fixnum())
+        .filter(|mask| *mask >= 0)
+    {
         let path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, candidate)?;
         return Ok(integer_access_predicate_matches(&path, mask));
     }
