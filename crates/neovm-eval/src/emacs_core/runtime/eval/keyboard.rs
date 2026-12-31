@@ -8043,6 +8043,12 @@ impl crate::emacs_core::eval::Context {
                     self.request_quit_from_keyboard_input();
                 }
                 let emacs_event = self.translate_fresh_character_event(raw_event);
+                if emacs_event.is_bare_symbol() {
+                    crate::emacs_core::builtins::symbols::builtin_internal_event_symbol_parse_modifiers(
+                        self,
+                        &[emacs_event],
+                    )?;
+                }
                 self.store_kbd_macro_char(emacs_event);
                 Ok(ReadCharInputOutcome::Event(emacs_event))
             }

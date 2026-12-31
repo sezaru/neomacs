@@ -976,6 +976,10 @@ pub trait KeyboardInputRuntime {
     /// from the input (src/keyboard.c:3388-3420): the event to return in
     /// its place.
     fn read_char_help_form(&mut self, event: Value) -> Result<Value, Flow>;
+    /// The character EVENT stands for, or `None`.
+    fn character_of_event(&self, event: Value) -> Option<i64> {
+        event.as_fixnum()
+    }
     fn symbol_value_or_nil(&self, name: &str) -> Value;
 }
 
@@ -1048,6 +1052,32 @@ impl KeyboardInputRuntime for super::eval::Context {
 
     fn read_char_help_form(&mut self, event: Value) -> Result<Value, Flow> {
         super::eval::Context::read_char_help_form(self, event)
+    }
+
+    /// GNU `read_filtered_event`: a key such as `return` or `M-kp-7` counts
+    /// as the character of its base plus its modifier bits.
+    fn character_of_event(&self, event: Value) -> Option<i64> {
+        if let Some(character) = event.as_fixnum() {
+            return Some(character);
+        }
+        let obarray = self.obarray();
+        let base_and_modifiers = obarray.get_property_id(
+            event.as_symbol_id(SymbolMode::Bare)?,
+            intern("event-symbol-element-mask"),
+        )?;
+        if !base_and_modifiers.is_cons() || !base_and_modifiers.cons_cdr().is_cons() {
+            return None;
+        }
+        let modifiers = base_and_modifiers.cons_cdr().cons_car().as_fixnum()?;
+        let character = obarray
+            .get_property_id(
+                base_and_modifiers
+                    .cons_car()
+                    .as_symbol_id(SymbolMode::Bare)?,
+                intern("ascii-character"),
+            )?
+            .as_fixnum()?;
+        Some(character | modifiers)
     }
 
     fn symbol_value_or_nil(&self, name: &str) -> Value {

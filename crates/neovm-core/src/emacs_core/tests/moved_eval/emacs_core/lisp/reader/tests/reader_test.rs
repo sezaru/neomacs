@@ -4736,6 +4736,78 @@ fn read_char_signals_error_on_non_character_event() {
     );
 }
 
+fn context_with_key_characters() -> Context {
+    let mut ev = crate::test_utils::new_context();
+    for (key, character) in [
+        ("return", 13),
+        ("tab", 9),
+        ("backspace", 127),
+        ("escape", 27),
+        ("kp-7", 55),
+    ] {
+        ev.obarray_mut()
+            .put_property(key, "ascii-character", Value::fixnum(character))
+            .unwrap();
+    }
+    ev
+}
+
+#[test]
+fn a_key_with_a_character_is_that_character_for_read_char() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = context_with_key_characters();
+    for (key, character) in [
+        ("return", 13),
+        ("tab", 9),
+        ("backspace", 127),
+        ("escape", 27),
+        ("kp-7", 55),
+        ("S-tab", 9),
+        ("C-return", 13 | (1 << 26)),
+        ("M-kp-7", 55 | (1 << 27)),
+        ("M-escape", 27 | (1 << 27)),
+    ] {
+        let key = Value::symbol(key);
+        crate::emacs_core::builtins::symbols::builtin_internal_event_symbol_parse_modifiers(
+            &mut ev,
+            &[key],
+        )
+        .unwrap();
+        for (reader, expected) in [
+            (
+                builtin_read_char as fn(&mut Context, &[Value]) -> EvalResult,
+                Value::fixnum(character),
+            ),
+            (builtin_read_char_exclusive, Value::fixnum(character)),
+            (builtin_read_event, key),
+        ] {
+            ev.obarray_mut()
+                .set_symbol_value("unread-command-events", Value::list(vec![key]));
+            let read = reader(&mut ev, &[Value::NIL, Value::NIL, Value::fixnum(0)]).unwrap();
+            assert_eq!(read, expected);
+        }
+    }
+}
+
+#[test]
+fn read_char_exclusive_takes_a_pressed_key_with_a_character() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = context_with_key_characters();
+    let tx = HostInputPublisher::install(&mut ev);
+    for key in [
+        crate::keyboard::NamedKey::Home,
+        crate::keyboard::NamedKey::Return,
+    ] {
+        tx.send(crate::keyboard::InputEvent::key_press(
+            crate::keyboard::KeyEvent::named_with_mods(key, crate::keyboard::Modifiers::ctrl()),
+        ))
+        .expect("queue the key");
+    }
+
+    let read = builtin_read_char_exclusive(&mut ev, &[]).unwrap();
+    assert_eq!(read, Value::fixnum(13 | (1 << 26)));
+}
+
 #[test]
 fn read_char_non_character_truncates_unread_tail_to_offending_event() {
     crate::test_utils::init_test_tracing();
