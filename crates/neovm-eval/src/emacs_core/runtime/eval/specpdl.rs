@@ -2011,6 +2011,16 @@ impl Context {
     #[inline(never)]
     #[doc(hidden)]
     pub fn unbind_popped_with_recovery(&mut self) -> Result<(), Flow> {
+        #[cfg(feature = "jit")]
+        if let Some(&SpecBinding::UnwindProtect {
+            forms,
+            lexenv,
+            eval_depth,
+        }) = self.specpdl.last()
+            && forms.is_bytecode()
+        {
+            return self.unbind_bytecode_cleanup(forms, lexenv, eval_depth);
+        }
         let Some(recovery) = self.specpdl.last().cloned() else {
             return Ok(());
         };
@@ -2026,6 +2036,40 @@ impl Context {
         // panic recovery replays native storage without evaluating Lisp.
         in_flight.finish();
         result
+    }
+
+    /// Run the byte-code cleanup of the `unwind-protect` on top of the stack.
+    ///
+    /// The entry becomes a `LexicalEnv` one while the cleanup runs: a GC then
+    /// traces the caller's environment, a Rust panic puts it back, and an
+    /// error in the cleanup cannot run the cleanup again. The function is
+    /// rooted by its own backtrace frame.
+    #[cfg(feature = "jit")]
+    fn unbind_bytecode_cleanup(
+        &mut self,
+        cleanup: Value,
+        lexenv: Value,
+        eval_depth: Option<std::num::NonZeroUsize>,
+    ) -> Result<(), Flow> {
+        let index = self.specpdl.len() - 1;
+        let saved_lexenv = std::mem::replace(&mut self.lexenv, lexenv);
+        self.specpdl[index] = SpecBinding::LexicalEnv {
+            old_lexenv: saved_lexenv,
+        };
+        let result = {
+            let mut guard = UnwindCleanupGuard::enter(self, eval_depth);
+            guard
+                .context()
+                .with_redisplay_lisp_reentry(|ctx| ctx.apply0_bytecode(cleanup))
+        };
+        self.lexenv = saved_lexenv;
+        if self.specpdl.len() == index + 1 {
+            self.specpdl.pop();
+        } else {
+            // A blocked worker keeps the entries of its cleanup.
+            self.specpdl[index] = SpecBinding::Nop;
+        }
+        result.map(drop)
     }
 
     // Inlined into the unbind loop, which is where base `unbind_to_result`

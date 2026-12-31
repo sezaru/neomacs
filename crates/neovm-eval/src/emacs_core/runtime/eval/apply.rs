@@ -2787,6 +2787,15 @@ impl Context {
         if self.named_bytecode_cell(function).is_some() {
             return self.apply_named_bytecode(function, &args);
         }
+        #[cfg(feature = "jit")]
+        if function.is_bytecode() {
+            match *args {
+                [] => return self.apply0_bytecode(function),
+                [arg0] => return self.apply1_bytecode::<true>(function, arg0),
+                [arg0, arg1] => return self.apply2_bytecode(function, arg0, arg1),
+                _ => {}
+            }
+        }
         self.apply_internal(function, args, true)
     }
 
@@ -4585,6 +4594,14 @@ impl Context {
         let Some(function) = self.named_bytecode_cell(designator) else {
             return self.funcall_general_untraced(designator, LispArgVec::from_slice(args));
         };
+        #[cfg(feature = "jit")]
+        if args.is_empty() {
+            let saved_roots = save_scratch_gc_roots();
+            push_scratch_gc_root(function);
+            let result = self.execute_bytecode_call_0(function);
+            restore_scratch_gc_roots(saved_roots);
+            return result;
+        }
         let bc_data = function.get_bytecode_data().unwrap();
         #[cfg(feature = "jit")]
         if let [arg0] = *args {
@@ -4933,6 +4950,85 @@ impl Context {
         let mut args = LispArgVec::new();
         args.push(arg0);
         self.execute_bytecode_call_dispatched(bc_data, args, func_value)
+    }
+
+    /// As [`Self::apply1_bytecode`], for a function called without arguments.
+    #[cfg(feature = "jit")]
+    #[doc(hidden)]
+    pub fn apply0_bytecode(&mut self, function: Value) -> EvalResult {
+        if !self.attention_clear(super::AttentionMask::CALLBACK_ENTRY) {
+            self.apply1_bytecode_entry_slow(function)?;
+        }
+        self.enter_interpreted_eval_depth()?;
+        let bt_count = self.specpdl.len();
+        self.push_backtrace_frame(function, &[]);
+        let result = {
+            if self.gc_safe_point_exact_should_collect()
+                && let Err(flow) = self.gc_collect_from_current_roots_flow()
+            {
+                self.depth -= 1;
+                return self.finish_traced_call(bt_count, Err(flow));
+            }
+            let entered = match self.take_debug_on_call_arm(DebugOnCallCode::Funcall) {
+                Some(arm) => self.do_debug_on_call(arm),
+                None => Ok(()),
+            };
+            match entered {
+                Err(flow) => Err(flow),
+                Ok(())
+                    if self.depth < STACK_GROWTH_PROBE_START_DEPTH
+                        || !self.depth.is_multiple_of(STACK_GROWTH_PROBE_INTERVAL) =>
+                {
+                    self.execute_bytecode_call_0(function)
+                }
+                Ok(()) => self.maybe_grow_eval_stack(|ctx| ctx.execute_bytecode_call_0(function)),
+            }
+        };
+        self.depth -= 1;
+        self.finish_traced_call(bt_count, result)
+    }
+
+    /// The caller's backtrace frame roots FUNCTION. An armed leaf is entered
+    /// at once; everything else takes the general call.
+    #[cfg(feature = "jit")]
+    #[doc(hidden)]
+    pub fn execute_bytecode_call_0(&mut self, function: Value) -> EvalResult {
+        use crate::emacs_core::jit::cache;
+        // Fetched after the safe point: it may materialize a dump stub.
+        let bc_data = function
+            .get_bytecode_data()
+            .expect("a selected bytecode callback");
+        if !function.bytecode_constants_mutated()
+            && !self.legacy_jit_withdrawn()
+            && let Some((leaf, nonrest, has_rest)) = cache::armed_leaf_for_stack_call(bc_data, 0)
+        {
+            crate::emacs_core::jit::stats::record_dispatch(true);
+            let ctx_ptr = self as *mut Context;
+            let saved_roots = save_scratch_gc_roots();
+            // Every optional and rest parameter is nil.
+            let bits: smallvec::SmallVec<[i64; 8]> =
+                smallvec::smallvec![Value::NIL.bits() as i64; nonrest + usize::from(has_rest)];
+            // SAFETY: `ctx_ptr` is the live `Context`, `leaf` is pinned by the
+            // cache, and `bits` holds one word per parameter.
+            let native =
+                unsafe { cache::run_armed_leaf(ctx_ptr, bc_data, function, leaf, bits.as_ptr()) };
+            match native {
+                Ok(Some(bits)) => {
+                    // SAFETY: the leaf returned a tagged word.
+                    return Ok(unsafe { Value::from_bits(bits) });
+                }
+                Ok(None) => {
+                    crate::emacs_core::jit::note_seam_interp_fallback();
+                    let mut vm = super::super::bytecode::Vm::from_context(self);
+                    return vm.execute_with_func_value(bc_data, LispArgVec::new(), function);
+                }
+                Err(flow) => {
+                    restore_failed_callback_roots(saved_roots);
+                    return Err(flow);
+                }
+            }
+        }
+        self.execute_bytecode_call(bc_data, LispArgVec::new(), function)
     }
 
     /// A direct bytecode callback with two arguments, using `apply_internal`'s
