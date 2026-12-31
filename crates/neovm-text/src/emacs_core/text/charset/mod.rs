@@ -26,6 +26,9 @@ mod prepared_mule;
 pub mod prepared_mule;
 pub(crate) use prepared_mule::EmacsMuleEncoder;
 
+mod code_table;
+pub(crate) use code_table::CodeTable;
+
 #[cfg(test)]
 mod allocator_tests;
 #[cfg(test)]
@@ -97,8 +100,8 @@ fn parse_hex_range(value: &str) -> Option<(i64, i64)> {
 
 fn parse_charset_map_file(path: &Path, info: &CharsetInfo) -> Option<CharsetMapData> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut code_to_char = rustc_hash::FxHashMap::default();
-    let mut char_to_code = rustc_hash::FxHashMap::default();
+    let mut code_to_char = CodeTable::default();
+    let mut char_to_code = CodeTable::default();
 
     for line in text.lines() {
         let line = line.trim();
@@ -162,9 +165,13 @@ fn parse_charset_map_file(path: &Path, info: &CharsetInfo) -> Option<CharsetMapD
             };
             let ch = from_char + offset;
             code_to_char.insert(code, ch);
-            char_to_code.entry(ch).or_insert(code);
+            if char_to_code.get(ch).is_none() {
+                char_to_code.insert(ch, code);
+            }
         }
     }
+    code_to_char.shrink_to_fit();
+    char_to_code.shrink_to_fit();
 
     Some(CharsetMapData {
         code_to_char,
@@ -288,11 +295,8 @@ pub enum CharsetMethodSnapshot {
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[derive(Clone, Debug)]
 struct CharsetMapData {
-    // Keyed by code point and character code -- small integers, hashed once
-    // per decoded or encoded character. SipHash's mixing is for adversarial
-    // keys; these are dense and internal.
-    pub(crate) code_to_char: rustc_hash::FxHashMap<i64, i64>,
-    pub(crate) char_to_code: rustc_hash::FxHashMap<i64, i64>,
+    pub(crate) code_to_char: CodeTable,
+    pub(crate) char_to_code: CodeTable,
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -2028,8 +2032,8 @@ impl CharsetRegistry {
         }
         if info.unified_p
             && let Some(unify_map) = charset_value_text(&info.unify_map)
-            && let Some(decoded) = load_charset_map(&unify_map, info)
-                .and_then(|map| map.code_to_char.get(&code_point).copied())
+            && let Some(decoded) =
+                load_charset_map(&unify_map, info).and_then(|map| map.code_to_char.get(code_point))
         {
             return Some(decoded);
         }
@@ -2037,8 +2041,9 @@ impl CharsetRegistry {
             CharsetMethod::Offset(offset) => {
                 charset_code_point_to_index(info, code_point).map(|index| index + offset)
             }
-            CharsetMethod::Map(map_name) => load_charset_map(map_name, info)
-                .and_then(|map| map.code_to_char.get(&code_point).copied()),
+            CharsetMethod::Map(map_name) => {
+                load_charset_map(map_name, info).and_then(|map| map.code_to_char.get(code_point))
+            }
             CharsetMethod::Subset(subset) => {
                 let parent_code = code_point - subset.offset;
                 if parent_code < subset.parent_min_code || parent_code > subset.parent_max_code {
@@ -2076,8 +2081,8 @@ impl CharsetRegistry {
     fn encode_char_info(&self, info: &CharsetInfo, ch: i64) -> Option<i64> {
         if info.unified_p
             && let Some(unify_map) = charset_value_text(&info.unify_map)
-            && let Some(encoded) = load_charset_map(&unify_map, info)
-                .and_then(|map| map.char_to_code.get(&ch).copied())
+            && let Some(encoded) =
+                load_charset_map(&unify_map, info).and_then(|map| map.char_to_code.get(ch))
         {
             return Some(encoded);
         }
@@ -2094,7 +2099,7 @@ impl CharsetRegistry {
                 }
             }
             CharsetMethod::Map(map_name) => {
-                load_charset_map(map_name, info).and_then(|map| map.char_to_code.get(&ch).copied())
+                load_charset_map(map_name, info).and_then(|map| map.char_to_code.get(ch))
             }
             CharsetMethod::Subset(subset) => {
                 let parent_code = self.encode_char(subset.parent, ch)?;
@@ -2365,8 +2370,8 @@ pub fn charset_target_ranges(name: &str) -> Option<Vec<(u32, u32)>> {
             CharsetMethod::Map(ref map_name) => {
                 let values = load_charset_map(map_name, info)?
                     .code_to_char
-                    .values()
-                    .filter_map(|ch| u32::try_from(*ch).ok())
+                    .iter()
+                    .map(|(_, ch)| ch)
                     .collect();
                 coalesce_u32_ranges(values)
             }
@@ -2416,23 +2421,12 @@ fn offset_unified_ranges(info: &CharsetInfo, from_code: i64, to_code: i64) -> Ve
     };
 
     let partial = from_code > info.min_code || to_code < info.max_code;
-    let values = if partial {
-        map.char_to_code
-            .iter()
-            .filter_map(|(ch, code)| {
-                if *code >= from_code && *code <= to_code {
-                    u32::try_from(*ch).ok()
-                } else {
-                    None
-                }
-            })
-            .collect()
-    } else {
-        map.char_to_code
-            .keys()
-            .filter_map(|ch| u32::try_from(*ch).ok())
-            .collect()
-    };
+    let values = map
+        .char_to_code
+        .iter()
+        .filter(|&(_, code)| !partial || (from_code..=to_code).contains(&i64::from(code)))
+        .map(|(ch, _)| ch)
+        .collect();
     coalesce_u32_ranges(values).unwrap_or_default()
 }
 
@@ -2479,13 +2473,8 @@ pub fn map_charset_char_ranges(
                 let values = load_charset_map(map_name, info)?
                     .code_to_char
                     .iter()
-                    .filter_map(|(code, ch)| {
-                        if *code >= from && *code <= to {
-                            u32::try_from(*ch).ok()
-                        } else {
-                            None
-                        }
-                    })
+                    .filter(|&(code, _)| (from..=to).contains(&i64::from(code)))
+                    .map(|(_, ch)| ch)
                     .collect();
                 Some(coalesce_u32_ranges(values).unwrap_or_default())
             }
@@ -2736,7 +2725,7 @@ impl CharsetDecoder {
                 } else if code < fast.min_code || code > fast.max_code {
                     return None;
                 } else {
-                    fast.map.code_to_char.get(&code).copied()?
+                    fast.map.code_to_char.get(code)?
                 }
             }
             None => charset_decode_char(self.name, code)?,

@@ -182,9 +182,16 @@ pub fn charset_map_data(
     code_to_char: rustc_hash::FxHashMap<i64, i64>,
     char_to_code: rustc_hash::FxHashMap<i64, i64>,
 ) -> CharsetMapData {
+    let table = |entries: rustc_hash::FxHashMap<i64, i64>| {
+        let mut table = crate::emacs_core::charset::CodeTable::default();
+        for (key, value) in entries {
+            table.insert(key, value);
+        }
+        table
+    };
     CharsetMapData {
-        code_to_char,
-        char_to_code,
+        code_to_char: table(code_to_char),
+        char_to_code: table(char_to_code),
     }
 }
 

@@ -73,7 +73,7 @@ impl CharsetEncoder {
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn encode_char(&self, ch: i64) -> Option<i64> {
         match &self.kind {
-            CharsetEncoderKind::Map(map) => map.as_ref()?.char_to_code.get(&ch).copied(),
+            CharsetEncoderKind::Map(map) => map.as_ref()?.char_to_code.get(ch),
             #[cfg(any(test, feature = "test-support"))]
             CharsetEncoderKind::Registry(name) => charset_encode_char(*name, ch),
             CharsetEncoderKind::Member(identity) => {
