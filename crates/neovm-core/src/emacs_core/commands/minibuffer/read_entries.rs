@@ -1224,20 +1224,10 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
         acquire_minibuffer_in_state(shared, entry_permit.minibuffer_depth());
     let minibuf_id = minibuffer.buffer();
 
-    let active_window_state = activate_minibuffer_window(shared, minibuf_id, entry_permit.level());
-    match shared.native_unwind_action_mut(buffer_unwind) {
-        Some(crate::emacs_core::eval::NativeUnwindAction::MinibufferBuffer { state }) => {
-            state.set_saved(active_window_state);
-        }
-        other => debug_assert!(false, "minibuffer buffer unwind disappeared: {other:?}"),
-    }
-    if active_window_state.is_none() {
-        let _ = shared.select_current_buffer(minibuf_id, crate::emacs_core::eval::BufferRecording::Recorded);
-    }
     let session_unwind = MinibufferSessionUnwind::new(
         minibuf_id,
         depth_before_entry,
-        active_window_state,
+        None,
         saved_buffer_id,
         saved_current_prefix_arg,
         saved_minibuffer_history_variable,
@@ -1250,10 +1240,19 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
             state: Box::new(session_unwind),
         },
     );
-    crate::emacs_core::frame::sync_gui_frame_focus_redirects(shared)?;
-    if let Some(active_window_state) = active_window_state {
-        record_active_minibuffer_selection(shared, active_window_state, minibuf_id)?;
-    }
+    let entry_level = entry_permit.level();
+    shared.minibuffers_mut().enter_with_permit(
+        entry_permit,
+        minibuffer,
+        command_loop_level,
+        &prompt,
+        initial_input.as_ref(),
+        history_spec.history_name,
+    );
+
+    // GNU `read_minibuf` turns the mode on before the mini-window shows the
+    // buffer: its hooks see the caller's window selected.
+    let _ = shared.select_current_buffer(minibuf_id, crate::emacs_core::eval::BufferRecording::Recorded);
     shared.store_variable_by_name("minibuffer-history-variable", history_spec.variable_value);
     shared.store_variable_by_name("minibuffer-history-position", history_spec.position);
     run_minibuffer_mode_if_bound(shared, "minibuffer-mode")?;
@@ -1263,6 +1262,36 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
         ambient_directory,
     );
 
+    // GNU `read_minibuf` (minibuf.c:822-823) resets ` *Minibuf-0*`, the
+    // buffer every inactive mini-window shows, with
+    // `set_minibuffer_mode (empty_minibuf, 0)` on each read, before the
+    // mini-window leaves it.
+    if let Some(empty_minibuffer) = shared
+        .edit
+        .buffers
+        .minibuffer_at(crate::buffer::MinibufferDepth::new(0))
+        .map(|minibuffer| minibuffer.buffer())
+    {
+        set_inactive_minibuffer_mode(shared, empty_minibuffer)?;
+    }
+
+    let active_window_state = activate_minibuffer_window(shared, minibuf_id, entry_level);
+    match shared.native_unwind_action_mut(buffer_unwind) {
+        Some(crate::emacs_core::eval::NativeUnwindAction::MinibufferBuffer { state }) => {
+            state.set_saved(active_window_state);
+        }
+        other => debug_assert!(false, "minibuffer buffer unwind disappeared: {other:?}"),
+    }
+    match shared.native_unwind_action_mut(session_token) {
+        Some(crate::emacs_core::eval::NativeUnwindAction::MinibufferSession { state }) => {
+            state.active_window_state = active_window_state;
+        }
+        other => debug_assert!(false, "minibuffer unwind action disappeared: {other:?}"),
+    }
+    crate::emacs_core::frame::sync_gui_frame_focus_redirects(shared)?;
+    if let Some(active_window_state) = active_window_state {
+        record_active_minibuffer_selection(shared, active_window_state, minibuf_id)?;
+    }
     let prompt_properties = shared.builtin_var_value_by_name("minibuffer-prompt-properties")
         .unwrap_or(Value::NIL);
     let mini_source_before = shared.edit.buffers.get(minibuf_id).map(|buffer| {
@@ -1296,29 +1325,6 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
             .selected_frame()
             .map(|frame| frame.selected_window)
     );
-
-    shared.minibuffers_mut().enter_with_permit(
-        entry_permit,
-        minibuffer,
-        command_loop_level,
-        &prompt,
-        initial_input.as_ref(),
-        history_spec.history_name,
-    );
-
-    // GNU `read_minibuf` (minibuf.c:822-823) resets ` *Minibuf-0*`, the
-    // buffer every inactive mini-window shows, with
-    // `set_minibuffer_mode (empty_minibuf, 0)` on each read.  It runs once
-    // the new level is entered, so `(minibuffer-depth)` there is the new
-    // depth, as in GNU.
-    if let Some(empty_minibuffer) = shared
-        .edit
-        .buffers
-        .minibuffer_at(crate::buffer::MinibufferDepth::new(0))
-        .map(|minibuffer| minibuffer.buffer())
-    {
-        set_inactive_minibuffer_mode(shared, empty_minibuffer)?;
-    }
 
     // GNU `read_minibuf' clears the echo area HERE -- `clear_message (1, 1)'
     // at src/minibuf.c:894, after the prompt and any initial input are in the

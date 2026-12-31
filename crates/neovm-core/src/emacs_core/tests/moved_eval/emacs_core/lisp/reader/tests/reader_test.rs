@@ -1764,6 +1764,58 @@ fn read_from_minibuffer_restores_calling_frame_after_frame_switch() {
 }
 
 #[test]
+fn the_minibuffer_mode_starts_before_the_minibuffer_is_shown() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let tx = HostInputPublisher::install(&mut ev);
+    tx.send(crate::keyboard::InputEvent::key_press(
+        crate::keyboard::KeyEvent::char(' '),
+    ))
+    .expect("queue minibuffer exit key");
+    let result = ev
+        .eval_str(
+            r##"(let* ((map (make-sparse-keymap))
+                       (seen nil)
+                       (note (lambda (hook)
+                               (push (list hook (minibuffer-depth) (buffer-name)
+                                           (eq (selected-window) (minibuffer-window))
+                                           (buffer-name (window-buffer (minibuffer-window))))
+                                     seen)))
+                       (fail nil)
+                       (minibuffer-mode-hook
+                        (list (lambda ()
+                                (funcall note 'mode)
+                                (when fail (error "No mode")))))
+                       (minibuffer-inactive-mode-hook (list (lambda () (funcall note 'inactive))))
+                       (minibuffer-setup-hook (list (lambda () (funcall note 'setup))))
+                       (minibuffer-exit-hook (list (lambda () (funcall note 'exit)))))
+                   (define-key map " " #'exit-minibuffer)
+                   (push (read-from-minibuffer "P: " "in" map) seen)
+                   (setq fail t)
+                   (push (condition-case error (read-from-minibuffer "P: " "in" map)
+                           (error (cadr error)))
+                         seen)
+                   (nreverse seen))"##,
+        )
+        .expect("both reads end");
+    assert_eq!(
+        format!("{result}"),
+        concat!(
+            r#"((mode 1 " *Minibuf-1*" nil " *Minibuf-0*")"#,
+            r#" (inactive 1 " *Minibuf-0*" nil " *Minibuf-0*")"#,
+            r#" (setup 1 " *Minibuf-1*" t " *Minibuf-1*")"#,
+            r#" (exit 1 " *Minibuf-1*" t " *Minibuf-1*")"#,
+            r#" (inactive 0 " *Minibuf-1*" t " *Minibuf-1*")"#,
+            r#" "in""#,
+            r#" (mode 1 " *Minibuf-1*" nil " *Minibuf-0*")"#,
+            r#" (exit 1 " *Minibuf-1*" nil " *Minibuf-0*")"#,
+            r#" (inactive 0 " *Minibuf-1*" nil " *Minibuf-0*")"#,
+            r#" "No mode")"#,
+        )
+    );
+}
+
+#[test]
 fn undo_in_a_minibuffer_leaves_the_prompt_and_the_initial_input() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::runtime_startup_context();
