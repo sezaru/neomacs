@@ -24,6 +24,7 @@ pub use composition_ring::CompositionRing;
 mod content;
 mod cursor_effects;
 mod cursor_presentation;
+mod decorations;
 mod deform;
 mod draw;
 mod dynamic_buffer;

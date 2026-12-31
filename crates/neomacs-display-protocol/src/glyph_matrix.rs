@@ -2507,6 +2507,25 @@ struct GridRowWalkEnd {
     row_height: f32,
 }
 
+/// Height and ascent of an image or another box that isn't text.
+fn media_extents(glyph: &Glyph, row_height: f32) -> (f32, f32) {
+    if glyph.pixel_height > 0.0 {
+        (glyph.pixel_height, glyph.pixel_ascent)
+    } else {
+        (row_height, row_height)
+    }
+}
+
+fn row_ascent_or(row: &GlyphRow, font_ascent: f32, row_height: f32) -> f32 {
+    if row.ascent_px > 0.0 {
+        row.ascent_px
+    } else if font_ascent > 0.0 {
+        font_ascent.min(row_height)
+    } else {
+        row_height
+    }
+}
+
 fn intersect_rects(a: Rect, b: Rect) -> Rect {
     let left = a.x.max(b.x);
     let top = a.y.max(b.y);
@@ -3991,13 +4010,7 @@ impl FrameDisplayState {
                     GlyphType::Char { ch } => {
                         let font_ascent =
                             self.resolve_face_for_materialize(glyph.face_id).font_ascent;
-                        let row_ascent = if glyph_row.ascent_px > 0.0 {
-                            glyph_row.ascent_px
-                        } else if font_ascent > 0.0 {
-                            font_ascent.min(row_height)
-                        } else {
-                            row_height
-                        };
+                        let row_ascent = row_ascent_or(glyph_row, font_ascent, row_height);
                         let cell = row_cell.rect(x, materialized_width);
                         let baseline = cell.y + row_ascent + glyph.vertical_offset_px;
                         sink(
@@ -4030,13 +4043,7 @@ impl FrameDisplayState {
                     GlyphType::Composite { text } | GlyphType::AutomaticComposite { text, .. } => {
                         let font_ascent =
                             self.resolve_face_for_materialize(glyph.face_id).font_ascent;
-                        let row_ascent = if glyph_row.ascent_px > 0.0 {
-                            glyph_row.ascent_px
-                        } else if font_ascent > 0.0 {
-                            font_ascent.min(row_height)
-                        } else {
-                            row_height
-                        };
+                        let row_ascent = row_ascent_or(glyph_row, font_ascent, row_height);
                         let cell = row_cell.rect(x, materialized_width);
                         let baseline = cell.y + row_ascent + glyph.vertical_offset_px;
                         sink(
@@ -4069,6 +4076,8 @@ impl FrameDisplayState {
                     GlyphType::Stretch { .. } => {
                         let face_data = self.resolve_face_for_materialize(glyph.face_id);
                         let cell = row_cell.rect(x, materialized_width);
+                        let row_ascent =
+                            row_ascent_or(glyph_row, face_data.font_ascent, row_height);
                         sink(
                             FrameGlyph::Stretch {
                                 window_id,
@@ -4081,6 +4090,7 @@ impl FrameDisplayState {
                                 y: cell.y,
                                 width: cell.width,
                                 height: cell.height,
+                                baseline_offset: row_ascent + glyph.vertical_offset_px,
                                 bg: face_data.bg,
                                 face_id: glyph.face_id,
                                 box_vertical_edges: glyph.box_vertical_edges,
@@ -4291,6 +4301,11 @@ impl FrameDisplayState {
                                     y,
                                     width: materialized_width,
                                     height: row_height,
+                                    baseline_offset: row_ascent_or(
+                                        glyph_row,
+                                        face_data.font_ascent,
+                                        row_height,
+                                    ) + glyph.vertical_offset_px,
                                     bg: face_data.bg,
                                     face_id: glyph.face_id,
                                     box_vertical_edges: glyph.box_vertical_edges,
@@ -4302,13 +4317,7 @@ impl FrameDisplayState {
                         GlyphlessPresentation::EmptyBox | GlyphlessPresentation::HexCode => {
                             let font_ascent =
                                 self.resolve_face_for_materialize(glyph.face_id).font_ascent;
-                            let row_ascent = if glyph_row.ascent_px > 0.0 {
-                                glyph_row.ascent_px
-                            } else if font_ascent > 0.0 {
-                                font_ascent.min(row_height)
-                            } else {
-                                row_height
-                            };
+                            let row_ascent = row_ascent_or(glyph_row, font_ascent, row_height);
                             let baseline = y + row_ascent + glyph.vertical_offset_px;
                             sink(
                                 FrameGlyph::Char {
@@ -4476,6 +4485,7 @@ impl FrameDisplayState {
                 y,
                 width: right_edge - final_x,
                 height: row_height,
+                baseline_offset: row_ascent_or(glyph_row, face_data.font_ascent, row_height),
                 bg: face_data.bg,
                 face_id: last_face_id,
                 box_vertical_edges: fill_edges,

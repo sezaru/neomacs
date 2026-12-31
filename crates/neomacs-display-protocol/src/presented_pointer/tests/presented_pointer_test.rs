@@ -1696,6 +1696,7 @@ fn presented_pointer_source_map_role_filter_resolves_chrome_and_mixed_roles() {
         y: 20.0,
         width: 80.0,
         height: 10.0,
+        baseline_offset: 0.0,
         bg: crate::Color::BLACK,
         face_id,
         box_vertical_edges: Default::default(),

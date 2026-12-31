@@ -2,6 +2,7 @@
 use super::super::glyph_atlas::{GlyphAtlasHandle, GlyphKey, SubpixelRequest, WgpuGlyphAtlas};
 use super::super::vertex::{RectVertex, Uniforms};
 use super::WgpuRenderer;
+use super::decorations::DecoratedCell;
 use cosmic_text::SubpixelBin;
 use neomacs_display_protocol::types::{Color, FaceId};
 
@@ -96,18 +97,23 @@ impl WgpuRenderer {
                         line_height,
                         &run.face.background.srgb_to_linear(),
                     );
-                    for rect in
-                        super::content::stretch_decoration_rects(&run.face, x, y, character.advance)
-                    {
+                    let cell = DecoratedCell {
+                        x,
+                        width: character.advance,
+                        row_top: y,
+                        row_height: (run.face.font_ascent + run.face.font_descent).max(1) as f32,
+                        baseline: y + run.face.font_ascent as f32,
+                    };
+                    cell.draw_lines(&run.face, scale, |rect, color| {
                         self.add_rect(
                             &mut rect_vertices,
                             rect.x,
                             rect.y,
                             rect.width,
                             rect.height,
-                            &rect.color.srgb_to_linear(),
+                            &color.srgb_to_linear(),
                         );
-                    }
+                    });
                 }
             }
         }

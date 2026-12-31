@@ -330,6 +330,7 @@ fn filled_box_scene_frame(w: f32, h: f32, presentation: u64) -> FrameGlyphBuffer
         y: 30.0,
         width: 8.0,
         height: 18.0,
+        baseline_offset: 0.0,
         bg: Color::rgb(0.20, 0.25, 0.35),
         face_id: neomacs_display_protocol::types::FaceId::new(0),
         glyph_role: Default::default(),

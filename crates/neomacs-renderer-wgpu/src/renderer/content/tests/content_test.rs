@@ -4,8 +4,7 @@
 // content backend draws every entry without deduplicating against a separate
 // phys_cursor. There is nothing backend-specific left to assert here.
 
-use super::stretch_decoration_rects;
-use neomacs_display_protocol::face::{Face, FaceAttributes, UnderlineStyle};
+use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::{Color, ColorStop, FaceId, Gradient, Rect};
 
 #[test]
@@ -45,30 +44,6 @@ fn child_subpixel_gradient_sampling_uses_face_paint_domain() {
 
     assert_eq!(sampled, domain_sample);
     assert_ne!(sampled, reanchored);
-}
-
-#[test]
-fn child_stretch_decorations_follow_the_effective_face() {
-    let mut face = Face::new(FaceId::new(4));
-    face.attributes =
-        FaceAttributes::UNDERLINE | FaceAttributes::OVERLINE | FaceAttributes::STRIKE_THROUGH;
-    face.underline_style = UnderlineStyle::Double;
-    face.foreground = Color::RED;
-    face.font_ascent = 8;
-    face.underline_placement = neomacs_display_protocol::face::UnderlinePosition::FontMetric {
-        offset_from_baseline: 1,
-    };
-    face.underline_thickness = 1;
-
-    let rects = stretch_decoration_rects(&face, 10.0, 5.0, 20.0);
-
-    assert_eq!(rects.len(), 4, "double underline plus overline and strike");
-    assert!(
-        rects
-            .iter()
-            .all(|rect| rect.x >= 10.0 && rect.x + rect.width <= 30.0)
-    );
-    assert!(rects.iter().all(|rect| rect.color == Color::RED));
 }
 
 /// Regression guard for the glyph-rasterization hotspot fix.

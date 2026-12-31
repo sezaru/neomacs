@@ -300,6 +300,8 @@ pub enum FrameGlyph {
         y: f32,
         width: f32,
         height: f32,
+        /// Distance from `y` down to the baseline of the row.
+        baseline_offset: f32,
         bg: Color,
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
@@ -2366,6 +2368,10 @@ impl FrameGlyphBuffer {
         box_vertical_edges: BoxVerticalEdges,
         _overlay_hint: bool,
     ) {
+        let baseline_offset = self
+            .faces
+            .get(&face_id)
+            .map_or(height, |face| face.font_ascent as f32);
         self.glyphs.push(FrameGlyph::Stretch {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
@@ -2377,6 +2383,7 @@ impl FrameGlyphBuffer {
             y,
             width,
             height,
+            baseline_offset,
             bg,
             face_id,
             box_vertical_edges,
