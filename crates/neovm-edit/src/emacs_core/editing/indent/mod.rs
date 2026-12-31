@@ -4363,6 +4363,47 @@ fn long_truncated_column_scan<H: EditHost>(
     }))
 }
 
+/// Where the marks end that are drawn on top of the character before `scan`:
+/// a column can't end inside such a composition.
+fn past_combining_marks<H: EditHost>(
+    host: &mut H,
+    buffer_id: crate::buffer::BufferId,
+    mut scan: usize,
+    end: usize,
+) -> usize {
+    let mark_at = |host: &mut H, scan: usize| {
+        let buf = host.edit_and_vars().0.buffers.get(buffer_id)?;
+        let position = EmacsBytePos::new(scan);
+        let code = buf.char_code_after_emacs_byte_pos(position)?;
+        let length = buf.char_after_emacs_byte_len(position)?;
+        (scan < end && code >= 0x300).then_some((code, length))
+    };
+    let mut next = mark_at(host, scan);
+    if next.is_none() || !host.is_shown(buffer_id) {
+        return scan;
+    }
+    let rules = {
+        let (edit, vars) = host.edit_and_vars();
+        let buf = edit.buffers.get(buffer_id);
+        let value = |name| vars.value_in_buffer(buf, neovm_value::intern::intern(name));
+        value("auto-composition-mode")
+            .filter(|mode| !mode.is_nil())
+            .and_then(|_| value("composition-function-table"))
+            .filter(neovm_value::chartab::is_char_table)
+    };
+    let Some(rules) = rules else {
+        return scan;
+    };
+    while let Some((code, length)) = next
+        && neovm_value::chartab::ct_lookup(&rules, i64::from(code)).is_ok_and(|rule| !rule.is_nil())
+        && host.character_width(host.char_width_table(), code) == 0
+    {
+        scan += length.get();
+        next = mark_at(host, scan);
+    }
+    scan
+}
+
 fn scan_for_column<H: EditHost>(
     host: &mut H,
     buffer_id: crate::buffer::BufferId,
@@ -4595,6 +4636,12 @@ fn scan_for_column<H: EditHost>(
         }
 
         if column >= goal {
+            if goal > 0
+                && encoding == super::case_encoding::CaseEncoding::Multibyte
+                && previous_code.is_some_and(|code| code >= 0x20)
+            {
+                scan = past_combining_marks(host, buffer_id, scan, end);
+            }
             break;
         }
 

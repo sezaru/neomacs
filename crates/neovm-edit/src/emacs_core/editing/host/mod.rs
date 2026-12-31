@@ -210,6 +210,11 @@ pub trait EditHost {
     /// (`insert-char`, `insert-byte`) to stay interruptible between full chunks.
     fn maybe_quit(&mut self) -> Result<(), Flow>;
 
+    /// Whether a window of the selected frame shows the buffer.
+    fn is_shown(&self, _buffer_id: BufferId) -> bool {
+        false
+    }
+
     /// The partial-width half of GNU `scan_for_column`'s `lines_truncated`
     /// (`src/indent.c:629-643`): true when `truncate-lines` is nil but the
     /// window GNU would pick with `Fget_buffer_window (buffer, nil)` is a

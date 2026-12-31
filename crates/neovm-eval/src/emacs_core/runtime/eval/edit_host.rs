@@ -15,6 +15,7 @@
 //! `SpecCount`/`RootMark`/`RootSlot` tokens are minted only here
 //! (`pub struct`, private fields, no public constructor).
 
+use super::data::window_state::{Frame, Window};
 use super::{
     Context, CurrentBufferScope, LispArgVec, SpecpdlCount, SpecpdlRootScopeState, SpecpdlRootSlot,
     VariableView,
@@ -77,6 +78,20 @@ impl Context {
             vec![Value::string(text)],
         )
     }
+}
+
+/// The window of the frame that shows the buffer, the selected one first.
+fn window_showing(frame: &Frame, buffer_id: BufferId) -> Option<&Window> {
+    let shows = |window: &&Window| window.buffer_id() == Some(buffer_id);
+    frame
+        .find_window(frame.selected_window)
+        .filter(shows)
+        .or_else(|| {
+            frame
+                .window_list()
+                .into_iter()
+                .find_map(|id| frame.find_window(id).filter(shows))
+        })
 }
 
 impl EditHost for Context {
@@ -374,6 +389,12 @@ impl EditHost for Context {
         hook_runtime::hook_value_by_id(self, sym).is_some_and(|v| v.is_truthy())
     }
 
+    fn is_shown(&self, buffer_id: BufferId) -> bool {
+        self.frame_manager()
+            .selected_frame()
+            .is_some_and(|frame| window_showing(frame, buffer_id).is_some())
+    }
+
     fn long_line_partial_width_truncation(&self, buffer_id: BufferId) -> bool {
         // GNU `Fget_buffer_window (current_buffer, nil)` with nil ALL-FRAMES
         // (src/window.c:3314-3326): the selected frame and no others, the
@@ -381,16 +402,7 @@ impl EditHost for Context {
         let Some(frame) = self.frame_manager().selected_frame() else {
             return false;
         };
-        let selected = frame
-            .find_window(frame.selected_window)
-            .filter(|window| window.buffer_id() == Some(buffer_id));
-        let window = selected.or_else(|| {
-            frame.window_list().into_iter().find_map(|id| {
-                frame
-                    .find_window(id)
-                    .filter(|window| window.buffer_id() == Some(buffer_id))
-            })
-        });
+        let window = window_showing(frame, buffer_id);
         let Some(window) = window else {
             return false;
         };

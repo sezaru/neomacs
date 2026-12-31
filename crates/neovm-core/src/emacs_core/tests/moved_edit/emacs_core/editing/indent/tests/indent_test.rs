@@ -1885,3 +1885,26 @@ fn columns_past_a_far_property_change_match_gnu() {
         "OK ((690 691 661) (698 699 653) (698 699 653) (690 691 661) (700 694 658) (700 695 657))"
     );
 }
+
+#[test]
+fn a_column_does_not_end_between_a_character_and_its_combining_marks() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (defun column-at (goal) (goto-char (point-min)) (list (move-to-column goal) (point)))
+        (with-temp-buffer
+          (insert "e\u0301xyz\u0301\u0302b \u0301日\u0301q")
+          (let ((hidden (mapcar #'column-at '(0 1 2))))
+            (switch-to-buffer (current-buffer))
+            (list hidden
+                  (mapcar #'column-at '(0 1 2 3 4 5 6 7 8 9))
+                  (let ((auto-composition-mode nil)) (mapcar #'column-at '(1 4 6 8))))))
+        "##,
+    );
+    assert_eq!(
+        results[1],
+        "OK (((0 1) (1 2) (2 4)) \
+         ((0 1) (1 3) (2 4) (3 5) (4 8) (5 9) (6 11) (8 13) (8 13) (9 14)) \
+         ((1 2) (4 6) (6 10) (8 12)))"
+    );
+}
