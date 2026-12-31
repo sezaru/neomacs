@@ -337,6 +337,17 @@ pub(super) struct RowStreams {
 }
 
 impl RowStreams {
+    /// Empty streams with room for GLYPHS glyphs of the common kind.
+    pub(super) fn with_room(glyphs: usize, subpixel: bool) -> Self {
+        let mut streams = Self::default();
+        if subpixel {
+            streams.subpixel.reserve_exact(glyphs);
+        } else {
+            streams.mask.reserve_exact(glyphs);
+        }
+        streams
+    }
+
     fn lens(&self) -> (usize, usize, usize, usize, usize) {
         (
             self.mask.len(),
@@ -671,12 +682,13 @@ pub(super) fn assemble_rows_with_reuse(
     (out, kept, stats)
 }
 
-/// Assemble a [`RowOrderPlan`] into flat text vertex streams plus exact
+/// Assemble a [`RowOrderPlan`] into the flat text vertex streams OUT plus exact
 /// per-segment draw ranges interleaved with inline media ranges.
 pub(super) fn assemble_row_order_with_reuse(
     plan: &RowOrderPlan,
     ctx: &ReusePassCtx<'_>,
     cache: &RowReuseCache,
+    mut out: RowStreams,
     tessellator: &mut dyn RowTessellator,
 ) -> (
     RowStreams,
@@ -684,7 +696,6 @@ pub(super) fn assemble_row_order_with_reuse(
     KeptRows,
     RowReuseStats,
 ) {
-    let mut out = RowStreams::default();
     let mut draw_segments = Vec::with_capacity(plan.segments.len());
     let mut kept = KeptRows::default();
     let mut stats = RowReuseStats::default();

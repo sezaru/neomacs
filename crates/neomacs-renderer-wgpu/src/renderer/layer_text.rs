@@ -314,7 +314,9 @@ impl WgpuRenderer {
                 glyph_face_cache: None,
                 face_identity_cache: HashMap::new(),
             };
-            row_reuse::assemble_row_order_with_reuse(&plan, &ctx, cache, &mut tessellator)
+            let glyphs = plan.chunks.iter().map(|chunk| chunk.glyphs.len()).sum();
+            let out = row_reuse::RowStreams::with_room(glyphs, enable_subpixel);
+            row_reuse::assemble_row_order_with_reuse(&plan, &ctx, cache, out, &mut tessellator)
         };
 
         self.row_reuse.stage(kept);
@@ -957,12 +959,11 @@ impl WgpuRenderer {
         // Individual `Text` segments draw their exact sub-ranges from these
         // uploads, interleaved with `Media` segments in left-to-right row order.
         let mask_upload = if !mask_data.is_empty() {
-            let all_vertices: Vec<CoverageGlyphVertex> = mask_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-
             if trace_face_debug_enabled() {
+                let all_vertices: Vec<CoverageGlyphVertex> = mask_data
+                    .iter()
+                    .flat_map(|(_, verts)| verts.iter().copied())
+                    .collect();
                 for (idx, vertex) in all_vertices.iter().take(6).enumerate() {
                     let raw = bytemuck::bytes_of(vertex);
                     tracing::info!(
@@ -1007,10 +1008,11 @@ impl WgpuRenderer {
                 }
             }
 
-            let upload = self
-                .arenas
-                .coverage
-                .upload(&self.device, &self.queue, &all_vertices);
+            let upload = self.arenas.coverage.upload_quads(
+                &self.device,
+                &self.queue,
+                mask_data.iter().map(|(_, quad)| quad),
+            );
             stats.glyph_vertex_buffer_creations += 1;
             upload
         } else {
@@ -1018,14 +1020,11 @@ impl WgpuRenderer {
         };
 
         let transparent_mask_upload = if !transparent_mask_data.is_empty() {
-            let all_vertices: Vec<CoverageGlyphVertex> = transparent_mask_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-            let upload = self
-                .arenas
-                .coverage
-                .upload(&self.device, &self.queue, &all_vertices);
+            let upload = self.arenas.coverage.upload_quads(
+                &self.device,
+                &self.queue,
+                transparent_mask_data.iter().map(|(_, quad)| quad),
+            );
             stats.glyph_vertex_buffer_creations += 1;
             upload
         } else {
@@ -1033,14 +1032,11 @@ impl WgpuRenderer {
         };
 
         let subpixel_upload = if !subpixel_data.is_empty() {
-            let all_vertices: Vec<CoverageGlyphVertex> = subpixel_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-            let upload = self
-                .arenas
-                .coverage
-                .upload(&self.device, &self.queue, &all_vertices);
+            let upload = self.arenas.coverage.upload_quads(
+                &self.device,
+                &self.queue,
+                subpixel_data.iter().map(|(_, quad)| quad),
+            );
             stats.glyph_vertex_buffer_creations += 1;
             upload
         } else {
@@ -1048,14 +1044,11 @@ impl WgpuRenderer {
         };
 
         let color_upload = if !color_data.is_empty() {
-            let all_vertices: Vec<GlyphVertex> = color_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-            let upload = self
-                .arenas
-                .glyph
-                .upload(&self.device, &self.queue, &all_vertices);
+            let upload = self.arenas.glyph.upload_quads(
+                &self.device,
+                &self.queue,
+                color_data.iter().map(|(_, quad)| quad),
+            );
             stats.glyph_vertex_buffer_creations += 1;
             upload
         } else {

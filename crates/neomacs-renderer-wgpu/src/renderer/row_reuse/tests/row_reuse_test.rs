@@ -1262,6 +1262,7 @@ fn row_order_splits_text_around_inline_media_preserving_neighbor_cacheability() 
         &plan,
         &base_ctx(None, &origins),
         &RowReuseCache::default(),
+        RowStreams::default(),
         &mut tess,
     );
     assert_eq!(

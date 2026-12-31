@@ -1534,15 +1534,11 @@ impl WgpuRenderer {
 
             // --- Draw mask text glyphs ---
             if !mask_data.is_empty() {
-                let all_vertices: Vec<CoverageGlyphVertex> = mask_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let mask_upload =
-                    self.arenas
-                        .coverage
-                        .upload(&self.device, &self.queue, &all_vertices);
+                let mask_upload = self.arenas.coverage.upload_quads(
+                    &self.device,
+                    &self.queue,
+                    mask_data.iter().map(|(_, quad)| quad),
+                );
                 stats.glyph_vertex_buffer_creations += 1;
 
                 pass.set_pipeline(glyph_pl);
@@ -1578,15 +1574,11 @@ impl WgpuRenderer {
 
             // --- Draw subpixel LCD text glyphs ---
             if !subpixel_data.is_empty() {
-                let all_vertices: Vec<CoverageGlyphVertex> = subpixel_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let subpixel_upload =
-                    self.arenas
-                        .coverage
-                        .upload(&self.device, &self.queue, &all_vertices);
+                let subpixel_upload = self.arenas.coverage.upload_quads(
+                    &self.device,
+                    &self.queue,
+                    subpixel_data.iter().map(|(_, quad)| quad),
+                );
                 stats.glyph_vertex_buffer_creations += 1;
 
                 pass.set_pipeline(subpixel_pl);
@@ -1626,15 +1618,11 @@ impl WgpuRenderer {
             // Drawn after opaque coverage passes so adjacent opaque patches
             // never stamp over alpha-blended overhang pixels.
             if !transparent_mask_data.is_empty() {
-                let all_vertices: Vec<CoverageGlyphVertex> = transparent_mask_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let transparent_upload =
-                    self.arenas
-                        .coverage
-                        .upload(&self.device, &self.queue, &all_vertices);
+                let transparent_upload = self.arenas.coverage.upload_quads(
+                    &self.device,
+                    &self.queue,
+                    transparent_mask_data.iter().map(|(_, quad)| quad),
+                );
                 stats.glyph_vertex_buffer_creations += 1;
 
                 pass.set_pipeline(transparent_glyph_pl);
@@ -1675,15 +1663,11 @@ impl WgpuRenderer {
 
             // --- Draw color text glyphs (emoji) ---
             if !color_data.is_empty() {
-                let all_vertices: Vec<GlyphVertex> = color_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let color_upload =
-                    self.arenas
-                        .glyph
-                        .upload(&self.device, &self.queue, &all_vertices);
+                let color_upload = self.arenas.glyph.upload_quads(
+                    &self.device,
+                    &self.queue,
+                    color_data.iter().map(|(_, quad)| quad),
+                );
                 stats.glyph_vertex_buffer_creations += 1;
 
                 pass.set_pipeline(image_pl);
