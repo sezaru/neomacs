@@ -5,6 +5,7 @@ use super::emacs_core_runtime_eval_keyboard_tests_keyboard_test_rs::settled_poin
 use crate::emacs_core::Context;
 use crate::emacs_core::eval::data::command_loop::PresentedMouseObservation;
 use crate::emacs_core::print_value;
+use crate::keyboard::{InputEvent, Modifiers};
 use crate::window::{
     DisplayFrameManagerExt, DisplayPointRole, DisplayPointSnapshot, FrameId,
     PresentedBodyRowSnapshot, PresentedWindowRegions, WindowDisplaySnapshot,
@@ -14,6 +15,7 @@ use neomacs_display_protocol::{
     PresentedHitRegion, PresentedRegionKind, PresentedTextPosition, Rect,
 };
 use neovm_edit::buffer::LispCharPos1;
+use neovm_value::system_vocab::input::TtyInputDecoding;
 use neovm_value::value::{Value, list_to_vec};
 
 const BODY: (f32, f32) = (20.0, 10.0);
@@ -258,4 +260,58 @@ fn items_of_the_bars_of_a_frame_have_help() {
         help_at(PresentedRegionKind::ToolBar, 15.0),
         help("a button")
     );
+}
+
+/// A line "ab" and an empty line, with columns of 10 pixels. The end of a line
+/// takes the pointer until the edge of the window.
+#[test]
+fn a_motion_beside_the_text_is_reported_for_each_column() {
+    let mut shown = Shown::new(
+        r#"(insert "ab\n\n")"#,
+        &[(1, 0, 0, 10, 20), (4, 0, 20, 10, 20)],
+    );
+    let window = {
+        let state = shown.eval.frame_manager_mut().get_mut(shown.frame).unwrap();
+        state.char_width = 10.0;
+        state.char_height = 20.0;
+        DisplayWindowId::new(state.selected_window.0 as i64)
+    };
+    let place = |position, x: f32, y: f32, width: f32, row| {
+        let bounds = FrameRect::new(BODY.0 + x, BODY.1 + y, width, 20.0).unwrap();
+        PresentedTextPosition::new(window, bounds, position, row, 4)
+    };
+    shown.hits = PresentedHitIndex::from_parts(
+        PresentationId::new(1),
+        vec![PresentedHitRegion::new(
+            Some(window),
+            PresentedRegionKind::TextBody,
+            FrameRect::new(BODY.0, BODY.1, 260.0, 200.0).unwrap(),
+            0,
+        )],
+        vec![place(1, 0.0, 0.0, 10.0, 0), place(4, 0.0, 20.0, 260.0, 1)],
+    )
+    .unwrap();
+    shown.eval.eval_str("(setq track-mouse t)").unwrap();
+    let mut reported = |y: i64| {
+        (0..40)
+            .step_by(3)
+            .filter(|x| {
+                let (x, y) = shown.point_at((*x, y));
+                let motion = InputEvent::MouseMove {
+                    x,
+                    y,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: shown.frame.0,
+                };
+                shown
+                    .eval
+                    .handle_read_char_input_event(motion, TtyInputDecoding::KeyboardCodingSystem)
+                    .unwrap()
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reported(25), [0, 12, 21, 30]);
+    // Below the last line.
+    assert_eq!(reported(105), [0, 12, 21, 30]);
 }

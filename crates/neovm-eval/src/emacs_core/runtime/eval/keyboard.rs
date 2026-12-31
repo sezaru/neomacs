@@ -8101,12 +8101,6 @@ impl crate::emacs_core::eval::Context {
             } => {
                 self.forget_last_mouse_glyph();
                 self.window_edge_drag.released(button);
-                if !self.button_is_down(button) {
-                    return Ok(ReadCharInputOutcome::Consumed);
-                }
-                self.clear_current_message_for_keyboard_input()?;
-                let at = PointerPlace {
-                    x,
                 if let ScrollBarPress::Taken(event) = self.release_scroll_bar(button) {
                     let Some(event) = event else {
                         return Ok(ReadCharInputOutcome::Consumed);
@@ -8114,6 +8108,12 @@ impl crate::emacs_core::eval::Context {
                     self.store_kbd_macro_char(event);
                     return Ok(ReadCharInputOutcome::Event(event));
                 }
+                if !self.button_is_down(button) {
+                    return Ok(ReadCharInputOutcome::Consumed);
+                }
+                self.clear_current_message_for_keyboard_input()?;
+                let at = PointerPlace {
+                    x,
                     y,
                     frame_id: target_frame_id,
                 };
@@ -8434,12 +8434,6 @@ impl crate::emacs_core::eval::Context {
             } => {
                 self.note_mouse_move_input_event(x, y, target_frame_id);
                 idle_policy.resume_idle(self);
-                let at = PointerPlace {
-                    x,
-                    y,
-                    frame_id: target_frame_id,
-                };
-                if let Some(event) = self.window_entered_event(at) {
                 if self.scroll_bar_is_held() {
                     let Some(event) = self.drag_scroll_bar(y) else {
                         return Ok(ReadCharInputOutcome::SuppressedMotion);
@@ -8447,6 +8441,12 @@ impl crate::emacs_core::eval::Context {
                     self.store_kbd_macro_char(event);
                     return Ok(ReadCharInputOutcome::Event(event));
                 }
+                let at = PointerPlace {
+                    x,
+                    y,
+                    frame_id: target_frame_id,
+                };
+                if let Some(event) = self.window_entered_event(at) {
                     if self.track_mouse_enabled() {
                         self.command_loop.keyboard.pending_input_events.push_front(
                             InputEvent::MouseMove {
@@ -9972,20 +9972,12 @@ impl crate::emacs_core::eval::Context {
                 PresentedCoordMatch::ExactF32(x, y),
                 self,
             ) {
-                PresentedHitLookup::LiveWindow { hit, .. } => {
-                    hit.text_position().and_then(|point| {
-                        let bounds = point.bounds();
-                        let bx = bounds.x().floor() as i64;
-                        let by = bounds.y().floor() as i64;
-                        let bw = bounds.width().ceil().max(1.0) as i64;
-                        let bh = bounds.height().ceil().max(1.0) as i64;
-                        (px >= bx
-                            && px < bx.saturating_add(bw)
-                            && py >= by
-                            && py < by.saturating_add(bh))
-                        .then_some((bx, by, bw, bh))
-                    })
-                }
+                PresentedHitLookup::LiveWindow {
+                    presentation,
+                    hit,
+                    window_id,
+                } => PresentedWindowClick::new(frame, window_id, presentation, hit, (x, y))
+                    .and_then(|pointer| pointer.motion_cell()),
                 PresentedHitLookup::Absent
                 | PresentedHitLookup::FrameRegion { .. }
                 | PresentedHitLookup::DeletedWindow => None,

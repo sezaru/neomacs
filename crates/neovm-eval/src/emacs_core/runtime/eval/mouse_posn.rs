@@ -135,6 +135,47 @@ impl<'a> PresentedWindowClick<'a> {
         }
     }
 
+    /// The pixels `(X Y WIDTH HEIGHT)` in which a motion is not worth an event: a
+    /// display element, or a column of a place in the text area that shows none.
+    pub(super) fn motion_cell(&self) -> Option<(i64, i64, i64, i64)> {
+        if self.part() != Some(WindowPart::Text) {
+            return None;
+        }
+        let (x, y) = (self.x.floor(), self.y.floor());
+        let column = self.column_width();
+        let hit = self.hit.text_position().map(|hit| hit.bounds());
+        let Some(row) = hit.filter(|bounds| {
+            (bounds.y()..bounds.y() + bounds.height()).contains(&y)
+                && (bounds.x()..bounds.x() + bounds.width()).contains(&x)
+        }) else {
+            let body = self.regions.text_body().origin();
+            let line = pixels(self.frame.char_height.max(1.0));
+            let from = |at: f32, start: f32, size: i64| pixels(at - start).rem_euclid(size);
+            return Some((
+                pixels(x) - from(x, body.x().get(), column),
+                pixels(y) - from(y, body.y().get(), line),
+                column,
+                line,
+            ));
+        };
+        let snapshot = self.presentation.display_snapshot();
+        let (point, (at, _)) = self.text_point(snapshot, Some(WindowPart::Text))?;
+        let inside = at - point.x;
+        let (from, width) = if (0..point.width.max(1)).contains(&inside) {
+            (inside, point.width.max(1))
+        } else {
+            // The end of a line takes the rest of it, but only a column at a
+            // time.
+            (inside.rem_euclid(column), column)
+        };
+        Some((
+            pixels(x) - from,
+            row.y().floor() as i64,
+            width,
+            row.height().ceil().max(1.0) as i64,
+        ))
+    }
+
     /// The distance from the edges and the size that a part reports which
     /// shows no text of its own.
     fn part_place(&self, part: WindowPart) -> Option<(i64, i64, Option<i64>)> {
