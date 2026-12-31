@@ -113,6 +113,81 @@ fn row_walk_finds_the_whole_frame_walks_chrome_string_positions() {
 }
 
 #[test]
+fn a_mode_line_cut_off_in_a_character_does_not_make_the_frame_invalid() {
+    for width in 90..107 {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let buffer_id = eval
+            .buffer_manager()
+            .current_buffer()
+            .expect("current buffer")
+            .id();
+        eval.buffer_manager_mut()
+            .get_mut(buffer_id)
+            .expect("buffer")
+            .set_buffer_local(
+                "mode-line-format",
+                Value::string("Markdown 中文 ".repeat(9)),
+            );
+        let frame_id =
+            eval.frame_manager_mut()
+                .create_frame("cut-mode-line", width, 120, buffer_id);
+        eval.frame_manager_mut()
+            .get_mut(frame_id)
+            .expect("frame")
+            .set_window_system(Some(Value::symbol("neo")));
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame_id);
+        let state = engine
+            .last_frame_display_state
+            .clone()
+            .unwrap_or_else(|| panic!("{width}: no frame"))
+            .into_state();
+        assert!(state.validate_spatial_projections().is_ok(), "{width}");
+    }
+}
+
+#[test]
+fn string_positions_are_cut_to_their_region() {
+    use neomacs_display_protocol::{
+        DisplayWindowId, FrameRect, GlyphStringId, PresentedHitRegion, PresentedRegionKind,
+        PresentedStringPosition, PresentedWindowChromeArea,
+    };
+    let window = DisplayWindowId::new(3);
+    let rect = |x, y, width, height| FrameRect::new(x, y, width, height).expect("rectangle");
+    let at = |window, bounds| {
+        PresentedStringPosition::new(
+            window,
+            PresentedWindowChromeArea::ModeLine,
+            bounds,
+            GlyphStringId::new(1),
+            0,
+        )
+    };
+    let regions = [PresentedHitRegion::new(
+        Some(window),
+        PresentedRegionKind::ModeLine,
+        rect(10.0, 40.0, 100.0, 16.0),
+        20,
+    )];
+    let positions = super::cut_to_regions(
+        vec![
+            at(window, rect(10.0, 40.0, 8.0, 16.0)),
+            at(window, rect(104.0, 38.0, 8.0, 20.0)),
+            at(window, rect(110.0, 40.0, 8.0, 16.0)),
+            at(DisplayWindowId::new(4), rect(10.0, 40.0, 8.0, 16.0)),
+        ],
+        &regions,
+    );
+    assert_eq!(
+        positions,
+        [
+            at(window, rect(10.0, 40.0, 8.0, 16.0)),
+            at(window, rect(104.0, 40.0, 6.0, 16.0)),
+        ]
+    );
+}
+
+#[test]
 fn row_walk_of_a_frame_without_chrome_strings_is_empty() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let buffer_id = eval

@@ -196,7 +196,7 @@ impl PresentationSpatialPlan {
             regions.push(PresentedHitRegion::new(None, kind, band.bounds(), i32::MAX));
         }
 
-        let string_positions = window_chrome_string_positions(state)?;
+        let string_positions = cut_to_regions(window_chrome_string_positions(state)?, &regions);
 
         let mut hit_index = PresentedHitIndex::from_parts_with_strings(
             state.presentation_id,
@@ -449,6 +449,45 @@ pub(crate) fn window_chrome_string_positions(
         ChromePositionSource::Rows => Ok(row_chrome_string_positions(state)),
         ChromePositionSource::Frame => frame_chrome_string_positions(state),
     }
+}
+
+/// A glyph that the edge of its window cuts off is found where it shows. One
+/// position beyond its region would make the whole frame invalid.
+fn cut_to_regions(
+    positions: Vec<PresentedStringPosition>,
+    regions: &[PresentedHitRegion],
+) -> Vec<PresentedStringPosition> {
+    let cut = |position: PresentedStringPosition| {
+        let region = regions
+            .iter()
+            .find(|region| {
+                region.window() == Some(position.window()) && region.kind() == position.region()
+            })?
+            .bounds();
+        let bounds = position.bounds();
+        let left = bounds.x().max(region.x());
+        let top = bounds.y().max(region.y());
+        let right = (bounds.x() + bounds.width()).min(region.x() + region.width());
+        let bottom = bounds.bottom().min(region.bottom());
+        if left == bounds.x()
+            && top == bounds.y()
+            && right == bounds.x() + bounds.width()
+            && bottom == bounds.bottom()
+        {
+            return Some(position);
+        }
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Some(PresentedStringPosition::new(
+            position.window(),
+            position.area(),
+            FrameRect::new(left, top, right - left, bottom - top).ok()?,
+            position.string(),
+            position.char_index(),
+        ))
+    };
+    positions.into_iter().filter_map(cut).collect()
 }
 
 /// Stream the enabled chrome rows once, straight from each glyph's own
