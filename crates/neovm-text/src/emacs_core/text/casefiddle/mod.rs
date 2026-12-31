@@ -485,7 +485,9 @@ fn casify_standard_unibyte_with_extents(
     is_word: impl Fn(u32) -> bool,
     mut extent: impl FnMut(CaseExtent),
 ) -> LispString {
-    let mut out = bytes.to_vec();
+    // One more for the NUL every string ends in.
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    out.extend_from_slice(bytes);
     let one_byte = neovm_edit::buffer::TextExtent::new(
         neovm_edit::buffer::CharLen::new(1),
         neovm_edit::buffer::EmacsByteLen::new(1),
@@ -552,7 +554,7 @@ pub(crate) fn casify_text_with_extents(
     if !multibyte && !casetab.is_custom() {
         return casify_standard_unibyte_with_extents(bytes, action, is_word, extent);
     }
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(bytes.len() + 1);
     let mut pos = 0;
     let mut source_index = 0;
     let mut word_state = CasingWordState::Outside;

@@ -4929,14 +4929,22 @@ pub(crate) fn builtin_replace_match_with_state_and_flags(
                 );
             }
         }
-        let string_md_snapshot = md_snapshot.as_ref().map(match_data_for_explicit_string_arg);
+        let reinterpreted = md_snapshot
+            .as_ref()
+            .filter(|md| !md.has_string_positions())
+            .map(match_data_for_explicit_string_arg);
+        let string_md_snapshot = if reinterpreted.is_some() {
+            &reinterpreted
+        } else {
+            md_snapshot
+        };
         return match neovm_text::emacs_core::search::replace_match_lisp_string_with_buffer_context(
             source,
             newtext_lisp,
             fixedcase,
             literal,
             subexp,
-            &string_md_snapshot,
+            string_md_snapshot,
             buffers.current_buffer(),
             is_word,
             mode,

@@ -327,6 +327,20 @@ fn replace_match_on_substring(
     .map_err(|msg| signal("error", vec![Value::string(msg)]))
 }
 
+fn joined_plain_bytes(pieces: &[&[u8]], multibyte: bool) -> neovm_value::heap_types::LispString {
+    // One more for the NUL every string ends in.
+    let len: usize = pieces.iter().map(|piece| piece.len()).sum();
+    let mut bytes = Vec::with_capacity(len + 1);
+    for piece in pieces {
+        bytes.extend_from_slice(piece);
+    }
+    if multibyte {
+        neovm_value::heap_types::LispString::from_emacs_bytes(bytes)
+    } else {
+        neovm_value::heap_types::LispString::from_unibyte(bytes)
+    }
+}
+
 fn concat_lisp_string_pieces(
     pieces: Vec<neovm_value::heap_types::LispString>,
 ) -> neovm_value::heap_types::LispString {
@@ -335,15 +349,8 @@ fn concat_lisp_string_pieces(
         piece.is_multibyte() == multibyte && !piece.has_intervals()
     };
     if pieces.len() > 1 && pieces.iter().all(plain) {
-        let mut bytes = Vec::with_capacity(pieces.iter().map(|piece| piece.byte_len()).sum());
-        for piece in &pieces {
-            bytes.extend_from_slice(piece.as_bytes());
-        }
-        return if multibyte {
-            neovm_value::heap_types::LispString::from_emacs_bytes(bytes)
-        } else {
-            neovm_value::heap_types::LispString::from_unibyte(bytes)
-        };
+        let bytes: Vec<_> = pieces.iter().map(|piece| piece.as_bytes()).collect();
+        return joined_plain_bytes(&bytes, multibyte);
     }
     let mut iter = pieces.into_iter();
     let Some(mut acc) = iter.next() else {
@@ -613,12 +620,36 @@ fn replace_match_lisp_string_with_syntax_and_properties(
     if range.end() > source.byte_len() || range.start() > range.end() {
         return Err(super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string());
     }
+    let whole = range.start() == 0 && range.end() == source.byte_len();
     let mut text = build_replacement_lisp_string(source, newtext, literal, md, subexp, true, true)?;
     if !fixedcase {
-        let matched = source
-            .slice(range.start(), range.end())
-            .expect("validated replace-match matched slice");
+        let matched = if whole {
+            std::borrow::Cow::Borrowed(source)
+        } else {
+            std::borrow::Cow::Owned(
+                source
+                    .slice_no_properties(range.start(), range.end())
+                    .expect("validated replace-match matched slice"),
+            )
+        };
         (text, _) = in_case_of_match(text, &matched, true, buffer_case_context);
+    }
+    if whole && (text.is_multibyte() || !source.is_multibyte()) {
+        return Ok(text);
+    }
+    if text.is_multibyte() == source.is_multibyte()
+        && !text.has_intervals()
+        && !source.has_intervals()
+    {
+        let around = source.as_bytes();
+        return Ok(joined_plain_bytes(
+            &[
+                &around[..range.start()],
+                text.as_bytes(),
+                &around[range.end()..],
+            ],
+            text.is_multibyte(),
+        ));
     }
     let before = source
         .slice(0, range.start())

@@ -1420,6 +1420,36 @@ fn replace_match_in_a_multibyte_string_changes_case_in_a_plain_copy() {
 }
 
 #[test]
+fn replace_match_joins_the_text_around_a_match_in_a_string() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((replace (lambda (regexp text new &rest args)
+                 (string-match regexp text)
+                 (let ((r (apply #'replace-match new (append args (list text)))))
+                   (list r (multibyte-string-p r) (eq r new))))))
+  (list (funcall replace "b" "abc" "xy" t t)
+        (funcall replace "b" "abc" "é" t t)
+        (funcall replace "b" "abé" "xy" t t)
+        (funcall replace "é" "é" "xy" t t)
+        (funcall replace "abc" "abc" "xy" t t)
+        (funcall replace "abc" "abc" "" t t)
+        (funcall replace "a\\(b\\)c" "zabcz" "<\\&\\1\\\\>" t nil)
+        (funcall replace "B" "aBc" "xy" nil t)
+        (funcall replace "Ab" "Ab" "xy zt" nil t)
+        (funcall replace "\300" "a\300b" "x" t t)
+        (funcall replace "a" "ab\300" "é" t t)
+        (funcall replace "abc" "abc" (propertize "xy" 'p 1) t t)
+        (funcall replace "b" (propertize "abc" 'p 1) "xy" t t)
+        (progn (string-match "a\\(b\\)\\(c\\)" "zabcz") (replace-match "Q" t t "zabcz" 1))
+        (with-temp-buffer (insert "abc") (goto-char 1) (looking-at "ab") (replace-match "Q" t t "0123"))))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("axyc" nil nil) ("aéc" t nil) ("axyé" t nil) ("xy" t nil) ("xy" nil nil) ("" nil t) ("z<abcb\\>z" nil nil) ("aXYc" nil nil) ("Xy Zt" nil nil) ("axb" nil nil) ("éb\300" t nil) (#("xy" 0 2 (p 1)) nil nil) (#("axyc" 0 1 (p 1) 3 4 (p 1)) nil nil) "zaQcz" "0Q3")"#
+    );
+}
+
+#[test]
 fn replace_match_leaves_point_behind_text_of_another_representation() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(

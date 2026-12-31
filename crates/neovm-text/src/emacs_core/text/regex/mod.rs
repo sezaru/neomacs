@@ -2237,6 +2237,13 @@ impl MatchData {
         }
     }
 
+    /// Whether the groups already are what [`Self::reinterpreted_as_string`]
+    /// makes of them.
+    #[doc(hidden)]
+    pub fn has_string_positions(&self) -> bool {
+        matches!(self.kind, MatchDataKind::StringChars { .. })
+    }
+
     /// Reinterpret match registers as 0-based string indices for `replace-match`
     /// with an explicit `STRING` argument (GNU `src/search.c:2396`).
     #[doc(hidden)]
