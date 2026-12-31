@@ -1484,16 +1484,6 @@ fn the_edge_of_a_window_is_a_border_unless_it_has_a_divider() {
                     right_divider: divider,
                     ..Default::default()
                 },
-                points: vec![crate::window::DisplayPointSnapshot {
-                    role: crate::window::DisplayPointRole::Glyph,
-                    buffer_pos: neovm_edit::buffer::LispCharPos1::ONE,
-                    x: 0,
-                    y: 0,
-                    width: 8,
-                    height: 16,
-                    row: 0,
-                    col: 0,
-                }],
                 regions_materialized: true,
                 ..Default::default()
             }],
