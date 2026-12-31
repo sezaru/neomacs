@@ -43,7 +43,7 @@ use super::keymap::{
 };
 use super::symbol::Obarray;
 use super::value::*;
-use crate::buffer::EmacsBytePos;
+use crate::buffer::{EmacsBytePos, EmacsByteRange};
 use crate::emacs_core::SymId;
 use crate::emacs_core::intern::WellKnown;
 
@@ -2170,10 +2170,7 @@ pub(crate) fn builtin_self_insert_command_2(
                     text.push(' ');
                 }
                 if chars_to_delete > 0 {
-                    // GNU `replace_range (PT, PT + chars_to_delete, string)` followed by
-                    // `Fforward_char (n)`: replace the overwritten run with the inserted
-                    // characters (plus any padding spaces), then move point past the
-                    // inserted characters so the cursor lands after C.
+                    // The padding spaces stay after point.
                     let (point_pos, accessible_end) = eval
                         .edit
                         .buffers
@@ -2200,40 +2197,20 @@ pub(crate) fn builtin_self_insert_command_2(
                             None => break,
                         }
                     }
-                    let start_char = eval
-                        .edit
-                        .buffers
-                        .get(current_id)
-                        .map(|b| b.emacs_byte_pos_to_lisp_char_pos(point_pos).as_i64())
-                        .unwrap_or(1);
-                    let end_char = eval
-                        .edit
-                        .buffers
-                        .get(current_id)
-                        .map(|b| b.emacs_byte_pos_to_lisp_char_pos(del_end).as_i64())
-                        .unwrap_or(start_char);
-                    // delete-region followed by insert reproduces replace_range's net
-                    // effect; both route through signal_before/after_change like GNU.
-                    // GNU's `replace_range' leaves point at the replacement start and
-                    // then `Fforward_char (n)' advances it past the n inserted copies of
-                    // C (but not the trailing padding spaces).  neomacs `insert' instead
-                    // advances point past the whole inserted string, so set point
-                    // explicitly to start + n to match GNU.
-                    super::editfns::builtin_delete_region_2(
+                    neovm_edit::emacs_core::editfns::overwrite_range(
                         eval,
-                        Value::fixnum(start_char),
-                        Value::fixnum(end_char),
+                        current_id,
+                        EmacsByteRange::new(point_pos, del_end),
+                        &neovm_value::heap_types::LispString::from_utf8(&text),
                     )?;
-                    // GNU `internal_self_insert' uses `replace_range (..., inherit=t)'
-                    // in overwrite mode (cmds.c), so the replacement inherits text
-                    // properties from the surrounding text.
-                    eval.apply(
-                        Value::symbol(crate::emacs_core::intern::WellKnown::InsertAndInherit),
-                        vec![Value::string(text)],
-                    )?;
+                    let point = eval
+                        .edit
+                        .buffers
+                        .current_buffer()
+                        .map_or(1, |b| b.point_lisp_char_pos().as_i64());
                     eval.apply(
                         Value::symbol(crate::emacs_core::intern::WellKnown::GotoChar),
-                        vec![Value::fixnum(start_char + repeats)],
+                        vec![Value::fixnum(point + repeats)],
                     )?;
                 } else {
                     eval.apply(

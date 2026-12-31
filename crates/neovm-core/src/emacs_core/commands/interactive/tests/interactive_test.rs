@@ -7664,3 +7664,45 @@ fn insert_byte_preserves_raw_byte_identity_across_unibyte_to_multibyte_hook_swit
         "((nil 1 233) nil (t 1 4194281 t) \"--\")"
     );
 }
+
+#[test]
+fn typing_over_text_is_one_change_of_that_text() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r##"
+(let ((type-over
+       (lambda (text position count character)
+         (with-temp-buffer
+           (insert text) (goto-char position) (buffer-enable-undo) (setq buffer-undo-list nil)
+           (let ((log nil) (markers (list (copy-marker position) (copy-marker position t)
+                                          (copy-marker (1+ position)))))
+             (setq overwrite-mode 'overwrite-mode-textual)
+             (add-hook 'before-change-functions (lambda (a b) (push (list a b) log)) nil t)
+             (add-hook 'after-change-functions (lambda (a b l) (push (list a b l) log)) nil t)
+             (self-insert-command count character)
+             (list (buffer-substring-no-properties 1 (point-max))
+                   (mapcar #'text-properties-at (number-sequence 1 (buffer-size)))
+                   (point) (nreverse log)
+                   (delq nil (mapcar (lambda (u) (unless (markerp (car-safe u)) u))
+                                     buffer-undo-list))
+                   (mapcar #'marker-position markers))))))
+      (faced (concat (propertize "ab" 'face 'bold) (propertize "日" 'face 'italic) "cd"
+                     (propertize "ef" 'k 'v) "gh")))
+  (mapcar (lambda (args) (apply type-over args))
+          `(("abcdef" 2 3 ?X) ("ab" 2 3 ?X) ("a\tc" 2 1 ?X) ("abcd" 2 1 ?日)
+            (,faced 3 1 ?X) (,faced 4 3 ?X) (,faced 7 1 ?日))))"##
+        ),
+        "OK ((\"aXXXef\" (nil nil nil nil nil nil) 5 ((2 5) (2 5 3)) ((\"bcd\" . 2) (5 . 8)) (2 2 \
+         2)) \
+         (\"aXXX\" (nil nil nil nil) 5 ((2 3) (2 5 1)) ((\"b\" . 2) (3 . 6)) (2 2 5)) \
+         (\"aX\tc\" (nil nil nil nil) 3 ((2 2) (2 3 0)) ((2 . 3)) (2 3 4)) \
+         (\"a日d\" (nil nil nil) 3 ((2 4) (2 3 2)) ((\"bc\" . 2) (4 . 5)) (2 2 2)) \
+         (\"abX cdefgh\" ((face bold) (face bold) (face bold) (face italic) nil nil (k v) (k \
+         v) nil nil) 4 ((3 4) (3 5 1)) ((#(\"日\" 0 1 (face italic)) . 3) (4 . 6)) (3 3 5)) \
+         (\"ab日XXXfgh\" ((face bold) (face bold) (face italic) nil nil (k v) (k v) nil nil) 7 \
+         ((4 7) (4 7 3)) ((#(\"cde\" 2 3 (k v)) . 4) (7 . 10)) (4 4 4)) \
+         (\"ab日cde日h\" ((face bold) (face bold) (face italic) nil nil (k v) nil nil) 8 ((7 9) \
+         (7 8 2)) ((#(\"fg\" 0 1 (k v)) . 7) (9 . 10)) (7 7 7)))"
+    );
+}

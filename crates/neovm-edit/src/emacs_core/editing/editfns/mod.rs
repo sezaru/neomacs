@@ -228,6 +228,48 @@ pub fn replace_buffer_emacs_byte_range_lisp_string<H: crate::emacs_core::edit_ho
     byte_range: EmacsByteRange,
     replacement: &neovm_value::heap_types::LispString,
 ) -> Result<(), Flow> {
+    // The coding conversions that come here insert text that takes no
+    // properties from its neighbours.
+    replace_range(
+        host,
+        buffer_id,
+        byte_range,
+        replacement,
+        ReplacementProperties::Own,
+    )
+}
+
+/// Put `replacement`, plain text, in place of `byte_range` as one change. The
+/// new text keeps the text properties of the characters it replaces; what is
+/// longer than them gets the sticky properties of the text around it.
+pub fn overwrite_range<H: crate::emacs_core::edit_host::EditHost>(
+    host: &mut H,
+    buffer_id: crate::buffer::BufferId,
+    byte_range: EmacsByteRange,
+    replacement: &neovm_value::heap_types::LispString,
+) -> Result<(), Flow> {
+    replace_range(
+        host,
+        buffer_id,
+        byte_range,
+        replacement,
+        ReplacementProperties::OfReplaced,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplacementProperties {
+    Own,
+    OfReplaced,
+}
+
+fn replace_range<H: crate::emacs_core::edit_host::EditHost>(
+    host: &mut H,
+    buffer_id: crate::buffer::BufferId,
+    byte_range: EmacsByteRange,
+    replacement: &neovm_value::heap_types::LispString,
+    properties: ReplacementProperties,
+) -> Result<(), Flow> {
     let range = buffer_edit_range_for_byte_range_in_manager(
         &host.edit_and_vars().0.buffers,
         buffer_id,
@@ -239,19 +281,58 @@ pub fn replace_buffer_emacs_byte_range_lisp_string<H: crate::emacs_core::edit_ho
     let Some(prepared) = pending.prepare(host)? else {
         return Ok(());
     };
-    // Don't inherit text properties from neighbors here.
-    // GNU's replace path (del_range + insert_from_gap in decode_coding)
-    // also skips adjust_intervals_for_insertion.  Property inheritance
-    // belongs to insert-and-inherit (insert_pieces_in_state with
-    // inherit=true), not general-purpose replace operations.
+    let replaced = prepared.range();
+    let shorter = replaced
+        .char_len()
+        .get()
+        .saturating_sub(replacement.schars());
+    let longer = replacement
+        .schars()
+        .saturating_sub(replaced.char_len().get());
+    let kept = (properties == ReplacementProperties::OfReplaced)
+        .then(|| {
+            let buf = host.edit_and_vars().0.buffers.get(buffer_id)?;
+            if buf.text_props_is_empty() {
+                return None;
+            }
+            let from = buf.char_pos_to_emacs_byte_pos_clamped(
+                replaced.char_start().add_len(CharLen::new(shorter)),
+            );
+            Some(
+                buf.text_props_slice_emacs_byte_range(EmacsByteRange::new(
+                    from,
+                    replaced.byte_end(),
+                )),
+            )
+        })
+        .flatten();
     let new_extent = prepared
         .lease(&mut host.edit_and_vars().0.buffers)
         .and_then(|lease| lease.replace(replacement))
         .ok_or_else(|| signal("error", vec![Value::string("Selecting deleted buffer")]))?;
-    signal_after_text_change(
-        host,
-        crate::buffer::TextChange::new(prepared.range(), new_extent),
-    )?;
+    if let Some(kept) = kept {
+        let mode = host.symbol_mode();
+        let (edit, vars) = host.edit_and_vars();
+        let start = replaced.byte_start();
+        let after_longer = edit.buffers.get(buffer_id).map_or(start, |buf| {
+            buf.char_pos_to_emacs_byte_pos_clamped(
+                replaced.char_start().add_len(CharLen::new(longer)),
+            )
+        });
+        let _ = edit
+            .buffers
+            .append_buffer_text_properties(buffer_id, &kept, after_longer);
+        super::buffer::apply_inherited_text_properties(
+            vars,
+            &[],
+            &mut edit.buffers,
+            buffer_id,
+            start.get(),
+            after_longer.get() - start.get(),
+            mode,
+        );
+    }
+    signal_after_text_change(host, crate::buffer::TextChange::new(replaced, new_extent))?;
     Ok(())
 }
 
