@@ -25,7 +25,7 @@ fn a_deleted_window_nobody_holds_is_freed_with_its_parameters() {
   (let ((i 0))
     (while (< i 5)
       (let ((window (funcall dw-split))
-            (buffer (generate-new-buffer "dw")))
+            (buffer (get-buffer-create (concat "dw" (number-to-string i)))))
         (set-window-parameter window 'shown (list window buffer))
         (puthash window t dw-weak)
         (puthash buffer t dw-weak)

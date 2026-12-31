@@ -275,7 +275,7 @@ fn accept_without_a_process_ends_at_its_deadline_while_output_goes_on() {
         r#"(progn
              (setq output-started nil)
              (make-process :name "endless-output" :connection-type 'pipe :noquery t
-                           :command '("sh" "-c" "exec yes")
+                           :command '("yes")
                            :filter (lambda (_p _s)
                                      (setq output-started t)
                                      (let ((end (+ (float-time) 0.02)))
