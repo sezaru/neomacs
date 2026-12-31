@@ -914,6 +914,30 @@ fn test_skip_chars_forward_with_limit() {
     assert_eq!(moved, 3); // limited to position 4 (1-based = 3 chars from pos 1)
 }
 
+/// The numbers are GNU's.
+#[test]
+fn a_skip_stops_at_the_accessible_text_not_at_a_limit_outside_it() {
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let answers = ev
+        .eval_str(
+            r#"(with-temp-buffer
+                 (insert "abcdefgh  ij")
+                 (narrow-to-region 5 11)
+                 (mapcar (lambda (args)
+                           (goto-char 8)
+                           (list (apply (car args) (cdr args)) (point)))
+                         '((skip-chars-backward "a-z" 1) (skip-chars-backward "^ " 0)
+                           (skip-chars-backward "^\n" 1) (skip-chars-backward "a-z" 6)
+                           (skip-chars-backward "a-z" 9) (skip-chars-forward "a-z " 99)
+                           (skip-syntax-backward "w" 1))))"#,
+        )
+        .expect("skip");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&answers),
+        "((-3 5) (-3 5) (-3 5) (-2 6) (0 8) (3 11) (-3 5))"
+    );
+}
+
 #[test]
 fn skip_chars_accepts_marker_limit() {
     crate::test_utils::init_test_tracing();

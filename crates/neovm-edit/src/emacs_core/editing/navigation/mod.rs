@@ -1735,7 +1735,8 @@ pub fn builtin_skip_chars_backward_2(
             letter_case: &letter_case,
         });
         let accessible = buf.accessible_emacs_byte_region();
-        let limit = skip_chars_limit_byte(buffers, buf, args.get(1), accessible.start())?;
+        let limit = skip_chars_limit_byte(buffers, buf, args.get(1), accessible.start())?
+            .max(accessible.start());
         let start_pos = buf.point_emacs_byte_pos();
         let mut pos = start_pos;
         let mut moved_chars = 0_i64;
