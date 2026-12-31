@@ -8461,6 +8461,8 @@ pub fn main() {
         neomacs_display_runtime::macos_bundle_runtime::configure_before_threads();
     }
     platform_startup::share_c_library_heap();
+    // SAFETY: nothing has parsed yet.
+    unsafe { platform_startup::keep_syntax_trees_in_jemalloc() };
     register_workspace_carrier_tls();
     platform_startup::install_gc_memory_allocator_sampler();
 

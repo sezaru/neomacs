@@ -285,6 +285,33 @@ fn new_threads_get_no_c_library_heap_of_their_own() {
     any(feature = "platform-allocator", feature = "jemalloc")
 ))]
 #[test]
+fn syntax_trees_live_in_the_editors_own_heap() {
+    // SAFETY: no other test of this program parses.
+    unsafe { crate::startup::platform_startup::keep_syntax_trees_in_jemalloc() };
+    let parser = tree_sitter::Parser::new().into_raw();
+    let mut block = parser.cast::<libc::c_void>();
+    let mut arena = 0_u32;
+    let mut length = size_of::<u32>();
+    // SAFETY: "arenas.lookup" takes an address and answers with its arena.
+    let error = unsafe {
+        tikv_jemalloc_sys::mallctl(
+            c"arenas.lookup".as_ptr(),
+            (&raw mut arena).cast(),
+            &raw mut length,
+            (&raw mut block).cast(),
+            size_of::<*mut libc::c_void>(),
+        )
+    };
+    // SAFETY: the parser came from `into_raw`.
+    drop(unsafe { tree_sitter::Parser::from_raw(parser) });
+    assert_eq!(error, 0);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "platform-allocator", feature = "jemalloc")
+))]
+#[test]
 fn freed_memory_goes_back_to_the_system_while_nothing_allocates() {
     use tikv_jemalloc_sys::{dallocx, mallctl, mallocx};
     const BYTES: usize = 4 * 1024 * 1024;

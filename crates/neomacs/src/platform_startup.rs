@@ -151,6 +151,32 @@ pub(super) fn share_c_library_heap() {
     }
 }
 
+/// Keep syntax trees in jemalloc's heap. A tree is many small nodes, and the
+/// C library's heap gives nothing back between two blocks that stay: what the
+/// tree of a killed buffer took stays with the process.
+///
+/// # Safety
+/// No parser, tree or query may exist yet.
+pub(super) unsafe fn keep_syntax_trees_in_jemalloc() {
+    std::cfg_select! {
+        all(
+            target_os = "linux",
+            any(feature = "platform-allocator", feature = "jemalloc"),
+        ) => {
+            let allocator = tree_sitter::Allocator {
+                malloc: tikv_jemalloc_sys::malloc,
+                calloc: tikv_jemalloc_sys::calloc,
+                realloc: tikv_jemalloc_sys::realloc,
+                free: tikv_jemalloc_sys::free,
+            };
+            // SAFETY: the four functions are one allocator, and the caller
+            // guarantees that no block of the former one is in use.
+            unsafe { tree_sitter::set_allocator(Some(allocator)) };
+        }
+        _ => {}
+    }
+}
+
 /// Let jemalloc give freed pages back from a thread of its own. Without it,
 /// decay runs on allocation ticks only, and an editor that waits for input
 /// keeps everything its last command and collection freed. This starts a
