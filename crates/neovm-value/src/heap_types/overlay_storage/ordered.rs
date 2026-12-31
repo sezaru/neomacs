@@ -415,11 +415,13 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
                 return true;
             };
             let index = self.child_index(parent, current);
-            if let Some(right) = split {
+            changed = if let Some(right) = split {
                 self.branch_children_mut(parent).insert(index + 1, right);
                 self.node_mut(right).parent = Some(parent);
-            }
-            changed = self.refresh_after_insert(parent, index);
+                self.refresh_after_insert(parent, index)
+            } else {
+                self.refresh_child(parent, index, true)
+            };
             current = parent;
         }
     }
@@ -1208,12 +1210,15 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
 
     /// Rebuild `id` and every ancestor that this changes.
     fn refresh_with_ancestors(&mut self, id: OrderedNodeId) {
-        let mut current = Some(id);
-        while let Some(id) = current {
-            if !self.refresh(id) {
+        let mut current = id;
+        let mut changed = self.refresh(id);
+        while changed {
+            let Some(parent) = self.node(current).parent else {
                 return;
-            }
-            current = self.node(id).parent;
+            };
+            let index = self.child_index(parent, current);
+            changed = self.refresh_child(parent, index, false);
+            current = parent;
         }
     }
 
@@ -1274,6 +1279,72 @@ impl<R: OrderedShiftRecord> OrderedShiftTree<R> {
     fn refresh_after_insert(&mut self, id: OrderedNodeId, changed: usize) -> bool {
         let previous = self.summary_ref(id);
         self.refresh_from(id, changed, previous.non_overlapping, previous.filter_mask)
+    }
+
+    /// Update the summary after the child at `index` changed and its siblings
+    /// did not. `grown` says that all it did was to gain a record.
+    /// Returns whether the summary is another one now.
+    fn refresh_child(&mut self, id: OrderedNodeId, index: usize, grown: bool) -> bool {
+        debug_assert!(self.node(id).pending_shift.is_zero());
+        let previous = *self.summary_ref(id);
+        let children = self.branch_children(id);
+        let is_last = index + 1 == children.len();
+        let child = *self.summary_ref(children[index]);
+        let node = self.node(id);
+        let maximum_before = index
+            .checked_sub(1)
+            .map_or(EmacsBytePos::ZERO, |last| node.prefix_max_end[last]);
+        let mut maximum = maximum_before.max(child.max_end);
+        let fits = child.non_overlapping
+            && maximum_before <= child.min_position
+            && node
+                .branch_min_positions
+                .get(index + 1)
+                .is_none_or(|next| maximum <= *next);
+        // Only all children together tell whether the last overlap or the last
+        // record of a class is gone.
+        if !grown
+            && ((fits && !previous.non_overlapping) || child.filter_mask != previous.filter_mask)
+        {
+            return self.refresh(id);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.summary_refreshes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        let mut at = index;
+        loop {
+            let node = self.node_mut(id);
+            if node.prefix_max_end[at] == maximum {
+                maximum = previous.max_end;
+                break;
+            }
+            node.prefix_max_end[at] = maximum;
+            at += 1;
+            let Some(&next) = self.branch_children(id).get(at) else {
+                break;
+            };
+            maximum = maximum.max(self.summary_ref(next).max_end);
+        }
+
+        let mut summary = OrderedSummary {
+            max_end: maximum,
+            filter_mask: previous.filter_mask | child.filter_mask,
+            non_overlapping: previous.non_overlapping && fits,
+            ..previous
+        };
+        if index == 0 {
+            summary.first_key = child.first_key;
+            summary.min_position = child.min_position;
+        }
+        if is_last {
+            summary.last_key = child.last_key;
+            summary.max_position = child.max_position;
+        }
+        let node = self.node_mut(id);
+        node.branch_min_positions[index] = child.min_position;
+        node.summary = Some(summary);
+        previous != summary
     }
 
     /// Rebuild what the entries from `first` on decide, on top of what is
