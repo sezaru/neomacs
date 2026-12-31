@@ -5944,15 +5944,26 @@ pub fn builtin_find_operation_coding_system(
         return Ok(Value::NIL);
     }
 
+    let syntax = super::search::FastStringMatchSyntax::for_current_buffer(eval);
     let mut cursor = chain;
     while cursor.is_cons() {
         let elt = cursor.cons_car();
         if elt.is_cons() {
             let key = elt.cons_car();
-            let matched = if target.is_string() && key.is_string() {
-                let result =
-                    super::search::builtin_string_match(eval, &[key, target, Value::fixnum(0)])?;
-                !result.is_nil()
+            let matched = if let (Some(pattern), Some(name)) =
+                (key.as_lisp_string(), target.as_lisp_string())
+            {
+                syntax
+                    .search_start(
+                        eval.variables(),
+                        &eval.edit.buffers,
+                        pattern,
+                        name,
+                        0,
+                        false,
+                    )
+                    .map_err(super::search::FastStringMatchError::into_signal)?
+                    .is_some()
             } else {
                 target.is_fixnum() && neovm_value::value::eq_value(&target, &key)
             };
