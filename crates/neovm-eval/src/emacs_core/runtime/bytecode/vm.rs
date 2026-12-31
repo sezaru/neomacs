@@ -13113,7 +13113,14 @@ impl<'a> Vm<'a> {
             !self.ctx.compiler_function_overrides_active(),
             "PreparedByteCode cache hit while compiler-function-overrides is active"
         );
-        let live_cell = self.ctx.obarray.symbol_function_id(sym_id);
+        let live_cell = self
+            .ctx
+            .obarray
+            .symbol_function_id(sym_id)
+            .and_then(|cell| match cell.as_bare_symbol_id() {
+                Some(target) => self.ctx.obarray.indirect_function_id(target),
+                None => Some(cell),
+            });
         debug_assert_eq!(
             live_cell.map(Value::bits),
             Some(call.callee.value().bits()),
@@ -13216,7 +13223,17 @@ impl<'a> Vm<'a> {
         sym_id: SymId,
         function_epoch: u64,
     ) -> ResolvedStackCallTarget {
-        match ctx.obarray.symbol_function_id(sym_id) {
+        // An alias is cached with the function it ends at: the function epoch
+        // moves when any cell of the chain changes, and the last cell keeps
+        // the function alive.
+        let mut cell = ctx.obarray.symbol_function_id(sym_id);
+        if let Some(target) = cell.and_then(Value::as_bare_symbol_id) {
+            cell = ctx.obarray.indirect_function_id(target);
+            if cell.is_none() {
+                return ResolvedStackCallTarget::Generic;
+            }
+        }
+        match cell {
             Some(value) => {
                 let Some(callee) = ResolvedByteCodeCallee::from_live_function_cell(value) else {
                     return if matches!(
