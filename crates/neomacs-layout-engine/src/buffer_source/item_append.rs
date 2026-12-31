@@ -1,4 +1,4 @@
-use crate::display_item::{DisplayItem, DisplayItemKind, RenderFaceRef};
+use crate::display_item::{DisplayItem, DisplayItemKind, DisplayTextComposition, RenderFaceRef};
 use crate::display_row::append_context::{
     DisplayRowActiveFaceAppendContext, DisplayRowAppendKind, DisplayRowAppendSurface,
 };
@@ -352,7 +352,14 @@ impl<'source, 'surface, B: LayoutBufferView + ?Sized>
         source_item: &DisplayItem,
         cluster_tail: Option<(char, bool)>,
     ) -> DisplaySourcePreparedCharAppend {
-        if let Some(request) = source_char.special_request(cluster_tail) {
+        // GNU looks for characters to display in another way only outside of a
+        // composition (xdisp.c, `get_next_display_element`).
+        let composed = matches!(
+            &source_item.kind,
+            DisplayItemKind::TextRun(run)
+                if matches!(run.composition, DisplayTextComposition::Automatic(_))
+        );
+        if !composed && let Some(request) = source_char.special_request(cluster_tail) {
             return DisplaySourcePreparedCharAppend::Special(self.prepare_special_source_char_at(
                 geometry,
                 measure_state,

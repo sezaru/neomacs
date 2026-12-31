@@ -665,6 +665,22 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
     }
 
     fn text_slice(&self, start: CharPos0, end: CharPos0) -> String {
+        self.text_slice_with(start, end, |character| {
+            let TextSourceCharClassification::Text(ch) = classify_text_source_char(character)
+            else {
+                debug_assert!(false, "special Emacs character entered a plain text run");
+                return None;
+            };
+            Some(ch)
+        })
+    }
+
+    fn text_slice_with(
+        &self,
+        start: CharPos0,
+        end: CharPos0,
+        shown: impl Fn(EmacsChar) -> Option<char>,
+    ) -> String {
         #[cfg(test)]
         self.text_slice_queries
             .set(self.text_slice_queries.get() + 1);
@@ -686,9 +702,7 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
             ) else {
                 break;
             };
-            let TextSourceCharClassification::Text(ch) = classify_text_source_char(character)
-            else {
-                debug_assert!(false, "special Emacs character entered a plain text run");
+            let Some(ch) = shown(character) else {
                 break;
             };
             text.push(ch);
@@ -1138,7 +1152,12 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
             // Actual narrowing (`self.end` = real `ZV`) bounds the complete
             // element. A `TextExtent` measurement stop (`ordinary_run_horizon`)
             // bounds ordinary runs, never decomposing a complete composition.
-            if end <= self.end {
+            let text = if end <= self.end {
+                self.text_slice_with(start, end, EmacsChar::as_rust_char)
+            } else {
+                String::new()
+            };
+            if !text.is_empty() {
                 self.char_pos = end;
                 return Some(
                     self.bind_box_run_topology(
@@ -1146,7 +1165,7 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
                             self.span(start, end),
                             face,
                             DisplayItemKind::TextRun(DisplayTextRun::automatic_with_advance(
-                                self.text_slice(start, end),
+                                text,
                                 self.buffer.layout_automatic_composition_advance_px(start),
                             )),
                         )

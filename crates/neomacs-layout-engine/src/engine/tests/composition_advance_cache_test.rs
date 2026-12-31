@@ -1432,6 +1432,76 @@ fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
     assert_eq!(resolved, [10]);
 }
 
+/// GNU Emacs 31.2 composes each of these pairs and shows the text behind them.
+#[test]
+fn the_text_after_a_composed_special_character_is_displayed() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    eval.set_display_host(Box::new(CompositionQueryFontHost));
+    crate::test_composition::install_rules(&mut eval);
+    eval.eval_str(
+        "(progn
+           (aset composition-function-table #x627
+                 (list (vector \"\u{200d}\u{627}\" 1 'arabic-shape-gstring)))
+           (fset 'save-match-data
+                 (cons 'macro (lambda (&rest body) (cons 'progn body))))
+           (fset 'auto-compose-chars
+                 (lambda (_func from to font-object string &rest _rest)
+                   (let ((gs (composition-get-gstring from to font-object string)))
+                     (aset gs 2 (vector 0 (- to from 1) 101 101 10 0 10 8 2 nil))
+                     gs))))",
+    )
+    .expect("composer");
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("composed-specials", 640, 240, buffer);
+    realize_test_gui_frame(&mut eval, frame);
+    let lines = [
+        ["a", "\u{a0}\u{301}", "b"],
+        ["c", "\u{2010}\u{301}", "d"],
+        ["e\u{301}", "\u{200d}\u{627}", "f"],
+        ["\u{200d}\u{627}", "g", "h"],
+        ["i", "\u{fffc}\u{301}", "j"],
+    ];
+    let text = lines.map(|line| line.concat()).join("\n");
+    eval.eval_str(&format!("(progn (insert \"{text}\") (goto-char 1))"))
+        .expect("text");
+    let window = eval
+        .frame_manager()
+        .get(frame)
+        .expect("frame")
+        .selected_window;
+
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame);
+    let matrix = engine
+        .retained_window_matrices
+        .get(&DisplayWindowId::new(window.0 as i64))
+        .expect("retained window matrix");
+    let shown: Vec<Vec<String>> = matrix.matrix.rows[..lines.len()]
+        .iter()
+        .map(|row| {
+            row.glyphs[neomacs_display_protocol::glyph_matrix::GlyphArea::Text as usize]
+                .iter()
+                .filter(|glyph| !glyph.padding)
+                .filter_map(|glyph| match &glyph.glyph_type {
+                    neomacs_display_protocol::glyph_matrix::GlyphType::Char { ch } => {
+                        Some(ch.to_string())
+                    }
+                    neomacs_display_protocol::glyph_matrix::GlyphType::Composite { text }
+                    | neomacs_display_protocol::glyph_matrix::GlyphType::AutomaticComposite {
+                        text,
+                        ..
+                    } => Some(text.to_string()),
+                    _ => None,
+                })
+                .filter(|text| text != " ")
+                .collect()
+        })
+        .collect();
+    assert_eq!(shown, lines);
+}
+
 #[test]
 fn a_command_does_not_leave_point_inside_characters_displayed_as_one() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
