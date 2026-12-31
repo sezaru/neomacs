@@ -1451,7 +1451,8 @@ fn plain_lines(
         EmacsBytePos::new(scan.pos)
     };
     scan.end_shown(end.get());
-    if part_from < end {
+    // An overlay can touch the empty last line, which has no text of its own.
+    if part_from < end || parts.is_empty() {
         parts.push(EmacsByteRange::new(part_from, end));
     }
     // The character behind the text could go together with its last one.
@@ -1936,26 +1937,43 @@ struct FaceOverlay {
     face: Option<Value>,
 }
 
-/// Whether a string of an overlay only puts a bitmap into the fringe, as
-/// change and error marks do: no part of it takes room in the text.
-fn shows_only_in_fringe(string: Value) -> bool {
-    let Some(chars) = string.as_lisp_string().map(|string| string.schars()) else {
-        return false;
-    };
-    let Some(properties) =
-        neovm_core::emacs_core::value::borrow_string_text_properties_table_for_value(string)
-    else {
-        return false;
-    };
-    let display = Value::from_sym_id(crate::fixed_symbols::DISPLAY.id());
-    let (spec, start, end) =
-        properties.get_property_run_at_char_pos(CharPos0::new(0), display, chars);
-    let Some(spec) = spec.filter(|_| chars > 0 && start.get() == 0 && end.get() >= chars) else {
-        return false;
-    };
-    let single = spec.is_cons() && spec.cons_car().is_cons() && spec.cons_cdr().is_nil();
-    let spec = if single { spec.cons_car() } else { spec };
-    parse_display_fringe_layout(&spec).is_some()
+/// Where a string of an overlay is shown when none of it takes room in the text.
+enum BesideText {
+    /// A bitmap in the fringe, as change and error marks have it.
+    Fringe,
+    /// Another string in the margin.
+    Margin(Value),
+}
+
+impl BesideText {
+    fn find(string: Value) -> Option<Self> {
+        let chars = string.as_lisp_string()?.schars();
+        let properties =
+            neovm_core::emacs_core::value::borrow_string_text_properties_table_for_value(string)?;
+        let display = Value::from_sym_id(crate::fixed_symbols::DISPLAY.id());
+        let (spec, start, end) =
+            properties.get_property_run_at_char_pos(CharPos0::new(0), display, chars);
+        let spec = spec.filter(|_| chars > 0 && start.get() == 0 && end.get() >= chars)?;
+        let single = spec.is_cons() && spec.cons_car().is_cons() && spec.cons_cdr().is_nil();
+        let spec = if single { spec.cons_car() } else { spec };
+        if parse_display_fringe_layout(&spec).is_some() {
+            return Some(Self::Fringe);
+        }
+        let items = neovm_core::emacs_core::value::list_to_vec(&spec)?;
+        let &[place, content] = items.as_slice() else {
+            return None;
+        };
+        let place = neovm_core::emacs_core::value::list_to_vec(&place)?;
+        let &[margin, side] = place.as_slice() else {
+            return None;
+        };
+        let in_margin = margin.as_bare_symbol_name() == Some("margin")
+            && matches!(
+                side.as_bare_symbol_name(),
+                Some("left-margin" | "right-margin")
+            );
+        (in_margin && content.is_string()).then_some(Self::Margin(content))
+    }
 }
 
 /// The face that the category of an overlay gives it. `None` when the category
@@ -1981,17 +1999,26 @@ fn category_face(evaluator: &Context, category: Value) -> Option<Option<Value>> 
     (!more).then(|| named(&crate::fixed_symbols::FACE))
 }
 
+/// The overlays over some lines and their strings in the margins.
+#[derive(Default)]
+struct LineOverlays {
+    faces: Vec<FaceOverlay>,
+    margins: Vec<(Value, PlainString)>,
+}
+
 /// The overlays over `parts` of the lines. `None` when one of them does more
 /// than set a face or hide text, or adds text next to them.
 fn face_overlays(
     evaluator: &Context,
     buffer: &Buffer,
     parts: &[EmacsByteRange],
+    text_end: EmacsBytePos,
     window_id: WindowId,
-) -> Option<Vec<FaceOverlay>> {
+    face_keys: &[Value],
+) -> Option<LineOverlays> {
     let overlays = buffer.overlays();
     if overlays.is_empty() {
-        return Some(Vec::new());
+        return Some(LineOverlays::default());
     }
     // A string at either end belongs to an overlay that only touches it.
     let touching = |part: &EmacsByteRange| {
@@ -2005,8 +2032,8 @@ fn face_overlays(
         let mut seen = std::collections::HashSet::new();
         candidates.retain(|overlay| seen.insert(overlay.bits()));
     }
-    let text_end = buffer.accessible_emacs_byte_region().end();
     let mut found = Vec::new();
+    let mut margins: Vec<(Value, PlainString)> = Vec::new();
     let mut has_category = false;
     for overlay in candidates {
         let get = |property: &WellKnown| {
@@ -2028,11 +2055,20 @@ fn face_overlays(
             &crate::fixed_symbols::BEFORE_STRING,
             &crate::fixed_symbols::AFTER_STRING,
         ] {
+            let Some(string) = get(string) else {
+                continue;
+            };
             // Motion treats strings at the end of the text in its own way.
-            if let Some(string) = get(string)
-                && (range.end() >= text_end || !shows_only_in_fringe(string))
-            {
+            if range.end() >= text_end {
                 return None;
+            }
+            match BesideText::find(string)? {
+                BesideText::Fringe => {}
+                BesideText::Margin(text) => {
+                    if !margins.iter().any(|(known, _)| known.bits() == text.bits()) {
+                        margins.push((text, PlainString::find(text, face_keys)?));
+                    }
+                }
             }
         }
         let category = match get(&crate::fixed_symbols::CATEGORY) {
@@ -2066,7 +2102,10 @@ fn face_overlays(
             )
         });
     }
-    Some(found)
+    Some(LineOverlays {
+        faces: found,
+        margins,
+    })
 }
 
 /// Synchronize live font-selection inputs and confirm that `parked` still
@@ -2378,6 +2417,15 @@ impl LayoutEngine {
             line_number_height,
         );
         walk.set_heads(lines.prefixes.heads(walk.bare_head, &mut faces)?)?;
+        // A string in the margin belongs to the height of its row.
+        let height = faces.frame_face.vertical;
+        for (_, string) in &lines.overlays.margins {
+            let mut fits = true;
+            string.measure(&mut faces, |_, vertical| fits &= vertical == height)?;
+            if !fits {
+                return None;
+            }
+        }
         let faced = lines.text_faces.any_in(buffer, &lines.parts);
         let mut spaces = lines.spaces.as_slice();
         let mut hidden = lines.hidden.iter().map(|&range| char_range(buffer, range));
@@ -2400,7 +2448,7 @@ impl LayoutEngine {
             };
             run_end = run_end.min(next_hidden.map_or(range.end(), |hidden| hidden.start()));
             let mut overlay_faces = Vec::new();
-            for entry in &lines.overlays {
+            for entry in &lines.overlays.faces {
                 for edge in [entry.range.start(), entry.range.end()] {
                     if edge > byte {
                         run_end = run_end.min(buffer.emacs_byte_pos_to_char_pos_clamped(edge));
@@ -2431,7 +2479,8 @@ impl LayoutEngine {
             walk.add_run(buffer, run, space, face)?;
             pos = walk.next_run(buffer, run_end, lines);
         }
-        if walk.cut.is_some() || lines.prefixes.has_space() && !faces.are_even() {
+        let needs_even_faces = lines.prefixes.has_space() || !lines.overlays.margins.is_empty();
+        if walk.cut.is_some() || needs_even_faces && !faces.are_even() {
             return None;
         }
         // A height that the text reaches with its last newline still shows the
@@ -2440,6 +2489,10 @@ impl LayoutEngine {
             && walk.reached == range.end()
             && (!walk.stopped || lines.height.is_some())
         {
+            let has_overlay = |entry: &FaceOverlay| entry.range.end() >= lines.range.end();
+            if walk.stopped && lines.overlays.faces.iter().any(has_overlay) {
+                return None;
+            }
             walk.push_last_row(&faces.frame_face)?;
         } else if !walk.stopped {
             return None;
@@ -2652,7 +2705,7 @@ struct QueryLines {
     height: Option<f32>,
     tab_width: i32,
     text_faces: TextFaces,
-    overlays: Vec<FaceOverlay>,
+    overlays: LineOverlays,
     spaces: Vec<(EmacsBytePos, PlainSpace)>,
     prefixes: RowPrefixes,
     parts: Vec<EmacsByteRange>,
@@ -2763,7 +2816,21 @@ impl QueryLines {
         {
             return None;
         }
-        for ch in prefixes.others() {
+        let text_end = if lines.at_text_end {
+            lines.end
+        } else {
+            accessible.end()
+        };
+        let overlays = face_overlays(
+            evaluator,
+            buffer,
+            &lines.parts,
+            text_end,
+            window_id,
+            &face_keys,
+        )?;
+        let margins = overlays.margins.iter().flat_map(|(_, text)| text.others());
+        for ch in prefixes.others().chain(margins) {
             if !lines.others.contains(&ch) {
                 lines.others.push(ch);
             }
@@ -2831,7 +2898,6 @@ impl QueryLines {
         if lines.has_tab && !spaces.is_empty() {
             return None;
         }
-        let overlays = face_overlays(evaluator, buffer, &lines.parts, window_id)?;
         if vars
             .value_in_buffer(
                 Some(buffer),

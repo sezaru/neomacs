@@ -465,6 +465,20 @@ const WIDE_WRAP_PREFIX: &str = "(progn
        (setq word-wrap t)
        (put-text-property 1 (point-max) 'wrap-prefix (make-string 14 ?>)))";
 
+/// Lines with a string in one of the margins, as a log of changes has them.
+const MARGINS: &str = "(progn
+       (set-window-margins nil 2 14)
+       (goto-char 1)
+       (while (search-forward \"\n\" nil t)
+         (overlay-put (make-overlay (point) (min (point-max) (+ (point) (% (point) 3))))
+                      (if (= (% (point) 4) 0) 'after-string 'before-string)
+                      (propertize \"o\" 'display
+                                  (list (list 'margin (if (= (% (point) 5) 0)
+                                                          'left-margin 'right-margin))
+                                        (concat (propertize \"Zoë\" 'face 'bold)
+                                                \"  2 days\")))))
+       (goto-char 1))";
+
 const SETTINGS: [&str; 22] = [
     "",
     "(setq truncate-lines t)",
@@ -549,6 +563,8 @@ fn settings() -> Vec<String> {
             PREFIXES.to_owned(),
             with("(setq truncate-lines t display-line-numbers t)", PREFIXES),
             SPACE_PREFIXES.to_owned(),
+            MARGINS.to_owned(),
+            with("(setq truncate-lines t)", MARGINS),
         ])
         .collect()
 }
@@ -585,6 +601,11 @@ fn rows_of_other_lines_match_the_full_layout() {
         "(overlay-put (make-overlay 40 60) 'before-string \"> \")",
         "(overlay-put (make-overlay 40 60) 'after-string \"\\n\")",
         "(overlay-put (make-overlay 40 40) 'after-string \"empty\")",
+        "(progn (set-window-margins nil 0 9)
+                (overlay-put (make-overlay 40 60) 'before-string
+                             (propertize \"o\" 'display
+                                         (list '(margin right-margin)
+                                               (propertize \"tall\" 'face '(:height 2.0))))))",
         "(put-text-property 1 80 'line-prefix (propertize \"  | \" 'display '(raise 0.3)))",
         "(overlay-put (make-overlay 1 80) 'line-prefix \"  | \")",
         "(progn (put-text-property 1 (point-max) 'wrap-prefix \"  \")
@@ -616,6 +637,30 @@ fn rows_of_other_lines_match_the_full_layout() {
     for seed in 0..hazards.len() as u64 * 2 {
         let setup = hazards[seed as usize % hazards.len()];
         Session::new(seed, 30, seed % 2 == 0, setup).run(seed, 8);
+    }
+}
+
+#[test]
+fn rows_at_the_end_of_the_text_match_the_full_layout() {
+    let at_end = [
+        "'before-string (propertize \"o\" 'display '((margin right-margin) \"now\"))",
+        "'after-string (propertize \"o\" 'display '((margin left-margin) \"now\"))",
+        "'before-string (propertize \" \" 'display '(left-fringe question-mark))",
+        "'before-string \"> \"",
+        "'line-prefix \"> \"",
+        "'face '(:height 1.5)",
+    ];
+    for text in ["one\ntwo words\n", "one\n\n", "\n", "one\ntwo"] {
+        for property in at_end {
+            let setup = format!(
+                "(progn (set-window-margins nil 2 9)
+                        (overlay-put (make-overlay (point-max) (point-max)) {property}))"
+            );
+            let mut session = Session::with_text(Lcg(1), 1, text.to_owned(), &setup);
+            for _ in 0..40 {
+                session.check(&format!("{property} behind {text:?}"));
+            }
+        }
     }
 }
 
