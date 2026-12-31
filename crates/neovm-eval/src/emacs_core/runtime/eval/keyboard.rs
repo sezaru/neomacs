@@ -6490,6 +6490,40 @@ impl crate::emacs_core::eval::Context {
         &mut self,
         options: ReadKeySequenceOptions,
     ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
+        let (keys, binding) = self.read_key_sequence_events(options)?;
+        if !keys.is_empty() {
+            self.echo_finished_key_sequence(&keys, &binding)?;
+        }
+        Ok((keys, binding))
+    }
+
+    /// GNU `read_key_sequence` ends with `echo_update`: a sequence that was
+    /// echoed while it was typed stays visible, complete and without a dash,
+    /// until the command shows something else.
+    fn echo_finished_key_sequence(
+        &mut self,
+        keys: &[Value],
+        binding: &ReadCommandBinding,
+    ) -> Result<(), neovm_value::error::Flow> {
+        if self
+            .lisp_echo_keystrokes_seconds()
+            .is_none_or(|seconds| seconds <= 0.0)
+        {
+            return Ok(());
+        }
+        let roots = self.save_vm_roots();
+        for value in keys.iter().chain([&binding.original, &binding.executed]) {
+            self.push_vm_frame_root(*value);
+        }
+        let echoed = self.refresh_immediate_key_echo();
+        self.restore_vm_roots(roots);
+        echoed
+    }
+
+    fn read_key_sequence_events(
+        &mut self,
+        options: ReadKeySequenceOptions,
+    ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
         use super::keymap_lookup::resolve_active_key_binding;
         use crate::emacs_core::eval::keymap_lookup::{
             DefaultBindingMode, resolve_keymap_or_autoload,

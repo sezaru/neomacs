@@ -4452,6 +4452,52 @@ fn read_key_sequence_function_translation_receives_prompt() {
     assert_eq!(prompt, Value::string("Prompt> "));
 }
 
+#[test]
+fn a_finished_key_sequence_stays_in_the_echo_area() {
+    use crate::emacs_core::eval::data::command_loop::KeyEchoState;
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let global_map = ev
+        .eval_str("(let ((map (make-sparse-keymap))) (define-key map \"ab\" 'ignore) map)")
+        .expect("a keymap");
+    install_global_map_for_test(&mut ev, global_map);
+    ev.assign("echo-keystrokes-help", Value::NIL);
+    let prompt = Value::string("Go: ").as_lisp_string().cloned();
+    let echoing = || KeyEchoState::Immediate { prompt: None };
+    for (name, state, echo_keystrokes, shown) in [
+        (
+            "echoed while it was typed",
+            echoing(),
+            Value::fixnum(1),
+            Some("a b"),
+        ),
+        (
+            "with a prompt",
+            KeyEchoState::Immediate { prompt },
+            Value::fixnum(1),
+            Some("Go:  a b"),
+        ),
+        ("typed fast", KeyEchoState::Inactive, Value::fixnum(1), None),
+        ("without an echo", echoing(), Value::fixnum(0), None),
+    ] {
+        ev.set_current_message(None);
+        ev.assign("echo-keystrokes", echo_keystrokes);
+        neovm_eval::test_support::authority::set_key_echo_state_for_test(&mut ev, state);
+        ev.command_loop_mut()
+            .keyboard
+            .kboard
+            .unread_events
+            .extend([i64::from(b'a'), i64::from(b'b')].map(Value::fixnum));
+        let (keys, _) = ev.read_key_sequence().expect("a key sequence");
+        assert_eq!(keys.len(), 2, "{name}");
+        assert_eq!(
+            ev.current_message_text(),
+            shown.map(str::to_owned),
+            "{name}"
+        );
+    }
+}
+
 /// GNU `read_key_sequence` stops at the end of a macro iteration even
 /// mid-sequence: `at_end_of_macro_p` plus no requeued events returns zero
 /// (keyboard.c:11204-11212), and `executing-kbd-macro` bound to t is the
