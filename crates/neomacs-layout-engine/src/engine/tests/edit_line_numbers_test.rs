@@ -377,7 +377,7 @@ fn the_empty_last_line_has_the_field_of_the_current_line_when_point_is_there() {
         ("(forward-line -1)", 2),
         ("(forward-line 1)", 3),
         ("(insert \"x\")", 3),
-        ("(delete-char -1)", 3),
+        ("(delete-region (1- (point)) (point))", 3),
         ("(goto-char (point-min))", 0),
         (
             "(progn (setq display-line-numbers 'relative) (goto-char (point-max)))",
