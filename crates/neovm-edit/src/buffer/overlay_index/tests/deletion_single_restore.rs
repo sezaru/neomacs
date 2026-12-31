@@ -179,6 +179,105 @@ fn a_new_layout_after_a_deletion_equals_moving_each_overlay() {
 }
 
 #[test]
+fn a_deletion_before_a_heap_of_overlays_equals_moving_each_of_them() {
+    crate::test_utils::init_test_tracing();
+    let mut random = 11_usize;
+    let mut next = |bound: usize| {
+        random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+        (random >> 16) % bound
+    };
+    let mut left_in_place = 0;
+    for round in 0..60 {
+        let evaporates = Value::list(vec![Value::symbol("evaporate"), Value::T]);
+        let mut indexes = [OverlayIndex::new(), OverlayIndex::new()];
+        let mut overlays: [Vec<Value>; 2] = [Vec::new(), Vec::new()];
+        let heap = 100 + next(20);
+        for _ in 0..150 {
+            let (start, end) = match next(8) {
+                0 => (heap - 1 - next(20), heap + next(4)),
+                1 => (heap - next(4), heap + 1 + next(30)),
+                2 => (next(200), 200 + next(9)),
+                3 => (heap, heap + next(3)),
+                _ => (heap, heap),
+            };
+            let plist = if round % 4 == 0 && next(3) == 0 {
+                evaporates
+            } else {
+                Value::NIL
+            };
+            for side in 0..2 {
+                let value = overlay_with_plist(start, end, plist);
+                assert!(indexes[side].attach(value, range(start, end)));
+                overlays[side].push(value);
+            }
+        }
+        let mut heap = heap;
+        for step in 0..12 {
+            let start = heap - 1 - next(5);
+            let deleted = range(start, heap);
+            heap = start;
+            if step % 3 == next(3) {
+                for index in &mut indexes {
+                    index.publish_endpoints();
+                }
+            }
+            let exceptions = indexes[1].deletion_exceptions(deleted);
+            let moved_one_by_one = exceptions.len();
+            indexes[1].adjust_exceptions_for_delete(deleted, exceptions, false);
+            let effects =
+                indexes[0].adjust_for_text_edit(OverlayTextEdit::Delete { range: deleted });
+            left_in_place += moved_one_by_one - effects.effects.len();
+
+            let position = EmacsBytePos::new(heap + next(3));
+            let target = next(200);
+            let moved = next(150);
+            let state: Vec<_> = (0..2)
+                .map(|side| {
+                    let index = &mut indexes[side];
+                    index.assert_invariants();
+                    let numbers = |index: &OverlayIndex| -> Vec<_> {
+                        index
+                            .all_ascending()
+                            .into_iter()
+                            .map(|value| {
+                                let number = overlays[side]
+                                    .iter()
+                                    .position(|known| known.bits() == value.bits())
+                                    .unwrap();
+                                (number, index.range(value))
+                            })
+                            .collect()
+                    };
+                    let after_deletion = numbers(index);
+                    let boundaries: Vec<_> = (0..120)
+                        .map(|at| {
+                            index.next_boundary_after(
+                                EmacsBytePos::new(at * 2),
+                                EmacsBytePos::new(10_000),
+                            )
+                        })
+                        .collect();
+                    if step % 4 == 3 {
+                        index.adjust_for_text_edit(OverlayTextEdit::Insert {
+                            position,
+                            length: EmacsByteLen::new(2),
+                            before_markers: step % 8 == 3,
+                        });
+                    }
+                    if index.contains(overlays[side][moved]) {
+                        index.move_to(overlays[side][moved], range(target, target + 4));
+                    }
+                    index.assert_invariants();
+                    (after_deletion, boundaries, numbers(index))
+                })
+                .collect();
+            assert_eq!(state[0], state[1], "round {round} step {step}");
+        }
+    }
+    assert!(left_in_place > 10_000, "{left_in_place} left in place");
+}
+
+#[test]
 fn taking_an_overlay_out_builds_each_summary_it_changes_once() {
     crate::test_utils::init_test_tracing();
     let mut index = OverlayIndex::new();

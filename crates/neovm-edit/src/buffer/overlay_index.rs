@@ -47,6 +47,10 @@ fn local_overlay_moves_enabled() -> bool {
 /// interval tree cheaper than moving each of them.
 const REBUILD_AFTER_DELETE_MIN: usize = 32;
 
+/// The fewest overlays starting where a deletion ends that make it cheaper to
+/// move those that start before them.
+const MANY_STARTS_BEHIND_DELETE: usize = 16;
+
 fn range_after_deletion(old: EmacsByteRange, deleted: EmacsByteRange) -> EmacsByteRange {
     let place = |position: EmacsBytePos| {
         if position >= deleted.end() {
@@ -520,14 +524,12 @@ impl OrderedTreeQuery<EndpointRecord> for DirectEndpointRangeQuery {
 /// Property-filtered endpoint range query for `[start, end)`: includes
 /// endpoints at `start` (including byte 0) while excluding `end`. Used by
 /// backward property-change scans (`previous_before_filtered`).
-#[cfg(test)]
 #[derive(Clone, Copy)]
 struct InclusiveStartEndpointRangeQuery {
     bounds: EmacsByteRange,
     property_filter: OverlayPropertyFilter,
 }
 
-#[cfg(test)]
 impl OrderedTreeQuery<EndpointRecord> for InclusiveStartEndpointRangeQuery {
     #[inline]
     fn subtree_may_match(
@@ -1120,10 +1122,14 @@ impl EndpointBPlusTree {
     }
 }
 
+fn evaporate_property() -> Value {
+    static EVAPORATE: OnceLock<SymId> = OnceLock::new();
+    Value::from_sym_id(*EVAPORATE.get_or_init(|| neovm_value::intern::intern("evaporate")))
+}
+
 fn evaporates_when_empty(overlay: Value) -> bool {
     overlay.as_overlay_data().is_some_and(|data| {
-        plist::plist_get(data.plist, &Value::symbol("evaporate"))
-            .is_some_and(|value| value.is_truthy())
+        plist::plist_get(data.plist, &evaporate_property()).is_some_and(|value| value.is_truthy())
     })
 }
 
@@ -2544,9 +2550,113 @@ impl OverlayIndex {
             return Vec::new();
         }
         let exceptions = self.deletion_exceptions(range);
+        if let Some(effects) = self.adjust_for_delete_before_many_starts(range, &exceptions) {
+            return effects;
+        }
         let rebuild =
             exceptions.len() >= REBUILD_AFTER_DELETE_MIN && exceptions.len() * 2 >= self.len();
         self.adjust_exceptions_for_delete(range, exceptions, rebuild)
+    }
+
+    /// Single deletions leave a growing heap of empty overlays behind them.
+    /// Those that start where a deletion ends keep their place and their rank
+    /// here and shift with the text behind it. The few that start before them,
+    /// from the start of the deletion on, are taken out and put in front.
+    /// Changes nothing and returns `None` when those are not few, or when an
+    /// overlay evaporates.
+    fn adjust_for_delete_before_many_starts(
+        &mut self,
+        range: EmacsByteRange,
+        exceptions: &[(Value, EmacsByteRange)],
+    ) -> Option<Vec<OverlayEditEffect>> {
+        let behind = exceptions
+            .iter()
+            .rev()
+            .take_while(|(_, old)| old.start() == range.end())
+            .count();
+        if behind < MANY_STARTS_BEHIND_DELETE {
+            return None;
+        }
+        let touched = &exceptions[..exceptions.len() - behind];
+        let mut leading = SmallVec::<[(Value, EmacsByteRange); 8]>::new();
+        self.intervals.read().records().for_each_match(
+            IntervalDeletionQuery::new(EmacsByteRange::new(range.start(), range.start())),
+            |record| {
+                if record.range().start() == range.start() {
+                    leading.push((record.overlay(), record.range()));
+                }
+            },
+        );
+        leading.extend(
+            touched
+                .iter()
+                .copied()
+                .filter(|(_, old)| old.start() > range.start()),
+        );
+        if leading.len() * 2 > behind
+            || (self.may_contain_property(evaporate_property())
+                && exceptions.iter().any(|&(overlay, old)| {
+                    range_after_deletion(old, range).is_empty() && evaporates_when_empty(overlay)
+                }))
+        {
+            return None;
+        }
+
+        let delta = EmacsByteDelta::deletion(range.len());
+        let mut effects = Vec::with_capacity(touched.len());
+        let mut intervals = self.intervals.write();
+        for &(overlay, old) in touched {
+            #[cfg(test)]
+            super::overlay::record_overlay_edit_candidate_inspection();
+            let new_range = range_after_deletion(old, range);
+            effects.push(OverlayEditEffect::Resized {
+                overlay,
+                range: new_range,
+            });
+            if old.start() < range.start() {
+                intervals
+                    .update_end_preserving_order(overlay, new_range)
+                    .expect("overlay containing the start of the deletion is indexed");
+            }
+        }
+        for (overlay, _) in &leading {
+            intervals
+                .take(*overlay)
+                .expect("overlay starting at the deletion is indexed");
+        }
+        intervals.shift_at_or_after(range.end(), true, delta);
+        // The newest of equal starts comes first.
+        for &(overlay, old) in leading.iter().rev() {
+            let inserted = intervals.insert(overlay, range_after_deletion(old, range));
+            debug_assert!(inserted, "detached overlay retained an interval node");
+        }
+        drop(intervals);
+
+        self.write_core(|core| {
+            let Some(endpoints) = core.endpoints.get_mut() else {
+                return;
+            };
+            let within: SmallVec<[EndpointRecord; 8]> = endpoints
+                .records
+                .matches(InclusiveStartEndpointRangeQuery {
+                    bounds: range,
+                    property_filter: OverlayPropertyFilter::unfiltered(),
+                })
+                .collect();
+            for record in &within {
+                endpoints.remove(record.overlay, record.kind);
+            }
+            endpoints.shift_at_or_after(range.end(), true, delta);
+            for record in within {
+                assert!(endpoints.insert(
+                    range.start(),
+                    record.kind,
+                    record.overlay,
+                    record.property_mask,
+                ));
+            }
+        });
+        Some(effects)
     }
 
     /// `rebuild` lays the interval tree out again in one pass, instead of
