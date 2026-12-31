@@ -5414,6 +5414,9 @@ fn prepare_first_recursive_edit(evaluator: &mut Context) {
     if let Err(flow) = neovm_core::emacs_core::minibuffer::set_initial_minibuffer_mode(evaluator) {
         tracing::warn!("set_initial_minibuffer_mode signalled: {flow:?}");
     }
+    if !evaluator.noninteractive() {
+        neovm_core::emacs_core::eval::panic_guard::contain_panics_on_this_thread();
+    }
 }
 
 fn load_neomacs_gui_term_layer(evaluator: &mut Context) {

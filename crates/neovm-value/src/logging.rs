@@ -22,7 +22,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::IsTerminal;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::ThreadId;
 
 use parking_lot::Mutex;
 use tracing_subscriber::EnvFilter;
@@ -283,6 +284,31 @@ pub fn init_with_log_directory(target: LogTarget, log_directory: LogDirectory<'_
     LoggingGuard { _file: guard }
 }
 
+/// Panics written to the capture file with a backtrace, per process.
+const CAPTURED_PANICS: usize = 20;
+
+static CAPTURED_PANIC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LAST_PANIC_SITES: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
+
+/// Source file and line of the last panic on this thread.
+pub fn last_panic_site() -> Option<String> {
+    let thread = std::thread::current().id();
+    LAST_PANIC_SITES
+        .lock()
+        .iter()
+        .find(|(owner, _)| *owner == thread)
+        .map(|(_, site)| site.clone())
+}
+
+fn note_panic_site(location: Option<&std::panic::Location<'_>>) {
+    let thread = std::thread::current().id();
+    let mut sites = LAST_PANIC_SITES.lock();
+    sites.retain(|(owner, _)| *owner != thread);
+    if let Some(location) = location {
+        sites.push((thread, format!("{}:{}", location.file(), location.line())));
+    }
+}
+
 /// Install a panic hook that records the FIRST panic's location and
 /// backtrace to `/tmp/neomacs-first-panic.txt` before chaining to the
 /// default hook. The default Rust panic hook can itself panic when
@@ -296,6 +322,11 @@ fn install_first_panic_capture() {
     use std::io::Write as _;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        note_panic_site(info.location());
+        if CAPTURED_PANIC_COUNT.fetch_add(1, Ordering::Relaxed) >= CAPTURED_PANICS {
+            default_hook(info);
+            return;
+        }
         #[expect(
             clippy::disallowed_methods,
             reason = "Diagnostic log, census, or telemetry file; not published content."

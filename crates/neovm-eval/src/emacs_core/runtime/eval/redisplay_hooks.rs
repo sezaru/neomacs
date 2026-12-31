@@ -2274,10 +2274,25 @@ impl Context {
         if self.frontend_display_lent_elsewhere() {
             return Ok(Value::NIL);
         }
-        let Some(scope) = super::frontend_seams::WorldRedisplayScope::enter(self) else {
-            return Ok(Value::NIL);
-        };
-        scope.context.redisplay_with_force_flow_marked(force)
+        self.contain_redisplay_panic(
+            Ok(Value::NIL),
+            |ctx| {
+                let Some(scope) = super::frontend_seams::WorldRedisplayScope::enter(ctx) else {
+                    return Ok(Value::NIL);
+                };
+                scope.context.redisplay_with_force_flow_marked(force)
+            },
+            Self::forget_displayed_frames,
+        )
+    }
+
+    /// The next redisplay draws every frame from nothing.
+    pub(super) fn forget_displayed_frames(&mut self) {
+        *self.last_redisplay_signature = None;
+        self.gnu_mark_windows_all();
+        for frame in self.frames.frame_list() {
+            self.set_frame_garbaged(frame);
+        }
     }
 
     fn redisplay_with_force_flow_marked(&mut self, force: bool) -> EvalResult {

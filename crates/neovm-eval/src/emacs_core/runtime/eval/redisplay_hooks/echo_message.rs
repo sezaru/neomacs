@@ -18,6 +18,14 @@ impl Context {
     #[inline(never)]
     #[doc(hidden)]
     pub fn gnu_display_message_geometry_flow(&mut self) -> EvalResult {
+        self.contain_redisplay_panic(
+            Ok(Value::NIL),
+            Self::display_message_geometry,
+            Self::forget_displayed_frames,
+        )
+    }
+
+    fn display_message_geometry(&mut self) -> EvalResult {
         if self.noninteractive()
             || self.gnu_redisplay_hooks.active.is_active()
             || self

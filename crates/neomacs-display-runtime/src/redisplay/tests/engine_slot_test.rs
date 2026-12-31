@@ -55,6 +55,21 @@ fn engine_slot_restores_after_panic() {
     );
 }
 
+#[test]
+fn a_pass_that_panicked_leaves_a_new_engine() {
+    let runtime = RedisplayRuntime::new_without_font_metrics();
+    let engine_of_pass = || runtime.with_engine(|engine| std::ptr::from_mut(engine) as usize);
+    let first = engine_of_pass();
+    assert_eq!(engine_of_pass(), first);
+    let abandoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.with_engine(|_| panic!("abandon the pass"));
+    }));
+    assert!(abandoned.is_err());
+    let second = engine_of_pass();
+    assert_ne!(second, first, "the engine was in the middle of a layout");
+    assert_eq!(engine_of_pass(), second);
+}
+
 /// R4: an owner parked inside a Lisp callback of a reentrant query holds the
 /// query engine across the Baton. Another owner's pass that finishes then must
 /// not borrow over it; the parked engine takes the new seed on its next use.

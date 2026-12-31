@@ -9357,6 +9357,7 @@ mod hash_test_gc_inhibit;
 
 mod attention;
 mod minibuffer_window;
+pub mod panic_guard;
 pub(crate) mod profiler;
 mod temp_output_buffer;
 #[cfg(feature = "test-support")]

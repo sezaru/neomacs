@@ -5,6 +5,7 @@ pub use neovm_value::error::{EvalResult, Flow, FlowKind, FlowResultExt};
 use neovm_value::intern::{SymId, intern};
 use neovm_value::value::ValueKind;
 use neovm_value::value::*;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[doc(hidden)]
 pub trait HookRuntime {
@@ -480,7 +481,15 @@ pub(crate) fn call_safe_hook_callable<R: HookRuntime>(
             conditions: Value::T,
             resume: resume.clone(),
         });
-    let result = runtime.call_hook_callable(function, args, authorization);
+    let boundary = runtime.hook_context().panic_boundary();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        runtime.call_hook_callable(function, args, authorization)
+    }))
+    .unwrap_or_else(|payload| {
+        Err(runtime
+            .hook_context_mut()
+            .panic_to_error(&boundary, payload))
+    });
     let result = runtime
         .hook_context_mut()
         .dispatch_signal_result_if_needed(result);

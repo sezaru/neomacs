@@ -197,7 +197,9 @@ impl Drop for QueryEngineLease<'_> {
         self.runtime
             .active_reentrant_queries
             .set(active.saturating_sub(1));
-        if let Some(pooled) = self.pooled.take() {
+        if let Some(pooled) = self.pooled.take()
+            && !std::thread::panicking()
+        {
             let mut pool = self.runtime.reentrant_query_engines.borrow_mut();
             if pool.len() < MAX_POOLED_QUERY_ENGINES {
                 pool.push(pooled);
@@ -254,13 +256,16 @@ impl Drop for EngineLease<'_> {
                     "primary engine lease must restore over its own InPass slot with nested_depth == 0"
                 );
                 *slot = EngineSlot::Idle(engine);
+                runtime.suspect_engine_when_panicking();
             }
             Self::Nested {
                 runtime,
                 engine,
                 over_in_pass,
             } => {
-                if let Some(engine) = engine.take() {
+                if let Some(engine) = engine.take()
+                    && !std::thread::panicking()
+                {
                     runtime.recycle_nested_engine(engine);
                 }
                 if *over_in_pass {
@@ -298,6 +303,7 @@ impl<'a> QueryOwnerGuard<'a> {
 impl Drop for QueryOwnerGuard<'_> {
     fn drop(&mut self) {
         self.runtime.query_owner.set(self.previous);
+        self.runtime.suspect_engine_when_panicking();
     }
 }
 
@@ -314,6 +320,9 @@ pub struct RedisplayRuntime {
     /// Shows new mini-window rows inside a frame that is on the screen.
     mini_window_painter: RefCell<Option<MiniWindowPainter>>,
     engine: RefCell<EngineSlot>,
+    /// A panic left `engine` in the middle of a layout. The next user gets a
+    /// new one.
+    engine_suspect: Cell<bool>,
     /// OS thread currently holding a synchronous query borrow of `engine`.
     query_owner: Cell<Option<ThreadId>>,
     /// Bounded pool of nested `LayoutEngine` instances used only when a
@@ -496,6 +505,7 @@ impl RedisplayRuntime {
     ) -> Option<EngineLease<'_>> {
         use neovm_core::emacs_core::eval::RedisplayPassReentry;
         let here = std::thread::current().id();
+        self.replace_suspect_engine();
         let Ok(mut slot) = self.engine.try_borrow_mut() else {
             // A synchronous query holds the primary engine. Only an explicit
             // same-thread recursive_edit_1 / call_debugger release may lease a
@@ -560,6 +570,31 @@ impl RedisplayRuntime {
         {
             return engine;
         }
+        self.new_engine()
+    }
+
+    fn suspect_engine_when_panicking(&self) {
+        if std::thread::panicking() {
+            self.engine_suspect.set(true);
+        }
+    }
+
+    fn replace_suspect_engine(&self) {
+        if !self.engine_suspect.get() {
+            return;
+        }
+        let Ok(mut slot) = self.engine.try_borrow_mut() else {
+            return;
+        };
+        if let EngineSlot::Idle(engine) = &mut *slot {
+            *engine = self.new_engine();
+            self.published.borrow_mut().clear();
+            self.primary_query_seed_stale.set(true);
+            self.engine_suspect.set(false);
+        }
+    }
+
+    fn new_engine(&self) -> Box<LayoutEngine> {
         let mut engine = LayoutEngine::new_without_font_metrics();
         if let Some(identity) = self.display_identity.borrow().as_ref() {
             engine.set_display_identity(identity.clone());
@@ -831,6 +866,7 @@ impl RedisplayRuntime {
             published: RefCell::default(),
             mini_window_painter: RefCell::default(),
             engine: RefCell::new(EngineSlot::Idle(Box::new(engine))),
+            engine_suspect: Cell::new(false),
             query_owner: Cell::new(None),
             nested_engines: RefCell::new(Vec::new()),
             reentrant_query_engines: RefCell::new(Vec::new()),
@@ -1255,6 +1291,7 @@ impl RedisplayRuntime {
         // The common path reuses the warm presentation engine while it is
         // idle. A nested callback, or another owner during InPass, takes a
         // disjoint pooled query engine lease below.
+        self.replace_suspect_engine();
         if let Ok(mut slot) = self.engine.try_borrow_mut() {
             if let EngineSlot::Idle(engine) = &mut *slot {
                 let _query_owner = QueryOwnerGuard::enter(self);

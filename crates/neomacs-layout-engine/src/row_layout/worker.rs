@@ -2,6 +2,7 @@
 //! result. Evaluator-owned layout identities never enter this mailbox.
 
 use super::program::{ComputedRow, RowProgram, RowProgramError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -151,7 +152,13 @@ fn run(shared: Arc<Shared>) {
         let cancelled = || shared.revision.load(Ordering::Acquire) != job.ticket.0;
         tracing::debug!(target: "neomacs_layout_engine::row_worker",
             ticket = job.ticket.0, programs = job.rows.len(), "row computation started");
-        let rows = compute_rows(job.rows, &mut fonts, cancelled);
+        let rows = catch_unwind(AssertUnwindSafe(|| {
+            compute_rows(job.rows, &mut fonts, cancelled)
+        }))
+        .unwrap_or_else(|_| {
+            fonts = Default::default();
+            Err(RowProgramError::Unsupported)
+        });
         let mut mailbox = shared.mailbox.lock().unwrap();
         if !mailbox.stopping && !cancelled() {
             tracing::debug!(target: "neomacs_layout_engine::row_worker",

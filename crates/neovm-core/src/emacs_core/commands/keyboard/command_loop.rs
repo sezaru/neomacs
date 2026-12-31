@@ -371,7 +371,7 @@ impl CommandLoopHost for Context {
                 mute_span: 0,
             });
         }
-        let eval_res = self.eval_value(&top_level);
+        let eval_res = self.contain_panic(|ctx| ctx.eval_value(&top_level));
         if setup_handler {
             self.pop_condition_frame();
         }
@@ -518,7 +518,10 @@ impl CommandLoopHost for Context {
     #[tracing::instrument(skip_all)]
     fn command_loop_2(&mut self) -> EvalResult {
         loop {
-            match self.command_loop_1().kinded() {
+            match self
+                .contain_panic_of_loop(|ctx| ctx.command_loop_1())
+                .kinded()
+            {
                 Ok(val) => return Ok(val),
                 Err(flow @ FlowKind::Throw(_)) => {
                     // Throws propagate (exit, top-level, etc.) without

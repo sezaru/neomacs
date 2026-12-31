@@ -9263,11 +9263,9 @@ impl crate::emacs_core::eval::Context {
         {
             return Ok(None);
         }
-        let Some(mut maintenance) = self.display_idle_maintenance_fn.take() else {
+        let Some(outcome) = self.run_display_idle_maintenance() else {
             return Ok(None);
         };
-        let outcome = maintenance(self);
-        self.display_idle_maintenance_fn = Some(maintenance);
         // Native publication is complete (or deferred) in the frontend. It
         // cannot invalidate the accepted base or enter Lisp-bearing redisplay.
         Ok(outcome

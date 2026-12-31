@@ -2916,7 +2916,7 @@ impl Context {
                 mute_span: 0,
             });
         }
-        let result = self.apply_no_reentry_guard(function, args);
+        let result = self.contain_panic(|ctx| ctx.apply_no_reentry_guard(function, args));
         let result = self.dispatch_signal_result_if_needed(result);
         self.truncate_condition_stack(condition_stack_base);
         let result = match result.kinded() {

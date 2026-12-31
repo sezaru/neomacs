@@ -42,13 +42,21 @@ impl crate::emacs_core::Context {
         }
         *deadline = now + period;
         let service_started = Instant::now();
-        if let Some(mut maintenance) = self.display_idle_maintenance_fn.take() {
-            let _outcome = maintenance(self);
-            self.display_idle_maintenance_fn = Some(maintenance);
-        }
+        self.run_display_idle_maintenance();
         self.command_loop.gui_display_deadline =
             Some(now + period.max(service_started.elapsed().saturating_mul(2)));
         Ok(())
+    }
+
+    /// `None` without idle maintenance. It is only an optimization, so one
+    /// that panicked is not run again.
+    pub(super) fn run_display_idle_maintenance(
+        &mut self,
+    ) -> Option<crate::emacs_core::eval::DisplayMaintenanceOutcome> {
+        let mut maintenance = self.display_idle_maintenance_fn.take()?;
+        let outcome = self.contain_panic(|ctx| Ok(maintenance(ctx))).ok()?;
+        self.display_idle_maintenance_fn = Some(maintenance);
+        Some(outcome)
     }
     // Core supplies its canonical Context factory; private assertions stay with the owner.
     #[cfg(feature = "test-support")]

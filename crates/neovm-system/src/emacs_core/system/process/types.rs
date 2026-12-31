@@ -8042,7 +8042,7 @@ impl ProcessContextExt for neovm_eval::emacs_core::eval::Context {
                         sym_last_nonmenu_event(),
                         Value::T,
                     )?;
-                    ctx.apply(callback, args)
+                    ctx.contain_panic(|ctx| ctx.apply(callback, args))
                 })();
                 ctx.match_data = saved_match_data;
                 if let Some(buffer_id) = saved_current_buffer {
