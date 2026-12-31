@@ -532,6 +532,16 @@ impl CommandLoopHost for Context {
                 Err(flow @ (FlowKind::ThreadBlocked(_) | FlowKind::Shutdown(_))) => {
                     return Err(Flow::from_kind(flow));
                 }
+                // A primitive that reports the errors of its callbacks can stop the
+                // unwind of a shutdown. Emacs would be gone by now, and with the
+                // display gone every further read is a quit. A loop that was told
+                // to stop returns by itself.
+                Err(FlowKind::Signal(_))
+                    if self.command_loop().running
+                        && let Some(request) = self.shutdown_request() =>
+                {
+                    return Err(Flow::shutdown(request));
+                }
                 Err(flow @ FlowKind::Signal(_))
                     if self
                         .command_loop()

@@ -757,3 +757,24 @@ fn errors_and_throws_in_an_after_load_function_leave_the_load() {
     load_with_after_load_function(&mut ctx, "nil").expect("load");
     assert!(ctx.eval_str("went-on").expect("went-on").is_t());
 }
+
+#[test]
+fn an_error_after_a_shutdown_was_published_ends_the_command_loop() {
+    use crate::emacs_core::keyboard::CommandLoopHost;
+
+    let mut ctx = crate::test_utils::new_context();
+    let _recorder = install_recording_shutdown_auto_save(&mut ctx);
+    let publisher = crate::host_input::HostInputPublisher::install(&mut ctx);
+    // An unwind that a primitive held back, and then the display is gone too.
+    ctx.shutdown_with_hooks(ShutdownRequest {
+        exit_code: 15,
+        restart: false,
+    })
+    .expect_err("shutdown");
+    drop(publisher);
+    let flow = ctx
+        .minibuffer_command_loop_inner()
+        .expect_err("the shutdown goes on");
+    assert!(flow.is_shutdown());
+    assert_eq!(ctx.shutdown_request().expect("request").exit_code, 15);
+}
