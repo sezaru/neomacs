@@ -244,12 +244,6 @@ impl WindowLayoutBox {
         };
         let body_y = outer.y + tab_h + header_h;
         let body_h = (content_height - tab_h - header_h - hscroll_h - mode_h).max(0.0);
-        let body = Rect::new(
-            params.text_bounds.x,
-            body_y,
-            (params.text_bounds.width - right_divider_w).max(0.0),
-            body_h,
-        );
         let band = |x: f32, width: f32| (width > 0.0).then(|| Rect::new(x, body_y, width, body_h));
 
         let left_sb_w = if params.vertical_scroll_bar_side.as_deref() == Some("left") {
@@ -262,6 +256,21 @@ impl WindowLayoutBox {
         } else {
             0.0
         };
+
+        let mut text_right = params.text_bounds.right();
+        if right_divider_w > 0.0 {
+            let beside_text = right_divider_w
+                + right_sb_w
+                + params.right_fringe_width.max(0.0)
+                + params.right_margin_width.max(0.0);
+            text_right = text_right.min(outer.right() - beside_text);
+        }
+        let body = Rect::new(
+            params.text_bounds.x,
+            body_y,
+            (text_right - params.text_bounds.x).max(0.0),
+            body_h,
+        );
 
         let mut left_x = outer.x;
         let left_scroll_bar = band(left_x, left_sb_w);

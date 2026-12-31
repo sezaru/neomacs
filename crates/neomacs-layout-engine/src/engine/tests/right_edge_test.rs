@@ -50,7 +50,7 @@ impl Screen {
             .unwrap();
         eval.eval_str(
             "(progn (fset 'cadr (lambda (list) (car (cdr list))))
-                    (setq truncate-lines t auto-hscroll-mode nil mode-line-format nil))",
+                    (setq auto-hscroll-mode nil mode-line-format nil))",
         )
         .unwrap();
         let mut screen = Self {
@@ -605,5 +605,105 @@ fn a_missing_fringe_costs_the_wrapped_lines_a_column() {
                 "{context} {row}"
             );
         }
+    }
+}
+
+#[test]
+fn the_divider_beside_a_window_takes_no_columns_of_text() {
+    let text = format!(
+        "plain\n{}\n{}\n{}\nend\n",
+        "a".repeat(49),
+        "b".repeat(50),
+        "c".repeat(51),
+    );
+    let column = Screen::framed("\n", 700).column;
+    let divider = 5;
+    // Fringes, row starts and marks of Emacs in a window of 50 columns and 3
+    // pixels.
+    let cases = [
+        ((8, 8), vec![1, 7, 54, 57, 104, 108, 155, 160], "........"),
+        (
+            (8, 0),
+            vec![1, 7, 54, 57, 104, 108, 155, 160],
+            ".\\.\\.\\..",
+        ),
+        (
+            (0, 0),
+            vec![1, 7, 55, 57, 105, 108, 156, 160],
+            ".\\.\\.\\..",
+        ),
+    ];
+    for ((left, right), starts, marks) in cases {
+        let context = format!("{left} {right}");
+        let mut screen = Screen::framed(&text, 100 * column as u32);
+        screen.lisp(
+            "(progn (setq truncate-partial-width-windows nil)
+                    (modify-frame-parameters nil '((right-divider-width . 5))))",
+        );
+        let frames = screen.eval.frame_manager_mut();
+        let window = frames.get(screen.frame).unwrap().selected_window;
+        let buffer = frames
+            .get(screen.frame)
+            .unwrap()
+            .find_window(window)
+            .unwrap()
+            .buffer_id()
+            .unwrap();
+        frames
+            .split_window(
+                screen.frame,
+                window,
+                neovm_core::window::SplitDirection::Horizontal,
+                buffer,
+                // The size of the new window.
+                Some(50 * column - 3),
+                neovm_core::window::SplitPlacement::AfterTarget,
+            )
+            .unwrap();
+        screen.lisp(&format!(
+            "(progn (set-window-scroll-bars nil 0 nil 0 nil)
+                    (set-window-fringes nil {left} {right}))"
+        ));
+        let drawn = drawn_rows(&mut screen, starts.len());
+        let text_width = 50 * column + 3 - divider - left - right;
+        assert_eq!(
+            screen.number("(window-body-width nil t)"),
+            text_width,
+            "{context}"
+        );
+        assert_eq!(drawn, (starts.clone(), marks.to_string()), "{context}");
+        for (row, start) in starts.iter().enumerate() {
+            assert_eq!(
+                screen.number(&format!(
+                    "(progn (goto-char 1) (vertical-motion {row}) (point))"
+                )),
+                *start,
+                "{context} {row}"
+            );
+        }
+        let areas = [
+            left + text_width - 1,
+            left + text_width,
+            left + text_width + right - 1,
+            left + text_width + right,
+            left + text_width + right + divider - 1,
+        ]
+        .map(|x| {
+            screen.lisp(&format!(
+                "(let ((area (nth 1 (posn-at-x-y {x} (/ (frame-char-height) 2) nil t))))
+                   (if (symbolp area) area))"
+            ))
+        });
+        let fringe = if right > 0 {
+            "right-fringe"
+        } else {
+            "right-divider"
+        };
+        let last = if right > 0 { "right-fringe" } else { "nil" };
+        assert_eq!(
+            areas,
+            ["nil", fringe, last, "right-divider", "right-divider"],
+            "{context}"
+        );
     }
 }

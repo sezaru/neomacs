@@ -2891,7 +2891,15 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
     let left_margin = margins.left() as f32 * char_width;
     let right_margin = margins.right() as f32 * char_width;
     let text_x = bounds.x + left_sb + left_fringe + left_margin;
+    let rightmost =
+        bounds.right() >= frame.width as f32 - frame.internal_border_width().max(0) as f32 - 1.0;
+    let right_divider = if is_minibuffer || rightmost {
+        0.0
+    } else {
+        frame.effective_divider_width(FrameDivider::Right).max(0) as f32
+    };
     let text_width = (bounds.width
+        - right_divider
         - left_sb
         - right_sb
         - left_fringe
