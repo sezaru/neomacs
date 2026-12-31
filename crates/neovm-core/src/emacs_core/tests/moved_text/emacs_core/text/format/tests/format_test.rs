@@ -732,6 +732,196 @@ fn coding_system_alias_is_reported_verbatim_in_last_coding_system_used() {
     );
 }
 
+#[test]
+fn format_time_string_pads_every_conversion_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let _ = eval.eval_str("(setq system-time-locale \"C\" locale-coding-system 'utf-8)");
+    for (format, expected) in [
+        ("%12D|", "    02/13/09|"),
+        ("%12F|", "002009-02-13|"),
+        ("%F|", "2009-02-13|"),
+        ("%_F|", "2009-02-13|"),
+        ("%3F|", "2009-02-13|"),
+        ("%12x|", "    02/13/09|"),
+        ("%12R|", "       23:31|"),
+        ("%012T|", "000023:31:30|"),
+        ("%-12T|", "23:31:30|"),
+        ("%012a|", "000000000Fri|"),
+        ("%+12a|", "000000000Fri|"),
+        ("%_12a|", "         Fri|"),
+        ("%-12a|", "Fri|"),
+        ("%_12p|", "          PM|"),
+        ("%12n|", "           \n|"),
+        ("%5%d|", "   %513|"),
+        ("%5%", "   %5%"),
+        ("%5", "   %5"),
+        ("%-5", "%-5"),
+        ("%_5:T|", " %_5:T|"),
+        ("%:", "%:"),
+        ("%::a", "%::a"),
+        ("%5::::z|", "%5::::z|"),
+        ("%^5Ed|", "%^5ED|"),
+        ("%#Eb %#Ea", "%#EB %#Ea"),
+        ("%05Q|", "0%05Q|"),
+        ("%E%", "%E%"),
+        ("%x %X %c", "02/13/09 23:31:30 Fri Feb 13 23:31:30 2009"),
+        (
+            "%Ex %EX %Ec %EC %EY %Ey %5EY",
+            "02/13/09 23:31:30 Fri Feb 13 23:31:30 2009 20 2009 09  2009",
+        ),
+        (
+            "%^c %#c",
+            "FRI FEB 13 23:31:30 2009 Fri Feb 13 23:31:30 2009",
+        ),
+        ("%12B|%012B|%-12B|", "    February|0000February|February|"),
+        ("%+10Y %+Y %+4C %+4y %+3g", "+000002009 2009 +020 +009 +09"),
+        (
+            "%_10z|%-z|%_10:z|%10::z",
+            "        +0|+0|     +0:00|+000:00:00",
+        ),
+        ("é%5é|", "é  %5é|"),
+        ("%12Z|%#Z", "         GMT|gmt"),
+    ] {
+        let result = builtin_format_time_string_in_context(
+            &mut eval,
+            &[
+                Value::string(format),
+                Value::make_float(1234567890.0),
+                Value::T,
+            ],
+        )
+        .unwrap();
+        assert_eq!(result.as_utf8_str().unwrap(), expected, "{format}");
+        assert!(result.as_lisp_string().unwrap().is_multibyte(), "{format}");
+    }
+}
+
+#[test]
+fn format_time_string_of_far_years_matches_gnu() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    for (format, time, expected) in [
+        (
+            "%Y %C %y %G %g %F %V",
+            -99999999999,
+            "-1199 -11 99 -1199 99 -1199-02-15 07",
+        ),
+        ("%c", -99999999999, "Thu Feb 15 14:13:21 -1199"),
+        (
+            "%Y %C %y %G %g %F %V",
+            -62135596801,
+            "0000 00 00 0000 00 0000-12-31 52",
+        ),
+        ("%c", -62135596801, "Sun Dec 31 23:59:59 0"),
+        (
+            "%Y %C %y %G %g %F %V",
+            253402300800,
+            "10000 100 00 9999 99 +10000-01-01 52",
+        ),
+        (
+            "%+Y %+C %+y %+G %+g %+F %_Y %-Y %12F|%+12F|%_12F|",
+            253402300800,
+            "+10000 +100 00 9999 99 +10000-01-01 10000 10000 010000-01-01|+10000-01-01| 10000-01-01|",
+        ),
+        ("%c", 253402300800, "Sat Jan  1 00:00:00 10000"),
+        (
+            "%Y %C %y %G %g %F %V",
+            -1,
+            "1969 19 69 1970 70 1969-12-31 01",
+        ),
+        (
+            "%+Y %+C %+y %+G %+g %+F %_Y %-Y %12F|%+12F|%_12F|",
+            -1,
+            "1969 19 69 1970 70 1969-12-31 1969 1969 001969-12-31|+01969-12-31|  1969-12-31|",
+        ),
+        ("%c", -1, "Wed Dec 31 23:59:59 1969"),
+    ] {
+        let result = builtin_format_time_string_in_context(
+            &mut eval,
+            &[Value::string(format), Value::fixnum(time), Value::T],
+        );
+        assert_eq!(
+            result.unwrap().as_utf8_str().unwrap(),
+            expected,
+            "{format} {time}"
+        );
+    }
+}
+
+#[test]
+fn format_time_string_rejects_what_gnu_rejects() {
+    crate::test_utils::init_test_tracing();
+    let results = bootstrap_eval(
+        r#"
+        (format-time-string "%99999999999999999999d" 0)
+        (format-time-string 5 'x)
+        (format-time-string 5 0)
+        (format-time-string "%z %:z" 0 '(0 "-00"))
+        (let ((system-time-locale "no such locale")) (format-time-string "%A %p" 0 t))
+        "#,
+    );
+    assert_eq!(
+        results,
+        [
+            r#"ERR (error "Invalid time specification")"#,
+            r#"ERR (error "Invalid time specification")"#,
+            "ERR (wrong-type-argument stringp 5)",
+            r#"OK "-0000 -00:00""#,
+            r#"OK "Thursday AM""#,
+        ]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn format_time_string_speaks_the_language_of_system_time_locale() {
+    crate::test_utils::init_test_tracing();
+    // SAFETY: both strings are NUL-terminated.
+    let installed = unsafe {
+        libc::newlocale(
+            libc::LC_TIME_MASK,
+            c"en_US.UTF-8".as_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    if installed.is_null() {
+        return;
+    }
+    let results = bootstrap_eval(
+        r#"
+        (let ((system-time-locale "en_US.UTF-8")) (format-time-string "%x %X|%12x|%c" 0 t))
+        (let ((system-time-locale "C")) (format-time-string "%x %X|%12x|%c" 0 t))
+        "#,
+    );
+    assert_eq!(
+        results,
+        [
+            r#"OK "01/01/1970 12:00:00 AM|  01/01/1970|Thu 01 Jan 1970 12:00:00 AM GMT""#,
+            r#"OK "01/01/70 00:00:00|    01/01/70|Thu Jan  1 00:00:00 1970""#,
+        ]
+    );
+}
+
+#[test]
+fn format_of_a_symbol_alone_returns_its_name_string() {
+    crate::test_utils::init_test_tracing();
+    let results = bootstrap_eval(
+        r#"
+        (mapcar (lambda (x) (eq (format "%s" x) (symbol-name x)))
+                (list 'foo nil :key (make-symbol "bar")))
+        (eq (format-message "%s" 'foo) (symbol-name 'foo))
+        (eq (format "%s" 'foo 1) (symbol-name 'foo))
+        (mapcar (lambda (f) (eq (format f 'foo) (symbol-name 'foo)))
+                (list "%S" "%-s" "%1$s" (propertize "%s" 'face 'bold)))
+        "#,
+    );
+    assert_eq!(
+        results,
+        ["OK (t t t t)", "OK t", "OK t", "OK (nil nil nil nil)"]
+    );
+}
+
 fn bootstrap_eval(src: &str) -> Vec<String> {
     runtime_startup_eval_all(src)
 }

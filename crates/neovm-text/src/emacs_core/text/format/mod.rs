@@ -1,33 +1,9 @@
-//! Advanced string formatting builtins.
-//!
-//! Pure builtins (`Vec<Value> -> EvalResult`):
-//! - `format-time-string` — format time like strftime
-//! - `string-clean-whitespace` — collapse whitespace and trim
-//! - `string-pixel-width` — batch-compatible display-column width
+//! The time formatter behind `format-time-string`.
 
-use neovm_value::error::LispCondition;
-use neovm_value::error::{Flow, signal};
-use neovm_value::value::*;
-
-// ---------------------------------------------------------------------------
-// Argument helpers
-// ---------------------------------------------------------------------------
+mod locale_text;
 
 #[doc(hidden)]
-pub fn require_string(_name: &str, val: &Value) -> Result<String, Flow> {
-    val.as_lisp_string()
-        .map(|ls| neovm_value::emacs_char::to_utf8_lossy(ls.as_bytes()))
-        .ok_or_else(|| {
-            signal(
-                LispCondition::WrongTypeArgument,
-                vec![Value::symbol("stringp"), *val],
-            )
-        })
-}
-
-// ---------------------------------------------------------------------------
-// format-time-string
-// ---------------------------------------------------------------------------
+pub use locale_text::locale_conversion;
 
 #[cfg(not(any(test, feature = "test-support")))]
 /// Broken-down time fields computed from a Unix timestamp.
@@ -147,640 +123,479 @@ impl BrokenDownTime {
     }
 }
 
-const DAY_NAMES: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
-const DAY_ABBREVS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-const MONTH_NAMES: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-const MONTH_ABBREVS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// Whether conversion `conversion` accepts the `E`/`O` locale modifier.
-///
-/// One decode of the modifier guards scattered through GNU
-/// `lib/strftime.c`'s big `switch (format_char)`, where a conversion that has
-/// no era (`E`) or alternative-digit (`O`) form does `goto bad_format` instead
-/// of ignoring the modifier. `bad_format` copies the whole directive out
-/// literally, so `(format-time-string "%Ed" ...)` yields the string `"%Ed"`,
-/// not the day of month.
-///
-/// In the C locale the ACCEPTED combinations all fall back to the plain
-/// conversion (`_NL_CURRENT` era strings are empty), so only the rejections are
-/// observable — `%Ex` formats like `%x` while `%Ox` stays literal. The table
-/// was extracted from GNU's source and then confirmed against the GNU binary
-/// for every conversion character.
-fn modifier_accepted_by(modifier: char, conversion: char) -> bool {
-    match conversion {
-        // `if (modifier != 0) goto bad_format;`
-        // NB `A` is spelled `case 'A':` in GNU's source, not `case L_('A'):`
-        // like its neighbours -- easy to miss when reading the table off.
-        'A' | 'D' | 'F' | 'a' => false,
-        // `if (modifier == L_('E')) goto bad_format;`
-        'B' | 'G' | 'H' | 'I' | 'M' | 'N' | 'S' | 'U' | 'V' | 'W' | 'b' | 'd' | 'e' | 'g' | 'h'
-        | 'j' | 'k' | 'l' | 'm' | 'w' => modifier != 'E',
-        // `if (modifier == L_('O')) goto bad_format;`
-        'X' | 'c' | 'x' => modifier != 'O',
-        _ => true,
-    }
-}
-
-/// Padding style for a strftime numeric field. Mirrors GNU `enum pad_style`
-/// (`lib/strftime.c`): the flag characters `_`/`-`/`+`/`0` select these, and
-/// `ZERO_PAD` is the default that each directive may override.
+/// Where an underfull field gets its padding, GNU `enum pad_style`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-// Names mirror GNU `enum pad_style`; retaining that vocabulary makes the
-// strftime port directly auditable.
-#[allow(clippy::enum_variant_names)]
 enum Pad {
-    Zero,       // ZERO_PAD: directive default; turns into AlwaysZero (or SpacePad)
-    SpacePad,   // SPACE_PAD: `_` flag
-    NoPad,      // NO_PAD: `-` flag (suppresses padding *and* the field width)
-    SignPad,    // SIGN_PAD: `+` flag
-    AlwaysZero, // ALWAYS_ZERO_PAD: `0` flag
+    /// No flag: zeros for numbers, spaces for text.
+    Default,
+    Space,
+    None,
+    Sign,
+    Zero,
 }
 
-/// State accumulated while parsing one `%`-directive's leading flags/width.
-struct DirectiveFlags {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LetterCase {
+    Keep,
+    Upper,
+    Lower,
+}
+
+/// The flags and width in front of a conversion.
+#[derive(Clone, Copy)]
+struct Field {
     pad: Pad,
-    to_uppcase: bool,
-    change_case: bool,
-    /// Field width, or -1 when unspecified (GNU's `width = -1`).
+    /// Bytes, or -1 when the directive has none.
     width: i64,
+    case: LetterCase,
 }
 
-/// Format a single broken-down numeric field exactly like GNU's
-/// `do_number_sign_and_padding` block. `digits` is the directive's default
-/// minimum width, `value` the number, `negative`/`always_sign` control the
-/// emitted sign, and `tz_colon_mask` inserts ':' before selected digits for the
-/// `%:z` family (bit i set => ':' before the i'th digit, counting from the
-/// least-significant digit).
-fn do_number(
-    result: &mut String,
-    flags: &DirectiveFlags,
-    digits: i64,
-    value: i64,
-    negative: bool,
-    always_sign: bool,
-    mut tz_colon_mask: u32,
-) {
-    // Build the digit string (with embedded colons) right-to-left.
-    let mut uval = value.unsigned_abs();
-    // A u64 has at most 20 digits, and the mask at most 32 colons.
-    let mut buf = [0u8; 56];
-    let mut start = buf.len();
-    loop {
-        if tz_colon_mask & 1 != 0 {
-            start -= 1;
-            buf[start] = b':';
-        }
-        tz_colon_mask >>= 1;
-        start -= 1;
-        buf[start] = b'0' + (uval % 10) as u8;
-        uval /= 10;
-        if uval == 0 && tz_colon_mask == 0 {
-            break;
-        }
-    }
-    let number = &buf[start..];
-    // GNU sets `number_digits = number_bytes`, i.e. it counts the embedded
-    // ':' separators toward the field width (see `do_number_sign_and_padding`).
-    let number_digits = number.len() as i64;
+/// The longest result of a format; a longer one is an error as in GNU, where
+/// it exceeds the memory of the machine.
+const MAX_FORMATTED_TIME: i64 = 1 << 31;
 
-    // GNU: `if (pad == ZERO_PAD) pad = ALWAYS_ZERO_PAD;` then default width.
-    let pad = if flags.pad == Pad::Zero {
-        Pad::AlwaysZero
-    } else {
-        flags.pad
-    };
-    let width = if flags.width < 0 { digits } else { flags.width };
-
-    let sign_char = if negative {
-        Some('-')
-    } else if always_sign {
-        Some('+')
-    } else {
-        None
-    };
-    let shortage = width - i64::from(sign_char.is_some()) - number_digits;
-    let padding = if pad == Pad::NoPad || shortage <= 0 {
-        0
-    } else {
-        shortage
-    };
-
-    let pad_char = if pad == Pad::AlwaysZero || pad == Pad::SignPad {
-        '0'
-    } else {
-        ' '
-    };
-    if let Some(sign) = sign_char {
-        if pad == Pad::SpacePad {
-            // Space padding goes before the sign.
-            for _ in 0..padding {
-                result.push(' ');
-            }
-            result.push(sign);
-        } else {
-            result.push(sign);
-            for _ in 0..padding {
-                result.push(pad_char);
-            }
-        }
-    } else {
-        for _ in 0..padding {
-            result.push(pad_char);
-        }
-    }
-    result.extend(number.iter().map(|&byte| char::from(byte)));
+/// The time `format_time` prints and the zone it is in.
+#[doc(hidden)]
+pub struct TimeToFormat<'a> {
+    pub local: &'a BrokenDownTime,
+    /// Seconds since the epoch, for `%s`.
+    pub seconds: i64,
+    pub nanos: i64,
+    /// Seconds east of UTC.
+    pub zone_offset: i64,
+    /// The zone's abbreviation in the C library's encoding.
+    pub zone_name: &'a [u8],
 }
 
-/// Emit a text field, applying the GNU `cpy`/`width_add` rules: pad on the left
-/// to `width` (space-padded; `NoPad` suppresses width entirely) and apply the
-/// requested case folding.
-fn do_text(result: &mut String, flags: &DirectiveFlags, to_lowcase: bool, s: &str) {
-    let text: String = if to_lowcase {
-        s.to_lowercase()
-    } else if flags.to_uppcase {
-        s.to_uppercase()
-    } else {
-        s.to_string()
-    };
-    let n = text.chars().count() as i64;
-    let w = if flags.pad == Pad::NoPad || flags.width < 0 {
-        0
-    } else {
-        flags.width
-    };
-    for _ in n..w {
-        result.push(' ');
-    }
-    result.push_str(&text);
-}
+/// The C library's text for one conversion that depends on the locale, given
+/// its modifier (`E` or `O`) and conversion character.
+#[doc(hidden)]
+pub type LocaleConversion<'a> = dyn Fn(Option<u8>, u8) -> Vec<u8> + 'a;
 
-/// Format a broken-down time according to a strftime-like format string,
-/// mirroring GNU's `__strftime_internal` (`lib/strftime.c`).
+/// Format TIME by the strftime format FORMAT, both in the encoding of the
+/// locale, as GNU's `nstrftime` (`lib/strftime.c`) does. `None` when the
+/// result would be too large.
 #[doc(hidden)]
 pub fn format_time(
-    fmt: &str,
-    tm: &BrokenDownTime,
-    timestamp: i64,
-    zone_offset_secs: i64,
-    zone_name: &str,
-    nanos: i64,
-) -> String {
-    let mut result = String::with_capacity(fmt.len() * 2 + 16);
-    let mut chars: Vec<char> = Vec::with_capacity(fmt.len());
-    chars.extend(fmt.chars());
-    let mut i = 0;
-
-    // 12-hour clock value used by %I/%l/%r.
-    let h12 = |hour: u32| -> i64 {
-        if hour == 0 {
-            12
-        } else if hour > 12 {
-            (hour - 12) as i64
-        } else {
-            hour as i64
-        }
+    format: &[u8],
+    time: &TimeToFormat<'_>,
+    locale: &LocaleConversion<'_>,
+) -> Option<Vec<u8>> {
+    let mut writer = TimeWriter {
+        time,
+        locale,
+        out: Vec::with_capacity(format.len() * 2 + 17),
     };
-    // Render a subformat (e.g. %r -> "%I:%M:%S %p") with no inherited flags,
-    // honoring an inherited upcase from the `^` flag the way GNU does.
-    let subformat = |sub: &str, upcase: bool| -> String {
-        let s = format_time(sub, tm, timestamp, zone_offset_secs, zone_name, nanos);
-        if upcase { s.to_uppercase() } else { s }
-    };
+    writer.format(format, LetterCase::Keep, Pad::Default, -1)?;
+    Some(writer.out)
+}
 
-    while i < chars.len() {
-        if chars[i] != '%' {
-            result.push(chars[i]);
-            i += 1;
-            continue;
-        }
+struct TimeWriter<'a> {
+    time: &'a TimeToFormat<'a>,
+    locale: &'a LocaleConversion<'a>,
+    out: Vec<u8>,
+}
 
-        let percent = i;
-        i += 1;
-
-        // GNU: parse the flag characters `_ - + 0 ^ #` (any order, repeated).
-        let mut flags = DirectiveFlags {
-            pad: Pad::Zero,
-            to_uppcase: false,
-            change_case: false,
-            width: -1,
-        };
-        while i < chars.len() {
-            match chars[i] {
-                '_' => flags.pad = Pad::SpacePad,
-                '-' => flags.pad = Pad::NoPad,
-                '+' => flags.pad = Pad::SignPad,
-                '0' => flags.pad = Pad::AlwaysZero,
-                '^' => flags.to_uppcase = true,
-                '#' => flags.change_case = true,
-                _ => break,
-            }
-            i += 1;
-        }
-
-        // GNU: parse an optional decimal field width.
-        if i < chars.len() && chars[i].is_ascii_digit() {
-            let mut w: i64 = 0;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                w = w
-                    .saturating_mul(10)
-                    .saturating_add((chars[i] as i64) - ('0' as i64));
+impl TimeWriter<'_> {
+    /// Append FORMAT's expansion. YEAR_PAD replaces the default padding of
+    /// years, and FIRST_WIDTH is the width of the first conversion.
+    fn format(
+        &mut self,
+        format: &[u8],
+        case: LetterCase,
+        year_pad: Pad,
+        first_width: i64,
+    ) -> Option<()> {
+        let at = |index: usize| format.get(index).copied().unwrap_or(0);
+        let mut first_width = first_width;
+        let mut i = 0;
+        while i < format.len() {
+            if format[i] != b'%' {
+                self.out.push(format[i]);
                 i += 1;
-            }
-            flags.width = w;
-        }
-
-        // GNU: parse the `E`/`O` locale modifiers (`lib/strftime.c`).  They are
-        // NOT simply skipped: each conversion decides whether it accepts one,
-        // and a conversion that does not `goto bad_format`, which copies the
-        // whole directive out literally.
-        let modifier = match chars.get(i) {
-            Some(&m @ ('E' | 'O')) => {
-                i += 1;
-                Some(m)
-            }
-            _ => None,
-        };
-
-        if i >= chars.len() {
-            // GNU "% at end of format": emit the literal text from `%`.
-            result.extend(chars[percent..].iter());
-            break;
-        }
-
-        let fc = chars[i];
-
-        // GNU `bad_format`: a conversion that does not accept the modifier it
-        // was given emits the ENTIRE directive literally, `%` included
-        // (`cpy (f - percent + 1, percent)`), rather than ignoring the
-        // modifier and formatting anyway.
-        if let Some(m) = modifier
-            && !modifier_accepted_by(m, fc)
-        {
-            result.extend(chars[percent..=i].iter());
-            i += 1;
-            continue;
-        }
-
-        // GNU: `:`, `::`, `:::` are valid only just before `z`.
-        if fc == ':' {
-            let mut colons = 0usize;
-            while i + colons < chars.len() && chars[i + colons] == ':' {
-                colons += 1;
-            }
-            if i + colons < chars.len() && chars[i + colons] == 'z' {
-                emit_tz_offset(&mut result, &flags, zone_offset_secs, colons as u32);
-                i += colons + 1;
+                first_width = -1;
                 continue;
             }
-            // Not a valid `%:z`: echo the directive verbatim (bad_format).
-            result.extend(chars[percent..=i].iter());
+            let percent = i;
             i += 1;
-            continue;
+
+            let mut field = Field {
+                pad: Pad::Default,
+                width: std::mem::replace(&mut first_width, -1),
+                case,
+            };
+            let mut change_case = false;
+            loop {
+                match at(i) {
+                    b'_' => field.pad = Pad::Space,
+                    b'-' => field.pad = Pad::None,
+                    b'+' => field.pad = Pad::Sign,
+                    b'0' => field.pad = Pad::Zero,
+                    b'^' => field.case = LetterCase::Upper,
+                    b'#' => change_case = true,
+                    _ => break,
+                }
+                i += 1;
+            }
+            if at(i).is_ascii_digit() {
+                field.width = 0;
+                while at(i).is_ascii_digit() {
+                    field.width = field.width * 10 + i64::from(at(i) - b'0');
+                    if field.width > MAX_FORMATTED_TIME {
+                        return None;
+                    }
+                    i += 1;
+                }
+            }
+            let modifier = match at(i) {
+                modifier @ (b'E' | b'O') => {
+                    i += 1;
+                    Some(modifier)
+                }
+                _ => None,
+            };
+
+            // `%` after a flag and the end of the format print what came
+            // before them; that `%` then starts a directive of its own.
+            let mut conversion = at(i);
+            let mut colons = 0;
+            if conversion == 0 || (conversion == b'%' && i - 1 != percent) {
+                self.text(field, &format[percent..i])?;
+                continue;
+            }
+            if change_case && matches!(conversion, b'b' | b'h') {
+                field.case = LetterCase::Upper;
+            }
+            let accepted = match conversion {
+                b'a' | b'A' | b'D' | b'F' => modifier.is_none(),
+                b'b' | b'h' | b'B' | b'd' | b'e' | b'H' | b'I' | b'k' | b'l' | b'j' | b'M'
+                | b'm' | b'N' | b'S' | b'U' | b'V' | b'g' | b'G' | b'W' | b'w' => {
+                    modifier != Some(b'E')
+                }
+                b'c' | b'x' | b'X' => modifier != Some(b'O'),
+                b'%' | b'C' | b'n' | b'p' | b'P' | b'q' | b'R' | b'r' | b's' | b'T' | b't'
+                | b'u' | b'Y' | b'y' | b'Z' | b'z' => true,
+                b':' => {
+                    let count = format[i..].iter().take_while(|&&byte| byte == b':').count();
+                    if at(i + count) == b'z' {
+                        i += count;
+                        conversion = b'z';
+                        colons = count;
+                    }
+                    (1..=3).contains(&colons)
+                }
+                _ => false,
+            };
+            if !accepted {
+                self.text(field, &format[percent..=i])?;
+                i += 1;
+                continue;
+            }
+            self.conversion(field, change_case, modifier, conversion, colons, year_pad)?;
+            i += 1;
         }
-
-        match fc {
-            '%' => {
-                // GNU `bad_percent`: a bare "%%" only — flags before it are
-                // echoed literally.
-                if i - 1 != percent {
-                    result.extend(chars[percent..=i].iter());
-                } else {
-                    result.push('%');
-                }
-            }
-            // ---- Numeric directives (routed through do_number) -------------
-            'Y' => do_number(&mut result, &flags, 4, tm.year, tm.year < 0, false, 0),
-            'y' => do_number(
-                &mut result,
-                &flags,
-                2,
-                tm.year.rem_euclid(100),
-                false,
-                false,
-                0,
-            ),
-            'C' => do_number(
-                &mut result,
-                &flags,
-                2,
-                tm.year.div_euclid(100),
-                tm.year < 0,
-                false,
-                0,
-            ),
-            'G' | 'g' | 'V' => {
-                let (iso_year, iso_week) = iso_week_year_and_number(tm);
-                match fc {
-                    'G' => do_number(&mut result, &flags, 4, iso_year, iso_year < 0, false, 0),
-                    'g' => do_number(
-                        &mut result,
-                        &flags,
-                        2,
-                        iso_year.rem_euclid(100),
-                        false,
-                        false,
-                        0,
-                    ),
-                    _ => do_number(&mut result, &flags, 2, iso_week as i64, false, false, 0),
-                }
-            }
-            'm' => do_number(&mut result, &flags, 2, tm.month as i64, false, false, 0),
-            'd' => do_number(&mut result, &flags, 2, tm.day as i64, false, false, 0),
-            'e' => {
-                // %e is space-padded by default.
-                let mut f = rebuild(&flags);
-                if f.pad == Pad::Zero {
-                    f.pad = Pad::SpacePad;
-                }
-                do_number(&mut result, &f, 2, tm.day as i64, false, false, 0);
-            }
-            'H' => do_number(&mut result, &flags, 2, tm.hour as i64, false, false, 0),
-            'k' => {
-                let mut f = rebuild(&flags);
-                if f.pad == Pad::Zero {
-                    f.pad = Pad::SpacePad;
-                }
-                do_number(&mut result, &f, 2, tm.hour as i64, false, false, 0);
-            }
-            'I' => do_number(&mut result, &flags, 2, h12(tm.hour), false, false, 0),
-            'l' => {
-                let mut f = rebuild(&flags);
-                if f.pad == Pad::Zero {
-                    f.pad = Pad::SpacePad;
-                }
-                do_number(&mut result, &f, 2, h12(tm.hour), false, false, 0);
-            }
-            'M' => do_number(&mut result, &flags, 2, tm.minute as i64, false, false, 0),
-            'S' => do_number(&mut result, &flags, 2, tm.second as i64, false, false, 0),
-            's' => do_number(&mut result, &flags, 1, timestamp, timestamp < 0, false, 0),
-            'j' => do_number(
-                &mut result,
-                &flags,
-                3,
-                tm.yearday as i64 + 1,
-                false,
-                false,
-                0,
-            ),
-            'u' => {
-                let iso_wd = if tm.weekday == 0 {
-                    7
-                } else {
-                    tm.weekday as i64
-                };
-                do_number(&mut result, &flags, 1, iso_wd, false, false, 0);
-            }
-            'w' => do_number(&mut result, &flags, 1, tm.weekday as i64, false, false, 0),
-            'U' => {
-                let wnum = (tm.yearday + 7 - tm.weekday) / 7;
-                do_number(&mut result, &flags, 2, wnum as i64, false, false, 0);
-            }
-            'W' => {
-                let monday_weekday = if tm.weekday == 0 { 6 } else { tm.weekday - 1 };
-                let wnum = (tm.yearday + 7 - monday_weekday) / 7;
-                do_number(&mut result, &flags, 2, wnum as i64, false, false, 0);
-            }
-            'q' => do_number(
-                &mut result,
-                &flags,
-                1,
-                (((tm.month as i64 - 1) * 11) >> 5) + 1,
-                false,
-                false,
-                0,
-            ),
-            // ---- Time-zone offset (%z; the %:z family handled above) -------
-            'z' => emit_tz_offset(&mut result, &flags, zone_offset_secs, 0),
-            // ---- Text directives (routed through do_text) ------------------
-            'A' => {
-                let f = with_change_case_upcase(&flags);
-                do_text(&mut result, &f, false, DAY_NAMES[tm.weekday as usize % 7]);
-            }
-            'a' => {
-                let f = with_change_case_upcase(&flags);
-                do_text(&mut result, &f, false, DAY_ABBREVS[tm.weekday as usize % 7]);
-            }
-            'B' => {
-                let f = with_change_case_upcase(&flags);
-                do_text(
-                    &mut result,
-                    &f,
-                    false,
-                    MONTH_NAMES[(tm.month as usize).saturating_sub(1) % 12],
-                );
-            }
-            'b' | 'h' => {
-                let f = with_change_case_upcase(&flags);
-                do_text(
-                    &mut result,
-                    &f,
-                    false,
-                    MONTH_ABBREVS[(tm.month as usize).saturating_sub(1) % 12],
-                );
-            }
-            'p' => {
-                // `#` flag => lowercase for %p.
-                let lower = flags.change_case;
-                do_text(
-                    &mut result,
-                    &flags,
-                    lower,
-                    if tm.hour < 12 { "AM" } else { "PM" },
-                );
-            }
-            'P' => {
-                // %P is always lowercased; `^`/`#` cannot upcase it.
-                do_text(
-                    &mut result,
-                    &flags,
-                    true,
-                    if tm.hour < 12 { "AM" } else { "PM" },
-                );
-            }
-            'Z' => {
-                // `#` flag => lowercase for %Z.
-                let lower = flags.change_case;
-                do_text(&mut result, &flags, lower, zone_name);
-            }
-            'n' => do_text(&mut result, &flags, false, "\n"),
-            't' => do_text(&mut result, &flags, false, "\t"),
-            'N' => {
-                // GNU extension: subsecond digits (`lib/strftime.c`, `case 'N'`).
-                // GNU always computes the nanosecond digits, strips trailing
-                // zeros (while `1 < ndigs && n % 10 == 0`), then pads the field
-                // to `width` according to the directive's pad style:
-                //   `-` (NoPad)  -> no padding (just the stripped digits);
-                //   `_` (SpacePad) -> space-pad on the right to `width`;
-                //   default/`0`  -> zero-pad on the right to `width`.
-                // A field width caps the number of significant digits emitted.
-                const NS_DIGITS: i64 = 9;
-                let mut n = nanos.clamp(0, 999_999_999);
-                let width = if flags.width <= 0 {
-                    NS_DIGITS
-                } else {
-                    flags.width
-                };
-                // GNU: `while (width < ndigs || (1 < ndigs && n % 10 == 0)) ndigs--, n /= 10;`
-                let mut ndigs = NS_DIGITS;
-                while width < ndigs || (1 < ndigs && n % 10 == 0) {
-                    ndigs -= 1;
-                    n /= 10;
-                }
-                // Emit the `ndigs` significant digits (zero-padded to `ndigs`),
-                // which corresponds to GNU's `width_cpy (0, ndigs, buf)`.
-                let digits = format!("{:0width$}", n, width = ndigs as usize);
-                result.push_str(&digits);
-                // GNU: `if (pad == ZERO_PAD) pad = ALWAYS_ZERO_PAD;` then
-                // `width_add (width - ndigs, 0, ...)` -- pad the remainder.
-                let pad = if flags.pad == Pad::Zero {
-                    Pad::AlwaysZero
-                } else {
-                    flags.pad
-                };
-                let extra = width - ndigs;
-                if pad != Pad::NoPad && extra > 0 {
-                    let pad_char = if pad == Pad::AlwaysZero || pad == Pad::SignPad {
-                        '0'
-                    } else {
-                        ' '
-                    };
-                    result.extend(std::iter::repeat_n(pad_char, extra as usize));
-                }
-            }
-            // ---- Compound (subformat) directives ---------------------------
-            'R' => result.push_str(&subformat("%H:%M", flags.to_uppcase)),
-            'T' | 'X' => result.push_str(&subformat("%H:%M:%S", flags.to_uppcase)),
-            'r' => result.push_str(&subformat("%I:%M:%S %p", flags.to_uppcase)),
-            'F' => result.push_str(&subformat("%Y-%m-%d", flags.to_uppcase)),
-            'D' | 'x' => result.push_str(&subformat("%m/%d/%y", flags.to_uppcase)),
-            'c' => result.push_str(&subformat("%a %b %e %H:%M:%S %Y", flags.to_uppcase)),
-            other => {
-                // GNU `bad_format`: echo the directive verbatim, including `%`,
-                // flags and width.
-                result.extend(chars[percent..i].iter());
-                result.push(other);
-            }
-        }
-        i += 1;
+        Some(())
     }
 
-    result
-}
+    fn conversion(
+        &mut self,
+        mut field: Field,
+        change_case: bool,
+        modifier: Option<u8>,
+        conversion: u8,
+        colons: usize,
+        year_pad: Pad,
+    ) -> Option<()> {
+        let time = self.time;
+        let tm = time.local;
+        let hour12 = match tm.hour % 12 {
+            0 => 12,
+            hour => hour,
+        };
+        let year = tm.year;
+        match conversion {
+            b'%' => self.text(field, b"%"),
+            b'n' => self.text(field, b"\n"),
+            b't' => self.text(field, b"\t"),
 
-/// Clone a `DirectiveFlags`. Used where a directive needs to override a default
-/// (e.g. `%e`/`%k`/`%l` space-pad) without mutating the shared parse result.
-fn rebuild(f: &DirectiveFlags) -> DirectiveFlags {
-    DirectiveFlags {
-        pad: f.pad,
-        to_uppcase: f.to_uppcase,
-        change_case: f.change_case,
-        width: f.width,
-    }
-}
-
-/// For text directives where the `#` (change_case) flag means "upcase" (e.g.
-/// `%a`, `%A`, `%b`, `%B`): return flags with `to_uppcase` forced when `#` set.
-fn with_change_case_upcase(f: &DirectiveFlags) -> DirectiveFlags {
-    let mut out = rebuild(f);
-    if out.change_case {
-        out.to_uppcase = true;
-    }
-    out
-}
-
-/// Emit the `%z`/`%:z`/`%::z`/`%:::z` time-zone offset, mirroring GNU's
-/// `do_z_conversion` switch on the number of colons.
-fn emit_tz_offset(result: &mut String, flags: &DirectiveFlags, offset_secs: i64, colons: u32) {
-    let diff = offset_secs;
-    let negative = diff < 0;
-    let abs = diff.abs();
-    let hour_diff = abs / 3600;
-    let min_diff = abs / 60 % 60;
-    let sec_diff = abs % 60;
-    // GNU's mask: bit i set => insert ':' before the i'th digit (from the
-    // least-significant digit). 04 (octal) and 024 (octal) for %:z / %::z.
-    match colons {
-        0 => do_number(
-            result,
-            flags,
-            5,
-            hour_diff * 100 + min_diff,
-            negative,
-            true,
-            0,
-        ),
-        1 => do_number(
-            result,
-            flags,
-            6,
-            hour_diff * 100 + min_diff,
-            negative,
-            true,
-            0o04,
-        ),
-        2 => do_number(
-            result,
-            flags,
-            9,
-            hour_diff * 10000 + min_diff * 100 + sec_diff,
-            negative,
-            true,
-            0o24,
-        ),
-        _ => {
-            // colons == 3: +hh if possible, else +hh:mm, else +hh:mm:ss.
-            if sec_diff != 0 {
-                do_number(
-                    result,
-                    flags,
-                    9,
-                    hour_diff * 10000 + min_diff * 100 + sec_diff,
-                    negative,
-                    true,
-                    0o24,
-                );
-            } else if min_diff != 0 {
-                do_number(
-                    result,
-                    flags,
-                    6,
-                    hour_diff * 100 + min_diff,
-                    negative,
-                    true,
-                    0o04,
-                );
-            } else {
-                do_number(result, flags, 3, hour_diff, negative, true, 0);
+            b'a' | b'A' | b'B' | b'b' | b'h' => {
+                if change_case {
+                    field.case = LetterCase::Upper;
+                }
+                self.locale_text(field, modifier, conversion)
             }
+            b'p' | b'P' => {
+                if change_case || conversion == b'P' {
+                    field.case = LetterCase::Lower;
+                }
+                self.locale_text(field, modifier, b'p')
+            }
+            b'c' | b'x' | b'X' => self.locale_text(field, modifier, conversion),
+            b'C' | b'Y' | b'y' if modifier == Some(b'E') => {
+                self.locale_text(field, modifier, conversion)
+            }
+            b'r' => {
+                std::cfg_select! {
+                    any(target_vendor = "apple", target_os = "freebsd", windows) => {
+                        self.composite(field, b"%I:%M:%S %p", -1)
+                    }
+                    _ => self.locale_text(field, modifier, conversion),
+                }
+            }
+            b'Z' => {
+                if change_case {
+                    field.case = LetterCase::Lower;
+                }
+                self.text(field, time.zone_name)
+            }
+
+            b'D' => self.composite(field, b"%m/%d/%y", -1),
+            b'R' => self.composite(field, b"%H:%M", -1),
+            b'T' => self.composite(field, b"%H:%M:%S", -1),
+            b'F' => {
+                let year_width = if field.pad == Pad::Default && field.width < 0 {
+                    field.pad = Pad::Sign;
+                    4
+                } else {
+                    (field.width - 6).max(0)
+                };
+                self.composite(field, b"%Y-%m-%d", year_width)
+            }
+
+            b'C' => {
+                let years = year - 1900;
+                let in_first_centuries = (0..1900).contains(&year);
+                let century = (years - 99 * i64::from(in_first_centuries)) / 100 + 19;
+                self.yearish(field, year_pad, 2, year < 0, century)
+            }
+            b'Y' => self.yearish(field, year_pad, 4, year < 0, year),
+            b'y' => {
+                let of_century = (year - 1900) % 100;
+                let of_century = if of_century >= 0 {
+                    of_century
+                } else if year < 0 {
+                    -of_century
+                } else {
+                    of_century + 100
+                };
+                self.yearish(field, year_pad, 2, false, of_century)
+            }
+            b'G' | b'g' | b'V' => {
+                let (iso_year, week) = iso_week_year_and_number(tm);
+                match conversion {
+                    b'G' => self.yearish(field, year_pad, 4, iso_year < 0, iso_year),
+                    b'g' => {
+                        let of_century = ((year - 1900) % 100 + (iso_year - year)) % 100;
+                        let of_century = if of_century >= 0 {
+                            of_century
+                        } else if iso_year < 0 {
+                            -of_century
+                        } else {
+                            of_century + 100
+                        };
+                        self.yearish(field, year_pad, 2, false, of_century)
+                    }
+                    _ => self.number(field, 2, i64::from(week)),
+                }
+            }
+
+            b'd' => self.number(field, 2, i64::from(tm.day)),
+            b'e' => self.space_padded_number(field, i64::from(tm.day)),
+            b'H' => self.number(field, 2, i64::from(tm.hour)),
+            b'k' => self.space_padded_number(field, i64::from(tm.hour)),
+            b'I' => self.number(field, 2, i64::from(hour12)),
+            b'l' => self.space_padded_number(field, i64::from(hour12)),
+            b'j' => self.number(field, 3, i64::from(tm.yearday) + 1),
+            b'M' => self.number(field, 2, i64::from(tm.minute)),
+            b'm' => self.number(field, 2, i64::from(tm.month)),
+            b'S' => self.number(field, 2, i64::from(tm.second)),
+            b'q' => self.number(field, 1, i64::from(((tm.month - 1) * 11) >> 5) + 1),
+            b's' => self.number(field, 1, time.seconds),
+            b'u' => self.number(field, 1, i64::from((tm.weekday + 6) % 7) + 1),
+            b'w' => self.number(field, 1, i64::from(tm.weekday)),
+            b'U' => self.number(field, 2, i64::from((tm.yearday + 7 - tm.weekday) / 7)),
+            b'W' => {
+                let since_monday = (tm.weekday + 6) % 7;
+                self.number(field, 2, i64::from((tm.yearday + 7 - since_monday) / 7))
+            }
+            b'N' => self.subseconds(field),
+            b'z' => self.zone_offset(field, colons),
+            _ => unreachable!("the caller prints unknown conversions"),
         }
     }
+
+    /// Padding up to the field's width for LEN bytes, `width_add` in GNU.
+    fn pad(&mut self, field: Field, len: usize) -> Option<()> {
+        let missing = field.width - len as i64;
+        if field.pad == Pad::None || missing <= 0 {
+            return Some(());
+        }
+        if missing + self.out.len() as i64 > MAX_FORMATTED_TIME {
+            return None;
+        }
+        let byte = match field.pad {
+            Pad::Zero | Pad::Sign => b'0',
+            _ => b' ',
+        };
+        self.out.resize(self.out.len() + missing as usize, byte);
+        Some(())
+    }
+
+    fn text(&mut self, field: Field, text: &[u8]) -> Option<()> {
+        self.pad(field, text.len())?;
+        let start = self.out.len();
+        self.out.extend_from_slice(text);
+        match field.case {
+            LetterCase::Keep => {}
+            LetterCase::Upper => self.out[start..].make_ascii_uppercase(),
+            LetterCase::Lower => self.out[start..].make_ascii_lowercase(),
+        }
+        Some(())
+    }
+
+    fn locale_text(&mut self, field: Field, modifier: Option<u8>, conversion: u8) -> Option<()> {
+        let text = (self.locale)(modifier, conversion);
+        self.text(field, &text)
+    }
+
+    /// The expansion of FORMAT, padded as a whole.
+    fn composite(&mut self, field: Field, format: &[u8], first_width: i64) -> Option<()> {
+        let start = self.out.len();
+        self.format(format, field.case, field.pad, first_width)?;
+        let end = self.out.len();
+        self.pad(field, end - start)?;
+        let padding = self.out.len() - end;
+        self.out[start..].rotate_right(padding);
+        Some(())
+    }
+
+    fn number(&mut self, field: Field, digits: i64, value: i64) -> Option<()> {
+        self.signed_number(field, digits, value < 0, false, value, 0)
+    }
+
+    fn space_padded_number(&mut self, mut field: Field, value: i64) -> Option<()> {
+        if field.pad == Pad::Default {
+            field.pad = Pad::Space;
+        }
+        self.number(field, 2, value)
+    }
+
+    /// A year or a part of one, which `+` gives a sign when it is longer than
+    /// usual.
+    fn yearish(
+        &mut self,
+        mut field: Field,
+        year_pad: Pad,
+        digits: i64,
+        negative: bool,
+        value: i64,
+    ) -> Option<()> {
+        if field.pad == Pad::Default {
+            field.pad = year_pad;
+        }
+        let usual = if digits == 2 { 99 } else { 9999 };
+        let plus = field.pad == Pad::Sign && (value > usual || digits < field.width);
+        self.signed_number(field, digits, negative, plus, value, 0)
+    }
+
+    /// VALUE in at least DIGITS places. Bit N of COLONS puts a `:` before the
+    /// Nth digit from the end.
+    fn signed_number(
+        &mut self,
+        mut field: Field,
+        digits: i64,
+        negative: bool,
+        plus: bool,
+        value: i64,
+        mut colons: u32,
+    ) -> Option<()> {
+        let mut rest = value.unsigned_abs();
+        // A u64 has at most 20 digits, and the zone offsets two colons.
+        let mut buffer = [0u8; 24];
+        let mut start = buffer.len();
+        loop {
+            if colons & 1 != 0 {
+                start -= 1;
+                buffer[start] = b':';
+            }
+            colons >>= 1;
+            start -= 1;
+            buffer[start] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 && colons == 0 {
+                break;
+            }
+        }
+        let number = &buffer[start..];
+
+        if field.pad == Pad::Default {
+            field.pad = Pad::Zero;
+        }
+        if field.width < 0 {
+            field.width = digits;
+        }
+        let sign = match (negative, plus) {
+            (true, _) => Some(b'-'),
+            (false, true) => Some(b'+'),
+            (false, false) => None,
+        };
+        if let Some(sign) = sign {
+            if field.pad == Pad::Space {
+                self.pad(field, number.len() + 1)?;
+                field.pad = Pad::None;
+            }
+            self.out.push(sign);
+            field.width -= 1;
+        }
+        self.pad(field, number.len())?;
+        self.out.extend_from_slice(number);
+        Some(())
+    }
+
+    /// `%N`: the leading digits of the nanoseconds, padded on the right.
+    fn subseconds(&mut self, mut field: Field) -> Option<()> {
+        let mut value = self.time.nanos.clamp(0, 999_999_999);
+        if field.width <= 0 {
+            field.width = 9;
+        }
+        let mut digits = 9;
+        while field.width < digits as i64 || (digits > 1 && value % 10 == 0) {
+            digits -= 1;
+            value /= 10;
+        }
+        let start = self.out.len();
+        self.out.resize(start + digits, b'0');
+        for byte in self.out[start..].iter_mut().rev() {
+            *byte = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+        if field.pad == Pad::Default {
+            field.pad = Pad::Zero;
+        }
+        self.pad(field, digits)
+    }
+
+    fn zone_offset(&mut self, field: Field, colons: usize) -> Option<()> {
+        let offset = self.time.zone_offset;
+        let negative = offset < 0 || (offset == 0 && self.time.zone_name.first() == Some(&b'-'));
+        let hours = offset / 3600;
+        let minutes = offset / 60 % 60;
+        let seconds = offset % 60;
+        let colons = match colons {
+            3 if seconds != 0 => 2,
+            3 if minutes != 0 => 1,
+            colons => colons,
+        };
+        let (digits, value, mask) = match colons {
+            0 => (5, hours * 100 + minutes, 0),
+            1 => (6, hours * 100 + minutes, 0o4),
+            2 => (9, hours * 10000 + minutes * 100 + seconds, 0o24),
+            _ => (3, hours, 0),
+        };
+        self.signed_number(field, digits, negative, true, value, mask)
+    }
 }
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

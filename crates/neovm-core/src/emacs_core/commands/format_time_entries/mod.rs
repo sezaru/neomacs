@@ -8,25 +8,17 @@
 //! `subrs/mod.rs`).
 
 use crate::emacs_core::eval::Context;
-use crate::emacs_core::format::{format_time, require_string, unix_to_broken_down};
-use crate::emacs_core::timefns::{decode_zone_abbreviation, zone_offset_name_for_time};
+use crate::emacs_core::format::{
+    TimeToFormat, format_time, locale_conversion, unix_to_broken_down,
+};
+use crate::emacs_core::timefns::zone_offset_name_for_time;
+use neovm_text::encoding::{decode_system_message_in_context, encode_system_message_in_context};
 use neovm_value::error::{EvalResult, LispCondition, expect_min_args, signal};
 use neovm_value::value::*;
 
-/// Format TIME like C `strftime`.
-///
-/// Supported directives:
-/// `%Y` year, `%m` month (01-12), `%d` day (01-31), `%H` hour (00-23),
-/// `%M` minute (00-59), `%S` second (00-60), `%A` full day name,
-/// `%a` abbreviated day name, `%B` full month name, `%b`/`%h` abbreviated
-/// month name, `%Z` timezone name, `%z` numeric timezone offset,
-/// `%j` day of year (001-366), `%e` day space-padded, `%k` hour space-padded,
-/// `%l` 12-hour space-padded, `%I` 12-hour zero-padded, `%p` AM/PM,
-/// `%P` am/pm, `%n` newline, `%t` tab, `%%` literal `%`.
-///
-/// If TIME is nil, uses current system time.  ZONE follows GNU Emacs
-/// `format-time-string`. The `%Z` abbreviation reaches the format decoded
-/// with `locale-coding-system` (`src/timefns.c:1411`).
+/// Format TIME like C `strftime`, in the locale `system-time-locale` names.
+/// The conversion works on bytes in `locale-coding-system`, which is why a
+/// field width counts bytes and why the result is a decoded string.
 pub(crate) fn builtin_format_time_string_in_context(
     ctx: &mut Context,
     args: &[Value],
@@ -42,22 +34,22 @@ pub(crate) fn builtin_format_time_string_in_context(
         ));
     }
 
-    let format_str = require_string("format-time-string", &args[0])?;
-
-    // Determine timestamp. Use the shared time-value parser so every Lisp time
-    // form ((TICKS . HZ), (HIGH LOW USEC PSEC), integer, float, nil) decodes
-    // identically to the other time functions, and so the subsecond fraction
-    // is available for the `%N' directive (GNU passes `t.tv_nsec' to nstrftime,
-    // src/timefns.c:1391).
     let time = args.get(1).copied().unwrap_or(Value::NIL);
     let (timestamp, nanos) = neovm_value::time_core::time_value_seconds_and_nanos(&time)?;
+    if !args[0].is_string() {
+        return Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("stringp"), args[0]],
+        ));
+    }
+    let format = encode_system_message_in_context(ctx, args[0])?;
+    let format = format
+        .as_lisp_string()
+        .expect("encoding a string gives a string")
+        .as_bytes()
+        .to_vec();
 
     let (offset_secs, abbreviation) = zone_offset_name_for_time(args.get(2), timestamp)?;
-    let decoded = decode_zone_abbreviation(ctx, &abbreviation)?;
-    let zone_name = decoded
-        .as_lisp_string()
-        .map(|name| neovm_value::emacs_char::to_utf8_lossy(name.as_bytes()))
-        .unwrap_or_default();
     let tm = unix_to_broken_down(timestamp.saturating_add(offset_secs));
     if !tm.fits_c_time() {
         return Err(signal(
@@ -65,6 +57,23 @@ pub(crate) fn builtin_format_time_string_in_context(
             vec![Value::string("Specified time is not representable")],
         ));
     }
-    let formatted = format_time(&format_str, &tm, timestamp, offset_secs, &zone_name, nanos);
-    Ok(Value::string(formatted))
+    let locale = ctx.visible_variable_value_or_nil("system-time-locale");
+    let locale = locale.as_lisp_string().map(|name| name.as_bytes());
+    let time = TimeToFormat {
+        local: &tm,
+        seconds: timestamp,
+        nanos,
+        zone_offset: offset_secs,
+        zone_name: abbreviation.as_bytes(),
+    };
+    let formatted = format_time(&format, &time, &|modifier, conversion| {
+        locale_conversion(locale, &time, modifier, conversion)
+    })
+    .ok_or_else(|| {
+        signal(
+            LispCondition::Error,
+            vec![Value::string("Invalid time specification")],
+        )
+    })?;
+    decode_system_message_in_context(ctx, &formatted)
 }

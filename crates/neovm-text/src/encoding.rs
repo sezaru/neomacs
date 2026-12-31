@@ -8306,6 +8306,21 @@ pub fn decode_system_message_in_context<H: TextHost>(ctx: &mut H, bytes: &[u8]) 
     let source = Value::heap_string(neovm_value::heap_types::LispString::from_unibyte(
         bytes.to_vec(),
     ));
+    convert_with_locale_coding(ctx, source, CodingDirection::Decode)
+}
+
+/// GNU `code_convert_string_norecord (STRING, Vlocale_coding_system, 1)`: the
+/// bytes the C library sees for the Lisp string STRING.
+#[doc(hidden)]
+pub fn encode_system_message_in_context<H: TextHost>(ctx: &mut H, string: Value) -> EvalResult {
+    convert_with_locale_coding(ctx, string, CodingDirection::Encode)
+}
+
+fn convert_with_locale_coding<H: TextHost>(
+    ctx: &mut H,
+    source: Value,
+    direction: CodingDirection,
+) -> EvalResult {
     let coding = ctx.visible_variable_value_or_nil(intern("locale-coding-system"));
     let coding = if coding.is_nil() {
         Value::symbol("no-conversion")
@@ -8315,7 +8330,7 @@ pub fn decode_system_message_in_context<H: TextHost>(ctx: &mut H, bytes: &[u8]) 
     builtin_coding_string_in_context(
         ctx,
         &[source, coding],
-        CodingDirection::Decode,
+        direction,
         EncodingBoundary::CompleteText,
         CodingEntry::CodeConvertStringNoRecord,
         &mut CodingRun::complete_source(),
