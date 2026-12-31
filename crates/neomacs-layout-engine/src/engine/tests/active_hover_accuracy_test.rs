@@ -176,3 +176,30 @@ fn prepared_accuracy_cannot_authorize_an_older_active_text_hover_hit() {
         Some("B-tip")
     );
 }
+
+#[test]
+fn a_newer_layout_of_the_same_text_keeps_the_help_under_the_pointer() {
+    use neovm_value::value::list_to_vec;
+    let (mut eval, frame, buffer, window) = super::incr_editing_frame("abc", 800, 240);
+    super::realize_test_gui_frame(&mut eval, frame);
+    eval.eval_str("(put-text-property 1 2 'help-echo \"tip\")")
+        .unwrap();
+    let on_screen = PresentationId::new(1);
+    prepare_hover_presentation(&mut eval, frame, window, buffer, on_screen);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .activate_display_presentation(on_screen)
+        .unwrap();
+
+    eval.eval_str("(overlay-put (make-overlay 2 3) 'face 'highlight)")
+        .unwrap();
+    prepare_hover_presentation(&mut eval, frame, window, buffer, PresentationId::new(2));
+
+    let help = observe_exact_hover(&mut eval, frame, window, on_screen)
+        .expect("the text at the pointer has a tip");
+    assert_eq!(
+        list_to_vec(&help).unwrap()[2].as_str_owned().as_deref(),
+        Some("tip")
+    );
+}

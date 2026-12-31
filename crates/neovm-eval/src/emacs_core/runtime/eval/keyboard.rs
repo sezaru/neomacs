@@ -9517,6 +9517,7 @@ impl crate::emacs_core::eval::Context {
         y: i64,
     ) -> Option<Value> {
         let frame = self.frames.get(frame_id)?;
+        let mut shown = None;
         let (window_id, buffer_position, presented_generation) = match Self::lookup_presented_hit(
             frame,
             PresentedCoordMatch::Pixel(x, y),
@@ -9533,6 +9534,20 @@ impl crate::emacs_core::eval::Context {
                         crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::GeometryOnly(_) => return None,
                     }
                     let position = hit.text_position()?;
+                    shown = self
+                        .command_loop
+                        .keyboard
+                        .kboard
+                        .presented_mouse_observation
+                        .and_then(|at| {
+                            PresentedWindowClick::new(
+                                frame,
+                                window_id,
+                                presentation,
+                                hit,
+                                (at.x, at.y),
+                            )
+                        });
                     (window_id, position.buffer_position(), Some(presentation))
                 }
                 neomacs_display_protocol::PresentedRegionKind::HeaderLine
@@ -9547,14 +9562,6 @@ impl crate::emacs_core::eval::Context {
                     match frame.active_window_presentation(window_id)? {
                         crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(_) => {}
                         crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::GeometryOnly(_) => return None,
-                    }
-                    let window_ref = frame.find_window(window_id)?;
-                    if window_ref
-                        .display()
-                        .and_then(|display| display.redisplay_output())
-                        .is_some_and(|output| output.generation.get() != presentation)
-                    {
-                        return None;
                     }
                     let posn_string =
                         Self::presented_string_position_value(self, frame, window_id, hit)?;
@@ -9625,20 +9632,25 @@ impl crate::emacs_core::eval::Context {
         };
         let window = frame.find_window(window_id)?;
         let buffer_id = window.buffer_id()?;
-        if let Some(presented_gen) = presented_generation
-            && window
-                .display()
-                .and_then(|display| display.redisplay_output())
-                .is_some_and(|output| output.generation.get() != presented_gen)
-        {
-            // A newer prepared output can be accurate without being visible.
-            // Its source stamp cannot authorize an older renderer-active hit.
-            return None;
-        }
-        if window.gnu_text_hover_is_current(&self.edit.buffers) == Some(false) {
+        if !self.shown_text_is_current(frame, window, buffer_id, presented_generation) {
             return None;
         }
 
+        let event = |help, object, position| {
+            Some(Self::make_help_echo_event(
+                Value::make_frame(frame_id.0),
+                help,
+                Value::make_window(window_id.0),
+                object,
+                Value::fixnum(position),
+            ))
+        };
+        if let Some((help, object, position)) = shown
+            .as_ref()
+            .and_then(|click| self.help_of_shown_object(click, false))
+        {
+            return event(help, object, position);
+        }
         let pair =
             neovm_edit::emacs_core::textprop::builtin_get_char_property_and_overlay_in_state(
                 self.variables(),
@@ -9650,26 +9662,52 @@ impl crate::emacs_core::eval::Context {
                 ],
             )
             .ok()?;
-        if !pair.is_cons() {
-            return None;
+        let (help, overlay) = if pair.is_cons() {
+            (pair.cons_car(), pair.cons_cdr())
+        } else {
+            (Value::NIL, Value::NIL)
         };
-        let pair_car = pair.cons_car();
-        let pair_cdr = pair.cons_cdr();
-        if pair_car.is_nil() {
+        if !help.is_nil() && !overlay.is_nil() {
+            return event(help, overlay, buffer_position);
+        }
+        if let Some((help, string, index)) = shown
+            .as_ref()
+            .and_then(|click| self.help_of_shown_object(click, true))
+        {
+            return event(help, string, index);
+        }
+        if help.is_nil() {
             return None;
         }
-        let object = if pair_cdr.is_nil() {
-            Value::make_buffer(buffer_id)
-        } else {
-            pair_cdr
-        };
-        Some(Self::make_help_echo_event(
-            Value::make_frame(frame_id.0),
-            pair_car,
-            Value::make_window(window_id.0),
-            object,
-            Value::fixnum(buffer_position),
-        ))
+        event(help, Value::make_buffer(buffer_id), buffer_position)
+    }
+
+    /// Whether the text at a place of the presented frame is still the text of
+    /// the buffer, so that its properties can be read there. A newer layout
+    /// that is not on the screen yet doesn't matter when it shows the same text.
+    fn shown_text_is_current(
+        &self,
+        frame: &crate::emacs_core::eval::data::window_state::Frame,
+        window: &crate::emacs_core::eval::data::window_state::Window,
+        buffer_id: neovm_edit::buffer::BufferId,
+        presented: Option<u64>,
+    ) -> bool {
+        let shown = presented
+            .and_then(|_| frame.active_window_presentation(window.id()))
+            .and_then(|shown| shown.display_snapshot().layout_freshness.as_ref());
+        if let (Some(shown), Some(buffer)) = (shown, self.edit.buffers.get(buffer_id))
+            && shown.buffer.id == buffer_id
+            && shown.buffer.modified_tick == buffer.modified_tick()
+        {
+            return true;
+        }
+        let laid_out = window
+            .display()
+            .and_then(|display| display.redisplay_output());
+        let newer_layout = presented
+            .zip(laid_out)
+            .is_some_and(|(presented, output)| output.generation.get() != presented);
+        !newer_layout && window.gnu_text_hover_is_current(&self.edit.buffers) != Some(false)
     }
 
     #[doc(hidden)]
