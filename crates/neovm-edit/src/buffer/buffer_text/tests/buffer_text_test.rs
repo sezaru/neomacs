@@ -174,9 +174,10 @@ fn exposed_syntax_run_memo_reuses_the_free_span_between_indexed_fences() {
     buffer.text_props_put_property_in_emacs_byte_range(emacs_byte_range(2, 4), face, Value::T);
     buffer.text_props_put_property_in_emacs_byte_range(emacs_byte_range(7, 9), syntax, Value::T);
     let live = buffer.expose_text_properties_plist_at_emacs_byte_pos(emacs_byte_pos(3));
-    // A syntax-neutral value write advances the exposed-plist mutation epoch
+    // A changed syntax-neutral value advances the exposed-plist mutation epoch
     // so `direct_syntax_scan` exercises the `NeutralExposures` memo path
     // while keeping the value `t` for the later key-rename assertion.
+    live.cons_cdr().set_car(Value::NIL);
     live.cons_cdr().set_car(Value::T);
     let range = CharRange::from_usize(1, 7);
     let memo_cursor = || {
