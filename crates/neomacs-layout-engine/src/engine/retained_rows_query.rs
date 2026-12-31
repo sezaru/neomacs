@@ -1539,7 +1539,7 @@ impl LayoutEngine {
                 buffer,
                 mode,
                 buffer.lisp_pos_to_emacs_byte_pos(current.window.window_start),
-                (published.regions.text_body.width / retained.key.char_width.max(1.0)) as i64,
+                published.regions.text_body.width / retained.key.char_width.max(1.0),
             )?;
             if i64::from(columns.width) != published.line_number_cols {
                 return None;

@@ -1045,6 +1045,14 @@ impl LineNumberRenderState {
         }
     }
 
+    /// No numbers when the window has no room for them.
+    pub(crate) fn in_field(mut self, field: LineNumberFieldLayout) -> Self {
+        if field.columns() == 0 {
+            self.phase = LineNumberRenderPhase::Disabled;
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn should_render(self) -> bool {
         matches!(self.phase, LineNumberRenderPhase::Pending(_))

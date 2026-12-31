@@ -553,9 +553,7 @@ impl BufferWindowGeometryRequest {
             row_capacity,
             window_start,
             point_charpos,
-            (self.text_width / self.char_width.max(1.0))
-                .floor()
-                .max(0.0) as i64,
+            self.text_width / self.char_width.max(1.0),
         );
         let line_number_field = LineNumberFieldLayout::with_row_capacity(
             line_number_columns,
@@ -570,14 +568,16 @@ impl BufferWindowGeometryRequest {
     }
 }
 
-/// The columns of the line-number field, with the spaces around the number.
+/// The columns of the line-number field, with the spaces around the number, or
+/// none when a window of `text_columns` has no room for it beside the two
+/// columns GNU keeps for continuation and truncation glyphs and one of text.
 /// `line_index` counts the lines above the one the numbers are planned from.
 pub(crate) fn line_number_field_columns(
     mode: DisplayLineNumbersMode,
     current_absolute: bool,
     min_width: Option<i64>,
     max_rows: usize,
-    canonical_columns: i64,
+    text_columns: f32,
     line_index: impl FnOnce() -> i64,
 ) -> i32 {
     // GNU maybe_produce_line_number bounds the number by the viewport's
@@ -595,11 +595,16 @@ pub(crate) fn line_number_field_columns(
     };
     let digits = max_number.max(1).to_string().len() as i64;
     let minimum = min_width
-        .map(|width| width.clamp(1, canonical_columns.saturating_sub(7).max(1)))
+        .map(|width| width.clamp(1, (text_columns as i64).saturating_sub(7).max(1)))
         .unwrap_or(0);
-    i32::try_from(digits.max(minimum))
+    let columns = i32::try_from(digits.max(minimum))
         .unwrap_or(i32::MAX)
-        .saturating_add(2)
+        .saturating_add(2);
+    if (columns as f32) < text_columns - 3.0 {
+        columns
+    } else {
+        0
+    }
 }
 
 impl BufferWindowLocalDisplayPolicy {
@@ -640,7 +645,7 @@ impl BufferWindowLocalDisplayPolicy {
         max_rows: usize,
         window_start: i64,
         point_charpos: i64,
-        canonical_columns: i64,
+        text_columns: f32,
     ) -> i32 {
         if !self.line_numbers_enabled() {
             return 0;
@@ -655,7 +660,7 @@ impl BufferWindowLocalDisplayPolicy {
             self.line_number_current_absolute,
             self.line_number_min_width,
             max_rows,
-            canonical_columns,
+            text_columns,
             || {
                 access.count_lines(
                     self.line_number_count_begin(access),

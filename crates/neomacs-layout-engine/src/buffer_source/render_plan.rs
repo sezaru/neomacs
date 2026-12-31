@@ -1434,11 +1434,13 @@ impl BufferSourceOutputSetup {
             };
         }
 
-        let mut line_numbers = local_display_policy.initial_line_numbers(
-            buf_access,
-            tail_context.window_start,
-            loop_context.point_charpos(),
-        );
+        let mut line_numbers = local_display_policy
+            .initial_line_numbers(
+                buf_access,
+                tail_context.window_start,
+                loop_context.point_charpos(),
+            )
+            .in_field(line_number_field);
         if walk_setup.prefix_request.is_wrap() {
             line_numbers.mark_continuation_row();
         }

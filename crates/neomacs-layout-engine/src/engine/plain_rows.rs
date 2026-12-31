@@ -2119,15 +2119,18 @@ impl QueryLines {
             if !matches!(extent, LineExtent::Rows { .. }) {
                 return None;
             }
-            Some(line_number_columns(
-                evaluator,
-                frame_id,
-                window,
-                buffer,
-                line_numbers,
-                start,
-                (max_width / frame.char_width.max(1.0)) as i64 + CONTINUATION_COLUMNS,
-            )?)
+            Some(
+                line_number_columns(
+                    evaluator,
+                    frame_id,
+                    window,
+                    buffer,
+                    line_numbers,
+                    start,
+                    max_width / frame.char_width.max(1.0) + CONTINUATION_COLUMNS as f32,
+                )
+                .filter(|columns| columns.width > 0)?,
+            )
         } else {
             None
         };
@@ -2259,7 +2262,7 @@ pub(super) fn line_number_columns(
     buffer: &Buffer,
     mode: DisplayLineNumbersMode,
     start: EmacsBytePos,
-    window_columns: i64,
+    text_columns: f32,
 ) -> Option<LineNumberColumns> {
     // The other numbers count from point or from wrapped rows.
     if mode == DisplayLineNumbersMode::Visual {
@@ -2290,7 +2293,7 @@ pub(super) fn line_number_columns(
             .and_then(|value| value.as_fixnum())
             .filter(|width| *width >= 0),
         window_rows,
-        window_columns,
+        text_columns,
         || RustBufferAccess::new(buffer).count_lines(count_begin.get() as i64, start.get() as i64),
     );
     Some(LineNumberColumns { width, window_rows })

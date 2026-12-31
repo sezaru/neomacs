@@ -678,6 +678,25 @@ fn line_number_geometry_clips_minimum_using_canonical_text_width() {
 }
 
 #[test]
+fn a_window_without_room_for_text_beside_its_line_numbers_has_none() {
+    let _runtime = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = gutter_buffer();
+    let mut params = gutter_params();
+    params.display_line_numbers = DisplayLineNumbersMode::Absolute;
+    for (width, columns) in [(8.0, 0), (9.0, 0), (9.5, 6), (10.0, 6), (20.0, 6)] {
+        params.bounds.width = width;
+        params.text_bounds.width = width;
+        let plan = gutter_plan(&buffer, &params, 1.0);
+        assert_eq!(plan.line_number_field.columns(), columns, "{width}");
+        assert_eq!(plan.geometry.line_number_pixel_width, columns as f32);
+        let state = BufferWindowLocalDisplayPolicy::from_window(&buffer, &params)
+            .initial_line_numbers(&RustBufferAccess::new(&buffer), 4000, 4008)
+            .in_field(plan.line_number_field);
+        assert_eq!(state.is_enabled(), columns > 0, "{width}");
+    }
+}
+
+#[test]
 fn line_number_geometry_offset_shares_the_rendered_counting_origin() {
     use neovm_core::buffer::EmacsByteRange;
     use neovm_core::emacs_core::Value;
