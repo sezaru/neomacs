@@ -389,6 +389,8 @@ pub struct ParserEntry {
     pub(crate) need_to_gc_buffer: bool,
     pub(crate) deleted: bool,
     pub(crate) tracking_linecol: bool,
+    /// A parse, or a notifier it called, is running.
+    pub(crate) within_reparse: bool,
     pub(crate) last_changed_ranges: Vec<SourceByteRange>,
     /// The running collection decides whether Lisp still holds `value`.
     pub(crate) armed: bool,
@@ -416,6 +418,8 @@ pub struct ParserEntry {
     pub(crate) need_to_gc_buffer: bool,
     pub(crate) deleted: bool,
     pub(crate) tracking_linecol: bool,
+    /// A parse, or a notifier it called, is running.
+    pub(crate) within_reparse: bool,
     pub(crate) last_changed_ranges: Vec<SourceByteRange>,
     /// The running collection decides whether Lisp still holds `value`.
     pub(crate) armed: bool,
@@ -999,8 +1003,6 @@ impl TreeSitterManager {
                 .changed_ranges(&tree)
                 .map(|range| SourceByteRange::new(range.start_byte, range.end_byte))
                 .collect()
-        } else if visible.is_empty() {
-            Vec::new()
         } else {
             vec![SourceByteRange::new(0, visible.len().get())]
         };
@@ -1192,6 +1194,7 @@ impl TreeSitterManager {
                 need_to_gc_buffer: false,
                 deleted: false,
                 tracking_linecol,
+                within_reparse: false,
                 last_changed_ranges: Vec::new(),
                 armed: false,
             },
@@ -2134,6 +2137,14 @@ impl ParserEntry {
         &mut self.last_changed_ranges
     }
 
+    #[doc(hidden)]
+    pub fn within_reparse(&self) -> bool {
+        self.within_reparse
+    }
+    #[doc(hidden)]
+    pub fn set_within_reparse(&mut self, within: bool) {
+        self.within_reparse = within;
+    }
     #[doc(hidden)]
     pub fn tracking_linecol(&self) -> bool {
         self.tracking_linecol

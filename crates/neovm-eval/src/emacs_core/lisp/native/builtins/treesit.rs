@@ -910,12 +910,6 @@ struct ParserReparseRequest {
     visible: EmacsByteRange,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ChangedRangeCollection {
-    Ignore,
-    Collect,
-}
-
 fn parser_reparse_request(
     eval: &mut super::eval::Context,
     parser_id: u64,
@@ -985,14 +979,25 @@ fn parser_reparse_request(
     }))
 }
 
+/// GNU `treesit_ensure_parsed`: parse when the text or the restriction changed
+/// since the last time, and tell the parser's notifiers what that affected.
+/// Returns the affected ranges as Lisp when CHANGES asks for them.
 fn ensure_parser_reparsed(
     eval: &mut super::eval::Context,
     parser_id: u64,
-    changed_range_collection: ChangedRangeCollection,
-) -> Result<Option<Vec<runtime::SourceByteRange>>, Flow> {
+    changes: bool,
+) -> Result<Value, Flow> {
+    if eval
+        .treesit
+        .parser(parser_id)
+        .is_some_and(|parser| parser.within_reparse())
+    {
+        return Ok(Value::NIL);
+    }
     let Some(request) = parser_reparse_request(eval, parser_id)? else {
-        return Ok(None);
+        return Ok(Value::NIL);
     };
+    let notifiers = parser_record_slot(request.parser_value, PARSER_SLOT_NOTIFIERS)?;
 
     let changed_ranges = {
         let buffer = eval
@@ -1021,7 +1026,7 @@ fn ensure_parser_reparsed(
                 request.visible,
                 request.current_revision,
                 matches!(request.kind, ParserReparseKind::Incremental),
-                changed_range_collection == ChangedRangeCollection::Collect,
+                changes || !notifiers.is_nil(),
                 &mut read_buffer,
             )
             .map_err(|()| treesit_parse_error(request.parser_value))?
@@ -1029,12 +1034,51 @@ fn ensure_parser_reparsed(
     // `TreeSitterManager::reparse_parser` owns clearing `self.nodes` for
     // `parser_id` and bumping `reparse_epoch`; eval-side handles continue to
     // gate reads on `parser.reparse_epoch() == handle.reparse_epoch`.
-    Ok(Some(changed_ranges))
+    if !changes && notifiers.is_nil() {
+        return Ok(Value::NIL);
+    }
+    let ranges = changed_ranges_to_lisp(eval, parser_id, &changed_ranges)?;
+    if !notifiers.is_nil() {
+        call_parser_notifiers(eval, parser_id, request.parser_value, notifiers, ranges)?;
+    }
+    Ok(ranges)
+}
+
+/// GNU `treesit_call_after_change_functions`. An error in one of them is not
+/// an error of the function that happened to need the tree.
+fn call_parser_notifiers(
+    eval: &mut super::eval::Context,
+    parser_id: u64,
+    parser: Value,
+    notifiers: Value,
+    ranges: Value,
+) -> Result<(), Flow> {
+    let root_scope = eval.save_specpdl_roots();
+    for value in [parser, notifiers, ranges] {
+        if value.is_heap_object() {
+            eval.push_specpdl_root(value);
+        }
+    }
+    if let Some(entry) = eval.treesit.parser_mut(parser_id) {
+        entry.set_within_reparse(true);
+    }
+    let mut outcome = Ok(());
+    let mut tail = notifiers;
+    while tail.is_cons() && outcome.is_ok() {
+        outcome = eval
+            .safe_funcall(tail.cons_car(), vec![ranges, parser])
+            .map(|_| ());
+        tail = tail.cons_cdr();
+    }
+    if let Some(entry) = eval.treesit.parser_mut(parser_id) {
+        entry.set_within_reparse(false);
+    }
+    eval.restore_specpdl_roots(root_scope);
+    outcome
 }
 
 fn ensure_parser_parsed(eval: &mut super::eval::Context, parser_id: u64) -> Result<(), Flow> {
-    let _ = ensure_parser_reparsed(eval, parser_id, ChangedRangeCollection::Ignore)?;
-    Ok(())
+    ensure_parser_reparsed(eval, parser_id, false).map(|_| ())
 }
 
 fn ensure_query_compiled(eval: &mut super::eval::Context, query: Value) -> Result<(), Flow> {
@@ -1065,13 +1109,6 @@ fn ensure_query_compiled(eval: &mut super::eval::Context, query: Value) -> Resul
         .ok_or_else(|| compiled_query_type_error("treesit-query-compile", query))?;
     query_entry.set_compiled(Some(compiled));
     Ok(())
-}
-
-fn ensure_parser_parsed_with_changes(
-    eval: &mut super::eval::Context,
-    parser_id: u64,
-) -> Result<Option<Vec<runtime::SourceByteRange>>, Flow> {
-    ensure_parser_reparsed(eval, parser_id, ChangedRangeCollection::Collect)
 }
 
 fn expand_query_string(source: &str) -> String {
@@ -3315,7 +3352,11 @@ pub fn builtin_treesit_parser_notifiers(
 ) -> EvalResult {
     expect_args("treesit-parser-notifiers", &args, 1)?;
     let _ = expect_live_parser_id(eval, "treesit-parser-notifiers", args[0])?;
-    parser_record_slot(args[0], PARSER_SLOT_NOTIFIERS)
+    let mut notifiers =
+        neovm_value::value::list_to_vec(&parser_record_slot(args[0], PARSER_SLOT_NOTIFIERS)?)
+            .unwrap_or_default();
+    notifiers.reverse();
+    Ok(Value::list(notifiers))
 }
 
 #[doc(hidden)]
@@ -4444,34 +4485,7 @@ pub fn builtin_treesit_parser_changed_regions(
 ) -> EvalResult {
     expect_args("treesit-parser-changed-regions", &args, 1)?;
     let parser_id = expect_live_parser_id(eval, "treesit-parser-changed-regions", args[0])?;
-    let changed_ranges = ensure_parser_parsed_with_changes(eval, parser_id)?;
-    let Some(changed_ranges) = changed_ranges else {
-        return Ok(Value::NIL);
-    };
-    if changed_ranges.is_empty() {
-        return Ok(Value::NIL);
-    }
-    let regions = changed_ranges_to_lisp(eval, parser_id, &changed_ranges)?;
-    let notifiers =
-        neovm_value::value::list_to_vec(&parser_record_slot(args[0], PARSER_SLOT_NOTIFIERS)?)
-            .unwrap_or_default();
-    let root_scope = eval.save_specpdl_roots();
-    for value in [args[0], regions]
-        .into_iter()
-        .chain(notifiers.iter().copied())
-    {
-        if value.is_heap_object() {
-            eval.push_specpdl_root(value);
-        }
-    }
-    let outcome = (|| -> EvalResult {
-        for notifier in notifiers {
-            let _ = eval.funcall_general(notifier, vec![regions, args[0]])?;
-        }
-        Ok(regions)
-    })();
-    eval.restore_specpdl_roots(root_scope);
-    outcome
+    ensure_parser_reparsed(eval, parser_id, true)
 }
 
 #[doc(hidden)]

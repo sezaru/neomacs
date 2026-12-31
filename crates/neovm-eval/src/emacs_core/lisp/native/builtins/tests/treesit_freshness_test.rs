@@ -639,3 +639,84 @@ fn automatic_collections_drop_lost_parsers_and_keep_the_held_ones() {
         native_counts(&eval).0
     );
 }
+
+/// Evaluates FORMS one after the other with the parser in `ts-p`, and returns
+/// how each value prints. `ts-seen` collects what the notifier `ts-note` got.
+fn printed_values(text: &str, forms: &[&str]) -> Vec<String> {
+    crate::test_utils::init_test_tracing();
+    let (mut eval, parser) = eval_with_json_parser(text);
+    eval.set_variable("ts-p", parser);
+    eval.set_variable("ts-seen", Value::NIL);
+    eval.eval_str(
+        "(progn
+           (fset 'ts-note '(lambda (ranges parser)
+              (setq ts-seen (cons (cons ranges (treesit-node-p (treesit-parser-root-node parser))) ts-seen))))
+           (fset 'ts-bad '(lambda (ranges parser) (car 1)))
+           (fset 'ts-numbers '(lambda ()
+              (let ((r nil))
+                (treesit-search-subtree (treesit-parser-root-node ts-p)
+                  '(lambda (n) (if (equal (treesit-node-type n) \"number\")
+                                  (setq r (cons (cons (treesit-node-start n) (treesit-node-end n)) r)))
+                              nil))
+                (nreverse r)))))",
+    )
+    .expect("helpers");
+    forms
+        .iter()
+        .map(|form| {
+            let value = eval
+                .eval_str(&format!("(format \"%S\" {form})"))
+                .unwrap_or_else(|error| panic!("{form}: {error:?}"));
+            value.as_utf8_str().expect("string").to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn every_parse_tells_the_notifiers_what_changed() {
+    let seen = "(prog1 ts-seen (setq ts-seen nil))";
+    let printed = printed_values(
+        "{\"key\": 1}",
+        &[
+            "(progn (treesit-parser-add-notifier ts-p 'ts-note)
+                    (treesit-parser-add-notifier ts-p 'ts-bad)
+                    (treesit-parser-notifiers ts-p))",
+            "(progn (treesit-parser-root-node ts-p) (treesit-parser-root-node ts-p) nil)",
+            seen,
+            "(progn (goto-char 9) (insert \"[2, \") (goto-char 14) (insert \"]\")
+                    (treesit-node-type (treesit-parser-root-node ts-p)))",
+            seen,
+            "(progn (goto-char 9) (insert \"[\") (treesit-parser-changed-regions ts-p))",
+            seen,
+            "(treesit-parser-changed-regions ts-p)",
+            seen,
+            "(progn (treesit-parser-remove-notifier ts-p 'ts-note) (goto-char 10) (insert \"2\")
+                    (consp (treesit-parser-changed-regions ts-p)))",
+            seen,
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "(ts-note ts-bad)",
+            "nil",
+            "((((1 . 11)) . t))",
+            "\"document\"",
+            "((((9 . 15)) . t))",
+            "((9 . 16))",
+            "((((9 . 16)) . t))",
+            "nil",
+            "nil",
+            "t",
+            "nil",
+        ]
+    );
+}
+
+#[test]
+fn the_first_parse_of_an_empty_buffer_changed_all_of_it() {
+    assert_eq!(
+        printed_values("", &["(treesit-parser-changed-regions ts-p)"]),
+        ["((1 . 1))"]
+    );
+}
