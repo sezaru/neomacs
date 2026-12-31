@@ -5860,6 +5860,14 @@ impl crate::emacs_core::eval::Context {
                     outcome = outcome.merge(SpecialInputServiceOutcome::any_activity());
                     self.note_mouse_move_input_event(x, y, target_frame_id);
                     idle_policy.resume_idle(self);
+                    let at = PointerPlace {
+                        x,
+                        y,
+                        frame_id: target_frame_id,
+                    };
+                    if let Some(event) = self.window_entered_event(at) {
+                        self.command_loop.keyboard.unread_event(event);
+                    }
                 }
                 InputEvent::WindowClose { emacs_frame_id } => {
                     outcome =

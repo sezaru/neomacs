@@ -455,6 +455,23 @@ fn the_pointer_selects_a_window_that_it_enters() {
     assert_eq!(move_to(710.0, "t"), None);
     assert_eq!(move_to(100.0, "t"), None);
     assert_eq!(move_to(700.0, "-0.2"), selects_the_right_one);
+
+    assert_eq!(move_to(100.0, "t"), None);
+    let queue = &mut eval.command_loop_mut().keyboard.pending_input_events;
+    queue.push_back(InputEvent::MouseMove {
+        x: 700.0,
+        y: 100.0,
+        modifiers: Modifiers::none(),
+        target_frame_id: frame.0,
+    });
+    eval.service_wait_request_special_input_events().unwrap();
+    assert_eq!(
+        eval.read_char_with_timeout(Some(std::time::Duration::ZERO))
+            .unwrap()
+            .map(|event| list_to_vec(&event).unwrap()),
+        selects_the_right_one,
+        "a move that arrives while the editor waits"
+    );
 }
 
 #[test]
