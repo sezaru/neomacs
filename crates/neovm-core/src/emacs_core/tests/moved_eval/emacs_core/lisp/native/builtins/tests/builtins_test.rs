@@ -1146,28 +1146,29 @@ fn pure_dispatch_typed_string_comparisons_accept_symbol_designators() {
 }
 
 #[test]
-fn pure_dispatch_typed_downcase_unicode_edge_payloads_match_oracle() {
+fn downcase_unicode_edge_payloads_match_oracle() {
     crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
     let cases = [
         (304, 304),
-        (7305, 7305),
+        (7305, 7306),
         (8490, 8490),
-        (42955, 42955),
-        (42956, 42956),
-        (42958, 42958),
-        (42962, 42962),
-        (42964, 42964),
-        (42970, 42970),
-        (42972, 42972),
-        (68944, 68944),
-        (68965, 68965),
-        (93856, 93856),
-        (93880, 93880),
+        (42955, 612),
+        (42956, 42957),
+        (42958, 42959),
+        (42962, 42963),
+        (42964, 42965),
+        (42970, 42971),
+        (42972, 411),
+        (68944, 68976),
+        (68965, 68997),
+        (93856, 93883),
+        (93880, 93907),
         (66560, 66600),
     ];
 
     for (input, expected) in cases {
-        let result = dispatch_builtin_pure("downcase", vec![Value::fixnum(input)])
+        let result = dispatch_builtin(&mut eval, "downcase", vec![Value::fixnum(input)])
             .expect("builtin downcase should resolve")
             .expect("builtin downcase should evaluate");
         assert_eq!(
@@ -1177,37 +1178,37 @@ fn pure_dispatch_typed_downcase_unicode_edge_payloads_match_oracle() {
         );
     }
 
-    let dotted_i = dispatch_builtin_pure("downcase", vec![Value::char('\u{0130}')])
+    let dotted_i = dispatch_builtin(&mut eval, "downcase", vec![Value::char('\u{0130}')])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
     assert_eq!(dotted_i, Value::char('\u{0130}'));
 
-    let kelvin = dispatch_builtin_pure("downcase", vec![Value::string("\u{212A}")])
+    let kelvin = dispatch_builtin(&mut eval, "downcase", vec![Value::string("\u{212A}")])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
     assert_eq!(kelvin, Value::string("\u{212A}"));
 
-    let dotted_i_string = dispatch_builtin_pure("downcase", vec![Value::string("\u{0130}")])
+    let dotted_i_string = dispatch_builtin(&mut eval, "downcase", vec![Value::string("\u{0130}")])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
     assert_eq!(dotted_i_string, Value::string("i\u{307}"));
 
-    let preserve_latin = dispatch_builtin_pure("downcase", vec![Value::string("\u{A7CB}")])
+    let latin = dispatch_builtin(&mut eval, "downcase", vec![Value::string("\u{A7CB}")])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
-    assert_eq!(preserve_latin, Value::string("\u{A7CB}"));
+    assert_eq!(latin, Value::string("\u{0264}"));
 
-    let preserve_cyrillic_sup = dispatch_builtin_pure("downcase", vec![Value::string("\u{10D50}")])
+    let garay = dispatch_builtin(&mut eval, "downcase", vec![Value::string("\u{10D50}")])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
-    assert_eq!(preserve_cyrillic_sup, Value::string("\u{10D50}"));
+    assert_eq!(garay, Value::string("\u{10D70}"));
 
-    let preserve_adlam = dispatch_builtin_pure("downcase", vec![Value::string("\u{16EA0}")])
+    let beria_erfe = dispatch_builtin(&mut eval, "downcase", vec![Value::string("\u{16EA0}")])
         .expect("builtin downcase should resolve")
         .expect("builtin downcase should evaluate");
-    assert_eq!(preserve_adlam, Value::string("\u{16EA0}"));
+    assert_eq!(beria_erfe, Value::string("\u{16EBB}"));
 
-    let negative = dispatch_builtin_pure("downcase", vec![Value::fixnum(-1)])
+    let negative = dispatch_builtin(&mut eval, "downcase", vec![Value::fixnum(-1)])
         .expect("builtin downcase should resolve")
         .expect_err("builtin downcase should reject negative integer designators");
     match negative.into_kind() {
@@ -1223,12 +1224,13 @@ fn pure_dispatch_typed_downcase_unicode_edge_payloads_match_oracle() {
 }
 
 #[test]
-fn pure_dispatch_typed_upcase_unicode_edge_payloads_match_oracle() {
+fn upcase_unicode_edge_payloads_match_oracle() {
     crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
     let cases = [
         (223, 7838),
         (305, 305),
-        (7306, 7306),
+        (7306, 7305),
         (8064, 8072),
         (8071, 8079),
         (8080, 8088),
@@ -1238,16 +1240,16 @@ fn pure_dispatch_typed_upcase_unicode_edge_payloads_match_oracle() {
         (8115, 8124),
         (8131, 8140),
         (8179, 8188),
-        (42957, 42957),
-        (68976, 68976),
-        (68997, 68997),
-        (93883, 93883),
-        (93907, 93907),
+        (42957, 42956),
+        (68976, 68944),
+        (68997, 68965),
+        (93883, 93856),
+        (93907, 93880),
         (97, 65),
     ];
 
     for (input, expected) in cases {
-        let result = dispatch_builtin_pure("upcase", vec![Value::fixnum(input)])
+        let result = dispatch_builtin(&mut eval, "upcase", vec![Value::fixnum(input)])
             .expect("builtin upcase should resolve")
             .expect("builtin upcase should evaluate");
         assert_eq!(
@@ -1257,37 +1259,37 @@ fn pure_dispatch_typed_upcase_unicode_edge_payloads_match_oracle() {
         );
     }
 
-    let sharp_s = dispatch_builtin_pure("upcase", vec![Value::char('ß')])
+    let sharp_s = dispatch_builtin(&mut eval, "upcase", vec![Value::char('ß')])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
     assert_eq!(sharp_s, Value::char('\u{1E9E}'));
 
-    let sharp_s_string = dispatch_builtin_pure("upcase", vec![Value::string("ß")])
+    let sharp_s_string = dispatch_builtin(&mut eval, "upcase", vec![Value::string("ß")])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
     assert_eq!(sharp_s_string, Value::string("SS"));
 
-    let dotless_i_string = dispatch_builtin_pure("upcase", vec![Value::string("\u{0131}")])
+    let dotless_i_string = dispatch_builtin(&mut eval, "upcase", vec![Value::string("\u{0131}")])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
     assert_eq!(dotless_i_string, Value::string("\u{0131}"));
 
-    let preserve_latin = dispatch_builtin_pure("upcase", vec![Value::string("\u{019B}")])
+    let latin = dispatch_builtin(&mut eval, "upcase", vec![Value::string("\u{019B}")])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
-    assert_eq!(preserve_latin, Value::string("\u{019B}"));
+    assert_eq!(latin, Value::string("\u{A7DC}"));
 
-    let preserve_cyrillic_sup = dispatch_builtin_pure("upcase", vec![Value::string("\u{10D70}")])
+    let garay = dispatch_builtin(&mut eval, "upcase", vec![Value::string("\u{10D70}")])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
-    assert_eq!(preserve_cyrillic_sup, Value::string("\u{10D70}"));
+    assert_eq!(garay, Value::string("\u{10D50}"));
 
-    let preserve_adlam = dispatch_builtin_pure("upcase", vec![Value::string("\u{16EBB}")])
+    let beria_erfe = dispatch_builtin(&mut eval, "upcase", vec![Value::string("\u{16EBB}")])
         .expect("builtin upcase should resolve")
         .expect("builtin upcase should evaluate");
-    assert_eq!(preserve_adlam, Value::string("\u{16EBB}"));
+    assert_eq!(beria_erfe, Value::string("\u{16EA0}"));
 
-    let negative = dispatch_builtin_pure("upcase", vec![Value::fixnum(-1)])
+    let negative = dispatch_builtin(&mut eval, "upcase", vec![Value::fixnum(-1)])
         .expect("builtin upcase should resolve")
         .expect_err("builtin upcase should reject negative integer designators");
     match negative.into_kind() {

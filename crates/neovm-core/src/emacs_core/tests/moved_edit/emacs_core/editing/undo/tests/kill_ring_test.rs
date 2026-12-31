@@ -361,25 +361,25 @@ fn upcase_region_unicode_dotless_i_preserved() {
 }
 
 #[test]
-fn downcase_region_unicode_edge_preserved() {
+fn downcase_region_unicode_edge() {
     crate::test_utils::init_test_tracing();
-    let results = eval_all(
-        r#"(insert (char-to-string 42955))
-           (downcase-region 1 2)
-           (buffer-string)"#,
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(with-temp-buffer (insert 42955) (downcase-region 1 2) (append (buffer-string) nil))"
+        ),
+        "OK (612)"
     );
-    assert_eq!(results[2], r#"OK "Ɤ""#);
 }
 
 #[test]
-fn upcase_region_unicode_edge_preserved() {
+fn upcase_region_unicode_edge() {
     crate::test_utils::init_test_tracing();
-    let results = eval_all(
-        r#"(insert (char-to-string 42957))
-           (upcase-region 1 2)
-           (buffer-string)"#,
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            "(with-temp-buffer (insert 42957) (upcase-region 1 2) (append (buffer-string) nil))"
+        ),
+        "OK (42956)"
     );
-    assert_eq!(results[2], r#"OK "ꟍ""#);
 }
 
 #[test]

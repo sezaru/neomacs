@@ -96,7 +96,7 @@ fn capitalize_unicode_edge_semantics() {
     assert_eq!(int_sharp_s.as_int(), Some(7838));
 
     let int_mod_i = builtin_capitalize(&[Value::fixnum(7306)]).unwrap();
-    assert_eq!(int_mod_i.as_int(), Some(7306));
+    assert_eq!(int_mod_i.as_int(), Some(7305));
 
     let int_dz_small = builtin_capitalize(&[Value::fixnum(452)]).unwrap();
     assert_eq!(int_dz_small.as_int(), Some(453));
@@ -164,7 +164,7 @@ fn upcase_initials_unicode_edge_semantics() {
     assert_eq!(int_sharp_s.as_int(), Some(7838));
 
     let int_mod_i = builtin_upcase_initials(&[Value::fixnum(7306)]).unwrap();
-    assert_eq!(int_mod_i.as_int(), Some(7306));
+    assert_eq!(int_mod_i.as_int(), Some(7305));
 
     let int_dz_small = builtin_upcase_initials(&[Value::fixnum(454)]).unwrap();
     assert_eq!(int_dz_small.as_int(), Some(453));

@@ -1532,19 +1532,25 @@ pub fn emacs_bytes_to_lossy_string(bytes: &[u8], multibyte: bool) -> String {
 // builtins layer; bodies are value-pure codepoint tables)
 // ---------------------------------------------------------------------------
 
+/// Letters with a case only in a later Unicode version than that of Emacs 31.
+#[doc(hidden)]
+pub fn cased_only_in_later_unicode(code: i64) -> bool {
+    matches!(
+        code,
+        631 | 636 | 42973 | 42978 | 43851 | 43852 | 43884 | 43885 | 122688..=122773
+    )
+}
+
 fn preserve_emacs_upcase_payload(code: i64) -> bool {
     matches!(
         code,
         305
             | 329
             | 383
-            | 411
             | 496
-            | 612
             | 912
             | 944
             | 1415
-            | 7306
             | 7830..=7834
             | 8016
             | 8018
@@ -1569,20 +1575,13 @@ fn preserve_emacs_upcase_payload(code: i64) -> bool {
             | 8180
             | 8182..=8183
             | 8188
-            | 42957
-            | 42959
-            | 42963
-            | 42965
-            | 42971
             | 64256..=64262
             | 64275..=64279
-            | 68976..=68997
-            | 93883..=93907
     )
 }
 
 pub fn upcase_char_code_emacs_compat(code: i64) -> i64 {
-    if preserve_emacs_upcase_payload(code) {
+    if preserve_emacs_upcase_payload(code) || cased_only_in_later_unicode(code) {
         return code;
     }
     match code {
@@ -1599,26 +1598,8 @@ pub fn upcase_char_code_emacs_compat(code: i64) -> i64 {
     }
 }
 
-fn preserve_emacs_downcase_payload(code: i64) -> bool {
-    matches!(
-        code,
-        304
-            | 7305
-            | 8490
-            | 42955
-            | 42956
-            | 42958
-            | 42962
-            | 42964
-            | 42970
-            | 42972
-            | 68944..=68965
-            | 93856..=93880
-    )
-}
-
 pub fn downcase_char_code_emacs_compat(code: i64) -> i64 {
-    if preserve_emacs_downcase_payload(code) {
+    if matches!(code, 304 | 8490) || cased_only_in_later_unicode(code) {
         return code;
     }
     if let Some(c) = u32::try_from(code).ok().and_then(char::from_u32) {

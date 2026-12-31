@@ -664,38 +664,6 @@ pub fn builtin_downcase_in_state_1(
     )
 }
 
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-fn downcase_string_emacs_compat(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        let code = ch as i64;
-        if ch == '\u{212A}' || preserve_emacs_downcase_string_payload(code) {
-            out.push(ch);
-            continue;
-        }
-        for low in ch.to_lowercase() {
-            out.push(low);
-        }
-    }
-    out
-}
-
-fn preserve_emacs_downcase_string_payload(code: i64) -> bool {
-    matches!(
-        code,
-        7305
-            | 42955
-            | 42956
-            | 42958
-            | 42962
-            | 42964
-            | 42970
-            | 42972
-            | 68944..=68965
-            | 93856..=93880
-    )
-}
-
 #[doc(hidden)]
 pub fn builtin_ngettext(args: &[Value]) -> EvalResult {
     expect_args("ngettext", &args, 3)?;

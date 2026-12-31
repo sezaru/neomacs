@@ -4,6 +4,7 @@
 
 use super::casetab::{CaseMap, CaseTableOverride};
 use neovm_edit::emacs_core::case_encoding::CaseEncoding;
+use neovm_value::emacs_char::cased_only_in_later_unicode;
 use neovm_value::error::LispCondition;
 use neovm_value::error::expect_args;
 use neovm_value::error::{EvalResult, Flow, signal};
@@ -96,7 +97,7 @@ fn upcase_char(code: i64) -> i64 {
 /// already resolving a Unicode expansion can supply its existing scalar.
 #[inline(always)]
 fn upcase_char_with_unicode(code: i64, unicode: impl FnOnce() -> i64) -> i64 {
-    if preserve_casefiddle_upcase_payload(code) {
+    if preserve_casefiddle_upcase_payload(code) || cased_only_in_later_unicode(code) {
         return code;
     }
     match code {
@@ -115,19 +116,16 @@ fn preserve_casefiddle_upcase_payload(code: i64) -> bool {
     matches!(
         code,
         329
-            | 411
             | 453
             | 456
             | 459
             | 496
             | 498
-            | 612
             | 912
             | 944
             | 1415
             | 4304..=4346
             | 4349..=4351
-            | 7306
             | 7830..=7834
             | 8016
             | 8018
@@ -152,15 +150,8 @@ fn preserve_casefiddle_upcase_payload(code: i64) -> bool {
             | 8180
             | 8182..=8183
             | 8188
-            | 42957
-            | 42959
-            | 42963
-            | 42965
-            | 42971
             | 64256..=64262
             | 64275..=64279
-            | 68976..=68997
-            | 93883..=93907
     )
 }
 
@@ -667,15 +658,13 @@ pub(crate) fn casify_text_with_extents(
                 CharacterCaseAction::Up => {
                     let upper = ch.to_uppercase();
                     if !casetab.is_custom() {
-                        if code == 0x0131 || preserve_upcase_case_string_payload(code as i64) {
+                        if code == 0x0131 || upcase_keeps_in_string(code as i64) {
                             emit(code);
                         } else {
                             upper.for_each(|ch| emit(ch as u32));
                         }
                         expanded = true;
-                    } else if upper.clone().count() > 1
-                        && !preserve_upcase_case_string_payload(code as i64)
-                    {
+                    } else if upper.clone().count() > 1 && !upcase_keeps_in_string(code as i64) {
                         upper.for_each(|ch| emit(ch as u32));
                         expanded = true;
                     }
@@ -685,16 +674,13 @@ pub(crate) fn casify_text_with_extents(
                     if !casetab.is_custom() {
                         if code == 0x03a3 && was_inword && !next_word {
                             emit(0x03c2);
-                        } else if code == 0x212a
-                            || preserve_downcase_case_string_payload(code as i64)
-                        {
+                        } else if code == 0x212a || cased_only_in_later_unicode(code as i64) {
                             emit(code);
                         } else {
                             lower.for_each(|ch| emit(ch as u32));
                         }
                         expanded = true;
-                    } else if lower.clone().count() > 1
-                        && !preserve_downcase_case_string_payload(code as i64)
+                    } else if lower.clone().count() > 1 && !cased_only_in_later_unicode(code as i64)
                     {
                         lower.for_each(|ch| emit(ch as u32));
                         expanded = true;
@@ -800,36 +786,8 @@ fn upcase_initials_lisp_string(
     casify_lisp_string(text, CaseAction::Initials, is_word, casetab)
 }
 
-fn preserve_downcase_case_string_payload(code: i64) -> bool {
-    matches!(
-        code,
-        7305
-            | 42955
-            | 42956
-            | 42958
-            | 42962
-            | 42964
-            | 42970
-            | 42972
-            | 68944..=68965
-            | 93856..=93880
-    )
-}
-
-fn preserve_upcase_case_string_payload(code: i64) -> bool {
-    matches!(
-        code,
-        383 | 411
-            | 612
-            | 7306
-            | 42957
-            | 42959
-            | 42963
-            | 42965
-            | 42971
-            | 68976..=68997
-            | 93883..=93907
-    )
+fn upcase_keeps_in_string(code: i64) -> bool {
+    code == 383 || cased_only_in_later_unicode(code)
 }
 
 #[doc(hidden)]
