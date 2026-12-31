@@ -3102,6 +3102,36 @@ impl BufferText {
         TextPositionAnchor::new(pos, storage.backend.char_pos_to_emacs_byte_pos(pos))
     }
 
+    fn storage_anchor_near_emacs_byte_pos(&self, pos: EmacsBytePos) -> TextPositionAnchor {
+        let storage = self.storage.borrow();
+        let char_pos = if pos >= storage.metrics.emacs_byte_end() {
+            storage.metrics.char_end()
+        } else {
+            storage.backend.emacs_byte_pos_to_char_pos(pos)
+        };
+        TextPositionAnchor::new(
+            char_pos,
+            storage.backend.char_pos_to_emacs_byte_pos(char_pos),
+        )
+    }
+
+    /// Make what is known about positions fit the text again after an edit
+    /// that did not reach its end. Markers keep their byte position.
+    pub(in crate::buffer) fn settle_positions(&self) {
+        Self::finish_backend_content_mutation(&mut self.storage.borrow_mut());
+        self.remap_marker_anchors(|old| {
+            self.storage_anchor_near_emacs_byte_pos(old.emacs_byte_pos())
+        });
+    }
+
+    /// The place in the text that the byte position of `anchor` names.
+    pub(in crate::buffer) fn settled_anchor(
+        &self,
+        anchor: TextPositionAnchor,
+    ) -> TextPositionAnchor {
+        self.storage_anchor_near_emacs_byte_pos(anchor.emacs_byte_pos())
+    }
+
     /// Walk the intrusive marker chain and remap each marker's cached
     /// `(charpos, bytepos)` pair through the caller-supplied closure. GNU
     /// keeps those two coordinates together on `struct Lisp_Marker`; Neomacs

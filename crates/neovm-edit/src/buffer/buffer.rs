@@ -5660,6 +5660,23 @@ impl Buffer {
         crate::emacs_core::indent::invalidate_current_column();
     }
 
+    /// See [`BufferText::settle_positions`]. A restriction that does not fit
+    /// the text is removed, so that no text stays hidden.
+    fn settle_positions(&mut self) {
+        self.text.settle_positions();
+        let (start, end) = (self.point_min_anchor(), self.point_max_anchor());
+        if self.text.settled_anchor(start) != start || self.text.settled_anchor(end) != end {
+            self.set_accessible_region_anchors_unchecked(
+                TextPositionAnchor::new(CharPos0::ZERO, EmacsBytePos::ZERO),
+                TextPositionAnchor::new(self.total_char_end_pos(), self.total_emacs_byte_end_pos()),
+            );
+        }
+        let point = self.text.settled_anchor(self.point_anchor());
+        self.set_point_anchor_unchecked(
+            self.accessible_anchor_for_emacs_byte_pos(point.emacs_byte_pos()),
+        );
+    }
+
     /// Remove narrowing — make the entire buffer accessible again.
     pub fn widen(&mut self) {
         self.narrow_to_emacs_byte_range(self.full_emacs_byte_range());
@@ -9595,6 +9612,14 @@ impl BufferManager {
             self.remove_marker(restriction.beg_marker());
         }
         Some(restriction)
+    }
+
+    /// A panic can end an edit between the change of the text and that of the
+    /// positions in it. Later edits would then go to a wrong place.
+    pub fn settle_positions_after_panic(&mut self) {
+        for buffer in self.storage_mut().buffers.values_mut() {
+            buffer.settle_positions();
+        }
     }
 
     fn widen_buffer_fully(&mut self, id: BufferId) -> Option<()> {

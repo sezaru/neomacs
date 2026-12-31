@@ -167,6 +167,9 @@ impl Context {
         if !panics_are_contained() || self.module_panic_recovery_blocked() {
             resume_unwind(payload);
         }
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            self.edit.buffers.settle_positions_after_panic();
+        }));
         self.restore_module_boundary(&boundary.evaluator);
         self.command_loop.recursive_depth = boundary.recursive_depth;
         self.save_after_panic(after, payload)

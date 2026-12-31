@@ -3,7 +3,7 @@ use super::*;
 #[doc(hidden)]
 pub use crate::buffer::text::ImplementedBufferTextBackendKind;
 
-use crate::buffer::CharRange;
+use crate::buffer::{CharRange, TextExtent, TextReplacement};
 
 #[test]
 fn buffer_id_equality() {
@@ -356,6 +356,60 @@ fn long_line_refresh_rearms_on_real_character_insert_and_widen() {
         "prop burst + 1-char insert before redisplay ack must trigger scan matching GNU"
     );
     assert!(buf4.long_line_optimizations_p());
+}
+
+/// The text changes before point, the restriction and the markers do. A panic in
+/// between must not leave positions that name two places.
+#[test]
+fn positions_fit_the_text_after_an_edit_that_ended_early() {
+    crate::test_utils::init_test_tracing();
+    let bytes = |text: &str| TextExtent::from_emacs_bytes(text.as_bytes(), true);
+    for (from, until, new) in [(4, 4, "\u{20ac}\u{20ac}"), (2, 9, ""), (2, 9, "x\u{20ac}")] {
+        let mut manager = BufferManager::new();
+        let id = manager.create_buffer("text");
+        let other = manager.create_buffer("other");
+        let other_buffer = manager.get_mut(other).unwrap();
+        other_buffer.insert("\u{e4}b");
+        let other_point = other_buffer.point_anchor();
+        let buffer = manager.get_mut(id).unwrap();
+        buffer.insert("\u{e4}\u{f6}\u{fc}\u{20ac} and more");
+        let last = buffer.total_emacs_byte_end_pos().get();
+        let markers: Vec<_> = [0, 4, 6, 9, 12, last]
+            .into_iter()
+            .map(|at| register_marker_for_test(buffer, at, InsertionType::Before))
+            .collect();
+        buffer.goto_emacs_byte_pos(EmacsBytePos::new(last));
+        let chars = buffer.text.byte_range_to_char_range(EmacsByteRange::new(
+            EmacsBytePos::new(from),
+            EmacsBytePos::new(until),
+        ));
+        let range = buffer.text.edit_range_for_char_range(chars);
+        if new.is_empty() {
+            buffer.text.delete_measured_range(range);
+        } else {
+            buffer
+                .text
+                .replace_measured_range(TextReplacement::new(range, bytes(new)), new.as_bytes());
+        }
+
+        manager.settle_positions_after_panic();
+
+        let buffer = manager.get(id).unwrap();
+        let text = buffer.full_text_string();
+        let place = |anchor: TextPositionAnchor| {
+            let (chars, at) = (anchor.char_pos().get(), anchor.emacs_byte_pos().get());
+            assert_eq!(text[..at].chars().count(), chars, "{new:?}");
+            at
+        };
+        assert_eq!(place(buffer.point_min_anchor()), 0);
+        assert_eq!(place(buffer.point_max_anchor()), text.len());
+        place(buffer.point_anchor());
+        for marker in &markers {
+            place(marker_chain_anchor_for_test(buffer, marker).unwrap());
+        }
+        assert_eq!(buffer.text.char_count().get(), text.chars().count());
+        assert_eq!(manager.get(other).unwrap().point_anchor(), other_point);
+    }
 }
 
 #[test]
