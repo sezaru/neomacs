@@ -10138,88 +10138,233 @@ pub fn builtin_lookup_image_map(args: &[Value]) -> EvalResult {
     Ok(mouse_posn::find_hot_spot(args[0], x, y))
 }
 
-/// (current-bidi-paragraph-direction &optional BUFFER) -> symbol
-///
-/// Get the bidi paragraph direction. Returns the symbol 'left-to-right.
-/// A UTF-8 lead byte / ASCII byte (GNU `CHAR_HEAD_P`): not a `0x80..=0xBF`
-/// continuation byte.
-fn bidi_is_char_head(byte: u8) -> bool {
-    !(0x80..=0xBF).contains(&byte)
+/// The lines GNU walks back for the start of a paragraph before it takes the
+/// start of the buffer instead (`MAX_PARAGRAPH_SEARCH`).
+const BIDI_MAX_PARAGRAPH_LINES: usize = 7500;
+
+/// The characters GNU reads for one that has a direction
+/// (`MAX_STRONG_CHAR_SEARCH`).
+const BIDI_MAX_STRONG_CHAR_SEARCH: usize = 100_000;
+
+/// What rules P2 and P3 of UAX#9 tell apart.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BaseDirectionClass {
+    LeftToRight,
+    RightToLeft,
+    Separator,
+    IsolateStart,
+    IsolateEnd,
+    Other,
 }
 
-/// Byte position of the beginning of the line containing `pos`.
-fn bidi_line_bol(buf: &Buffer, mut pos: usize, begv: usize) -> usize {
-    while pos > begv {
-        if buf.emacs_byte_at_pos(EmacsBytePos::new(pos - 1)) == Some(b'\n') {
-            break;
-        }
-        pos -= 1;
-    }
-    pos
-}
-
-/// Byte position of the newline (or ZV) ending the line containing `pos`.
-fn bidi_line_eol(buf: &Buffer, mut pos: usize, zv: usize) -> usize {
-    while pos < zv {
-        if buf.emacs_byte_at_pos(EmacsBytePos::new(pos)) == Some(b'\n') {
-            break;
-        }
-        pos += 1;
-    }
-    pos
-}
-
-/// Whether `[bol, eol)` contains only whitespace — a bidi paragraph separator
-/// (the default `bidi-paragraph-separate-re` is an empty/whitespace-only line).
-fn bidi_line_blank(buf: &Buffer, bol: usize, eol: usize) -> bool {
-    let mut b = bol;
-    while b < eol {
-        match buf.emacs_byte_at_pos(EmacsBytePos::new(b)) {
-            Some(b' ') | Some(b'\t') | Some(0x0c) => b += 1,
-            _ => return false,
+impl BaseDirectionClass {
+    fn of_ascii(byte: u8) -> Self {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' => Self::LeftToRight,
+            b'\n' | b'\r' | 0x1c..=0x1e => Self::Separator,
+            _ => Self::Other,
         }
     }
-    true
+
+    fn of_property(name: Option<&str>) -> Self {
+        match name {
+            Some("L") => Self::LeftToRight,
+            Some("R" | "AL") => Self::RightToLeft,
+            Some("B") => Self::Separator,
+            Some("LRI" | "RLI" | "FSI") => Self::IsolateStart,
+            Some("PDI") => Self::IsolateEnd,
+            _ => Self::Other,
+        }
+    }
 }
 
-/// Start (byte) of the bidi paragraph containing `point`, mirroring GNU's
-/// `bidi_paragraph_init` / `Fcurrent_bidi_paragraph_direction`: from point
-/// (stepped back from end of buffer, and off a trailing whitespace-only line),
-/// walk back across consecutive non-blank lines to the line after the previous
-/// blank line (or BEGV). A single newline does not separate paragraphs.
-fn bidi_paragraph_start(buf: &Buffer, point: usize, begv: usize, zv: usize) -> usize {
-    let mut pos = point;
-    if pos >= zv && pos > begv {
-        pos -= 1;
-        while pos > begv
-            && !bidi_is_char_head(buf.emacs_byte_at_pos(EmacsBytePos::new(pos)).unwrap_or(0))
+/// GNU `bidi_paragraph_init` as `current-bidi-paragraph-direction` uses it: the
+/// direction of the paragraph at a position, or of the last one before it that
+/// has a character with a direction.
+struct BidiParagraphScan<'a> {
+    ctx: &'a mut neovm_eval::emacs_core::eval::Context,
+    buffer: BufferId,
+    begv: EmacsBytePos,
+    zv: EmacsBytePos,
+    /// The table of `bidi-class`, once a character needs it.
+    classes: Option<Value>,
+}
+
+impl BidiParagraphScan<'_> {
+    fn buf(&self) -> &Buffer {
+        self.ctx
+            .edit
+            .buffers
+            .get(self.buffer)
+            .expect("the buffer whose paragraph is examined is live")
+    }
+
+    fn byte_at(&self, pos: EmacsBytePos) -> Option<u8> {
+        if pos >= self.zv {
+            return None;
+        }
+        self.buf().emacs_byte_at_pos(pos)
+    }
+
+    fn char_before(&self, pos: EmacsBytePos) -> EmacsBytePos {
+        let mut before = pos.get() - 1;
+        while before > self.begv.get()
+            && matches!(
+                self.buf().emacs_byte_at_pos(EmacsBytePos::new(before)),
+                Some(0x80..=0xbf)
+            )
         {
-            pos -= 1;
+            before -= 1;
         }
+        EmacsBytePos::new(before)
     }
-    let mut start = bidi_line_bol(buf, pos, begv);
-    // If point sits on a blank line, use the previous non-blank line's paragraph.
-    let eol = bidi_line_eol(buf, start, zv);
-    if start > begv && bidi_line_blank(buf, start, eol) {
-        while start > begv {
-            let prev_bol = bidi_line_bol(buf, start - 1, begv);
-            let blank = bidi_line_blank(buf, prev_bol, start - 1);
-            start = prev_bol;
-            if !blank {
+
+    /// The length of the blanks from `pos` to the end of its line and whether
+    /// a form feed is among them, or `None` when the line has something else.
+    fn blanks_to_end_of_line(&self, pos: EmacsBytePos) -> Option<(usize, bool)> {
+        let mut form_feed = false;
+        for at in pos.get().. {
+            match self.byte_at(EmacsBytePos::new(at)) {
+                Some(b' ' | b'\t') => {}
+                Some(0x0c) => form_feed = true,
+                Some(b'\n') | None => return Some((at - pos.get(), form_feed)),
+                Some(_) => return None,
+            }
+        }
+        None
+    }
+
+    fn at_line_start(&self, pos: EmacsBytePos) -> bool {
+        pos == self.begv || self.byte_at(EmacsBytePos::new(pos.get() - 1)) == Some(b'\n')
+    }
+
+    /// `^[ \t\f]*$`
+    fn at_separator(&self, pos: EmacsBytePos) -> bool {
+        self.at_line_start(pos) && self.blanks_to_end_of_line(pos).is_some()
+    }
+
+    /// `^\(\f\|[ \t]*\)$`
+    fn at_paragraph_start(&self, pos: EmacsBytePos) -> bool {
+        self.at_line_start(pos)
+            && self
+                .blanks_to_end_of_line(pos)
+                .is_some_and(|(length, form_feed)| !form_feed || length == 1)
+    }
+
+    fn paragraph_start(&self, mut pos: EmacsBytePos) -> EmacsBytePos {
+        for _ in 0..BIDI_MAX_PARAGRAPH_LINES {
+            if pos <= self.begv || self.at_paragraph_start(pos) {
+                return pos;
+            }
+            pos = self
+                .buf()
+                .prev_newline_emacs_byte(EmacsBytePos::new(pos.get() - 1), self.begv)
+                .map_or(self.begv, |newline| EmacsBytePos::new(newline.get() + 1));
+        }
+        self.begv
+    }
+
+    /// The class of the character at `pos` and the position behind it.
+    fn class_at(
+        &mut self,
+        pos: EmacsBytePos,
+    ) -> Result<Option<(BaseDirectionClass, EmacsBytePos)>, Flow> {
+        let Some(byte) = self.byte_at(pos) else {
+            return Ok(None);
+        };
+        if byte.is_ascii() {
+            let next = EmacsBytePos::new(pos.get() + 1);
+            return Ok(Some((BaseDirectionClass::of_ascii(byte), next)));
+        }
+        let buf = self.buf();
+        let (Some(code), Some(length)) = (
+            buf.char_code_after_emacs_byte_pos(pos),
+            buf.char_after_emacs_byte_len(pos),
+        ) else {
+            return Ok(None);
+        };
+        let classes = match self.classes {
+            Some(classes) => classes,
+            None => {
+                let classes = self.ctx.funcall_general(
+                    Value::symbol("unicode-property-table-internal"),
+                    vec![Value::symbol("bidi-class")],
+                )?;
+                self.classes = Some(classes);
+                classes
+            }
+        };
+        let class = if classes.is_nil() {
+            BaseDirectionClass::Other
+        } else {
+            let class =
+                neovm_text::emacs_core::chartable::builtin_get_unicode_property_internal_in_state(
+                    self.ctx,
+                    &[classes, Value::fixnum(i64::from(code))],
+                )?;
+            BaseDirectionClass::of_property(class.as_symbol_name(self.ctx.symbol_mode()))
+        };
+        let next = EmacsBytePos::new(pos.get() + length.get().max(1));
+        Ok(Some((class, next)))
+    }
+
+    /// Whether the first character with a direction from `pos` on goes right to
+    /// left, or `None` when the paragraph has none. Isolates do not count.
+    fn first_strong_is_right_to_left(
+        &mut self,
+        mut pos: EmacsBytePos,
+    ) -> Result<Option<bool>, Flow> {
+        let mut isolates = 0_usize;
+        let mut searched = 0;
+        while let Some((class, next)) = self.class_at(pos)? {
+            pos = next;
+            searched += 1;
+            match class {
+                BaseDirectionClass::LeftToRight if isolates == 0 => return Ok(Some(false)),
+                BaseDirectionClass::RightToLeft if isolates == 0 => return Ok(Some(true)),
+                BaseDirectionClass::IsolateStart => isolates += 1,
+                BaseDirectionClass::IsolateEnd => isolates = isolates.saturating_sub(1),
+                BaseDirectionClass::Separator => {
+                    isolates = 0;
+                    if self.at_separator(pos) {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            if isolates == 0 && searched >= BIDI_MAX_STRONG_CHAR_SEARCH {
                 break;
             }
         }
+        Ok(None)
     }
-    // Walk back to the paragraph start over consecutive non-blank lines.
-    while start > begv {
-        let prev_eol = start - 1;
-        let prev_bol = bidi_line_bol(buf, prev_eol, begv);
-        if bidi_line_blank(buf, prev_bol, prev_eol) {
-            break;
+
+    fn is_right_to_left(&mut self, point: EmacsBytePos) -> Result<bool, Flow> {
+        let mut pos = point;
+        if pos >= self.zv && pos > self.begv {
+            pos = self.char_before(pos);
         }
-        start = prev_bol;
+        // Blank lines belong to the paragraph before them.
+        if self
+            .blanks_to_end_of_line(pos)
+            .is_some_and(|(length, _)| pos.get() + length < self.zv.get())
+        {
+            while pos > self.begv && matches!(self.byte_at(pos), Some(b'\n' | b' ' | b'\t' | 0x0c))
+            {
+                pos = self.char_before(pos);
+            }
+        }
+        let mut start = self.paragraph_start(pos);
+        loop {
+            if let Some(right_to_left) = self.first_strong_is_right_to_left(start)? {
+                return Ok(right_to_left);
+            }
+            if start <= self.begv {
+                return Ok(false);
+            }
+            start = self.paragraph_start(self.char_before(start));
+        }
     }
-    start
 }
 
 fn bidi_buffer_var(
@@ -10241,12 +10386,12 @@ fn bidi_buffer_var(
     ctx.builtin_var_value_by_name(name).unwrap_or(Value::NIL)
 }
 
+/// `(current-bidi-paragraph-direction &optional BUFFER)`
 #[doc(hidden)]
 pub fn builtin_current_bidi_paragraph_direction(
     ctx: &mut neovm_eval::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
-    let symbol_mode = ctx.symbol_mode();
     expect_args_range("current-bidi-paragraph-direction", &args, 0, 1)?;
     let ltr = Value::symbol("left-to-right");
     let rtl = Value::symbol("right-to-left");
@@ -10284,68 +10429,23 @@ pub fn builtin_current_bidi_paragraph_direction(
         return Ok(para_dir);
     }
 
-    // Auto-detect: scan the paragraph at point for the first strong character.
-    let (begv, zv, point) = {
-        let Some(buf) = ctx.edit.buffers.get(buf_id) else {
-            return Ok(ltr);
-        };
-        let acc = buf.accessible_emacs_byte_region();
-        (
-            acc.start().get(),
-            acc.end().get(),
-            buf.point_emacs_byte_pos().get(),
-        )
+    let Some(buf) = ctx.edit.buffers.get(buf_id) else {
+        return Ok(ltr);
     };
-    let para_start = {
-        let Some(buf) = ctx.edit.buffers.get(buf_id) else {
-            return Ok(ltr);
-        };
-        bidi_paragraph_start(buf, point, begv, zv)
+    let accessible = buf.accessible_emacs_byte_region();
+    let point = buf.point_emacs_byte_pos();
+    let mut scan = BidiParagraphScan {
+        ctx,
+        buffer: buf_id,
+        begv: accessible.start(),
+        zv: accessible.end(),
+        classes: None,
     };
-
-    let l = intern("L");
-    let r = intern("R");
-    let al = intern("AL");
-    let mut p = para_start;
-    let mut at_bol = true;
-    while p < zv {
-        let (code, len) = {
-            let Some(buf) = ctx.edit.buffers.get(buf_id) else {
-                break;
-            };
-            // A blank line after the paragraph start ends the paragraph.
-            if at_bol && p > para_start {
-                let eol = bidi_line_eol(buf, p, zv);
-                if bidi_line_blank(buf, p, eol) {
-                    break;
-                }
-            }
-            match buf.char_code_after_emacs_byte_pos(EmacsBytePos::new(p)) {
-                Some(c) => {
-                    let len = buf
-                        .char_after_emacs_byte_len(EmacsBytePos::new(p))
-                        .map(|x| x.get().max(1))
-                        .unwrap_or(1);
-                    (c, len)
-                }
-                None => break,
-            }
-        };
-        if code != b'\n' as u32 {
-            let cls = ctx.funcall_general(
-                Value::symbol("get-char-code-property"),
-                vec![Value::fixnum(code as i64), Value::symbol("bidi-class")],
-            )?;
-            match cls.as_symbol_id(symbol_mode) {
-                Some(s) if s == l => return Ok(ltr),
-                Some(s) if s == r || s == al => return Ok(rtl),
-                _ => {}
-            }
-        }
-        at_bol = code == b'\n' as u32;
-        p += len;
-    }
-    Ok(ltr)
+    Ok(if scan.is_right_to_left(point)? {
+        rtl
+    } else {
+        ltr
+    })
 }
 
 /// `(bidi-resolved-levels &optional PARAGRAPH-DIRECTION)` -> nil
