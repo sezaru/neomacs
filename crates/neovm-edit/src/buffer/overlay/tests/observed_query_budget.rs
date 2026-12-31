@@ -921,9 +921,22 @@ fn cold_endpoint_publication_performs_zero_observed_reads_and_matches_live_masks
     crate::test_utils::init_test_tracing();
     let face = Value::symbol("face");
     let mouse_face = Value::symbol("mouse-face");
-    let nil_added = Value::symbol("cold-pub-nil-key");
-    let detached_only = Value::symbol("cold-pub-detached-key");
-    let evaporated_only = Value::symbol("cold-pub-evaporated-key");
+    let mut keys = vec![face, mouse_face];
+    let mut key_of_its_own = |name: &str| {
+        let filter = |key| OverlayPropertyFilter::for_properties([key]);
+        let key = (0..)
+            .map(|suffix| {
+                let name = format!("cold-pub-{name}-key-{suffix}");
+                Value::from_sym_id(neovm_value::intern::intern(&name))
+            })
+            .find(|key| keys.iter().all(|other| filter(*key) != filter(*other)))
+            .unwrap();
+        keys.push(key);
+        key
+    };
+    let nil_added = key_of_its_own("nil");
+    let detached_only = key_of_its_own("detached");
+    let evaporated_only = key_of_its_own("evaporated");
     let evaporate = Value::symbol("evaporate");
 
     // 1. Live OverlayList mutated across every cold write path before publication.
