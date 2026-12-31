@@ -1305,14 +1305,6 @@ fn show_substitute_buffer(
     window_id: neovm_edit::emacs_core::display_metrics::WindowId,
     substitute: crate::buffer::BufferId,
 ) {
-    let substitute_point = eval
-        .edit
-        .buffers
-        .get(substitute)
-        .map(|buffer| {
-            LispCharPos1::from_one_based_usize(buffer.point_char_pos().get().saturating_add(1))
-        })
-        .unwrap_or(LispCharPos1::ONE);
     let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
     let Some(window) = frames
         .get_mut(frame_id)
@@ -1332,8 +1324,8 @@ fn show_substitute_buffer(
     {
         *buffer_id = substitute;
         *window_start = LispCharPos1::ONE;
-        *point = substitute_point;
-        *old_point = substitute_point;
+        *point = LispCharPos1::ONE;
+        *old_point = LispCharPos1::ONE;
         *dedicated = Value::NIL;
         *position_markers =
             crate::emacs_core::eval::data::window_state::WindowPositionMarkerState::Detached;

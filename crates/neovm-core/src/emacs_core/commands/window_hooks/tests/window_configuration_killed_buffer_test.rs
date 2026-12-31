@@ -106,7 +106,7 @@ fn a_window_that_gets_its_last_buffer_back_has_the_point_of_the_buffer() {
 fn a_window_deleted_alone_or_with_a_dead_last_buffer_gets_a_substitute() {
     assert_eq!(
         restored_after("(test-delete-window wk-w2)"),
-        "OK (nil 1 (nil))"
+        "OK (t 1 (nil))"
     );
     assert_eq!(
         restored_after("(delete-other-windows-internal wk-w1) (kill-buffer wk-other)"),
