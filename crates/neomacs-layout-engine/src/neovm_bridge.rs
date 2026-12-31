@@ -708,6 +708,17 @@ pub(crate) static SNAPSHOTS_BUILT: std::sync::atomic::AtomicUsize =
 pub(crate) static CHROME_ROWS_REUSED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+/// The column where a tab at `column` ends: at least one column away, as in
+/// GNU `gui_produce_glyphs`.
+fn next_tab_stop(column: f32, tab_width: usize) -> usize {
+    let stop = (column as usize / tab_width + 1) * tab_width;
+    if stop as f32 - column < 1.0 {
+        stop + tab_width
+    } else {
+        stop
+    }
+}
+
 /// Take and reset both counters.
 pub(crate) fn take_snapshot_work() -> (usize, usize, usize) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -3897,28 +3908,96 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
 
     /// Columns from the last tab stop, or the beginning of the line, to a row
     /// that starts at `pos` in the middle of the line.
-    pub(crate) fn columns_since_tab_stop(&self, pos: i64, window_id: u64) -> usize {
-        const FARTHEST: i64 = 1 << 14;
+    pub(crate) fn columns_since_tab_stop(&self, pos: i64, window_id: u64) -> f32 {
         let to = self.charpos_to_bytepos(pos);
+        let mut columns = 0;
+        if let Some(from) = self.behind_last_shown(b"\n\t", to, window_id) {
+            self.for_each_shown_character(from, to, window_id, |character| {
+                columns += character.map_or(4, neovm_core::encoding::char_width);
+            });
+        }
+        columns as f32
+    }
+
+    /// The column of its line where the tab at `pos`, that begins a row, goes
+    /// on when it began in the row above. Rows are `row_columns` wide.
+    pub(crate) fn column_of_continued_tab(
+        &self,
+        pos: i64,
+        window_id: u64,
+        tab_width: usize,
+        row_columns: f32,
+        word_wrap: bool,
+    ) -> Option<f32> {
+        let to = self.charpos_to_bytepos(pos);
+        if self.byte_at(to) != Some(b'\t') || row_columns < 1.0 {
+            return None;
+        }
+        let from = self.behind_last_shown(b"\n", to, window_id)?;
+        let (mut column, mut row_start, mut word_start) = (0, 0.0, None);
+        self.for_each_shown_character(from, to, window_id, |character| {
+            let white = matches!(character, Some(' ' | '\t'));
+            let mut end = match character {
+                Some('\t') => next_tab_stop(column as f32, tab_width),
+                Some(character) => column + neovm_core::encoding::char_width(character),
+                None => column + 4,
+            };
+            if end as f32 > row_start + row_columns {
+                row_start = match word_start.take().filter(|_| !white) {
+                    Some(start) => start,
+                    None if character == Some('\t') && column as f32 > row_start => {
+                        let edge = row_start + row_columns;
+                        end = next_tab_stop(edge, tab_width);
+                        edge
+                    }
+                    None => column as f32,
+                };
+            }
+            if word_wrap && white {
+                word_start = Some(end as f32);
+            }
+            column = end;
+        });
+        let edge = row_start + row_columns;
+        let stop = next_tab_stop(column as f32, tab_width);
+        (column as f32 > row_start && stop as f32 > edge).then_some(edge)
+    }
+
+    /// The byte behind the last of `delimiters` that is shown before the byte
+    /// `to`, or the beginning of the text; None when that is far away.
+    fn behind_last_shown(&self, delimiters: &[u8], to: i64, window_id: u64) -> Option<i64> {
+        const FARTHEST: i64 = 1 << 14;
         let begin = self.begv().max(to - FARTHEST);
         let visibility = RustTextPropAccess::new_for_window(self.buffer, window_id);
-        let charpos_at = |byte| crate::scroll_policy::LineText::bytepos_to_charpos(self, byte);
-        let Some(from) = (begin..to)
+        (begin..to)
             .rev()
             .find(|&byte| {
-                matches!(self.byte_at(byte), Some(b'\n' | b'\t'))
-                    && !visibility.check_invisible(charpos_at(byte)).0.hidden()
+                self.byte_at(byte)
+                    .is_some_and(|byte| delimiters.contains(&byte))
+                    && !visibility
+                        .check_invisible(crate::scroll_policy::LineText::bytepos_to_charpos(
+                            self, byte,
+                        ))
+                        .0
+                        .hidden()
             })
             .map(|byte| byte + 1)
             .or_else(|| (begin == self.begv()).then_some(begin))
-        else {
-            return 0;
-        };
+    }
+
+    fn for_each_shown_character(
+        &self,
+        from: i64,
+        to: i64,
+        window_id: u64,
+        mut each: impl FnMut(Option<char>),
+    ) {
+        let visibility = RustTextPropAccess::new_for_window(self.buffer, window_id);
         let mut text = Vec::new();
         self.copy_text(from, to, &mut text);
         let storage = self.buffer.layout_text_storage();
-        let mut charpos = charpos_at(from);
-        let (mut columns, mut hidden, mut until) = (0, false, charpos);
+        let mut charpos = crate::scroll_policy::LineText::bytepos_to_charpos(self, from);
+        let (mut hidden, mut until) = (false, charpos);
         let mut rest = text.as_slice();
         while let Some((character, len)) = crate::unicode::decode_emacs_char(rest, storage) {
             if charpos >= until {
@@ -3926,14 +4005,11 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
                 (hidden, until) = (status.hidden(), next);
             }
             if !hidden {
-                columns += character
-                    .as_rust_char()
-                    .map_or(4, neovm_core::encoding::char_width);
+                each(character.as_rust_char());
             }
             charpos += 1;
             rest = &rest[len..];
         }
-        columns
     }
 
     /// Get the buffer's narrowed beginning (begv) as byte position.

@@ -835,11 +835,20 @@ where
                 crate::display_row::geometry::DisplayRowFlagKind::Continuation,
             );
             if text.iter().find(|byte| matches!(byte, b'\n' | b'\t')) == Some(&b'\t') {
+                let (start, window_id) = (text_source.window_start(), params.window_id as u64);
+                let row_width = walk_setup.text_append_surface.right_edge() - geometry.content_x;
                 let columns = buf_access
-                    .columns_since_tab_stop(text_source.window_start(), params.window_id as u64);
+                    .column_of_continued_tab(
+                        start,
+                        window_id,
+                        params.tab_width.max(1) as usize,
+                        row_width / default_face.char_width(),
+                        params.word_wrap,
+                    )
+                    .unwrap_or_else(|| buf_access.columns_since_tab_stop(start, window_id));
                 walk_setup
                     .physical_line_tabs
-                    .continue_after_visual_row(columns as f32 * default_face.char_width());
+                    .continue_after_visual_row(columns * default_face.char_width());
             }
         }
         let text_append_surface = walk_setup.text_append_surface.clone();

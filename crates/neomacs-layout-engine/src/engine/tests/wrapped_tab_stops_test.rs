@@ -74,6 +74,8 @@ fn a_window_that_starts_inside_a_line_keeps_the_tab_stops_of_the_line() {
         ))
         .unwrap();
         let (mut start, mut letter_width) = (Some(1), 0);
+        // Where the characters of the second row were in the window above.
+        let mut second_row = std::collections::HashMap::new();
         while let Some(from) = start {
             eval.eval_str(&format!(
                 "(progn (goto-char {from}) (set-window-start nil {from}))"
@@ -112,14 +114,30 @@ fn a_window_that_starts_inside_a_line_keeps_the_tab_stops_of_the_line() {
                 {
                     continue;
                 }
+                // A tab that began in the row above has only its rest here.
+                let continued = (line.chars().nth(first) == Some('\t'))
+                    .then(|| second_row.get(&index).copied())
+                    .flatten();
                 assert_eq!(
                     point.x - points[0].x,
-                    (column[index] - column[first]) * letter_width,
+                    continued.unwrap_or((column[index] - column[first]) * letter_width),
                     "seed {seed} gui {gui} scale {scale} word-wrap {wrap} start {from}: character {index}"
                 );
                 tabs += usize::from(from > 1 && line.chars().nth(index) == Some('\t'));
             }
             inside += usize::from(from > 1);
+            let below = snapshot.rows.get(1).map(|row| row.row);
+            let mut points = snapshot
+                .iter_points()
+                .filter(|point| Some(point.row) == below && point.width > 0)
+                .peekable();
+            let left = points.peek().map_or(0, |point| point.x);
+            second_row.clear();
+            for point in points {
+                second_row
+                    .entry(point.buffer_pos.as_i64() as usize - 1)
+                    .or_insert(point.x - left);
+            }
             start = snapshot
                 .rows
                 .get(1)

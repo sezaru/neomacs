@@ -707,3 +707,33 @@ fn the_divider_beside_a_window_takes_no_columns_of_text() {
         );
     }
 }
+
+/// The text behind the rest of a tab stands where it stood while the row that
+/// the tab begins in was in the window.
+#[test]
+fn a_window_that_starts_at_the_rest_of_a_tab_has_the_text_behind_it_in_place() {
+    for (letters, rest) in [(40, 0), (41, 0), (81, 0), (82, 0), (40, 5), (41, 5)] {
+        let mut screen = Screen::new("\n", 41, rest);
+        screen.lisp(&format!(
+            "(progn (setq truncate-lines nil word-wrap nil)
+                    (erase-buffer) (insert (make-string {letters} ?x) \"\\tcd\\te\\n\") (goto-char 1))"
+        ));
+        screen.redisplay();
+        let places = |screen: &mut Screen| {
+            screen.lisp(&format!(
+                "(mapcar #'(lambda (p) (car (pos-visible-in-window-p p nil t))) '({} {} {}))",
+                letters + 2,
+                letters + 3,
+                letters + 5
+            ))
+        };
+        let whole = places(&mut screen);
+        screen.lisp(&format!(
+            "(progn (goto-char {start}) (set-window-start nil {start}))",
+            start = letters + 1
+        ));
+        screen.redisplay();
+        assert_eq!(screen.number("(window-start)"), letters as i64 + 1);
+        assert_eq!(places(&mut screen), whole, "{letters} {rest}");
+    }
+}
