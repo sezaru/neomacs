@@ -1862,9 +1862,10 @@ impl KeyboardRuntime {
             .replace_translated_events(events);
     }
 
+    /// Go on with only `events`. An event that is dropped stays among the raw
+    /// keys: `mouse--strip-first-event` takes the first of them away.
     pub(crate) fn rewrite_key_sequence_events(&mut self, events: Vec<Value>) {
         self.kboard.command_keys = events.clone();
-        self.kboard.raw_command_keys = events.clone();
         self.kboard.current_key_sequence.replace_events(events);
     }
 

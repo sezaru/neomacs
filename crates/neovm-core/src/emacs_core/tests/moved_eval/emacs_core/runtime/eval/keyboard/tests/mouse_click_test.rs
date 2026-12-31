@@ -501,3 +501,47 @@ fn every_button_works_on_the_tab_bar_and_a_tab_can_be_dragged() {
         ]
     );
 }
+
+/// Expected: Emacs 31, `--batch`.
+#[test]
+fn a_dropped_down_event_stays_among_the_raw_keys_of_a_click_in_the_fringe() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let mut print = |form: &str| {
+        let result = eval.eval_str(form).expect("click in the fringe");
+        crate::emacs_core::print::print_value(&result)
+    };
+    print(
+        "(progn
+           (put 'mouse-1 'event-kind 'mouse-click)
+           (put 'down-mouse-1 'event-kind 'mouse-click)
+           (setq fringe-posn (list (selected-window) 'left-fringe '(5 . 5) 0 nil 1)
+                 fringe-clicks (list (list 'down-mouse-1 fringe-posn) (list 'mouse-1 fringe-posn))
+                 fringe-log nil)
+           (defun fringe-heads (keys) (mapcar (lambda (key) (or (car-safe key) key)) keys))
+           (defun fringe-keys ()
+             (interactive)
+             (push (list (fringe-heads (this-command-keys-vector))
+                         (fringe-heads (this-single-command-raw-keys)))
+                   fringe-log)))",
+    );
+    assert_eq!(
+        print(
+            "(let ((overriding-local-map (make-sparse-keymap)))
+               (define-key overriding-local-map [left-fringe mouse-1] 'fringe-keys)
+               (execute-kbd-macro (vconcat fringe-clicks))
+               fringe-log)"
+        ),
+        "(((left-fringe mouse-1) (down-mouse-1 mouse-1)))"
+    );
+    // Without a binding the click must not become a part of the next key.
+    assert_eq!(
+        print(
+            "(let ((pre-command-hook '(fringe-keys)))
+               (setq fringe-log nil)
+               (execute-kbd-macro (vconcat fringe-clicks [?a]))
+               (car fringe-log))"
+        ),
+        "((97) (97))"
+    );
+}
