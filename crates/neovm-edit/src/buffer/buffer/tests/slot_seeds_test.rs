@@ -64,6 +64,19 @@ fn create_buffer_shares_the_mode_name_buffer_slot_seed() {
 }
 
 #[test]
+fn reset_buffers_share_the_mode_name_of_fresh_buffers() {
+    crate::test_utils::init_test_tracing();
+    let mut manager = BufferManager::new();
+    let mut obarray = neovm_value::symbol::Obarray::new();
+    let buffer = manager.create_buffer("*slot-seed-reset*");
+    let fresh = slot(&manager, buffer, BUFFER_SLOT_MODE_NAME);
+    manager.get_mut(buffer).unwrap().slots[BUFFER_SLOT_MODE_NAME.index()] = Value::NIL;
+    manager.clear_buffer_local_properties(buffer, &mut obarray, false);
+    let reset = slot(&manager, buffer, BUFFER_SLOT_MODE_NAME);
+    assert!(eq_value(&reset, &fresh));
+}
+
+#[test]
 fn create_buffer_slot_seeds_are_not_the_default_values() {
     crate::test_utils::init_test_tracing();
     let mut manager = BufferManager::new();

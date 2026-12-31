@@ -6539,6 +6539,7 @@ impl Buffer {
         obarray: &mut neovm_value::symbol::Obarray,
         kill_permanent: bool,
         buffer_defaults: &[neovm_value::value::Value; BUFFER_SLOT_COUNT],
+        slot_seeds: &[neovm_value::value::Value; BUFFER_SLOT_COUNT],
     ) {
         // Mirrors GNU `reset_buffer_local_variables'
         // (`buffer.c:1135-1234'). Three things happen:
@@ -6602,7 +6603,7 @@ impl Buffer {
                 // hardcoded resets in GNU (Qfundamental_mode, QSFundamental,
                 // Qt) that don't participate in buffer-defaults, so the
                 // install-time seed is the right value here.
-                self.slots[info.offset.index()] = info.default.to_value();
+                self.slots[info.offset.index()] = slot_seeds[info.offset.index()];
             }
         }
 
@@ -8166,6 +8167,11 @@ impl BufferManager {
         self.set_current_id(None);
         *self.storage_mut() = (*storage).into_inner();
         self.set_current_id(selection.current);
+    }
+
+    #[inline]
+    pub(super) fn slot_seeds(&self) -> [Value; BUFFER_SLOT_COUNT] {
+        self.slot_seeds
     }
 
     /// Mutable access to only the global default slots.
@@ -9892,8 +9898,9 @@ impl BufferManager {
         // reads `per_buffer_default(offset)` (the runtime default)
         // rather than the C-level static initializer.
         let defaults_snapshot = self.buffer_defaults;
+        let slot_seeds = self.slot_seeds;
         let buf = self.storage_mut().buffers.get_mut(&id)?;
-        buf.kill_all_local_variables(obarray, kill_permanent, &defaults_snapshot);
+        buf.kill_all_local_variables(obarray, kill_permanent, &defaults_snapshot, &slot_seeds);
         Some(())
     }
 

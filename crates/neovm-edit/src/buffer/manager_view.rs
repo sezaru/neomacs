@@ -838,10 +838,12 @@ impl<'a> BufferManagerMut<'a> {
         kill_permanent: bool,
         buffer_defaults: &[Value; BUFFER_SLOT_COUNT],
     ) -> Option<()> {
+        let slot_seeds = self.manager.slot_seeds();
         self.manager.get_mut(id)?.kill_all_local_variables(
             obarray,
             kill_permanent,
             buffer_defaults,
+            &slot_seeds,
         );
         Some(())
     }
