@@ -1297,6 +1297,16 @@ pub(crate) fn lookup_buffer_text_property_at_emacs_byte_pos<'a, Vars: EditVariab
     )
 }
 
+/// Whether [`lookup_overlay_property`] can find `prop` on one of `overlays`.
+pub(crate) fn overlays_may_supply_property<'a, Vars: EditVariableRead<'a>>(
+    vars: Vars,
+    buffers: &BufferManager,
+    overlays: &crate::buffer::overlay::OverlayList,
+    prop: Value,
+) -> bool {
+    CharPropertyResolver::snapshot(vars, buffers, prop).may_exist_in_overlays(overlays)
+}
+
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn lookup_overlay_property<'a, Vars: EditVariableRead<'a>>(
     vars: Vars,

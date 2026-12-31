@@ -2283,16 +2283,23 @@ fn evaporate_emptied_overlays_at<H: crate::emacs_core::edit_host::EditHost>(
     position: EmacsBytePos,
 ) {
     let empty: Vec<Value> = {
-        let Some(buf) = host.edit_and_vars().0.buffers.get(buffer_id) else {
+        let (edit, vars) = host.edit_and_vars();
+        let Some(buf) = edit.buffers.get(buffer_id) else {
             return;
         };
+        if !crate::emacs_core::textprop::overlays_may_supply_property(
+            vars,
+            &edit.buffers,
+            &buf.overlays,
+            Value::from_sym_id(evaporate_symbol()),
+        ) {
+            return;
+        }
         buf.overlays
-            .overlays_in_emacs_byte_range(EmacsByteRange::new(position, position))
+            .overlays_with_ranges_in_emacs_byte_range(EmacsByteRange::new(position, position))
             .into_iter()
-            .filter(|overlay| {
-                let start = buf.overlays.overlay_start_emacs_byte_pos(*overlay);
-                start.is_some() && start == buf.overlays.overlay_end_emacs_byte_pos(*overlay)
-            })
+            .filter(|(_, range)| range.is_empty())
+            .map(|(overlay, _)| overlay)
             .collect()
     };
     let to_delete: Vec<Value> = empty
