@@ -214,11 +214,12 @@ impl GlyphAtlasPages {
         if self.subpixel.len() >= self.config.max_pages_per_material {
             return None;
         }
+        let page_size = self.config.rgba_page_size(self.subpixel.len(), size);
         let id = PageId::new(self.next_page_id_raw());
         let (texture, view) = Self::create_page_texture(
             device,
             SubpixelMask::TEXTURE_FORMAT,
-            self.config.page_size,
+            page_size,
             "Atlas Subpixel Page",
         );
         let linear_bind_group = Self::create_bind_group(
@@ -235,10 +236,10 @@ impl GlyphAtlasPages {
             &view,
             "Atlas Subpixel Page Nearest Bind Group",
         );
-        let allocator = ShelfAllocator::new(self.config.page_size, self.config.padding);
+        let allocator = ShelfAllocator::new(page_size, self.config.padding);
         self.subpixel.push(AtlasPage {
             id,
-            size: self.config.page_size,
+            size: page_size,
             texture,
             linear_bind_group,
             nearest_bind_group,
@@ -284,7 +285,7 @@ impl GlyphAtlasPages {
         if self.color.len() >= self.config.max_pages_per_material {
             return None;
         }
-        let page_size = self.config.color_page_size(self.color.len(), size);
+        let page_size = self.config.rgba_page_size(self.color.len(), size);
         let id = PageId::new(self.next_page_id_raw());
         let (texture, view) = Self::create_page_texture(
             device,
@@ -382,11 +383,12 @@ impl GlyphAtlasPages {
             .map(|(i, _)| i)
     }
 
-    pub fn lru_unpinned_subpixel(&self) -> Option<usize> {
+    /// The page to empty for a glyph of SIZE.
+    pub fn lru_unpinned_subpixel(&self, size: PixelSize) -> Option<usize> {
         self.subpixel
             .iter()
             .enumerate()
-            .filter(|(_, p)| !p.pinned_this_frame)
+            .filter(|(_, p)| !p.pinned_this_frame && self.config.fits_page(p.size, size))
             .min_by_key(|(_, p)| p.last_used_frame)
             .map(|(i, _)| i)
     }

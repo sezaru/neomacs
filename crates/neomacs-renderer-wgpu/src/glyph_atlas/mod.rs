@@ -3217,12 +3217,11 @@ impl WgpuGlyphAtlas {
             return Ok(allocation);
         }
 
-        let victim =
-            self.atlas_pages
-                .lru_unpinned_subpixel()
-                .ok_or(GlyphAtlasError::AllPagesPinned {
-                    material: GlyphMaterialKind::SubpixelMask,
-                })?;
+        let victim = self.atlas_pages.lru_unpinned_subpixel(size).ok_or(
+            GlyphAtlasError::AllPagesPinned {
+                material: GlyphMaterialKind::SubpixelMask,
+            },
+        )?;
         let (evicted_id, _) = self
             .atlas_pages
             .reset_subpixel_page(victim, self.frame_number)
@@ -3368,7 +3367,7 @@ impl WgpuGlyphAtlas {
                     size.height(),
                     SubpixelMask::BYTES_PER_PIXEL,
                 );
-                let uv = UvRect::from_content_rect(allocation.content_rect, page_size);
+                let uv = UvRect::from_content_rect(allocation.content_rect, page.size);
                 Ok(AnyAtlasEntry::Subpixel(
                     AtlasEntry::new_with_sampling_and_blend(
                         page_id,

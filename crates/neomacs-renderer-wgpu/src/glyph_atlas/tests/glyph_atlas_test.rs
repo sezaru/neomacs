@@ -3,9 +3,9 @@ use super::OutlinePolicy;
 use super::{
     AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder, GlyphAtlasConfig, GlyphAtlasError,
     GlyphCoverageBlend, GlyphKey, GlyphPixelKind, PixelSize, RasterizeResult, SampledSubGlyph,
-    SingleCharGlyph, SubGlyph, SubpixelBin, SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
-    glyph_font_identity, key_uses_default_font_metrics, normalize_subpixel_mask,
-    rasterize_missing_glyph_box, resolved_glyph_stream_identity,
+    SingleCharGlyph, SubGlyph, SubpixelBin, SubpixelRequest, UvRect, WgpuGlyphAtlas,
+    effective_font_size, glyph_font_identity, key_uses_default_font_metrics,
+    normalize_subpixel_mask, rasterize_missing_glyph_box, resolved_glyph_stream_identity,
 };
 use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::font::{
@@ -1972,18 +1972,18 @@ fn macos_synthetic_styles_render_through_core_graphics() {
 }
 
 #[test]
-fn only_the_first_color_page_is_small() {
+fn only_the_first_page_of_four_byte_pixels_is_small() {
     let config = GlyphAtlasConfig::default();
     let emoji = PixelSize::new(64, 64).unwrap();
-    let banner = PixelSize::new(GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE, 64).unwrap();
+    let banner = PixelSize::new(GlyphAtlasConfig::FIRST_RGBA_PAGE_SIZE, 64).unwrap();
 
     assert_eq!(
-        config.color_page_size(0, emoji),
-        GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE
+        config.rgba_page_size(0, emoji),
+        GlyphAtlasConfig::FIRST_RGBA_PAGE_SIZE
     );
-    assert_eq!(config.color_page_size(1, emoji), config.page_size);
+    assert_eq!(config.rgba_page_size(1, emoji), config.page_size);
     assert_eq!(
-        config.color_page_size(0, banner),
+        config.rgba_page_size(0, banner),
         config.page_size,
         "a glyph that does not fit in the small page gets one that holds it"
     );
@@ -1992,7 +1992,7 @@ fn only_the_first_color_page_is_small() {
         page_size: 256,
         ..config
     };
-    assert_eq!(tiny.color_page_size(0, emoji), 256);
+    assert_eq!(tiny.rgba_page_size(0, emoji), 256);
 }
 
 #[test]
@@ -2013,7 +2013,7 @@ fn a_full_first_color_page_is_followed_by_a_page_of_the_full_size() {
         .expect("first glyph");
     assert_eq!(
         side(&atlas, first.page_id),
-        GlyphAtlasConfig::FIRST_COLOR_PAGE_SIZE
+        GlyphAtlasConfig::FIRST_RGBA_PAGE_SIZE
     );
     assert_eq!(atlas.resident_bytes() - before, 4 << 20);
 
@@ -2052,4 +2052,48 @@ fn a_glyph_too_large_for_the_small_color_page_empties_a_full_one() {
         .expect("one of the full pages is emptied")
         .page_id;
     assert_ne!(page, first);
+}
+
+#[test]
+fn subpixel_pages_grow_like_color_pages() {
+    let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    let before = atlas.resident_bytes();
+    let letter = RasterizeResult {
+        width: 2,
+        height: 2,
+        pixel_data: vec![255; 16],
+        bearing_x: 0.0,
+        bearing_y: 2.0,
+        pixel_kind: GlyphPixelKind::SubpixelRgba,
+        advance_width: 2.0,
+        sampling: GlyphSampling::Linear,
+        blend: GlyphCoverageBlend::Standard,
+    };
+    let entry = atlas
+        .rasterize_result_to_atlas_entry(&device, &queue, &letter)
+        .expect("a letter");
+    let AnyAtlasEntry::Subpixel(entry) = entry else {
+        panic!("a letter with subpixel coverage has a subpixel entry");
+    };
+    assert_eq!(
+        entry.uv(),
+        UvRect::from_content_rect(entry.rect(), GlyphAtlasConfig::FIRST_RGBA_PAGE_SIZE),
+        "the coordinates are those of the page the letter is on"
+    );
+    assert_eq!(atlas.resident_bytes() - before, 4 << 20);
+
+    let large = PixelSize::new(2000, 2000).unwrap();
+    for _ in 1..atlas.atlas_config.max_pages_per_material {
+        atlas
+            .allocate_subpixel_with_eviction(large, &device)
+            .expect("full page");
+    }
+    atlas.advance_generation();
+    let page = atlas
+        .allocate_subpixel_with_eviction(large, &device)
+        .expect("one of the full pages is emptied")
+        .page_id;
+    assert_ne!(page, entry.page());
 }
