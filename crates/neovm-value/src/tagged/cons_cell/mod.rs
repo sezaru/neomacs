@@ -19,7 +19,10 @@ pub(crate) mod sink;
 #[repr(C)]
 pub union ConsCdrOrNext {
     pub cdr: TaggedValue,
-    pub(crate) next_free: *mut ConsCell,
+    /// A free cell's link: the distance in bytes from the cell after it to the
+    /// next free one. A cell of zeros so links to its neighbour, and a page of
+    /// free cells can go back to the system without breaking the list.
+    pub(crate) next_free: usize,
 }
 
 /// One cons cell word: an interior-mutable, atomically writable place.
@@ -158,8 +161,7 @@ impl ConsCdrWord {
     /// # Safety
     /// `self` must be a free cons cell, making `next_free` the active member.
     #[inline]
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) unsafe fn free_next(&self) -> *mut ConsCell {
+    unsafe fn free_link(&self) -> usize {
         // SAFETY: the caller proves the union holds `next_free`.
         unsafe { (*self.0.get()).next_free }
     }
@@ -262,7 +264,13 @@ impl ConsCell {
     #[inline]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) unsafe fn free_next(&self) -> *mut ConsCell {
-        unsafe { self.cdr_or_next.free_next() }
+        let link = unsafe { self.cdr_or_next.free_link() };
+        self.neighbour_addr().wrapping_add(link) as *mut ConsCell
+    }
+
+    #[inline(always)]
+    fn neighbour_addr(&self) -> usize {
+        std::ptr::from_ref(self) as usize + size_of::<Self>()
     }
 
     /// Initialize an unpublished freshly allocated cons cell using Release stores
@@ -321,9 +329,10 @@ impl ConsCell {
     #[inline(always)]
     pub(in crate::tagged) fn link_free_list(slot: ReclaimedConsSlot<'_>, next: *mut ConsCell) {
         slot.cell.car.set_plain_private(TaggedValue::DEAD);
+        let link = (next as usize).wrapping_sub(slot.cell.neighbour_addr());
         slot.cell
             .cdr_or_next
-            .set_plain_private(ConsCdrOrNext { next_free: next });
+            .set_plain_private(ConsCdrOrNext { next_free: link });
     }
 
     /// Test-only constructor for standalone synthetic `ConsCell` fixtures.

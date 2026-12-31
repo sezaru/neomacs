@@ -1325,6 +1325,7 @@ impl TaggedHeap {
         let mut new_live = 0;
         let mut released = 0usize;
         let verify_generational = self.generational.verify;
+        let page_bytes = super::cons_blocks::system_page_bytes();
 
         // Like GNU's `sweep_conses`, decide each block's fate in this pass.
         // Its private free list is published only for a retained block; an
@@ -1375,6 +1376,10 @@ impl TaggedHeap {
                     }
                     false
                 } else {
+                    // A collection someone asked for, mostly while the editor
+                    // is idle. The automatic ones keep the pages: the next
+                    // allocations would fault each of them in again.
+                    block.return_dead_pages(page_bytes);
                     // SAFETY: regions are closed and this stopped sweep just
                     // rebuilt exactly the dead cells of a retained owned block.
                     unsafe {

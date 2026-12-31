@@ -179,6 +179,49 @@ fn closing_gives_the_unused_tail_back_where_it_came_from() {
     }
 }
 
+/// A requested collection gives the dead pages of a block back, and the next
+/// conses come from them as from any other free cell.
+#[test]
+fn conses_come_from_returned_pages_again() {
+    let mut heap = TaggedHeap::new();
+    let all: Vec<TaggedValue> = (0..3 * CONS_BLOCK_SIZE as i64)
+        .map(|i| cons(&mut heap, i))
+        .collect();
+    let mut kept: Vec<TaggedValue> = all.iter().copied().step_by(CONS_BLOCK_SIZE).collect();
+    heap.collect_rooted(kept.iter().copied());
+    let blocks = heap.cons_blocks.len();
+    let returned = |heap: &TaggedHeap| -> u32 {
+        let pages = heap
+            .cons_blocks
+            .iter()
+            .map(|b| b.trailer().returned_pages());
+        pages.map(u64::count_ones).sum()
+    };
+    let before = returned(&heap);
+    assert!(before > 0 || super::cons_blocks::system_page_bytes() == 0);
+    let mut free = free_list(&heap);
+    assert_eq!(free.len(), 3 * (CONS_BLOCK_SIZE - 1));
+
+    for i in 0..2 * CONS_BLOCK_SIZE {
+        let value = cons(&mut heap, i as i64);
+        kept.push(value);
+    }
+    let used: std::collections::HashSet<usize> = kept[3..].iter().map(|v| cell_addr(*v)).collect();
+    assert_eq!(used.len(), 2 * CONS_BLOCK_SIZE);
+    assert!(used.iter().all(|addr| free.contains(addr)));
+    assert!(returned(&heap) < before || before == 0);
+    heap.collect_rooted(kept.iter().copied());
+    assert_eq!(heap.cons_blocks.len(), blocks);
+    free.retain(|addr| !used.contains(addr));
+    let mut left = free_list(&heap);
+    left.sort_unstable();
+    free.sort_unstable();
+    assert_eq!(left, free);
+    for (i, value) in kept[3..].iter().enumerate() {
+        assert_eq!(value.cons_car(), TaggedValue::fixnum(i as i64));
+    }
+}
+
 /// Every counter view is exact after 1, 127, 128 and 129 allocations, with
 /// the region open and after it closes; the charged `bytes_since_gc` is
 /// never below the exact count.

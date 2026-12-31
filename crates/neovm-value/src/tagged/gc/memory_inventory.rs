@@ -281,9 +281,14 @@ fn cons_inventory(
         // The free-list poison is the allocated/free discriminator here;
         // mark bits cannot distinguish newly allocated white cells from free
         // cells, and walking car never interprets the free cdr union as Value.
+        // The poison of a page that is with the system is gone, and so are its
+        // allocated cells.
+        let returned = block.trailer().returned_pages();
         for index in 0..bumped {
             let cell = unsafe { &*block.cells_ptr().add(index) };
-            if unsafe { cell.load_car() }.is_dead() {
+            if returned >> (index / RETURNED_PAGE_CELLS) & 1 != 0
+                || unsafe { cell.load_car() }.is_dead()
+            {
                 cons.free_cells += 1;
                 continue;
             }

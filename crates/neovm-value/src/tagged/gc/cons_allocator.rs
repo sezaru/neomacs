@@ -490,6 +490,8 @@ struct BlockFreeState {
     count: usize,
     available_slot: Option<usize>,
     availability: BlockAvailability,
+    /// Whether the list may run through pages that are with the system.
+    returned_pages: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -768,6 +770,7 @@ impl AllocatorState {
             count: 0,
             available_slot: None,
             availability: BlockAvailability::Ready,
+            returned_pages: false,
         };
         let slot = if let Some(slot) = state.vacant_slots.pop() {
             assert!(state.slots[slot].replace(metadata).is_none());
@@ -1023,6 +1026,11 @@ impl AllocatorState {
             // SAFETY: the next adjacent cell is a node of this locked list.
             next = unsafe { (*next).free_next() };
         }
+        if block.returned_pages {
+            // SAFETY: the caller guarantees that the block is live.
+            unsafe { ConsBlockTrailer::from_block_base(base.addr()) }
+                .use_returned_pages(ConsBlock::index_of_ptr(first), count);
+        }
         block.head = next as usize;
         block.count -= count;
         debug_assert_eq!(block.count == 0, next.is_null());
@@ -1071,6 +1079,7 @@ impl AllocatorState {
         let slot = state.slot(base);
         state.detach(slot);
         let entry = state.block_mut(slot);
+        entry.returned_pages = block.trailer().returned_pages() != 0;
         entry.head = head as usize;
         entry.count = block.next_index() - live;
         debug_assert_eq!(head.is_null(), entry.count == 0);
@@ -1216,6 +1225,7 @@ impl AllocatorState {
         let freed = free_after
             .checked_sub(free_before)
             .expect("free cells consumed from withheld block");
+        entry.returned_pages = block.trailer().returned_pages() != 0;
         entry.head = head as usize;
         entry.count = free_after;
         entry.availability = BlockAvailability::Ready;
@@ -2381,7 +2391,11 @@ impl ConsStopAll<'_> {
         self.verify_stale_marks(blocks);
         for block in blocks {
             let metadata = self.state.block_for_base(ConsBlockBase::of(block));
+            let returned = block.trailer().returned_pages();
             for index in 0..block.next_index() {
+                if returned >> (index / RETURNED_PAGE_CELLS) & 1 != 0 {
+                    continue;
+                }
                 // SAFETY: this guard proves stopped mutators/closed regions,
                 // and its caller retains every listed block's storage.
                 let cell = unsafe { &*block.cells_ptr().add(index) };

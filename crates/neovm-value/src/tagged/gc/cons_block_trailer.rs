@@ -19,6 +19,7 @@ const fn cell_count() -> usize {
     while cells * size_of::<ConsCell>()
         + cons_mark_words(cells)
             * (size_of::<AtomicUsize>() + size_of::<AtomicU64>() + CONS_MARK_BITS_PER_WORD)
+        + size_of::<AtomicU64>()
         > CONS_BLOCK_BYTES
     {
         cells -= 1;
@@ -86,7 +87,13 @@ pub(super) struct ConsBlockTrailer {
     mark: [AtomicUsize; CONS_MARK_WORDS],
     old: [AtomicU64; CONS_MARK_WORDS],
     age: [AtomicU8; CONS_AGE_BYTES],
+    /// A bit for each [`RETURNED_PAGE_CELLS`] cells whose memory is with the
+    /// system. All of them are free, on the free list, and read as zeros.
+    returned_pages: AtomicU64,
 }
+
+/// Cells of the smallest page a system has.
+pub(super) const RETURNED_PAGE_CELLS: usize = 4096 / size_of::<ConsCell>();
 
 // The generation methods land with the layout, ahead of their C2.4/C2.5 users.
 #[allow(dead_code)]
@@ -217,6 +224,29 @@ impl ConsBlockTrailer {
         let live = self.old_word(bit.word_index)
             | self.mark_word(bit.word_index).load(Ordering::Relaxed) as u64;
         live & bit.mask as u64 != 0
+    }
+
+    #[inline]
+    pub(super) fn returned_pages(&self) -> u64 {
+        self.returned_pages.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn add_returned_pages(&self, pages: u64) {
+        self.returned_pages.fetch_or(pages, Ordering::Relaxed);
+    }
+
+    /// These cells leave the free list, or a list goes through them that they
+    /// don't hold: their pages are ordinary ones from now on.
+    pub(super) fn use_returned_pages(&self, first: usize, cells: usize) {
+        debug_assert!(cells > 0 && first + cells <= CONS_BLOCK_SIZE);
+        let pages = first / RETURNED_PAGE_CELLS..=(first + cells - 1) / RETURNED_PAGE_CELLS;
+        let used = pages.fold(0u64, |used, page| used | 1 << page);
+        self.returned_pages.fetch_and(!used, Ordering::Relaxed);
+    }
+
+    /// Whether the minor and major live sets have no cell in these words.
+    pub(super) fn no_live_cell_in_words(&self, mut words: std::ops::Range<usize>) -> bool {
+        words.all(|w| self.old_word(w) == 0 && self.mark_word(w).load(Ordering::Relaxed) == 0)
     }
 
     /// Count the union, rather than adding old and marked populations: a
@@ -445,7 +475,9 @@ pub(super) mod mirror_fault {
 
 const _: () = {
     assert!(usize::BITS == u64::BITS);
-    assert!(CONS_BLOCK_SIZE == 3796);
+    assert!(CONS_BLOCK_SIZE == 3795);
+    assert!(CONS_BLOCK_SIZE.div_ceil(RETURNED_PAGE_CELLS) <= u64::BITS as usize);
+    assert!(RETURNED_PAGE_CELLS.is_multiple_of(CONS_MARK_BITS_PER_WORD));
     assert!(CONS_CELLS_BYTES + size_of::<ConsBlockTrailer>() <= CONS_BLOCK_BYTES);
     assert!(CONS_OLD_OFFSET == CONS_CELLS_BYTES + std::mem::offset_of!(ConsBlockTrailer, old));
     assert!(CONS_AGE_OFFSET == CONS_CELLS_BYTES + std::mem::offset_of!(ConsBlockTrailer, age));

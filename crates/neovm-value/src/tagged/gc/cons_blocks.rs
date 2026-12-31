@@ -3,6 +3,7 @@
 //! Moved out of `gc.rs` unchanged; a child module so it keeps the
 //! parent's view of its private items (`use super::*`).
 
+use super::cons_block_trailer::RETURNED_PAGE_CELLS;
 use super::*;
 
 /// GNU Emacs keeps conses in fixed-size aligned blocks and derives the owning
@@ -270,19 +271,100 @@ impl ConsBlock {
             self.next_index as usize,
             true,
         );
+        let trailer = self.trailer();
+        let cells = self.cells_ptr();
+        let link = |cell: *mut ConsCell, next: *mut ConsCell| {
+            // SAFETY: a dead or free cell of this block, which the sweep owns.
+            let slot = unsafe { crate::tagged::cons_cell::ReclaimedConsSlot::from_raw(cell) };
+            ConsCell::link_free_list(slot, next);
+            cell
+        };
+        let mut head = *free_list;
+        let used = self.next_index as usize;
+        let returned = trailer.returned_pages();
         let mut live = 0usize;
-        for i in (0..self.next_index as usize).rev() {
-            let cell = unsafe { self.cells_ptr().add(i) };
-            if self.trailer().is_live_generational(i) {
-                live += 1;
-            } else {
-                // SAFETY: `cell` is unreachable and reclaimed during sweep.
-                let slot = unsafe { crate::tagged::cons_cell::ReclaimedConsSlot::from_raw(cell) };
-                ConsCell::link_free_list(slot, *free_list);
-                *free_list = cell;
+        let mut words = 0..used.div_ceil(CONS_MARK_BITS_PER_WORD);
+        while let Some(word) = words.next_back() {
+            let start = word * CONS_MARK_BITS_PER_WORD;
+            let page = start / RETURNED_PAGE_CELLS;
+            if returned >> page & 1 != 0 {
+                // The list runs through a returned page as it is. A write
+                // would only take memory for it again.
+                let first = page * RETURNED_PAGE_CELLS;
+                words.end = first / CONS_MARK_BITS_PER_WORD;
+                debug_assert!(first + RETURNED_PAGE_CELLS <= used);
+                debug_assert!(trailer.no_live_cell_in_words(words.end..word + 1));
+                // SAFETY: both cells are in this block.
+                let (first_cell, last_cell) =
+                    unsafe { (cells.add(first), cells.add(first + RETURNED_PAGE_CELLS - 1)) };
+                if head != last_cell.wrapping_add(1) {
+                    // The next cell is in use now: the last one links past it.
+                    trailer.use_returned_pages(first, RETURNED_PAGE_CELLS);
+                    link(last_cell, head);
+                }
+                head = first_cell;
+                continue;
+            }
+            let cells_here = (used - start).min(CONS_MARK_BITS_PER_WORD);
+            let mut dead = !trailer.live_word(word, true)
+                & (usize::MAX >> (CONS_MARK_BITS_PER_WORD - cells_here));
+            live += cells_here - dead.count_ones() as usize;
+            while dead != 0 {
+                let bit = dead.ilog2();
+                dead ^= 1 << bit;
+                // SAFETY: `start + bit` is below `used`.
+                head = link(unsafe { cells.add(start + bit as usize) }, head);
             }
         }
+        *free_list = head;
         live
+    }
+
+    /// Give the memory of the pages without a live cell back to the system.
+    /// Answers how many bytes that were.
+    ///
+    /// The cells of such a page stay on the free list: a page reads as zeros
+    /// afterwards, and a cell of zeros links to its neighbour. The cell after
+    /// the page must therefore be a free one too.
+    ///
+    /// Call it between the sweep of this block and the publication of its list,
+    /// while the world is stopped.
+    pub(super) fn return_dead_pages(&mut self, page_bytes: usize) -> usize {
+        let page_cells = page_bytes / size_of::<ConsCell>();
+        if page_cells < RETURNED_PAGE_CELLS || !page_cells.is_multiple_of(RETURNED_PAGE_CELLS) {
+            return 0;
+        }
+        let trailer = self.trailer();
+        let used = self.next_index as usize;
+        let mut bytes = 0;
+        let mut run = 0..0;
+        for page in 0..=used / page_cells {
+            let cells = page * page_cells..(page + 1) * page_cells;
+            let returnable = cells.end < used
+                && trailer.returned_pages() >> (cells.start / RETURNED_PAGE_CELLS) & 1 == 0
+                && !trailer.is_live_generational(cells.end)
+                && trailer.no_live_cell_in_words(
+                    cells.start / CONS_MARK_BITS_PER_WORD..cells.end / CONS_MARK_BITS_PER_WORD,
+                );
+            if returnable {
+                run = if run.is_empty() {
+                    cells
+                } else {
+                    run.start..cells.end
+                };
+            } else if !run.is_empty() {
+                let len = run.len() * size_of::<ConsCell>();
+                // SAFETY: the run is whole pages of this block's own storage
+                // and holds free cells only, whose content is this list.
+                if unsafe { return_pages(self.cells_ptr().add(run.start).cast(), len) } {
+                    bytes += len;
+                    let pages = run.start / RETURNED_PAGE_CELLS..run.end / RETURNED_PAGE_CELLS;
+                    trailer.add_returned_pages(pages.fold(0, |pages, page| pages | 1 << page));
+                }
+                run = 0..0;
+            }
+        }
+        bytes
     }
 
     /// Replace old age with current major liveness at the stop-all boundary.
@@ -361,6 +443,36 @@ impl ConsBlock {
     }
 }
 
+/// Give whole pages back to the system; they read as zeros afterwards.
+/// Answers whether it took them.
+///
+/// # Safety
+/// The caller owns the pages and needs nothing that is in them.
+unsafe fn return_pages(start: *mut u8, len: usize) -> bool {
+    std::cfg_select! {
+        all(target_os = "linux", not(miri)) => {
+            // SAFETY: the caller owns the pages. Those of a private mapping
+            // without a file behind it are zeros at the next access.
+            unsafe { libc::madvise(start.cast(), len, libc::MADV_DONTNEED) == 0 }
+        }
+        _ => {
+            let _ = (start, len);
+            false
+        }
+    }
+}
+
+/// The size of the system's pages, or 0 when it is unknown.
+pub(super) fn system_page_bytes() -> usize {
+    std::cfg_select! {
+        all(target_os = "linux", not(miri)) => {
+            // SAFETY: `sysconf` reads a static value.
+            usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
 impl Drop for ConsBlock {
     fn drop(&mut self) {
         clear_cons_observed_block(self.base_addr());
@@ -393,6 +505,82 @@ mod tests {
         assert_eq!(rest_count, CONS_BLOCK_SIZE - 2);
         assert_eq!(block.next_index(), CONS_BLOCK_SIZE);
         assert_eq!(block.reserve_tail(1), (CONS_BLOCK_SIZE, 0));
+    }
+
+    fn free_cells(head: *mut ConsCell) -> Vec<usize> {
+        let mut cells = Vec::new();
+        let mut cell = head;
+        while !cell.is_null() {
+            cells.push(ConsBlock::index_of_ptr(cell));
+            // SAFETY: a node of the list the sweep just built.
+            cell = unsafe { (*cell).free_next() };
+        }
+        cells
+    }
+
+    fn swept(block: &mut ConsBlock, live: &[usize]) -> Vec<usize> {
+        block.clear_marks();
+        for &index in live {
+            block.mark_cell_offset(index * size_of::<ConsCell>());
+        }
+        let mut head = std::ptr::null_mut();
+        assert_eq!(block.sweep_generational(&mut head), live.len());
+        free_cells(head)
+    }
+
+    #[test]
+    fn the_free_list_outlives_the_pages_it_runs_through() {
+        let page = system_page_bytes();
+        if page == 0 || page > CONS_BLOCK_BYTES / 4 {
+            return;
+        }
+        let cells = page / size_of::<ConsCell>();
+        let mut block = ConsBlock::new();
+        block.reserve_tail(CONS_BLOCK_SIZE);
+        let all_but = |live: &[usize]| -> Vec<usize> {
+            (0..CONS_BLOCK_SIZE).filter(|i| !live.contains(i)).collect()
+        };
+
+        // Page 0 has a live cell. Of the free ones after it, the last before
+        // the live cell keeps its link to the cell behind that one.
+        let live = [3, 3 * cells];
+        let expected = all_but(&live);
+        assert_eq!(swept(&mut block, &live), expected);
+        let whole = (CONS_BLOCK_SIZE - 1) / cells;
+        assert_eq!(block.return_dead_pages(page), (whole - 3) * page);
+        assert_eq!(block.return_dead_pages(page), 0, "nothing is given twice");
+        let mut head = std::ptr::null_mut();
+        block.sweep_generational(&mut head);
+        assert_eq!(free_cells(head), expected);
+        assert_eq!(
+            block.return_dead_pages(page),
+            0,
+            "a sweep leaves them alone"
+        );
+
+        // A cell of a returned page is used and dies again.
+        block.trailer().use_returned_pages(cells + 1, 1);
+        // SAFETY: a free cell of this block, which no list of a heap names.
+        unsafe {
+            block
+                .cells_ptr()
+                .add(cells + 1)
+                .cast::<[usize; 2]>()
+                .write([usize::MAX, 7]);
+        }
+        let live = [3, cells + 1, 3 * cells];
+        assert_eq!(swept(&mut block, &live), all_but(&live));
+        let live = [3, 3 * cells];
+        assert_eq!(swept(&mut block, &live), expected);
+        assert_eq!(block.return_dead_pages(page), page);
+        assert_eq!(swept(&mut block, &live), expected);
+
+        // The cell after a returned page is used: the page's last cell links
+        // past it, and the page is an ordinary one.
+        block.trailer().use_returned_pages(2 * cells, 1);
+        let live = [3, 2 * cells, 3 * cells];
+        assert_eq!(swept(&mut block, &live), all_but(&live));
+        assert_eq!(block.return_dead_pages(page), 0);
     }
 
     #[test]
