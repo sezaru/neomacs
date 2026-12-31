@@ -210,6 +210,7 @@ fn display_row_geometry_cursor_advances_row_position_and_resets_metrics() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     });
 
     let finished = cursor.finish_and_advance_to_next_row(
@@ -242,6 +243,7 @@ fn display_row_geometry_cursor_advances_row_position_and_resets_metrics() {
             ascent: 12.0,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            text_start: None,
         }
     );
     assert_eq!(
@@ -267,6 +269,7 @@ fn display_row_geometry_cursor_finishes_current_row_without_advancing() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     });
 
     assert_eq!(
@@ -288,6 +291,7 @@ fn display_row_geometry_cursor_finishes_current_row_without_advancing() {
             ascent: 18.0,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            text_start: None,
         }
     );
 }
@@ -302,6 +306,7 @@ fn display_row_geometry_state_builds_cursor_after_row_y_adjustment() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let cursor = geometry.with_row_y(48.0).cursor();
@@ -329,6 +334,7 @@ fn display_row_geometry_state_constructor_groups_current_row_fields() {
             ascent: 13.0,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            text_start: None,
         }
     );
 }
@@ -351,6 +357,7 @@ fn display_row_geometry_state_can_be_mutated_directly() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     geometry.row += 1;
@@ -368,6 +375,7 @@ fn display_row_geometry_state_can_be_mutated_directly() {
             ascent: 20.0,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            text_start: None,
         }
     );
 }
@@ -382,6 +390,7 @@ fn display_row_geometry_state_include_glyph_vertical_metrics_by_name() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     geometry.include_glyph_vertical_metrics(24.0, 18.0);
@@ -403,6 +412,7 @@ fn display_row_geometry_state_include_row_extents_by_name() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     geometry.include_row_extents(24.0, 24.0);
@@ -424,6 +434,7 @@ fn display_row_geometry_state_reports_current_row_visibility_by_limit() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     assert!(geometry.current_row_is_visible(DisplayRowVisibilityLimit {
@@ -453,6 +464,7 @@ fn display_row_geometry_state_records_current_row_y() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
 
@@ -471,6 +483,7 @@ fn display_row_geometry_state_builds_row_y_fallback_from_current_extra_y() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let fallback = geometry.row_y_fallback(10.0, 16.0);
@@ -495,6 +508,7 @@ fn display_row_geometry_state_resolves_recorded_current_row_y() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
     row_y_positions.record(1, 25.0);
@@ -513,6 +527,7 @@ fn display_row_geometry_state_resolves_any_row_y_with_current_fallback() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
     row_y_positions.record(1, 25.0);
@@ -531,6 +546,7 @@ fn display_row_geometry_state_resolves_row_limit_positions() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let limit = DisplayRowLimit { max_rows: 5 };
 
@@ -554,6 +570,7 @@ fn display_row_flags_mark_and_query_typed_row_flags() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let exhausted = DisplayRowGeometryState {
         row: 4,
@@ -563,6 +580,7 @@ fn display_row_flags_mark_and_query_typed_row_flags() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let limit = DisplayRowLimit { max_rows: 4 };
     let mut flags = DisplayRowFlags::new(4);
@@ -587,6 +605,7 @@ fn display_row_geometry_state_builds_typed_row_markers() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let next_row_geometry = DisplayRowGeometryState {
         row: 3,
@@ -596,6 +615,7 @@ fn display_row_geometry_state_builds_typed_row_markers() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let current_marker = geometry.current_row_marker();
@@ -619,6 +639,7 @@ fn display_row_scoped_value_tracks_value_by_owning_row() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let next_row_geometry = DisplayRowGeometryState {
         row: 3,
@@ -628,6 +649,7 @@ fn display_row_scoped_value_tracks_value_by_owning_row() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut scoped_value = DisplayRowScopedValue::inactive();
 
@@ -655,6 +677,7 @@ fn display_row_geometry_state_builds_row_scoped_start_marker() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let other_row_geometry = DisplayRowGeometryState {
         row: 3,
@@ -664,6 +687,7 @@ fn display_row_geometry_state_builds_row_scoped_start_marker() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let marker = geometry.start_marker_at_x(42.5);
@@ -691,6 +715,7 @@ fn display_row_geometry_state_builds_text_position_from_current_row() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     assert_eq!(
@@ -715,6 +740,7 @@ fn display_row_geometry_state_builds_row_metrics_snapshot() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let snapshot = geometry.row_metrics_snapshot(5);
@@ -735,6 +761,7 @@ fn display_row_geometry_state_clamps_row_metrics_snapshot_extents() {
         ascent: 7.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let snapshot = geometry.row_metrics_snapshot(5);
@@ -753,6 +780,7 @@ fn display_row_geometry_state_builds_display_text_row_begin() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let begin = geometry.display_text_row_begin(5, 7, 13.0, LayoutCharPos0::new(21));
@@ -780,6 +808,7 @@ fn display_row_geometry_state_resolves_glyph_y_with_offset() {
         ascent: 12.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     assert_eq!(geometry.glyph_y(2.5), 71.5);
@@ -849,6 +878,7 @@ fn display_row_geometry_cursor_finishes_and_builds_next_display_text_row_begin()
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     });
 
     let transition = cursor.finish_and_begin_next_display_text_row(
@@ -895,6 +925,7 @@ fn display_row_geometry_cursor_finishes_and_builds_next_display_text_row_begin()
             ascent: 12.0,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            text_start: None,
         }
     );
 }
@@ -913,6 +944,7 @@ fn finishing_a_row_boundary_advances_the_geometry_and_stamps_the_next_row_start(
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
 
@@ -960,6 +992,7 @@ fn display_row_geometry_transition_target_groups_truncation_transition_and_commi
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
 
@@ -1017,6 +1050,7 @@ fn display_row_geometry_transition_target_line_break_constructor_sets_kind() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
     let mut row_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
 
@@ -1066,6 +1100,7 @@ fn display_row_geometry_state_can_finish_boundary_without_row_y_recording() {
         ascent: 18.0,
         vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        text_start: None,
     };
 
     let transition = geometry.finish_boundary(DisplayRowBoundaryTarget::line_break(

@@ -2240,6 +2240,7 @@ pub(crate) struct DisplayRowProgressWriter<'layout, 'row, 'measurer> {
     writer: DisplayRowWriter<'layout, 'row, 'measurer>,
     position: DisplayRowPosition,
     max_x_px: f32,
+    whole_element_x: Option<f32>,
     /// Where `position` and `max_x_px` are measured from in GNU's
     /// window-local terms; see `DisplayRowTextAreaOrigin`.
     text_area_origin: DisplayRowTextAreaOrigin,
@@ -2423,6 +2424,7 @@ impl<'layout, 'row> DisplayRowProgressWriter<'layout, 'row, '_> {
             text_run_measurement: None,
             buffer_tab_admission: false,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
+            whole_element_x: None,
         }
     }
 }
@@ -2490,6 +2492,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             text_run_measurement: None,
             buffer_tab_admission: false,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
+            whole_element_x: None,
         }
     }
 
@@ -2531,6 +2534,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             text_run_measurement: Some(text_run_measurement),
             buffer_tab_admission: false,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
+            whole_element_x: None,
         }
     }
 
@@ -2558,6 +2562,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             text_run_measurement: Some(text_run_measurement),
             buffer_tab_admission: false,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
+            whole_element_x: None,
         }
     }
 
@@ -2580,6 +2585,20 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
     ) -> Self {
         self.content_kind = content_kind;
         self
+    }
+
+    pub(crate) fn with_whole_element_x(mut self, x: Option<f32>) -> Self {
+        self.whole_element_x = x;
+        self
+    }
+
+    /// The right edge for an element that begins at `x`.
+    fn max_x_px_at(&self, x: f32) -> f32 {
+        if self.whole_element_x.is_some_and(|start| x <= start) {
+            f32::INFINITY
+        } else {
+            self.max_x_px
+        }
     }
 
     pub(crate) fn push_item_with_chrome_reuse(
@@ -2989,7 +3008,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     && self.writer.overflows(
                         self.position.x_px(),
                         written.width_px(),
-                        self.max_x_px,
+                        self.max_x_px_at(self.position.x_px()),
                     )
                     && right_edge_admission == DisplayItemRightEdgeAdmission::EnforceRowBoundary
                 {
@@ -3242,6 +3261,12 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     }
                     n
                 };
+                if fit_chars == 0
+                    && total > 0
+                    && self.max_x_px_at(self.position.x_px) > self.max_x_px
+                {
+                    fit_chars = 1;
+                }
                 let clipped = fit_chars < total;
                 if clipped
                     && self.writer.overflow_policy()
@@ -3364,9 +3389,11 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     );
                     let overflowing = !(self.buffer_tab_admission && ch == '\t')
                         && advance > 0.0
-                        && self
-                            .writer
-                            .overflows(self.position.x_px, advance, self.max_x_px);
+                        && self.writer.overflows(
+                            self.position.x_px,
+                            advance,
+                            self.max_x_px_at(self.position.x_px),
+                        );
                     if overflowing
                         && (self.writer.overflow_policy()
                             == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3550,9 +3577,11 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             );
             let overflowing = !(self.buffer_tab_admission && ch == '\t')
                 && advance > 0.0
-                && self
-                    .writer
-                    .overflows(self.position.x_px, advance, self.max_x_px);
+                && self.writer.overflows(
+                    self.position.x_px,
+                    advance,
+                    self.max_x_px_at(self.position.x_px),
+                );
             if overflowing
                 && (self.writer.overflow_policy()
                     == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3733,7 +3762,8 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 Some((u_adv, _, _)) => u_adv,
                 None => sanitize_advance(ascii_metrics.advances.advance_for_byte(byte)),
             };
-            let overflowing = adv > 0.0 && self.writer.overflows(cur_x, adv, self.max_x_px);
+            let overflowing =
+                adv > 0.0 && self.writer.overflows(cur_x, adv, self.max_x_px_at(cur_x));
             if overflowing && (overflow_rejects || cur_x >= self.max_x_px) {
                 status = DisplayRowAppendStatus::Clipped;
                 break;
@@ -3845,9 +3875,11 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             automatic_advance_px,
         );
         if advance > 0.0
-            && self
-                .writer
-                .overflows(self.position.x_px(), advance, self.max_x_px)
+            && self.writer.overflows(
+                self.position.x_px(),
+                advance,
+                self.max_x_px_at(self.position.x_px()),
+            )
         {
             return DisplayRowAppendStatus::Clipped;
         }

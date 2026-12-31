@@ -241,6 +241,21 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
         self
     }
 
+    /// The right edge for the element at the walk position. The first element
+    /// of a continued row stays on it however wide it is.
+    pub(crate) fn right_edge_for_next_element(&self, right_edge: f32) -> f32 {
+        let surface = self.surface.append_surface;
+        let text_start_x = self
+            .row_build
+            .row_geometry
+            .text_start_x(surface.content_x());
+        if surface.line_wrap().wraps() && self.progress.row_position().x_px() <= text_start_x {
+            f32::INFINITY
+        } else {
+            right_edge
+        }
+    }
+
     pub(crate) fn reborrow(&mut self) -> BufferSourceLoopMutableState<'_, '_, 'surface, FS> {
         BufferSourceLoopMutableState {
             invisible_text_checkpoint: self.invisible_text_checkpoint,

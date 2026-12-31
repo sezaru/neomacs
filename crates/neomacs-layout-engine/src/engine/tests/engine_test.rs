@@ -42531,6 +42531,9 @@ mod wrapped_line_recenter_test;
 #[path = "wrapped_tab_stops_test.rs"]
 mod wrapped_tab_stops_test;
 
+#[path = "oversized_element_wrap_test.rs"]
+mod oversized_element_wrap_test;
+
 /// R1 (#702): a window-range overlay view must follow the span the walk
 /// consumes. Invisible overlays (magit-section/hideshow collapse) can make a
 /// window show text far past any fixed visible-char budget; the attempt that

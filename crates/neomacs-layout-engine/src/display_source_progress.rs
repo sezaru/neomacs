@@ -56,7 +56,6 @@ pub(crate) struct DisplaySourceProgressState<'emit> {
     dpvec_index: Option<&'emit mut usize>,
     row: DisplaySourceRowProgressState<'emit>,
     physical_line_tabs: Option<&'emit mut DisplayPhysicalLineTabState>,
-    row_text_start_x: Option<&'emit mut Px>,
 }
 
 impl<'emit> DisplaySourceProgressState<'emit> {
@@ -72,7 +71,6 @@ impl<'emit> DisplaySourceProgressState<'emit> {
             dpvec_index: None,
             row: DisplaySourceRowProgressState::new(x, col),
             physical_line_tabs: None,
-            row_text_start_x: None,
         }
     }
 
@@ -86,11 +84,6 @@ impl<'emit> DisplaySourceProgressState<'emit> {
         physical_line_tabs: &'emit mut DisplayPhysicalLineTabState,
     ) -> Self {
         self.physical_line_tabs = Some(physical_line_tabs);
-        self
-    }
-
-    pub(crate) fn with_row_text_start(mut self, x: &'emit mut Px) -> Self {
-        self.row_text_start_x = Some(x);
         self
     }
 
@@ -108,13 +101,6 @@ impl<'emit> DisplaySourceProgressState<'emit> {
         DisplaySourceVisualRowProgress {
             row: self.row.reborrow(),
             physical_line_tabs: self.physical_line_tabs.as_deref_mut(),
-            row_text_start_x: self.row_text_start_x.as_deref_mut(),
-        }
-    }
-
-    pub(crate) fn record_row_text_start(&mut self) {
-        if let Some(start) = self.row_text_start_x.as_deref_mut() {
-            *start = Px(self.row.x());
         }
     }
 
@@ -212,20 +198,9 @@ impl<'emit> DisplaySourceProgressState<'emit> {
             dpvec_index: self.dpvec_index.as_deref_mut(),
             row: self.row.reborrow(),
             physical_line_tabs: self.physical_line_tabs.as_deref_mut(),
-            row_text_start_x: self.row_text_start_x.as_deref_mut(),
         }
     }
 }
-
-/// Whether pushed source rendering advanced beyond the decorated text origin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DisplaySourceContent {
-    Empty,
-    Present,
-}
-
-static_assertions::assert_impl_all!(DisplaySourceContent: Copy, Send, Sync);
-const _: () = assert!(std::mem::size_of::<DisplaySourceContent>() == 1);
 
 /// The visual pen borrowed by a pushed source. Buffer source coordinates stay
 /// with the outer iterator; TAB progress and the decorated row's text origin
@@ -233,7 +208,6 @@ const _: () = assert!(std::mem::size_of::<DisplaySourceContent>() == 1);
 pub(crate) struct DisplaySourceVisualRowProgress<'a> {
     row: DisplaySourceRowProgressState<'a>,
     physical_line_tabs: Option<&'a mut DisplayPhysicalLineTabState>,
-    row_text_start_x: Option<&'a mut Px>,
 }
 
 impl<'a> DisplaySourceVisualRowProgress<'a> {
@@ -248,7 +222,6 @@ impl<'a> DisplaySourceVisualRowProgress<'a> {
         Self {
             row,
             physical_line_tabs: None,
-            row_text_start_x: None,
         }
     }
 
@@ -260,16 +233,10 @@ impl<'a> DisplaySourceVisualRowProgress<'a> {
         self
     }
 
-    pub(crate) fn with_row_text_start(mut self, x: &'a mut Px) -> Self {
-        self.row_text_start_x = Some(x);
-        self
-    }
-
     pub(crate) fn reborrow(&mut self) -> DisplaySourceVisualRowProgress<'_> {
         DisplaySourceVisualRowProgress {
             row: self.row.reborrow(),
             physical_line_tabs: self.physical_line_tabs.as_deref_mut(),
-            row_text_start_x: self.row_text_start_x.as_deref_mut(),
         }
     }
 
@@ -292,26 +259,6 @@ impl<'a> DisplaySourceVisualRowProgress<'a> {
     }
     pub(crate) fn apply_position(&mut self, position: DisplayRowPosition) {
         self.row.apply_position(position);
-    }
-
-    pub(crate) fn source_content(&self, content_x: Px) -> DisplaySourceContent {
-        if self.x()
-            > self
-                .row_text_start_x
-                .as_deref()
-                .copied()
-                .unwrap_or(content_x)
-        {
-            DisplaySourceContent::Present
-        } else {
-            DisplaySourceContent::Empty
-        }
-    }
-
-    pub(crate) fn record_row_text_start(&mut self) {
-        if let Some(start) = self.row_text_start_x.as_deref_mut() {
-            *start = Px(self.row.x());
-        }
     }
 
     pub(crate) fn continue_after_visual_row(&mut self, content_x: Px) {

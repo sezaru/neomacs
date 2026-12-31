@@ -1553,7 +1553,11 @@ impl<'a> DisplayReplacementRowAppendContext<'a> {
         Self {
             replacement_source,
             append_surface,
-            placement: DisplayRowAppendPlacement::from_geometry_state(geometry, glyph_y_offset),
+            placement: DisplayRowAppendPlacement::from_geometry_state(
+                geometry,
+                glyph_y_offset,
+                append_surface.content_x(),
+            ),
             active_face,
             fallback_metrics,
         }

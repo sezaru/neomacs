@@ -159,9 +159,11 @@ pub(crate) fn render_source_char_and_apply<
 
     let prepared_append = match prepared_append {
         DisplaySourcePreparedCharAppend::Special(special_prepared_append) => {
+            let right_edge = state
+                .right_edge_for_next_element(state.surface.append_surface.full_text_right_edge());
             let overflow = special_prepared_append.overflow_decision(
                 state.progress.row_progress().x(),
-                state.surface.append_surface.full_text_right_edge(),
+                right_edge,
                 state.surface.append_surface.line_wrap(),
             );
             if overflow == Some(SpecialTextRowOverflowDecision::Wrap)
@@ -185,7 +187,7 @@ pub(crate) fn render_source_char_and_apply<
                     text,
                     text_start_byte,
                     state.progress.row_progress().x(),
-                    state.surface.append_surface.full_text_right_edge(),
+                    right_edge,
                     state.surface.append_surface.line_wrap(),
                     loop_context.row_visibility_limit(),
                     loop_context.content_x(),
@@ -312,7 +314,7 @@ pub(crate) fn render_source_char_and_apply<
         source_step_char,
         BufferSourceOverflowRenderContext::new(
             ch,
-            state.surface.append_surface.right_edge(),
+            state.right_edge_for_next_element(state.surface.append_surface.right_edge()),
             state.surface.append_surface.right_edge_marker_column(),
             state.surface.append_surface.line_wrap(),
             state.row_carryover.word_wrap.checkpoint(),

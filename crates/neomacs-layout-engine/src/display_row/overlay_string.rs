@@ -36,7 +36,7 @@ use crate::display_row::walk_state::{
     DisplayRowSourceStart, FaceScanCheckpoint, TextRowTransitionStatePolicy,
 };
 use crate::display_source::{LispStringPrefixProperties, LispStringSourceOrigin};
-use crate::display_source_progress::{DisplaySourceContent, DisplaySourceVisualRowProgress};
+use crate::display_source_progress::DisplaySourceVisualRowProgress;
 use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::{
     LayoutBufferView, OverlayDisplayString, ResolvedFace, RustTextPropAccess,
@@ -451,7 +451,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> OverlayStringRenderState<'a, FS>
             self.progress
                 .record_wrap_prefix_width(Px((end.x_px() - position.x_px()).max(0.0)));
         }
-        self.progress.record_row_text_start();
+        self.geometry.record_text_start(self.progress.x().get());
     }
 }
 
@@ -824,7 +824,7 @@ impl<'a> OverlayStringRowBreakRenderContext<'a> {
             return DisplayRowTransitionContinuation::Hidden;
         }
         state.render_continuation_row_prelude(buffer, self.anchor_charpos, properties);
-        state.progress.record_row_text_start();
+        state.geometry.record_text_start(state.progress.x().get());
         DisplayRowTransitionContinuation::Continue
     }
 
@@ -887,7 +887,7 @@ impl<'a> OverlayStringRowBreakRenderContext<'a> {
             return DisplayRowTransitionContinuation::Hidden;
         }
         state.render_continuation_row_prelude(buffer, prefix_charpos, properties);
-        state.progress.record_row_text_start();
+        state.geometry.record_text_start(state.progress.x().get());
         DisplayRowTransitionContinuation::Continue
     }
 }
@@ -1103,10 +1103,8 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                 // An element that cannot fit even an empty row keeps the old
                 // bounded skip path rather than producing endless empty rows.
                 if row_context.append_surface.line_wrap().wraps()
-                    && match state.progress.source_content(Px(row_context.content_x())) {
-                        DisplaySourceContent::Empty => false,
-                        DisplaySourceContent::Present => true,
-                    }
+                    && state.progress.x().get()
+                        > state.geometry.text_start_x(row_context.content_x())
                 {
                     // A visual row break consumes pushed string text, never
                     // the underlying buffer character at its anchor.

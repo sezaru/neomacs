@@ -282,6 +282,7 @@ pub(crate) struct DisplayRowGeometryCursor {
     row_extra_y: f32,
     metrics: CurrentDisplayRowMetrics,
     measurement_mode: DisplayRowMeasurementMode,
+    text_start: Option<DisplayRowTextStart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -464,6 +465,14 @@ pub(crate) struct DisplayRowGeometryState {
     ascent: f32,
     vertical_extent: DisplayRowVerticalExtent,
     measurement_mode: DisplayRowMeasurementMode,
+    text_start: Option<DisplayRowTextStart>,
+}
+
+/// Where the text of a row begins when a line or wrap prefix stands before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DisplayRowTextStart {
+    row: usize,
+    x: f32,
 }
 
 pub(crate) enum DisplayRowYRecording<'a> {
@@ -720,11 +729,23 @@ impl DisplayRowGeometryState {
             ascent,
             vertical_extent: DisplayRowVerticalExtent::DefaultSeed,
             measurement_mode,
+            text_start: None,
         }
     }
 
     pub(crate) fn row(&self) -> usize {
         self.row
+    }
+
+    pub(crate) fn record_text_start(&mut self, x: f32) {
+        self.text_start = Some(DisplayRowTextStart { row: self.row, x });
+    }
+
+    /// Where the text of the current row begins, `content_x` without a prefix.
+    pub(crate) fn text_start_x(&self, content_x: f32) -> f32 {
+        self.text_start
+            .filter(|start| start.row == self.row)
+            .map_or(content_x, |start| start.x)
     }
 
     pub(crate) fn y(&self) -> f32 {
@@ -1131,6 +1152,7 @@ impl DisplayRowGeometryCursor {
                 state.vertical_extent,
             ),
             measurement_mode: state.measurement_mode,
+            text_start: state.text_start,
         }
     }
 
@@ -1231,6 +1253,7 @@ impl DisplayRowGeometryCursor {
             ascent: self.metrics.ascent(),
             vertical_extent: self.metrics.extent(),
             measurement_mode: self.measurement_mode,
+            text_start: self.text_start,
         }
     }
 }

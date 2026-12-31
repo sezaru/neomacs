@@ -50,7 +50,6 @@ use crate::types::{LineWrapMode, WindowParams, WindowSourceExtent};
 use crate::window_output::{
     TextWindowOutputTarget, TextWindowRedisplayPositions, WindowOutputEmitter,
 };
-use neomacs_display_protocol::types::Px;
 use neovm_core::buffer::CharLen;
 use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
 
@@ -111,7 +110,6 @@ pub(crate) struct BufferSourceWalkSetup {
     pub(crate) hscroll_skip: HorizontalScrollSkipState,
     pub(crate) word_wrap: WordWrapRenderState,
     pub(crate) physical_line_tabs: DisplayPhysicalLineTabState,
-    pub(crate) row_text_start_x: Px,
     pub(crate) prefix_request: DisplayRowPrefixRequest,
     pub(crate) text_append_surface: DisplayRowAppendSurface,
     pub(crate) row_geometry_defaults: DisplayRowGeometryDefaults,
@@ -344,7 +342,6 @@ impl BufferSourceWalkSetupRequest {
             word_wrap: WordWrapRenderState::new(self.word_wrap)
                 .with_policy(self.word_wrap_policy.clone()),
             physical_line_tabs: DisplayPhysicalLineTabState::default(),
-            row_text_start_x: Px(self.content_x),
             prefix_request: DisplayRowPrefixRequest::initial(
                 self.has_prefix,
                 self.has_line_default_prefix,
@@ -457,8 +454,7 @@ impl BufferSourceWalkSetup {
                 &mut self.col,
             )
             .with_dpvec_index(&mut self.dpvec_index)
-            .with_physical_line_tabs(&mut self.physical_line_tabs)
-            .with_row_text_start(&mut self.row_text_start_x),
+            .with_physical_line_tabs(&mut self.physical_line_tabs),
             state.source_render.reborrow(),
             BufferSourceRowBuildState::new(
                 &mut self.row_geometry,
@@ -522,8 +518,7 @@ impl BufferSourceWalkSetup {
                 &mut self.x,
                 &mut self.col,
             ))
-            .with_physical_line_tabs(&mut self.physical_line_tabs)
-            .with_row_text_start(&mut self.row_text_start_x),
+            .with_physical_line_tabs(&mut self.physical_line_tabs),
             &mut self.row_geometry,
             &mut self.row_flags,
             &mut self.cursor_info,

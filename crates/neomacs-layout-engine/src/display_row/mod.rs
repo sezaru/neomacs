@@ -1557,6 +1557,9 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
                     &render_item.row_item().kind,
                     DisplayItemKind::TextRun(_) | DisplayItemKind::SourceMappedText(_)
                 );
+            let whole_element_x = render_bounds
+                .whole_element_x()
+                .filter(|_| area == GlyphArea::Text);
             let progress = match measurement {
                 DisplayRowItemMeasurement::Default => {
                     let mut glyph_measurer = DisplayRowGlyphMeasurer::with_mode(
@@ -1577,7 +1580,8 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
                             area,
                             item_append_start_policy,
                         )
-                        .with_content_kind(self.content_kind);
+                        .with_content_kind(self.content_kind)
+                        .with_whole_element_x(whole_element_x);
                     row_writer.push_item_with_chrome_reuse(
                         render_item.row_item(),
                         &chrome_primitive_reuse,
@@ -1603,7 +1607,8 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
                             area,
                             item_append_start_policy,
                         )
-                        .with_content_kind(self.content_kind);
+                        .with_content_kind(self.content_kind)
+                        .with_whole_element_x(whole_element_x);
                     row_writer.push_item_with_chrome_reuse(
                         render_item.row_item(),
                         &chrome_primitive_reuse,

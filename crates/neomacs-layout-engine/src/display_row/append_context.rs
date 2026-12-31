@@ -27,22 +27,21 @@ pub(crate) struct DisplayRowAppendPlacement {
     row: usize,
     y: f32,
     glyph_y: f32,
+    text_start_x: f32,
 }
 
 impl DisplayRowAppendPlacement {
-    fn new(row: usize, y: f32, glyph_y: f32) -> Self {
-        Self { row, y, glyph_y }
-    }
-
     pub(crate) fn from_geometry_state(
         geometry: &DisplayRowGeometryState,
         glyph_y_offset: f32,
+        content_x: f32,
     ) -> Self {
-        Self::new(
-            geometry.row(),
-            geometry.y(),
-            geometry.glyph_y(glyph_y_offset),
-        )
+        Self {
+            row: geometry.row(),
+            y: geometry.y(),
+            glyph_y: geometry.glyph_y(glyph_y_offset),
+            text_start_x: geometry.text_start_x(content_x),
+        }
     }
 }
 
@@ -448,7 +447,11 @@ impl DisplayRowAppendSurface {
         metrics: DisplayRowAppendMetrics,
     ) -> DisplayRowAppendFrame {
         self.frame(
-            DisplayRowAppendPlacement::from_geometry_state(geometry, glyph_y_offset),
+            DisplayRowAppendPlacement::from_geometry_state(
+                geometry,
+                glyph_y_offset,
+                self.content_x(),
+            ),
             metrics,
         )
     }
@@ -900,6 +903,8 @@ pub(crate) struct DisplayRowAppendFrame {
     /// The surface's GNU `it->line_wrap`, carried whole to every render
     /// request this frame builds.  See [`DisplayRowLineWrap`].
     line_wrap: DisplayRowLineWrap,
+    /// Where this row's text begins after its prefix.
+    text_start_x: f32,
 }
 
 pub(crate) struct DisplayRowAppendSourceRenderRequest<'face> {
@@ -1038,6 +1043,7 @@ impl DisplayRowAppendFrame {
             face_space_width: metrics.space_width(),
             image_scale_environment,
             line_wrap,
+            text_start_x: placement.text_start_x,
         }
     }
 
@@ -1084,11 +1090,14 @@ impl DisplayRowAppendFrame {
             self.line_wrap,
         )
         .with_image_scale_environment(self.image_scale_environment)
-        .with_render_bounds(DisplayRowRenderBounds::in_window_text_area(
-            position,
-            kind.max_x(self),
-            self.text_area_origin(),
-        ))
+        .with_render_bounds(
+            DisplayRowRenderBounds::in_window_text_area(
+                position,
+                kind.max_x(self),
+                self.text_area_origin(),
+            )
+            .with_whole_element_x(self.line_wrap.wraps().then_some(self.text_start_x)),
+        )
         .with_line_end_right_edge_x(self.line_end_fill_right_edge())
     }
 

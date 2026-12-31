@@ -361,6 +361,7 @@ pub(crate) struct DisplayRowRenderBounds {
     start: DisplayRowPosition,
     max_x: DisplayRowMaxX,
     text_area_origin: DisplayRowTextAreaOrigin,
+    whole_element_x: Option<f32>,
 }
 
 impl DisplayRowRenderBounds {
@@ -371,6 +372,7 @@ impl DisplayRowRenderBounds {
             start,
             max_x,
             text_area_origin: DisplayRowTextAreaOrigin::row_local(),
+            whole_element_x: None,
         }
     }
 
@@ -386,7 +388,20 @@ impl DisplayRowRenderBounds {
             start,
             max_x,
             text_area_origin,
+            whole_element_x: None,
         }
+    }
+
+    /// An element that begins at or before `x` is put on the row even if it is
+    /// wider than the row. A continued line with an element that fits on no row
+    /// would never end otherwise (GNU `display_line`, `it->hpos == 0`).
+    pub(crate) fn with_whole_element_x(mut self, x: Option<f32>) -> Self {
+        self.whole_element_x = x;
+        self
+    }
+
+    pub(crate) fn whole_element_x(self) -> Option<f32> {
+        self.whole_element_x
     }
 
     pub(crate) fn whole_row(width_px: f32) -> Self {
