@@ -1961,167 +1961,131 @@ pub fn builtin_describe_vector(
     args: &[Value],
 ) -> EvalResult {
     expect_args_range("describe-vector", &args, 1, 2)?;
-    let is_char_table = super::chartable::is_char_table(&args[0]);
-    if !is_char_table && !matches!(args[0].kind(), ValueKind::Veclike(VecLikeType::Vector)) {
+    let vector = args[0];
+    if !super::chartable::is_char_table(&vector) && !vector.is_vector() {
         return Err(signal(
             LispCondition::WrongTypeArgument,
-            vec![Value::symbol("vector-or-char-table-p"), args[0]],
+            vec![Value::symbol("vector-or-char-table-p"), vector],
         ));
     }
-    let formatter = args
+    let describer = args
         .get(1)
         .copied()
         .filter(|value| !value.is_nil())
         .unwrap_or_else(|| Value::symbol("princ"));
 
-    if is_char_table {
-        // The collected (key . value) pairs hold fresh range conses and the
-        // char-table's values in a Rust Vec while the FORMATTER runs
-        // arbitrary Lisp per entry; thread them onto one rooted holder so a
-        // formatter that mutates the char-table (or just triggers GC) cannot
-        // free later entries mid-loop.
-        let entries = describe_vector_char_table_entries(&args[0])?;
-        let mut holder = Value::NIL;
-        for (key, value) in entries.iter().rev() {
-            holder = Value::cons(*key, Value::cons(*value, holder));
-        }
-        let root_scope = eval.save_specpdl_roots();
-        eval.push_specpdl_root(holder);
-        let result = (|| -> Result<(), Flow> {
-            let mut first = true;
-            for (key, value) in entries {
-                describe_vector_insert_entry(eval, formatter, key, value, &mut first)?;
-            }
-            Ok(())
-        })();
-        eval.restore_specpdl_roots(root_scope);
-        result?;
-    } else if let Some(items) = args[0].as_vector_data() {
-        let mut first = true;
-        for (index, value) in items.iter().enumerate() {
-            if value.is_nil() {
-                continue;
-            }
-            let key = Value::fixnum(index as i64);
-            describe_vector_insert_entry(eval, formatter, key, value, &mut first)?;
-        }
-    }
-
-    Ok(Value::NIL)
+    let count = eval.specpdl().len();
+    let buffer = eval
+        .edit
+        .buffers
+        .current_buffer_id()
+        .map_or(Value::NIL, Value::make_buffer);
+    eval.try_specbind(neovm_value::intern::intern("standard-output"), buffer)?;
+    let described = describe_vector_elements(eval, vector, describer);
+    eval.unbind_to_with_result(count, described)
 }
 
-fn describe_vector_insert_entry(
+/// GNU `describe_vector` (keymap.c) for a table that is not a keymap: one line
+/// for every run of equal elements.
+fn describe_vector_elements(
     eval: &mut crate::emacs_core::eval::Context,
-    formatter: Value,
-    key: Value,
-    value: Value,
-    first: &mut bool,
+    vector: Value,
+    describer: Value,
 ) -> EvalResult {
-    if *first {
-        neovm_edit::emacs_core::buffer::builtin_insert(eval, &[Value::string("\n")])?;
-        *first = false;
-    }
+    use crate::emacs_core::eval::keymap_lookup::get_keyelt;
+    const EIGHT_BIT_START: i64 = 0x3F_FF80;
+    const CHAR_TABLE_END: i64 = 0x40_0000;
+    let symbol_mode = eval.symbol_mode();
+    let is_char_table = super::chartable::is_char_table(&vector);
+    let end = match vector.as_vector_data() {
+        Some(items) if !is_char_table => items.len() as i64,
+        _ => CHAR_TABLE_END,
+    };
+    let element = |index: i64| {
+        let value = vector
+            .as_vector_data()
+            .map_or(Value::NIL, |items| items.at(index as usize));
+        get_keyelt(value, symbol_mode)
+    };
 
-    let key_text = describe_vector_key_name(key);
-    neovm_edit::emacs_core::buffer::builtin_insert(eval, &[Value::string(&key_text)])?;
-
-    // GNU keymap.c:describe_vector_princ indents to column 16 with minimum
-    // one separating column before calling the element describer.
-    let key_width = key_text.chars().count();
-    let spaces = if key_width < 16 { 16 - key_width } else { 1 };
-    neovm_edit::emacs_core::buffer::builtin_insert(eval, &[Value::string(" ".repeat(spaces))])?;
-    eval.apply(formatter, vec![value])?;
-    neovm_edit::emacs_core::buffer::builtin_insert(eval, &[Value::string("\n")])?;
-    Ok(Value::NIL)
-}
-
-fn describe_vector_char_table_entries(table: &Value) -> Result<Vec<(Value, Value)>, Flow> {
-    let entries = super::chartable::char_table_local_entries(table)?;
-    let mut slots = vec![Value::NIL; 256];
-    for (key, value) in entries {
-        match key.kind() {
-            ValueKind::Fixnum(ch) if (0..=255).contains(&ch) => {
-                slots[ch as usize] = value;
-            }
-            ValueKind::Cons => {
-                let start = key.cons_car().as_fixnum().unwrap_or(0).clamp(0, 255);
-                let end = key
-                    .cons_cdr()
-                    .as_fixnum()
-                    .unwrap_or(start)
-                    .clamp(start, 255);
-                for ch in start..=end {
-                    slots[ch as usize] = value;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut runs = Vec::new();
-    let mut start = 0usize;
-    while start < slots.len() {
-        if slots[start].is_nil() {
-            start += 1;
+    let mut first = true;
+    let mut next = 0;
+    while next < end {
+        eval.maybe_quit()?;
+        let start = next;
+        // Eight-bit characters never share a line with others.
+        let stop = if is_char_table && start < EIGHT_BIT_START {
+            EIGHT_BIT_START
+        } else {
+            end
+        };
+        let (definition, mut last) = if is_char_table {
+            let (value, _, last) = super::chartable::char_table_ref_and_range_with_symbols(
+                &vector,
+                start,
+                symbol_mode,
+            )?;
+            (get_keyelt(value, symbol_mode), last.clamp(start, stop - 1))
+        } else {
+            (element(start), start)
+        };
+        if definition.is_nil() {
+            next = last + 1;
             continue;
         }
-        let value = slots[start];
-        let mut end = start;
-        while end + 1 < slots.len() && slots[end + 1] == value {
-            end += 1;
+        if !is_char_table {
+            while last + 1 < stop
+                && neovm_value::value::equal_value(&element(last + 1), &definition, 0)
+            {
+                last += 1;
+            }
         }
-        let key = if start == end {
-            Value::fixnum(start as i64)
-        } else {
-            Value::cons(Value::fixnum(start as i64), Value::fixnum(end as i64))
-        };
-        runs.push((key, value));
-        start = end + 1;
+        next = last + 1;
+
+        let roots = eval.save_specpdl_roots();
+        eval.push_specpdl_root(definition);
+        if first {
+            insert_described_text(eval, Value::string("\n"))?;
+            first = false;
+        }
+        insert_described_key(eval, start)?;
+        if last != start {
+            insert_described_text(eval, Value::string(" .. "))?;
+            insert_described_key(eval, last)?;
+        }
+        describe_vector_princ(eval, describer, definition)?;
+        eval.restore_specpdl_roots(roots);
     }
-    Ok(runs)
+
+    if is_char_table {
+        let default = super::chartable::char_table_default(&vector);
+        if !default.is_nil() {
+            insert_described_text(eval, Value::string("default"))?;
+            describe_vector_princ(eval, describer, default)?;
+        }
+    }
+    Ok(Value::NIL)
 }
 
-fn describe_vector_key_name(key: Value) -> String {
-    if key.is_cons() {
-        let start = key.cons_car().as_fixnum().unwrap_or(0);
-        let end = key.cons_cdr().as_fixnum().unwrap_or(start);
-        format!(
-            "{} .. {}",
-            describe_vector_char_name(start),
-            describe_vector_char_name(end)
-        )
-    } else {
-        describe_vector_char_name(key.as_fixnum().unwrap_or(0))
-    }
+fn describe_vector_princ(
+    eval: &mut crate::emacs_core::eval::Context,
+    describer: Value,
+    element: Value,
+) -> EvalResult {
+    neovm_edit::emacs_core::indent::indent_to(eval, Value::fixnum(16), Value::fixnum(1))?;
+    eval.apply(describer, vec![element])?;
+    super::misc_eval::builtin_terpri(eval, &[])
 }
 
-fn describe_vector_char_name(code: i64) -> String {
-    match code {
-        0 => "C-@".to_string(),
-        1..=8 => format!(
-            "C-{}",
-            char::from_u32((code as u32) + b'a' as u32 - 1).unwrap()
-        ),
-        9 => "TAB".to_string(),
-        10 => "C-j".to_string(),
-        11 => "C-k".to_string(),
-        12 => "C-l".to_string(),
-        13 => "RET".to_string(),
-        14..=26 => format!(
-            "C-{}",
-            char::from_u32((code as u32) + b'a' as u32 - 1).unwrap()
-        ),
-        27 => "ESC".to_string(),
-        28 => "C-\\".to_string(),
-        29 => "C-]".to_string(),
-        30 => "C-^".to_string(),
-        31 => "C-_".to_string(),
-        32 => "SPC".to_string(),
-        127 => "DEL".to_string(),
-        _ => char::from_u32(code as u32)
-            .map(|ch| ch.to_string())
-            .unwrap_or_else(|| code.to_string()),
-    }
+fn insert_described_key(eval: &mut crate::emacs_core::eval::Context, key: i64) -> EvalResult {
+    let key = Value::vector(vec![Value::fixnum(key)]);
+    let description =
+        super::keymaps::builtin_key_description(&[key, Value::NIL], eval.symbol_mode())?;
+    insert_described_text(eval, description)
+}
+
+fn insert_described_text(eval: &mut crate::emacs_core::eval::Context, text: Value) -> EvalResult {
+    neovm_edit::emacs_core::buffer::builtin_insert(eval, &[text])
 }
 
 /// GNU `Ffringe_width` (`src/frame.c:4503-4508`):

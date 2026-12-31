@@ -21470,3 +21470,36 @@ fn copies_of_a_string_keep_the_shape_and_order_of_its_properties() {
     ];
     assert_eq!(result, format!("OK ({})", expected.join(" ")));
 }
+
+#[test]
+fn describe_vector_lists_every_character_and_runs_of_equal_elements() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let rendered = format_eval_result(&eval.eval_str(
+        r#"(let ((table (make-char-table 'test)))
+             (setq indent-tabs-mode nil)
+             (aset table ?a 1)
+             (set-char-table-range table '(300 . 20000) 2)
+             (set-char-table-range table '(#x3fff80 . #x3fffff) 3)
+             (describe-vector table)
+             (describe-vector [x x nil (a) (a)]
+                              (lambda (x) (insert (format "<%S>" x))))
+             (buffer-string))"#,
+    ));
+    assert_eq!(
+        rendered,
+        "OK \"\n\
+         a               1\n\
+         Ĭ .. 丠         2\n\
+         \\200 .. \\377    3\n\
+         \n\
+         C-@ .. C-a      <x>\n\
+         C-c .. C-d      <(a)>\n\""
+    );
+    assert_eq!(
+        format_eval_result(
+            &eval.eval_str(r#"(condition-case e (describe-vector "abc") (error e))"#)
+        ),
+        r#"OK (wrong-type-argument vector-or-char-table-p "abc")"#
+    );
+}
