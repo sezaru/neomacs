@@ -3147,7 +3147,17 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
                 let buffer_z = LispCharPos1::from_one_based_usize(
                     buffer.point_max_char_pos().get().saturating_add(1),
                 );
-                Some(lisp_char_pos_to_layout_i64(record.charpos_from_z(buffer_z)))
+                let end = lisp_char_pos_to_layout_i64(record.charpos_from_z(buffer_z));
+                // A change at the end or below leaves the distance from Z
+                // without a meaning: any text may have been on the screen.
+                let still_there = buffer
+                    .changed_char_range()
+                    .is_none_or(|(_, changed_end)| changed_end < end);
+                Some(if still_there {
+                    end
+                } else {
+                    lisp_char_pos_to_layout_i64(buffer_z).saturating_add(1)
+                })
             }
             WindowEndState::Unrecorded | WindowEndState::Stale(_) => None,
         },

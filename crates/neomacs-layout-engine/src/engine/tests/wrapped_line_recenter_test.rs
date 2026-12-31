@@ -430,6 +430,42 @@ fn a_jump_leaves_as_much_above_point_as_emacs() {
     }
 }
 
+/// Emacs keeps the start of a window when the text below or around point goes
+/// away, whatever else has to be drawn again.
+#[test]
+fn deleting_text_below_point_keeps_the_window_start() {
+    let text: String = (0..1000).map(|line| format!("line {line}\n")).collect();
+    for (from, to) in [(530, 1000), (500, 900), (530, 540)] {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 640, 1000);
+        // Gives the window the markers that move its start along with the text.
+        eval.eval_str("(progn (set-window-buffer nil (current-buffer)) (setq truncate-lines t))")
+            .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        let line = |eval: &mut Context, line: i64| {
+            eval.eval_str(&format!(
+                "(progn (goto-char 1) (forward-line {line}) (point))"
+            ))
+            .unwrap()
+            .as_fixnum()
+            .unwrap()
+        };
+        let start = line(&mut eval, 500);
+        eval.eval_str(&format!("(set-window-start nil {start})"))
+            .unwrap();
+        line(&mut eval, 530);
+        engine.layout_frame_rust(&mut eval, frame);
+        assert_eq!(window_start(&eval, frame, window), start);
+        let end = line(&mut eval, to);
+        let begin = line(&mut eval, from);
+        eval.eval_str(&format!(
+            "(progn (delete-region {begin} {end}) (setq tab-width 3))"
+        ))
+        .unwrap();
+        engine.layout_frame_rust(&mut eval, frame);
+        assert_eq!(window_start(&eval, frame, window), start, "{from} to {to}");
+    }
+}
+
 #[test]
 fn forced_start_above_wrapped_lines_moves_point_into_the_window() {
     // GNU `redisplay_window`'s force_start branch keeps a start set with
