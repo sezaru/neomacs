@@ -336,6 +336,13 @@ pub(crate) fn func_arity_resolved(
                 .unwrap_or(Value::NIL);
             lambda_arity_from_arglist(function, arglist, symbol_mode)
         }
+        ValueKind::Veclike(VecLikeType::ModuleFunction) => {
+            let module = function.as_module_function().unwrap();
+            Ok(arity_cons(
+                module.min_arity as usize,
+                usize::try_from(module.max_arity).ok(),
+            ))
+        }
         ValueKind::Cons
             if function.cons_car().as_symbol_id(symbol_mode) == Some(intern("lambda")) =>
         {

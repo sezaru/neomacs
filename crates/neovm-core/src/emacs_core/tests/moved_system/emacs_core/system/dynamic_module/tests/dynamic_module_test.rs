@@ -234,6 +234,37 @@ fn module_extract_big_integer_reports_too_small_buffer() {
     );
 }
 
+#[test]
+fn module_times_and_types_match_gnu() {
+    let mut ctx = crate::test_utils::new_context();
+    let mut fixture = TestEnv::new();
+    let env = fixture.env_ptr();
+    let forms = "(list nil 0 '(1 2 3 4) 1.5 '(3 . 2) -1.25 'x (ash 1 80) [1])";
+    let values = list_to_vec(&ctx.eval_str(forms).expect("values")).expect("list");
+    with_module_context(&mut ctx, || {
+        let time = |value: Value| unsafe {
+            let e = &*env;
+            let time = (e.extract_time.unwrap())(env, lisp_to_value(env, value));
+            let exit = (e.non_local_exit_check.unwrap())(env);
+            (e.non_local_exit_clear.unwrap())(env);
+            (exit == emacs_funcall_exit::Return).then_some((time.tv_sec, time.tv_nsec))
+        };
+        assert!(time(values[0]).is_some_and(|(sec, _)| sec > 1_700_000_000));
+        assert_eq!(time(values[1]), Some((0, 0)));
+        assert_eq!(time(values[2]), Some((65538, 3000)));
+        assert_eq!(time(values[3]), Some((1, 500_000_000)));
+        assert_eq!(time(values[4]), Some((1, 500_000_000)));
+        assert_eq!(time(values[5]), Some((-2, 750_000_000)));
+        assert_eq!(time(values[6]), None);
+        assert_eq!(time(values[7]), None);
+        let type_of = |value: Value| unsafe {
+            value_to_lisp(((*env).type_of.unwrap())(env, lisp_to_value(env, value)))
+        };
+        assert_eq!(type_of(values[7]), Value::symbol("integer"));
+        assert_eq!(type_of(values[8]), Value::symbol("vector"));
+    });
+}
+
 // ------------------------------------------------------------------
 // PS-T4: panic containment at the module ABI boundary
 // ------------------------------------------------------------------
@@ -515,6 +546,108 @@ fn panic_in_module_invoked_elisp_is_contained_at_module_funcall() {
     assert_eq!(ev.gc_inhibit_depth_for_test(), 0);
     ev.eval_str("(garbage-collect)")
         .expect("a full GC must still run after a contained panic");
+}
+
+unsafe extern "C" fn throwing_module_function(
+    env: *mut emacs_env,
+    _nargs: isize,
+    _args: *mut emacs_value,
+    _data: *mut c_void,
+) -> emacs_value {
+    unsafe {
+        let e = &*env;
+        let intern = e.intern.unwrap();
+        (e.non_local_exit_throw.unwrap())(
+            env,
+            intern(env, c"tag".as_ptr()),
+            intern(env, c"v".as_ptr()),
+        );
+    }
+    std::ptr::null_mut()
+}
+
+unsafe extern "C" fn catching_module_function(
+    env: *mut emacs_env,
+    _nargs: isize,
+    _args: *mut emacs_value,
+    _data: *mut c_void,
+) -> emacs_value {
+    unsafe {
+        let e = &*env;
+        let function = (e.intern.unwrap())(env, c"neovm-test--throws".as_ptr());
+        (e.funcall.unwrap())(env, function, 0, std::ptr::null_mut());
+        let (mut tag, mut value) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let exit = (e.non_local_exit_get.unwrap())(env, &mut tag, &mut value);
+        (e.non_local_exit_clear.unwrap())(env);
+        if exit == emacs_funcall_exit::Throw {
+            value
+        } else {
+            tag
+        }
+    }
+}
+
+#[test]
+fn a_module_function_with_an_interactive_form_is_a_command() {
+    let mut ev = crate::emacs_core::eval_hook_installers::new_context();
+    install_module_function(&mut ev, "neovm-test--module-plain", dummy_module_function);
+    let form = ev.eval_str("'(interactive \"p\")").expect("form");
+    let command = unsafe {
+        neovm_value::tagged::gc::with_tagged_heap(|h| {
+            h.alloc_module_function(
+                0,
+                1,
+                dummy_module_function as *const c_void,
+                std::ptr::null_mut(),
+                Value::NIL,
+                form,
+            )
+        })
+    };
+    ev.obarray_view_mut()
+        .set_symbol_function("neovm-test--module-command", command);
+    let result = ev
+        .eval_str(
+            "(mapcar #'(lambda (f) (list (commandp f) (interactive-form f)))
+                     '(neovm-test--module-plain neovm-test--module-command))",
+        )
+        .expect("commandp");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "((nil nil) (t (interactive \"p\")))"
+    );
+}
+
+#[test]
+fn throws_through_module_functions_match_gnu() {
+    let mut ev = crate::emacs_core::eval_hook_installers::new_context();
+    install_module_function(
+        &mut ev,
+        "neovm-test--module-throws",
+        throwing_module_function,
+    );
+    install_module_function(
+        &mut ev,
+        "neovm-test--module-catches",
+        catching_module_function,
+    );
+    let mut eval = |form: &str| {
+        let value = ev.eval_str(form).expect(form);
+        crate::emacs_core::print::print_value(&value)
+    };
+    assert_eq!(eval("(func-arity 'neovm-test--module-throws)"), "(0 . 0)");
+    assert_eq!(eval("(catch 'tag (neovm-test--module-throws))"), "v");
+    assert_eq!(
+        eval("(condition-case e (neovm-test--module-throws) (no-catch e))"),
+        "(no-catch tag v)"
+    );
+    eval("(defalias 'neovm-test--throws #'(lambda () (throw 'foo 'bar)))");
+    assert_eq!(eval("(neovm-test--module-catches)"), "bar");
+    assert_eq!(eval("(catch 'foo (neovm-test--module-catches))"), "bar");
+    assert_eq!(
+        eval("(condition-case e (neovm-test--module-throws 1) (error (cdr (cdr e))))"),
+        "(1)"
+    );
 }
 
 #[test]

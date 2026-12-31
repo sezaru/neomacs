@@ -2952,10 +2952,22 @@ fn write_value_stateful_inner(
             }
         }
         ValueKind::Veclike(VecLikeType::UserPtr) => {
-            out.push_str("#<user-ptr>");
+            let user = value.as_user_ptr().unwrap();
+            let finalizer = user.finalizer.map_or(std::ptr::null(), |f| f as *const ());
+            write!(
+                out,
+                "#<user-ptr ptr={:p} finalizer={finalizer:p}>",
+                user.ptr
+            )
+            .unwrap();
         }
         ValueKind::Veclike(VecLikeType::ModuleFunction) => {
-            out.push_str("#<module-function>");
+            let function = value.as_module_function().unwrap();
+            write!(out, "#<module function at {:p}", function.subr).unwrap();
+            if !function.data.is_null() {
+                write!(out, " with data {:p}", function.data).unwrap();
+            }
+            out.push('>');
         }
         ValueKind::Veclike(VecLikeType::Font) => out.push_str("#<font-object>"),
         // backtrace--locals can expose GNU's actual noncanonical Qunbound.

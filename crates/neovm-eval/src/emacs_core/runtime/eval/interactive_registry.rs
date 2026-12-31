@@ -1044,6 +1044,18 @@ fn classify_command_object_in_state(
                 CommandpClassification::Interactive
             }
         }
+        ValueKind::Veclike(VecLikeType::ModuleFunction) => {
+            if value
+                .as_module_function()
+                .is_some_and(|function| !function.interactive_form.is_nil())
+            {
+                CommandpClassification::Interactive
+            } else {
+                CommandpClassification::CheckInteractiveFormProperty(
+                    InteractiveFormFallback::PropertyOnly,
+                )
+            }
+        }
         _ => CommandpClassification::Reject,
     }
 }

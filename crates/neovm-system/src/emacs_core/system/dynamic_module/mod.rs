@@ -70,6 +70,7 @@ pub(crate) enum emacs_process_input_result {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) struct emacs_time {
     pub tv_sec: libc::time_t,
     pub tv_nsec: libc::c_long,
@@ -96,10 +97,10 @@ pub struct emacs_env {
         Option<unsafe extern "C" fn(env: *mut emacs_env, global_value: emacs_value)>,
 
     // Non-local exits
-    pub(crate) non_local_exit_check:
+    pub non_local_exit_check:
         Option<unsafe extern "C" fn(env: *mut emacs_env) -> emacs_funcall_exit>,
-    pub(crate) non_local_exit_clear: Option<unsafe extern "C" fn(env: *mut emacs_env)>,
-    pub(crate) non_local_exit_get: Option<
+    pub non_local_exit_clear: Option<unsafe extern "C" fn(env: *mut emacs_env)>,
+    pub non_local_exit_get: Option<
         unsafe extern "C" fn(
             env: *mut emacs_env,
             symbol: *mut emacs_value,
@@ -108,7 +109,7 @@ pub struct emacs_env {
     >,
     pub non_local_exit_signal:
         Option<unsafe extern "C" fn(env: *mut emacs_env, symbol: emacs_value, data: emacs_value)>,
-    pub(crate) non_local_exit_throw:
+    pub non_local_exit_throw:
         Option<unsafe extern "C" fn(env: *mut emacs_env, tag: emacs_value, value: emacs_value)>,
 
     // Function registration
@@ -209,7 +210,7 @@ pub struct emacs_env {
         Option<unsafe extern "C" fn(env: *mut emacs_env) -> emacs_process_input_result>,
 
     // Time
-    pub(crate) extract_time:
+    pub extract_time:
         Option<unsafe extern "C" fn(env: *mut emacs_env, arg: emacs_value) -> emacs_time>,
     pub(crate) make_time:
         Option<unsafe extern "C" fn(env: *mut emacs_env, time: emacs_time) -> emacs_value>,
@@ -691,6 +692,13 @@ unsafe fn module_handle_nonlocal_exit(env: *mut emacs_env, flow: Flow) {
     unsafe {
         let priv_ = &mut *(*env).private_members;
         match flow {
+            // A call from a module catches every throw, also one that no
+            // `catch` around the module waits for.
+            FlowKind::Signal(sig) if sig.symbol == intern("no-catch") && sig.data.len() == 2 => {
+                priv_.pending_non_local_exit = emacs_funcall_exit::Throw;
+                priv_.non_local_exit_symbol = sig.data[0];
+                priv_.non_local_exit_data = sig.data[1];
+            }
             FlowKind::Signal(sig) => {
                 priv_.pending_non_local_exit = emacs_funcall_exit::Signal;
                 priv_.non_local_exit_symbol = Value::from_sym_id(sig.symbol);
@@ -1174,53 +1182,15 @@ unsafe extern "C" fn module_type_of(env: *mut emacs_env, arg: emacs_value) -> em
         }
         // SAFETY: handle was checked non-null above and belongs to the active module environment.
         let val = unsafe { value_to_lisp(arg) };
-        let type_name: &str = match val.kind() {
-            neovm_value::value::ValueKind::Nil | neovm_value::value::ValueKind::T => "symbol",
-            neovm_value::value::ValueKind::Fixnum(_) => "integer",
-            neovm_value::value::ValueKind::Symbol(_) => "symbol",
-            neovm_value::value::ValueKind::Cons => "cons",
-            neovm_value::value::ValueKind::String => "string",
-            neovm_value::value::ValueKind::Float => "float",
-            neovm_value::value::ValueKind::Subr(_) => "primitive-function",
-            neovm_value::value::ValueKind::Veclike(vt) => match vt {
-                VecLikeType::Vector => "vector",
-                VecLikeType::HashTable => "hash-table",
-                VecLikeType::Obarray => "obarray",
-                VecLikeType::Lambda | VecLikeType::Macro => "interpreted-function",
-                VecLikeType::ByteCode => "byte-code-function",
-                VecLikeType::Record => "record",
-                VecLikeType::Font => "font-object",
-                VecLikeType::WindowConfiguration => "window-configuration",
-                VecLikeType::TsNode => "treesit-node",
-                VecLikeType::Overlay => "overlay",
-                VecLikeType::Marker => "marker",
-                VecLikeType::Buffer => "buffer",
-                VecLikeType::Window => "window",
-                VecLikeType::Frame => "frame",
-                VecLikeType::Timer => "timer",
-                VecLikeType::Process => "process",
-                VecLikeType::Terminal => "terminal",
-                VecLikeType::Xwidget => "xwidget",
-                VecLikeType::XwidgetView => "xwidget-view",
-                VecLikeType::BoolVector => "bool-vector",
-                VecLikeType::SurfaceHandle => "neomacs-surface",
-                VecLikeType::VideoHandle => "neomacs-video",
-                VecLikeType::Subr => "primitive-function",
-                VecLikeType::Bignum => "bignum",
-                VecLikeType::SymbolWithPos => "symbol-with-pos",
-                VecLikeType::Finalizer => "finalizer",
-                VecLikeType::Sqlite => "sqlite",
-                VecLikeType::Thread => "thread",
-                VecLikeType::Mutex => "mutex",
-                VecLikeType::CondVar => "condition-variable",
-                VecLikeType::UserPtr => "user-ptr",
-                VecLikeType::ModuleFunction => "module-function",
-                VecLikeType::CharTable => "char-table",
-                VecLikeType::SubCharTable => "sub-char-table",
-            },
-            _ => "unknown",
-        };
-        let sym = Value::from_sym_id(intern(type_name));
+        let ctx_ptr = MODULE_CTX.with(|ctx_cell| ctx_cell.get());
+        if ctx_ptr.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: MODULE_CTX holds the live evaluator installed by the
+        // enclosing trampoline (see ModuleContextGuard).
+        let ctx = unsafe { &mut *ctx_ptr };
+        let sym = neovm_eval::emacs_core::builtins::types::builtin_type_of_with_ctx_1(ctx, val)
+            .unwrap_or(Value::NIL);
         // SAFETY: `module_function_begin(env)` confirmed `env` is live with valid handle storage.
         unsafe { lisp_to_value(env, sym) }
     };
@@ -1988,6 +1958,22 @@ unsafe extern "C" fn module_process_input(env: *mut emacs_env) -> emacs_process_
 
 // --- Time ---
 
+/// GNU `lisp_time_argument`.
+fn lisp_time_to_timespec(value: &Value) -> Result<emacs_time, Flow> {
+    use neovm_value::time_core::{decode_lisp_time, integer_fdiv_qr, time_error_overflow};
+    let billion = Integer::from(1_000_000_000i64);
+    let time = decode_lisp_time(value)?.th;
+    let (nanoseconds, _) = integer_fdiv_qr(&(time.ticks * &billion), &time.hz);
+    let (sec, nsec) = integer_fdiv_qr(&nanoseconds, &billion);
+    match (i64::try_from(&sec), i64::try_from(&nsec)) {
+        (Ok(sec), Ok(nsec)) => Ok(emacs_time {
+            tv_sec: sec as libc::time_t,
+            tv_nsec: nsec as libc::c_long,
+        }),
+        _ => Err(time_error_overflow()),
+    }
+}
+
 unsafe extern "C" fn module_extract_time(env: *mut emacs_env, arg: emacs_value) -> emacs_time {
     let body = || {
         // SAFETY: `env` is either null or the live `emacs_env` pointer for this FFI call.
@@ -1999,46 +1985,16 @@ unsafe extern "C" fn module_extract_time(env: *mut emacs_env, arg: emacs_value) 
         }
         // SAFETY: handle was checked non-null above and belongs to the active module environment.
         let val = unsafe { value_to_lisp(arg) };
-        if let Some(items) = val.as_vector_data()
-            && items.len() >= 2
-        {
-            let sec_high = items.at(0).as_fixnum().unwrap_or(0);
-            let sec_low = items.at(1).as_fixnum().unwrap_or(0);
-            let micros = if items.len() >= 3 {
-                items.at(2).as_fixnum().unwrap_or(0)
-            } else {
-                0
-            };
-            let picos = if items.len() >= 4 {
-                items.at(3).as_fixnum().unwrap_or(0)
-            } else {
-                0
-            };
-            let seconds = (sec_high << 16) | (sec_low as u16 as i64);
-            let nanoseconds = micros * 1000 + picos / 1000;
-            return emacs_time {
-                tv_sec: seconds as libc::time_t,
-                tv_nsec: nanoseconds as libc::c_long,
-            };
-        }
-        if let Some(n) = val.as_fixnum() {
-            return emacs_time {
-                tv_sec: n as libc::time_t,
-                tv_nsec: 0,
-            };
-        }
-        if !env.is_null() {
-            // SAFETY: `env` was checked non-null above and its `private_members` is live for this call.
-            unsafe {
-                let priv_ = &mut *(*env).private_members;
-                priv_.pending_non_local_exit = emacs_funcall_exit::Signal;
-                priv_.non_local_exit_symbol = Value::from_sym_id(intern("wrong-type-argument"));
-                priv_.non_local_exit_data = Value::list(vec![Value::symbol("timep"), val]);
+        match lisp_time_to_timespec(&val) {
+            Ok(time) => time,
+            Err(flow) => {
+                // SAFETY: `module_function_begin(env)` confirmed `env` is live.
+                unsafe { module_handle_nonlocal_exit(env, flow) };
+                emacs_time {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                }
             }
-        }
-        emacs_time {
-            tv_sec: 0,
-            tv_nsec: 0,
         }
     };
     // SAFETY: `env` is either null or the live `emacs_env` vtable pointer
@@ -2885,7 +2841,8 @@ pub fn load_module(ctx: &mut Context, path: std::path::PathBuf) -> EvalResult {
     // SAFETY: `resources.env_priv` still owns this initialized environment, and
     // the initializer has returned before its pending Lisp exit is inspected.
     let env_priv_ref = unsafe { &*env_priv_ptr };
-    module_signal_or_throw(env_priv_ref, ctx.symbol_mode())?;
+    module_signal_or_throw(env_priv_ref, ctx.symbol_mode())
+        .map_err(|flow| ctx.validate_throw(flow))?;
     drop(active_env);
     drop(resources);
 
@@ -2913,11 +2870,11 @@ pub fn apply_module_function(ctx: &mut Context, func: Value, args: Vec<Value>) -
         .ok_or_else(|| signal(LispCondition::InvalidFunction, vec![func]))?;
 
     let nargs = args.len() as isize;
-    if nargs < mf.min_arity {
-        return Err(signal(LispCondition::WrongNumberOfArguments, vec![func]));
-    }
-    if mf.max_arity >= 0 && nargs > mf.max_arity {
-        return Err(signal(LispCondition::WrongNumberOfArguments, vec![func]));
+    if nargs < mf.min_arity || (mf.max_arity >= 0 && nargs > mf.max_arity) {
+        return Err(signal(
+            LispCondition::WrongNumberOfArguments,
+            vec![func, Value::fixnum(nargs as i64)],
+        ));
     }
 
     // Call the module function through a "C-unwind" view of the stored
@@ -3077,7 +3034,8 @@ pub fn apply_module_function(ctx: &mut Context, func: Value, args: Vec<Value>) -
     // the env's pending state was part of the computation the panic tore down.
     let exit = match panic_flow {
         Some(flow) => Err(flow),
-        None => module_signal_or_throw(priv_ref, ctx.symbol_mode()),
+        None => module_signal_or_throw(priv_ref, ctx.symbol_mode())
+            .map_err(|flow| ctx.validate_throw(flow)),
     };
     drop(active_env);
 

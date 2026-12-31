@@ -4720,6 +4720,10 @@ pub fn builtin_interactive_form(eval: &mut super::eval::Context, args: &[Value])
             Ok(result)
         }
 
+        ValueKind::Veclike(VecLikeType::ModuleFunction) => {
+            Ok(fun.as_module_function().unwrap().interactive_form)
+        }
+
         // GNU (data.c:1162-1177): CLOSUREP — check slot 5, then genfun
         ValueKind::Veclike(VecLikeType::Lambda) | ValueKind::Veclike(VecLikeType::Macro) => {
             if let Some(iform_val) = fun.closure_interactive() {
