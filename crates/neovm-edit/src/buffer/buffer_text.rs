@@ -6,12 +6,13 @@
 //! hidden behind a private enum.
 
 use std::cell::{Cell, OnceCell, Ref, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
 use neovm_value::heap_types::LispMarker;
 use neovm_value::value::Value;
+use rustc_hash::FxHashSet;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::buffer::Buffer;
@@ -759,7 +760,7 @@ struct BufferTextStorage {
     /// Per-buffer GNU clip_changed witness. Indirect buffers share this heap
     /// allocation but retain distinct restrictions. No Buffer/JIT layout change.
     /// Kept after existing fields to avoid intentionally displacing hot fields.
-    mode_line_clipped: HashSet<BufferId>,
+    mode_line_clipped: FxHashSet<BufferId>,
 }
 #[cfg(any(test, feature = "test-support"))]
 pub struct BufferTextStorage {
@@ -889,7 +890,7 @@ pub struct BufferTextStorage {
     /// Per-buffer GNU clip_changed witness. Indirect buffers share this heap
     /// allocation but retain distinct restrictions. No Buffer/JIT layout change.
     /// Kept after existing fields to avoid intentionally displacing hot fields.
-    mode_line_clipped: HashSet<BufferId>,
+    mode_line_clipped: FxHashSet<BufferId>,
 }
 
 /// Validity key of a [`SyntaxSafePositions`] index: everything a forward
@@ -1325,7 +1326,7 @@ impl BufferText {
                 syntax_parse_body: RefCell::new(None),
                 #[cfg(debug_assertions)]
                 syntax_parse_body_taken: Cell::new(false),
-                mode_line_clipped: HashSet::new(),
+                mode_line_clipped: FxHashSet::default(),
             })),
         }
     }
