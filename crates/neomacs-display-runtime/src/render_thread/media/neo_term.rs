@@ -244,7 +244,7 @@ impl RenderApp {
         let (cell_w, cell_h, font_size, default_font) = if let Some(frame) = self
             .frame_windows
             .primary_window()
-            .and_then(|ws| ws.render.compositor.current_frame.as_ref())
+            .and_then(|ws| ws.render.compositor.current_frame.as_deref())
         {
             (
                 frame.char_width,
@@ -263,7 +263,7 @@ impl RenderApp {
         let mut window_layouts = HashMap::new();
         self.frame_windows
             .for_each_top_level_window(|window_state| {
-                let Some(frame) = window_state.render.compositor.current_frame.as_ref() else {
+                let Some(frame) = window_state.render.compositor.current_frame.as_deref() else {
                     return;
                 };
                 for info in frame.window_infos.iter().filter(|info| !info.is_minibuffer) {
@@ -415,7 +415,7 @@ impl RenderApp {
                     .render
                     .compositor
                     .current_frame
-                    .as_ref()
+                    .as_deref()
                     .map(|frame| {
                         Self::terminal_expansion_for_frame(
                             frame,

@@ -245,7 +245,7 @@ pub(super) fn retire_unusable(
             render
                 .compositor
                 .current_frame
-                .as_ref()
+                .as_deref()
                 .is_none_or(|frame| {
                     !coverage_live(cache, render, frame)
                         || !retention_allowed(renderer, render, frame, has_gradient)

@@ -92,7 +92,7 @@ impl GuiFrameRenderState {
         let Some(presentation) = self
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(|frame| frame.presentation_id)
         else {
             self.compositor.layout = super::layout_driver::LayoutDriver::Settled;

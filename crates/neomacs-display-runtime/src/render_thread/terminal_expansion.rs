@@ -81,6 +81,10 @@ impl TerminalExpansion {
         &self.glyphs
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.glyphs.is_empty() && self.faces.is_empty()
+    }
+
     pub(super) fn compose_into(&self, frame: &mut FrameGlyphBuffer) {
         frame.glyphs.extend(self.glyphs.iter().cloned());
         frame

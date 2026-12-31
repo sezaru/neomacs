@@ -8,6 +8,7 @@
 //! would resolve to this file, not to `render_thread::cursor`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::CursorDirty;
 use crate::render_thread::cursor::{CursorState, CursorTarget};
@@ -153,7 +154,7 @@ impl GuiFrameRenderState {
         cursor_config: impl Fn(&mut CursorState),
         at: neomacs_display_protocol::frame_time::EventTime,
     ) {
-        let Some(current_frame) = self.compositor.current_frame.as_ref() else {
+        let Some(current_frame) = self.compositor.current_frame.as_deref() else {
             self.compositor.visual_cursors.clear();
             return;
         };
@@ -225,7 +226,7 @@ impl GuiFrameRenderState {
                 )
             })
             .collect();
-        let Some(frame) = self.compositor.current_frame.as_mut() else {
+        let Some(frame) = self.compositor.current_frame.as_mut().map(Arc::make_mut) else {
             return;
         };
         for cursor in &mut frame.window_cursors {

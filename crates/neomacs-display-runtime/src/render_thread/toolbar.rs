@@ -142,7 +142,7 @@ impl RenderApp {
         self.frame_windows.for_each_top_level_window(|window| {
             let scale = DeviceScale::new(window.scale_factor() as f32)
                 .expect("native window scale must be positive and finite");
-            if let Some(frame) = window.render.compositor.current_frame.as_ref() {
+            if let Some(frame) = window.render.compositor.current_frame.as_deref() {
                 extend_required(&mut required, &frame.frame_chrome, scale);
             }
             for child in window.render.compositor.child_frames.frames.values() {

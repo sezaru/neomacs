@@ -45,7 +45,7 @@ impl GuiFrameRenderState {
                 .trigger_cursor_error_pulse(now.into_instant());
         }
         if edge_snap_enabled {
-            let selected_info = self.compositor.current_frame.as_ref().and_then(|frame| {
+            let selected_info = self.compositor.current_frame.as_deref().and_then(|frame| {
                 frame
                     .window_infos
                     .iter()

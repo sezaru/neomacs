@@ -370,7 +370,7 @@ impl RenderApp {
             .render
             .compositor
             .current_frame
-            .as_ref()?;
+            .as_deref()?;
         match frame_chrome_hit(frame, x, y)?.0 {
             ChromeAction::InvokeToolBarItem { index } => Some(*index),
             _ => None,
@@ -405,7 +405,7 @@ impl RenderApp {
     ) -> Option<FrameRect> {
         self.frame_windows
             .primary_window()
-            .and_then(|ws| ws.render.compositor.current_frame.as_ref())
+            .and_then(|ws| ws.render.compositor.current_frame.as_deref())
             .and_then(|frame| frame.frame_chrome.band(kind))
             .map(|band| band.bounds())
     }
@@ -418,7 +418,7 @@ impl RenderApp {
             .render
             .compositor
             .current_frame
-            .as_ref()?;
+            .as_deref()?;
         let (ChromeAction::OpenMenu { index, key }, bounds) = frame_chrome_hit(frame, x, y)? else {
             return None;
         };

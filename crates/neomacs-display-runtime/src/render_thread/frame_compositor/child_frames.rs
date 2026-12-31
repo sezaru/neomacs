@@ -100,7 +100,7 @@ impl GuiFrameRenderState {
         if let Some(presentation) = self
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(|frame| frame.presentation_id.get())
             .filter(|presentation| *presentation != 0)
         {

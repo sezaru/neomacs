@@ -60,6 +60,7 @@ use super::frame_windows::{
 use super::state::{ChildFrameStyle, ToolbarResources};
 use crate::core::types::DisplayFrameId;
 use neomacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
+use std::sync::Arc;
 
 /// Per-frame demand for in-renderer GPU Dual Kawase backdrop blur.
 ///
@@ -131,7 +132,7 @@ impl FrameBackdropBlurDemand {
 /// against pixels nobody saw.
 struct RenderedFrameSurface {
     output: wgpu::SurfaceTexture,
-    frame: crate::core::frame_glyphs::FrameGlyphBuffer,
+    frame: Arc<crate::core::frame_glyphs::FrameGlyphBuffer>,
     projection: Option<neomacs_display_protocol::InteractionProjection>,
     last_presented_frame: neomacs_display_protocol::LastPresentedFrameSummary,
 }
@@ -480,7 +481,11 @@ fn render_frame_window_contents_reserved(
         .ok_or(FrameRenderFailure::AwaitingContent)?;
     feature_plan.prepare_frame(&mut frame);
     if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
-        RenderApp::apply_extra_spacing(&mut frame, extra_line_spacing, extra_letter_spacing);
+        RenderApp::apply_extra_spacing(
+            Arc::make_mut(&mut frame),
+            extra_line_spacing,
+            extra_letter_spacing,
+        );
     }
 
     // A morph draws the composed frame once and then places it a pane at a

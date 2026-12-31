@@ -58,7 +58,7 @@ impl RenderApp {
                             neomacs_display_protocol::frame_glyphs::FrameGlyphBuffer::with_size(
                                 0.0, 0.0,
                             );
-                        if let Some(frame) = owner.render.compositor.current_frame.as_ref() {
+                        if let Some(frame) = owner.render.compositor.current_frame.as_deref() {
                             fonts.clone_font_bindings_from(frame);
                         }
                         let Some(gpu) = self.gpu.as_ref() else {
@@ -155,7 +155,7 @@ impl RenderApp {
                         neomacs_display_protocol::frame_glyphs::FrameGlyphBuffer::with_size(
                             0.0, 0.0,
                         );
-                    if let Some(frame) = owner.render.compositor.current_frame.as_ref() {
+                    if let Some(frame) = owner.render.compositor.current_frame.as_deref() {
                         fonts.clone_font_bindings_from(frame);
                     }
                     let (x, y) = owner.render.mouse_pos;

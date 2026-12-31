@@ -1725,7 +1725,7 @@ impl GuiFrameRenderState {
         &self,
         surface: neomacs_display_protocol::DrawableSurface,
     ) -> Option<PresentMapping> {
-        let frame = self.compositor.current_frame.as_ref()?;
+        let frame = self.compositor.current_frame.as_deref()?;
         let logical_size =
             GeometrySize::<LogicalPixels>::from_px(frame.width, frame.height).ok()?;
         Some(PresentMapping::top_left_clip(
@@ -1825,7 +1825,7 @@ impl GuiFrameRenderState {
     // retained frame through narrower accessors.
     #[allow(dead_code)]
     pub(super) fn current_frame_clone(&self) -> Option<FrameGlyphBuffer> {
-        let mut frame = self.compositor.current_frame.clone()?;
+        let mut frame = self.compositor.current_frame.as_deref()?.clone();
         #[cfg(feature = "neo-term")]
         self.compositor.terminal_expansion.compose_into(&mut frame);
         Some(frame)
@@ -1852,7 +1852,7 @@ impl GuiFrameRenderState {
     pub(super) fn pending_theme_change(&self) -> Option<bool> {
         self.compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(|_| self.compositor.pending.theme.is_some())
     }
 
@@ -1910,7 +1910,7 @@ impl GuiFrameRenderState {
     /// fetched from two different frames.
     pub(super) fn frame_for_target(&self, target_frame_id: u64) -> Option<&FrameGlyphBuffer> {
         if target_frame_id == self.emacs_frame_id {
-            self.compositor.current_frame.as_ref()
+            self.compositor.current_frame.as_deref()
         } else {
             self.compositor
                 .child_frames
@@ -2143,7 +2143,7 @@ impl GuiFrameRenderState {
         let frame_and_offset = if key.frame_id() == 0 || key.frame_id() == self.emacs_frame_id {
             self.compositor
                 .current_frame
-                .as_ref()
+                .as_deref()
                 .map(|frame| (frame, 0.0, 0.0))
         } else {
             self.compositor
@@ -2180,7 +2180,7 @@ impl GuiFrameRenderState {
             return;
         }
         let (Some(frame), Some(row_damage)) = (
-            self.compositor.current_frame.as_ref(),
+            self.compositor.current_frame.as_deref(),
             self.compositor.current_row_damage.as_mut(),
         ) else {
             return;
@@ -2489,7 +2489,7 @@ impl GuiFrameRenderState {
     fn retained_extent(&self) -> Option<(u32, u32)> {
         self.compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(Self::frame_extent)
     }
 
@@ -2560,7 +2560,7 @@ impl GuiFrameRenderState {
         // presentation that was superseded before any frame drew it become the
         // thing the next commit is measured against — see the note on
         // `FrameCompositor::baseline`.
-        let Some(frame) = self.compositor.current_frame.as_ref() else {
+        let Some(frame) = self.compositor.current_frame.as_deref() else {
             return;
         };
         if matches!(
@@ -2755,7 +2755,7 @@ impl GuiFrameRenderState {
         let previous_presentation = self
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(|frame| frame.presentation_id);
         let next_presentation = frame.as_ref().map(|frame| frame.presentation_id);
         let transition = next_presentation.and_then(|current| {
@@ -2789,7 +2789,7 @@ impl GuiFrameRenderState {
             }
         }
         let has_frame = frame.is_some();
-        self.compositor.current_frame = frame;
+        self.compositor.current_frame = frame.map(Arc::new);
         if has_frame {
             self.native_size_move
                 .sync_withheld_timer(self.native_resize_withheld());
@@ -2840,20 +2840,37 @@ impl GuiFrameRenderState {
     pub(super) fn take_current_frame_for_render(
         &mut self,
         _acquired: &super::render_pass::surface::SurfaceAcquired,
-    ) -> Option<FrameGlyphBuffer> {
+    ) -> Option<Arc<FrameGlyphBuffer>> {
         let current_frame = self.compositor.current_frame.as_mut()?;
         let mut frame = Self::take_frame_for_render(current_frame);
-        self.compositor.input_scroll.paint(&mut frame);
+        if self.compositor.input_scroll.active() {
+            self.compositor
+                .input_scroll
+                .paint(Arc::make_mut(&mut frame));
+        } else {
+            self.compositor.input_scroll.stage_nothing();
+        }
         #[cfg(feature = "neo-term")]
-        self.compositor.terminal_expansion.compose_into(&mut frame);
+        if !self.compositor.terminal_expansion.is_empty() {
+            self.compositor
+                .terminal_expansion
+                .compose_into(Arc::make_mut(&mut frame));
+        }
         Some(frame)
     }
 
-    pub(super) fn take_frame_for_render(current_frame: &mut FrameGlyphBuffer) -> FrameGlyphBuffer {
-        let transition_hints = current_frame.take_transition_hints();
-        let mut frame = current_frame.clone();
+    /// The retained presentation itself, or a copy that carries its one-shot
+    /// transition hints when it has any.
+    pub(super) fn take_frame_for_render(
+        current_frame: &mut Arc<FrameGlyphBuffer>,
+    ) -> Arc<FrameGlyphBuffer> {
+        if current_frame.transition_hints.is_empty() {
+            return Arc::clone(current_frame);
+        }
+        let transition_hints = Arc::make_mut(current_frame).take_transition_hints();
+        let mut frame = FrameGlyphBuffer::clone(current_frame);
         frame.transition_hints = transition_hints;
-        frame
+        Arc::new(frame)
     }
 }
 
@@ -3207,11 +3224,11 @@ impl GuiFrameWindowState {
         };
         let previous_size = native.content_size();
         let background = Self::effective_chrome_background(
-            self.render.compositor.current_frame.as_ref(),
+            self.render.compositor.current_frame.as_deref(),
             native.chrome.initial_background,
             self.render.applied_frame_alpha,
         );
-        let frame_blur_override = self.render.compositor.current_frame.as_ref().map_or(
+        let frame_blur_override = self.render.compositor.current_frame.as_deref().map_or(
             neomacs_display_protocol::FrameBackdropBlurOverride::Inherit,
             |frame| frame.backdrop_blur,
         );
@@ -4991,14 +5008,14 @@ impl GuiFrameWindowManager {
                             );
                         }
                         let frame_blur_override =
-                            state.render.compositor.current_frame.as_ref().map_or(
+                            state.render.compositor.current_frame.as_deref().map_or(
                                 neomacs_display_protocol::FrameBackdropBlurOverride::Inherit,
                                 |frame| frame.backdrop_blur,
                             );
                         let effective_backdrop_blur =
                             native.chrome.effective_backdrop_blur(frame_blur_override);
                         let initial_background = GuiFrameWindowState::effective_chrome_background(
-                            state.render.compositor.current_frame.as_ref(),
+                            state.render.compositor.current_frame.as_deref(),
                             native.chrome.initial_background,
                             state.render.applied_frame_alpha,
                         );
@@ -5200,7 +5217,7 @@ impl GuiFrameWindowManager {
                 .render
                 .compositor
                 .current_frame
-                .as_ref()
+                .as_deref()
                 .is_some_and(|frame| frame.frame_placement.frame().get() == frame_id)
                 || window
                     .render

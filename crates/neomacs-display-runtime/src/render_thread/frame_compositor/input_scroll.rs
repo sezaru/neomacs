@@ -316,9 +316,14 @@ impl InputScroll {
         before != self.active.as_ref().map(identity)
     }
 
-    pub(in crate::render_thread) fn paint(&mut self, frame: &mut FrameGlyphBuffer) {
+    /// The next frame shows its presentation as it is.
+    pub(in crate::render_thread) fn stage_nothing(&mut self) {
         self.staged = Some(None);
         self.staged_tokens.clear();
+    }
+
+    pub(in crate::render_thread) fn paint(&mut self, frame: &mut FrameGlyphBuffer) {
+        self.stage_nothing();
         if self
             .active
             .as_ref()

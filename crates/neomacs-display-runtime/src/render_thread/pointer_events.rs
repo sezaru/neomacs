@@ -621,7 +621,7 @@ impl RenderApp {
         let Some(frame) = self
             .frame_windows
             .get(heading.frame)
-            .and_then(|w| w.render.compositor.current_frame.as_ref())
+            .and_then(|w| w.render.compositor.current_frame.as_deref())
         else {
             return false;
         };
@@ -745,7 +745,7 @@ impl RenderApp {
             .render
             .compositor
             .current_frame
-            .as_ref()?
+            .as_deref()?
             .frame_chrome
             .band(kind)
             .map(|band| band.bounds())?;
@@ -953,7 +953,7 @@ impl RenderApp {
         y: f32,
     ) -> Option<u32> {
         let (x, y) = window_state.render.root_frame_point_from_surface(x, y)?;
-        let frame = window_state.render.compositor.current_frame.as_ref()?;
+        let frame = window_state.render.compositor.current_frame.as_deref()?;
         match frame_chrome_hit(frame, x, y)?.0 {
             ChromeAction::InvokeToolBarItem { index } => Some(*index),
             _ => None,
@@ -966,7 +966,7 @@ impl RenderApp {
         y: f32,
     ) -> Option<MenuBarHit> {
         let (x, y) = window_state.render.root_frame_point_from_surface(x, y)?;
-        let frame = window_state.render.compositor.current_frame.as_ref()?;
+        let frame = window_state.render.compositor.current_frame.as_deref()?;
         let (ChromeAction::OpenMenu { index, key }, bounds) = frame_chrome_hit(frame, x, y)? else {
             return None;
         };
@@ -1283,7 +1283,7 @@ impl RenderApp {
                         .render
                         .compositor
                         .current_frame
-                        .as_ref()
+                        .as_deref()
                         .is_some_and(|frame| frame_chrome_owns_pointer(frame, x, y))
                 {
                     handled_chrome = true;
@@ -1918,7 +1918,7 @@ impl RenderApp {
                             .compositor
                             .renderer_effects
                             .scroll_effects_active()
-                        && let Some(frame) = state.render.compositor.current_frame.as_ref()
+                        && let Some(frame) = state.render.compositor.current_frame.as_deref()
                         && state.render.compositor.input_scroll.push(
                             &state.render.compositor.coverage_retention,
                             frame,

@@ -57,7 +57,7 @@ impl GuiFrameRenderState {
         &mut self,
         next: TerminalExpansion,
     ) -> TerminalExpansionUpdate {
-        let Some(frame) = self.compositor.current_frame.as_ref() else {
+        let Some(frame) = self.compositor.current_frame.as_deref() else {
             self.compositor.terminal_expansion = TerminalExpansion::default();
             return TerminalExpansionUpdate::NoFrame;
         };

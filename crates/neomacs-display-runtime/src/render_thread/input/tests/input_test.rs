@@ -1018,7 +1018,7 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .unwrap()
             .presentation_id,
         PresentationId::new(69),
@@ -1065,7 +1065,7 @@ fn presented_pointer_integration_published_frame_drives_hover_press_leave_and_st
     render.set_dirty(false);
 
     assert!(render.update_presented_pointer_motion(Some((0x42, 84.0, 10.0))));
-    let frame = render.compositor.current_frame.as_ref().unwrap();
+    let frame = render.compositor.current_frame.as_deref().unwrap();
     let close = render.pointer_appearance.active().unwrap();
     let close_selection = close.selection_for(frame).expect("current selection");
     assert_eq!(close_selection.appearance().get(), 0);
@@ -1089,7 +1089,7 @@ fn presented_pointer_integration_published_frame_drives_hover_press_leave_and_st
 
     assert!(render.update_presented_pointer_motion(Some((0x42, 110.0, 10.0))));
     {
-        let frame = render.compositor.current_frame.as_ref().unwrap();
+        let frame = render.compositor.current_frame.as_deref().unwrap();
         let plus_hover = render
             .pointer_appearance
             .active()
@@ -1108,7 +1108,7 @@ fn presented_pointer_integration_published_frame_drives_hover_press_leave_and_st
     }
 
     assert!(render.update_presented_pointer_button(Some((0x42, 110.0, 10.0)), true));
-    let frame = render.compositor.current_frame.as_ref().unwrap();
+    let frame = render.compositor.current_frame.as_deref().unwrap();
     let plus_pressed = render
         .pointer_appearance
         .active()
@@ -1146,7 +1146,7 @@ fn presented_pointer_integration_published_frame_drives_hover_press_leave_and_st
         "retiring active paint dirties base rendering"
     );
     assert_eq!(
-        render.pointer_selection_for(render.compositor.current_frame.as_ref().unwrap()),
+        render.pointer_selection_for(render.compositor.current_frame.as_deref().unwrap()),
         None
     );
 }
@@ -2566,7 +2566,7 @@ fn chrome_hit_uses_absolute_semantic_hit_regions() {
     let Some(primary_frame) = ensure_primary_frame(&mut app) else {
         return;
     };
-    primary_frame.compositor.current_frame = Some(frame);
+    primary_frame.compositor.current_frame = Some(frame.into());
     assert_eq!(app.toolbar_y_origin(), 18.0);
     assert_eq!(app.toolbar_hit_test(20.0, 30.0), Some(0));
     assert_eq!(app.tab_bar_hit_test(20.0, 56.0), Some((9, 12)));

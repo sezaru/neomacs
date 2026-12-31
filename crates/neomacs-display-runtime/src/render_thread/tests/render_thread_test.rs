@@ -824,7 +824,7 @@ fn destroy_primary_window_command_prevents_lifecycle_recreate() {
     assert!(
         app.frame_windows
             .primary_window()
-            .and_then(|ws| ws.render.compositor.current_frame.as_ref())
+            .and_then(|ws| ws.render.compositor.current_frame.as_deref())
             .is_none()
     );
     assert!(
@@ -1215,7 +1215,7 @@ fn keyboard_heading_switch_uses_controller_identity_and_wraps() {
     .unwrap();
     let window = app.frame_windows.primary_window_mut().unwrap();
     let owner = window.render.emacs_frame_id;
-    window.render.compositor.current_frame = Some(frame);
+    window.render.compositor.current_frame = Some(frame.into());
     app.menus.select_heading(
         crate::menus::MenuHeading {
             frame: owner,
@@ -1361,7 +1361,7 @@ fn managed_primary_visual_bell_uses_frame_renderer_effects() {
         String::new(),
         false,
     );
-    render.compositor.current_frame = Some(frame);
+    render.compositor.current_frame = Some(frame.into());
 
     render.trigger_visual_bell(
         true,
@@ -1476,7 +1476,7 @@ fn unknown_secondary_frame_snapshot_does_not_fall_back_to_primary() {
     assert_eq!(
         app.frame_windows
             .primary_window()
-            .and_then(|ws| ws.render.compositor.current_frame.as_ref())
+            .and_then(|ws| ws.render.compositor.current_frame.as_deref())
             .map(|frame| frame.width),
         Some(800.0)
     );
@@ -2125,7 +2125,7 @@ fn capture_display_debug_state_command_returns_last_presented_and_fallback_snaps
             .frame_windows
             .primary_window_mut()
             .expect("primary window");
-        primary.render.compositor.current_frame = Some(frame);
+        primary.render.compositor.current_frame = Some(frame.into());
         primary.render.last_presented_frame = None;
     }
 
@@ -2261,7 +2261,7 @@ fn modal_resize_wake_installs_the_matching_presentation() {
             .render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .expect("retained presentation");
         assert_eq!(
             frame.presentation_id.get(),
@@ -2286,7 +2286,7 @@ fn modal_resize_wake_installs_the_matching_presentation() {
             .render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .expect("matching presentation");
         assert_eq!(frame.presentation_id.get(), 3);
         assert_eq!(frame.height, 1000.0);
@@ -2356,7 +2356,7 @@ fn modal_resize_paint_installs_the_matching_presentation() {
             .render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .expect("matching presentation");
         assert_eq!(
             frame.presentation_id.get(),
@@ -2418,7 +2418,7 @@ fn modal_resize_wake_outside_the_size_move_loop_leaves_the_queue() {
         .render
         .compositor
         .current_frame
-        .as_ref()
+        .as_deref()
         .expect("retained presentation");
     assert_eq!(
         frame.presentation_id.get(),
@@ -2477,7 +2477,7 @@ fn modal_resize_paint_outside_the_size_move_loop_leaves_the_queue() {
         .render
         .compositor
         .current_frame
-        .as_ref()
+        .as_deref()
         .expect("retained presentation");
     assert_eq!(
         frame.presentation_id.get(),

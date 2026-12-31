@@ -348,7 +348,7 @@ impl RenderApp {
         self.frame_windows
             .for_each_top_level_window(|window_state| {
                 let compositor = &window_state.render.compositor;
-                if let Some(frame) = compositor.current_frame.as_ref() {
+                if let Some(frame) = compositor.current_frame.as_deref() {
                     visit(
                         frame.frame_placement.frame().get(),
                         compositor.current_scene_generation,

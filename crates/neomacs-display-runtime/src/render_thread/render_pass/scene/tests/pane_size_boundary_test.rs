@@ -62,7 +62,7 @@ pub(super) fn install_pane_change(
         render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .unwrap()
             .transition_hints
             .is_empty()
@@ -356,13 +356,13 @@ fn pane_conversion_refuses_before_motion_and_recovers_under_held_pressure() {
         draw_root(&mut renderer, &mut render, old.view(), &before);
         drop(old);
         // Seed the genuinely required native owner while the old background is applied.
-        render.compositor.current_frame = Some(before.clone());
+        render.compositor.current_frame = Some(before.clone().into());
         let native = native_content_target(&mut renderer, &mut render, surface, &full_plan())
             .unwrap()
             .unwrap();
         let id = native.id();
         drop(native);
-        render.compositor.current_frame = Some(after.clone());
+        render.compositor.current_frame = Some(after.clone().into());
         render.set_current_frame(
             Some(after.clone()),
             None,

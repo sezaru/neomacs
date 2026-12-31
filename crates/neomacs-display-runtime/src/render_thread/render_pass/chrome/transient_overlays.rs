@@ -106,7 +106,7 @@ pub(super) fn draw_panels(
         render.input_method.preedit(),
         render.cursor.target_cloned(),
         render.emacs_frame_id,
-        render.compositor.current_frame.as_ref(),
+        render.compositor.current_frame.as_deref(),
         &render.compositor.child_frames,
     );
     let glyph_atlas = render.compositor.glyph_atlas.as_mut().unwrap();

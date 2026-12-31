@@ -8,6 +8,7 @@
 
 use neomacs_display_protocol::motion_spec::MotionSpec;
 use std::num::NonZeroU16;
+use std::sync::Arc;
 
 use neomacs_display_protocol::{FrameGlyphBuffer, TransitionPolicy, VisualConfig};
 
@@ -109,12 +110,12 @@ impl RenderFeaturePlan {
     /// Materialize the execution view of a frame without changing the retained
     /// committed frame. Runtime hints are one-shot inputs; a suppressed family
     /// is consumed but cannot leak into renderer implementation code.
-    pub(super) fn prepare_frame(self, frame: &mut FrameGlyphBuffer) {
-        if !self.accept_transition_hints {
-            frame.transition_hints.clear();
+    pub(super) fn prepare_frame(self, frame: &mut Arc<FrameGlyphBuffer>) {
+        if !self.accept_transition_hints && !frame.transition_hints.is_empty() {
+            Arc::make_mut(frame).transition_hints.clear();
         }
-        if !self.accept_cursor_effects {
-            frame.cursor_effects_by_window.clear();
+        if !self.accept_cursor_effects && !frame.cursor_effects_by_window.is_empty() {
+            Arc::make_mut(frame).cursor_effects_by_window.clear();
         }
     }
 }

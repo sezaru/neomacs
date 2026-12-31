@@ -510,7 +510,7 @@ fn install(
     by_window.insert(info.window_id, imprints(rows));
     render.measure_reflow(Some(&frame), &by_window);
     render.compositor.incoming_reflow_imprints = by_window;
-    render.compositor.current_frame = Some(frame);
+    render.compositor.current_frame = Some(frame.into());
     // Say the frame reached the screen. The measurement baseline advances only
     // on composition, so a test that installed without composing would be
     // measuring the next presentation against one the user never saw — which
@@ -527,7 +527,7 @@ fn next_presentation(
     let last = render
         .compositor
         .current_frame
-        .as_ref()
+        .as_deref()
         .map_or(0, |frame| frame.presentation_id.get());
     neomacs_display_protocol::PresentationId::new(last + 1)
 }
@@ -680,7 +680,7 @@ fn install_without_composing(
     by_window.insert(info.window_id, imprints(rows));
     render.measure_reflow(Some(&frame), &by_window);
     render.compositor.incoming_reflow_imprints = by_window;
-    render.compositor.current_frame = Some(frame);
+    render.compositor.current_frame = Some(frame.into());
 }
 
 #[test]

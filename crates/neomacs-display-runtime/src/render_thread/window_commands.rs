@@ -53,7 +53,7 @@ impl RenderApp {
                     && let Some(state) = self.frame_windows.get_mut(frame.get())
                 {
                     let compositor = &mut state.render.compositor;
-                    let current = compositor.current_frame.as_ref();
+                    let current = compositor.current_frame.as_deref();
                     let changes = compositor
                         .coverage_retention
                         .apply_auxiliary(update, current);
@@ -85,7 +85,7 @@ impl RenderApp {
                         .compositor
                         .renderer_effects
                         .scroll_effects_active()
-                    && let Some(frame) = state.render.compositor.current_frame.as_ref()
+                    && let Some(frame) = state.render.compositor.current_frame.as_deref()
                     && state.render.compositor.input_scroll.resolve(
                         &state.render.compositor.coverage_retention,
                         frame,

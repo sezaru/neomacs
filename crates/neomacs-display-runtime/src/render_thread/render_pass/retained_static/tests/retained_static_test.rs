@@ -4,6 +4,7 @@ use neomacs_display_protocol::frame_chrome::PresentationId;
 use neomacs_display_protocol::{
     Color, DisplayWindowId, EffectsConfig, FrameRate, PointerAppearanceId,
 };
+use std::sync::Arc;
 
 fn filled_box_frame(effects: EffectsConfig) -> (FrameGlyphBuffer, DisplayWindowId) {
     let window_id = DisplayWindowId::new(1);
@@ -400,9 +401,9 @@ fn commit_then_cursor_motion_reuses_root_glyph_pass_without_second_build() {
 
     for (label, with_chrome) in [("no-chrome", false), ("with-corner-mask-chrome", true)] {
         let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, now);
-        let mut frame = filled_box_scene_frame(W as f32, H as f32, 11);
+        let mut frame = Arc::new(filled_box_scene_frame(W as f32, H as f32, 11));
         render.set_current_frame(
-            Some(frame.clone()),
+            Some(FrameGlyphBuffer::clone(&frame)),
             None,
             Default::default(),
             Default::default(),
@@ -573,9 +574,9 @@ fn commit_then_cursor_motion_reuses_root_glyph_pass_without_second_build() {
     {
         use crate::render_thread::cursor::CursorTarget;
         let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, now);
-        let mut frame = filled_box_scene_frame(W as f32, H as f32, 12);
+        let mut frame = Arc::new(filled_box_scene_frame(W as f32, H as f32, 12));
         render.set_current_frame(
-            Some(frame.clone()),
+            Some(FrameGlyphBuffer::clone(&frame)),
             None,
             Default::default(),
             Default::default(),
@@ -709,9 +710,9 @@ fn onto_target_commit_with_static_cursor_and_color_cycle_or_blink_reuses_root_gl
     ] {
         renderer.effects.cursor_color_cycle.enabled = color_cycle_enabled;
         let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, now);
-        let mut frame = filled_box_scene_frame(W as f32, H as f32, 13);
+        let mut frame = Arc::new(filled_box_scene_frame(W as f32, H as f32, 13));
         render.set_current_frame(
-            Some(frame.clone()),
+            Some(FrameGlyphBuffer::clone(&frame)),
             None,
             Default::default(),
             Default::default(),
@@ -789,9 +790,9 @@ fn onto_target_commit_with_static_cursor_and_color_cycle_or_blink_reuses_root_gl
     // no blink), onto_target must stay direct without allocating RetainedStatic.
     renderer.effects.cursor_color_cycle.enabled = false;
     let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, now);
-    let mut frame = filled_box_scene_frame(W as f32, H as f32, 14);
+    let mut frame = Arc::new(filled_box_scene_frame(W as f32, H as f32, 14));
     render.set_current_frame(
-        Some(frame.clone()),
+        Some(FrameGlyphBuffer::clone(&frame)),
         None,
         Default::default(),
         Default::default(),
@@ -860,7 +861,7 @@ fn retained_static_draw_coalesces_composite_to_single_queue_submit() {
     let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, now);
     let frame = filled_box_scene_frame(W as f32, H as f32, 17);
     render.set_current_frame(
-        Some(frame.clone()),
+        Some(FrameGlyphBuffer::clone(&frame)),
         None,
         Default::default(),
         Default::default(),
@@ -1424,8 +1425,9 @@ fn blurred_retained_static_reuses_baked_mode_line_blur_across_cursor_ticks() {
     let mut win_info = tall_cursor_window_info(DisplayWindowId::new(1), W as f32, 0.0, H as f32);
     win_info.mode_line_height = 20.0;
     frame.window_infos.push(win_info);
+    let mut frame = Arc::new(frame);
     render.set_current_frame(
-        Some(frame.clone()),
+        Some(FrameGlyphBuffer::clone(&frame)),
         None,
         Default::default(),
         Default::default(),

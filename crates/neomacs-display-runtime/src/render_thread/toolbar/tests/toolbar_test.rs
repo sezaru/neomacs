@@ -74,7 +74,8 @@ fn toolbar_decode_completion_redraws_without_an_evaluator_frame() {
         .reconcile(HashSet::from([icon.clone()]), &mut images);
     let image = app.toolbar.textures()[&icon];
     let primary = app.frame_windows.primary_window_mut().unwrap();
-    primary.render.compositor.current_frame = Some(FrameGlyphBuffer::with_size(800.0, 600.0));
+    primary.render.compositor.current_frame =
+        Some(FrameGlyphBuffer::with_size(800.0, 600.0).into());
     primary.render.set_dirty(false);
 
     let completion = |image| ImageCacheEvent::Ready {
@@ -159,7 +160,7 @@ fn clear_image_cache_holds_toolbar_icons_until_a_post_clear_frame_arrives() {
         .unwrap()
         .render
         .compositor
-        .current_frame = Some(frame);
+        .current_frame = Some(frame.into());
 
     // Simulate ClearImageCache processed during about_to_wait before Lisp sends
     // PublishImageCacheUsage: the renderer dropped its textures and held

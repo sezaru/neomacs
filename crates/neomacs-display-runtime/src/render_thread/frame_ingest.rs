@@ -241,7 +241,7 @@ impl RenderApp {
         window_state: &GuiFrameWindowState,
     ) -> Vec<neomacs_webview::ResolvedWebViewPlacement> {
         let render = &window_state.render;
-        let Some(root) = render.compositor.current_frame.as_ref() else {
+        let Some(root) = render.compositor.current_frame.as_deref() else {
             return Vec::new();
         };
         let Ok(scale) =
@@ -314,7 +314,7 @@ impl RenderApp {
         let root = render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .map(|root| (root.presentation_id, root.width, root.height));
         let children = render
             .compositor
@@ -462,12 +462,16 @@ impl RenderApp {
         render: &mut GuiFrameRenderState,
         cursor_config: CursorConfigSnapshot,
     ) -> Option<CursorSyncOutcome> {
-        let mut active_cursor = render.compositor.current_frame.as_ref().and_then(|frame| {
-            crate::render_thread::frame_windows::GuiFrameWindowManager::cursor_target_for_frame(
-                render.emacs_frame_id,
-                frame,
-            )
-        });
+        let mut active_cursor = render
+            .compositor
+            .current_frame
+            .as_deref()
+            .and_then(|frame| {
+                crate::render_thread::frame_windows::GuiFrameWindowManager::cursor_target_for_frame(
+                    render.emacs_frame_id,
+                    frame,
+                )
+            });
 
         if active_cursor.is_none() {
             for entry in render.compositor.child_frames.frames.values() {

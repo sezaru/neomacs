@@ -30,7 +30,7 @@ fn native_content_required(
         || render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .is_some_and(|frame| {
                 frame.background_alpha != 1.0
                     || render.compositor.layout.needs_native_conversion(

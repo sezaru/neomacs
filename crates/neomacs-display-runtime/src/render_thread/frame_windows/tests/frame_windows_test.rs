@@ -376,7 +376,7 @@ fn terminal_expansion_replacement_is_atomic_and_invalidates_the_scene() {
         render
             .compositor
             .current_frame
-            .as_ref()
+            .as_deref()
             .unwrap()
             .glyphs
             .len(),
@@ -1399,7 +1399,7 @@ fn frame_render_state_applies_visual_cursor_animation_rects() {
         clip_window_id: None,
         placement: None,
     });
-    render.compositor.current_frame = Some(frame);
+    render.compositor.current_frame = Some(frame.into());
     let mut visual = crate::render_thread::cursor::CursorState::new(
         neomacs_display_protocol::frame_time::observe_platform_now(),
     );
@@ -1422,7 +1422,7 @@ fn frame_render_state_applies_visual_cursor_animation_rects() {
     let cursor = &render
         .compositor
         .current_frame
-        .as_ref()
+        .as_deref()
         .unwrap()
         .window_cursors[0];
     assert_eq!(cursor.x, 11.0);
@@ -1448,12 +1448,17 @@ fn frame_render_state_drains_transition_hints_once_for_render_clone() {
         intent: neomacs_display_protocol::ContentTransitionIntent::Replace,
     });
 
+    let mut frame = std::sync::Arc::new(frame);
     let first = GuiFrameRenderState::take_frame_for_render(&mut frame);
     assert_eq!(first.transition_hints.len(), 1);
 
     let second = GuiFrameRenderState::take_frame_for_render(&mut frame);
     assert!(second.transition_hints.is_empty());
     assert!(frame.transition_hints.is_empty());
+    assert!(
+        std::sync::Arc::ptr_eq(&second, &frame),
+        "a frame without hints is drawn from the retained one"
+    );
 }
 
 #[test]

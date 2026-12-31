@@ -243,7 +243,7 @@ fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls
             });
         // This pending hint is the real path that begins a transition AFTER native
         // preflight. Admission must neither drain it nor ignore its future pixels.
-        render.compositor.current_frame = Some(new_frame.clone());
+        render.compositor.current_frame = Some(new_frame.clone().into());
         let native = prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan())
             .unwrap()
             .native;
@@ -251,7 +251,7 @@ fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls
             render
                 .compositor
                 .current_frame
-                .as_ref()
+                .as_deref()
                 .unwrap()
                 .transition_hints,
             new_frame.transition_hints
@@ -270,12 +270,12 @@ fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls
             &mut renderer,
             &mut render.compositor.transitions,
             &Default::default(),
-            &mut new_frame,
+            new_frame.take_transition_hints(),
             Default::default(),
             &mut render.compositor.dirty,
         );
         assert!(render.compositor.transitions.has_active());
-        render.compositor.current_frame = Some(new_frame.clone());
+        render.compositor.current_frame = Some(new_frame.clone().into());
         let retained = prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan())
             .unwrap()
             .native;

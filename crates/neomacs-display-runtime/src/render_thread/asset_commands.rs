@@ -21,7 +21,7 @@ impl RenderApp {
                 let (surf_w, surf_h) = window_state.content_size();
                 let cursor_visible = window_state.render.cursor.blink_on;
                 let blink_enabled = window_state.render.cursor.blink_enabled;
-                if let Some(frame) = window_state.render.compositor.current_frame.as_ref() {
+                if let Some(frame) = window_state.render.compositor.current_frame.as_deref() {
                     snapshots.push(
                         neomacs_display_protocol::PresentedFrameDebugSnapshot::from_frame_buffer(
                             frame_id,
@@ -286,7 +286,7 @@ impl RenderApp {
                 // `image-cache-size` read).
                 let mut fence = cleared_after_presentation;
                 self.frame_windows.for_each_top_level_window(|window| {
-                    if let Some(frame) = window.render.compositor.current_frame.as_ref() {
+                    if let Some(frame) = window.render.compositor.current_frame.as_deref() {
                         fence = fence.max(frame.presentation_id.get());
                     }
                     for child in window.render.compositor.child_frames.frames.values() {

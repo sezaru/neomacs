@@ -24,6 +24,7 @@ use crate::render_thread::frame_windows::GuiFrameRenderState;
 use crate::render_thread::transitions::{detect_frame_transitions, render_frame_transitions};
 use neomacs_display_protocol::types::Color;
 use neomacs_renderer_wgpu::{PaneBlit, SnapshotLease, WgpuRenderer};
+use std::sync::Arc;
 
 /// Compose the frame into `composition`, then place it on `composition_view`:
 /// whole, or one pane at a time when a motion says the panes are not where the
@@ -36,7 +37,7 @@ pub(super) fn through_composition_ring(
     render: &mut GuiFrameRenderState,
     composition: &SnapshotLease,
     composition_view: &wgpu::TextureView,
-    frame: &mut crate::core::frame_glyphs::FrameGlyphBuffer,
+    frame: &mut Arc<crate::core::frame_glyphs::FrameGlyphBuffer>,
     inputs: &FrameDrawInputs<'_>,
     cursor_visible: bool,
     accept_derived_effects: bool,
@@ -527,7 +528,7 @@ pub(super) fn onto_target(
     native: NativeDrawContext<'_>,
     render: &mut GuiFrameRenderState,
     composition_view: &wgpu::TextureView,
-    frame: &mut crate::core::frame_glyphs::FrameGlyphBuffer,
+    frame: &mut Arc<crate::core::frame_glyphs::FrameGlyphBuffer>,
     inputs: &FrameDrawInputs<'_>,
     cursor_visible: bool,
     accept_derived_effects: bool,
@@ -639,16 +640,21 @@ fn detect_transitions(
     acquired: &super::surface::SurfaceAcquired,
     renderer: &mut WgpuRenderer,
     render: &mut GuiFrameRenderState,
-    frame: &mut crate::core::frame_glyphs::FrameGlyphBuffer,
+    frame: &mut Arc<crate::core::frame_glyphs::FrameGlyphBuffer>,
     accept_derived_effects: bool,
 ) {
     let pending_continuity = render.take_pending_continuity(acquired, accept_derived_effects);
+    let transition_hints = if frame.transition_hints.is_empty() {
+        Vec::new()
+    } else {
+        Arc::make_mut(frame).take_transition_hints()
+    };
     renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         detect_frame_transitions(
             renderer,
             &mut render.compositor.transitions,
             &renderer.effects.clone(),
-            frame,
+            transition_hints,
             pending_continuity,
             &mut render.compositor.dirty,
         );

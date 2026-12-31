@@ -11,6 +11,7 @@
 //! ownership model this module is being grown into.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::child_frames::ChildFrameManager;
 use super::cursor::CursorState;
@@ -52,7 +53,7 @@ pub(in crate::render_thread) enum CursorDirty {
 
 /// Glyph composition and rendering state for a frame window.
 pub(crate) struct FrameCompositor {
-    pub current_frame: Option<FrameGlyphBuffer>,
+    pub current_frame: Option<Arc<FrameGlyphBuffer>>,
     /// Image and video identities referenced by `current_frame`, captured at
     /// materialization/install so residency and video-visibility updates never
     /// rescan pure-text frames.
