@@ -1838,12 +1838,15 @@ impl Context {
         n
     }
 
-    #[doc(hidden)]
-    pub fn current_load_list_is_file_context(current_load_list: Value) -> bool {
+    /// Whether an entry belongs to `current-load-list`. The list ends in the
+    /// name of the file that its definitions come from, or in nil for forms of a
+    /// buffer without a file; GNU notes a `require' for a file only.
+    fn current_load_list_takes(current_load_list: Value, require: bool) -> bool {
         let mut tail = current_load_list;
         while tail.is_cons() {
-            if tail.cons_cdr().is_nil() && tail.cons_car().is_string() {
-                return true;
+            if tail.cons_cdr().is_nil() {
+                let origin = tail.cons_car();
+                return origin.is_string() || (origin.is_nil() && !require);
             }
             tail = tail.cons_cdr();
         }
@@ -1876,7 +1879,7 @@ impl Context {
         let in_file_context = self
             .visible_variable_value_or_nil("load-in-progress")
             .is_truthy()
-            || Self::current_load_list_is_file_context(current_load_list);
+            || Self::current_load_list_takes(current_load_list, dedup);
         if !in_file_context {
             return;
         }
