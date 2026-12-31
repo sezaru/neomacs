@@ -793,7 +793,17 @@ fn row_goal_stops(
         });
     let row_end = row.end_buffer_pos.map(|pos| RowGoalStop {
         x: WindowX::new(row.end_x),
-        pos,
+        pos: row.truncated_end_buffer_pos.map_or(pos, |line_end| {
+            // A cut line goes on behind its last character, or in the string
+            // that takes the place of its text.
+            let last = snapshot
+                .iter_row_points(row.row)
+                .max_by_key(|point| point.x);
+            match last.map(|point| point.buffer_pos) {
+                Some(last) if last < pos => last,
+                _ => LispCharPos1::new(pos.as_i64().saturating_add(1)).min(line_end),
+            }
+        }),
     });
     glyphs.chain(row_end)
 }

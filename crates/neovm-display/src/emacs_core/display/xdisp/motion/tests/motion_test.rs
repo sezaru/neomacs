@@ -625,6 +625,57 @@ fn snapshot_target_pos_on_row_hscroll_does_not_jump_back_to_row_start() {
     assert_eq!((invis_res.moved, invis_res.target.as_i64()), (-1, 1));
 }
 
+/// On a line cut at the right edge Emacs 31.2 goes past the last character
+/// drawn when the column is as far away as the window is wide.
+#[test]
+fn a_column_behind_a_cut_line_is_the_first_hidden_character() {
+    use crate::window::{DisplayPointRole, DisplayPointSnapshot};
+    use neovm_edit::buffer::{CharLen, CharPos0, CharRange};
+
+    let mut cut = row(0, 1, 10);
+    cut.end_col = 10;
+    cut.end_x = 80;
+    cut.truncated_end_buffer_pos = Some(LispCharPos1::new(31));
+    let snapshot = WindowDisplaySnapshot {
+        rows: vec![cut],
+        points: (0..10)
+            .map(|col| DisplayPointSnapshot {
+                role: DisplayPointRole::Glyph,
+                buffer_pos: LispCharPos1::new(col + 1),
+                x: col * 8,
+                y: 0,
+                width: 8,
+                height: 16,
+                row: 0,
+                col,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let accessible = AccessibleCharRange::new(CharRange::from_start_len(
+        CharPos0::new(0),
+        CharLen::new(31),
+    ));
+    let column = |goal: i64| {
+        let width = FrameColumnWidth::new(8);
+        let request = MotionRequest {
+            buffer: BufferId(1),
+            window: None,
+            origin: LispCharPos1::new(3),
+            rows: 0,
+            goal_x: Some(width.goal_x(goal as f64).expect("in-range test goal")),
+            start_x: None,
+            column_width_px: width,
+        };
+        vertical_motion_on_rows(&snapshot, request, accessible, LineWrap::Truncate)
+            .settled()
+            .expect("a row with points settles")
+            .target
+            .as_i64()
+    };
+    assert_eq!([0, 5, 9, 10, 40].map(column), [1, 6, 10, 11, 11]);
+}
+
 /// #985: the goal stop is chosen by PIXEL x, not by the row's integer column
 /// axis. A `(space :align-to ...)` stretch makes the two axes disagree: on
 /// this row `x = 268` sits at column 16, while `x = 170` sits at column 10, so
