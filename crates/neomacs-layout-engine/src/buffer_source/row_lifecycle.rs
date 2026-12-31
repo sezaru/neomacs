@@ -2897,6 +2897,21 @@ impl<'a> BufferSourceLineBreakRenderContext<'a> {
             default_char_width,
         }
     }
+
+    /// The indicator counts columns from the start of the line, so a row that
+    /// continues a line has none.
+    fn line_end_indicator(
+        &self,
+        row_geometry: &DisplayRowGeometryState,
+        row_flags: &DisplayRowFlags,
+    ) -> Option<LineEndIndicator> {
+        let shown = self.fill_column_indicator >= 0
+            && !row_geometry.current_row_has_flag(row_flags, DisplayRowFlagKind::Continuation);
+        shown.then_some(LineEndIndicator {
+            col: self.fill_column_indicator,
+            ch: self.fill_column_indicator_char,
+        })
+    }
 }
 
 impl<'a> BufferSourceLineBreakRenderRequest<'a> {
@@ -3074,10 +3089,7 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                 pen_col: progress.row_progress().col() as i64,
                 right_edge_x: context.append_surface.line_end_fill_right_edge(),
                 char_width: metrics.char_width(),
-                indicator: (context.fill_column_indicator >= 0).then_some(LineEndIndicator {
-                    col: context.fill_column_indicator,
-                    ch: context.fill_column_indicator_char,
-                }),
+                indicator: context.line_end_indicator(row_build.row_geometry, row_build.row_flags),
                 // Handed over unfiltered: the frame-background visibility skip
                 // is GNU's FRAME_WINDOW_P-guarded one (xdisp.c:24388) and now
                 // belongs to line_end::extend_fill_runs, which never applies it
@@ -3371,10 +3383,7 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                 pen_col: progress.row_progress().col() as i64,
                 right_edge_x: context.append_surface.line_end_fill_right_edge(),
                 char_width: metrics.char_width(),
-                indicator: (context.fill_column_indicator >= 0).then_some(LineEndIndicator {
-                    col: context.fill_column_indicator,
-                    ch: context.fill_column_indicator_char,
-                }),
+                indicator: context.line_end_indicator(row_build.row_geometry, row_build.row_flags),
                 extend,
                 frame_background: context.frame_background,
                 trailing_whitespace_enabled: row_carryover.trailing_whitespace.is_enabled(),

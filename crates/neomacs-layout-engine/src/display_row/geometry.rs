@@ -812,6 +812,14 @@ impl DisplayRowGeometryState {
         }
     }
 
+    pub(crate) fn current_row_has_flag(
+        &self,
+        flags: &DisplayRowFlags,
+        kind: DisplayRowFlagKind,
+    ) -> bool {
+        flags.is_set(self.row, kind)
+    }
+
     pub(crate) fn current_row_marker(&self) -> DisplayRowMarker {
         DisplayRowMarker::Row(self.row)
     }

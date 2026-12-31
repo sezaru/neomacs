@@ -11073,6 +11073,60 @@ fn fill_column_indicator_shows_when_text_length_equals_the_column() {
 }
 
 #[test]
+fn fill_column_indicator_is_left_out_of_continuation_rows() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buf_id = eval
+        .buffer_manager()
+        .current_buffer()
+        .expect("current buffer")
+        .id();
+    insert_fragmented_current_buffer_text(&mut eval, &format!("abc\n{}\nabc\n", "y".repeat(60)));
+    let buffer = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
+    buffer.set_buffer_local("display-fill-column-indicator", Value::T);
+    buffer.set_buffer_local("display-fill-column-indicator-character", Value::char('|'));
+    buffer.set_buffer_local("display-fill-column-indicator-column", Value::fixnum(30));
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("fci-continuation", 360, 180, buf_id);
+    let selected_window = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+    let state = engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("display state");
+    let rows: Vec<(bool, bool)> = state
+        .window_matrices
+        .iter()
+        .find(|entry| entry.window_id.get() == selected_window.0 as i64)
+        .expect("selected window matrix")
+        .matrix
+        .rows
+        .iter()
+        .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
+        .map(|row| {
+            let has = |wanted| {
+                row.glyphs[GlyphArea::Text.index()]
+                    .iter()
+                    .any(|glyph| matches!(glyph.glyph_type, GlyphType::Char { ch } if ch == wanted))
+            };
+            (has('y'), has('|'))
+        })
+        .collect();
+
+    assert_eq!(rows[0], (false, true));
+    let long_line: Vec<bool> = rows.iter().filter(|row| row.0).map(|row| row.1).collect();
+    assert!(long_line.len() > 1, "the line is meant to wrap: {rows:?}");
+    assert!(long_line.iter().all(|indicator| !indicator), "{rows:?}");
+    assert_eq!(rows[1 + long_line.len()], (false, true));
+}
+
+#[test]
 fn empty_line_cursor_ignores_fill_column_indicator_fill() {
     // Issue #1000: with display-fill-column-indicator-mode enabled, point on
     // an empty line must render at column 0 (GNU Emacs 31.1 behavior), not at
