@@ -423,3 +423,63 @@ fn eob_overlay_completion_waits_for_every_ordered_string() {
     assert_eq!(print_value(&result), "(71 4)");
     assert!(calls.load(Ordering::Relaxed) > 1);
 }
+
+/// The expected positions are those of real Emacs in a graphical frame.
+#[test]
+fn a_goal_column_in_an_ellipsis_stops_behind_the_hidden_text() {
+    let (mut eval, _, _) = overlay_eob_fixture(
+        "abc hidden def\nab\thidden\tdef\nabc hidden\nabc\nhidden\nhid\nxx\n",
+        "after-string",
+        "",
+        None,
+        400,
+    );
+    install_motion_query(&mut eval);
+    eval.eval_str(
+        "(progn
+           (setq tab-width 4)
+           (put-text-property 5 11 'invisible 'outline)
+           (put-text-property 19 25 'invisible 'outline)
+           (put-text-property 34 40 'invisible 'outline)
+           (put-text-property 44 55 'invisible 'outline)
+           (setq buffer-invisibility-spec '((outline . t)))
+           (put 'display-table 'char-table-extra-slots 18)
+           (setq ellipsis-table (make-char-table 'display-table))
+           (set-char-table-extra-slot ellipsis-table 4 [?\\s ?\\[ ?. ?. ?. ?\\] ?\\s]))",
+    )
+    .expect("hidden text");
+    for (table, start, expected) in [
+        ("nil", 1, "(1 2 3 4 11 11 11 11 12 13 14 15 15 15 15)"),
+        ("nil", 16, "(16 17 18 18 25 25 25 25 26 27 28 29 29 29 29)"),
+        ("nil", 30, "(30 31 32 33 40 40 40 40 40 40 40 40 40 40 40)"),
+        ("nil", 41, "(41 42 43 55 55 55 55 55 55 55 55 55 55 55 55)"),
+        (
+            "ellipsis-table",
+            1,
+            "(1 2 3 4 11 11 11 11 11 11 11 11 12 13 14)",
+        ),
+        (
+            "ellipsis-table",
+            16,
+            "(16 17 18 18 25 25 25 25 25 25 25 25 26 27 28)",
+        ),
+        (
+            "ellipsis-table",
+            41,
+            "(41 42 43 55 55 55 55 55 55 55 55 55 55 55 55)",
+        ),
+    ] {
+        let reached = eval
+            .eval_str(&format!(
+                "(let ((noninteractive nil) (column 14) reached)
+                   (setq buffer-display-table {table})
+                   (while (>= column 0)
+                     (goto-char {start})
+                     (vertical-motion (cons column 0))
+                     (setq reached (cons (point) reached) column (1- column)))
+                   reached)"
+            ))
+            .expect("motion to a column");
+        assert_eq!(print_value(&reached), expected, "{table} from {start}");
+    }
+}

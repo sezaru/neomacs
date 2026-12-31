@@ -103,9 +103,25 @@ pub(crate) fn position_buffer_rows(
                 }
                 continue;
             }
-            if matches!(slot.source(), DisplaySourcePosition::Synthetic { source_id, .. }
-                if source_id.get() == crate::display_row::source_append::SyntheticTextMarker::InvisibleEllipsis.source_id())
+            if let DisplaySourcePosition::Synthetic {
+                source_id,
+                buffer_charpos: Some(last_hidden),
+                ..
+            } = slot.source()
+                && source_id.get()
+                    == crate::display_row::source_append::SyntheticTextMarker::InvisibleEllipsis
+                        .source_id()
             {
+                geometry.push_text_overlay_string_point(
+                    LispCharPos1::from_one_based_usize(last_hidden.get() + 2),
+                    text_x + slot.x_px(),
+                    y,
+                    slot.width_px(),
+                    slot_height,
+                    index,
+                    slot.col(),
+                    None,
+                );
                 continue;
             }
             let DisplaySourcePosition::Buffer {

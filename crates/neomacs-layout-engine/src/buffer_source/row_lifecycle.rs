@@ -2017,6 +2017,7 @@ impl BufferSourceInvisibleTextSkip {
             source_render,
             row_progress,
             request,
+            self.last_invisible_charpos(),
             0,
             total_chars,
             Some(skip_end),
@@ -2059,6 +2060,7 @@ fn place_invisible_ellipsis<FS: crate::neovm_bridge::FaceServices>(
     source_render: &mut TextRowSourceRenderState<'_, FS>,
     row_progress: &mut DisplaySourceRowProgressState<'_>,
     request: SyntheticTextAppendRequest,
+    last_hidden: CharPos0,
     start_offset: usize,
     total_chars: usize,
     skip_end: Option<usize>,
@@ -2080,7 +2082,31 @@ fn place_invisible_ellipsis<FS: crate::neovm_bridge::FaceServices>(
     let Some(progress) = rendered else {
         return InvisibleEllipsisRowPlacement::Settled;
     };
+    let publish_points = |source_render: &mut TextRowSourceRenderState<'_, FS>| {
+        // GNU's iterator stands behind the hidden text while it draws the
+        // ellipsis (`handle_invisible_prop`, src/xdisp.c), so that is the
+        // position a goal column or a click in the ellipsis finds.
+        let behind_hidden = LispCharPos1::from_one_based_usize(last_hidden.get() + 2);
+        for slot in progress.slots() {
+            if slot.is_left_hscroll_hidden() || slot.width_px() <= 0.0 {
+                continue;
+            }
+            source_render
+                .output_emitter()
+                .push_text_overlay_string_point(
+                    behind_hidden,
+                    slot.x_px(),
+                    row_geometry.y(),
+                    slot.width_px(),
+                    slot.overlay_glyph_height(row_geometry.height()),
+                    row_geometry.row(),
+                    slot.col(),
+                    None,
+                );
+        }
+    };
     if progress.status() == DisplayRowAppendStatus::Complete || !wraps {
+        publish_points(source_render);
         // GNU `xdisp.c:26695` reseats a truncated (`!wraps`) row at the next
         // visible line start before `xdisp.c:26806` computes
         // `ends_in_ellipsis_p`, so truncated rows never set `ends_in_ellipsis`.
@@ -2104,10 +2130,12 @@ fn place_invisible_ellipsis<FS: crate::neovm_bridge::FaceServices>(
     let next_offset = start_offset.saturating_add(emitted);
     if (had_other_glyphs || emitted > 0) && next_offset < total_chars {
         if next_offset > 0 {
+            publish_points(source_render);
             source_render.mark_text_row_ends_in_ellipsis();
         }
         return InvisibleEllipsisRowPlacement::ContinueOnNextRow(next_offset);
     }
+    publish_points(source_render);
     InvisibleEllipsisRowPlacement::Settled
 }
 
@@ -2311,6 +2339,7 @@ impl<'a> BufferSourceInvisibleTextRenderContext<'a> {
             &mut source_render,
             &mut row_progress,
             request,
+            deferred.last_invisible_charpos,
             deferred.char_offset,
             total_chars,
             None,

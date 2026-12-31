@@ -1203,11 +1203,13 @@ impl RowProgram {
                     .extend(std::iter::repeat_n(overlay_anchor, progress.slots().len()));
                 slots.extend(progress.slots().iter().cloned());
             } else {
-                slot_heights.extend(
-                    progress.slots().iter().map(|slot| {
+                slot_heights.extend(progress.slots().iter().map(|slot| {
+                    if matches!(slot.source(), DisplaySourcePosition::Synthetic { .. }) {
+                        slot.overlay_glyph_height(row.height_px)
+                    } else {
                         slot.cell_height(face_height, self.geometry.metrics.row_height())
-                    }),
-                );
+                    }
+                }));
                 slot_overlay_anchors.extend(std::iter::repeat_n(None, progress.slots().len()));
                 slots.extend(progress.slots().iter().cloned());
             }
