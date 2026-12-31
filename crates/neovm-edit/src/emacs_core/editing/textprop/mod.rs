@@ -3471,10 +3471,6 @@ pub(crate) fn builtin_add_face_text_property_in_buffers(
 pub fn builtin_remove_text_properties<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     expect_min_args("remove-text-properties", &args, 3)?;
     expect_max_args("remove-text-properties", &args, 4)?;
-    {
-        let (edit, vars) = host.edit_and_vars();
-        verify_property_change_read_only(vars, &edit.buffers, &args, 3)?;
-    }
     let names_for_probe = plist_names_for_remove(args[2]);
     let change = {
         let (edit, _vars) = host.edit_and_vars();
@@ -3489,6 +3485,15 @@ pub fn builtin_remove_text_properties<H: EditHost>(host: &mut H, args: &[Value])
     };
     match change {
         Some((buf_id, byte_range)) => {
+            {
+                let (edit, vars) = host.edit_and_vars();
+                verify_text_read_only_emacs_byte_range_in_state(
+                    vars,
+                    &edit.buffers,
+                    buf_id,
+                    byte_range,
+                )?;
+            }
             with_buffer_property_change(host, buf_id, byte_range, args, |buffers| {
                 builtin_remove_text_properties_in_buffers(buffers, args)
             })
@@ -3731,10 +3736,6 @@ pub fn builtin_remove_list_of_text_properties_4<H: EditHost>(
     let args: [Value; 4] = [start, end, list_of_properties, object];
     expect_min_args("remove-list-of-text-properties", &args, 3)?;
     expect_max_args("remove-list-of-text-properties", &args, 4)?;
-    {
-        let (edit, vars) = host.edit_and_vars();
-        verify_property_change_read_only(vars, &edit.buffers, &args, 3)?;
-    }
     let names_for_probe = list_names_for_remove(args[2]);
     let change = {
         let (edit, _vars) = host.edit_and_vars();
@@ -3749,6 +3750,15 @@ pub fn builtin_remove_list_of_text_properties_4<H: EditHost>(
     };
     match change {
         Some((buf_id, byte_range)) => {
+            {
+                let (edit, vars) = host.edit_and_vars();
+                verify_text_read_only_emacs_byte_range_in_state(
+                    vars,
+                    &edit.buffers,
+                    buf_id,
+                    byte_range,
+                )?;
+            }
             with_buffer_property_change(host, buf_id, byte_range, &args, |buffers| {
                 builtin_remove_list_of_text_properties_in_buffers(buffers, &args)
             })

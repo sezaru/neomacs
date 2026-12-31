@@ -4075,3 +4075,26 @@ fn a_limit_past_the_narrowing_finds_the_change_in_the_hidden_text() {
         "OK ((nil nil nil) (11 11 11) (13 13 13) (13 13 14) (13 13 18) (13 13 30))"
     );
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn removing_an_absent_property_leaves_read_only_text_alone() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(with-temp-buffer
+  (insert (concat (propertize "abcdef" 'read-only t 'p 1) "gh"))
+  (mapcar (lambda (form)
+            (condition-case err (eval form t) (text-read-only (car err))))
+          '((remove-text-properties 2 4 '(q nil))
+            (remove-list-of-text-properties 2 4 '(q r))
+            (remove-text-properties 2 4 '(p nil))
+            (remove-list-of-text-properties 2 4 '(q p))
+            (put-text-property 2 4 'p 1)
+            (put-text-property 2 4 'p 2)
+            (progn (set-buffer-modified-p nil)
+                   (remove-list-of-text-properties 1 9 '(q))
+                   (buffer-modified-p)))))"#
+        ),
+        "OK (nil nil text-read-only text-read-only nil text-read-only nil)"
+    );
+}
