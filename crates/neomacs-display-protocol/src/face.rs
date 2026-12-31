@@ -54,6 +54,9 @@ bitflags! {
         /// The background fills the rest of the line. Layout draws the fill;
         /// the bit only keeps this face apart from one that looks the same.
         const EXTEND = 1 << 7;
+        /// The fill has only the background: the lines, the box or the
+        /// stipple come from a face without `:extend` and end with the text.
+        const EXTEND_BACKGROUND_ONLY = 1 << 8;
     }
 }
 

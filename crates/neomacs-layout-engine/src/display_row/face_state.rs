@@ -1,6 +1,7 @@
 use crate::display_row::builder::{
     DisplayGeometryBackend, DisplayGlyphMeasurer, DisplayRowLayout, FixedTerminalCellAdvances,
 };
+use crate::display_row::line_end::FillLines;
 use crate::display_row::metrics::{DisplayRowFallbackMetrics, DisplayRowMeasuredFaceMetrics};
 use crate::display_row::width::DisplayRowCharWidthPolicy;
 use crate::display_text_run_measurement::{
@@ -43,6 +44,7 @@ pub(crate) struct DisplayRowFace {
     pub(crate) terminal_foreground: Option<TerminalColor>,
     pub(crate) terminal_background: Option<TerminalColor>,
     pub(crate) extend: bool,
+    pub(crate) lines_end_with_text: bool,
     pub(crate) use_default_foreground: bool,
     pub(crate) use_default_background: bool,
     pub(crate) font_family: neomacs_display_protocol::face::FaceString,
@@ -230,6 +232,10 @@ impl DisplayRowFace {
             || self.stipple.is_some()
     }
 
+    pub(crate) fn fill_lines(&self) -> FillLines {
+        FillLines::of(self.is_drawn_on_any_background(), self.lines_end_with_text)
+    }
+
     pub(crate) fn from_resolved(face_id: FaceId, face: &ResolvedFace) -> Self {
         let box_type = BoxType::from_gnu_code(face.box_type).unwrap_or_default();
         let font_family = if face.font_family.is_empty() {
@@ -246,6 +252,7 @@ impl DisplayRowFace {
             terminal_background: face.terminal_bg,
             terminal_underline_color: face.terminal_underline_color,
             extend: face.extend,
+            lines_end_with_text: face.lines_end_with_text,
             use_default_foreground: face.use_default_foreground,
             use_default_background: face.use_default_background,
             font_family,
@@ -341,6 +348,9 @@ impl DisplayRowFace {
         }
         if self.extend {
             attrs |= FaceAttributes::EXTEND;
+            if self.fill_lines() == FillLines::EndWithText {
+                attrs |= FaceAttributes::EXTEND_BACKGROUND_ONLY;
+            }
         }
         Face {
             id: self.face_id,
@@ -1972,7 +1982,7 @@ impl DisplayRowActiveFaceState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DisplayRowExtendFace {
     background: Color,
-    drawn_on_any_background: bool,
+    lines: FillLines,
     face_id: FaceId,
     metrics: DisplayRowMeasuredFaceMetrics,
 }
@@ -1985,7 +1995,7 @@ impl DisplayRowExtendFace {
     ) -> Self {
         Self {
             background,
-            drawn_on_any_background: false,
+            lines: FillLines::None,
             face_id,
             metrics,
         }
@@ -1996,12 +2006,11 @@ impl DisplayRowExtendFace {
         face_id: FaceId,
         metrics: DisplayRowMeasuredFaceMetrics,
     ) -> Self {
-        Self::new(Color::from_pixel(face.bg), face_id, metrics)
-            .with_drawn_on_any_background(face.is_drawn_on_any_background())
+        Self::new(Color::from_pixel(face.bg), face_id, metrics).with_lines(face.fill_lines())
     }
 
-    pub(crate) const fn with_drawn_on_any_background(mut self, drawn: bool) -> Self {
-        self.drawn_on_any_background = drawn;
+    pub(crate) const fn with_lines(mut self, lines: FillLines) -> Self {
+        self.lines = lines;
         self
     }
 
@@ -2020,7 +2029,7 @@ impl DisplayRowExtendFace {
         super::line_end::LineEndExtend {
             bg: self.background,
             face_id: self.face_id,
-            drawn_on_any_background: self.drawn_on_any_background,
+            lines: self.lines,
         }
     }
 

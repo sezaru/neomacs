@@ -66,14 +66,34 @@ pub(crate) struct LineEndIndicator {
 pub(crate) struct LineEndExtend {
     pub(crate) bg: Color,
     pub(crate) face_id: FaceId,
-    /// A box, a line or a stipple shows on the background of the frame too.
-    pub(crate) drawn_on_any_background: bool,
+    pub(crate) lines: FillLines,
+}
+
+/// What an `:extend` fill has of the lines, the box and the stipple of its face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FillLines {
+    /// The face has none.
+    None,
+    /// They go on to the end of the row.
+    Drawn,
+    /// They come from a face without `:extend`.
+    EndWithText,
+}
+
+impl FillLines {
+    pub(crate) const fn of(face_has_lines: bool, lines_end_with_text: bool) -> Self {
+        match (face_has_lines, lines_end_with_text) {
+            (false, _) => Self::None,
+            (true, false) => Self::Drawn,
+            (true, true) => Self::EndWithText,
+        }
+    }
 }
 
 impl LineEndExtend {
     /// Can a cell in this face be told from the empty frame?
     pub(crate) fn shows_on(self, background: Color) -> bool {
-        self.drawn_on_any_background || self.bg != background
+        self.lines == FillLines::Drawn || self.bg != background
     }
 }
 
@@ -170,7 +190,12 @@ impl LineEndContext {
     /// left out of the rows where nobody could see it.
     fn newline_cell_shows(&self) -> bool {
         match self.effective_extend() {
-            Some(extend) if extend.face_id == self.newline_face_id => false,
+            Some(extend)
+                if extend.face_id == self.newline_face_id
+                    && extend.lines != FillLines::EndWithText =>
+            {
+                false
+            }
             extend => {
                 let behind = extend.map_or(self.frame_background, |extend| extend.bg);
                 self.newline_look.lined || self.newline_look.bg != behind

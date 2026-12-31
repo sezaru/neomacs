@@ -422,7 +422,7 @@ pub(super) fn collect_frame_box_spans(
             let Some(face) = faces.get(&face_id) else {
                 continue;
             };
-            if !has_box(face) {
+            if !has_box(face) || super::decorations::is_fill_without_lines(glyph, face) {
                 continue;
             }
             let policy = if face.box_corner_radius > 0 {

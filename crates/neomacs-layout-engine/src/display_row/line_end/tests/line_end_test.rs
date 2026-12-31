@@ -32,7 +32,7 @@ fn with_extend(mut ctx: LineEndContext) -> LineEndContext {
     ctx.extend = Some(LineEndExtend {
         bg: Color::from_pixel(0x00112233),
         face_id: EXTEND_FACE,
-        drawn_on_any_background: false,
+        lines: FillLines::None,
     });
     ctx.newline_look.bg = Color::from_pixel(0x00112233);
     ctx
@@ -46,7 +46,7 @@ fn with_invisible_extend(mut ctx: LineEndContext) -> LineEndContext {
     ctx.extend = Some(LineEndExtend {
         bg: frame_bg(),
         face_id: EXTEND_FACE,
-        drawn_on_any_background: false,
+        lines: FillLines::None,
     });
     ctx
 }
@@ -313,7 +313,7 @@ fn an_extended_line_shows_on_the_background_of_the_frame() {
     let mut ctx = with_invisible_extend(terminal_ctx());
     ctx.measurement_mode = DisplayRowMeasurementMode::ConcreteFont;
     assert_eq!(plan(&ctx).steps(), &[]);
-    ctx.extend.as_mut().unwrap().drawn_on_any_background = true;
+    ctx.extend.as_mut().unwrap().lines = FillLines::Drawn;
     assert_eq!(
         plan(&ctx).steps(),
         &[LineEndStep::ExtendFill { from_x: 24.0 }]
@@ -343,6 +343,13 @@ fn a_newline_that_shows_gets_a_cell_on_a_window_system_row() {
         plan(&with_extend(ctx)).steps(),
         &[LineEndStep::ExtendFill { from_x: 24.0 }],
         "the fill looks like the cell"
+    );
+    let mut underlined = with_extend(ctx);
+    underlined.extend.as_mut().unwrap().lines = FillLines::EndWithText;
+    assert_eq!(
+        plan(&underlined).steps(),
+        &[cell, LineEndStep::ExtendFill { from_x: 32.0 }],
+        "only the cell has the lines"
     );
     ctx.newline_face_id = NEWLINE_FACE;
     ctx.right_edge_x = ctx.pen_x + 3.0;

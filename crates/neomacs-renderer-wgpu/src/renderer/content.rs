@@ -195,8 +195,11 @@ impl WgpuRenderer {
                         // below. A run of stipple-faced whitespace (indent-bars /
                         // highlight-indent-guides) may be a Stretch. `face.stipple`
                         // is the single source of truth for stipples.
-                        if let Some(pat) =
-                            frame.faces.get(&face_id).and_then(|f| f.stipple.as_deref())
+                        if let Some(pat) = frame
+                            .faces
+                            .get(&face_id)
+                            .filter(|face| !super::decorations::is_fill_without_lines(glyph, face))
+                            .and_then(|face| face.stipple.as_deref())
                         {
                             let fg = frame.resolved_face(face_id).fg;
                             self.add_stipple_paint(

@@ -975,7 +975,7 @@ impl RowProgram {
                             0.0,
                         ),
                     )
-                    .with_drawn_on_any_background(value.is_drawn_on_any_background())
+                    .with_lines(value.fill_lines())
                 });
             // Visible buffer layout installs the active face's minimum
             // extents before emitting an item. On concrete fonts, mirror GNU

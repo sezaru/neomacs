@@ -2035,6 +2035,7 @@ pub(crate) fn same_resolved_face(lhs: &ResolvedFace, rhs: &ResolvedFace) -> bool
         && lhs.box_color == rhs.box_color
         && lhs.box_line_width == rhs.box_line_width
         && lhs.extend == rhs.extend
+        && lhs.lines_end_with_text == rhs.lines_end_with_text
         && lhs.terminal_inverse_video == rhs.terminal_inverse_video
         // Identical paint can hide different original attributes. Later face
         // merges must not lose those attributes through face-id reuse.

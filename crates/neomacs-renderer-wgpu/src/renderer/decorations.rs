@@ -4,7 +4,7 @@ use super::super::vertex::RectVertex;
 use super::WgpuRenderer;
 use super::pointer_override::{PointerOverrideResolver, clip_new_rect_vertices};
 use neomacs_display_protocol::face::{Face, FaceAttributes, UnderlinePosition, UnderlineStyle};
-use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
+use neomacs_display_protocol::frame_glyphs::{DecorationKind, GlyphRole, GlyphRowRole};
 use neomacs_display_protocol::types::{Color, Rect};
 use neomacs_display_protocol::{FaceId, FrameGlyph, FrameGlyphBuffer, PresentedPrimitiveKind};
 
@@ -16,6 +16,19 @@ pub(super) fn has_lines(face: &Face) -> bool {
         || face
             .attributes
             .intersects(FaceAttributes::OVERLINE | FaceAttributes::STRIKE_THROUGH)
+}
+
+/// Is `glyph` the fill after a text whose lines, box and stipple end with it?
+pub(super) fn is_fill_without_lines(glyph: &FrameGlyph, face: &Face) -> bool {
+    face.attributes
+        .contains(FaceAttributes::EXTEND_BACKGROUND_ONLY)
+        && matches!(
+            glyph,
+            FrameGlyph::Stretch {
+                glyph_role: GlyphRole::Decoration(DecorationKind::LineEndFill),
+                ..
+            }
+        )
 }
 
 /// A cell whose face may ask for lines, in logical pixels.
@@ -206,7 +219,9 @@ impl WgpuRenderer {
                 Rect::new(x, y, width, height),
                 clip.as_ref(),
             ) {
-                let Some(face) = decorated(paint.face_id()) else {
+                let Some(face) =
+                    decorated(paint.face_id()).filter(|face| !is_fill_without_lines(glyph, face))
+                else {
                     continue;
                 };
                 let start = vertices.len();

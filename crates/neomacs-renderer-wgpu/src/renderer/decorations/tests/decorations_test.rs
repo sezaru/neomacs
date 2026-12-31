@@ -1,6 +1,7 @@
-use super::{DecoratedCell, has_lines};
+use super::{DecoratedCell, has_lines, is_fill_without_lines};
 use neomacs_display_protocol::face::{Face, FaceAttributes, UnderlinePosition, UnderlineStyle};
-use neomacs_display_protocol::{Color, FaceId};
+use neomacs_display_protocol::frame_glyphs::{DecorationKind, GlyphRole};
+use neomacs_display_protocol::{Color, FaceId, FrameGlyph, FrameGlyphBuffer};
 
 fn face(style: UnderlineStyle) -> Face {
     let mut face = Face::new(FaceId::new(4));
@@ -133,4 +134,21 @@ fn lines_lie_on_device_pixels_at_fractional_scales() {
             left += 7.7;
         }
     }
+}
+
+#[test]
+fn only_the_fill_goes_without_the_lines_of_a_text_that_does_not_extend() {
+    let mut frame = FrameGlyphBuffer::new();
+    frame.add_stretch(0.0, 0.0, 80.0, 16.0, Color::RED, FaceId::new(4), false);
+    let text = frame.glyphs[0].clone();
+    let mut fill = text.clone();
+    if let FrameGlyph::Stretch { glyph_role, .. } = &mut fill {
+        *glyph_role = GlyphRole::Decoration(DecorationKind::LineEndFill);
+    }
+    let mut face = face(UnderlineStyle::Line);
+    face.attributes = FaceAttributes::EXTEND;
+    assert!(!is_fill_without_lines(&fill, &face));
+    face.attributes |= FaceAttributes::EXTEND_BACKGROUND_ONLY;
+    assert!(is_fill_without_lines(&fill, &face));
+    assert!(!is_fill_without_lines(&text, &face));
 }

@@ -187,7 +187,7 @@ impl DisplayRowLineEndFinalizer {
             extend: extend_face.map(|face| LineEndExtend {
                 bg: face.background,
                 face_id: face.face_id,
-                drawn_on_any_background: face.is_drawn_on_any_background(),
+                lines: face.fill_lines(),
             }),
             frame_background: self.base_background,
             trailing_whitespace_enabled: false,

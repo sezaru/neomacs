@@ -203,7 +203,10 @@ impl WgpuRenderer {
                     // highlight-indent-guides) may be emitted as a Stretch, so —
                     // like the Char background path below — the stretch honors
                     // `face.stipple` (the single source of truth for stipples).
-                    if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
+                    if let Some(pat) = face
+                        .filter(|face| !super::decorations::is_fill_without_lines(glyph, face))
+                        .and_then(|face| face.stipple.as_deref())
+                    {
                         let rf = frame_glyphs.resolved_face(face_id);
                         self.add_stipple_paint(
                             &mut foreground_rect_vertices,

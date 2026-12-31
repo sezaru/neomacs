@@ -5902,6 +5902,8 @@ pub struct ResolvedFace {
     pub box_line_width: BoxLineWidth,
     /// Extend background to end of line.
     pub extend: bool,
+    /// The lines, the box or the stipple come from a face without `:extend`.
+    pub(crate) lines_end_with_text: bool,
     /// Simulate bold by drawing twice at x and x+1.
     pub overstrike: bool,
     /// Preserve terminal inverse-video when both colors are terminal defaults.
@@ -5979,6 +5981,7 @@ impl Default for ResolvedFace {
             box_color: 0,
             box_line_width: BoxLineWidth::default(),
             extend: false,
+            lines_end_with_text: false,
             overstrike: false,
             terminal_inverse_video: false,
             color_state: FaceColorState::Seed,
@@ -6065,6 +6068,7 @@ impl PartialEq for ResolvedFace {
             && self.box_color == other.box_color
             && self.box_line_width == other.box_line_width
             && self.extend == other.extend
+            && self.lines_end_with_text == other.lines_end_with_text
             && self.overstrike == other.overstrike
             && self.terminal_inverse_video == other.terminal_inverse_video
             && self.color_state == other.color_state
@@ -6188,6 +6192,21 @@ impl std::hash::Hash for GuiDistantFaceKey {
 pub(crate) type GuiDistantPaintCache = rustc_hash::FxHashMap<GuiDistantFaceKey, bool>;
 
 impl ResolvedFace {
+    /// GNU fills the rest of a line with the merge of only those faces that
+    /// have `:extend t` (`face_at_pos` with `LFACE_EXTEND_INDEX`).
+    fn note_lines_of(&mut self, lines_extend: Option<bool>) {
+        if let Some(extend) = lines_extend {
+            self.lines_end_with_text = !extend;
+        }
+    }
+
+    pub(crate) fn fill_lines(&self) -> crate::display_row::line_end::FillLines {
+        crate::display_row::line_end::FillLines::of(
+            self.is_drawn_on_any_background(),
+            self.lines_end_with_text,
+        )
+    }
+
     /// A box, a line or a stipple shows whatever the background is.
     pub(crate) fn is_drawn_on_any_background(&self) -> bool {
         self.underline_style != 0
@@ -6683,6 +6702,8 @@ impl FaceSpecContribution {
 struct UnresolvedFaceComposition {
     attributes: Option<NeoFace>,
     identity: Option<std::sync::Arc<NeoFace>>,
+    /// `:extend` of the last source that draws lines, a box or a stipple.
+    lines_extend: Option<bool>,
 }
 
 /// GNU's face merger reports invalid references only at the display-property
@@ -6699,6 +6720,7 @@ impl UnresolvedFaceComposition {
     /// source merges in, the accumulated attributes no longer equal any one
     /// shared specification.
     fn merge_ided(&mut self, contribution: FaceSpecContribution) {
+        self.lines_extend = lines_extend(&contribution.face).or(self.lines_extend);
         match self.attributes.take() {
             Some(attributes) => {
                 self.attributes = Some(attributes.merge(&contribution.face));
@@ -6746,7 +6768,10 @@ impl UnresolvedFaceComposition {
     ) -> Option<ResolvedFace> {
         self.attributes.map(|attributes| {
             let base = resolver.base_beneath(remapping, base, &attributes);
-            resolver.apply_specified_face_over(&base, &attributes, self.identity.as_ref())
+            let mut resolved =
+                resolver.apply_specified_face_over(&base, &attributes, self.identity.as_ref());
+            resolved.note_lines_of(self.lines_extend);
+            resolved
         })
     }
 }
@@ -8641,6 +8666,7 @@ impl FaceResolver {
         if let Some(extend) = face.extend {
             rf.extend = extend;
         }
+        rf.note_lines_of(lines_extend(face));
         if face.overstrike {
             rf.overstrike = true;
         }
@@ -9996,6 +10022,7 @@ impl FaceResolver {
         if let Some(ext) = face.extend {
             rf.extend = ext;
         }
+        rf.note_lines_of(lines_extend(face));
         // Overstrike
         if face.overstrike {
             rf.overstrike = true;
@@ -10056,6 +10083,17 @@ impl FaceResolver {
 
 fn underline_style_to_u8(style: &NeoUnderlineStyle) -> u8 {
     style.gnu_code()
+}
+
+/// Whether the lines, the box or the stipple of `face` go on after the text;
+/// nothing when it has none.
+fn lines_extend(face: &NeoFace) -> Option<bool> {
+    let has_lines = matches!(face.underline, FaceDecoration::Enabled(_))
+        || matches!(face.box_border, FaceDecoration::Enabled(_))
+        || face.overline == Some(true)
+        || face.strike_through == Some(true)
+        || face.stipple.is_some_and(|stipple| !stipple.is_nil());
+    has_lines.then_some(face.extend == Some(true))
 }
 
 fn apply_box_border(face: &mut ResolvedFace, border: &FaceDecoration<NeoBoxBorder>) {

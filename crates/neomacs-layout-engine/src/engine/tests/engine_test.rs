@@ -20692,6 +20692,43 @@ fn layout_frame_rust_tty_display_space_align_stays_one_cell_high() {
     }
 }
 
+/// GNU `extend_face_to_end_of_line` merges only the faces with `:extend t`.
+#[test]
+fn the_fill_after_a_line_has_only_the_lines_of_faces_that_extend() {
+    use neomacs_display_protocol::face::FaceAttributes;
+    let (mut eval, frame_id, _buffer, _window) = incr_editing_frame("text\n", 300, 200);
+    realize_test_gui_frame(&mut eval, frame_id);
+    eval.eval_str(
+        "(progn
+           (put-text-property 1 6 'face '(:underline t))
+           (setq highlight (make-overlay 1 6))
+           (overlay-put highlight 'face '(:background \"#112233\" :extend t)))",
+    )
+    .expect("faces");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    let mut fill_attributes = |eval: &mut Context| {
+        engine.layout_frame_rust(eval, frame_id);
+        let state = engine.last_frame_display_state.as_ref().expect("state");
+        let fill = state
+            .window_matrices
+            .iter()
+            .flat_map(|entry| entry.matrix.rows.iter())
+            .flat_map(|row| row.glyphs[GlyphArea::Text.index()].iter())
+            .find(|glyph| matches!(glyph.glyph_type, GlyphType::Stretch { .. }))
+            .expect("fill");
+        state.faces[&fill.face_id].attributes
+    };
+    let attributes = fill_attributes(&mut eval);
+    assert!(
+        attributes.contains(FaceAttributes::UNDERLINE | FaceAttributes::EXTEND_BACKGROUND_ONLY)
+    );
+    eval.eval_str("(overlay-put highlight 'face '(:background \"#112233\" :overline t :extend t))")
+        .expect("face");
+    let attributes = fill_attributes(&mut eval);
+    assert!(attributes.contains(FaceAttributes::OVERLINE | FaceAttributes::EXTEND));
+    assert!(!attributes.contains(FaceAttributes::EXTEND_BACKGROUND_ONLY));
+}
+
 #[test]
 fn the_internal_border_has_the_color_of_its_face() {
     let (mut eval, frame_id, _buffer, _window) = incr_editing_frame("text\n", 300, 200);
