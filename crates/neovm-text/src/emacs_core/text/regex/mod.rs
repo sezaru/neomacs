@@ -1578,6 +1578,34 @@ pub fn string_search_compiled_into_with_quit(
     }
 }
 
+/// Whether COMPILED matches anywhere in STRING.
+#[doc(hidden)]
+pub fn string_matches_compiled(
+    compiled: &CompiledPattern,
+    string: &LispString,
+    syntax: &dyn SyntaxLookup,
+) -> Result<bool, String> {
+    let mut quit_ctrl = RegexQuitControl::default();
+    let text_bytes = string.as_bytes();
+    if regex_emacs::re_search_with_quit(
+        compiled,
+        text_bytes,
+        0,
+        text_bytes.len() as isize,
+        syntax,
+        STRING_MATCH_AT_DOT_UNREACHABLE,
+        &mut quit_ctrl,
+    )
+    .is_some()
+    {
+        Ok(true)
+    } else if regex_emacs::take_matcher_overflow() {
+        Err(regex_emacs::MATCHER_OVERFLOW_MESSAGE.to_string())
+    } else {
+        Ok(false)
+    }
+}
+
 /// [`EngineMatchData::fill_buffer_groups`] of
 /// [`buffer_engine_match_data_from_registers`]`(REGS, BASE)`, in one pass:
 /// each participating register pair converted straight to Lisp positions of

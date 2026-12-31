@@ -482,7 +482,17 @@ impl FastStringMatchSyntax {
                     base.word_boundary.symbol_mode()
                 }),
         );
-        let base = self.base.map(|mut base| {
+        let base = self.base_with_case_table(buffers);
+        let result = super::regex::with_string_syntax_lookup(base, source, properties, search)
+            .map_err(FastStringMatchError::Syntax)?;
+        result.map_err(FastStringMatchError::Regexp)
+    }
+
+    fn base_with_case_table(
+        &self,
+        buffers: &neovm_edit::buffer::BufferManager,
+    ) -> Option<neovm_text::emacs_core::regex_emacs::BufferSyntaxLookup> {
+        self.base.map(|mut base| {
             if let Some(buf) = buffers.current_buffer() {
                 base.case_table =
                     neovm_text::emacs_core::casetab::CaseTableOverride::for_buffer_readonly_with_symbols(
@@ -491,10 +501,71 @@ impl FastStringMatchSyntax {
                     );
             }
             base
-        });
-        let result = super::regex::with_string_syntax_lookup(base, source, properties, search)
-            .map_err(FastStringMatchError::Syntax)?;
-        result.map_err(FastStringMatchError::Regexp)
+        })
+    }
+}
+
+/// One regexp matched against many strings while no Lisp runs, so that the
+/// pattern and the tables of the current buffer are looked up once.
+pub(crate) struct FastStringMatcher<'a> {
+    syntax: FastStringMatchSyntax,
+    pattern: &'a neovm_value::heap_types::LispString,
+    case_fold: bool,
+    /// The pattern compiled for unibyte and for multibyte strings, once a
+    /// string of that kind was seen.
+    compiled: [Option<std::rc::Rc<neovm_text::emacs_core::regex_emacs::CompiledPattern>>; 2],
+}
+
+impl<'a> FastStringMatcher<'a> {
+    pub(crate) fn new(
+        syntax: FastStringMatchSyntax,
+        buffers: &neovm_edit::buffer::BufferManager,
+        pattern: &'a neovm_value::heap_types::LispString,
+        case_fold: bool,
+    ) -> Self {
+        Self {
+            syntax: FastStringMatchSyntax {
+                base: syntax.base_with_case_table(buffers),
+                ..syntax
+            },
+            pattern,
+            case_fold,
+            compiled: [None, None],
+        }
+    }
+
+    pub(crate) fn matches(
+        &mut self,
+        vars: VariableView<'_>,
+        buffers: &neovm_edit::buffer::BufferManager,
+        string: &neovm_value::heap_types::LispString,
+    ) -> Result<bool, FastStringMatchError> {
+        let slot = &mut self.compiled[usize::from(string.is_multibyte())];
+        let compiled = match slot {
+            Some(compiled) => compiled,
+            None => {
+                let (pattern, case_fold) = (self.pattern, self.case_fold);
+                let compiled = self
+                    .syntax
+                    .search_with(vars, buffers, string, None, |syntax| {
+                        super::regex::compile_string_search_pattern_with_whitespace(
+                            pattern, string, case_fold, false, None, None, syntax,
+                        )
+                        .map(Some)
+                    })?;
+                slot.insert(compiled.expect("compiling answers a pattern or an error"))
+            }
+        };
+        match &self.syntax.base {
+            Some(base) if !compiled.uses_syntax => {
+                super::regex::string_matches_compiled(compiled, string, base)
+                    .map_err(FastStringMatchError::Regexp)
+            }
+            _ => self
+                .syntax
+                .search_start(vars, buffers, self.pattern, string, 0, self.case_fold)
+                .map(|start| start.is_some()),
+        }
     }
 }
 

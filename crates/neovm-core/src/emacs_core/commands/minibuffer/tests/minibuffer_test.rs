@@ -2122,6 +2122,52 @@ fn test_completion_answers_a_hash_table_like_gnu() {
     assert_eq!(result, "OK (t nil t nil t nil t t t t nil (t t nil))");
 }
 
+/// Expectations measured under GNU Emacs 31.2.
+#[test]
+fn completion_regexps_narrow_long_and_mixed_collections() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let* ((many (let (l) (dotimes (i 3000) (push (format "item-%04d" i) l)) (nreverse l)))
+                  (seen 0)
+                  (count (lambda (_) (setq seen (1+ seen)) t))
+                  (mixed (list "alpha" "\303\251t\303\251" "été-1" "beta_2" "gamma" "日本 3"
+                               (string-to-multibyte "\377x")))
+                  (which (lambda (found)
+                           (mapcar (lambda (s) (- (length mixed) (length (member s mixed)))) found))))
+             (list
+              (let ((completion-regexp-list '("7\\'" "\\`item-2" "[05]7")))
+                (list (try-completion "" many) (length (all-completions "item-" many))
+                      (car (last (all-completions "" many)))
+                      (test-completion "item-2957" many) (test-completion "item-2956" many)))
+              (let ((completion-regexp-list '("7\\'")))
+                (list (length (all-completions "item-29" many count)) seen
+                      (progn (setq seen 0) (test-completion "item-0007" many count)) seen
+                      (progn (setq seen 0) (test-completion "item-0006" many count)) seen
+                      (progn (setq seen 0) (try-completion "item-2" many count)) seen))
+              (mapcar (lambda (regexps)
+                        (let ((completion-regexp-list regexps))
+                          (funcall which (all-completions "" mixed))))
+                      '(("\\`\\w+\\'") ("\\sw\\S-\\'") ("\\Sw") ("é") ("[[:nonascii:]]") ("\\ca")
+                        ("t" "a\\|1") ("\\`.....\\'") ("ALPHA")))
+              (let ((completion-ignore-case t) (completion-regexp-list '("ÉT" "[0-9]")))
+                (list (funcall which (all-completions "" mixed))
+                      (funcall which (all-completions "É" mixed))
+                      (test-completion "ÉTÉ-1" mixed)))
+              (let ((completion-regexp-list '("a" "\\(")))
+                (list (test-completion "none" mixed) (all-completions "zzz" mixed)
+                      (condition-case e (test-completion "alpha" mixed) (error e))
+                      (condition-case e (all-completions "al" mixed) (error e))
+                      (condition-case e (try-completion "al" mixed) (error e))))))"#,
+    );
+    assert_eq!(
+        result,
+        r#"OK (("item-2" 22 "item-2957" t nil) (10 10 t 1 nil 0 "item-2" 11) "#.to_owned()
+            + "((0 1 4 6) (0 1 4 6) (2 3 5) (2) (2 5) (0 1 2 3 4 5 6) (2 3) (0 1 2 4) nil) "
+            + r#"((2) (2) t) (nil nil (invalid-regexp "Unmatched ( or \\(") "#
+            + r#"(invalid-regexp "Unmatched ( or \\(") (invalid-regexp "Unmatched ( or \\(")))"#
+    );
+}
+
 /// `test-completion` over an obarray, pinned to GNU 31.1.
 ///
 /// The direct `oblookup` shortcut must not change a single answer here: the

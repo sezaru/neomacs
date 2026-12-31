@@ -986,6 +986,9 @@ fn completion_candidate_from_list_item(
         })
 }
 
+/// How many elements of a collection a scan takes at a time.
+const SCAN_PART: usize = 1024;
+
 /// The candidates of a collection in parts, so that a scan that ends early
 /// never looks at the rest.
 enum CandidateParts {
@@ -1571,8 +1574,9 @@ fn try_completion_among(
     let mut matchcount = 0i32;
 
     let mut part_size = 16;
-    'parts: while let Some(candidates) = parts.next_part(filter, part_size) {
+    'parts: while let Some(mut candidates) = parts.next_part(filter, part_size) {
         part_size = (part_size * 2).min(4096);
+        retain_regexp_matches(eval, &mut candidates, regexps, syntax, ignore_case)?;
         if !predicate_value.is_nil() {
             parts.root(eval);
             root_candidates_across_predicate(eval, args, Some(&candidates));
@@ -1586,18 +1590,6 @@ fn try_completion_among(
                 ignore_case,
                 case_table_parity,
             )? {
-                continue;
-            }
-            if !regexps.is_empty()
-                && !matches_completion_regexps(
-                    syntax,
-                    eval.variables(),
-                    &eval.edit.buffers,
-                    &candidate.completion,
-                    regexps,
-                    ignore_case,
-                )?
-            {
                 continue;
             }
             if !predicate.matches(eval, candidate)? {
@@ -1697,10 +1689,11 @@ fn try_completion_among(
     Ok(best.substring_value(bestmatchsize))
 }
 
-pub(crate) fn builtin_all_completions_with_candidates(
+fn all_completions_among(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
-    candidates: Option<Vec<CompletionCandidate>>,
+    parts: Option<CandidateParts>,
+    filter: &CandidateFilter,
     ignore_case: bool,
     regexps: &[neovm_value::heap_types::LispString],
     syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
@@ -1712,45 +1705,35 @@ pub(crate) fn builtin_all_completions_with_candidates(
     let predicate = ScanningCompletionPredicate::classify(predicate_value);
     let collection = args[1];
 
-    let Some(candidates) = candidates else {
+    let Some(mut parts) = parts else {
         return eval.apply(collection, vec![args[0], predicate_value, Value::T]);
     };
 
-    // Two-pass approach: first filter candidates using the predicate
-    // (which may trigger GC via apply), then create string Values.
-    // This avoids holding unrooted Value strings across GC-triggering
-    // predicate calls.
     let prefix = CompletionPrefix::from_lisp_string(&string);
     let case_table_parity = ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled();
+    // The predicate may run Lisp and collect garbage, so what matches is made
+    // into Lisp strings only when all of it is known.
     let mut matching_completions: Vec<CompletionText> = Vec::new();
-    for candidate in &candidates {
-        if !completion_prefix_matches_with_parity(
-            eval,
-            &string,
-            &prefix,
-            &candidate.completion,
-            ignore_case,
-            case_table_parity,
-        )? {
-            continue;
+    while let Some(mut candidates) = parts.next_part(filter, SCAN_PART) {
+        retain_regexp_matches(eval, &mut candidates, regexps, syntax, ignore_case)?;
+        if !predicate_value.is_nil() {
+            parts.root(eval);
+            root_candidates_across_predicate(eval, args, Some(&candidates));
         }
-        if !regexps.is_empty()
-            && !matches_completion_regexps(
-                syntax,
-                eval.variables(),
-                &eval.edit.buffers,
+        for candidate in candidates {
+            if completion_prefix_matches_with_parity(
+                eval,
+                &string,
+                &prefix,
                 &candidate.completion,
-                regexps,
                 ignore_case,
-            )?
-        {
-            continue;
-        }
-        if predicate.matches(eval, candidate)? {
-            matching_completions.push(candidate.completion.clone());
+                case_table_parity,
+            )? && predicate.matches(eval, &candidate)?
+            {
+                matching_completions.push(candidate.completion);
+            }
         }
     }
-    // Now create Values — no GC can trigger between creation and list building
     let matches: Vec<Value> = matching_completions
         .into_iter()
         .map(|completion| completion.as_result_value())
@@ -1758,10 +1741,11 @@ pub(crate) fn builtin_all_completions_with_candidates(
     Ok(Value::list(matches))
 }
 
-pub(crate) fn builtin_test_completion_with_candidates(
+fn test_completion_among(
     eval: &mut crate::emacs_core::eval::Context,
     args: &[Value],
-    candidates: Option<Vec<CompletionCandidate>>,
+    parts: Option<CandidateParts>,
+    filter: &CandidateFilter,
     ignore_case: bool,
     regexps: &[neovm_value::heap_types::LispString],
     syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
@@ -1772,7 +1756,7 @@ pub(crate) fn builtin_test_completion_with_candidates(
     let predicate = args.get(2).copied().unwrap_or(Value::NIL);
     let collection = args[1];
 
-    let Some(candidates) = candidates else {
+    let Some(mut parts) = parts else {
         return eval.apply(
             collection,
             vec![args[0], predicate, Value::symbol("lambda")],
@@ -1781,35 +1765,33 @@ pub(crate) fn builtin_test_completion_with_candidates(
 
     let prefix = CompletionPrefix::from_lisp_string(&string);
     let case_table_parity = ignore_case && crate::emacs_core::fns::compare_strings_parity_enabled();
-    for candidate in &candidates {
-        if !completion_equals_with_parity(
-            eval,
-            &string,
-            &prefix,
-            &candidate.completion,
-            ignore_case,
-            case_table_parity,
-        )? {
-            continue;
+    while let Some(candidates) = parts.next_part(filter, SCAN_PART) {
+        if !predicate.is_nil() {
+            parts.root(eval);
+            root_candidates_across_predicate(eval, args, Some(&candidates));
         }
-        if !regexps.is_empty()
-            && !matches_completion_regexps(
+        for candidate in &candidates {
+            if completion_equals_with_parity(
+                eval,
+                &string,
+                &prefix,
+                &candidate.completion,
+                ignore_case,
+                case_table_parity,
+            )? && lisp_string_matches_completion_regexps(
                 syntax,
                 eval.variables(),
                 &eval.edit.buffers,
-                &candidate.completion,
+                candidate.completion.lisp_string(),
                 regexps,
                 ignore_case,
-            )?
-        {
-            continue;
-        }
-        if ordinary_completion_predicate_matches_with(
-            predicate,
-            candidate,
-            |function, call_args| eval.apply(function, call_args),
-        )? {
-            return Ok(Value::T);
+            )? && ordinary_completion_predicate_matches_with(
+                predicate,
+                candidate,
+                |function, call_args| eval.apply(function, call_args),
+            )? {
+                return Ok(Value::T);
+            }
         }
     }
     Ok(Value::NIL)
@@ -2027,27 +2009,59 @@ pub fn completion_regexp_lisp_list(
         .collect()
 }
 
-/// Return `true` when `candidate` matches **all** regexps in `regexps`.
-///
-/// GNU `match_regexps` / `Ftry_completion` (`src/minibuf.c:1592`,
-/// `src/minibuf.c` candidate loop) run `fast_string_match_internal`, so the
-/// match carries the current buffer's syntax state via `syntax`.
-fn matches_completion_regexps(
-    syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
-    vars: VariableView<'_>,
-    buffers: &neovm_edit::buffer::BufferManager,
-    candidate: &CompletionText,
+/// Drop the candidates that some regexp of `completion-regexp-list` does not
+/// match (GNU `match_regexps`, src/minibuf.c).
+fn retain_regexp_matches(
+    eval: &crate::emacs_core::eval::Context,
+    candidates: &mut Vec<CompletionCandidate>,
     regexps: &[neovm_value::heap_types::LispString],
+    syntax: crate::emacs_core::builtins::search::FastStringMatchSyntax,
     ignore_case: bool,
-) -> Result<bool, Flow> {
-    lisp_string_matches_completion_regexps(
-        syntax,
-        vars,
-        buffers,
-        candidate.lisp_string(),
-        regexps,
-        ignore_case,
-    )
+) -> Result<(), Flow> {
+    if regexps.is_empty() || candidates.is_empty() {
+        return Ok(());
+    }
+    let vars = eval.variables();
+    let buffers = &eval.edit.buffers;
+    let mut matchers: Vec<_> = regexps
+        .iter()
+        .map(|regexp| {
+            crate::emacs_core::builtins::search::FastStringMatcher::new(
+                syntax,
+                buffers,
+                regexp,
+                ignore_case,
+            )
+        })
+        .collect();
+    let mut error = None;
+    candidates.retain(|candidate| {
+        error.is_none()
+            && matchers.iter_mut().all(|matcher| {
+                match matcher.matches(vars, buffers, candidate.completion.lisp_string()) {
+                    Ok(matched) => matched,
+                    Err(failure) => {
+                        error = Some(failure);
+                        false
+                    }
+                }
+            })
+    });
+    match error {
+        None => Ok(()),
+        Some(failure) => Err(completion_regexp_signal(failure)),
+    }
+}
+
+fn completion_regexp_signal(
+    error: crate::emacs_core::builtins::search::FastStringMatchError,
+) -> Flow {
+    match error {
+        crate::emacs_core::builtins::search::FastStringMatchError::Regexp(message) => {
+            signal(LispCondition::InvalidRegexp, vec![Value::string(message)])
+        }
+        error => error.into_signal(),
+    }
 }
 
 pub fn lisp_string_matches_completion_regexps(
@@ -2062,13 +2076,7 @@ pub fn lisp_string_matches_completion_regexps(
         match syntax.search_start(vars, buffers, re, candidate, 0, ignore_case) {
             Ok(Some(_)) => {} // matched — continue checking remaining regexps
             Ok(None) => return Ok(false),
-            Err(crate::emacs_core::builtins::search::FastStringMatchError::Regexp(message)) => {
-                return Err(signal(
-                    LispCondition::InvalidRegexp,
-                    vec![Value::string(message)],
-                ));
-            }
-            Err(error) => return Err(error.into_signal()),
+            Err(error) => return Err(completion_regexp_signal(error)),
         }
     }
     Ok(true)
@@ -2132,20 +2140,12 @@ pub fn builtin_all_completions(
 ) -> EvalResult {
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
     let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
-    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
+    let parts = CandidateParts::of(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
     let root_scope = eval.save_specpdl_roots();
-    root_candidates_across_predicate(eval, args, candidates.as_deref());
-    let result = builtin_all_completions_with_candidates(
-        eval,
-        args,
-        candidates,
-        ignore_case,
-        &regexps,
-        syntax,
-    );
+    let result = all_completions_among(eval, args, parts, &filter, ignore_case, &regexps, syntax);
     eval.restore_specpdl_roots(root_scope);
     result
 }
@@ -2178,10 +2178,11 @@ pub fn builtin_test_completion(
                     crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(
                         eval,
                     );
-                return builtin_test_completion_with_candidates(
+                return test_completion_among(
                     eval,
                     args,
-                    Some(vec![candidate]),
+                    Some(CandidateParts::Whole(vec![candidate])),
+                    &CandidateFilter::AcceptAll,
                     ignore_case,
                     &regexps,
                     syntax,
@@ -2195,20 +2196,12 @@ pub fn builtin_test_completion(
     }
     let ignore_case = completion_ignore_case(eval.variables(), &eval.edit.buffers);
     let filter = CandidateFilter::for_prefix(eval, &args[0], ignore_case)?;
-    let candidates = completion_candidates_from_collection(eval, &args[1], &filter)?;
+    let parts = CandidateParts::of(eval, &args[1], &filter)?;
     let regexps = completion_regexp_lisp_list(eval.variables(), &eval.edit.buffers);
     let syntax =
         crate::emacs_core::builtins::search::FastStringMatchSyntax::for_current_buffer(eval);
     let root_scope = eval.save_specpdl_roots();
-    root_candidates_across_predicate(eval, args, candidates.as_deref());
-    let result = builtin_test_completion_with_candidates(
-        eval,
-        args,
-        candidates,
-        ignore_case,
-        &regexps,
-        syntax,
-    );
+    let result = test_completion_among(eval, args, parts, &filter, ignore_case, &regexps, syntax);
     eval.restore_specpdl_roots(root_scope);
     result
 }
