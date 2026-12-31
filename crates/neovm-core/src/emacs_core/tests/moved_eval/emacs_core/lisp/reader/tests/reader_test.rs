@@ -1816,6 +1816,54 @@ fn the_minibuffer_mode_starts_before_the_minibuffer_is_shown() {
 }
 
 #[test]
+fn get_buffer_window_finds_the_minibuffer_in_use() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::runtime_startup_context();
+    let tx = HostInputPublisher::install(&mut ev);
+    tx.send(crate::keyboard::InputEvent::key_press(
+        crate::keyboard::KeyEvent::char(' '),
+    ))
+    .expect("queue minibuffer exit key");
+    let result = ev
+        .eval_str(
+            r##"(let* ((map (make-sparse-keymap))
+                       (seen nil)
+                       (note (lambda (buffer)
+                               (push (mapcar (lambda (frames)
+                                               (let ((window (get-buffer-window buffer frames)))
+                                                 (and window
+                                                      (list (window-minibuffer-p window)
+                                                            (eq window (selected-window))))))
+                                             (list nil t 'visible 0 (selected-frame)))
+                                     seen)))
+                       (minibuffer-exit-hook nil)
+                       (minibuffer-setup-hook
+                        (list (lambda ()
+                                (let ((mini (current-buffer)))
+                                  (funcall note mini)
+                                  (with-selected-window (minibuffer-selected-window)
+                                    (funcall note mini)
+                                    (funcall note " *Minibuf-0*")))))))
+                   (define-key map " " #'exit-minibuffer)
+                   (funcall note " *Minibuf-0*")
+                   (read-from-minibuffer "P: " nil map)
+                   (funcall note " *Minibuf-1*")
+                   (nreverse seen))"##,
+        )
+        .expect("the read ends");
+    assert_eq!(
+        format!("{result}"),
+        concat!(
+            "((nil nil nil nil nil)",
+            " ((t t) (t t) (t t) (t t) (t t))",
+            " ((t nil) (t nil) (t nil) (t nil) (t nil))",
+            " (nil nil nil nil nil)",
+            " (nil nil nil nil nil))",
+        )
+    );
+}
+
+#[test]
 fn undo_in_a_minibuffer_leaves_the_prompt_and_the_initial_input() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::runtime_startup_context();

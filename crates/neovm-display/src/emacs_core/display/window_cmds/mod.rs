@@ -5050,6 +5050,10 @@ pub fn builtin_get_buffer_window(
         },
     };
     let scope = decode_all_frames_scope(&eval.frame_manager(), args.get(1).copied())?;
+    // GNU: "Don't find any minibuffer window except the one that is currently in use."
+    let mini_window = (eval.minibuffers().depth() > 0)
+        .then(|| eval.minibuf_window_id())
+        .flatten();
     for frame_id in frame_ids_for_all_frames_scope(&eval.frame_manager(), fid, scope) {
         let Some(frame) = eval.frame_manager().get(frame_id) else {
             continue;
@@ -5059,6 +5063,7 @@ pub fn builtin_get_buffer_window(
         // the public selection policy of `get-buffer-window`: when the same
         // buffer is displayed more than once, the selected window wins.
         let mut window_ids = frame.window_list();
+        window_ids.extend(mini_window.filter(|window| frame.find_window(*window).is_some()));
         if let Some(selected_index) = window_ids
             .iter()
             .position(|window_id| *window_id == frame.selected_window)
