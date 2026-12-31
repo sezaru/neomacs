@@ -581,8 +581,10 @@ pub fn builtin_lookup_key(eval: &mut super::eval::Context, args: &[Value]) -> Ev
             }
         }
         cache_key_event_symbol_properties(eval, &events)?;
+        if events.is_empty() && args[0].is_cons() {
+            return Ok(args[0]);
+        }
         let keymaps = resolve_lookup_keymaps_in_runtime(eval, &args[0])?;
-
         if events.is_empty() {
             return Ok(keymaps.first().copied().unwrap_or(Value::NIL));
         }
