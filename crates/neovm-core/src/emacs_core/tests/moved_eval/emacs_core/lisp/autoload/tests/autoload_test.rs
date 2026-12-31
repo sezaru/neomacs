@@ -357,6 +357,45 @@ fn autoload_manager_remove() {
     assert!(!mgr.is_autoloaded("bar"));
 }
 
+/// Only the cleanup before the final dump reads the entries, so neither the
+/// final image nor a session started from it has them.
+#[test]
+fn a_session_from_the_final_image_keeps_no_autoload_entries() {
+    let mut ev = crate::test_utils::new_context();
+    ev.eval_str("(autoload 'before-final-dump \"file\" nil t)")
+        .unwrap();
+    assert!(ev.autoload_is_autoloaded_for_test("before-final-dump"));
+
+    let mut mgr = AutoloadManager::new();
+    mgr.register(
+        "before-final-dump",
+        AutoloadEntry {
+            file: LispString::from_utf8("file"),
+            docstring: None,
+            interactive: true,
+            autoload_type: AutoloadType::Function,
+        },
+    );
+    mgr.stop_recording_entries();
+    let restored = AutoloadManager::from_dump(
+        mgr.dump_entries().clone(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    // SAFETY: the manager holds no Lisp values.
+    unsafe { neovm_eval::test_support::authority::replace_autoloads_for_test(&mut ev, restored) };
+    ev.eval_str("(autoload 'in-the-session \"file\" nil t)")
+        .unwrap();
+    assert!(!ev.autoload_is_autoloaded_for_test("before-final-dump"));
+    assert!(!ev.autoload_is_autoloaded_for_test("in-the-session"));
+    let form = ev
+        .eval_str("(equal (symbol-function 'in-the-session) '(autoload \"file\" nil t nil))")
+        .unwrap();
+    assert_eq!(form, Value::T);
+}
+
 #[test]
 fn autoload_manager_multiple_entries() {
     crate::test_utils::init_test_tracing();

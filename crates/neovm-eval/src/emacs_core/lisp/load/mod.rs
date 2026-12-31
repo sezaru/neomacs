@@ -6413,6 +6413,7 @@ pub fn normalize_final_dump_runtime_surface(
     eval.restore_specpdl_roots(roots);
     result?;
     restore_gnu_stale_preloaded_face_doc_refs(eval);
+    eval.autoloads.stop_recording_entries();
 
     Ok(())
 }

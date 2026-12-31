@@ -126,8 +126,11 @@ pub(crate) struct AutoloadEntry {
 #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
 #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
 pub(crate) struct AutoloadManager {
-    /// Map from function name to autoload entry.
+    /// Map from function name to autoload entry, for the cleanup before the
+    /// final dump. A session looks into the function cells instead.
     entries: HashMap<SymId, AutoloadEntry>,
+    /// Whether `autoload` still adds its definitions to `entries`.
+    records_entries: bool,
     /// Map from file/feature name to list of forms to evaluate after loading.
     after_load: HashMap<AfterLoadKey, Vec<Value>>,
     /// Set of files that have already been loaded (for after-load tracking).
@@ -151,6 +154,7 @@ impl AutoloadManager {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            records_entries: true,
             after_load: HashMap::new(),
             loaded_files: Vec::new(),
             obsolete_functions: HashMap::new(),
@@ -205,6 +209,14 @@ impl AutoloadManager {
             .iter()
             .map(|(name, entry)| (resolve_sym(*name).to_string(), entry.clone()))
             .collect()
+    }
+
+    /// Drop the entries, here and in every session started from an image
+    /// made of this state.
+    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
+    pub(crate) fn stop_recording_entries(&mut self) {
+        self.entries = HashMap::new();
+        self.records_entries = false;
     }
 
     /// Remove an autoload entry (used after the file has been loaded and the
@@ -409,6 +421,7 @@ impl AutoloadManager {
             .chain(obsolete_variables.keys())
             .any(|&sym| !neovm_value::intern::is_canonical_id(sym));
         Self {
+            records_entries: !entries.is_empty(),
             entries,
             after_load,
             loaded_files,
@@ -817,11 +830,10 @@ pub fn builtin_autoload(eval: &mut super::eval::Context, args: &[Value]) -> Eval
             let result =
                 super::builtins::misc_eval::builtin_defalias(eval, &[symbol_value, definition]);
 
-            if result.is_ok() {
-                // AutoloadManager is an acceleration index, not a second
-                // source of truth.  Rebuild its entry from the function cell
-                // after the defalias hook has run, or remove a stale entry if
-                // the hook installed a different kind of definition.
+            if result.is_ok() && eval.autoloads.records_entries {
+                // The function cell is the source of truth.  Rebuild the entry
+                // from it after the defalias hook has run, or remove a stale
+                // entry if the hook installed a different kind of definition.
                 let entry = eval
                     .obarray
                     .symbol_function_id(symbol)
@@ -866,6 +878,7 @@ impl GcTrace for AutoloadManager {
             obsolete_functions,
             obsolete_variables,
             has_non_canonical_keys,
+            records_entries: _,
         } = self;
         for (&sym, entry) in entries {
             if *has_non_canonical_keys && !neovm_value::intern::is_canonical_id(sym) {
