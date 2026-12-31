@@ -556,6 +556,16 @@ fn live_frame_native_width(frame: &crate::window::Frame) -> i64 {
     }
 }
 
+/// GNU `FRAME_TOTAL_COLS`: all of the native width in columns, with the
+/// fringes and scroll bars that `frame-width` leaves out.
+fn live_frame_total_cols(frame: &crate::window::Frame) -> i64 {
+    if frame_uses_window_system_pixels(frame) {
+        (live_frame_native_width(frame) as f32 / frame.char_width.max(1.0)) as i64
+    } else {
+        frame_total_cols(frame)
+    }
+}
+
 fn live_frame_text_cols(frame: &crate::window::Frame) -> i64 {
     if frame_uses_window_system_pixels(frame) {
         frame
@@ -619,7 +629,7 @@ fn capture_deleted_frame_geometry(
         native_height: live_frame_native_height(frame),
         text_cols: live_frame_text_cols(frame),
         text_lines: live_frame_text_lines(frame),
-        total_cols: frame_total_cols(frame),
+        total_cols: live_frame_total_cols(frame),
         total_lines: frame_total_lines(frame),
         text_width: live_frame_text_width(frames, fid, frame),
         text_height: live_frame_text_height(frame),
@@ -872,7 +882,7 @@ pub fn builtin_frame_total_cols(
         .frame_manager()
         .get(fid)
         .ok_or_else(|| signal("error", vec![Value::string("Frame not found")]))?;
-    Ok(Value::fixnum(frame_total_cols(frame)))
+    Ok(Value::fixnum(live_frame_total_cols(frame)))
 }
 
 /// `(frame-total-lines &optional FRAME)` -> integer.

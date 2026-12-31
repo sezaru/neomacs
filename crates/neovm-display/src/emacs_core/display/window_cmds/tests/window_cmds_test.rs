@@ -2424,6 +2424,12 @@ fn frame_query_builtins_report_pixel_sizes_for_gui_frames() {
             .unwrap(),
         Value::fixnum(600)
     );
+    assert_eq!(
+        crate::emacs_core::frame::builtin_frame_total_cols(&mut ev, &[Value::make_frame(fid.0)])
+            .unwrap(),
+        // FRAME_TOTAL_COLS (src/frame.c:1100) counts the fringes too.
+        Value::fixnum(100)
+    );
 }
 
 #[test]
