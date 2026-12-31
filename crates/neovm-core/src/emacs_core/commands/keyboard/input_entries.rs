@@ -16,6 +16,7 @@ use crate::emacs_core::eval::Context;
 use crate::emacs_core::reader::KeyboardInputRuntime;
 use crate::emacs_core::value::{Value, ValueKind};
 use crate::emacs_core::wait::WaitContextExt;
+use neovm_value::emacs_char::char_resolve_modifier_mask;
 
 pub(crate) fn parse_optional_read_seconds_arg(
     value: Option<&Value>,
@@ -52,6 +53,12 @@ fn event_to_char(event: &Value) -> Option<char> {
         ValueKind::Fixnum(c) => char::from_u32(c as u32),
         _ => None,
     }
+}
+
+/// What `read-char` answers for EVENT, or `None` when it is no character.
+fn read_character(runtime: &impl KeyboardInputRuntime, event: Value) -> Option<Value> {
+    let character = runtime.character_of_event(event)?;
+    Some(Value::fixnum(char_resolve_modifier_mask(character)))
 }
 
 fn expect_optional_prompt_string(args: &[Value]) -> Result<(), Flow> {
@@ -322,11 +329,11 @@ pub(crate) fn builtin_read_char_in_runtime(
 
     if let Some(event) = runtime.pop_unread_command_event() {
         let event = runtime.read_char_help_form(event)?;
-        if let Some(n) = runtime.character_of_event(event) {
+        if let Some(character) = read_character(runtime, event) {
             if runtime.read_command_keys().is_empty() && seconds_is_nil_or_omitted {
                 runtime.set_read_command_keys(vec![event]);
             }
-            return Ok(Some(Value::fixnum(n)));
+            return Ok(Some(character));
         }
         // GNU `read_filtered_event` (src/keyboard.c:10670) puts a
         // non-character back as the whole of `unread-command-events`.  The
@@ -479,11 +486,11 @@ pub(crate) fn finish_read_char_interactive_in_runtime(
         return Ok(Value::NIL);
     };
     let seconds_is_nil_or_omitted = args.get(2).is_none_or(|v| v.is_nil());
-    if let Some(n) = runtime.character_of_event(event) {
+    if let Some(character) = read_character(runtime, event) {
         if runtime.read_command_keys().is_empty() && seconds_is_nil_or_omitted {
             runtime.set_read_command_keys(vec![event]);
         }
-        return Ok(Value::fixnum(n));
+        return Ok(character);
     }
     runtime.replace_unread_command_event_with_singleton(event);
     runtime.record_input_event(event);
@@ -671,11 +678,11 @@ pub(crate) fn finish_read_char_exclusive_interactive_in_runtime(
             return Ok(Value::NIL);
         };
         let seconds_is_nil_or_omitted = args.get(2).is_none_or(|v| v.is_nil());
-        if let Some(n) = runtime.character_of_event(event) {
+        if let Some(character) = read_character(runtime, event) {
             if runtime.read_command_keys().is_empty() && seconds_is_nil_or_omitted {
                 runtime.set_read_command_keys(vec![event]);
             }
-            return Ok(Value::fixnum(n));
+            return Ok(character);
         }
     }
 }
@@ -728,11 +735,11 @@ pub(crate) fn builtin_read_char_exclusive_in_runtime(
 
     while let Some(event) = runtime.pop_unread_command_event() {
         let event = runtime.read_char_help_form(event)?;
-        if let Some(n) = runtime.character_of_event(event) {
+        if let Some(character) = read_character(runtime, event) {
             if runtime.read_command_keys().is_empty() && seconds_is_nil_or_omitted {
                 runtime.set_read_command_keys(vec![event]);
             }
-            return Ok(Some(Value::fixnum(n)));
+            return Ok(Some(character));
         }
     }
 

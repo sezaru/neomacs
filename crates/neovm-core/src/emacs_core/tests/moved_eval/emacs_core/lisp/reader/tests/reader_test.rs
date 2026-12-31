@@ -5071,6 +5071,41 @@ fn a_key_with_a_character_is_that_character_for_read_char() {
     }
 }
 
+/// The values are those of GNU Emacs.
+#[test]
+fn read_char_resolves_control_and_shift() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let (shift, control, meta) = (1 << 25, 1 << 26, 1 << 27);
+    for (event, character) in [
+        (control | 32, 0),
+        (control | 64, 0),
+        (control | 97, 1),
+        (control | 63, 127),
+        (control | 37, control | 37),
+        (shift | 97, 65),
+        (shift | 13, 13),
+        (shift | 233, shift | 233),
+        (meta | shift | 97, meta | 65),
+        (meta | 97, meta | 97),
+    ] {
+        let event = Value::fixnum(event);
+        for (reader, expected) in [
+            (
+                builtin_read_char as fn(&mut Context, &[Value]) -> EvalResult,
+                Value::fixnum(character),
+            ),
+            (builtin_read_char_exclusive, Value::fixnum(character)),
+            (builtin_read_event, event),
+        ] {
+            ev.obarray_mut()
+                .set_symbol_value("unread-command-events", Value::list(vec![event]));
+            let read = reader(&mut ev, &[Value::NIL, Value::NIL, Value::fixnum(0)]).unwrap();
+            assert_eq!(read, expected);
+        }
+    }
+}
+
 #[test]
 fn read_char_exclusive_takes_a_pressed_key_with_a_character() {
     crate::test_utils::init_test_tracing();
