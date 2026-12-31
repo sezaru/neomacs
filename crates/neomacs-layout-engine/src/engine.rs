@@ -6812,6 +6812,7 @@ impl LayoutEngine {
                 } else {
                     MAX_WINDOW_VISIBILITY_RETRIES
                 };
+                let mut reuse_if_start_stays = None;
                 let mut viewport_retry_phase = if let Some(measurement) = self
                     .maybe_begin_continuation_window_start_snap(
                         evaluator,
@@ -6821,9 +6822,18 @@ impl LayoutEngine {
                     ) {
                     // GNU `src/xdisp.c:20585`: `current_matrix_up_to_date_p = false`
                     // when snapping a continuation-line window start.
-                    cursor_only_replay = None;
-                    scroll_replay = None;
-                    is_edit = false;
+                    if cursor_only_replay.is_some() || scroll_replay.is_some() {
+                        reuse_if_start_stays = Some((
+                            RetainedWindowKey::from_params(
+                                &live_inputs.window,
+                                layout_box,
+                                evaluator,
+                            ),
+                            cursor_only_replay.take(),
+                            scroll_replay.take(),
+                            std::mem::take(&mut is_edit),
+                        ));
+                    }
                     ViewportResolutionPhase::ContinuationSnap(measurement)
                 } else {
                     ViewportResolutionPhase::Resolve
@@ -7015,6 +7025,22 @@ impl LayoutEngine {
                                 {
                                     tall_point_row_initial_extra = 1;
                                 }
+                            }
+                            if matches!(retry.viewport_resolution, ViewportResolutionPhase::Resolve)
+                                && let Some((key, cursor_only, scroll, edited)) =
+                                    reuse_if_start_stays.take()
+                                && retry.params.window_start == live_inputs.window.window_start
+                                && retry.params.force_start == live_inputs.window.force_start
+                                && key
+                                    == RetainedWindowKey::from_params(
+                                        &live_inputs.window,
+                                        layout_box,
+                                        evaluator,
+                                    )
+                            {
+                                cursor_only_replay = cursor_only;
+                                scroll_replay = scroll;
+                                retry_is_edit = edited;
                             }
                             tall_point_row_settled |= retry.tall_point_row_settled;
                             consumed_force_start |= retry.params.force_start;

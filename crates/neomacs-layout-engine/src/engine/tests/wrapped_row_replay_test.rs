@@ -475,6 +475,15 @@ impl Session {
     }
 }
 
+fn window_below(height: usize) -> String {
+    format!(
+        "(let ((left (- (window-pixel-height) {height})))
+           (set-window-new-pixel nil left)
+           (set-window-buffer (split-window-internal nil {height} 'below 0.2)
+                              (get-buffer-create \"below\")))"
+    )
+}
+
 fn page(lines: &str) -> String {
     format!(
         "(let ((at (point)))
@@ -1252,6 +1261,53 @@ fn moving_down_stops_above_a_scroll_margin_of_whole_rows() {
                 "height {height} margin {margin}"
             );
         }
+    }
+}
+
+/// A change in another window makes a redisplay check a window start inside a
+/// line against the rows of that line. Where the start is one of them, the
+/// rows on the screen stay.
+#[test]
+fn a_change_in_another_window_keeps_the_rows_below_a_start_inside_a_line() {
+    let text = format!(
+        "{}\n{}",
+        "a long paragraph that wraps ".repeat(200),
+        "tail\n".repeat(50)
+    );
+    let (mut eval, frame, _, selected) = incr_editing_frame(&text, 800, 600);
+    realize_test_gui_frame(&mut eval, frame);
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    eval.eval_str("(setq truncate-lines nil)").expect("wrap");
+    eval.eval_str(&window_below(200)).expect("two windows");
+    engine.layout_frame_rust(&mut eval, frame);
+    eval.eval_str(
+        "(progn (goto-char 1) (vertical-motion 3) (set-window-start nil (point))
+                (vertical-motion 4))",
+    )
+    .expect("start inside the line");
+    engine.layout_frame_rust(&mut eval, frame);
+    engine.layout_frame_rust(&mut eval, frame);
+    let start = eval.eval_str("(window-start)").expect("window start");
+    for change in [
+        "(save-current-buffer (set-buffer \"below\") (insert \"x\"))",
+        "(progn (forward-char 3) (save-current-buffer (set-buffer \"below\") (insert \"x\")))",
+        "(progn (vertical-motion 2) (save-current-buffer (set-buffer \"below\") (insert \"x\")))",
+    ] {
+        eval.eval_str(change).expect(change);
+        engine.layout_frame_rust(&mut eval, frame);
+        let class = engine
+            .last_layout_stats()
+            .window_classes
+            .get(&DisplayWindowId::new(selected.0 as i64))
+            .copied();
+        assert_ne!(class, Some(LayoutClass::Full), "{change}");
+        assert!(class.is_some(), "{change}");
+        assert_eq!(
+            eval.eval_str("(window-start)").expect("window start"),
+            start,
+            "{change}"
+        );
+        assert_matches_full_layout(&mut eval, &mut engine, frame, change);
     }
 }
 
