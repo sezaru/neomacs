@@ -151,6 +151,7 @@ fn legacy_rows_cache_declines_live_plists_only_within_its_covered_source() {
         crate::buffer_source::render_attempt::QueryTranslationProof::Inexact,
         QueryRowCoverage::Complete,
         false,
+        None,
     );
     assert!(
         engine

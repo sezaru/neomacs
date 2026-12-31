@@ -47,6 +47,8 @@ struct Entry {
     translation_proof: QueryTranslationProof,
     row_coverage: QueryRowCoverage,
     target_prefix_policy: bool,
+    /// The height of everything a mini-window shows, when the query covers it.
+    accessible_height: Option<f32>,
 }
 
 enum Payload {
@@ -750,8 +752,53 @@ impl QueryCache {
         })
     }
 
+    /// The height of everything a mini-window shows, from a query about exactly
+    /// that which still answers.
+    pub(super) fn accessible_height(
+        &self,
+        evaluator: &Context,
+        frame: FrameId,
+        window: WindowId,
+    ) -> Option<f32> {
+        self.entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.frame == frame && entry.window == window)
+            .filter_map(|entry| Some((entry, entry.accessible_height?)))
+            .find_map(|(entry, height)| {
+                self.answer_from(
+                    std::iter::once(entry),
+                    evaluator,
+                    frame,
+                    window,
+                    entry.scope,
+                    PartitionRequest::Accepted,
+                )
+                .map(|_| height)
+            })
+    }
+
     fn get_with_partition(
         &self,
+        evaluator: &Context,
+        frame: FrameId,
+        window: WindowId,
+        scope: WindowLayoutQueryScope,
+        partition: PartitionRequest,
+    ) -> Option<WindowLayoutQuery> {
+        self.answer_from(
+            self.entries.iter().rev(),
+            evaluator,
+            frame,
+            window,
+            scope,
+            partition,
+        )
+    }
+
+    fn answer_from<'entry>(
+        &'entry self,
+        mut entries: impl Iterator<Item = &'entry Entry>,
         evaluator: &Context,
         frame: FrameId,
         window: WindowId,
@@ -773,7 +820,7 @@ impl QueryCache {
                 source.text_props_property_name_presence(
                     neovm_core::emacs_core::value::Value::symbol(&crate::fixed_symbols::INVISIBLE))),
             "query cache candidates");
-        self.entries.iter().rev().find_map(|entry| {
+        entries.find_map(|entry| {
             // Certified payloads have their own closed owner/source/read
             // consumer. The generic legacy transformations cannot use them.
             let (query, collections) = match &entry.payload {
@@ -1069,6 +1116,7 @@ impl QueryCache {
         mut translation_proof: QueryTranslationProof,
         row_coverage: QueryRowCoverage,
         target_prefix_policy: bool,
+        accessible_height: Option<f32>,
     ) {
         let Some(snapshot) = query.geometry() else {
             return;
@@ -1113,6 +1161,7 @@ impl QueryCache {
             translation_proof,
             row_coverage,
             target_prefix_policy,
+            accessible_height,
         });
     }
 
@@ -1149,6 +1198,7 @@ impl QueryCache {
             translation_proof: QueryTranslationProof::Inexact,
             row_coverage: QueryRowCoverage::Complete,
             target_prefix_policy: false,
+            accessible_height: None,
         });
     }
 

@@ -698,6 +698,52 @@ struct ResolvedWindowDisplaySource {
     source: WindowDisplaySource,
 }
 
+/// Whether SCOPE is the whole text of the buffer that a mini-window shows.
+fn measures_whole_prompt(
+    evaluator: &neovm_core::emacs_core::Context,
+    frame_id: neovm_core::window::FrameId,
+    window_id: neovm_core::window::WindowId,
+    scope: neovm_core::window::WindowLayoutQueryScope,
+) -> bool {
+    use neovm_core::window::WindowLayoutQueryScope as Scope;
+    let (Scope::TextExtent {
+        buffer,
+        start,
+        end,
+        width: Some(_),
+        height: None,
+    }
+    | Scope::TextExtentGeometry {
+        buffer,
+        start,
+        end,
+        width: Some(_),
+        height: None,
+    }) = scope
+    else {
+        return false;
+    };
+    let frames = evaluator.frame_manager();
+    let Some(frame) = frames
+        .get(frame_id)
+        .filter(|frame| frame.minibuffer_window == Some(window_id))
+    else {
+        return false;
+    };
+    if frame
+        .find_window(window_id)
+        .is_none_or(|window| window.buffer_id() != Some(buffer))
+    {
+        return false;
+    }
+    let Some(source) = evaluator.buffer_manager().get(buffer) else {
+        return false;
+    };
+    let accessible = source.accessible_emacs_byte_range();
+    source.lisp_pos_to_emacs_byte_pos(start) == accessible.start()
+        && source.lisp_pos_to_emacs_byte_pos(end) == accessible.end()
+}
+
 fn window_position_publication(
     evaluator: &neovm_core::emacs_core::Context,
     params: &WindowParams,
@@ -4884,7 +4930,14 @@ impl LayoutEngine {
             }
             FramePresentationMode::InertQuery { window_id } => FramePresentationState::Inert {
                 target: window_id,
-                records_mini_measurement_height: false,
+                records_mini_measurement_height: matches!(
+                    purpose,
+                    LayoutPurpose::SynchronousQuery {
+                        scope: neovm_core::window::WindowLayoutQueryScope::TextExtent { .. }
+                            | neovm_core::window::WindowLayoutQueryScope::TextExtentGeometry { .. },
+                        ..
+                    }
+                ),
             },
         };
 
@@ -7827,7 +7880,12 @@ impl LayoutEngine {
                             })
                         })
                     });
-                    let mini_height = if records_mini_measurement_height {
+                    let wraps_like_window = window_params_list.first().is_none_or(|params| {
+                        params
+                            .measurement_width
+                            .is_none_or(|width| width as f32 == params.text_bounds.width)
+                    });
+                    let mini_height = if records_mini_measurement_height && wraps_like_window {
                         self.frame_output.mini_measurement_height_px(
                             target.0 as i64,
                             window_params_list
@@ -9493,11 +9551,14 @@ impl LayoutEngine {
             .and_then(|message| self.follow_plain_message(message, max_height));
         let (height, followed, walk) = match followed {
             Some((update, height)) => (height, Some(update), None),
-            None => {
-                let walk = self.walk_mini_window(evaluator, request, echo_walk_eligible)?;
-                let height = walk.height.unwrap_or(char_height).max(char_height);
-                (height, None, Some(walk))
-            }
+            None => match self.measured_prompt_height(evaluator, request, max_height) {
+                Some(height) => (height.max(char_height), None, None),
+                None => {
+                    let walk = self.walk_mini_window(evaluator, request, echo_walk_eligible)?;
+                    let height = walk.height.unwrap_or(char_height).max(char_height);
+                    (height, None, Some(walk))
+                }
+            },
         };
         let empty = evaluator
             .buffer_manager()
@@ -9612,6 +9673,22 @@ impl LayoutEngine {
             evaluator.gnu_note_pure_echo_preparation_walk();
         }
         Ok(Value::NIL)
+    }
+
+    /// The height of the text of an active minibuffer when a command, such as
+    /// one that shows completions, measured it and nothing changed since.
+    fn measured_prompt_height(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+        request: neovm_core::emacs_core::eval::RedisplayMiniGeometryRequest,
+        max_height: f32,
+    ) -> Option<f32> {
+        if request.is_echo_area() || request.exact || request.paint {
+            return None;
+        }
+        self.query_cache
+            .accessible_height(evaluator, request.frame, request.window)
+            .filter(|&height| height <= max_height)
     }
 
     /// Lay out the whole text of the mini-window to measure it, and keep the
@@ -10022,6 +10099,8 @@ impl LayoutEngine {
             scope,
             neovm_core::window::WindowLayoutQueryScope::TextExtentGeometry { .. }
         );
+        let measures_prompt =
+            text_extent && measures_whole_prompt(evaluator, frame_id, window_id, scope);
         let (query, mut collections, lifetime, pending_survived) = {
             let mut pass = 0usize;
             loop {
@@ -10073,7 +10152,9 @@ impl LayoutEngine {
                 // `query_cache` unless they ask for it, and `TextExtent` is never
                 // cached either. Skip `collection_reads::capture_normalized` so these
                 // walks do not record every property cons read.
-                let skip_collection_capture = (text_extent && !caches_text_extent_prefix)
+                let skip_collection_capture = (text_extent
+                    && !caches_text_extent_prefix
+                    && !measures_prompt)
                     || matches!(
                         scope,
                         neovm_core::window::WindowLayoutQueryScope::RowsUntil { .. }
@@ -10277,6 +10358,10 @@ impl LayoutEngine {
             let _ = report;
         }
         let query_translation_proof = std::mem::take(&mut self.query_translation_proof);
+        let accessible_height = self
+            .mini_preparation_height
+            .take()
+            .filter(|_| measures_prompt);
         if !pending_survived {
             if certified_rows {
                 if let Some(candidate) = candidate {
@@ -10284,7 +10369,7 @@ impl LayoutEngine {
                     // epoch/source/read-set revalidation and native insertion.
                     self.query_cache.remember_certified(evaluator, candidate);
                 }
-            } else if (!text_extent || caches_text_extent_prefix)
+            } else if (!text_extent || caches_text_extent_prefix || measures_prompt)
                 && self.query_body_cache_state == QueryBodyCacheState::Produced
                 && let Some(collections) = collections
             {
@@ -10298,6 +10383,7 @@ impl LayoutEngine {
                     query_translation_proof,
                     self.query_row_coverage,
                     self.query_target_prefix_policy,
+                    accessible_height,
                 );
             }
         }

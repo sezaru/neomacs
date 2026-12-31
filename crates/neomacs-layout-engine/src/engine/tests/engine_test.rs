@@ -204,6 +204,8 @@ mod kept_rows_test;
 mod layout_validity;
 #[path = "lazy_text_hit_test.rs"]
 mod lazy_text_hit_test;
+#[path = "measured_prompt_test.rs"]
+mod measured_prompt_test;
 #[path = "mini_window_still_test.rs"]
 mod mini_window_still_test;
 #[path = "mode_line_gate_engine_test.rs"]
