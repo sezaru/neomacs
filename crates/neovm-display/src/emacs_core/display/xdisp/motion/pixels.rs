@@ -1,6 +1,7 @@
 //! Pixel extents preceding a source anchor, measured by redisplay's row walk.
 
 use super::*;
+use crate::window::DisplayRowEndSource;
 use std::num::NonZeroUsize;
 
 pub(crate) struct BackwardPixelExtent {
@@ -80,11 +81,16 @@ pub(crate) fn backward_extent(
         if let Some(anchor) = anchor {
             let goal = rows[anchor].y.saturating_add(offset);
             if goal >= rows[0].y || start == accessible.start_lisp() {
-                let target = rows
+                let mut target = rows
                     .slice(..=anchor)
                     .iter()
                     .rposition(|row| row.y <= goal)
                     .unwrap_or(0);
+                // A window can't start between the lines of an overlay or
+                // display string: it shows such a string from its first line.
+                while target > 0 && starts_inside_string(&rows[target - 1], &rows[target]) {
+                    target -= 1;
+                }
                 return Ok(Some(BackwardPixelExtent {
                     start: rows[target].start_buffer_pos.expect("source row"),
                     height: rows[anchor].y.saturating_sub(rows[target].y),
@@ -142,4 +148,11 @@ pub(crate) fn backward_extent(
                 )
             })?;
     }
+}
+
+fn starts_inside_string(previous: &DisplayRowSnapshot, row: &DisplayRowSnapshot) -> bool {
+    !matches!(
+        previous.end_source,
+        DisplayRowEndSource::Buffer | DisplayRowEndSource::BufferNewline
+    ) && previous.end_buffer_pos >= row.start_buffer_pos
 }

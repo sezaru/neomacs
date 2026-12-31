@@ -1614,6 +1614,49 @@ fn backward_pixel_measurement_uses_the_offscreen_rows_actual_height() {
 }
 
 #[test]
+fn backward_pixel_measurement_takes_multi_line_strings_whole() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    eval.buffer_manager_mut()
+        .get_mut(buffer)
+        .unwrap()
+        .insert(&"row\n".repeat(8));
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("pixel-strings", 400, 320, buffer);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .unwrap()
+        .window_system = Some(Value::symbol("neomacs"));
+    eval.eval_str(
+        r#"(progn
+             (overlay-put (make-overlay 5 5) 'before-string "head\n")
+             (overlay-put (make-overlay 13 16) 'display "one\ntwo\nthree")
+             (overlay-put (make-overlay 24 24) 'after-string "\nabc\ndef")
+             (goto-char 33)
+             (set-window-start nil 33 t))"#,
+    )
+    .unwrap();
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let result = eval
+        .eval_str(
+            "(mapcar (lambda (from) (cdr (window-text-pixel-size nil (cons from -1) from nil nil nil t))) '(29 25 21 17 13 9 5))",
+        )
+        .unwrap();
+    assert_eq!(
+        neovm_core::emacs_core::print::print_value(&result),
+        "((16 25) (48 21) (16 17) (48 13) (16 9) (32 5) (16 1))"
+    );
+}
+
+#[test]
 fn backward_pixel_measurement_walks_once_across_folded_sections() {
     use std::{cell::RefCell, rc::Rc};
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
