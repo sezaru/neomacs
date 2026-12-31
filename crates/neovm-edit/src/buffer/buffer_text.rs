@@ -3831,6 +3831,7 @@ impl BufferText {
         // the syntax tick, "around" can reach before the range, whereas the
         // fused boundary itself lies inside `[range.start(), range.end()]`.
         self.mutate_text_props(CharPos0::ZERO, range, |props| {
+            props.absorb_property_free_insertion(range);
             props.merge_adjacent_equal_properties_around_char_range(range)
         });
     }

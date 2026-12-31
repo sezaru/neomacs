@@ -3960,3 +3960,52 @@ mod gnu_overlay_seams;
 
 #[cfg(test)]
 mod empty_narrowing;
+
+/// Typing beside text without properties extends its interval. Expected
+/// partitions are those of GNU Emacs.
+#[test]
+fn typed_text_joins_the_property_free_interval_beside_it() {
+    crate::test_utils::init_test_tracing();
+    for (form, expected) in [
+        (
+            r#"(insert "aa" (propertize "BB" 'face 'bold)) (goto-char 1) (type 2)"#,
+            "((0 4 nil) (4 6 (face bold)))",
+        ),
+        (
+            r#"(insert "aa" (propertize "BB" 'face 'bold)) (goto-char 3) (type 2)"#,
+            "((0 4 nil) (4 6 (face bold)))",
+        ),
+        (
+            r#"(insert (propertize "BB" 'face 'bold 'rear-nonsticky t) "aa") (goto-char 3) (type 2)"#,
+            "((0 2 (face bold rear-nonsticky t)) (2 6 nil))",
+        ),
+        (
+            r#"(insert (propertize "BB" 'face 'bold 'rear-nonsticky t)) (goto-char 3) (type 3)"#,
+            "((0 2 (face bold rear-nonsticky t)) (2 5 nil))",
+        ),
+        (
+            r#"(insert (propertize "BB" 'face 'bold) "aa") (goto-char 1) (type 2)"#,
+            "((0 2 nil) (2 4 (face bold)) (4 6 nil))",
+        ),
+        (
+            r#"(insert (propertize "BB" 'face 'bold)) (insert "aa") (insert "cc") (goto-char 5) (type 2)"#,
+            "((0 2 (face bold)) (2 6 nil) (6 8 nil))",
+        ),
+        (
+            r#"(insert (propertize "BB" 'face 'bold 'rear-nonsticky t)) (insert "aa") (insert "cc") (goto-char 3) (type 2)"#,
+            "((0 2 (face bold rear-nonsticky t)) (2 6 nil) (6 8 nil))",
+        ),
+    ] {
+        assert_eq!(
+            crate::test_utils::runtime_startup_eval_one(&format!(
+                r#"(progn
+                     (defun type (n)
+                       (dotimes (_ n)
+                         (let ((last-command-event ?x)) (self-insert-command 1))))
+                     (with-temp-buffer {form} (object-intervals (current-buffer))))"#
+            )),
+            format!("OK {expected}"),
+            "{form}"
+        );
+    }
+}

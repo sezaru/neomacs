@@ -2869,6 +2869,31 @@ fn merge_leaves_property_free_neighbours_apart() {
     );
 }
 
+#[test]
+fn property_free_insertion_joins_one_property_free_neighbour() {
+    for (at, expected) in [
+        (0, vec![3, 10, 20, 10]),
+        (10, vec![10, 23, 10]),
+        (15, vec![10, 23, 10]),
+        (30, vec![10, 23, 10]),
+        (40, vec![10, 20, 10, 3]),
+    ] {
+        let mut table = TextPropertyTable::new();
+        set_chars(&mut table, 0, 10, bold_plist());
+        clear_chars(&mut table, 10, 30);
+        set_chars(&mut table, 30, 40, italic_plist());
+        table.adjust_for_insert_at_char_pos(CharPos0::new(at), CharLen::new(3));
+        table.absorb_property_free_insertion(char_range(at, at + 3));
+        table.assert_tree_invariants_for_test();
+        let lengths: Vec<_> = table
+            .object_interval_runs_for_char_len(CharLen::new(43))
+            .iter()
+            .map(|run| run.end().get() - run.start().get())
+            .collect();
+        assert_eq!(lengths, expected, "insertion at {at}");
+    }
+}
+
 /// The point of the rewrite: merging at one boundary of a large partition
 /// must not touch the rest of the tree.  The reference rebuilt every node.
 #[test]

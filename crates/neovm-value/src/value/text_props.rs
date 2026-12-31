@@ -3924,6 +3924,32 @@ impl IntervalTree {
         merged_any
     }
 
+    /// Let the property-free text just inserted at `range` belong to the
+    /// property-free interval before it, or else to the one after it.
+    fn absorb_property_free_insertion(&mut self, range: CharRange) -> bool {
+        if self.root.is_none() || range.is_empty() {
+            return false;
+        }
+        let Some((start, inserted)) = self.find_id(range.start()) else {
+            return false;
+        };
+        if start != range.start()
+            || self.node_len(inserted) != range.len()
+            || !self.nodes[inserted].is_empty_plist()
+        {
+            return false;
+        }
+        let property_free = |id: &IntervalId| self.nodes[*id].is_empty_plist();
+        if let Some(previous) = self.prev_id(inserted).filter(property_free) {
+            self.merge_into_predecessor(previous, inserted);
+        } else if let Some(next) = self.next_id(inserted).filter(property_free) {
+            self.merge_into_predecessor(inserted, next);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// The merge condition: a non-nil left plist `eq`-equal to the right one.
     /// Two property-free neighbours are deliberately left apart (the
     /// partition shape is preserved, as `normalize_runs_preserving_shape`
@@ -9452,6 +9478,15 @@ impl TextPropertyTable {
 
     pub fn merge_adjacent_equal_properties_around_char_range(&mut self, range: CharRange) {
         self.merge_adjacent_equal_properties_around(range);
+    }
+
+    /// Text typed next to property-free text extends that interval, as GNU
+    /// `adjust_intervals_for_insertion` does when nothing is inherited.
+    pub fn absorb_property_free_insertion(&mut self, range: CharRange) {
+        self.bump_mutation_tick();
+        if self.intervals.absorb_property_free_insertion(range) {
+            self.intervals.compact_if_sparse();
+        }
     }
 
     /// Fuse adjacent intervals with `eq`-equal, non-nil plists whose shared
