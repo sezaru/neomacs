@@ -2641,7 +2641,7 @@ pub(crate) fn builtin_file_selinux_context(eval: &mut Context, args: &[Value]) -
         return Ok(result);
     }
     expect_args("file-selinux-context", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
+    let filename = expect_lisp_filename_string_strict(&args[0])?;
     let _filename = resolve_filename_lisp_for_eval(eval, &filename);
     Ok(Value::list(vec![
         Value::NIL,
@@ -2684,7 +2684,7 @@ pub(crate) fn builtin_file_system_info(eval: &mut Context, args: &[Value]) -> Ev
         return Ok(result);
     }
     expect_args("file-system-info", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
+    let filename = expect_lisp_filename_string_strict(&args[0])?;
     let filename = resolve_filename_lisp_for_eval(eval, &filename);
     let (total, free, avail) = match file_system_info_path(&encode_file_path(eval, &filename)?) {
         Ok(info) => info,
@@ -2781,8 +2781,10 @@ pub(crate) fn builtin_file_name_case_insensitive_p(
 #[doc(hidden)]
 pub(crate) fn builtin_file_newer_than_file_p(eval: &mut Context, args: &[Value]) -> EvalResult {
     expect_args("file-newer-than-file-p", &args, 2)?;
-    let file1 = expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_string_strict(&args[0])?);
-    let file2 = expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_string_strict(&args[1])?);
+    let file1 =
+        expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_filename_string_strict(&args[0])?);
+    let file2 =
+        expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_filename_string_strict(&args[1])?);
     if let Some(result) = maybe_dispatch_resolved_file_handler(
         eval,
         "file-newer-than-file-p",
@@ -3235,7 +3237,7 @@ pub(crate) fn builtin_delete_file_internal(eval: &mut Context, args: &[Value]) -
         return Ok(result);
     }
     expect_args("delete-file-internal", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
+    let filename = expect_lisp_filename_string_strict(&args[0])?;
     let resolved = resolve_filename_lisp_for_eval(eval, &filename);
     delete_file_compat_path(
         &encode_file_path(eval, &resolved)?,
@@ -3249,7 +3251,7 @@ pub(crate) fn builtin_delete_file_internal(eval: &mut Context, args: &[Value]) -
 #[doc(hidden)]
 pub(crate) fn builtin_delete_directory_internal(eval: &mut Context, args: &[Value]) -> EvalResult {
     expect_args("delete-directory-internal", &args, 1)?;
-    let directory = expect_lisp_string_strict(&args[0])?;
+    let directory = expect_lisp_filename_string_strict(&args[0])?;
     let resolved = lisp_directory_file_name(&resolve_filename_lisp_for_eval(eval, &directory));
     fs::remove_dir(encode_file_path(eval, &resolved)?).map_err(|err| {
         signal_file_action_error_value(err, "Removing directory", Value::heap_string(resolved))
@@ -3829,7 +3831,7 @@ pub(crate) fn builtin_make_directory_internal(eval: &mut Context, args: &[Value]
         return Ok(result);
     }
     expect_args("make-directory-internal", &args, 1)?;
-    let dir = expect_lisp_string_strict(&args[0])?;
+    let dir = expect_lisp_filename_string_strict(&args[0])?;
     let resolved = resolve_filename_lisp_for_eval(eval, &dir);
     let path = encode_file_path(eval, &resolved)?;
     // GNU passes `0777 & ~auto_saving_dir_umask` to mkdir; the umask is
