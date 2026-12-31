@@ -3278,7 +3278,8 @@ pub fn builtin_preceding_char<H: crate::emacs_core::edit_host::EditHost>(
 
 /// GNU `cons_to_unsigned` (`src/data.c:2932-2981`), backing `CONS_TO_INTEGER`
 /// for unsigned OS IDs such as `gid_t`.
-fn cons_to_unsigned(value: Value, max: u64) -> Result<u64, Flow> {
+#[doc(hidden)]
+pub fn cons_to_unsigned(value: Value, max: u64) -> Result<u64, Flow> {
     let mut valid = false;
     let mut val = 0u64;
 

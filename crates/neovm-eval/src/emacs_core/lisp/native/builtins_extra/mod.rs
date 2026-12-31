@@ -640,16 +640,10 @@ pub(crate) fn builtin_zerop(args: &[Value]) -> EvalResult {
 // Misc operations
 // ---------------------------------------------------------------------------
 
+/// GNU `CONS_TO_INTEGER` for a `uid_t`.
 fn expect_uid_arg(val: &Value) -> Result<i64, Flow> {
-    match val.kind() {
-        ValueKind::Fixnum(uid) if uid >= 0 => Ok(uid),
-        _ => Err(signal(
-            "error",
-            vec![Value::string(
-                "Not an in-range integer, integral float, or cons of integers",
-            )],
-        )),
-    }
+    neovm_edit::emacs_core::editfns::cons_to_unsigned(*val, u64::from(u32::MAX))
+        .map(|uid| uid as i64)
 }
 
 /// `(user-login-name &optional UID)` -> string or nil.
@@ -697,16 +691,10 @@ pub fn builtin_user_full_name(ctx: &mut super::eval::Context, args: &[Value]) ->
         }
 
         return Ok(match target.kind() {
-            ValueKind::Fixnum(uid) => {
-                if uid < 0 {
-                    return Err(signal(
-                        "error",
-                        vec![Value::string(
-                            "Not an in-range integer, integral float, or cons of integers",
-                        )],
-                    ));
-                }
-                lookup_full_name_by_uid(uid)
+            ValueKind::Fixnum(_)
+            | ValueKind::Float
+            | ValueKind::Veclike(neovm_value::value::VecLikeType::Bignum) => {
+                lookup_full_name_by_uid(expect_uid_arg(target)?)
                     .map(Value::string)
                     .unwrap_or(Value::NIL)
             }
@@ -722,9 +710,7 @@ pub fn builtin_user_full_name(ctx: &mut super::eval::Context, args: &[Value]) ->
             _ => {
                 return Err(signal(
                     "error",
-                    vec![Value::string(
-                        "Not an in-range integer, integral float, or cons of integers",
-                    )],
+                    vec![Value::string("Invalid UID specification")],
                 ));
             }
         });
