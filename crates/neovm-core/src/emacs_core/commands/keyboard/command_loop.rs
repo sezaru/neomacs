@@ -1137,6 +1137,12 @@ impl CommandLoopHost for Context {
         {
             self.safe_run_hook_maybe_narrowed(CommandLoopHook::PostCommand.id())?;
 
+            // GNU `keyboard.c:1342-1345`: the message of a command that ended
+            // in an error gets an echo area of its own size as well.
+            if self.current_message().is_some() && self.active_minibuffer_window_id().is_none() {
+                self.echo_area_resize_exact_pending = true;
+            }
+
             if self
                 .eval_symbol_by_id(CommandLoopSymbol::DelayedWarningsList.id())
                 .unwrap_or(Value::NIL)

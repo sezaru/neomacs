@@ -4,6 +4,7 @@ use crate::emacs_core::eval::Context;
 use crate::emacs_core::eval::command_loop::CommandLoopSymbol;
 use crate::emacs_core::keyboard::CommandLoopHost;
 use crate::window::DisplayFrameManagerExt;
+use neovm_value::heap_types::LispString;
 use neovm_value::intern::{intern_calls, reset_intern_calls};
 use neovm_value::value::Value;
 use strum::IntoEnumIterator;
@@ -76,6 +77,18 @@ fn fixed_command_prologue_keeps_local_reset_and_hook_order() {
         ),
         "(nil nil nil (nil nil nil) ttykey-k4-hook-command ttykey-k4-hook-real ttykey-k4-hook-real t)"
     );
+}
+
+/// In Emacs 31 an echo area of two lines is one line high again as soon as a
+/// key signals an error whose message fits in one.
+#[test]
+fn the_message_of_a_failed_command_gets_an_echo_area_of_its_size() {
+    let mut ctx = context();
+    ctx.command_loop_1_entry_prologue().expect("entry prologue");
+    assert!(!ctx.echo_area_resize_exact_pending);
+    ctx.set_current_message(Some(LispString::from_utf8("Buffer is read-only")));
+    ctx.command_loop_1_entry_prologue().expect("entry prologue");
+    assert!(ctx.echo_area_resize_exact_pending);
 }
 
 #[test]
