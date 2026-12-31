@@ -1151,11 +1151,12 @@ impl CapturedCursorInfo {
         face: &neomacs_display_protocol::face::Face,
         placement: CapturedCursorPlacement,
     ) -> Self {
+        let (height, ascent) = cursor_glyph_extent(glyph);
         Self::from_visual_state(
             CapturedCursorVisualState {
                 face_width: glyph.pixel_width.max(1.0),
-                face_height: glyph.pixel_height.max(1.0),
-                face_ascent: glyph.pixel_ascent.max(1.0),
+                face_height: height.max(1.0),
+                face_ascent: ascent.max(1.0),
                 foreground: face.foreground,
                 background: face.background,
             },
@@ -1707,7 +1708,23 @@ pub(crate) fn cursor_style_for_visual(spec: &VisualCursorSpec) -> Option<CursorS
     CursorStyle::from_kind(spec.cursor_kind, spec.cursor_bar_width)
 }
 
+/// Height and ascent of what a cursor on `glyph` covers. A raised or lowered
+/// glyph reaches from the baseline to where it stands
+/// (GNU `take_vertical_position_into_account`).
+pub(crate) fn cursor_glyph_extent(glyph: &Glyph) -> (f32, f32) {
+    let offset = glyph.vertical_offset_px;
+    (
+        glyph.pixel_height + offset.abs(),
+        glyph.pixel_ascent + (-offset).max(0.0),
+    )
+}
+
+/// Top, height and ascent of a cursor in its row. A bar stands on the whole
+/// row, a filled box ends below its glyph (GNU `get_glyph_string_clip_rects`),
+/// a hollow one also begins at the top of the row (`get_phys_cursor_geometry`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_cursor_vertical_metrics(
+    style: CursorStyle,
     cursor_y: f32,
     face_h: f32,
     face_ascent: f32,
@@ -1717,6 +1734,27 @@ pub(crate) fn resolve_cursor_vertical_metrics(
     ends_at_visible_eob: bool,
 ) -> (f32, f32, f32) {
     let row_height = row_height.max(1.0);
+    match style {
+        CursorStyle::Hollow => {}
+        CursorStyle::Bar(_) | CursorStyle::Hbar(_) => {
+            return (cursor_y, row_height, row_ascent.clamp(0.0, row_height));
+        }
+        CursorStyle::FilledBox => {
+            let row_ascent = row_ascent.clamp(0.0, row_height);
+            let height = face_h.max(default_line_height).max(1.0);
+            if height >= row_height {
+                return (cursor_y, row_height, row_ascent);
+            }
+            let glyph_descent = (face_h - face_ascent).max(0.0);
+            let top = (row_ascent + glyph_descent - height).clamp(0.0, row_height - 1.0);
+            let height = height.min(row_height - top);
+            return (
+                cursor_y + top,
+                height,
+                (row_ascent - top).clamp(0.0, height),
+            );
+        }
+    }
     let glyph_ascent = face_ascent.max(0.0).min(face_h.max(1.0));
     let glyph_descent = (face_h - glyph_ascent).max(0.0);
     let mut y = cursor_y;
@@ -1772,22 +1810,16 @@ pub(crate) fn resolve_cursor_geometry(
         x_stretch_cursor,
         fallback_char_width,
     );
-    let (y, height, ascent) = match style {
-        // A box fits its glyph, a bar stands on the whole row.
-        CursorStyle::Bar(_) | CursorStyle::Hbar(_) => {
-            let height = source.row_height.max(1.0);
-            (source.y, height, source.row_ascent.clamp(0.0, height))
-        }
-        CursorStyle::FilledBox | CursorStyle::Hollow => resolve_cursor_vertical_metrics(
-            source.y,
-            source.face_height,
-            source.face_ascent,
-            source.row_height,
-            source.row_ascent,
-            source.default_line_height,
-            source.ends_at_visible_eob,
-        ),
-    };
+    let (y, height, ascent) = resolve_cursor_vertical_metrics(
+        style,
+        source.y,
+        source.face_height,
+        source.face_ascent,
+        source.row_height,
+        source.row_ascent,
+        source.default_line_height,
+        source.ends_at_visible_eob,
+    );
 
     let paint =
         ResolvedBoxCursorPaint::resolve_gnu(color, source.glyph_face, frame_cursor_foreground);
@@ -1904,8 +1936,7 @@ impl<'a> CapturedTextWindowCursorPublishContext<'a> {
                 )
                 .filter(|glyph| glyph.pixel_height > 0.0)
                 {
-                    cursor.face_h = glyph.pixel_height;
-                    cursor.face_ascent = glyph.pixel_ascent;
+                    (cursor.face_h, cursor.face_ascent) = cursor_glyph_extent(glyph);
                     let stretch = matches!(
                         glyph.glyph_type,
                         neomacs_display_protocol::glyph_matrix::GlyphType::Stretch { .. }
@@ -2029,6 +2060,7 @@ impl<'a> CapturedTextWindowCursorPublishContext<'a> {
                 ),
                 x: resolved_cursor.x,
                 y: resolved_cursor.y,
+                row_top: source.y,
                 width: resolved_cursor.width,
                 height: resolved_cursor.height,
                 ascent: resolved_cursor.ascent,

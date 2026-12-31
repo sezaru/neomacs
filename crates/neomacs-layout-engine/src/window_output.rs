@@ -878,6 +878,7 @@ pub(crate) struct TextWindowCursor {
     pub(crate) slots: TextWindowCursorSlots,
     pub(crate) x: f32,
     pub(crate) y: f32,
+    pub(crate) row_top: f32,
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) ascent: f32,
@@ -1056,6 +1057,7 @@ impl ResolvedTextWindowCursor {
         self.coordinates.display_col()
     }
 
+    /// Lisp reads the place and the ascent of the row, not of what is drawn.
     fn window_snapshot(self) -> WindowCursorSnapshot {
         WindowCursorSnapshot {
             kind: window_cursor_kind(self.captured.style),
@@ -1065,10 +1067,10 @@ impl ResolvedTextWindowCursor {
                 self.captured.text_area_left,
                 self.captured.grid_x_override,
             ),
-            y: (self.captured.y - self.captured.window_top).round() as i64,
+            y: (self.captured.row_top - self.captured.window_top).round() as i64,
             width: self.captured.width.round() as i64,
             height: self.captured.height.round() as i64,
-            ascent: self.captured.ascent.round() as i64,
+            ascent: (self.captured.y + self.captured.ascent - self.captured.row_top).round() as i64,
             row: self.coordinates.output_slot_id().row as i64,
             col: i64::from(self.coordinates.output_col()),
         }

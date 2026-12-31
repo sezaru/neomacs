@@ -307,6 +307,7 @@ enum FastPathCursorPlacement {
     /// the retained row's materialized glyph slots.
     Reconstructed {
         output_cursor: PhysCursor,
+        row_top: f32,
         char_width: f32,
     },
     /// A semantic display-string cursor retained with both coordinate
@@ -323,6 +324,7 @@ impl FastPathCursorPlacement {
         match self {
             Self::Reconstructed {
                 mut output_cursor,
+                row_top,
                 char_width,
             } => {
                 let coordinates = match output
@@ -353,12 +355,14 @@ impl FastPathCursorPlacement {
                 };
                 ResolvedFastPathCursorPlacement {
                     presented: output_cursor,
+                    row_top,
                     coordinates,
                     output_snapshot: None,
                 }
             }
             Self::Retained(retained) => ResolvedFastPathCursorPlacement {
                 presented: retained.presented().clone(),
+                row_top: retained.presented().y,
                 coordinates: retained.coordinates(),
                 output_snapshot: Some(retained.output_snapshot().clone()),
             },
@@ -372,6 +376,7 @@ impl FastPathCursorPlacement {
 /// prevents replay code from reassembling interchangeable raw slot IDs.
 struct ResolvedFastPathCursorPlacement {
     presented: PhysCursor,
+    row_top: f32,
     coordinates: ResolvedCursorCoordinatePair,
     output_snapshot: Option<WindowCursorSnapshot>,
 }
@@ -400,6 +405,7 @@ fn publish_fast_path_cursor(
             slots: TextWindowCursorSlots::resolved(cursor.coordinates),
             x: cursor.presented.x,
             y: cursor.presented.y,
+            row_top: cursor.row_top,
             width: cursor.presented.width,
             height: cursor.presented.height,
             ascent: cursor.presented.ascent,
@@ -458,7 +464,7 @@ fn retained_point_cursor_metrics(
         crate::display_cursor::CursorVisualColumnResolutionRequest::point_glyph(row, point)
     {
         if glyph.pixel_height > 0.0 {
-            return Some((glyph.pixel_height, glyph.pixel_ascent));
+            return Some(crate::display_cursor::cursor_glyph_extent(glyph));
         }
         if measurement.uses_concrete_font_geometry() {
             // Zero means unmeasured, not a zero-descent point font. Fresh
@@ -568,7 +574,7 @@ fn try_decorate_window_cursor(
     {
         return true;
     }
-    let (row_pixel_y, row_height, row_ascent, cursor_width) = match output
+    let (row_top, row_pixel_y, row_height, row_ascent, cursor_width) = match output
         .builder()
         .current_window_row(cursor_row)
     {
@@ -608,6 +614,7 @@ fn try_decorate_window_cursor(
                 return false;
             };
             let (y, height, ascent) = crate::display_cursor::resolve_cursor_vertical_metrics(
+                style,
                 row.pixel_y,
                 face_height,
                 face_ascent,
@@ -616,9 +623,15 @@ fn try_decorate_window_cursor(
                 default_height,
                 row.ends_at_zv,
             );
-            (y, height, ascent, width)
+            (row.pixel_y, y, height, ascent, width)
         }
-        None => (0.0, default_height, default_ascent, default_face_char_width),
+        None => (
+            0.0,
+            0.0,
+            default_height,
+            default_ascent,
+            default_face_char_width,
+        ),
     };
     let window_id_i64 = window_id as i64;
     let paint = replay_cursor_paint(output, cursor_row, point, params);
@@ -647,6 +660,7 @@ fn try_decorate_window_cursor(
         output_emitter,
         FastPathCursorPlacement::Reconstructed {
             output_cursor: cursor,
+            row_top: window_top + row_top,
             char_width: frame_char_width,
         },
         params,
@@ -1169,6 +1183,7 @@ impl BufferSourceOutputSetup {
             let mut cursor_height = geometry.char_height;
             let mut cursor_ascent = window_metrics.ascent();
             let mut cursor_row_pixel_y = 0.0_f32;
+            let mut cursor_row_top = 0.0_f32;
             // Body rows are in matrix (top-to-bottom) order; track the bottom
             // edge of the row above the cursor row.
             let mut prev_row_bottom: Option<f32> = None;
@@ -1188,6 +1203,7 @@ impl BufferSourceOutputSetup {
                     // `row_geometry`.
                     cursor_row_pixel_y =
                         prev_row_bottom.map_or(row.pixel_y, |bottom| row.pixel_y.max(bottom));
+                    cursor_row_top = cursor_row_pixel_y;
                     cursor_row_visible = !crate::display_cursor::is_cursor_vertically_clipped(
                         walk_setup.window_top + cursor_row_pixel_y,
                         row.height_px,
@@ -1204,7 +1220,8 @@ impl BufferSourceOutputSetup {
                         cursor_has_glyph = true;
                         cursor_stretch_like = matches!(glyph.glyph_type, GlyphType::Stretch { .. });
                     }
-                    if replay.retained_cursor.is_none() && cursor_style_for_window(params).is_some()
+                    if replay.retained_cursor.is_none()
+                        && let Some(style) = cursor_style_for_window(params)
                     {
                         let buffer_newline = buf_access
                             .byte_at(buf_access.charpos_to_bytepos(replay.new_point))
@@ -1220,6 +1237,7 @@ impl BufferSourceOutputSetup {
                         };
                         let (y, height, ascent) =
                             crate::display_cursor::resolve_cursor_vertical_metrics(
+                                style,
                                 cursor_row_pixel_y,
                                 face_height,
                                 face_ascent,
@@ -1379,6 +1397,7 @@ impl BufferSourceOutputSetup {
                     };
                     FastPathCursorPlacement::Reconstructed {
                         output_cursor: cursor,
+                        row_top: walk_setup.window_top + cursor_row_top,
                         char_width: geometry.char_width,
                     }
                 };

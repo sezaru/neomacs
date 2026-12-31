@@ -8127,16 +8127,19 @@ fn gui_cursor_follows_measured_glyphs_when_enabled_and_can_return_to_row_alignme
             if point == 18 {
                 // The row cursor can be shorter than the full row when the
                 // point glyph has a smaller descent than its neighbors.
-                let (_, aligned_height, _) = crate::display_cursor::resolve_cursor_vertical_metrics(
-                    row_y,
-                    glyph.pixel_height,
-                    glyph.pixel_ascent,
-                    row.height_px,
-                    row.ascent_px,
-                    state.char_height,
-                    row.ends_at_zv,
-                );
-                rectangles = Some(((cursor.y, cursor.height), (row_y, aligned_height)));
+                let (extent, ascent) = crate::display_cursor::cursor_glyph_extent(glyph);
+                let (aligned_y, aligned_height, _) =
+                    crate::display_cursor::resolve_cursor_vertical_metrics(
+                        neomacs_display_protocol::frame_glyphs::CursorStyle::FilledBox,
+                        row_y,
+                        extent,
+                        ascent,
+                        row.height_px,
+                        row.ascent_px,
+                        state.char_height,
+                        row.ends_at_zv,
+                    );
+                rectangles = Some(((cursor.y, cursor.height), (aligned_y, aligned_height)));
             }
         }
 

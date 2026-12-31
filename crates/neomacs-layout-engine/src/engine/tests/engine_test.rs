@@ -35002,8 +35002,17 @@ fn test_cursor_style_for_nonselected_no_cursor_is_none() {
 
 #[test]
 fn test_resolve_cursor_vertical_metrics_uses_row_metrics() {
-    let (y, height, ascent) =
-        resolve_cursor_vertical_metrics(20.0, 24.0, 18.0, 24.0, 14.0, 16.0, false);
+    use neomacs_display_protocol::frame_glyphs::CursorStyle;
+    let (y, height, ascent) = resolve_cursor_vertical_metrics(
+        CursorStyle::Hollow,
+        20.0,
+        24.0,
+        18.0,
+        24.0,
+        14.0,
+        16.0,
+        false,
+    );
 
     assert_eq!(y, 16.0);
     assert_eq!(height, 24.0);
@@ -35012,8 +35021,17 @@ fn test_resolve_cursor_vertical_metrics_uses_row_metrics() {
 
 #[test]
 fn test_resolve_cursor_vertical_metrics_preserves_eob_origin() {
-    let (y, height, ascent) =
-        resolve_cursor_vertical_metrics(20.0, 24.0, 18.0, 24.0, 14.0, 16.0, true);
+    use neomacs_display_protocol::frame_glyphs::CursorStyle;
+    let (y, height, ascent) = resolve_cursor_vertical_metrics(
+        CursorStyle::Hollow,
+        20.0,
+        24.0,
+        18.0,
+        24.0,
+        14.0,
+        16.0,
+        true,
+    );
 
     assert_eq!(y, 20.0);
     assert_eq!(height, 20.0);
@@ -35052,6 +35070,29 @@ fn a_bar_cursor_is_as_tall_as_its_row_and_a_box_as_its_glyph() {
     assert_eq!(extent(CursorStyle::Hbar(2.0)), (53.0, 82.0));
     assert_eq!(extent(CursorStyle::FilledBox), (53.0, 75.0));
     assert_eq!(extent(CursorStyle::Hollow), (53.0, 75.0));
+}
+
+/// The numbers are those of Emacs for a row with a glyph of twice the size, a
+/// row that is taller than its text, and a lowered glyph.
+#[test]
+fn a_box_cursor_ends_below_its_glyph() {
+    use crate::display_cursor::resolve_cursor_vertical_metrics;
+    use neomacs_display_protocol::frame_glyphs::CursorStyle::{FilledBox, Hollow};
+
+    for (style, glyph, row, expected) in [
+        (FilledBox, (22.0, 17.0), (8.0, 42.0, 33.0), (24.0, 22.0)),
+        (FilledBox, (11.0, 8.0), (8.0, 42.0, 33.0), (22.0, 22.0)),
+        (FilledBox, (42.0, 33.0), (8.0, 42.0, 33.0), (8.0, 42.0)),
+        (FilledBox, (22.0, 17.0), (165.0, 40.0, 35.0), (183.0, 22.0)),
+        (FilledBox, (33.0, 17.0), (98.0, 33.0, 17.0), (98.0, 33.0)),
+        (Hollow, (22.0, 17.0), (8.0, 42.0, 33.0), (8.0, 38.0)),
+    ] {
+        let (y, height, ascent) = resolve_cursor_vertical_metrics(
+            style, row.0, glyph.0, glyph.1, row.1, row.2, 22.0, false,
+        );
+        assert_eq!((y, height), expected, "{style:?} {glyph:?} {row:?}");
+        assert_eq!(y + ascent, row.0 + row.2, "the baseline stays");
+    }
 }
 
 /// Child-frame independence (Slice 4 characterization; guards the Slice 5
