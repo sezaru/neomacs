@@ -19,6 +19,7 @@ use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_fixnum};
 use neovm_value::value::ValueKind;
 use neovm_value::value::*;
+use std::borrow::Cow;
 
 // ---------------------------------------------------------------------------
 // Argument helpers
@@ -397,9 +398,9 @@ fn match_group_to_byte_range(
     ))
 }
 
-fn build_replacement_lisp_string(
+fn build_replacement_lisp_string<'a>(
     source: &neovm_value::heap_types::LispString,
-    newtext: &neovm_value::heap_types::LispString,
+    newtext: &'a neovm_value::heap_types::LispString,
     literal: bool,
     md: &super::regex::MatchData,
     // Which group `\&' stands for. GNU replaces the SUBEXP, so `\&' is the
@@ -409,11 +410,11 @@ fn build_replacement_lisp_string(
     subexp: usize,
     preserve_substitution_properties: bool,
     string_replacement: bool,
-) -> Result<neovm_value::heap_types::LispString, String> {
+) -> Result<Cow<'a, neovm_value::heap_types::LispString>, String> {
     const INVALID_BACKSLASH_MSG: &str = "Invalid use of `\\' in replacement text";
 
     if literal || !newtext.as_bytes().contains(&b'\\') {
-        return Ok(newtext.clone());
+        return Ok(Cow::Borrowed(newtext));
     }
 
     let mut pieces = Vec::new();
@@ -525,13 +526,11 @@ fn build_replacement_lisp_string(
         );
     }
 
-    if pieces.is_empty() {
-        Ok(empty_lisp_string(
-            source.is_multibyte() || newtext.is_multibyte(),
-        ))
+    Ok(Cow::Owned(if pieces.is_empty() {
+        empty_lisp_string(source.is_multibyte() || newtext.is_multibyte())
     } else {
-        Ok(concat_lisp_string_pieces(pieces))
-    }
+        concat_lisp_string_pieces(pieces)
+    }))
 }
 
 fn lisp_string_slice_for_replace_match(
@@ -624,18 +623,20 @@ fn replace_match_lisp_string_with_syntax_and_properties(
     let mut text = build_replacement_lisp_string(source, newtext, literal, md, subexp, true, true)?;
     if !fixedcase {
         let matched = if whole {
-            std::borrow::Cow::Borrowed(source)
+            Cow::Borrowed(source)
         } else {
-            std::borrow::Cow::Owned(
+            Cow::Owned(
                 source
                     .slice_no_properties(range.start(), range.end())
                     .expect("validated replace-match matched slice"),
             )
         };
-        (text, _) = in_case_of_match(text, &matched, true, buffer_case_context);
+        if let Some(cased) = in_case_of_match(&text, &matched, true, buffer_case_context) {
+            text = Cow::Owned(cased);
+        }
     }
     if whole && (text.is_multibyte() || !source.is_multibyte()) {
-        return Ok(text);
+        return Ok(text.into_owned());
     }
     if text.is_multibyte() == source.is_multibyte()
         && !text.has_intervals()
@@ -657,48 +658,42 @@ fn replace_match_lisp_string_with_syntax_and_properties(
     let after = source
         .slice(range.end(), source.byte_len())
         .expect("validated replace-match suffix slice");
-    Ok(concat_lisp_string_pieces(vec![before, text, after]))
+    Ok(concat_lisp_string_pieces(vec![
+        before,
+        text.into_owned(),
+        after,
+    ]))
 }
 
-/// `text` in the case of `matched`, and as it was if that changed it.
+/// `text` in the case of `matched`, if that changes it.
 fn in_case_of_match(
-    text: neovm_value::heap_types::LispString,
+    text: &neovm_value::heap_types::LispString,
     matched: &neovm_value::heap_types::LispString,
     string_replacement: bool,
     buffer_case_context: Option<(
         &dyn Fn(u32) -> bool,
         &crate::emacs_core::casetab::CaseTableOverride,
     )>,
-) -> (
-    neovm_value::heap_types::LispString,
-    Option<neovm_value::heap_types::LispString>,
-) {
+) -> Option<neovm_value::heap_types::LispString> {
     // Issue #131: case-preserve over the real Emacs char codes of the
     // matched/replacement LispStrings instead of round-tripping through the
     // PUA-sentinel storage form, so eight-bit bytes and PUA glyphs are not
     // confused.
     let cased = if let Some((is_word, casetab)) = buffer_case_context {
-        crate::emacs_core::casefiddle::replacement_in_case_of_match(
-            &text, matched, is_word, casetab,
-        )
+        crate::emacs_core::casefiddle::replacement_in_case_of_match(text, matched, is_word, casetab)
     } else {
-        let cased = crate::emacs_core::casefiddle::apply_replace_match_case_lisp(&text, matched);
+        let cased = crate::emacs_core::casefiddle::apply_replace_match_case_lisp(text, matched);
         (cased.as_bytes() != text.as_bytes()).then_some(cased)
-    };
-    let Some(cased) = cased else {
-        return (text, None);
-    };
-    let uncased = text.without_properties();
+    }?;
     // GNU changes the case of a buffer's text in place, but of a
     // multibyte string in a copy that has no text properties.
     let keeps_properties =
         cased.schars() == text.schars() && (!string_replacement || !text.is_multibyte());
-    let cased = if keeps_properties {
+    Some(if keeps_properties {
         cased.with_text_properties(text.intervals().to_owned_table())
     } else {
         cased
-    };
-    (cased, Some(uncased))
+    })
 }
 
 /// The buffer text all groups of `md` lie in, and the groups as positions in it.
@@ -768,9 +763,9 @@ pub fn compute_buffer_replacement_lisp_string(
     // takes the one of the buffer first.
     let multibyte = buf.get_multibyte();
     let newtext = if newtext.is_multibyte() == multibyte {
-        std::borrow::Cow::Borrowed(newtext)
+        Cow::Borrowed(newtext)
     } else {
-        std::borrow::Cow::Owned(neovm_edit::buffer::convert_lisp_string_for_buffer_mode(
+        Cow::Owned(neovm_edit::buffer::convert_lisp_string_for_buffer_mode(
             newtext, multibyte,
         ))
     };
@@ -784,12 +779,16 @@ pub fn compute_buffer_replacement_lisp_string(
             .ok_or_else(|| super::regex::REPLACE_MATCH_SUBEXP_MISSING.to_string())?;
         // Replacing into a BUFFER: `\?' is an invalid escape (search.c:2694).
         build_replacement_lisp_string(&source, &newtext, literal, &groups, subexp, false, false)?
+            .into_owned()
     };
     let mut uncased = None;
     if !fixedcase {
         let matched = buf.buffer_substring_lisp_string_no_properties_range(range);
         let case_context = Some((is_word, &buffer_case_override));
-        (text, uncased) = in_case_of_match(text, &matched, false, case_context);
+        if let Some(cased) = in_case_of_match(&text, &matched, false, case_context) {
+            uncased = Some(text.without_properties());
+            text = cased;
+        }
     }
 
     Ok(BufferReplacement {

@@ -1888,3 +1888,32 @@ fn set_match_data_takes_many_groups_and_checks_the_list() {
         )
     );
 }
+
+#[test]
+fn a_replacement_in_a_string_keeps_its_properties_and_takes_the_case() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            "(progn
+               (setq case-fold-search t)
+               (format \"%S\"
+                 (mapcar #'(lambda (c)
+                             (string-match (car c) (nth 1 c))
+                             (replace-match (nth 2 c) nil nil (nth 1 c)))
+                         (list '(\"é\" \"aéc\" \"z\") '(\"É\" \"aÉc\" \"z\")
+                               (list \"b\" (propertize \"abc\" 'face 'italic)
+                                     (propertize \"x\" 'face 'bold))
+                               (list \"B\" (propertize \"aBc\" 'face 'italic)
+                                     (propertize \"x\" 'face 'bold))))))",
+        )
+        .expect("replace-match");
+    assert_eq!(
+        result.as_utf8_str(),
+        Some(
+            "(\"azc\" \"aZc\" \
+             #(\"axc\" 0 1 (face italic) 1 2 (face bold) 2 3 (face italic)) \
+             #(\"aXc\" 0 1 (face italic) 1 2 (face bold) 2 3 (face italic)))"
+        )
+    );
+}
