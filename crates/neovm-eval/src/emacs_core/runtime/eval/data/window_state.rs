@@ -6787,8 +6787,10 @@ impl WindowDisplaySnapshot {
             if x < right {
                 return Some(last);
             }
+            // The walk stops behind what no position owns, as the ellipsis of
+            // hidden text.
             if x < point.x {
-                return Some(last);
+                return Some(point);
             }
             last = point;
         }

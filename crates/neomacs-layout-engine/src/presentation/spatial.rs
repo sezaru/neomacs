@@ -787,7 +787,9 @@ fn push_window_text_positions(
 /// Fill the source-position gaps that have no glyph rectangle of their own.
 ///
 /// Newlines and empty display rows do not produce glyphs, while the area after
-/// the last glyph on a row is still clickable.  These spans make the sealed
+/// the last glyph on a row is still clickable.  A gap inside a row, such as the
+/// ellipsis of hidden text, belongs to the text after it, where Emacs's walk
+/// stops.  These spans make the sealed
 /// presentation's hit map total over every visible body row.  Exact glyph
 /// positions are installed first and therefore win if a font's ink/advance
 /// geometry overlaps one of these fallback spans.
@@ -846,18 +848,12 @@ fn push_one_row_fallback_positions(
     }
 
     let mut covered_right = body_left;
-    let mut preceding = None;
+    let mut preceding: Option<&neovm_core::window::DisplayPointSnapshot> = None;
     for point in row_points {
         let point_left = (text_body.x + point.x as f32).clamp(body_left, body_right);
         let point_right =
             (text_body.x + point.x as f32 + point.width.max(1) as f32).clamp(body_left, body_right);
         if point_left > covered_right {
-            let (buffer_position, column) = preceding.map_or(
-                (point.buffer_pos.as_i64(), point.col),
-                |previous: &neovm_core::window::DisplayPointSnapshot| {
-                    (previous.buffer_pos.as_i64(), previous.col)
-                },
-            );
             push_text_position_span(
                 positions,
                 window,
@@ -865,9 +861,9 @@ fn push_one_row_fallback_positions(
                 top,
                 point_left - covered_right,
                 bottom - top,
-                buffer_position,
+                point.buffer_pos.as_i64(),
                 body_row,
-                column,
+                point.col,
                 #[cfg(any(test, feature = "redisplay-test-policy"))]
                 snapshot.posn_object_extent_mode(),
             )?;

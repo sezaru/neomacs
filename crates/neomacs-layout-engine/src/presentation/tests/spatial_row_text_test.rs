@@ -258,3 +258,76 @@ fn row_sources_allow_concurrent_queries_without_frame_materialization() {
     }
     assert!(deferred.text_deferred());
 }
+
+#[test]
+fn an_ellipsis_belongs_to_the_text_after_what_it_hides() {
+    // "* one", its hidden body in "...", and the newline after that.
+    let points: Vec<_> = (1..=5)
+        .chain([20])
+        .map(|pos| {
+            let column = if pos == 20 { 8 } else { pos - 1 };
+            DisplayPointSnapshot {
+                col: column,
+                ..point(pos, 0, column * 10, 10, 20)
+            }
+        })
+        .collect();
+    let snapshot = WindowDisplaySnapshot {
+        point_rows: Some(DisplayPointRows::from_points(points)),
+        rows: vec![DisplayRowSnapshot {
+            height: 20,
+            start_buffer_pos: Some(LispCharPos1::ONE),
+            end_buffer_pos: Some(LispCharPos1::new(20)),
+            ..DisplayRowSnapshot::default()
+        }],
+        body_rows: vec![PresentedBodyRowSnapshot {
+            output_row: 0,
+            body_row: 0,
+            body_y: 0,
+        }],
+        ..WindowDisplaySnapshot::default()
+    };
+    let source = RowWindowText::new(
+        DisplayWindowId::new(1),
+        Arc::new(snapshot.clone()),
+        Rect::new(0.0, 0.0, 400.0, 100.0),
+    )
+    .unwrap()
+    .unwrap();
+    // The position, the actual column and the distance from the glyph in Emacs.
+    for (x, expected) in [
+        (44, (5, 4, 4)),
+        (52, (20, 5, 2)),
+        (69, (20, 6, 9)),
+        (72, (20, 7, 2)),
+        (82, (20, 8, 2)),
+        (93, (20, 9, 13)),
+    ] {
+        let hit = source.hit(x as f32, 10.0).unwrap().unwrap();
+        assert_eq!(hit.buffer_position(), expected.0, "x={x}");
+        let at = neovm_core::window::WindowPart::Text
+            .text_area_coordinate(x, 10, 0)
+            .unwrap();
+        let point = snapshot.point_at_coords(at).unwrap();
+        let clicked = snapshot.clicked_text(&point, (x, 10), 10, false);
+        assert_eq!(
+            (point.buffer_pos.as_i64(), clicked.col, clicked.dx),
+            expected,
+            "x={x}"
+        );
+    }
+}
+
+#[test]
+fn a_click_on_a_line_number_is_left_of_the_first_character() {
+    let first = DisplayPointSnapshot {
+        col: 4,
+        ..point(11, 3, 40, 10, 20)
+    };
+    let snapshot = WindowDisplaySnapshot {
+        point_rows: Some(DisplayPointRows::from_points(vec![first.clone()])),
+        ..WindowDisplaySnapshot::default()
+    };
+    let clicked = snapshot.clicked_text(&first, (25, 40), 10, false);
+    assert_eq!((clicked.col, clicked.dx, clicked.dy), (4, -15, 10));
+}

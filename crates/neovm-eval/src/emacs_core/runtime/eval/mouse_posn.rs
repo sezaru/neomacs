@@ -517,14 +517,27 @@ impl WindowDisplaySnapshot {
             )
             && x >= point.x
             && x < point.x.saturating_add(point.width.max(1));
+        let dx = x.saturating_sub(point.x);
+        // Between two elements is a glyph without a position, such as a dot of
+        // an ellipsis. The line number in front of a row is not walked over.
+        if dx < 0
+            && (0..point.height.max(1)).contains(&dy)
+            && self
+                .iter_row_points(point.row)
+                .any(|before| before.role.is_hit_testable() && before.x < x)
+        {
+            let column_width = column_width.max(1);
+            return ClickedText {
+                col: point.col.saturating_add(dx.div_euclid(column_width)).max(0),
+                row,
+                dx: dx.rem_euclid(column_width),
+                dy,
+            };
+        }
         ClickedText {
             col: point.column_for_click(x, column_width),
             row,
-            dx: if inside_cells {
-                0
-            } else {
-                x.saturating_sub(point.x)
-            },
+            dx: if inside_cells { 0 } else { dx },
             dy,
         }
     }
