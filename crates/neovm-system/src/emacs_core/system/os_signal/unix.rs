@@ -302,6 +302,7 @@ impl AsyncSignalScope {
         {
             neovm_eval::emacs_core::eval::ASYNC_ATTENTION
                 .raise(neovm_eval::emacs_core::eval::AsyncSource::TerminationSignal);
+            super::rescue::watch_for_end();
         }
         self.set_pending_signals();
         self.wake();
@@ -378,6 +379,11 @@ extern "C" fn deliver_user_signal(sig: libc::c_int) {
     let saved_errno = platform::save_errno();
 
     if is_fatal_signal(sig) {
+        if super::rescue::editor_hangs_here()
+            && let Some(sig) = pending_termination()
+        {
+            end_hanging_editor(sig);
+        }
         let scope = AsyncSignalScope(std::marker::PhantomData);
         scope.request_termination(sig);
     } else if let Some(signal) = HandledSignal::from_raw(sig) {
@@ -822,6 +828,22 @@ unsafe extern "C" fn deliver_fatal_fault(
     }
 }
 
+/// Emacs saves and ends in the handler of such a signal.  Here that is left to
+/// the editor, unless it does not come to it.
+fn end_hanging_editor(sig: libc::c_int) -> ! {
+    super::rescue::save_before_death(|| {});
+    write_all_raw(
+        libc::STDERR_FILENO,
+        b"The editor did not react to a request to end; its place:\n",
+    );
+    // SAFETY: as at the end of a fault.
+    unsafe {
+        capture_fault_backtrace();
+        write_fault_backtrace();
+        raise_fault_now(sig)
+    }
+}
+
 pub(super) fn write_fatal_abort_diagnostic() {
     // SAFETY: `write_fatal_error_line` performs only `tcgetpgrp`, `getpgrp`,
     // and raw `write(STDERR_FILENO, ...)` syscalls.
@@ -942,7 +964,12 @@ fn take_termination_signal_with_hooks(
 }
 
 pub(super) fn has_pending_termination() -> bool {
-    TERMINATION_SIGNAL.load(Ordering::SeqCst) > 0
+    pending_termination().is_some()
+}
+
+/// The request to end that the editor has not noticed yet.
+pub(super) fn pending_termination() -> Option<libc::c_int> {
+    Some(TERMINATION_SIGNAL.load(Ordering::SeqCst)).filter(|sig| *sig > 0)
 }
 
 pub(super) fn poll_termination_for_leaf() -> bool {
@@ -994,6 +1021,11 @@ pub mod test_support {
 
     pub fn deliver_user_signal(sig: libc::c_int) {
         super::deliver_user_signal(sig);
+    }
+
+    /// How long to wait between two looks at an editor that should end.
+    pub fn look_every(milliseconds: i32) {
+        super::super::rescue::look_every(milliseconds);
     }
 
     /// Address of the real C signal handler, for the sigaction assertion.

@@ -139,6 +139,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 mod platform;
 #[cfg(unix)]
 mod rescue;
+#[cfg(unix)]
+#[doc(hidden)]
+pub use rescue::FileBeingWritten;
 
 std::cfg_select! {
     unix => {

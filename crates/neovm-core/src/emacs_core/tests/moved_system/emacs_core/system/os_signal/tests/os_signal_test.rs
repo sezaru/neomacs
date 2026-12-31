@@ -1881,13 +1881,16 @@ fn p2b_r12_l3_child_signal_wake_active_detects_overwritten_sigchld() {
     );
 }
 
+/// Where a test that was started again finds its files.
+#[cfg(unix)]
+const DEATH_DIRECTORY: &str = "NEOMACS_TEST_DEATH_DIRECTORY";
+
 /// Start this test again in a process of its own, which `die` ends.
 #[cfg(unix)]
 fn texts_after_death(test: &str, die: fn()) -> (i32, tempfile::TempDir) {
     use std::os::unix::process::ExitStatusExt;
 
-    const DIRECTORY: &str = "NEOMACS_TEST_DEATH_DIRECTORY";
-    if let Some(directory) = std::env::var_os(DIRECTORY) {
+    if let Some(directory) = std::env::var_os(DEATH_DIRECTORY) {
         let mut editor = crate::test_utils::runtime_startup_context();
         editor.set_variable(
             "default-directory",
@@ -1917,10 +1920,11 @@ fn texts_after_death(test: &str, die: fn()) -> (i32, tempfile::TempDir) {
         unreachable!("the process has to end");
     }
     let directory = tempfile::tempdir().expect("tempdir");
-    let (_, module) = module_path!().split_once("::").expect("a module");
+    // The outer modules have other names in the list of tests.
+    let module = module_path!().rsplit("::").next().expect("a module");
     let status = std::process::Command::new(std::env::current_exe().expect("this program"))
-        .args(["--exact", "--nocapture", &format!("{module}::{test}")])
-        .env(DIRECTORY, directory.path())
+        .args(["--nocapture", &format!("{module}::{test}")])
+        .env(DEATH_DIRECTORY, directory.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -1991,9 +1995,71 @@ fn an_abort_saves_the_texts() {
 #[cfg(unix)]
 #[test]
 fn a_fault_of_another_thread_saves_the_texts() {
-    let (signal, directory) = texts_after_death("a_fault_of_another_thread_saves_the_texts", || {
-        std::thread::spawn(|| std::process::abort()).join().unwrap();
-    });
+    let (signal, directory) =
+        texts_after_death("a_fault_of_another_thread_saves_the_texts", || {
+            std::thread::spawn(|| std::process::abort()).join().unwrap();
+        });
     assert_eq!(signal, libc::SIGABRT);
+    assert_texts_saved(directory.path());
+}
+
+/// As Emacs does in its signal handler, but only once the editor had time to
+/// end by itself.
+#[cfg(unix)]
+#[test]
+fn a_request_to_end_saves_the_texts_of_a_hanging_editor() {
+    let (signal, directory) = texts_after_death(
+        "a_request_to_end_saves_the_texts_of_a_hanging_editor",
+        || {
+            os_signal::test_support::look_every(10);
+            kill_self(libc::SIGTERM);
+            loop {
+                std::hint::spin_loop();
+            }
+        },
+    );
+    assert_eq!(signal, libc::SIGTERM);
+    assert_texts_saved(directory.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_editor_that_noticed_the_request_to_end_may_take_its_time() {
+    let (signal, directory) = texts_after_death(
+        "an_editor_that_noticed_the_request_to_end_may_take_its_time",
+        || {
+            kill_self(libc::SIGTERM);
+            while os_signal::take_termination_signal().is_none() {
+                std::thread::yield_now();
+            }
+            os_signal::test_support::look_every(10);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            kill_self(libc::SIGKILL);
+        },
+    );
+    assert_eq!(signal, libc::SIGKILL);
+    assert!(!directory.path().join("#secret#").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_to_end_waits_for_the_file_that_a_hanging_editor_writes() {
+    let (signal, directory) = texts_after_death(
+        "a_request_to_end_waits_for_the_file_that_a_hanging_editor_writes",
+        || {
+            os_signal::test_support::look_every(10);
+            let incomplete = os_signal::FileBeingWritten::begin();
+            kill_self(libc::SIGHUP);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let directory = std::env::var_os(DEATH_DIRECTORY).expect("set by the test");
+            std::fs::write(std::path::Path::new(&directory).join("written"), "x").expect("write");
+            drop(incomplete);
+            loop {
+                std::hint::spin_loop();
+            }
+        },
+    );
+    assert_eq!(signal, libc::SIGHUP);
+    std::fs::remove_file(directory.path().join("written")).expect("survived the write");
     assert_texts_saved(directory.path());
 }

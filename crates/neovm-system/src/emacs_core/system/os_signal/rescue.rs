@@ -1,4 +1,5 @@
-//! Auto-saves when a fault ends the process.
+//! Auto-saves when a fault ends the process, or a request to end it that the
+//! editor does not react to.
 //!
 //! The thread that runs Lisp may be stopped anywhere, so no Lisp runs here.  A
 //! thread that waits from the start writes the texts, because a signal handler
@@ -9,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 use neovm_edit::buffer::BufferManager;
 use neovm_edit::buffer::rescue::{AutoSavedBuffer, for_each_auto_saved_buffer};
@@ -29,8 +30,20 @@ static DONE: AtomicBool = AtomicBool::new(false);
 /// Gives the terminal back in the state in which it was taken.
 static RESTORE_TERMINAL: OnceLock<fn()> = OnceLock::new();
 
+/// Somebody asked the editor to end, and it had enough time to notice that.
+static OVERDUE: AtomicBool = AtomicBool::new(false);
+/// How many files are open that would lose text if the process ended now.
+static FILES_BEING_WRITTEN: AtomicU32 = AtomicU32::new(0);
+
 const SAVE_TEXTS: u8 = 0;
 const TEXTS_ARE_SAVED: u8 = 1;
+const EDITOR_SHOULD_END: u8 = 2;
+
+/// How many times the editor may be found not to have noticed a request to end.
+/// Unlike a deadline, this leaves out the time in which the process was
+/// stopped.
+const LOOKS: u32 = 5;
+static BETWEEN_LOOKS_MS: AtomicI32 = AtomicI32::new(1000);
 
 /// How long Lisp has to save by itself when another thread had the fault.
 const LISP_PATIENCE_MS: u32 = 3000;
@@ -49,7 +62,28 @@ impl SavedOnFault {
         }
         EDITOR_THREAD.store(this_thread(), Ordering::Release);
         EDITOR.store(editor, Ordering::Release);
+        if super::sys::pending_termination().is_some() {
+            watch_for_end();
+        }
         Some(Self(()))
+    }
+}
+
+/// While this lives, a request to end the editor waits, however long that
+/// takes: the file on disk is not complete.
+#[doc(hidden)]
+pub struct FileBeingWritten(());
+
+impl FileBeingWritten {
+    pub fn begin() -> Self {
+        FILES_BEING_WRITTEN.fetch_add(1, Ordering::AcqRel);
+        Self(())
+    }
+}
+
+impl Drop for FileBeingWritten {
+    fn drop(&mut self) {
+        FILES_BEING_WRITTEN.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -102,8 +136,31 @@ fn start_writer() -> bool {
 
 fn serve(request: OwnedFd) {
     let mut byte = 0u8;
-    // SAFETY: one writable byte.
-    while unsafe { libc::read(request.as_raw_fd(), (&raw mut byte).cast(), 1) } == 1 {
+    // Counts down while the editor should end.
+    let mut looks: Option<u32> = None;
+    loop {
+        if let Some(left) = looks {
+            let mut readable = libc::pollfd {
+                fd: request.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one initialized pollfd.
+            let ready =
+                unsafe { libc::poll(&mut readable, 1, BETWEEN_LOOKS_MS.load(Ordering::Relaxed)) };
+            if ready <= 0 {
+                looks = look_after_editor(left);
+                continue;
+            }
+        }
+        // SAFETY: one writable byte.
+        if unsafe { libc::read(request.as_raw_fd(), (&raw mut byte).cast(), 1) } != 1 {
+            return;
+        }
+        if byte == EDITOR_SHOULD_END {
+            looks = Some(LOOKS);
+            continue;
+        }
         let editor = EDITOR.load(Ordering::Acquire);
         if byte == SAVE_TEXTS && !editor.is_null() {
             // SAFETY: whoever asked keeps the thread of the editor from running
@@ -115,6 +172,54 @@ fn serve(request: OwnedFd) {
         }
         DONE.store(true, Ordering::Release);
     }
+}
+
+/// Interrupt the thread of the editor if it has not noticed for the last of
+/// LEFT times that it should end.  Returns how many times are left.
+fn look_after_editor(left: u32) -> Option<u32> {
+    // An editor that noticed may take its time, for its hooks or a question.
+    let signal = super::sys::pending_termination()?;
+    if EDITOR.load(Ordering::Acquire).is_null() {
+        return None;
+    }
+    if left > 1 {
+        return Some(left - 1);
+    }
+    OVERDUE.store(true, Ordering::Release);
+    // SAFETY: the thread lives at least as long as it runs the editor.
+    unsafe {
+        libc::pthread_kill(
+            EDITOR_THREAD.load(Ordering::Acquire) as libc::pthread_t,
+            signal,
+        )
+    };
+    Some(LOOKS)
+}
+
+/// From now on, see whether the editor notices the request to end.  Safe in a
+/// signal handler.
+pub(super) fn watch_for_end() {
+    let request = REQUEST.load(Ordering::Acquire);
+    let work = EDITOR_SHOULD_END;
+    if request >= 0 {
+        // SAFETY: one readable byte; write(2) may be called in a signal handler.
+        unsafe { libc::write(request, (&raw const work).cast(), 1) };
+    }
+}
+
+/// Whether a signal handler interrupted the editor because it hangs.  It
+/// cannot notice the request any more while the handler runs.
+pub(super) fn editor_hangs_here() -> bool {
+    EDITOR_THREAD.load(Ordering::Acquire) == this_thread()
+        && OVERDUE.swap(false, Ordering::AcqRel)
+        && !EDITOR.load(Ordering::Acquire).is_null()
+        && FILES_BEING_WRITTEN.load(Ordering::Acquire) == 0
+}
+
+/// Look every MILLISECONDS instead of every second.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn look_every(milliseconds: i32) {
+    BETWEEN_LOOKS_MS.store(milliseconds, Ordering::Relaxed);
 }
 
 /// Wait until DONE is set, at most MILLISECONDS.  Safe in a signal handler.

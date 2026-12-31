@@ -7781,6 +7781,8 @@ fn write_region_without_handler(
         let to_fifo = interruptible::write_fifo(eval, &resolved_path, &bytes)?;
         #[cfg(not(unix))]
         let to_fifo: Option<Result<(fs::File, Option<std::io::Error>), std::io::Error>> = None;
+        #[cfg(unix)]
+        let _incomplete = super::os_signal::FileBeingWritten::begin();
         let written = match to_fifo {
             Some(written) => written.map_err(|error| ("Opening output file", error)),
             None => open_output_file(
