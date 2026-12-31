@@ -14,11 +14,16 @@ impl TaggedHeap {
         size_of::<StringObj>().saturating_add(obj.data.byte_len())
     }
 
-    /// Charge a newly allocated string's actual slot and owned byte extent.
+    /// Charge a newly allocated string's actual slot, owned byte extent and
+    /// property table.
     /// Borrowed image/static bytes allocate no payload in this process.
     pub(super) fn string_allocation_bytes(obj: &StringObj) -> usize {
         <StringObj as super::arena_pages::PagedObject>::SLOT_BYTES
             .saturating_add(obj.data.owned_capacity())
+            .saturating_add(obj.data.intervals().as_table().map_or(
+                0,
+                crate::value::text_props::TextPropertyTable::storage_bytes,
+            ))
     }
 }
 

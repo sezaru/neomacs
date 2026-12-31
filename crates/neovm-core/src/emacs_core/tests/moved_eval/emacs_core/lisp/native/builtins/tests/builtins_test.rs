@@ -21214,9 +21214,12 @@ fn storage_beside_an_object_counts_toward_the_next_collection() {
                                (dotimes (_ 1500)
                                  (kill-buffer (generate-new-buffer " x"))))
                              (lambda ()
-                               (dotimes (_ 10000) (propertize "abc" 'face 'bold)))))"#
+                               (dotimes (_ 10000) (propertize "abc" 'face 'bold)))
+                             (lambda ()
+                               (let ((s (propertize "abcd" 'face 'bold)))
+                                 (dotimes (_ 10000) (substring s 1))))))"#
         ),
-        "OK (t t t)"
+        "OK (t t t t)"
     );
 }
 

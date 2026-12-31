@@ -6545,6 +6545,11 @@ impl TextPropertyTable {
     pub(crate) const SMALLEST_BYTES: usize =
         std::mem::size_of::<Self>() + std::mem::size_of::<IntervalNode>();
 
+    pub(crate) fn storage_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.intervals.nodes.capacity() * std::mem::size_of::<IntervalNode>()
+    }
+
     // -- Public API ----------------------------------------------------------
 
     pub fn put_property_in_char_range(
