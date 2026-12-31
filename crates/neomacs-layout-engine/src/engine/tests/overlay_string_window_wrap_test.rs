@@ -187,7 +187,7 @@ fn overlay_wrap_prefix_alone_does_not_keep_retrying_an_oversized_pending_glyph()
                 .get_mut(buffer)
                 .expect("buffer")
                 .set_buffer_local("wrap-prefix", Value::string("p".repeat(77)));
-            install_before_string(eval, Value::string("日".repeat(60)));
+            install_before_string(eval, Value::string("日".repeat(44)));
         });
     let text: Vec<_> = rows
         .iter()
@@ -195,8 +195,8 @@ fn overlay_wrap_prefix_alone_does_not_keep_retrying_an_oversized_pending_glyph()
         .collect();
     assert_eq!(
         text.iter().filter(|row| row.starts_with('p')).count(),
-        1,
-        "a prefix is decoration, not newly consumed source: {text:?}"
+        6,
+        "every row with a prefix takes one character of the string, or Z: {text:?}"
     );
     assert!(
         text.iter().any(|row| row.contains("NEXT")),

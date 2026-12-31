@@ -17,6 +17,35 @@ use crate::display_row::transition::DisplayRowTransitionContinuation;
 use crate::neovm_bridge::LayoutBufferView;
 use crate::types::WindowParams;
 
+/// Ends a walk that no longer gets ahead in the text. Without it such a walk
+/// goes on for ever, and nobody can save the buffer or quit any more.
+pub(crate) struct WalkProgressGuard {
+    farthest_byte: usize,
+    steps_without_text: usize,
+}
+
+impl WalkProgressGuard {
+    /// More steps than the strings at one position can take in earnest.
+    pub(crate) const MAX_STEPS_WITHOUT_TEXT: usize = 200_000;
+
+    pub(crate) fn new(byte_idx: usize) -> Self {
+        Self {
+            farthest_byte: byte_idx,
+            steps_without_text: 0,
+        }
+    }
+
+    pub(crate) fn is_stuck_at(&mut self, byte_idx: usize) -> bool {
+        if byte_idx > self.farthest_byte {
+            self.farthest_byte = byte_idx;
+            self.steps_without_text = 0;
+            return false;
+        }
+        self.steps_without_text += 1;
+        self.steps_without_text > Self::MAX_STEPS_WITHOUT_TEXT
+    }
+}
+
 /// Numeric result owned by one exclusive source walk; it carries no buffer or
 /// Lisp references and introduces no shared mutable state between mutators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +98,7 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
                 ),
             ),
         );
+        let mut progress_guard = WalkProgressGuard::new(self.progress.byte_idx());
         while self.progress.byte_idx() < text.len()
             && self
                 .row_build
@@ -77,6 +107,13 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
         {
             if loop_context.glyph_matrix_capacity_exhausted(&self.row_build.row_geometry) {
                 return BufferSourceVisibleLoopOutcome::GlyphMatrixCapacityExhausted;
+            }
+            if progress_guard.is_stuck_at(self.progress.byte_idx()) {
+                tracing::error!(
+                    charpos = self.progress.charpos(),
+                    "the layout of a window makes no progress; the rest of its text is left out"
+                );
+                break;
             }
             self.begin_canonical_graphical_hscroll_if_needed(
                 source_walk,
