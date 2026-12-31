@@ -7851,10 +7851,32 @@ impl Context {
             ));
         };
 
+        self.apply_function_cell_untraced(sym_id, function, args, rewrite_builtin_wrong_arity)
+    }
+
+    /// GNU `funcall_general` for the symbol SYM_ID, whose function cell holds
+    /// CELL.  What the cell leads to decides; an error about it names the
+    /// symbol that was called, neither an alias on the way nor the definition.
+    fn apply_function_cell_untraced(
+        &mut self,
+        sym_id: SymId,
+        cell: Value,
+        args: LispArgVec,
+        rewrite_builtin_wrong_arity: bool,
+    ) -> EvalResult {
+        let resolved = match cell.as_bare_symbol_id() {
+            Some(target) => self.obarray.indirect_function_id(target),
+            None => Some(cell),
+        };
+        let Some(function) = resolved else {
+            return Err(signal(
+                LispCondition::VoidFunction,
+                vec![Value::from_sym_id(sym_id)],
+            ));
+        };
         if super::autoload::is_autoload_value(&function, self.symbol_mode()) {
-            let name = resolve_sym(sym_id);
-            return self.apply_named_autoload_callable(
-                name,
+            return self.apply_named_autoload_callable_by_id(
+                sym_id,
                 function,
                 args,
                 rewrite_builtin_wrong_arity,
@@ -7867,8 +7889,9 @@ impl Context {
             Err(FlowRef::Signal(sig))
                 if sig.symbol == invalid_function_symbol()
                     && !sig.data.first().is_some_and(|operand| operand.is_subr())
-                    && !callable_before
-                        .unwrap_or_else(|| self.function_value_is_callable(&function)) =>
+                    && (super::subr_info::is_macro_cons(function, self.symbol_mode())
+                        || !callable_before
+                            .unwrap_or_else(|| self.function_value_is_callable(&function))) =>
             {
                 Err(signal(
                     LispCondition::InvalidFunction,
@@ -7888,30 +7911,7 @@ impl Context {
     ) -> EvalResult {
         match self.resolve_named_call_target_by_id(sym_id) {
             NamedCallTarget::Obarray(func) => {
-                if super::autoload::is_autoload_value(&func, self.symbol_mode()) {
-                    return self.apply_named_autoload_callable_by_id(
-                        sym_id,
-                        func,
-                        args,
-                        rewrite_builtin_wrong_arity,
-                    );
-                }
-                let callable_before = self.callable_before_call_snapshot(&func);
-                let result = self.funcall_general_untraced(func, args);
-                match result.kinded_ref() {
-                    Err(FlowRef::Signal(sig))
-                        if sig.symbol == invalid_function_symbol()
-                            && !sig.data.first().is_some_and(|operand| operand.is_subr())
-                            && !callable_before
-                                .unwrap_or_else(|| self.function_value_is_callable(&func)) =>
-                    {
-                        Err(signal(
-                            LispCondition::InvalidFunction,
-                            vec![Value::from_sym_id(sym_id)],
-                        ))
-                    }
-                    _ => result,
-                }
+                self.apply_function_cell_untraced(sym_id, func, args, rewrite_builtin_wrong_arity)
             }
             NamedCallTarget::Subr(func) => {
                 let Some((sym_id, entry)) = subr_entry_from_value(func) else {

@@ -1201,10 +1201,11 @@ impl Context {
                     Some(f) => {
                         let mut f = f;
                         // Follow symbol indirection (GNU eval.c:2604)
-                        if let Some(alias_id) = f.as_symbol_id(symbol_mode)
-                            && let Some(resolved) = self.obarray.indirect_function_id(alias_id)
-                        {
-                            f = resolved;
+                        if let Some(alias_id) = f.as_symbol_id(symbol_mode) {
+                            f = self
+                                .obarray
+                                .indirect_function_id(alias_id)
+                                .unwrap_or(Value::NIL);
                         }
                         loop {
                             if !super::super::autoload::is_autoload_value(&f, symbol_mode) {

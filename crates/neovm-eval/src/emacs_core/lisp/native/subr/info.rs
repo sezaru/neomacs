@@ -79,6 +79,10 @@ pub(crate) fn unwrap_macro_cons(function: Value, symbol_mode: SymbolMode) -> Val
     macro_wrapper_payload(function, symbol_mode).unwrap_or(function)
 }
 
+pub(crate) fn is_macro_cons(function: Value, symbol_mode: SymbolMode) -> bool {
+    macro_wrapper_payload(function, symbol_mode).is_some()
+}
+
 fn macro_wrapper_payload(function: Value, symbol_mode: SymbolMode) -> Option<Value> {
     if function.is_cons()
         && function.cons_car().as_symbol_id(symbol_mode) == Some(MACRO_SYMBOL.id())
