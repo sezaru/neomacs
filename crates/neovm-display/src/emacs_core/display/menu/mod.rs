@@ -102,7 +102,9 @@ impl ResolvedMenu {
 /// dropdown do not: GNU's TTY Help menu starts directly with its first
 /// item and the active heading is marked in the menu-bar row instead, and
 /// the toolkit menu-bar dropdown has no in-menu title.  The old-fashioned
-/// form's explicit TITLE/PANE names are always kept.
+/// form's TITLE is always kept. Its PANE names are rows on a terminal; a
+/// window system drops the name of the only pane, and makes submenus of
+/// several panes.
 pub(crate) fn resolve_popup(
     ctx: &mut Context,
     menu: Value,
@@ -132,7 +134,7 @@ pub(crate) fn resolve_popup(
     }
     // `else { title = Fcar (menu); CHECK_STRING (title); list_of_panes
     // (Fcdr (menu)); }`
-    resolve_old_fashioned(menu, result)
+    resolve_old_fashioned(menu, is_tty, result)
 }
 
 /// GNU's single-keymap branch: `keymap_panes (&menu, 1)` makes one pane
@@ -149,8 +151,8 @@ fn finish_keymap_pane(
         out._roots.keep(prompt);
         out.keymap_title = prompt.as_runtime_string_owned();
     }
-    if keymap_pane_title {
-        push_label_row(prompt, &mut out);
+    if keymap_pane_title && (is_tty || !hidden_title(ctx, prompt)) {
+        push_title(prompt, is_tty, &mut out);
     }
     append(ctx, map, is_tty, &mut MenuTraversal::default(), &mut out)?;
     Ok(out)
@@ -188,13 +190,13 @@ fn resolve_keymap_list(
     }
     for (index, map) in maps.iter().enumerate() {
         if keymap_pane_title {
-            let pane_name = if index == 0 && !title.is_nil() {
-                title
-            } else {
-                keymap_prompt(ctx, *map)
-            };
-            out._roots.keep(pane_name);
-            push_label_row(pane_name, &mut out);
+            if index == 0 && !title.is_nil() {
+                push_title(title, is_tty, &mut out);
+            } else if is_tty {
+                let pane_name = keymap_prompt(ctx, *map);
+                out._roots.keep(pane_name);
+                push_label_row(pane_name, &mut out);
+            }
         }
         append(ctx, *map, is_tty, &mut MenuTraversal::default(), &mut out)?;
     }
@@ -211,14 +213,19 @@ fn resolve_keymap_list(
 /// * An item that is a cons is `(LABEL . VALUE)`; LABEL must be a string
 ///   and the popup returns VALUE.
 /// * Any other item is a left/right boundary, drawn as a separator.
-fn resolve_old_fashioned(menu: Value, mut out: ResolvedMenu) -> Result<ResolvedMenu, Flow> {
+fn resolve_old_fashioned(
+    menu: Value,
+    is_tty: bool,
+    mut out: ResolvedMenu,
+) -> Result<ResolvedMenu, Flow> {
     let title = car_or_nil(menu);
     if !title.is_string() {
         return Err(wrong_type_string(title));
     }
     out._roots.keep(title);
-    push_label_row(title, &mut out);
+    push_title(title, is_tty, &mut out);
     let mut panes = cdr_or_nil(menu);
+    let submenus = !is_tty && panes.is_cons() && panes.cons_cdr().is_cons();
     while panes.is_cons() {
         let pane = panes.cons_car();
         let pane_name = car_or_nil(pane);
@@ -226,7 +233,13 @@ fn resolve_old_fashioned(menu: Value, mut out: ResolvedMenu) -> Result<ResolvedM
             return Err(wrong_type_string(pane_name));
         }
         out._roots.keep(pane_name);
-        push_label_row(pane_name, &mut out);
+        if is_tty {
+            push_label_row(pane_name, &mut out);
+        } else if submenus && let Some(label) = pane_name.as_runtime_string_owned() {
+            let availability = MenuAvailability::Enabled;
+            push_list_entry(&mut out, MenuItemKind::Submenu { availability }, label);
+        }
+        let first_item = out.entries.len();
         let pane_data = cdr_or_nil(pane);
         if !pane_data.is_cons() {
             return Err(neovm_value::error::signal(
@@ -261,6 +274,11 @@ fn resolve_old_fashioned(menu: Value, mut out: ResolvedMenu) -> Result<ResolvedM
                 push_event_entry(&mut out, MenuItemKind::Separator, String::new(), Value::NIL);
             }
             items = items.cons_cdr();
+        }
+        if submenus {
+            for entry in &mut out.entries[first_item..] {
+                entry.depth = 1;
+            }
         }
         panes = panes.cons_cdr();
     }
@@ -347,6 +365,28 @@ fn push_label_row(value: Value, out: &mut ResolvedMenu) {
     if let Some(label) = value.as_runtime_string_owned() {
         push_list_entry(out, MenuItemKind::Label, label);
     }
+}
+
+/// The title of a menu, which a line parts from the items on a window system.
+fn push_title(title: Value, is_tty: bool, out: &mut ResolvedMenu) {
+    let rows = out.entries.len();
+    push_label_row(title, out);
+    if !is_tty && out.entries.len() > rows {
+        push_list_entry(out, MenuItemKind::Separator, String::new());
+    }
+}
+
+/// A prompt whose first character has the `hide` property is no title.
+fn hidden_title(ctx: &Context, prompt: Value) -> bool {
+    prompt
+        .as_lisp_string()
+        .is_some_and(|text| text.schars() > 0)
+        && neovm_edit::emacs_core::textprop::builtin_get_text_property_in_state(
+            ctx.variables(),
+            ctx.buffer_manager(),
+            &[Value::fixnum(0), Value::symbol("hide"), prompt],
+        )
+        .is_ok_and(|hide| hide.is_truthy())
 }
 
 /// Non-selectable rows still occupy an event slot with a nil value, so

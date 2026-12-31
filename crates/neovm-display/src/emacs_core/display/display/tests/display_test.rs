@@ -4118,10 +4118,9 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
         rows[0].1,
         neomacs_display_protocol::menu::MenuItemKind::Label
     ));
-    assert_eq!(rows[1].0, "Pane");
     assert!(matches!(
         rows[1].1,
-        neomacs_display_protocol::menu::MenuItemKind::Label
+        neomacs_display_protocol::menu::MenuItemKind::Separator
     ));
     assert_eq!(rows[2].0, "plain line");
     assert!(matches!(
@@ -4149,7 +4148,8 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
 
 /// GNU's list-of-keymaps branch (src/menu.c:1322-1350): every element is
 /// resolved with the erroring `get_keymap`, the first prompt becomes the
-/// menu title AND the first pane's name, and every keymap makes one pane.
+/// menu title, and every keymap makes one pane, which shows no name of its own
+/// on a window system.
 #[test]
 fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
     crate::test_utils::init_test_tracing();
@@ -4180,16 +4180,16 @@ fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
         labels,
         [
             "Context",
+            "",
             "Repro Choose",
             "Context Action",
-            "Other",
             "Other Choose",
             "Other Action"
         ]
     );
     let print = neovm_eval::emacs_core::print::print_value;
-    assert_eq!(print(&resolved.events()[1]), "(choose)");
-    assert_eq!(print(&resolved.events()[2]), "(choose action)");
+    assert_eq!(print(&resolved.events()[2]), "(choose)");
+    assert_eq!(print(&resolved.events()[3]), "(choose action)");
     assert_eq!(print(&resolved.events()[4]), "(other)");
     assert_eq!(print(&resolved.events()[5]), "(other action)");
 
@@ -4207,6 +4207,47 @@ fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
         Err(other) => panic!("expected keymapp signal, got {other:?}"),
         Ok(_) => panic!("expected keymapp signal, got a resolved menu"),
     }
+}
+
+/// What a menu of the GTK build shows: no title for a prompt with a `hide`
+/// property, no name for the only pane, and a submenu for each of several.
+#[test]
+fn x_popup_menu_on_a_window_system_shows_titles_and_panes_like_gtk() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    let mut rows = |form: &str| -> Vec<(String, u32)> {
+        let menu = eval.eval_str(form).expect("menu literal");
+        crate::emacs_core::menu::resolve_popup(&mut eval, menu, false, true)
+            .unwrap()
+            .entries()
+            .iter()
+            .map(|entry| (entry.label.clone(), entry.depth))
+            .collect()
+    };
+    let row = |label: &str, depth| (label.to_owned(), depth);
+    assert_eq!(
+        rows(
+            r#"(let ((map (make-sparse-keymap #("Context Menu" 0 12 (hide t)))))
+                 (define-key map [choose] '(menu-item "Choose"))
+                 map)"#
+        ),
+        [row("Choose", 0)]
+    );
+    assert_eq!(
+        rows(r#"'("Title" ("Pane" ("One" . 1) ("Two" . 2)))"#),
+        [row("Title", 0), row("", 0), row("One", 0), row("Two", 0)]
+    );
+    assert_eq!(
+        rows(r#"'("Title" ("First" ("One" . 1)) ("Second" ("Two" . 2)))"#),
+        [
+            row("Title", 0),
+            row("", 0),
+            row("First", 0),
+            row("One", 1),
+            row("Second", 0),
+            row("Two", 1)
+        ]
+    );
 }
 
 /// POSITION `t` is GNU's `get_current_pos_p`: x-popup-menu uses the mouse's
