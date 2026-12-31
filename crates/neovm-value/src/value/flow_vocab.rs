@@ -17,6 +17,7 @@
 pub enum ResumeTarget {
     CommandLoopExit,
     CommandLoopTopLevel,
+    CommandLoopError,
     InterpreterCatch,
     InterpreterConditionCase {
         handler_index: usize,

@@ -62,6 +62,13 @@ impl CommandLoopHook {
     }
 }
 
+/// The errors a command loop reports before it goes on with the next command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoopCatches {
+    Everything,
+    MinibufferQuit,
+}
+
 /// Evaluator-driver methods of the GNU keyboard.c command loop.
 ///
 /// The loop body and the interactive input/quit boundary bind keyboard
@@ -77,7 +84,8 @@ pub(crate) trait CommandLoopHost {
     fn command_loop_top_level_1(&mut self) -> EvalResult;
     fn trace_startup_state_enabled(&self) -> bool;
     fn log_startup_state(&self, phase: &str);
-    fn command_loop_2(&mut self) -> EvalResult;
+    fn command_loop_2(&mut self, catches: LoopCatches) -> EvalResult;
+    fn is_minibuffer_quit(&self, sig: &SignalData) -> bool;
     fn command_error_message(&mut self, sig: &SignalData) -> String;
     fn capture_command_loop_diagnostic(&mut self, sig: &SignalData) -> CommandLoopDiagnostic;
     fn command_loop_1(&mut self) -> EvalResult;
@@ -290,19 +298,19 @@ impl CommandLoopHost for Context {
                     .command_loop_top_level_1()
                     .map_err(|flow| self.to_top_level(flow))
                 {
-                    Ok(_) => self.command_loop_2(),
+                    Ok(_) => self.command_loop_2(LoopCatches::Everything),
                     Err(ref flow)
                         if let Some(thrown) = flow.as_throw()
                             && thrown.matches_tag(Value::symbol(&TOP_LEVEL_SYMBOL)) =>
                     {
                         // top-level throw inside top_level_1 — fall through
                         // to command_loop_2 just like GNU's two-catch flow.
-                        self.command_loop_2()
+                        self.command_loop_2(LoopCatches::Everything)
                     }
                     Err(flow) => Err(flow),
                 }
             } else {
-                self.command_loop_2()
+                self.command_loop_2(LoopCatches::Everything)
             };
 
             let result = if outermost_command_loop {
@@ -549,12 +557,21 @@ impl CommandLoopHost for Context {
     /// Mirrors GNU Emacs `command_loop_2()` (keyboard.c:1146).
     /// Wraps command_loop_1 with condition-case error handling.
     #[tracing::instrument(skip_all)]
-    fn command_loop_2(&mut self) -> EvalResult {
+    fn command_loop_2(&mut self, catches: LoopCatches) -> EvalResult {
         loop {
-            match self
-                .contain_panic_of_loop(|ctx| ctx.command_loop_1())
-                .kinded()
-            {
+            let handlers = self.condition_stack_len();
+            self.push_condition_frame(ConditionFrame::ConditionCase {
+                conditions: match catches {
+                    LoopCatches::Everything => Value::symbol("error"),
+                    LoopCatches::MinibufferQuit => {
+                        Value::list(vec![Value::symbol("minibuffer-quit")])
+                    }
+                },
+                resume: ResumeTarget::CommandLoopError,
+            });
+            let result = self.contain_panic_of_loop(|ctx| ctx.command_loop_1());
+            self.truncate_condition_stack(handlers);
+            match result.kinded() {
                 Ok(val) => return Ok(val),
                 Err(flow @ FlowKind::Throw(_)) => {
                     // Throws propagate (exit, top-level, etc.) without
@@ -580,18 +597,7 @@ impl CommandLoopHost for Context {
                 }
                 // Quitting a minibuffer doesn't end the macro that opened it.
                 Err(FlowKind::Signal(sig))
-                    if self
-                        .command_loop()
-                        .keyboard
-                        .kboard
-                        .executing_kbd_macro
-                        .is_some()
-                        && !neovm_value::errors::signal_matches_hierarchical_sym(
-                            self.obarray(),
-                            sig.symbol,
-                            neovm_value::intern::intern("minibuffer-quit"),
-                            self.symbol_mode(),
-                        ) =>
+                    if catches == LoopCatches::MinibufferQuit && !self.is_minibuffer_quit(&sig) =>
                 {
                     return Err(Flow::from_kind(FlowKind::Signal(sig)));
                 }
@@ -617,6 +623,16 @@ impl CommandLoopHost for Context {
                         .kboard
                         .take_kbd_macro_error_context();
                     let data = self.signal_error_data_value(&sig);
+                    if self
+                        .command_loop()
+                        .keyboard
+                        .kboard
+                        .executing_kbd_macro
+                        .is_some()
+                        && !self.is_minibuffer_quit(&sig)
+                    {
+                        self.finish_executing_kbd_macro_runtime();
+                    }
                     self.contain_panic_of_loop(|ctx| {
                         ctx.report_command_error(
                             data,
@@ -638,6 +654,15 @@ impl CommandLoopHost for Context {
                 }
             }
         }
+    }
+
+    fn is_minibuffer_quit(&self, sig: &SignalData) -> bool {
+        neovm_value::errors::signal_matches_hierarchical_sym(
+            self.obarray(),
+            sig.symbol,
+            neovm_value::intern::intern("minibuffer-quit"),
+            self.symbol_mode(),
+        )
     }
 
     /// Render a signal for diagnostics without choosing a presentation path.
@@ -1314,7 +1339,7 @@ impl CommandLoopHost for Context {
             KeyboardVariable::PrefixArg,
             Value::NIL,
         );
-        let result = self.command_loop_2();
+        let result = self.command_loop_2(LoopCatches::MinibufferQuit);
         if !saved_running && self.command_loop().running {
             self.command_loop_mut().running = false;
         }

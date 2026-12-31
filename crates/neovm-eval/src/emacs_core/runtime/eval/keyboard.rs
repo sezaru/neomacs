@@ -11742,7 +11742,6 @@ impl crate::emacs_core::eval::Context {
         self.sync_keyboard_macro_runtime_vars();
     }
 
-    #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
     #[doc(hidden)]
     pub fn finish_executing_kbd_macro_runtime(&mut self) {
         self.command_loop.finish_executing_kbd_macro();

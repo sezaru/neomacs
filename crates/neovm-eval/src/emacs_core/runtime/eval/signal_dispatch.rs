@@ -343,6 +343,13 @@ impl Context {
                     resume,
                 } => {
                     seen_condition_entries += 1;
+                    // A command loop catches everything, a quit too, and asks
+                    // for the debugger as if there were no handler.
+                    if resume == ResumeTarget::CommandLoopError
+                        && pattern.as_symbol_id(self.symbol_mode()) == Some(error_symbol())
+                    {
+                        break;
+                    }
                     if neovm_value::errors::signal_matches_conditions(
                         Some(&conditions),
                         &pattern,

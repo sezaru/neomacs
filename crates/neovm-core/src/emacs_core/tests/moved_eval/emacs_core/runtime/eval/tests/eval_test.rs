@@ -26716,6 +26716,70 @@ fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
     );
 }
 
+/// Types KEYS into a command loop whose keys open recursive edits, fail and
+/// write down what they see. The next key comes when an error was reported.
+fn nested_command_loop_log(keys: &str) -> String {
+    let (mut ev, _) = command_loop_error_test_context();
+    ev.eval_str(&format!(
+        r#"(progn
+             (setq neo-log nil neo-keys '({keys} ?q)
+                   neo-note (lambda (item) (setq neo-log (cons item neo-log)))
+                   neo-next (lambda ()
+                              (setq unread-command-events (list (car neo-keys))
+                                    neo-keys (cdr neo-keys))))
+             (set (make-local-variable 'command-error-function)
+                  (lambda (data context _caller)
+                    (funcall neo-note (list context (car data)))
+                    (funcall neo-next)))
+             (let ((map (current-global-map)))
+               (define-key map [f1] (lambda () (interactive)
+                                      (funcall neo-next)
+                                      (handler-bind-1 (lambda ()
+                                                        (recursive-edit)
+                                                        (signal 'error '("outside")))
+                                                      '(error quit)
+                                                      (lambda (err) (funcall neo-note err)))))
+               (define-key map [f3] (lambda () (interactive) (recursive-edit)))
+               (define-key map [f4] (lambda () (interactive)
+                                      (funcall neo-next)
+                                      (exit-recursive-edit)))
+               (define-key map [f7] (lambda () (interactive)
+                                      (funcall neo-note
+                                               (list (recursion-depth) executing-kbd-macro))
+                                      (funcall neo-next)))
+               (define-key map [f9] (lambda () (interactive) (signal 'error '("boom"))))
+               (define-key map [f10] (lambda () (interactive) (signal 'quit nil)))
+               (define-key map [f12] (lambda () (interactive)
+                                       (execute-kbd-macro [f3 f9 f7])
+                                       (funcall neo-note 'after)))
+               (define-key map "q" 'neo-stop-command-loop-error-test-command))
+             (funcall neo-next))"#
+    ))
+    .expect("install the commands");
+    ev.command_loop_mut().running = true;
+    ev.recursive_edit_inner().expect("the command loop goes on");
+    let log = ev.eval_str("(nreverse neo-log)").expect("a log");
+    crate::emacs_core::print_value(&log)
+}
+
+#[test]
+fn an_error_in_a_nested_command_loop_does_not_reach_the_handlers_around_it() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        nested_command_loop_log("f1 f7 f9 f10 f7 f4"),
+        r#"((1 nil) ("" error) ("" quit) (1 nil) (error "outside") ("" error))"#
+    );
+}
+
+#[test]
+fn an_error_in_a_nested_command_loop_ends_the_macro_but_not_the_loop() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        nested_command_loop_log("f12 f7 f4 f7 f9 f7"),
+        r#"(("After 0 kbd macro iterations: " error) (1 nil) (0 nil) ("" error) (0 nil))"#
+    );
+}
+
 /// GNU decides whether an error is ignored while dispatching the signal, before
 /// `cmd_error_internal' invokes the buffer-local `command-error-function'.  A
 /// presentation callback may mutate `debug-ignored-errors', but that mutation
