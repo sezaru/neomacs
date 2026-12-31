@@ -503,14 +503,20 @@ where
     }
 
     /// The characters between the window start and the end of the last frame.
-    fn chars_shown_to_last_end(&self, evaluator: &neovm_core::emacs_core::Context) -> Option<usize> {
+    fn chars_shown_to_last_end(
+        &self,
+        evaluator: &neovm_core::emacs_core::Context,
+    ) -> Option<usize> {
         let window = evaluator
             .frame_manager()
             .get(self.frame_id)?
             .find_window(self.window_id)?;
         let record = window.window_end_state()?.record()?;
         let z = neovm_core::buffer::LispCharPos1::from_one_based_usize(
-            self.buffer.layout_point_max_char_pos().get().saturating_add(1),
+            self.buffer
+                .layout_point_max_char_pos()
+                .get()
+                .saturating_add(1),
         );
         let end = crate::coords::lisp_char_pos_to_layout_i64(record.charpos_from_z(z));
         usize::try_from(end - self.resolved_window_start.get()).ok()
@@ -828,6 +834,13 @@ where
                 0,
                 crate::display_row::geometry::DisplayRowFlagKind::Continuation,
             );
+            if text.iter().find(|byte| matches!(byte, b'\n' | b'\t')) == Some(&b'\t') {
+                let columns = buf_access
+                    .columns_since_tab_stop(text_source.window_start(), params.window_id as u64);
+                walk_setup
+                    .physical_line_tabs
+                    .continue_after_visual_row(columns as f32 * default_face.char_width());
+            }
         }
         let text_append_surface = walk_setup.text_append_surface.clone();
         // `display_text_rows` is 1 for a growing AccessibleEnd grid while

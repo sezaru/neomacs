@@ -3853,6 +3853,47 @@ impl<'a, B: LayoutBufferView> RustBufferAccess<'a, B> {
             .is_none_or(|value| value.is_nil())
     }
 
+    /// Columns from the last tab stop, or the beginning of the line, to a row
+    /// that starts at `pos` in the middle of the line.
+    pub(crate) fn columns_since_tab_stop(&self, pos: i64, window_id: u64) -> usize {
+        const FARTHEST: i64 = 1 << 14;
+        let to = self.charpos_to_bytepos(pos);
+        let begin = self.begv().max(to - FARTHEST);
+        let visibility = RustTextPropAccess::new_for_window(self.buffer, window_id);
+        let charpos_at = |byte| crate::scroll_policy::LineText::bytepos_to_charpos(self, byte);
+        let Some(from) = (begin..to)
+            .rev()
+            .find(|&byte| {
+                matches!(self.byte_at(byte), Some(b'\n' | b'\t'))
+                    && !visibility.check_invisible(charpos_at(byte)).0.hidden()
+            })
+            .map(|byte| byte + 1)
+            .or_else(|| (begin == self.begv()).then_some(begin))
+        else {
+            return 0;
+        };
+        let mut text = Vec::new();
+        self.copy_text(from, to, &mut text);
+        let storage = self.buffer.layout_text_storage();
+        let mut charpos = charpos_at(from);
+        let (mut columns, mut hidden, mut until) = (0, false, charpos);
+        let mut rest = text.as_slice();
+        while let Some((character, len)) = crate::unicode::decode_emacs_char(rest, storage) {
+            if charpos >= until {
+                let (status, next) = visibility.check_invisible(charpos);
+                (hidden, until) = (status.hidden(), next);
+            }
+            if !hidden {
+                columns += character
+                    .as_rust_char()
+                    .map_or(4, neovm_core::encoding::char_width);
+            }
+            charpos += 1;
+            rest = &rest[len..];
+        }
+        columns
+    }
+
     /// Get the buffer's narrowed beginning (begv) as byte position.
     pub fn begv(&self) -> i64 {
         self.buffer.layout_point_min_emacs_byte_pos().get() as i64
