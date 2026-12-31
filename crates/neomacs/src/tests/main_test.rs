@@ -6041,6 +6041,38 @@ fn redisplay_title_sync_formats_frame_title_format_for_primary_window() {
         names(r#"(setq frame-title-format "C")"#),
         (r#""Fixed""#.to_owned(), None)
     );
+
+    let alone = names(
+        r#"(progn (modify-frame-parameters nil '((name)))
+                  (setq frame-title-format '(multiple-frames "%b" "alone")))"#,
+    );
+    assert_eq!(alone.0, r#""alone""#);
+    let frame = eval.frame_manager().selected_frame().expect("frame");
+    let (terminal, buffer) = (
+        frame.terminal_id(),
+        frame
+            .selected_window()
+            .and_then(neovm_core::window::Window::buffer_id),
+    );
+    let second = eval.frame_manager_mut().create_frame_on_terminal(
+        "second",
+        terminal,
+        640,
+        384,
+        buffer.expect("buffer"),
+    );
+    sync_live_gui_frame_titles(&mut eval);
+    let name = |eval: &mut Context| {
+        let name = eval
+            .eval_str("(frame-parameter nil 'name)")
+            .expect("frame name should read");
+        print_value_with_eval(eval, &name)
+    };
+    assert_eq!(name(&mut eval), r#""*scratch*""#);
+    let hidden = eval.frame_manager_mut().get_mut(second).expect("second");
+    hidden.visibility = FrameVisibility::Invisible;
+    sync_live_gui_frame_titles(&mut eval);
+    assert_eq!(name(&mut eval), r#""alone""#);
 }
 
 #[test]

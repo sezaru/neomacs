@@ -4880,6 +4880,8 @@ fn frame_host_title(eval: &mut Context, frame_id: FrameId) -> LispString {
         return fallback_title;
     }
 
+    set_multiple_frames(eval, frame_id);
+
     // GNU `x_consider_frame_title` selects the frame's selected window and
     // its buffer, then reads Vframe_title_format from the C global
     // (xdisp.c:14163-14171), so the buffer's binding and a live `let` decide.
@@ -4912,6 +4914,27 @@ fn frame_host_title(eval: &mut Context, frame_id: FrameId) -> LispString {
             fallback_title
         }
     }
+}
+
+/// `multiple-frames`: whether the display of FRAME_ID shows another frame
+/// that is no child and no bare minibuffer.
+fn set_multiple_frames(eval: &mut Context, frame_id: FrameId) {
+    let frames = eval.frame_manager();
+    let Some(terminal) = frames.get(frame_id).map(|frame| frame.terminal_id()) else {
+        return;
+    };
+    let multiple = frames
+        .frame_list()
+        .into_iter()
+        .filter(|&other| other != frame_id)
+        .filter_map(|other| frames.get(other))
+        .any(|other| {
+            other.terminal_id() == terminal
+                && other.visibility != FrameVisibility::Invisible
+                && other.parent_frame.as_frame_id().is_none()
+                && other.minibuffer_window != Some(other.root_window().id())
+        });
+    eval.set_variable("multiple-frames", Value::bool(multiple));
 }
 
 /// GNU `x_implicitly_set_name` (src/xfns.c): the formatted title becomes the
