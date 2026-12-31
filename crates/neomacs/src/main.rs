@@ -260,6 +260,7 @@ use neovm_core::window::{
     FrameDisplayIdentity, FrameFullscreen, FrameId, FrameParam, FrameVisibility,
     GuiBarPresentation, Window,
 };
+use neovm_value::system_vocab::standard_streams::write_standard_output;
 
 use image_catalog::{AsyncImageCatalog, RedisplayWaker};
 
@@ -7261,13 +7262,13 @@ pub unsafe fn run(mode: RuntimeMode) {
     if let Some(action) = classify_early_cli_action(args::process_args()) {
         match action {
             EarlyCliAction::PrintHelp { program } => {
-                print!("{}", render_help_text(&program));
+                write_standard_output(render_help_text(&program).as_bytes());
             }
             EarlyCliAction::PrintVersion => {
-                print!("{}", render_version_text());
+                write_standard_output(render_version_text().as_bytes());
             }
             EarlyCliAction::PrintFingerprint => {
-                print!("{}", render_fingerprint_text());
+                write_standard_output(render_fingerprint_text().as_bytes());
             }
         }
         return;

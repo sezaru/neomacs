@@ -705,6 +705,7 @@ impl Context {
         // Dying boundary is permanent: only pre-boundary hook exits roll back.
         self.enter_shut_down();
         before_processes(self);
+        neovm_value::system_vocab::standard_streams::flush_standard_output();
         // GNU emacs.c:3154: sentinel inhibition precedes process teardown,
         // and process teardown precedes the canonical shutdown auto-save.
         let step_processes = super::process_hooks::shutdown_processes_for_exit(self);

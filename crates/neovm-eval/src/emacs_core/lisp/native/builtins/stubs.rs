@@ -1881,16 +1881,9 @@ pub fn builtin_external_debugging_output(
                 )
             })?;
     } else {
-        use std::io::Write;
-        std::io::stderr()
-            .write_all(&bytes)
-            .and_then(|_| std::io::stderr().flush())
-            .map_err(|err| {
-                signal(
-                    LispCondition::FileError,
-                    vec![Value::string(err.to_string())],
-                )
-            })?;
+        use neovm_value::system_vocab::standard_streams::{ClosedPipe, write_standard_error};
+
+        write_standard_error(&bytes, ClosedPipe::for_session(eval.noninteractive()));
     }
     Ok(args[0])
 }

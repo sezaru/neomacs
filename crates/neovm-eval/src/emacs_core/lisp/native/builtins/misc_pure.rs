@@ -601,28 +601,25 @@ fn write_message_to_stderr(
     ctx: &mut super::eval::Context,
     msg: Option<&neovm_value::heap_types::LispString>,
 ) {
-    use std::io::Write;
+    use neovm_value::system_vocab::standard_streams::{ClosedPipe, write_standard_error};
+
     let cursor_in_echo_area = ctx
         .visible_variable_value_or_nil("cursor-in-echo-area")
         .is_truthy();
-    let mut err = std::io::stderr();
-    let mut wrote = false;
+    let mut line = Vec::new();
     if ctx.noninteractive_need_newline() {
         ctx.set_noninteractive_need_newline(false);
-        let _ = err.write_all(b"\n");
-        wrote = true;
+        line.push(b'\n');
     }
     if let Some(lisp_msg) = msg {
         let text = neovm_value::emacs_char::to_utf8_lossy(lisp_msg.as_bytes());
-        let _ = err.write_all(text.as_bytes());
-        wrote = true;
+        line.extend_from_slice(text.as_bytes());
     }
     if stderr_message_ends_with_newline(msg.is_some(), cursor_in_echo_area) {
-        let _ = err.write_all(b"\n");
-        wrote = true;
+        line.push(b'\n');
     }
-    if wrote {
-        let _ = err.flush();
+    if !line.is_empty() {
+        write_standard_error(&line, ClosedPipe::for_session(ctx.noninteractive()));
     }
 }
 
@@ -914,6 +911,7 @@ pub fn builtin_documentation_stringp(args: &[Value]) -> EvalResult {
 #[doc(hidden)]
 pub fn builtin_flush_standard_output(args: &[Value]) -> EvalResult {
     expect_args("flush-standard-output", &args, 0)?;
+    neovm_value::system_vocab::standard_streams::flush_standard_output();
     Ok(Value::NIL)
 }
 

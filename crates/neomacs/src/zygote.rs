@@ -789,6 +789,7 @@ mod unix_impl {
             &process_args,
         );
 
+        neovm_value::system_vocab::standard_streams::flush_standard_output();
         let _ = io::stdout().flush();
         let _ = io::stderr().flush();
         // SAFETY: flush C stdio buffers before `_exit`.

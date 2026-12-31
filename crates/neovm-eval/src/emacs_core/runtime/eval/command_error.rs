@@ -9,6 +9,9 @@
 
 use neovm_value::error::{EvalResult, Flow, SignalData, expect_args, signal};
 use neovm_value::intern::{WellKnown, intern};
+use neovm_value::system_vocab::standard_streams::{
+    ClosedPipe, write_standard_error, write_standard_output,
+};
 use neovm_value::value::Value;
 
 /// Non-copyable, lifetime-scoped capability token proving that the caller is
@@ -207,7 +210,10 @@ impl super::Context {
                     )
                 });
         if !is_minibuffer_quit && self.noninteractive() {
-            eprintln!("{context_text}{rendered}");
+            write_standard_error(
+                format!("{context_text}{rendered}\n").as_bytes(),
+                ClosedPipe::EndsTheProgram,
+            );
             // GNU calls Fkill_emacs (-1) here, which runs kill-emacs-hook and
             // exits with status 255. Same path as the kill-emacs builtin: the
             // guarded shutdown boundary owns status 255 before its hooks and
@@ -233,9 +239,7 @@ impl super::Context {
     #[doc(hidden)]
     pub fn ding(&mut self, macro_goes_on: bool) -> Result<(), Flow> {
         if self.noninteractive() {
-            use std::io::Write;
-            let mut out = std::io::stdout();
-            let _ = out.write_all(b"\x07").and_then(|()| out.flush());
+            write_standard_output(b"\x07");
             return Ok(());
         }
         let in_macro = self

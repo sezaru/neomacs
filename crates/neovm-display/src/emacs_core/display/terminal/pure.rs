@@ -1207,11 +1207,10 @@ pub(crate) fn write_bytes_to_terminal(terminal_id: u64, bytes: &[u8]) -> Result<
         // GNU: `out = stdout' for `output_initial' -- what batch, daemon and
         // pre-tty sessions run on (src/dispnew.c:6823-6824).
         Some(TerminalOutputMethod::Initial) => {
-            use std::io::Write as _;
-            // GNU ignores the fwrite result here; the tty has nowhere better
-            // to report a failed diagnostic write.
-            let _ = std::io::stdout().write_all(bytes);
-            let _ = std::io::stdout().flush();
+            use neovm_value::system_vocab::standard_streams;
+
+            standard_streams::write_standard_output(bytes);
+            standard_streams::flush_standard_output();
             Ok(())
         }
         // GNU: `error("Device %d is not a termcap terminal device", t->id)'

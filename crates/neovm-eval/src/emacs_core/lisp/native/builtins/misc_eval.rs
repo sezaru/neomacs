@@ -1572,9 +1572,7 @@ pub(crate) fn dispatch_print_callback_emacs_chars(
 static BATCH_STDOUT_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn write_batch_stdout(ctx: &mut crate::emacs_core::eval::Context, bytes: &[u8]) {
-    use std::io::Write;
-    let _ = std::io::stdout().write_all(bytes);
-    let _ = std::io::stdout().flush();
+    neovm_value::system_vocab::standard_streams::write_standard_output(bytes);
     if let Some(last) = bytes.last() {
         BATCH_STDOUT_LAST.store(*last, std::sync::atomic::Ordering::Relaxed);
     }

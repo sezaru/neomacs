@@ -20,6 +20,7 @@ use crate::emacs_core::eval::{
 use crate::emacs_core::forward::KeyboardVariable;
 use crate::emacs_core::intern::{SymId, WellKnown, format_symbol_name_for_diagnostic};
 use crate::emacs_core::value::{Value, ValueKind, eq_value_swp, equal_value};
+use neovm_value::system_vocab::standard_streams::{ClosedPipe, write_standard_error};
 
 static TOP_LEVEL_SYMBOL: WellKnown = WellKnown::TopLevel;
 static EXIT_TAG: WellKnown = WellKnown::Exit;
@@ -390,7 +391,10 @@ impl CommandLoopHost for Context {
                     })
                     .unwrap_or(false)
                 {
-                    eprintln!("Error during GUI startup: {rendered}");
+                    write_standard_error(
+                        format!("Error during GUI startup: {rendered}\n").as_bytes(),
+                        ClosedPipe::LosesTheText,
+                    );
                     return self.shutdown_with_hooks(ShutdownRequest {
                         exit_code: 1,
                         restart: false,
@@ -404,7 +408,10 @@ impl CommandLoopHost for Context {
                     // A display-free startup cannot enter an interactive
                     // debugger to report a failed init/server/action. Retire
                     // it instead, so the readiness parent sees EOF/failure.
-                    eprintln!("Error during daemon startup: {rendered}");
+                    write_standard_error(
+                        format!("Error during daemon startup: {rendered}\n").as_bytes(),
+                        ClosedPipe::LosesTheText,
+                    );
                     return self.shutdown_with_hooks(ShutdownRequest {
                         exit_code: 1,
                         restart: false,

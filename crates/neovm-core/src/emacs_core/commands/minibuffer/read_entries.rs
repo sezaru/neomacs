@@ -15,7 +15,7 @@ use crate::emacs_core::eval::{Context, VariableView};
 use crate::emacs_core::intern::{intern, resolve_sym};
 use crate::emacs_core::keyboard::CommandLoopHost;
 use crate::emacs_core::minibuffer::MinibufferManagerExt;
-use std::io::Write;
+use neovm_value::system_vocab::standard_streams::{flush_standard_output, write_standard_output};
 
 use strum::{EnumString, IntoStaticStr};
 
@@ -580,15 +580,15 @@ fn read_from_stdin_noninteractive(eval: &mut Context, prompt: &str) -> EvalResul
         .and_then(char::from_u32);
     #[cfg(unix)]
     let hidden = hide_char.and_then(|_| interruptible::HiddenTyping::start());
-    print!("{prompt}");
-    let _ = std::io::stdout().flush();
+    write_standard_output(prompt.as_bytes());
+    flush_standard_output();
     let line = next_stdin_line(eval);
     #[cfg(unix)]
     drop(hidden);
     let line = line?;
     if let Some(hide_char) = hide_char {
         let typed = line.as_ref().map_or(0, Vec::len);
-        println!("{}", String::from(hide_char).repeat(typed));
+        write_standard_output(format!("{}\n", String::from(hide_char).repeat(typed)).as_bytes());
     }
     let mut line = line.ok_or_else(stdin_end_of_file_error)?;
     while line.last() == Some(&b'\r') {
