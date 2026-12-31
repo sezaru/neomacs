@@ -639,3 +639,25 @@ fn subst_char_in_region_reports_changes_for_any_encoding_and_gap() {
  ab cd " ((before 2 9) (after 2 9 7)) 3 6))"#
     );
 }
+
+#[test]
+fn line_statistics_are_the_same_wherever_the_gap_is() {
+    let form = r#"
+      (with-temp-buffer
+        (insert "abc\n\nλx\nlast line")
+        (let ((all nil))
+          (dolist (at '(1 2 4 5 6 7 9 13 18))
+            (goto-char at)
+            (insert "Z")
+            (push (buffer-line-statistics) all)
+            (delete-char -1))
+          (list (seq-uniq all)
+                (progn (erase-buffer) (buffer-line-statistics))
+                (progn (insert "\n") (buffer-line-statistics))
+                (progn (insert "abc") (goto-char 3) (insert "\n")
+                       (buffer-line-statistics)))))"#;
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(form),
+        "OK (((4 10 4.0) (4 9 4.0)) (0 0 0.0) (1 0 0.0) (3 2 1.0))"
+    );
+}

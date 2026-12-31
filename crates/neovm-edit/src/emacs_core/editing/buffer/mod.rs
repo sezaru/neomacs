@@ -1171,51 +1171,30 @@ pub fn builtin_buffer_line_statistics(
         resolve_buffer_designator_allow_nil_current_in_manager(buffers, &args[0])?
     };
 
-    let text = buffer_id
-        .and_then(|id| {
-            buffers.get(id).map(|buf| {
-                let mut bytes = Vec::new();
-                // GNU Fbuffer_line_statistics scans BUF_BEG..BUF_Z, ignoring narrowing.
-                buf.copy_emacs_byte_range_to(buf.full_emacs_byte_range(), &mut bytes);
-                bytes
-            })
-        })
-        .unwrap_or_default();
-
-    if text.is_empty() {
-        return Ok(Value::list(vec![
-            Value::fixnum(0),
-            Value::fixnum(0),
-            Value::make_float(0.0),
-        ]));
-    }
-
     let mut line_count = 0usize;
     let mut max_len = 0usize;
     let mut mean = 0.0f64;
-    let mut start = 0usize;
-    while start < text.len() {
-        if let Some(rel_nl) = text[start..].iter().position(|&b| b == b'\n') {
-            let width = rel_nl;
-            line_count += 1;
-            max_len = max_len.max(width);
-            mean += (width as f64 - mean) / line_count as f64;
-            start += rel_nl + 1;
-        } else {
-            let width = text.len() - start;
-            line_count += 1;
-            max_len = max_len.max(width);
-            mean += (width as f64 - mean) / line_count as f64;
-            break;
-        }
+    let mut end_line = |width: usize| {
+        line_count += 1;
+        max_len = max_len.max(width);
+        mean += (width as f64 - mean) / line_count as f64;
+    };
+    let mut width = 0usize;
+    if let Some(buf) = buffer_id.and_then(|id| buffers.get(id)) {
+        // GNU Fbuffer_line_statistics scans BUF_BEG..BUF_Z, ignoring narrowing.
+        let _ = buf.try_for_each_emacs_byte_range_chunk(buf.full_emacs_byte_range(), |chunk| {
+            let mut start = 0;
+            for newline in memchr::memchr_iter(b'\n', chunk) {
+                end_line(width + newline - start);
+                width = 0;
+                start = newline + 1;
+            }
+            width += chunk.len() - start;
+            Ok::<(), std::convert::Infallible>(())
+        });
     }
-
-    if line_count == 0 {
-        return Ok(Value::list(vec![
-            Value::fixnum(0),
-            Value::fixnum(0),
-            Value::make_float(0.0),
-        ]));
+    if width > 0 {
+        end_line(width);
     }
 
     Ok(Value::list(vec![
