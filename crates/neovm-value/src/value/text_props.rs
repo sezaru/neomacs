@@ -5065,7 +5065,7 @@ impl SyntaxNeutralPlists<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct PropertyNameIdentity(usize);
 
 impl PropertyNameIdentity {
@@ -5116,7 +5116,9 @@ impl FewPropertyNames {
 
 #[derive(Clone, Debug, Default)]
 struct AssignedPropertyNames {
-    identities: FxHashSet<PropertyNameIdentity>,
+    /// In order. A text has few names, and every string with more than three
+    /// has a list of its own.
+    identities: Vec<PropertyNameIdentity>,
     membership_mask: u64,
     #[cfg(test)]
     probes: Cell<usize>,
@@ -5124,8 +5126,10 @@ struct AssignedPropertyNames {
 
 impl AssignedPropertyNames {
     fn insert(&mut self, identity: PropertyNameIdentity) {
-        self.membership_mask |= identity.membership_bit();
-        self.identities.insert(identity);
+        if let Err(place) = self.identities.binary_search(&identity) {
+            self.membership_mask |= identity.membership_bit();
+            self.identities.insert(place, identity);
+        }
     }
 
     fn contains(&self, identity: PropertyNameIdentity) -> bool {
@@ -5136,7 +5140,7 @@ impl AssignedPropertyNames {
         }
         #[cfg(test)]
         self.probes.set(self.probes.get() + 1);
-        self.identities.contains(&identity)
+        self.identities.binary_search(&identity).is_ok()
     }
 }
 
@@ -5160,6 +5164,7 @@ impl ConservativePropertyNames {
                 Some(names) => *few = names,
                 None => {
                     let mut assigned = AssignedPropertyNames::default();
+                    assigned.identities.reserve(2 * few.0.len());
                     for name in few.0 {
                         assigned.insert(name);
                     }
@@ -5172,7 +5177,7 @@ impl ConservativePropertyNames {
                 // (font-lock writes the same few names over and over): a
                 // read probe answers it without `make_mut`'s reference-count
                 // check and the insert's write path.
-                if !assigned.identities.contains(&identity) {
+                if assigned.identities.binary_search(&identity).is_err() {
                     Arc::make_mut(assigned).insert(identity);
                 }
             }
@@ -5214,7 +5219,9 @@ impl ConservativePropertyNames {
             Self::Assigned(assigned) if !Arc::ptr_eq(assigned, other) => {
                 let assigned = Arc::make_mut(assigned);
                 assigned.membership_mask |= other.membership_mask;
-                assigned.identities.extend(other.identities.iter().copied());
+                assigned.identities.extend_from_slice(&other.identities);
+                assigned.identities.sort_unstable();
+                assigned.identities.dedup();
             }
             Self::Assigned(_) => {}
         }
