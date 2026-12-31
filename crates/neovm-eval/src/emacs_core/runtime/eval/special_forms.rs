@@ -2075,13 +2075,11 @@ impl Context {
                                 .map_err(neovm_value::error::flow_from_eval_error)
                                 .and_then(|_| {
                                     eval.refresh_features_from_variable();
-                                    finish_require_in_state(
-                                        &eval.features,
-                                        sym_id,
-                                        &name,
-                                        Some(&path),
-                                    )
-                                    .map(|_| feature)
+                                    if eval.features.contains(&sym_id) {
+                                        Ok(feature)
+                                    } else {
+                                        Err(feature_not_provided(eval, &name, &path))
+                                    }
                                 });
                             let result = eval.unbind_to_with_result(spec_entry, load_res);
                             if let Err(ref e) = result

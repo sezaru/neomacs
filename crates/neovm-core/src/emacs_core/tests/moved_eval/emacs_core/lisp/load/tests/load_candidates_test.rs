@@ -57,13 +57,15 @@ const PROGRAM: &str = r##"
                                       (file-name-handler-alist nil))
                                   (apply operation arguments)))))
                       file-name-handler-alist)))
-          (funcall run "handler of the found file" "w" 'noerror nil)
+          (funcall run "handler of the found file" "w" t nil)
           (funcall run "handler of the name" (expand-file-name "w.el.zz" a)
                    nil 'nomessage 'nosuffix 'must)
           (setq got nil)
-          (funcall say "require by a handler"
-                   (condition-case e (require 'w) (error e)))
-          (funcall say "arguments" got)))
+          (ignore-errors (require 'w))
+          (funcall say "require by a handler" got))
+        (let ((text-quoting-style 'curve))
+          (funcall say "nothing provided"
+                   (condition-case e (require 'y) (error e)))))
     (delete-directory d t)))
 (nreverse lines)
 ) t)
@@ -80,10 +82,10 @@ const EXPECTED: &[&str] = &[
     r#"nothing: ((file-missing "Cannot open load file" "No such file or directory" "nothing"))"#,
     "device: (t)",
     r#"require: (permission-denied "Cannot open load file" "Permission denied" "z")"#,
-    r#"handler of the found file: (loaded ("D/a/w.el.zz" noerror nil t))"#,
+    r#"handler of the found file: (loaded ("D/a/w.el.zz" t nil t))"#,
     r#"handler of the name: (loaded ("D/a/w.el.zz" nil nomessage nosuffix must))"#,
-    r#"require by a handler: (error "Loading file /dev/null failed to provide feature ‘w’")"#,
-    r#"arguments: (("D/a/w.el.zz" nil t t))"#,
+    r#"require by a handler: (("D/a/w.el.zz" nil t t))"#,
+    r#"nothing provided: (error "Loading file D/b/y.el failed to provide feature ‘y’")"#,
 ];
 
 #[test]

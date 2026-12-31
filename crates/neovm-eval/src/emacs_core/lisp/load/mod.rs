@@ -3180,7 +3180,6 @@ fn load_found_file_through_handler(
         Value::bool_val(options.missing_file.as_noerror()),
         Value::bool_val(options.messages == LoadMessagePolicy::Suppress),
         Value::T,
-        Value::NIL,
     ];
     crate::emacs_core::eval::lifecycle::dispatch_file_handler(eval, "load", &arguments)
         .map_err(map_flow)

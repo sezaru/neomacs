@@ -5589,26 +5589,17 @@ pub(crate) fn plan_require_in_context(
     }
 }
 
-pub(crate) fn finish_require_in_state(
-    features: &[SymId],
-    sym_id: SymId,
-    name: &str,
-    loaded_path: Option<&Path>,
-) -> EvalResult {
-    if features.contains(&sym_id) {
-        Ok(Value::from_sym_id(intern(name)))
-    } else {
-        let message = if let Some(path) = loaded_path {
-            format!(
-                "Loading file {} failed to provide feature '{}'",
-                path.display(),
-                name
-            )
-        } else {
-            format!("Required feature '{}' was not provided", name)
-        };
-        Err(signal("error", vec![Value::string(message)]))
-    }
+/// The error of a `require` of NAME whose file PATH does not provide it.
+pub(crate) fn feature_not_provided(eval: &Context, name: &str, path: &Path) -> Flow {
+    let template = neovm_text::emacs_core::coding::requote_c_error_message(
+        "Loading file %s failed to provide feature `%s'",
+        eval.effective_text_quoting_style(),
+    );
+    let path = path.display().to_string();
+    let mut parts = template.splitn(3, "%s");
+    let mut part = || parts.next().unwrap_or_default();
+    let message = [part(), &path, part(), name, part()].concat();
+    signal("error", vec![Value::string(message)])
 }
 
 pub(crate) fn parse_eval_lexical_arg(arg: Option<Value>) -> Result<(bool, Option<Value>), Flow> {
