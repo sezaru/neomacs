@@ -1030,6 +1030,9 @@ impl GapBuffer {
         self.gap_start_bytes = bytepos;
     }
 
+    /// A gap larger than this and than the text gets new storage.
+    const FRESH_GAP: usize = 1 << 16;
+
     /// Ensure the gap is at least `min_size` bytes. If it is already large
     /// enough this is a no-op; otherwise the backing buffer is reallocated.
     pub fn ensure_gap(&mut self, min_size: usize) {
@@ -1044,11 +1047,18 @@ impl GapBuffer {
         let old_gap_end = self.gap_end;
         let after_gap_len = self.buf.len() - old_gap_end;
 
-        self.buf.resize(self.buf.len() + grow, 0);
-
-        if after_gap_len > 0 {
-            self.buf
-                .copy_within(old_gap_end..old_gap_end + after_gap_len, old_gap_end + grow);
+        if grow > self.buf.len() && grow > Self::FRESH_GAP {
+            // Untouched zero pages cost nothing until the text comes in.
+            let mut grown = vec![0; self.buf.len() + grow];
+            grown[..self.gap_start].copy_from_slice(&self.buf[..self.gap_start]);
+            grown[old_gap_end + grow..].copy_from_slice(&self.buf[old_gap_end..]);
+            self.buf = grown;
+        } else {
+            self.buf.resize(self.buf.len() + grow, 0);
+            if after_gap_len > 0 {
+                self.buf
+                    .copy_within(old_gap_end..old_gap_end + after_gap_len, old_gap_end + grow);
+            }
         }
         self.gap_end += grow;
     }

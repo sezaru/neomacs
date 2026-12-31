@@ -1153,3 +1153,20 @@ fn gap_move_to_emacs_byte_and_char(buf: &mut GapBuffer, byte_pos: usize, char_po
         CharPos0::new(char_pos),
     );
 }
+
+#[test]
+fn a_gap_larger_than_the_text_keeps_the_text_on_both_sides() {
+    crate::test_utils::init_test_tracing();
+    for at in [0, 3, 12] {
+        let mut buf = GapBuffer::from_str("héllo wörld");
+        let text = buf.to_string();
+        let at = at.min(text.len());
+        let chars = String::from_utf8_lossy(&text.as_bytes()[..at])
+            .chars()
+            .count();
+        gap_move_to_emacs_byte_and_char(&mut buf, at, chars);
+        buf.ensure_gap(1 << 20);
+        assert!(buf.gap_size() >= 1 << 20);
+        assert_eq!(buf.to_string(), text);
+    }
+}
