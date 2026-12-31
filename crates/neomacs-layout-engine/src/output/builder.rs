@@ -939,6 +939,38 @@ impl DisplayOutputBuilder {
         (state, face_attempt)
     }
 
+    /// Finish the only window of a speculative walk, for showing it inside a
+    /// frame that stays as it is. The frame state holds the window's rows and
+    /// fills and the faces they use, and nothing about the frame.
+    pub(crate) fn finish_single_window(
+        self,
+        char_width: f32,
+        char_height: f32,
+    ) -> FrameDisplayState {
+        let Self {
+            window_state,
+            frame_state,
+            face_attempt,
+            ..
+        } = self;
+        let mut state = FrameDisplayState::new(0, 0, char_width, char_height);
+        state.window_matrices = window_state.into_window_matrix_entries();
+        state.face_fills = frame_state.into_face_fills();
+        let used: rustc_hash::FxHashSet<FaceId> = state
+            .window_matrices
+            .iter()
+            .flat_map(|entry| entry.matrix.rows.iter())
+            .filter(|row| row.enabled)
+            .flat_map(|row| row.referenced_face_ids())
+            .chain(state.face_fills.iter().map(|fill| fill.face_id))
+            .collect();
+        state.faces = used
+            .into_iter()
+            .filter_map(|id| Some((id, face_attempt.face(id)?)))
+            .collect();
+        state
+    }
+
     pub(crate) fn finish_with_pixel_size(
         self,
         frame_cols: usize,

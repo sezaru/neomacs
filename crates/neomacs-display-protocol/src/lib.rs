@@ -34,6 +34,7 @@ pub mod interaction_projection;
 pub mod main_thread_task;
 pub mod media_clock;
 pub mod menu;
+pub mod mini_window_update;
 pub mod modifier_policy;
 pub mod motion_spec;
 pub mod popup_placement;

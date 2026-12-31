@@ -22,6 +22,7 @@ use neovm_core::emacs_core::eval::{Context, UnselectedFrameContents};
 use neovm_core::window::DisplayFrameManagerExt;
 use neovm_core::window::geometry::PresentationId;
 use neovm_core::window::{FrameId, RenderFrameScope, RenderFrameVisibility};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -110,6 +111,22 @@ pub(super) fn configure_gui_runtime(
     }
     runtime.enable_cosmic_metrics();
     runtime.set_font_sizing(font_sizing);
+}
+
+/// Install how this frontend shows a message before the command that sent it
+/// has finished.
+pub(super) fn install_mini_window_painter(
+    evaluator: &Context,
+    paint: impl Fn(
+        &mut Context,
+        FrameId,
+        &neomacs_display_protocol::mini_window_update::MiniWindowUpdate,
+    ) + 'static,
+) {
+    ensure_display_runtime(evaluator);
+    let _ = with_display_runtime(evaluator, |runtime| {
+        runtime.set_mini_window_painter(Rc::new(paint));
+    });
 }
 
 /// Resolve native preview work inside the frontend effect owner.
@@ -1056,7 +1073,19 @@ pub fn install_tty_redisplay_callback(evaluator: &mut Context, startup: &Startup
     install_tty_redisplay_callback_with_popup_redraw(evaluator, startup, None, None);
 }
 
-pub(crate) type TryRenderSelectedTerminal = Box<dyn Fn(&mut Context) -> bool>;
+/// The terminals besides the primary one.
+pub(crate) trait AuxiliaryTerminals {
+    /// Render the selected frame if it belongs to one of them.
+    fn try_render_selected(&self, evaluator: &mut Context) -> bool;
+
+    /// Show UPDATE in FRAME if one of them shows that frame.
+    fn try_update_mini_window(
+        &self,
+        evaluator: &mut Context,
+        frame: FrameId,
+        update: &neomacs_display_protocol::mini_window_update::MiniWindowUpdate,
+    ) -> bool;
+}
 
 /// Redisplay for a session that has no primary terminal.
 ///
@@ -1066,20 +1095,26 @@ pub(crate) type TryRenderSelectedTerminal = Box<dyn Fn(&mut Context) -> bool>;
 /// Call this only once a daemon is serving clients or an auxiliary TTY has opened.
 pub(crate) fn install_headless_tty_redisplay(
     evaluator: &mut Context,
-    try_render_selected_auxiliary: Option<TryRenderSelectedTerminal>,
+    auxiliary: Option<Rc<dyn AuxiliaryTerminals>>,
 ) {
     // No primary terminal exists. Explicit/attached TTYs own their renderers
     // and are the only valid destination for this redisplay.
     ensure_display_runtime(evaluator);
     let _ = with_display_runtime(evaluator, |runtime| runtime.disable_cosmic_metrics());
     let display_thread = std::thread::current().id();
+    let updated = auxiliary.clone();
+    install_mini_window_painter(evaluator, move |eval, frame, update| {
+        if let Some(terminals) = updated.as_ref() {
+            terminals.try_update_mini_window(eval, frame, update);
+        }
+    });
     evaluator.install_frontend_redisplay(move |eval: &mut Context| {
         if tty_pass_off_display_thread(display_thread) {
             return neovm_core::emacs_core::eval::RedisplayOutcome::Busy;
         }
         frontend_redisplay_outcome(eval, |eval| {
-            if let Some(render) = try_render_selected_auxiliary.as_ref() {
-                render(eval);
+            if let Some(terminals) = auxiliary.as_ref() {
+                terminals.try_render_selected(eval);
             }
         })
     });
@@ -1094,16 +1129,60 @@ pub(crate) fn install_headless_tty_redisplay(
 struct TtyOutputState {
     last_pty_size: (usize, usize),
     tty_rif: TtyRif,
+    shown: ShownTtyFrames,
+}
+
+/// The frames a terminal shows, kept between passes so that a message can be
+/// drawn into them. A pass that lays out new frames takes them first: rows it
+/// shares with nobody are changed in place.
+#[derive(Default)]
+pub(crate) struct ShownTtyFrames(Option<(SealedFramePresentation, Vec<SealedFramePresentation>)>);
+
+impl ShownTtyFrames {
+    pub(crate) fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+
+    /// Put back what a pass took and did not replace.
+    pub(crate) fn restore(&mut self, shown: Self) {
+        if self.0.is_none() {
+            *self = shown;
+        }
+    }
+
+    pub(crate) fn set(
+        &mut self,
+        root: SealedFramePresentation,
+        children: Vec<SealedFramePresentation>,
+    ) {
+        self.0 = Some((root, children));
+    }
+
+    /// The frames with UPDATE in the mini-window of FRAME, or nothing when
+    /// they show no such window.
+    pub(crate) fn with_mini_window(
+        &mut self,
+        frame: FrameId,
+        update: &neomacs_display_protocol::mini_window_update::MiniWindowUpdate,
+    ) -> Option<(&SealedFramePresentation, &[SealedFramePresentation])> {
+        let (root, children) = self.0.as_mut()?;
+        let target = std::iter::once(&mut *root)
+            .chain(children.iter_mut())
+            .find(|shown| shown.frame_placement.frame().get() == frame.0)?;
+        target
+            .update_mini_window(update, true)
+            .then_some((&*root, &children[..]))
+    }
 }
 
 pub fn install_tty_redisplay_callback_with_popup_redraw(
     evaluator: &mut Context,
     startup: &StartupOptions,
     force_full_redraw: Option<Arc<AtomicBool>>,
-    try_render_selected_auxiliary: Option<TryRenderSelectedTerminal>,
+    auxiliary: Option<Rc<dyn AuxiliaryTerminals>>,
 ) {
     if startup.daemon.is_some() {
-        install_headless_tty_redisplay(evaluator, try_render_selected_auxiliary);
+        install_headless_tty_redisplay(evaluator, auxiliary);
         return;
     }
     if !tty_init::should_enable_live_tty_io(startup) {
@@ -1121,14 +1200,15 @@ pub fn install_tty_redisplay_callback_with_popup_redraw(
         u32::from(size.columns()) as usize,
         u32::from(size.rows()) as usize,
     );
-    let tty_output = std::cell::RefCell::new(TtyOutputState {
+    let tty_output = Rc::new(std::cell::RefCell::new(TtyOutputState {
         last_pty_size: initial_pty_size,
         tty_rif: TtyRif::new_with_caps(
             initial_pty_size.0,
             initial_pty_size.1,
             super::tty_init::detect_term_caps(),
         ),
-    });
+        shown: ShownTtyFrames::default(),
+    }));
     // TTY frames use 1x1 character cell metrics (GNU Emacs
     // frame.c:1184-1185). Drop the layout engine's cosmic-text
     // FontMetricsService so char_advance,
@@ -1137,6 +1217,21 @@ pub fn install_tty_redisplay_callback_with_popup_redraw(
     ensure_display_runtime(evaluator);
     let _ = with_display_runtime(evaluator, |runtime| runtime.disable_cosmic_metrics());
     let display_thread = std::thread::current().id();
+    let (updated_terminals, updated_output) = (auxiliary.clone(), Rc::clone(&tty_output));
+    install_mini_window_painter(evaluator, move |eval, frame, update| {
+        if updated_terminals
+            .as_ref()
+            .is_some_and(|terminals| terminals.try_update_mini_window(eval, frame, update))
+            || !tty_init::is_primary_tty_active()
+        {
+            return;
+        }
+        let very_visible = very_visible_cursor(eval);
+        let TtyOutputState { tty_rif, shown, .. } = &mut *updated_output.borrow_mut();
+        if let Some((root, children)) = shown.with_mini_window(frame, update) {
+            run_tty_rif_redisplay(tty_rif, root, children, very_visible);
+        }
+    });
     evaluator.install_frontend_redisplay(move |eval: &mut Context| {
         if tty_pass_off_display_thread(display_thread) {
             return neovm_core::emacs_core::eval::RedisplayOutcome::Busy;
@@ -1147,9 +1242,9 @@ pub fn install_tty_redisplay_callback_with_popup_redraw(
             // `make-terminal-frame' owns a separate TTY, so give its renderer the
             // first opportunity and touch the primary stdout terminal only when
             // the selected frame belongs there.
-            if try_render_selected_auxiliary
+            if auxiliary
                 .as_ref()
-                .is_some_and(|render| render(eval))
+                .is_some_and(|terminals| terminals.try_render_selected(eval))
             {
                 return;
             }
@@ -1197,7 +1292,12 @@ pub fn install_tty_redisplay_callback_with_popup_redraw(
             // `tty_output` borrow is dropped before layout/fontification runs,
             // so a nested `recursive_edit_1` / `call_debugger` redisplay inside
             // `fontification-functions` can borrow and paint the terminal.
-            if let Some((root, children)) = run_tty_layout_tree_with_auto_hscroll(eval) {
+            let shown = tty_output.borrow_mut().shown.take();
+            let presentations = run_tty_layout_tree_with_auto_hscroll(eval);
+            if presentations.is_none() {
+                tty_output.borrow_mut().shown.restore(shown);
+            }
+            if let Some((root, children)) = presentations {
                 let root_id = FrameId(root.frame_placement.frame().get());
                 // Mirror GNU `FrameCols(tty)` / `FrameRows(tty)` (`src/frame.c:1053,1088`):
                 // non-`pretend` `set-frame-size`/`width`/`height` updates the TTY
@@ -1230,6 +1330,7 @@ pub fn install_tty_redisplay_callback_with_popup_redraw(
                     output.tty_rif.force_redraw();
                 }
                 run_tty_rif_redisplay(&mut output.tty_rif, &root, &children, very_visible);
+                output.shown.set(root, children);
             }
         })
     });

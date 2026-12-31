@@ -136,6 +136,7 @@ fn a_worker_redisplay_returns_before_its_hooks_while_main_prepares() {
         buffer,
         source: RedisplayMiniGeometrySource::EchoArea,
         exact: false,
+        paint: false,
     };
     let mut prepare = main.redisplay_prepare_fn.take().expect("the prepare seam");
     prepare(&mut main, request).unwrap();

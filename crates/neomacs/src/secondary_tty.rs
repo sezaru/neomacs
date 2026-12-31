@@ -37,6 +37,45 @@ use platform::{MAX_SECONDARY_TTY_CELLS, bounded_tty_size};
 #[derive(Clone, Default)]
 pub struct SecondaryTtyRegistry {
     sessions: Arc<Mutex<HashMap<u64, SecondaryTtySession>>>,
+    /// What each terminal shows, for drawing a message into it.
+    shown: Arc<Mutex<HashMap<u64, frame_layout::ShownTtyFrames>>>,
+}
+
+impl frame_layout::AuxiliaryTerminals for SecondaryTtyRegistry {
+    fn try_render_selected(&self, eval: &mut neovm_core::emacs_core::Context) -> bool {
+        self.render_selected(eval)
+    }
+
+    fn try_update_mini_window(
+        &self,
+        eval: &mut neovm_core::emacs_core::Context,
+        frame: neovm_core::window::FrameId,
+        update: &neomacs_display_protocol::mini_window_update::MiniWindowUpdate,
+    ) -> bool {
+        let Some(terminal_id) = eval
+            .frame_manager()
+            .get(frame)
+            .filter(|frame| frame.effective_window_system().is_none())
+            .map(|frame| frame.terminal_id())
+        else {
+            return false;
+        };
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("secondary TTY registry poisoned");
+        let Some(session) = sessions.get_mut(&terminal_id) else {
+            return false;
+        };
+        let mut shown = self.shown.lock().expect("secondary TTY registry poisoned");
+        if let Some((root, children)) = shown
+            .get_mut(&terminal_id)
+            .and_then(|shown| shown.with_mini_window(frame, update))
+        {
+            session.render_presentation(eval, root, children);
+        }
+        true
+    }
 }
 
 impl SecondaryTtyRegistry {
@@ -82,6 +121,7 @@ impl SecondaryTtyRegistry {
             return false;
         }
 
+        let shown = self.take_shown(terminal_id);
         let presentations = frame_layout::run_tty_layout_tree_with_auto_hscroll(eval);
         let mut sessions = self
             .sessions
@@ -90,10 +130,23 @@ impl SecondaryTtyRegistry {
         let Some(session) = sessions.get_mut(&terminal_id) else {
             return true;
         };
+        let mut kept = self.shown.lock().expect("secondary TTY registry poisoned");
+        let kept = kept.entry(terminal_id).or_default();
         if let Some((root, children)) = presentations {
             session.render_presentation(eval, &root, &children);
+            kept.set(root, children);
+        } else {
+            kept.restore(shown);
         }
         true
+    }
+
+    fn take_shown(&self, terminal_id: u64) -> frame_layout::ShownTtyFrames {
+        self.shown
+            .lock()
+            .expect("secondary TTY registry poisoned")
+            .remove(&terminal_id)
+            .unwrap_or_default()
     }
 
     fn suspend(&self, terminal_id: u64, reset_strings: &[u8]) -> Result<(), String> {
@@ -143,6 +196,7 @@ impl SecondaryTtyRegistry {
             .lock()
             .map_err(|_| "secondary TTY registry poisoned".to_string())?
             .remove(&terminal_id);
+        self.take_shown(terminal_id);
         match session {
             Some(mut session) => {
                 let _ = session.suspend(reset_strings);

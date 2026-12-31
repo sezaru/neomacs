@@ -169,6 +169,8 @@ pub struct RedisplayMiniGeometryRequest {
     pub buffer: BufferId,
     pub source: RedisplayMiniGeometrySource,
     pub exact: bool,
+    /// Show the prepared rows at once if the window keeps its height.
+    pub paint: bool,
 }
 
 impl RedisplayMiniGeometryRequest {
@@ -2003,6 +2005,7 @@ impl Context {
                 buffer: self.echo_area_display_buffer()?,
                 source: RedisplayMiniGeometrySource::EchoArea,
                 exact: self.echo_area_resize_exact_pending,
+                paint: false,
             });
         }
         // GNU xdisp.c:17548 tests the selected global mini window, without a
@@ -2040,6 +2043,7 @@ impl Context {
             buffer,
             source: RedisplayMiniGeometrySource::ActiveMinibuffer,
             exact: false,
+            paint: false,
         })
     }
 

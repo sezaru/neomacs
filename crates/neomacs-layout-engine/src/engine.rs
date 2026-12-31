@@ -1802,6 +1802,11 @@ pub struct LayoutEngine {
     /// One renderer-inert full mini measurement. Owned numeric attempt result;
     /// never shared with other Context mutators or retained presentations.
     mini_preparation_height: Option<f32>,
+    /// Whether the mini-window preparation in progress keeps its rows.
+    mini_rows_wanted: bool,
+    /// The mini-window laid out by that preparation, for showing it at once.
+    mini_rows: Option<neomacs_display_protocol::glyph_matrix::FrameDisplayState>,
+    mini_window_update: Option<neomacs_display_protocol::mini_window_update::MiniWindowUpdate>,
     /// Granted only by the canonical walk's semantic reuse barrier. Geometry
     /// queries with evaluated Lisp conditions must never skip that walk.
     query_body_cache_state: QueryBodyCacheState,
@@ -3862,6 +3867,9 @@ impl LayoutEngine {
             query_row_coverage: QueryRowCoverage::Complete,
             query_target_prefix_policy: false,
             mini_preparation_height: None,
+            mini_rows_wanted: false,
+            mini_rows: None,
+            mini_window_update: None,
             query_body_cache_state: QueryBodyCacheState::Disabled,
             query_cache: Default::default(),
             chrome_measure_builder: crate::output::builder::DisplayOutputBuilder::new(),
@@ -3986,6 +3994,9 @@ impl LayoutEngine {
             query_row_coverage: QueryRowCoverage::Complete,
             query_target_prefix_policy: false,
             mini_preparation_height: None,
+            mini_rows_wanted: false,
+            mini_rows: None,
+            mini_window_update: None,
             query_body_cache_state: QueryBodyCacheState::Disabled,
             query_cache: Default::default(),
             chrome_measure_builder: crate::output::builder::DisplayOutputBuilder::new(),
@@ -7773,6 +7784,17 @@ impl LayoutEngine {
                     } else {
                         None
                     };
+                    if self.mini_rows_wanted {
+                        let mut rows = self.frame_output.finish_single_window(
+                            frame_params.char_width,
+                            frame_params.char_height,
+                        );
+                        crate::font::metrics::realize_frame_fonts(
+                            &mut rows,
+                            self.fonts.frame_fonts(),
+                        );
+                        self.mini_rows = Some(rows);
+                    }
                     self.park_prepared_gui_fonts(face_resolver, face_resolver_park_slot);
                     self.reset_frame_attempt_state();
                     self.mini_preparation_height = mini_height;
@@ -9395,7 +9417,7 @@ impl LayoutEngine {
             return evaluator.gnu_resize_prepared_mini_frame(request.frame);
         }
         let mode = resize_mini_windows_mode_for_buffer(evaluator, request.buffer);
-        if !mode.should_grow() {
+        if !mode.should_grow() && !request.paint {
             return Ok(Value::NIL);
         }
         let raw_maximum = crate::neovm_bridge::visible_display_value(
@@ -9408,6 +9430,8 @@ impl LayoutEngine {
         let echo_walk_eligible = Self::echo_preparation_buffer_is_pure(evaluator, request);
         let face_change_before = evaluator.face_change_count();
         self.mini_preparation_height = None;
+        self.mini_rows = None;
+        self.mini_rows_wanted = request.paint;
         self.query_body_cache_state = if echo_walk_eligible {
             QueryBodyCacheState::Produced
         } else {
@@ -9424,6 +9448,8 @@ impl LayoutEngine {
             #[cfg(test)]
             None,
         );
+        self.mini_rows_wanted = false;
+        let rows = self.mini_rows.take();
         let cache_walk_pure = self.query_body_cache_state == QueryBodyCacheState::Produced;
         self.query_body_cache_state = QueryBodyCacheState::Disabled;
         self.report_image_failures(evaluator);
@@ -9516,6 +9542,27 @@ impl LayoutEngine {
             start,
             height > max_height && adhoc,
         );
+        if resize.is_none()
+            && let Some(rows) = rows
+        {
+            let first_row = query
+                .geometry()
+                .filter(|_| start != begv)
+                .and_then(|snapshot| {
+                    snapshot
+                        .rows
+                        .iter()
+                        .find(|row| row.start_buffer_pos == Some(start))
+                })
+                .map_or(0, |row| usize::try_from(row.row).unwrap_or(0));
+            self.mini_window_update =
+                neomacs_display_protocol::mini_window_update::MiniWindowUpdate::from_state(
+                    rows, first_row,
+                );
+            // The rows of the last frame are no longer the ones on the screen.
+            self.retained_window_matrices
+                .remove(&DisplayWindowId::new(request.window.0 as i64));
+        }
         if let Some(resize) = resize {
             evaluator.gnu_apply_prepared_minibuffer_resize(
                 request.frame,
@@ -9531,6 +9578,13 @@ impl LayoutEngine {
             evaluator.gnu_note_pure_echo_preparation_walk();
         }
         Ok(Value::NIL)
+    }
+
+    /// The rows the last mini-window preparation was asked to show.
+    pub fn take_mini_window_update(
+        &mut self,
+    ) -> Option<neomacs_display_protocol::mini_window_update::MiniWindowUpdate> {
+        self.mini_window_update.take()
     }
 
     fn echo_preparation_buffer_is_pure(

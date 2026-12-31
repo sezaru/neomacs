@@ -32,6 +32,8 @@ mod frame_focus;
 mod hosted_parallel_opt_in;
 mod idle_timer_output;
 mod kill_emacs_shutdown;
+#[path = "messages_during_a_command.rs"]
+mod messages_during_a_command;
 #[path = "minibuffer_quit_cleanup.rs"]
 mod minibuffer_quit_cleanup;
 mod pixel_measurement;

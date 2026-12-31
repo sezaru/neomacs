@@ -202,6 +202,7 @@ fn prepare_once(context: &mut Context) -> EvalResult {
         buffer,
         source: RedisplayMiniGeometrySource::EchoArea,
         exact: false,
+        paint: false,
     };
     let mut callback = context.redisplay_prepare_fn.take().expect("a prepare seam");
     let result = callback(context, request);

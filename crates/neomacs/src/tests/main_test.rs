@@ -13,15 +13,15 @@ use super::super::tty_init::{
 use super::super::{
     BOOTSTRAP_CORE_FEATURES, BootstrapDisplayConfig, DumpImageKind, EarlyCliAction, FontSizing,
     FrontendKind, Interactivity, PrimaryFrame, PrimaryWindowDisplayHost, PrimaryWindowSize,
-    RuntimeMode, StartupOptions, adopt_existing_primary_gui_frame, bootstrap_buffers,
-    bootstrap_frame_metrics, bootstrap_frame_metrics_for_font_sizing, bootstrap_gui_display_config,
-    bootstrap_tty_display_config, classify_early_cli_action, configure_gnu_startup_state,
-    gui_frame_font_scale_from_observation, install_gui_redisplay, load_neomacs_gui_term_layer,
-    parse_startup_options, publish_gui_frame, raw_dump_loadup_invocation, raw_loadup_command_line,
-    render_fingerprint_text, render_help_text, render_startup_image_error, render_version_text,
-    run_gnu_startup, runtime_mode_from_program_name, source_bootstrap_loadup_invocation,
-    startup_dimensions_for_gui, startup_dimensions_for_tty, sync_live_gui_frame_titles,
-    sync_selected_gui_chrome_state,
+    RuntimeMode, ShownGuiFrames, StartupOptions, adopt_existing_primary_gui_frame,
+    bootstrap_buffers, bootstrap_frame_metrics, bootstrap_frame_metrics_for_font_sizing,
+    bootstrap_gui_display_config, bootstrap_tty_display_config, classify_early_cli_action,
+    configure_gnu_startup_state, gui_frame_font_scale_from_observation, install_gui_redisplay,
+    load_neomacs_gui_term_layer, parse_startup_options, publish_gui_frame,
+    raw_dump_loadup_invocation, raw_loadup_command_line, render_fingerprint_text, render_help_text,
+    render_startup_image_error, render_version_text, run_gnu_startup,
+    runtime_mode_from_program_name, source_bootstrap_loadup_invocation, startup_dimensions_for_gui,
+    startup_dimensions_for_tty, sync_live_gui_frame_titles, sync_selected_gui_chrome_state,
 };
 #[cfg(feature = "video")]
 use neomacs_display_protocol::VideoId;
@@ -6134,7 +6134,7 @@ fn publish_gui_frame_sends_opening_frame_before_startup_lisp() {
         .get(frame_id)
         .and_then(|frame| frame.active_presentation());
 
-    publish_gui_frame(&mut eval, &frame_tx, None);
+    publish_gui_frame(&mut eval, &frame_tx, &ShownGuiFrames::default(), None);
 
     let display_state = frame_rx
         .try_recv()
@@ -6175,7 +6175,7 @@ fn late_gui_install_publishes_frames_that_the_daemon_redisplay_did_not() {
     let boot_registry = secondary_ttys.clone();
     super::super::frame_layout::install_headless_tty_redisplay(
         &mut eval,
-        Some(Box::new(move |eval| boot_registry.render_selected(eval))),
+        Some(std::rc::Rc::new(boot_registry)),
     );
     let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
     eval.redisplay_with_force(true)
@@ -6197,6 +6197,143 @@ fn late_gui_install_publishes_frames_that_the_daemon_redisplay_did_not() {
         .try_recv()
         .expect("the late install's redisplay publishes the GUI frame");
     assert_eq!(FrameId(published.frame_placement.frame().get()), frame_id);
+}
+
+/// GNU `echo_area_display` paints the mini-window at once and nothing else:
+/// the text a running command has inserted so far stays off the screen.
+#[test]
+fn a_message_is_shown_before_the_command_that_sends_it_ends() {
+    let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
+        .expect("cached bootstrap evaluator");
+    let _bootstrap = bootstrap_buffers(&mut eval, 960, 640, gui_display());
+    let frame_id = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame after bootstrap")
+        .id;
+    configure_gnu_startup_state(&mut eval, frame_id, &gui_startup());
+    let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
+    install_gui_redisplay(
+        &mut eval,
+        &gui_display(),
+        comms.frame_tx.clone(),
+        &comms.cmd_tx,
+        None,
+        super::super::secondary_tty::SecondaryTtyRegistry::default(),
+    );
+    super::super::frame_layout::install_frame_snapshot_fn(&mut eval);
+    eval.eval_str(r#"(progn (switch-to-buffer "text") (insert "before"))"#)
+        .expect("a buffer to edit");
+    eval.redisplay_with_force(true).expect("first frame");
+    let shown = |comms: &neomacs_display_runtime::thread_comm::ThreadComms| {
+        let mut last = None;
+        while let Ok(frame) = comms.frame_rx.try_recv() {
+            last = Some(frame.render_text());
+        }
+        last
+    };
+    let first = shown(&comms).expect("the first frame");
+    assert!(first.contains("before"), "{first}");
+
+    // The message is out, and the edit made before it is not.
+    eval.eval_str(r#"(progn (insert " AFTER") (message "BEGIN one"))"#)
+        .expect("message");
+    let during = shown(&comms).expect("a message is published at once");
+    assert!(during.contains("BEGIN one"), "{during}");
+    assert!(
+        during.contains("before") && !during.contains("AFTER"),
+        "{during}"
+    );
+
+    eval.eval_str(r#"(message "BEGIN two")"#).expect("message");
+    let during = shown(&comms).expect("the next message is published at once");
+    assert!(
+        during.contains("BEGIN two") && !during.contains("BEGIN one"),
+        "{during}"
+    );
+
+    eval.eval_str("(message nil)").expect("clear");
+    let cleared = shown(&comms).expect("clearing is published at once");
+    assert!(!cleared.contains("BEGIN"), "{cleared}");
+    assert!(!cleared.contains("AFTER"), "{cleared}");
+
+    // Nothing is left behind for the next complete pass.
+    eval.eval_str(r#"(message "BEGIN one")"#).expect("message");
+    assert!(shown(&comms).is_some());
+    eval.redisplay_with_force(false).expect("redisplay");
+    let complete = shown(&comms).expect("the edit is due");
+    assert!(
+        complete.contains("BEGIN one") && complete.contains("AFTER"),
+        "{complete}"
+    );
+
+    // A taller message moves the other windows, which takes a whole pass.
+    eval.eval_str(r#"(progn (insert " LATER") (message "BEGIN\nmiddle\nend"))"#)
+        .expect("tall message");
+    let tall = shown(&comms).expect("a tall message is published at once");
+    assert!(tall.contains("middle") && tall.contains("LATER"), "{tall}");
+}
+
+/// GNU shows a message in the selected frame, and leaves the other frames
+/// alone until the next redisplay.
+#[test]
+fn a_message_during_a_command_is_shown_in_the_selected_frame_alone() {
+    let mut eval = create_bootstrap_evaluator_cached_with_features(&["neomacs"])
+        .expect("cached bootstrap evaluator");
+    let _bootstrap = bootstrap_buffers(&mut eval, 960, 640, gui_display());
+    let first = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame after bootstrap")
+        .id;
+    configure_gnu_startup_state(&mut eval, first, &gui_startup());
+    let second_buffer = eval
+        .buffer_manager_view_mut()
+        .create_buffer("*second-frame*");
+    let second = eval
+        .frame_manager_mut()
+        .create_frame("second", 960, 640, second_buffer);
+    eval.frame_manager_mut()
+        .get_mut(second)
+        .expect("second frame")
+        .set_window_system(Some(Value::symbol("neo")));
+    let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
+    install_gui_redisplay(
+        &mut eval,
+        &gui_display(),
+        comms.frame_tx.clone(),
+        &comms.cmd_tx,
+        None,
+        super::super::secondary_tty::SecondaryTtyRegistry::default(),
+    );
+    super::super::frame_layout::install_frame_snapshot_fn(&mut eval);
+    let published = |comms: &neomacs_display_runtime::thread_comm::ThreadComms| {
+        comms
+            .frame_rx
+            .try_iter()
+            .map(|state| {
+                (
+                    FrameId(state.frame_placement.frame().get()),
+                    state.render_text(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    eval.redisplay_with_force(true).expect("both frames");
+    assert_eq!(published(&comms).len(), 2);
+
+    for (selected, text) in [(first, "BEGIN first"), (second, "BEGIN second")] {
+        assert!(eval.frame_manager_mut().select_frame(selected));
+        eval.redisplay_with_force(true).expect("selection");
+        published(&comms);
+        eval.eval_str(&format!("(message {text:?})"))
+            .expect("message");
+        let [(frame, shown)] = &published(&comms)[..] else {
+            panic!("one frame shows {text}");
+        };
+        assert_eq!(*frame, selected);
+        assert!(shown.contains(text), "{shown}");
+    }
 }
 
 /// The redisplay a late connection installs replaces the daemon's, so it has
@@ -6445,7 +6582,7 @@ fn publish_gui_frame_sends_every_visible_top_level_frame_tree() {
     let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
     let (frame_tx, frame_rx) = (comms.frame_tx, comms.frame_rx);
 
-    publish_gui_frame(&mut eval, &frame_tx, None);
+    publish_gui_frame(&mut eval, &frame_tx, &ShownGuiFrames::default(), None);
 
     let mut published = frame_rx
         .try_iter()
@@ -6499,7 +6636,7 @@ fn allocated_tool_bar_redisplay_evaluates_item_filter_once() {
 
     super::super::frame_layout::enable_cosmic_metrics_for_test(&eval);
     let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
-    publish_gui_frame(&mut eval, &comms.frame_tx, None);
+    publish_gui_frame(&mut eval, &comms.frame_tx, &ShownGuiFrames::default(), None);
     assert!(
         comms.frame_rx.try_recv().is_ok(),
         "the dirty redisplay publishes the frame"
@@ -6522,7 +6659,7 @@ fn allocated_tool_bar_redisplay_evaluates_item_filter_once() {
         explicit_size_omitted: false,
     };
     eval.mark_chrome_dirty_window(window);
-    publish_gui_frame(&mut eval, &comms.frame_tx, None);
+    publish_gui_frame(&mut eval, &comms.frame_tx, &ShownGuiFrames::default(), None);
     let _ = comms.frame_rx.try_recv();
     assert_eq!(
         count(&eval),
@@ -6669,7 +6806,7 @@ fn second_unselected_frame_allocates_its_tool_bar_on_its_own_redisplay() {
 
     super::super::frame_layout::enable_cosmic_metrics_for_test(&eval);
     let comms = neomacs_display_runtime::thread_comm::ThreadComms::new();
-    publish_gui_frame(&mut eval, &comms.frame_tx, None);
+    publish_gui_frame(&mut eval, &comms.frame_tx, &ShownGuiFrames::default(), None);
 
     let mut published = comms
         .frame_rx
@@ -6722,7 +6859,7 @@ fn rejected_gui_frame_is_discarded_instead_of_becoming_active() {
     let (frame_tx, frame_rx) = (comms.frame_tx, comms.frame_rx);
     drop(frame_rx);
 
-    publish_gui_frame(&mut eval, &frame_tx, None);
+    publish_gui_frame(&mut eval, &frame_tx, &ShownGuiFrames::default(), None);
 
     let frame = eval.frame_manager().get(frame_id).expect("rejected frame");
     assert_eq!(frame.active_presentation(), None);
@@ -12302,7 +12439,7 @@ fn superseded_gui_publications_retire_evaluator_records_without_input_roundtrip(
             .has_prepared_display_presentations()
     );
     for _ in 0..16 {
-        publish_gui_frame(&mut eval, &comms.frame_tx, None);
+        publish_gui_frame(&mut eval, &comms.frame_tx, &ShownGuiFrames::default(), None);
     }
     let latest = comms.frame_rx.try_recv().unwrap();
     assert!(comms.frame_rx.try_recv().is_err());
@@ -13756,7 +13893,7 @@ fn publish_gui_frame_matches_gnu_title_call_sites_and_pass1_toolbar_order() {
         let frame_tx = comms.frame_tx.clone();
         eval.install_frontend_redisplay(move |ev| {
             super::super::frame_layout::frontend_redisplay_outcome(ev, |ev| {
-                publish_gui_frame(ev, &frame_tx, None);
+                publish_gui_frame(ev, &frame_tx, &ShownGuiFrames::default(), None);
             })
         });
 
@@ -13910,7 +14047,7 @@ fn an_unselected_frame_is_published_only_for_what_it_shows() {
     let frame_tx = comms.frame_tx.clone();
     eval.install_frontend_redisplay(move |ev| {
         super::super::frame_layout::frontend_redisplay_outcome(ev, |ev| {
-            publish_gui_frame(ev, &frame_tx, None);
+            publish_gui_frame(ev, &frame_tx, &ShownGuiFrames::default(), None);
         })
     });
 

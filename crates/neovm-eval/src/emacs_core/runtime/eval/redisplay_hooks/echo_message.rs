@@ -11,7 +11,9 @@ static INHIBIT_REDISPLAY: WellKnown = WellKnown::InhibitRedisplay;
 impl Context {
     /// GNU message3_frame_nolog -> echo_area_display(true). A height change
     /// requires a complete immediate redisplay and re-arms the frame afterward
-    /// (xdisp.c:13768-13779,13817). Same-height messages need no complete pass.
+    /// (xdisp.c:13768-13779,13817). A message of the same height is shown at
+    /// once in the mini-window alone, so that no other window shows what the
+    /// running command has done so far.
     #[cold]
     #[inline(never)]
     #[doc(hidden)]
@@ -71,6 +73,8 @@ impl Context {
         // display_echo_area_1 passes false; exact command-boundary sizing
         // remains owned by the later complete redisplay transaction.
         request.exact = false;
+        // An active minibuffer covers the echo area in every later redisplay.
+        request.paint = !frame.garbaged && !self.minibuffer_window_is_active(request.window);
         self.gnu_redisplay_hooks
             .echo_geometry_window
             .clear_pure_stamp();
@@ -108,6 +112,9 @@ impl Context {
             // transaction takes it again. Sizing and hook Flow propagate.
             self.redisplay_with_force_flow(true)?;
             self.gnu_mark_frame_redisplay(request.frame);
+        } else if request.paint {
+            // What the window shows is newer than the last complete redisplay.
+            self.gnu_mark_window_redisplay(request.window);
         }
         Ok(Value::NIL)
     }

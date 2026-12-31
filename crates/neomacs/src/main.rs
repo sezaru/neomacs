@@ -143,10 +143,12 @@ use platform_startup::{
     jemalloc_release_startup_slack,
 };
 use render_loop_host::RenderLoopHost;
+use shown_gui_frames::ShownGuiFrames;
 #[cfg(all(test, feature = "video"))]
 use video_host::ResolvedVideoRegistry;
 use video_host::VideoHostState;
 mod secondary_tty;
+mod shown_gui_frames;
 mod startup_font;
 mod startup_frame;
 mod startup_resources;
@@ -6721,6 +6723,22 @@ fn install_gui_redisplay(
     }));
     let redisplay_waker = render_waker.cloned();
     let display_thread = std::thread::current().id();
+    let shown = Rc::new(ShownGuiFrames::default());
+    {
+        let (secondary_ttys, shown) = (secondary_ttys.clone(), Rc::clone(&shown));
+        let (frame_tx, waker) = (frame_tx.clone(), redisplay_waker.clone());
+        frame_layout::install_mini_window_painter(evaluator, move |eval, frame, update| {
+            use frame_layout::AuxiliaryTerminals as _;
+            if secondary_ttys.try_update_mini_window(eval, frame, update) {
+                return;
+            }
+            if shown.update_mini_window(&frame_tx, frame, update)
+                && let Some(waker) = &waker
+            {
+                waker.wake();
+            }
+        });
+    }
     evaluator.install_frontend_redisplay(move |eval: &mut Context| {
         // A secondary TTY selected on another owner's thread has the same
         // per-thread terminal runtime problem as the primary TTY path.
@@ -6734,7 +6752,7 @@ fn install_gui_redisplay(
         }
         frame_layout::frontend_redisplay_outcome(eval, |eval| {
             if !secondary_ttys.render_selected(eval) {
-                publish_gui_frame(eval, &frame_tx, redisplay_waker.as_ref());
+                publish_gui_frame(eval, &frame_tx, &shown, redisplay_waker.as_ref());
             }
         })
     });
@@ -7867,7 +7885,7 @@ fn run_terminal_session(
                     factory.defer_redisplay_until_open(Box::new(move |eval| {
                         frame_layout::install_headless_tty_redisplay(
                             eval,
-                            Some(Box::new(move |eval| render_registry.render_selected(eval))),
+                            Some(Rc::new(render_registry)),
                         );
                     }));
                 }
@@ -7882,7 +7900,7 @@ fn run_terminal_session(
         &mut evaluator,
         &startup,
         Some(tty_popup_force_full_redraw),
-        Some(Box::new(move |eval| secondary_ttys.render_selected(eval))),
+        Some(Rc::new(secondary_ttys)),
     );
 
     // Add undo boundary after startup so initial content isn't undoable
@@ -8255,10 +8273,7 @@ fn run_tty_batch_evaluator_inner(
         // (frame.c:1811) so elb-style batch never builds the display runtime.
         let render_registry = secondary_ttys.clone();
         factory.defer_redisplay_until_open(Box::new(move |eval| {
-            frame_layout::install_headless_tty_redisplay(
-                eval,
-                Some(Box::new(move |eval| render_registry.render_selected(eval))),
-            );
+            frame_layout::install_headless_tty_redisplay(eval, Some(Rc::new(render_registry)));
         }));
         evaluator.set_tty_frame_host_factory(Box::new(factory));
     }
@@ -8269,7 +8284,7 @@ fn run_tty_batch_evaluator_inner(
         &mut evaluator,
         startup,
         None,
-        Some(Box::new(move |eval| secondary_ttys.render_selected(eval))),
+        Some(Rc::new(secondary_ttys)),
     );
 
     // Add undo boundary after startup so initial content isn't undoable
@@ -9481,6 +9496,7 @@ fn ensure_dir_string(path: &Path) -> String {
 fn publish_gui_frame(
     evaluator: &mut Context,
     frame_tx: &neomacs_display_runtime::thread_comm::FrameSender,
+    shown: &ShownGuiFrames,
     render_waker: Option<&GuiEventLoopWaker>,
 ) {
     if evaluator.has_mode_line_display_flow() {
@@ -9517,6 +9533,7 @@ fn publish_gui_frame(
         }
         let selected_mode_line_dirty_before =
             evaluator.selected_window_wants_mode_line_update(node.frame_id);
+        let taken = shown.take(node.frame_id);
         // GNU `redisplay_window` runs `display_mode_lines` (`xdisp.c:21446`)
         // before `update_frame_tool_bar` (`xdisp.c:21535`), scroll bars, and
         // `gui_consider_frame_title` (`xdisp.c:21550`), and only checks
@@ -9590,8 +9607,10 @@ fn publish_gui_frame(
         // (including at the garbaged retry cap so no frame remains garbaged).
         evaluator.clear_frame_garbaged(node.frame_id);
         let (ticket, display_state) = prepared.into_submission();
-        match frame_tx.submit(display_state) {
+        let display_state = Arc::new(display_state);
+        match frame_tx.submit(Arc::clone(&display_state)) {
             Ok(superseded) => {
+                taken.replace_with(display_state);
                 frame_layout::note_frame_published(
                     evaluator,
                     node.frame_id,
@@ -9612,6 +9631,7 @@ fn publish_gui_frame(
         }
     }
 
+    shown.forget_dead_frames(evaluator);
     if sent_any && let Some(waker) = render_waker {
         waker.wake();
     }

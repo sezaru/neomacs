@@ -9,7 +9,7 @@ use std::ops::Deref;
 
 use crate::{
     DisplayFrameId, FrameDisplayState, FrameGlyphBuffer, PresentationId, PresentedHitError,
-    RetainedImageSet,
+    RetainedImageSet, mini_window_update::MiniWindowUpdate,
 };
 
 #[derive(Clone, Debug)]
@@ -84,6 +84,14 @@ impl SealedFramePresentation {
     #[must_use]
     pub fn into_state(self) -> FrameDisplayState {
         self.state
+    }
+
+    /// The same presentation with UPDATE in its mini-window. ON_SCREEN tells
+    /// that this presentation has been drawn, so that its other rows need no
+    /// drawing again. Returns false when the frame has no such window.
+    #[must_use]
+    pub fn update_mini_window(&mut self, update: &MiniWindowUpdate, on_screen: bool) -> bool {
+        self.state.replace_mini_window(update, on_screen)
     }
 
     #[must_use]

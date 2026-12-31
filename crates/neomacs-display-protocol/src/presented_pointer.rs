@@ -2209,6 +2209,17 @@ impl PresentedPointerSourceMap {
         &self.appearances
     }
 
+    /// Stop painting pointer appearances in WINDOW, whose rows are being
+    /// replaced. The regions stay: they answer for the snapshot they came
+    /// with until the next one.
+    pub(crate) fn forget_window(&mut self, window: crate::types::DisplayWindowId) {
+        for appearance in &mut self.appearances {
+            appearance
+                .paint_spans
+                .retain(|span| span.slot.window_id != window);
+        }
+    }
+
     /// Append another source-addressed adapter, remapping only its local
     /// appearance IDs.  This lets independent layout producers (buffer text,
     /// frame chrome) share the one canonical primitive materialization pass.

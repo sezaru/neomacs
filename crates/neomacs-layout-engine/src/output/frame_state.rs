@@ -404,6 +404,10 @@ impl OutputFrameBuildState {
         self.phys_cursor.as_ref()
     }
 
+    pub(crate) fn into_face_fills(self) -> Vec<FaceFillItem> {
+        self.face_fills
+    }
+
     pub(crate) fn install_into(self, state: &mut FrameDisplayState) {
         assert!(
             self.pending_window_geometry.is_empty(),

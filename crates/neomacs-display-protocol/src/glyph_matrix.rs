@@ -1867,6 +1867,28 @@ impl GlyphRow {
             )
     }
 
+    /// Renumber every face [`Self::referenced_face_ids`] reports.
+    pub(crate) fn map_face_ids(&mut self, map: impl Fn(FaceId) -> FaceId) {
+        for glyph in self.glyphs.iter_mut().flatten() {
+            glyph.face_id = map(glyph.face_id);
+        }
+        for appearance in &mut self.pointer_appearances {
+            appearance.face_id = map(appearance.face_id);
+        }
+        for bitmap in [
+            &mut self.left_fringe_bitmap,
+            &mut self.right_fringe_bitmap,
+            &mut self.overlay_arrow_bitmap,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bitmap.face_id = map(bitmap.face_id);
+        }
+        self.hash = 0;
+        self.appearance = RowAppearance::fresh();
+    }
+
     pub fn pointer_runs(&self) -> &[GlyphPointerRun] {
         &self.pointer_runs
     }
@@ -2127,6 +2149,23 @@ impl GlyphMatrix {
         if let Some(slot) = self.row_damage.get_mut(idx) {
             *slot = damage;
         }
+    }
+
+    /// Drop the rows above FIRST and move the others up. Returns how far.
+    pub(crate) fn scroll_to_row(&mut self, first: usize) -> f32 {
+        let Some(offset) = self.rows.get(first).map(|row| row.pixel_y) else {
+            return 0.0;
+        };
+        if first == 0 {
+            return 0.0;
+        }
+        self.rows.drain(..first);
+        self.row_damage = vec![RowDamage::New; self.rows.len()];
+        self.nrows = self.rows.len();
+        for row in self.rows.iter_mut().filter(|row| row.enabled) {
+            MatrixRow::make_mut(row).pixel_y -= offset;
+        }
+        offset
     }
 
     pub fn ensure_hashes(&mut self) {

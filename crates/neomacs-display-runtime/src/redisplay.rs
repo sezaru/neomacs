@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use neomacs_display_protocol::glyph_matrix::FrameDisplayState;
+use neomacs_display_protocol::mini_window_update::MiniWindowUpdate;
 use neomacs_display_protocol::{GraphicalDisplayIdentity, SealedFramePresentation};
 use neomacs_layout_engine::LayoutEngine;
 use neomacs_layout_engine::engine::{
@@ -117,6 +118,9 @@ impl std::ops::Deref for PreparedFrameDisplay {
         self.state.state()
     }
 }
+
+/// Shows an update in the frame that owns the window.
+pub type MiniWindowPainter = std::rc::Rc<dyn Fn(&mut Context, FrameId, &MiniWindowUpdate)>;
 
 struct PublishedFrame {
     presentation: PresentationId,
@@ -307,6 +311,8 @@ impl Drop for QueryOwnerGuard<'_> {
 pub struct RedisplayRuntime {
     /// What the unselected frames showed when they were last published.
     published: RefCell<HashMap<FrameId, PublishedFrame>>,
+    /// Shows new mini-window rows inside a frame that is on the screen.
+    mini_window_painter: RefCell<Option<MiniWindowPainter>>,
     engine: RefCell<EngineSlot>,
     /// OS thread currently holding a synchronous query borrow of `engine`.
     query_owner: Cell<Option<ThreadId>>,
@@ -823,6 +829,7 @@ impl RedisplayRuntime {
         let query_seed = engine.window_layout_query_seed();
         Self {
             published: RefCell::default(),
+            mini_window_painter: RefCell::default(),
             engine: RefCell::new(EngineSlot::Idle(Box::new(engine))),
             query_owner: Cell::new(None),
             nested_engines: RefCell::new(Vec::new()),
@@ -1170,15 +1177,29 @@ impl RedisplayRuntime {
                 return Self::retain_committed_minibuffer_geometry();
             }
         }
-        match self.with_engine_inner(reentry, |engine| {
+        let Some((result, update)) = self.with_engine_inner(reentry, |engine| {
+            let result = engine.prepare_minibuffer_geometry(evaluator, request);
             (
-                engine.prepare_minibuffer_geometry(evaluator, request),
+                (result, engine.take_mini_window_update()),
                 EnginePublishOutcome::None,
             )
-        }) {
-            Some(result) => result,
-            None => Self::retain_committed_minibuffer_geometry(),
+        }) else {
+            return Self::retain_committed_minibuffer_geometry();
+        };
+        let painter = self.mini_window_painter.borrow().clone();
+        if let Some(update) = update
+            && let Some(paint) = painter
+        {
+            self.published.borrow_mut().remove(&request.frame);
+            paint(evaluator, request.frame, &update);
         }
+        result
+    }
+
+    /// Install how this frontend shows new mini-window rows before the next
+    /// complete redisplay.
+    pub fn set_mini_window_painter(&self, painter: MiniWindowPainter) {
+        *self.mini_window_painter.borrow_mut() = Some(painter);
     }
 
     /// Run the canonical row producer for one synchronous logical query.

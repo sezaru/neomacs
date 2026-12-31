@@ -631,6 +631,7 @@ fn mini_display_source_panic_does_not_run_watcher_in_drop() {
         buffer: echo_buf,
         source: RedisplayMiniGeometrySource::EchoArea,
         exact: false,
+        paint: false,
     };
     let depth = eval.specpdl.len();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -696,6 +697,7 @@ fn mini_display_source_runs_unwind_protect_and_watcher_on_throw_signal_and_clean
         buffer: echo_buf,
         source: RedisplayMiniGeometrySource::EchoArea,
         exact: false,
+        paint: false,
     };
     let depth = eval.specpdl.len();
 

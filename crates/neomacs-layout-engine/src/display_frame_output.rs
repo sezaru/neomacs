@@ -188,6 +188,15 @@ impl FrameOutputOwner {
         Ok((state, seal))
     }
 
+    pub(crate) fn finish_single_window(
+        &mut self,
+        char_width: f32,
+        char_height: f32,
+    ) -> FrameDisplayState {
+        std::mem::replace(&mut self.builder, DisplayOutputBuilder::new())
+            .finish_single_window(char_width, char_height)
+    }
+
     pub(crate) fn add_frame_chrome_band(&mut self, request: ChromeBandRequest) {
         self.pending_frame_chrome.push(request);
     }

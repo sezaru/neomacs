@@ -256,6 +256,80 @@ fn pending_frames_keep_only_the_latest_revision() {
     assert!(comms.frame_rx.try_recv().is_err());
 }
 
+fn mini_window(id: i64) -> neomacs_display_protocol::glyph_matrix::WindowMatrixEntry {
+    let bounds = neomacs_display_protocol::types::Rect::new(0.0, 0.0, 80.0, 16.0);
+    neomacs_display_protocol::glyph_matrix::WindowMatrixEntry {
+        window_id: neomacs_display_protocol::DisplayWindowId::new(id),
+        matrix: neomacs_display_protocol::glyph_matrix::GlyphMatrix::new(1, 10),
+        pixel_bounds: bounds,
+        text_pixel_bounds: bounds,
+        text_clip_bounds: None,
+        selected: false,
+    }
+}
+
+fn mini_window_update(id: i64) -> neomacs_display_protocol::mini_window_update::MiniWindowUpdate {
+    let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
+    state.window_matrices = vec![mini_window(id)];
+    neomacs_display_protocol::mini_window_update::MiniWindowUpdate::from_state(state, 0).unwrap()
+}
+
+#[test]
+fn a_mini_window_update_repeats_the_latest_revision_without_retiring_it() {
+    let comms = ThreadComms::new();
+    let mut state = FrameDisplayState::new(80, 24, 8.0, 16.0);
+    state.window_matrices = vec![mini_window(2)];
+    let mut latest = std::sync::Arc::new(sealed_test_state(state));
+    let submit = |latest: &std::sync::Arc<_>| {
+        comms
+            .frame_tx
+            .submit(std::sync::Arc::clone(latest))
+            .unwrap()
+    };
+    assert!(submit(&latest).is_none());
+    // Not taken yet: the update joins the queued frame.
+    assert_eq!(
+        comms
+            .frame_tx
+            .submit_mini_window(&mut latest, &mini_window_update(2)),
+        Ok(true)
+    );
+    assert!(!comms.frame_rx.try_recv().unwrap().skipped_predecessor);
+    assert!(comms.frame_rx.try_recv().is_err());
+
+    // Taken: a burst of updates leaves one repetition of the same revision.
+    let address = std::sync::Arc::as_ptr(&latest);
+    for _ in 0..3 {
+        assert_eq!(
+            comms
+                .frame_tx
+                .submit_mini_window(&mut latest, &mini_window_update(2)),
+            Ok(true)
+        );
+    }
+    assert_eq!(std::sync::Arc::as_ptr(&latest), address);
+    // The renderer has that revision, so the next one does not retire it, and
+    // no row the renderer has drawn is lost.
+    let mut next = FrameDisplayState::new(80, 24, 8.0, 16.0);
+    next.presentation_id = neomacs_display_protocol::PresentationId::new(2);
+    let next = std::sync::Arc::new(sealed_test_state(next));
+    assert!(submit(&next).is_none());
+    let received = comms.frame_rx.try_recv().unwrap();
+    assert_eq!(received.presentation().get(), 2);
+    assert!(!received.skipped_predecessor);
+    assert!(comms.frame_rx.try_recv().is_err());
+
+    // A frame without that window has nothing to show.
+    let mut next = next;
+    assert_eq!(
+        comms
+            .frame_tx
+            .submit_mini_window(&mut next, &mini_window_update(2)),
+        Ok(false)
+    );
+    assert!(comms.frame_rx.try_recv().is_err());
+}
+
 #[test]
 fn frame_mailbox_drains_after_producer_disconnect_and_returns_rejected_submission() {
     let (emacs, render) = ThreadComms::new().split();

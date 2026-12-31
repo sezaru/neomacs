@@ -7,17 +7,21 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, SendError, Sender, TryRecvError, TrySendError, bounded};
 use neomacs_display_protocol::SealedFramePresentation;
+use neomacs_display_protocol::mini_window_update::MiniWindowUpdate;
 
 pub struct QueuedPresentation {
-    pub(crate) state: SealedFramePresentation,
+    pub(crate) state: Arc<SealedFramePresentation>,
     pub(crate) skipped_predecessor: bool,
+    /// The consumer already has this revision, without the newest mini-window
+    /// rows.
+    acquired: bool,
 }
 
 /// Proof that a revision was replaced while still in the mailbox. It was
 /// never acquired by the renderer and may be retired by the evaluator.
 #[must_use = "retire the superseded evaluator presentation with discard"]
 #[derive(Debug)]
-pub struct SupersededPresentation(SealedFramePresentation);
+pub struct SupersededPresentation(Arc<SealedFramePresentation>);
 
 impl std::ops::Deref for SupersededPresentation {
     type Target = SealedFramePresentation;
@@ -75,8 +79,9 @@ impl FrameSender {
     /// This is not a global byte limit or a limit on the number of windows.
     pub fn submit(
         &self,
-        state: SealedFramePresentation,
-    ) -> Result<Option<SupersededPresentation>, SendError<SealedFramePresentation>> {
+        state: impl Into<Arc<SealedFramePresentation>>,
+    ) -> Result<Option<SupersededPresentation>, SendError<Arc<SealedFramePresentation>>> {
+        let state = state.into();
         let mut pending = self.pending.lock().unwrap();
         // Wake under the lock: the receiver cannot observe an empty slot
         // between notification and publication. A full notification channel
@@ -90,11 +95,50 @@ impl FrameSender {
             .iter()
             .position(|queued| queued.frame_placement.frame() == frame)
             .and_then(|index| pending.remove(index));
+        let superseded = old.filter(|queued| !queued.acquired);
         pending.push_back(QueuedPresentation {
             state,
-            skipped_predecessor: old.is_some(),
+            skipped_predecessor: superseded.is_some(),
+            acquired: false,
         });
-        Ok(old.map(|queued| SupersededPresentation(queued.state)))
+        Ok(superseded.map(|queued| SupersededPresentation(queued.state)))
+    }
+
+    /// Submit LATEST again with UPDATE in its mini-window. LATEST must be the
+    /// last presentation submitted for its frame. The revision stays the
+    /// same, because everything that is looked up by it does.
+    ///
+    /// Returns false when the frame has no such window to update, and then
+    /// nothing is submitted.
+    pub fn submit_mini_window(
+        &self,
+        latest: &mut Arc<SealedFramePresentation>,
+        update: &MiniWindowUpdate,
+    ) -> Result<bool, SendError<()>> {
+        let mut pending = self.pending.lock().unwrap();
+        match self.wake.try_send(()) {
+            Err(TrySendError::Disconnected(_)) => return Err(SendError(())),
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+        }
+        let queued = pending
+            .iter()
+            .position(|queued| Arc::ptr_eq(&queued.state, latest))
+            .and_then(|index| pending.remove(index));
+        // Dropping the queued handle leaves LATEST alone with its state, so a
+        // burst of updates changes one state in place.
+        let was_queued = queued.is_some();
+        let (acquired, skipped_predecessor) = queued.map_or((true, false), |queued| {
+            (queued.acquired, queued.skipped_predecessor)
+        });
+        let updated = Arc::make_mut(latest).update_mini_window(update, acquired);
+        if updated || was_queued {
+            pending.push_back(QueuedPresentation {
+                state: Arc::clone(latest),
+                skipped_predecessor,
+                acquired,
+            });
+        }
+        Ok(updated)
     }
 }
 
