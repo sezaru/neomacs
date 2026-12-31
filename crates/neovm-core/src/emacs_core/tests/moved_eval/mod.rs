@@ -62,6 +62,9 @@ mod emacs_core_lisp_load_tests_load_buffer_point_test_rs;
 #[path = "emacs_core/lisp/load/tests/load_candidates_test.rs"]
 mod emacs_core_lisp_load_tests_load_candidates_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/load/tests/load_compressed_test.rs"]
+mod emacs_core_lisp_load_tests_load_compressed_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/load/tests/load_file_name_test.rs"]
 mod emacs_core_lisp_load_tests_load_file_name_test_rs;
 #[cfg(test)]

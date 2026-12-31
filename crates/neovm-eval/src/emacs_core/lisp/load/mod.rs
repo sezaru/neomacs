@@ -1049,20 +1049,7 @@ fn find_for_base_in_context(
         return Ok(None);
     }
 
-    if let Some(suffixed) = pick_suffixed_in_context(eval, base, prefer_newer, suffixes, failure)? {
-        return Ok(Some(suffixed));
-    }
-
-    // Surface unsupported compressed compiled artifacts explicitly.
-    let compiled = append_lisp_load_suffix(base, &LispString::from_unibyte(b".elc.gz".to_vec()));
-    let os_path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, &compiled)?;
-    if os_path.exists() {
-        return Ok(Some(ResolvedLoadFile {
-            found: compiled,
-            os_path,
-        }));
-    }
-    Ok(None)
+    pick_suffixed_in_context(eval, base, prefer_newer, suffixes, failure)
 }
 
 fn find_for_base(
@@ -3167,13 +3154,27 @@ pub(crate) fn load_file_with_found_options(
     load_file_with_requested_and_found_options(eval, turn, path, found, found, options)
 }
 
-/// `load` of FOUND by its file name handler, if it has one.
+/// `load` of FOUND by its file name handler, if that one finds files too. The
+/// handler for compressed files does not: it uncompresses them for
+/// `load-source-file-function`.
 #[cold]
 fn load_found_file_through_handler(
     eval: &mut super::eval::Context,
     found: &LispString,
     options: LoadOptions,
 ) -> Result<Option<Value>, EvalError> {
+    let finds_files = eval
+        .apply(
+            Value::symbol("find-file-name-handler"),
+            vec![
+                Value::heap_string(found.clone()),
+                Value::symbol("file-exists-p"),
+            ],
+        )
+        .map_err(map_flow)?;
+    if finds_files.is_nil() {
+        return Ok(None);
+    }
     let arguments = [
         Value::heap_string(found.clone()),
         Value::bool_val(options.missing_file.as_noerror()),
@@ -3208,24 +3209,13 @@ pub(crate) fn load_file_with_requested_and_found_options(
     }
 
     // A name `load` was given has met its handler already; here the search has
-    // found another one, such as a compressed file for a plain library name.
+    // found another one.
     if !has_load_suffix(found)
         && !load_name_equal(found, requested)
         && let Some(result) = load_found_file_through_handler(eval, found, options)?
     {
         return Ok(result);
     }
-    if is_unsupported_compiled_path(path) {
-        return Err(EvalError::signal(
-            intern("error"),
-            vec![Value::string(format!(
-                "Loading compressed compiled Elisp artifacts (.elc.gz) is unsupported in neomacs: {}",
-                path.display()
-            ))],
-            None,
-        ));
-    }
-
     // GNU Emacs only signals `Recursive load` once the same found filename is
     // already present four times in `Vloads_in_progress`, i.e. on the fifth
     // attempt. Matching that behavior matters because Lisp depends on the
@@ -3776,6 +3766,17 @@ fn load_file_body(
                 ],
             )
             .map_err(crate::emacs_core::print::map_flow);
+    }
+
+    if is_unsupported_compiled_path(path) {
+        return Err(EvalError::signal(
+            intern("error"),
+            vec![Value::string(format!(
+                "Loading compressed compiled Elisp artifacts (.elc.gz) is unsupported in neomacs: {}",
+                path.display()
+            ))],
+            None,
+        ));
     }
 
     // GNU src/lread.c:1473, reached only once `load-source-file-function` has
