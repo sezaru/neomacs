@@ -10,6 +10,7 @@ use super::cursor_presentation::{
     ResolvedCursorPaint,
 };
 use super::frame_pass::{BoxSpan, FrameParams, FramePassCtx};
+use super::glyph_census::GlyphCensus;
 use super::scissor::SurfaceScissor;
 use neomacs_display_protocol::FrameFaceMap;
 use neomacs_display_protocol::PointerAppearanceSelection;
@@ -1795,6 +1796,7 @@ impl WgpuRenderer {
 
         let params = FrameParams {
             frame_glyphs,
+            census: GlyphCensus::of(frame_glyphs),
             pointer_override: super::pointer_override::PointerOverrideResolver::new(
                 frame_glyphs,
                 pointer_selection,
@@ -1834,24 +1836,18 @@ impl WgpuRenderer {
 
         let mut stats = GlyphRenderStats::new();
         stats.total_frame_glyphs = frame_glyphs.glyphs.len();
-        for glyph in &frame_glyphs.glyphs {
-            if let FrameGlyph::Char { composed, .. } = glyph {
-                stats.text_glyphs += 1;
-                if composed.is_some() {
-                    stats.composed_glyphs += 1;
-                }
-            }
-        }
+        stats.text_glyphs = params.census.chars;
+        stats.composed_glyphs = params.census.composed_chars;
         let mut seen_single_keys: HashSet<GlyphKey> = HashSet::new();
         let mut seen_composed_keys: HashSet<ComposedGlyphKey> = HashSet::new();
         #[cfg(feature = "video")]
         let submitted_video_ids;
         #[cfg(feature = "video")]
         let gpu_timing = self.begin_video_frame_content_pass(
-            frame_glyphs
-                .glyphs
-                .iter()
-                .any(|glyph| matches!(glyph, FrameGlyph::Video { .. })),
+            params
+                .census
+                .non_chars(frame_glyphs)
+                .any(|(_, glyph)| matches!(glyph, FrameGlyph::Video { .. })),
         );
         #[cfg(feature = "video")]
         let timestamp_writes = gpu_timing.as_ref().map(|timing| timing.timestamp_writes());
@@ -2038,6 +2034,7 @@ impl WgpuRenderer {
         };
         let params = FrameParams {
             frame_glyphs,
+            census: GlyphCensus::of(frame_glyphs),
             pointer_override: super::pointer_override::PointerOverrideResolver::new(
                 frame_glyphs,
                 pointer_selection,
@@ -2116,6 +2113,7 @@ impl WgpuRenderer {
         };
         let params = FrameParams {
             frame_glyphs,
+            census: GlyphCensus::of(frame_glyphs),
             pointer_override: super::pointer_override::PointerOverrideResolver::new(
                 frame_glyphs,
                 None,
@@ -2267,6 +2265,7 @@ impl WgpuRenderer {
 
         let cursor_params = FrameParams {
             frame_glyphs,
+            census: GlyphCensus::of(frame_glyphs),
             pointer_override: super::pointer_override::PointerOverrideResolver::new(
                 frame_glyphs,
                 None,
@@ -2306,6 +2305,7 @@ impl WgpuRenderer {
 
                 let cell_params = FrameParams {
                     frame_glyphs: mini,
+                    census: GlyphCensus::of(mini),
                     pointer_override: super::pointer_override::PointerOverrideResolver::new(
                         mini, None,
                     ),

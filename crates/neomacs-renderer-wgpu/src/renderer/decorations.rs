@@ -135,6 +135,9 @@ impl WgpuRenderer {
         wanted: impl Fn(GlyphRowRole) -> bool,
         place: impl Fn(f32, f32) -> (f32, f32),
     ) {
+        if !frame.faces.values().any(has_lines) {
+            return;
+        }
         let mut last_face: Option<(FaceId, Option<&Face>)> = None;
         for (index, glyph) in frame.glyphs.iter().enumerate() {
             let (x, y, width, height, baseline, base_face, role, clip) = match glyph {

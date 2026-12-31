@@ -43,6 +43,7 @@ mod fringe_paint;
 mod full_frame_texture;
 pub use full_frame_texture::FullFrameTexture;
 mod fx_state;
+mod glyph_census;
 mod glyphs;
 pub use frame_pass::ModeLineChromePass;
 pub use glyphs::RetainedCursorCellDraw;

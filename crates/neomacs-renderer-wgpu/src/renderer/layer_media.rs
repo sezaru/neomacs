@@ -510,6 +510,9 @@ impl WgpuRenderer {
         video_policy: MediaVideoPolicy,
         #[cfg(feature = "video")] submitted_video_ids: &mut Vec<VideoId>,
     ) {
+        if !ctx.params.census.has_inline_media {
+            return;
+        }
         let glyphs = &ctx.params.frame_glyphs.glyphs;
         let mode_line_chrome = ctx.params.mode_line_chrome;
         let mut cursor = glyph_indices.start;

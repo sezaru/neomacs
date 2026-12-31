@@ -48,6 +48,9 @@ impl RenderApp {
         let default_font = frame.default_resolved_font();
         let mut extra_glyphs = Vec::new();
         let mut extra_faces = rustc_hash::FxHashMap::default();
+        if terminal_contents.is_empty() {
+            return (extra_glyphs, extra_faces);
+        }
 
         for glyph in &frame.glyphs {
             let FrameGlyph::Terminal {

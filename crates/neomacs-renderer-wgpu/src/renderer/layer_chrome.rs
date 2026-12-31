@@ -61,7 +61,7 @@ impl WgpuRenderer {
         let mut cursor_vertices: Vec<RectVertex> = Vec::new();
         let mut wake_overflow_backdrop = BehindTextBackdrop::default();
 
-        for glyph in &frame_glyphs.glyphs {
+        for (_, glyph) in params.census.non_chars(frame_glyphs) {
             match glyph {
                 FrameGlyph::Border {
                     x,

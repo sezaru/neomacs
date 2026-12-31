@@ -130,7 +130,7 @@ impl WgpuRenderer {
         }
 
         // Window backgrounds
-        for glyph in &frame_glyphs.glyphs {
+        for (_, glyph) in params.census.non_chars(frame_glyphs) {
             if let FrameGlyph::Background { bounds, color } = glyph {
                 self.add_rect(
                     &mut non_overlay_rect_vertices,
@@ -143,7 +143,7 @@ impl WgpuRenderer {
             }
         }
         // Non-overlay stretches (skip those inside a box span)
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for (glyph_index, glyph) in params.census.non_chars(frame_glyphs) {
             if let FrameGlyph::Stretch {
                 x,
                 y,
@@ -329,7 +329,7 @@ impl WgpuRenderer {
         // the window background through its slot instead of the face
         // background GNU paints behind the glyph.
         let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for (glyph_index, glyph) in params.census.non_chars(frame_glyphs) {
             if let FrameGlyph::Image {
                 face_id,
                 row_role,
@@ -412,7 +412,7 @@ impl WgpuRenderer {
         // --- Fringe bitmaps (own fringe column, drawn with the non-overlay
         // backgrounds so they sit below text): a row's bitmap in its face's
         // colours, overlay arrows as set bits only. ---
-        for glyph in &frame_glyphs.glyphs {
+        for (_, glyph) in params.census.non_chars(frame_glyphs) {
             if let FrameGlyph::FringeBitmap {
                 x,
                 y,
@@ -653,7 +653,7 @@ impl WgpuRenderer {
         let mut overlay_rect_vertices: Vec<RectVertex> = Vec::new();
 
         // Overlay stretches (skip those inside a box span)
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for (glyph_index, glyph) in params.census.non_chars(frame_glyphs) {
             if let FrameGlyph::Stretch {
                 x,
                 y,
@@ -707,7 +707,7 @@ impl WgpuRenderer {
         }
         // Overlay char backgrounds (skip those inside a box span)
         let mut overlay_bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for (glyph_index, glyph) in params.census.chrome_chars(frame_glyphs) {
             if let FrameGlyph::Char {
                 x,
                 y,

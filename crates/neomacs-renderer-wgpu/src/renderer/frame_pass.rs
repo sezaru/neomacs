@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use neomacs_display_protocol::DeviceScale;
 use neomacs_display_protocol::PresentedPrimitiveKind;
-use neomacs_display_protocol::face::{BoxType, BoxVerticalEdges};
+use neomacs_display_protocol::face::{BoxType, BoxVerticalEdges, Face};
 use neomacs_display_protocol::frame_glyphs::{
     FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
 };
@@ -26,6 +26,7 @@ use neomacs_display_protocol::types::{AnimatedCursor, Color, Rect};
 
 use super::super::vertex::RectVertex;
 use super::cursor_presentation::InverseVideoCell;
+use super::glyph_census::GlyphCensus;
 use super::pointer_override::PointerOverrideResolver;
 
 /// Controls whether `GlyphRowRole::ModeLine` overlay chrome (background fills,
@@ -74,6 +75,7 @@ impl ModeLineChromePass {
 /// Immutable per-frame inputs shared by every render phase.
 pub(super) struct FrameParams<'a> {
     pub(super) frame_glyphs: &'a FrameGlyphBuffer,
+    pub(super) census: GlyphCensus,
     pub(super) pointer_override: PointerOverrideResolver,
     pub(super) faces: &'a FrameFaceMap,
     pub(super) cursor_visible: bool,
@@ -362,6 +364,10 @@ impl BoxSpanAccumulator {
     }
 }
 
+fn has_box(face: &Face) -> bool {
+    !matches!(face.box_type, BoxType::None) && face.box_line_width.is_visible()
+}
+
 /// Collect GNU box runs from every inline face-bearing primitive.
 ///
 /// Main and child-frame rendering deliberately share this semantic pass.  The
@@ -373,15 +379,34 @@ pub(super) fn collect_frame_box_spans(
     faces: &FrameFaceMap,
     pointer_override: &PointerOverrideResolver,
 ) -> Vec<BoxSpan> {
+    if !faces.values().any(has_box) {
+        return Vec::new();
+    }
     let mut box_spans = BoxSpanAccumulator::default();
+    let mut last_face: Option<(FaceId, bool)> = None;
     for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        let Some(base_face_id) = glyph.face_id() else {
+            continue;
+        };
+        let base_has_box = match last_face {
+            Some((id, base_has_box)) if id == base_face_id => base_has_box,
+            _ => {
+                let base_has_box = faces.get(&base_face_id).is_some_and(has_box);
+                last_face = Some((base_face_id, base_has_box));
+                base_has_box
+            }
+        };
+        if !base_has_box
+            && pointer_override
+                .transient_face(box_pointer_kind(glyph), glyph_index)
+                .is_none()
+        {
+            continue;
+        }
         let Some(rect) = glyph.box_rect() else {
             continue;
         };
         let (gx, gy, gw, gh) = (rect.x, rect.y, rect.width, rect.height);
-        let Some(base_face_id) = glyph.face_id() else {
-            continue;
-        };
         let Some(row_role) = glyph.row_role() else {
             continue;
         };
@@ -397,7 +422,7 @@ pub(super) fn collect_frame_box_spans(
             let Some(face) = faces.get(&face_id) else {
                 continue;
             };
-            if matches!(face.box_type, BoxType::None) || !face.box_line_width.is_visible() {
+            if !has_box(face) {
                 continue;
             }
             let policy = if face.box_corner_radius > 0 {
