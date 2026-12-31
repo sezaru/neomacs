@@ -42087,6 +42087,9 @@ mod mini_scroll_sites;
 #[path = "live_viewport_source_bound_engine_test.rs"]
 mod live_viewport_source_bound_tests;
 
+#[path = "edits_below_window_test.rs"]
+mod edits_below_window_test;
+
 #[cfg(test)]
 #[path = "freshness_spans_engine_test.rs"]
 mod freshness_spans_engine_test;

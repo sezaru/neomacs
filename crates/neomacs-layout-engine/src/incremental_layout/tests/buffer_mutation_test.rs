@@ -285,11 +285,27 @@ fn kept_rows_take_the_property_tick_when_no_write_reached_them() {
         );
     }
 
-    // Moved text, and a record that another frame started again.
+    // Text behind the kept rows, then text in front of their end.
     ctx.eval_str("(save-excursion (goto-char (point-max)) (insert \"tail\"))")
         .expect("append");
     let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
+    let current = Some(buf.text_props_mutation_tick());
+    for (kept, tick) in [
+        (Some((0, 5)), current),
+        (Some((27, 37)), old),
+    ] {
+        assert_eq!(
+            retained.property_tick_of_kept_rows(buf, kept),
+            tick,
+            "{kept:?}"
+        );
+    }
+    ctx.eval_str("(save-excursion (goto-char 5) (insert \"x\"))")
+        .expect("insert");
+    let buf = ctx.buffer_manager().get(buf_id).expect("buffer");
     assert_eq!(retained.property_tick_of_kept_rows(buf, Some((0, 5))), old);
+
+    // A record that another frame started again.
     let later = retained_snapped_to(buf);
     buf.reset_unchanged_region();
     assert_eq!(buf.changed_property_range(), None);

@@ -127,19 +127,26 @@ impl RetainedWindowMatrix {
     /// The property tick for a matrix that keeps rows of this one, which show
     /// or depend on the characters `kept`. A property written there since makes
     /// the rows doubtful: they keep their old tick, which no longer proves
-    /// anything.
+    /// anything. Text that changed behind `kept` moved none of it, nor any
+    /// property written behind it to within it.
     pub(crate) fn property_tick_of_kept_rows(
         &self,
         buffer: &Buffer,
         kept: Option<(i64, i64)>,
     ) -> Option<u64> {
-        let untouched = kept.is_some_and(|(first, last)| {
-            buffer
-                .changed_property_range()
-                .is_none_or(|(start, end)| end <= first || start > last)
-        });
+        let Some((first, last)) = kept else {
+            return self.text_props_mutation_tick;
+        };
+        let untouched = buffer
+            .changed_property_range()
+            .is_none_or(|(start, end)| end <= first || start > last);
+        let in_place = self.key.chars_modified_tick == buffer.chars_modified_tick()
+            || self.unchanged_modified_tick == Some(buffer.unchanged_modified_tick())
+                && buffer
+                    .changed_char_range()
+                    .is_none_or(|(start, _)| start > last);
         if untouched
-            && self.key.chars_modified_tick == buffer.chars_modified_tick()
+            && in_place
             && self.text_props_mutation_tick == Some(buffer.unchanged_text_props_mutation_tick())
         {
             Some(buffer.text_props_mutation_tick())
