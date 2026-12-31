@@ -148,6 +148,28 @@ fn expect_completing_read_initial_input(value: &Value) -> Result<(), Flow> {
     }
 }
 
+/// GNU `read_minibuf' (src/minibuf.c:637-647): a read from another window
+/// ends the minibuffer that is active.
+fn reject_minibuffer_entry(
+    shared: &mut crate::emacs_core::eval::Context,
+    rejection: MinibufferEntryRejection,
+) -> Flow {
+    let selected = shared
+        .frame_manager()
+        .selected_frame()
+        .map(|frame| frame.selected_window);
+    let active = *shared.active_minibuffer_window();
+    if active.is_none() || active == selected {
+        return rejection.into_flow();
+    }
+    let message = Value::string(rejection.message());
+    match shared.apply_evaluator_callable_by_id(intern("throw"), &[Value::symbol("exit"), message])
+    {
+        Ok(_) => rejection.into_flow(),
+        Err(flow) => flow,
+    }
+}
+
 /// Semantic result of the recursive command loop.  The command loop's
 /// low-level `Flow::Throw` representation must not leak into lifecycle code:
 /// only `(throw 'exit nil)` is an accepted minibuffer read; every other flow
@@ -1116,10 +1138,10 @@ fn finish_read_from_minibuffer_in_vm_runtime_interactive(
                 RecursiveMinibufferPolicy::Reject
             };
         let depth_before_entry = shared.minibuffers().depth();
-        let entry_permit = shared
-            .minibuffers()
-            .prepare_entry(recursive_policy)
-            .map_err(MinibufferEntryRejection::into_flow)?;
+        let entry_permit = match shared.minibuffers().prepare_entry(recursive_policy) {
+            Ok(permit) => permit,
+            Err(rejection) => return Err(reject_minibuffer_entry(shared, rejection)),
+        };
 
     // GNU `read_minibuf' (src/minibuf.c:715-716): the read takes input only
     // from the minibuffer frame's keyboard until it ends.

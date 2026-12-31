@@ -3735,6 +3735,43 @@ fn yes_or_no_p_reads_like_gnu_and_works_inside_a_minibuffer() {
 }
 
 #[test]
+fn a_minibuffer_that_is_left_from_another_window_ends_like_in_gnu() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(let* ((executing-kbd-macro t)
+       (enable-recursive-minibuffers nil)
+       (map (make-sparse-keymap))
+       log
+       (note (lambda (what)
+               (push (list what (minibufferp) (window-minibuffer-p) (minibuffer-depth)) log)))
+       (run (lambda (command)
+              (setq log nil)
+              (define-key map " " command)
+              (let* ((unread-command-events (list ?\s))
+                     (value (condition-case err
+                                (minibuffer-with-setup-hook
+                                    (lambda ()
+                                      (add-hook 'minibuffer-exit-hook
+                                                (lambda () (funcall note 'local)) nil t))
+                                  (read-from-minibuffer "In: " "text" map))
+                              (t err))))
+                (funcall note 'after)
+                (list value (reverse log)))))
+       (outside (lambda () (select-window (frame-first-window)))))
+  (list
+   (funcall run (lambda () (interactive) (funcall outside) (throw 'exit nil)))
+   (funcall run (lambda () (interactive) (funcall outside) (abort-recursive-edit)))
+   (funcall run (lambda () (interactive) (funcall outside) (read-string "Again: ")))
+   (funcall run (lambda () (interactive)
+                  (funcall note (condition-case err (read-string "Again: ") (error err)))
+                  (throw 'exit nil)))))"#
+        ),
+        r#"OK (("text" ((local t nil 1) (after nil nil 0))) ((quit) ((local t nil 1) (after nil nil 0))) ((error "Command attempted to use minibuffer while in minibuffer") ((local t nil 1) (after nil nil 0))) ("text" (((user-error "Command attempted to use minibuffer while in minibuffer") t t 1) (local t t 1) (after nil nil 0))))"#
+    );
+}
+
+#[test]
 fn input_pending_p_returns_nil_without_events() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();

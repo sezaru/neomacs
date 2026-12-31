@@ -295,11 +295,19 @@ pub(crate) fn unwind_minibuffer_session(
     shared: &mut crate::emacs_core::eval::Context,
     mut state: MinibufferSessionUnwind,
 ) -> EvalResult {
+    // GNU `run_exit_minibuf_hook' (src/minibuf.c:1077-1086): the hook sees the
+    // minibuffer's buffer and its local value, whichever window is selected.
+    let recording = crate::emacs_core::eval::BufferRecording::Unrecorded;
+    let caller = shared.edit.buffers.current_buffer_id();
+    let _ = shared.select_current_buffer(state.minibuf_id, recording);
     let exit_hook_result = match shared.run_hook_if_bound("minibuffer-exit-hook").kinded() {
         Ok(value) => Ok(value),
         Err(FlowKind::Signal(_)) => Ok(Value::NIL),
         Err(flow) => Err(Flow::from_kind(flow)),
     };
+    if let Some(caller) = caller {
+        let _ = shared.select_current_buffer(caller, recording);
+    }
 
     // The hook may have selected another frame, which takes the minibuffer.
     if let Some(saved) = &mut state.active_window_state

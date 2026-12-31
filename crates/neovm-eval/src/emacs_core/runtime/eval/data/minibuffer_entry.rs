@@ -176,13 +176,20 @@ pub enum MinibufferEntryRejection {
 
 impl MinibufferEntryRejection {
     #[doc(hidden)]
-    pub fn into_flow(self) -> Flow {
-        let message = match self {
+    pub const fn message(self) -> &'static str {
+        match self {
             Self::RecursiveDisabled => "Command attempted to use minibuffer while in minibuffer",
             #[cfg(test)]
             Self::TestDepthLimit => "Command attempted to use minibuffer while in minibuffer",
-        };
-        signal(LispCondition::UserError, vec![Value::string(message)])
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn into_flow(self) -> Flow {
+        signal(
+            LispCondition::UserError,
+            vec![Value::string(self.message())],
+        )
     }
 }
 
