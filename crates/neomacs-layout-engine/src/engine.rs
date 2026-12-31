@@ -171,6 +171,11 @@ const MAX_WINDOW_VISIBILITY_RETRIES: usize = 128;
 #[path = "engine/tests/viewport_retry_depth_probe_test.rs"]
 mod viewport_retry_depth_probe;
 
+/// How often `window-scroll-functions` run for one window in a redisplay. A
+/// fontification function that inserts text gives the window another start
+/// after every run, and each run starts the layout anew.
+const MAX_WINDOW_SCROLL_HOOK_RUNS: usize = 8;
+
 /// Bound intrinsic chrome convergence so oscillating status-line Lisp can
 /// never publish mismatched geometry or spin forever.
 const MAX_FRAME_LAYOUT_RETRIES: usize = 12;
@@ -2573,6 +2578,7 @@ struct CompletedBodyIdentity {
 struct RedisplayLispLedger {
     rows_fontification: rows_fontification::RowsFontificationDemand,
     acknowledged_scroll_hooks: rustc_hash::FxHashSet<WindowScrollHookSite>,
+    scroll_hook_runs: rustc_hash::FxHashMap<neovm_core::window::WindowId, usize>,
     exact_hook_resumes: rustc_hash::FxHashMap<neovm_core::window::WindowId, ResolvedWindowStart>,
     mini_eob_scroll: mini_eob_scroll::MiniEobScrollLedger,
     /// `when` answers evaluated after a walk, carried to its one replay.
@@ -2683,7 +2689,11 @@ impl RedisplayLispLedger {
         site: WindowScrollHookSite,
     ) -> WindowPositionPublication {
         if matches!(publication, WindowPositionPublication::Redisplay)
-            && self.acknowledged_scroll_hooks.contains(&site)
+            && (self.acknowledged_scroll_hooks.contains(&site)
+                || self
+                    .scroll_hook_runs
+                    .get(&site.window_id())
+                    .is_some_and(|runs| *runs >= MAX_WINDOW_SCROLL_HOOK_RUNS))
         {
             WindowPositionPublication::RedisplayResumedScrollHook
         } else {
@@ -2708,6 +2718,7 @@ impl RedisplayLispLedger {
     ) {
         self.acknowledged_scroll_hooks
             .insert(WindowScrollHookSite::new(window_id, window_start));
+        *self.scroll_hook_runs.entry(window_id).or_default() += 1;
         self.exact_hook_resumes.insert(window_id, window_start);
     }
 

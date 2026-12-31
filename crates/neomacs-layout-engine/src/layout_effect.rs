@@ -49,6 +49,11 @@ impl WindowScrollHookSite {
     }
 
     #[inline]
+    pub(crate) const fn window_id(self) -> WindowId {
+        self.window_id
+    }
+
+    #[inline]
     pub(crate) const fn window_start(self) -> ResolvedWindowStart {
         self.window_start
     }

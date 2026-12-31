@@ -96,3 +96,31 @@ fn moving_point_above_the_window_keeps_the_rows_that_stay() {
         }
     }
 }
+
+#[test]
+fn the_scroll_hook_of_one_window_runs_a_limited_number_of_times() {
+    use crate::engine::{
+        MAX_WINDOW_SCROLL_HOOK_RUNS, RedisplayLispLedger, WindowPositionPublication,
+        WindowScrollHookSite,
+    };
+    let window = neovm_core::window::WindowId(5);
+    let other = neovm_core::window::WindowId(6);
+    let start = |position: usize| ResolvedWindowStart::from_layout_charpos(position as i64);
+    let runs = |ledger: &RedisplayLispLedger, window, position| {
+        matches!(
+            ledger.publication_for_site(
+                WindowPositionPublication::Redisplay,
+                WindowScrollHookSite::new(window, start(position)),
+            ),
+            WindowPositionPublication::Redisplay
+        )
+    };
+    let mut ledger = RedisplayLispLedger::default();
+    for run in 0..MAX_WINDOW_SCROLL_HOOK_RUNS {
+        assert!(runs(&ledger, window, 10 * run), "run {run}");
+        ledger.acknowledge_hook_resume(window, start(10 * run));
+        assert!(!runs(&ledger, window, 10 * run), "run {run}");
+    }
+    assert!(!runs(&ledger, window, 100_000));
+    assert!(runs(&ledger, other, 100_000));
+}
