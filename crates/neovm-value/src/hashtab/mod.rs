@@ -508,20 +508,24 @@ fn hash_value_for_equal(
             hash_value_for_equal(&pair_car, hasher, depth + 1, symbol_mode);
             hash_value_for_equal(&pair_cdr, hasher, depth + 1, symbol_mode);
         }
-        ValueKind::Veclike(VecLikeType::Vector)
-        | ValueKind::Veclike(VecLikeType::Record)
-        | ValueKind::Veclike(VecLikeType::TsNode) => {
+        ValueKind::Veclike(VecLikeType::TsNode) => {
+            8_u8.hash(hasher);
+            let view = StructuralPseudovectorView::from_value(value, VecLikeType::TsNode)
+                .expect("a node exposes its storage");
+            view.len().hash(hasher);
+            for index in 0..view.len() {
+                hash_value_for_equal(&view.slot(index), hasher, depth + 1, symbol_mode);
+            }
+        }
+        ValueKind::Veclike(VecLikeType::Vector) | ValueKind::Veclike(VecLikeType::Record) => {
             8_u8.hash(hasher);
             // Records aren't `is_vector()`, so as_vector_data() returns None for
             // them -- fall back to as_record_data() (mirrors GNU sxhash hashing a
             // record's slots like a vector). Previously this unwrap() panicked on
-            // any record / cl-defstruct, aborting the whole process. Native
-            // tree-sitter wrappers keep that private slot hash after gaining
-            // their own opaque header; ordinary record access stays closed.
+            // any record / cl-defstruct, aborting the whole process.
             let items = value
                 .as_vector_data()
                 .or_else(|| value.as_record_data())
-                .or_else(|| value.as_treesit_node_data())
                 .unwrap()
                 .clone();
             items.len().hash(hasher);

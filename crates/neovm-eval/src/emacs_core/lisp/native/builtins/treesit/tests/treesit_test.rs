@@ -2517,7 +2517,7 @@ fn treesit_outdated_predicate_uses_epoch_after_raw_invalidation_without_reparse(
 fn treesit_node_identity_metadata_keeps_full_u64_epoch() {
     let (_eval, parser) = eval_with_json_parser(r#"{"a": 1}"#);
     for epoch in [0, u64::MAX] {
-        let node = runtime::make_node_value(123, parser, epoch);
+        let node = runtime::make_node_value(123, 456, parser, epoch);
         let metadata =
             runtime::node_metadata(node).expect("intrinsic metadata without raw registry");
         assert_eq!(metadata.parser(), parser);

@@ -816,7 +816,7 @@ fn make_node_value_for_parser(
         (parser.value(), parser.reparse_epoch())
     };
     let id = eval.treesit.insert_node(parser_id, node, reparse_epoch);
-    runtime::make_node_value(id, parser_value, reparse_epoch)
+    runtime::make_node_value(id, node.id(), parser_value, reparse_epoch)
 }
 
 fn treesit_check_position(

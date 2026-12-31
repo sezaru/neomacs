@@ -5951,8 +5951,8 @@ impl EqualSeenPair {
 pub(crate) enum StructuralPseudovectorView<'a> {
     Vector(&'a LispValueSlice),
     Record(&'a LispValueSlice),
-    // Keep the existing private wrapper slot equality/hash contract while
-    // excluding nodes from ordinary record access and cross-type equality.
+    /// The last slot tells two wrappers of one syntax node apart, so it has no
+    /// part in equality and hashing.
     TsNode(&'a LispValueSlice),
     CharTable(&'a CharTableObj),
     SubCharTable(&'a SubCharTableObj),
@@ -5989,7 +5989,8 @@ impl<'a> StructuralPseudovectorView<'a> {
 
     pub(crate) fn len(self) -> usize {
         match self {
-            Self::Vector(slots) | Self::Record(slots) | Self::TsNode(slots) => slots.len(),
+            Self::Vector(slots) | Self::Record(slots) => slots.len(),
+            Self::TsNode(slots) => slots.len().saturating_sub(1),
             Self::CharTable(table) => 4 + CHAR_TABLE_TOP_SLOTS + table.extras.len(),
             Self::SubCharTable(table) => table.contents.len(),
         }

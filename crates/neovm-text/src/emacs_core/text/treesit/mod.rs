@@ -14,7 +14,6 @@ use neovm_value::tagged::header::VecLikeType;
 use neovm_value::value::Value;
 
 pub(crate) const TREESIT_PARSER_TAG: &str = "treesit-parser";
-pub(crate) const TREESIT_NODE_TAG: &str = "treesit-node";
 pub(crate) const TREESIT_COMPILED_QUERY_TAG: &str = "treesit-compiled-query";
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -33,12 +32,10 @@ pub const PARSER_SLOT_NOTIFIERS: usize = 6;
 #[doc(hidden)]
 pub const PARSER_SLOT_INCLUDED_RANGES: usize = 7;
 
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-pub(crate) const NODE_SLOT_TYPE: usize = 0;
-pub(crate) const NODE_SLOT_ID: usize = 1;
 #[doc(hidden)]
-pub const NODE_SLOT_PARSER: usize = 2;
-const NODE_SLOT_REPARSE_EPOCH: usize = 3;
+pub const NODE_SLOT_PARSER: usize = 1;
+const NODE_SLOT_REPARSE_EPOCH: usize = 2;
+const NODE_SLOT_ID: usize = 3;
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
 pub(crate) const QUERY_SLOT_TYPE: usize = 0;
@@ -1966,13 +1963,16 @@ pub fn make_parser_value(id: u64, language_symbol: Value, buffer: Value, tag: Va
     ])
 }
 
+/// ADDRESS is `Node::id`: two values for one node of a tree have the same one,
+/// which makes them `equal`. ID differs, so it is in the slot that equality
+/// leaves out.
 #[doc(hidden)]
-pub fn make_node_value(id: u64, parser: Value, reparse_epoch: u64) -> Value {
+pub fn make_node_value(id: u64, address: usize, parser: Value, reparse_epoch: u64) -> Value {
     Value::make_treesit_node(vec![
-        Value::symbol(TREESIT_NODE_TAG),
-        Value::fixnum(id as i64),
+        Value::fixnum(address as i64),
         parser,
         Value::make_integer(reparse_epoch.into()),
+        Value::fixnum(id as i64),
     ])
 }
 

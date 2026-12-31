@@ -67,8 +67,13 @@ fn treesit_node_sxhash_keeps_private_slot_hash_direct_nested_and_fallback() {
     let parser = Value::make_record(vec![Value::symbol("treesit-parser"), Value::fixnum(7)]);
     let slots = vec![Value::symbol("treesit-node"), Value::fixnum(19), parser];
     let old_record = Value::make_record(slots.clone());
-    let first = Value::make_treesit_node(slots.clone());
-    let second = Value::make_treesit_node(slots);
+    let wrapper = |handle| {
+        let mut slots = slots.clone();
+        slots.push(Value::fixnum(handle));
+        Value::make_treesit_node(slots)
+    };
+    let first = wrapper(1);
+    let second = wrapper(2);
     assert_ne!(first.bits(), second.bits());
     let shapes: [fn(Value) -> Value; 3] = [
         |v| v,

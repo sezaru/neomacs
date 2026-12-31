@@ -1007,3 +1007,21 @@ fn a_tracking_buffer_knows_the_end_of_the_last_edit() {
         ]
     );
 }
+
+#[test]
+fn two_values_for_one_node_are_equal() {
+    let printed = printed_values(
+        "[1, {\"a\": 3}, 4]",
+        &[
+            "(progn (setq ts-r (treesit-parser-root-node ts-p))
+                    (setq ts-a (treesit-node-child ts-r 0))
+                    (setq ts-b (treesit-node-child ts-r 0)) nil)",
+            "(list (equal ts-a ts-b) (eq ts-a ts-b) (eql ts-a ts-b) (equal ts-r ts-a))",
+            "(consp (member ts-b (list ts-r ts-a)))",
+            "(consp (assoc ts-b (list (cons ts-a 1))))",
+            "(progn (goto-char 1) (insert \" \") (treesit-parser-root-node ts-p)
+                    (equal ts-a ts-b))",
+        ],
+    );
+    assert_eq!(printed, ["nil", "(t nil nil nil)", "t", "t", "t"]);
+}

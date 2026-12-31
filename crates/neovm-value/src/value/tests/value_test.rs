@@ -234,19 +234,23 @@ fn treesit_node_header_is_opaque_to_record_and_sequence_access() {
 }
 
 #[test]
-fn treesit_node_wrappers_keep_private_slot_equality_and_hashing() {
+fn wrappers_of_one_treesit_node_are_equal_and_hash_alike() {
     crate::test_utils::init_test_tracing();
     with_test_heap(|| {
         let parser = Value::make_record(vec![Value::symbol("treesit-parser"), Value::fixnum(7)]);
         let slots = vec![Value::symbol("treesit-node"), Value::fixnum(19), parser];
         let forged = Value::make_record(slots.clone());
-        let left = Value::make_treesit_node(slots.clone());
-        let right = Value::make_treesit_node(slots);
-        let different = Value::make_treesit_node(vec![
-            Value::symbol("treesit-node"),
-            Value::fixnum(20),
-            parser,
-        ]);
+        let wrapper = |address, handle| {
+            Value::make_treesit_node(vec![
+                Value::symbol("treesit-node"),
+                Value::fixnum(address),
+                parser,
+                Value::fixnum(handle),
+            ])
+        };
+        let left = wrapper(19, 1);
+        let right = wrapper(19, 2);
+        let different = wrapper(20, 1);
 
         assert_ne!(left.bits(), right.bits());
         assert!(equal_value(&left, &right, 0));
