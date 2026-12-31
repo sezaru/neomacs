@@ -734,3 +734,24 @@ fn parsers_and_queries_print_like_opaque_objects() {
         ["(#<treesit-parser for json>)", "#<treesit-compiled-query>"]
     );
 }
+
+#[test]
+fn a_quoted_lambda_is_a_predicate() {
+    let find = |predicate: &str| {
+        format!(
+            "(let ((n (treesit-search-subtree (treesit-parser-root-node ts-p) '{predicate} nil t)))
+               (and n (buffer-substring (treesit-node-start n) (treesit-node-end n))))"
+        )
+    };
+    let forms = [
+        find("(lambda (n) (equal (treesit-node-type n) \"number\"))"),
+        find("(and \"number\" (lambda (n) t))"),
+        find("(not (lambda (n) (equal (treesit-node-type n) \"document\")))"),
+        find("(\"number\" lambda (n) t)"),
+        find("(lambda (n) nil)"),
+    ];
+    assert_eq!(
+        printed_values("[1, 2]", &forms.each_ref().map(String::as_str)),
+        ["\"1\"", "\"1\"", "\"[1, 2]\"", "\"1\"", "nil"]
+    );
+}

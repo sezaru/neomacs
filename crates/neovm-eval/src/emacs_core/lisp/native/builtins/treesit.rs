@@ -2142,7 +2142,9 @@ fn predicate_matches_node(
         };
     }
 
-    if predicate_function_p(eval, predicate) && !predicate.is_cons() {
+    if predicate_function_p(eval, predicate)
+        && (!predicate.is_cons() || super::types::value_is_function(eval, predicate))
+    {
         return call_node_predicate(eval, predicate, parser_id, node, true, share);
     }
 
