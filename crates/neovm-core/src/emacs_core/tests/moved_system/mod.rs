@@ -132,6 +132,9 @@ mod process_tests_green_select_rehome_rs;
 #[path = "emacs_core/system/process/tests/green_process_lock_test.rs"]
 mod process_tests_green_process_lock_test_rs;
 
+#[path = "emacs_core/system/process/tests/ready_before_thread_test.rs"]
+mod process_tests_ready_before_thread_test_rs;
+
 #[cfg(not(feature = "sqlite"))]
 #[path = "emacs_core/system/sqlite/tests/disabled_test.rs"]
 mod sqlite_tests_disabled_test_rs;

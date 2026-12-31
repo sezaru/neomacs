@@ -1538,6 +1538,49 @@ trait WaitProcessLoopExt {
     ) -> Result<WaitCompletion, Flow>;
 }
 
+/// How many times in a row a wait serves what is ready before a thread that
+/// can run gets its turn.
+const READY_TURNS: u32 = 8;
+/// How many polls in a row that thread waits for.
+const POLL_TURNS: u32 = 64;
+
+/// What this wait can serve without sleeping. In GNU the `pselect` of a thread
+/// comes back at once then, and the thread goes on before another one gets the
+/// global lock (`really_call_select`, src/thread.c:613-643): the output of a
+/// process that ended is read before a new thread begins.
+fn ready_before_the_switch(
+    context: &mut neovm_eval::emacs_core::eval::Context,
+    request: &WaitRequest,
+    interest: neovm_eval::emacs_core::eval::WaiterInterest,
+    release_guard: &mut neovm_eval::emacs_core::eval::WaitFdClaimReleaseGuard,
+) -> Option<WaitBlockActivity> {
+    let claim = context.green_fd_wait_claim_for_block(interest, Some(release_guard))?;
+    if claim.outcome().already_ready {
+        return Some(WaitBlockActivity::poll());
+    }
+    let select_mask = super::process::types::rearm_claimed_reads_for_resumed_select(
+        context,
+        request.resumed_select_process_mask(),
+    );
+    let activity = context.green_resumed_select_activity(&select_mask);
+    activity.has_external_activity().then_some(activity)
+}
+
+/// A poll goes through GNU's `pselect` too, so a loop of polls doesn't keep
+/// other threads out forever.
+fn share_turn_after_poll(
+    context: &mut neovm_eval::emacs_core::eval::Context,
+    timing: ProcessOutputWaitTiming,
+) -> Result<(), Flow> {
+    if timing == ProcessOutputWaitTiming::Poll
+        && context.green_peer_wants_turn()
+        && !context.green_keep_turn(POLL_TURNS)
+    {
+        context.green_yield_to_runnable_peer_if_any()?;
+    }
+    Ok(())
+}
+
 /// GNU `wait_reading_process_output` (`src/process.c:5561-5565`):
 /// `wait_proc && !EQ (wait_proc->status, Qrun) && !connecting_status (wait_proc->status)`.
 /// Unlike `wait_request_target_terminated`, this gates strictly on the GNU
@@ -1835,18 +1878,23 @@ impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
         &mut self,
         request: ProcessOutputWaitRequest,
     ) -> Result<ProcessOutputWaitOutcome, Flow> {
-        self.wait_reading_process_output(WaitRequest::accept_process_output_request(request))
-            .map(ProcessOutputWaitOutcome::from_completion)
+        let timing = request.timing();
+        let completion =
+            self.wait_reading_process_output(WaitRequest::accept_process_output_request(request))?;
+        share_turn_after_poll(self, timing)?;
+        Ok(ProcessOutputWaitOutcome::from_completion(completion))
     }
 
     fn collect_process_output(
         &mut self,
         request: ProcessOutputWaitRequest,
     ) -> Result<ProcessOutputWaitOutcome, Flow> {
-        self.wait_reading_process_output(
+        let timing = request.timing();
+        let completion = self.wait_reading_process_output(
             WaitRequest::accept_process_output_request(request).until_quiet(),
-        )
-        .map(ProcessOutputWaitOutcome::from_completion)
+        )?;
+        share_turn_after_poll(self, timing)?;
+        Ok(ProcessOutputWaitOutcome::from_completion(completion))
     }
 
     #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -1943,6 +1991,14 @@ impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
             active: read_char_idle,
         };
         let interest = request.to_fd_wait_interest(idle_guard.ctx.active_keyboard_terminal_id());
+        if !wait_time.is_zero()
+            && idle_guard.ctx.green_peer_wants_turn()
+            && idle_guard.ctx.green_keep_turn(READY_TURNS)
+            && let Some(activity) =
+                ready_before_the_switch(idle_guard.ctx, request, interest, fd_release_guard)
+        {
+            return Ok(activity);
+        }
         let wait_time = match idle_guard.ctx.green_select_switch_with_interest(
             wait_time,
             interest,

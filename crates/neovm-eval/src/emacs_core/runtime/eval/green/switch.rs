@@ -3745,7 +3745,8 @@ impl Context {
     /// executing/yielding Lisp rather than blocked or sleeping in select),
     /// yield the Baton once so the runnable peer can observe a pending `C-g`
     /// in its `maybe_quit()` before an idle `read_char` synthesizes `quit_char`.
-    pub(crate) fn green_yield_to_runnable_peer_if_any(&mut self) -> Result<(), Flow> {
+    #[doc(hidden)]
+    pub fn green_yield_to_runnable_peer_if_any(&mut self) -> Result<(), Flow> {
         let has_peer = self
             .green_seat()
             .is_some_and(|seat| seat.control.has_runnable_peer(seat.key));
@@ -3753,6 +3754,24 @@ impl Context {
             self.green_wait(Wait::Runnable)?;
         }
         Ok(())
+    }
+
+    /// Whether another thread could run now if this one gave its turn away.
+    #[doc(hidden)]
+    pub fn green_peer_wants_turn(&mut self) -> bool {
+        self.green_seat()
+            .is_some_and(|seat| seat.control.has_runnable_peer(seat.key))
+            && switch_refusal(self).is_none()
+    }
+
+    /// GNU's `thread_select` gives the global lock away around every
+    /// `pselect`. When that returns at once, the thread mostly has the lock
+    /// back before another one wakes up, but not every time: false after LIMIT
+    /// such turns in a row.
+    #[doc(hidden)]
+    pub fn green_keep_turn(&mut self, limit: u32) -> bool {
+        self.green_seat()
+            .is_none_or(|seat| seat.control.keep_turn(limit))
     }
 
     /// Yield only when another owner can run. A sleeping selector remains

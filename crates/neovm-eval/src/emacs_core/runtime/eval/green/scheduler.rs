@@ -1870,6 +1870,8 @@ pub(crate) struct Control {
     /// re-opens a second era on the same `Control`.
     era_waiter_fast: OnceLock<Arc<RingWaiter>>,
     era_waiter_reused: std::sync::atomic::AtomicBool,
+    /// Turns in a row that a wait kept although another thread could run.
+    kept_turns: std::sync::atomic::AtomicU32,
     /// Receivers for [`ControlState::era_signal`]. The matching sender lives
     /// under `Control.state`. A waiter takes its receiver for one park and
     /// puts it back on drop. Never locked while `Control.state` is held.
@@ -5631,6 +5633,19 @@ impl Control {
             .any(|(&key, wait)| key != me && matches!(wait, Wait::ParallelActive))
     }
 
+    /// Whether a wait may keep its turn once more although another thread can
+    /// run. After LIMIT times in a row it may not.
+    pub(crate) fn keep_turn(&self, limit: u32) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let keep = self.kept_turns.load(Relaxed) < limit;
+        if keep {
+            self.kept_turns.fetch_add(1, Relaxed);
+        } else {
+            self.kept_turns.store(0, Relaxed);
+        }
+        keep
+    }
+
     /// Whether a thread other than ME is currently `Wait::Runnable` (actively
     /// running/yielding Lisp rather than blocked or sleeping in select).
     pub(crate) fn has_runnable_peer(&self, me: ThreadKey) -> bool {
@@ -8106,6 +8121,8 @@ impl Control {
         baton: TurnRight,
         receiver: &mpsc::Receiver<Wake>,
     ) -> Result<Wake, Handoff> {
+        self.kept_turns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         if matches!(wait, Wait::HostRequest(_)) {
             // Host parks require their linear reservation and publication
             // plan. In particular, NoRunnable must not revive a host waiter.
