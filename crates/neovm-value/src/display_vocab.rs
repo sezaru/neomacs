@@ -2036,13 +2036,11 @@ pub const FONT_OBJECT_TAG: &str = "font-object";
 /// optional leading-colon spelling).
 pub fn is_tagged_font_vector(val: &Value, tag: &str) -> bool {
     match val.kind() {
-        ValueKind::Veclike(VecLikeType::Vector) => {
-            let elems = val.as_vector_data().unwrap().clone();
-            elems
-                .first()
-                .and_then(|v| v.as_bare_symbol_name())
-                .is_some_and(|name| name.trim_start_matches(':') == tag)
-        }
+        ValueKind::Veclike(VecLikeType::Vector) => val
+            .as_vector_data()
+            .and_then(|elems| elems.first())
+            .and_then(|v| v.as_bare_symbol_name())
+            .is_some_and(|name| name.trim_start_matches(':') == tag),
         _ => false,
     }
 }
@@ -2381,3 +2379,7 @@ pub fn partial_width_truncates(
         None => false,
     }
 }
+
+#[cfg(test)]
+#[path = "display_vocab/tests/font_vector_test.rs"]
+mod font_vector_test;

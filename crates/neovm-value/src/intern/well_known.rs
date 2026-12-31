@@ -782,6 +782,18 @@ well_known_table! {
     HashTableTest = "hash-table-test",
     KeyOrValue = "key-or-value",
     KeyAndValue = "key-and-value",
+
+    // The names that `cl-type-of` gives the types that generic functions see
+    // most (GNU `src/data.c`). Append only.
+    Null = "null",
+    Boolean = "boolean",
+    Fixnum = "fixnum",
+    Float = "float",
+    String = "string",
+    Symbol = "symbol",
+    Cons = "cons",
+    Vector = "vector",
+    HashTable = "hash-table",
 }
 
 #[cfg(test)]
@@ -1021,8 +1033,9 @@ mod image_keyword_tests {
                 WellKnown::SetBufferMultibyte.id().0 + 1 + offset as u32
             );
         }
+        assert_eq!(WellKnown::Null.id().0, WellKnown::KeyAndValue.id().0 + 1);
         assert_eq!(
-            WellKnown::KeyAndValue.id().0,
+            WellKnown::HashTable.id().0,
             FIRST_ID + WellKnown::COUNT as u32 - 1,
         );
     }

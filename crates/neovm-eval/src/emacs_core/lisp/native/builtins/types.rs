@@ -361,15 +361,17 @@ pub fn builtin_cl_type_of(args: &[Value]) -> EvalResult {
     if let Some(name) = neovm_value::display_vocab::font_value_type_symbol(&args[0]) {
         return Ok(Value::symbol(name));
     }
+    let fixed = |name: WellKnown| Ok(Value::from_sym_id(name.id()));
     let name = match args[0].kind() {
-        ValueKind::Nil => "null",
-        ValueKind::T => "boolean",
-        ValueKind::Fixnum(_) => "fixnum",
-        ValueKind::Float => "float",
-        ValueKind::String => "string",
-        ValueKind::Symbol(_) => "symbol",
-        ValueKind::Cons => "cons",
-        ValueKind::Veclike(VecLikeType::Vector) => "vector",
+        ValueKind::Nil => return fixed(WellKnown::Null),
+        ValueKind::T => return fixed(WellKnown::Boolean),
+        ValueKind::Fixnum(_) => return fixed(WellKnown::Fixnum),
+        ValueKind::Float => return fixed(WellKnown::Float),
+        ValueKind::String => return fixed(WellKnown::String),
+        ValueKind::Symbol(_) => return fixed(WellKnown::Symbol),
+        ValueKind::Cons => return fixed(WellKnown::Cons),
+        ValueKind::Veclike(VecLikeType::HashTable) => return fixed(WellKnown::HashTable),
+        ValueKind::Veclike(VecLikeType::Vector) => return fixed(WellKnown::Vector),
         ValueKind::Veclike(VecLikeType::BoolVector) => "bool-vector",
         ValueKind::Veclike(VecLikeType::CharTable) => "char-table",
         ValueKind::Veclike(VecLikeType::SubCharTable) => "sub-char-table",
@@ -377,7 +379,6 @@ pub fn builtin_cl_type_of(args: &[Value]) -> EvalResult {
         ValueKind::Veclike(VecLikeType::Font) => "font-object",
         ValueKind::Veclike(VecLikeType::WindowConfiguration) => "window-configuration",
         ValueKind::Veclike(VecLikeType::TsNode) => "treesit-node",
-        ValueKind::Veclike(VecLikeType::HashTable) => "hash-table",
         ValueKind::Veclike(VecLikeType::Obarray) => "obarray",
         ValueKind::Subr(_) | ValueKind::Veclike(VecLikeType::Subr)
             if super::subr_info::subr_dispatch_kind_from_value(&args[0])
