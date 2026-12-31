@@ -722,7 +722,7 @@ enum NewPropertyPosition {
 }
 
 fn plist_pairs(plist: Value) -> Vec<(Value, Value)> {
-    let mut pairs = Vec::new();
+    let mut pairs = Vec::with_capacity(8);
     let mut tail = plist;
     while tail.is_cons() {
         let key = tail.cons_car();
@@ -738,17 +738,7 @@ fn plist_pairs(plist: Value) -> Vec<(Value, Value)> {
 
 fn plist_value_prepend_pair(plist: Value, key: Value, value: Value) -> Value {
     crate::symbol::SymbolPropertyRevision::observe_category_property(key, value);
-    let saved = save_scratch_gc_roots();
-    push_scratch_gc_root(plist);
-    push_scratch_gc_root(key);
-    push_scratch_gc_root(value);
-
-    let value_cell = Value::cons(value, plist);
-    push_scratch_gc_root(value_cell);
-    let result = Value::cons(key, value_cell);
-
-    restore_scratch_gc_roots(saved);
-    result
+    Value::cons(key, Value::cons(value, plist))
 }
 
 /// Whether an interval plist spine traversal must record per-cons-cell

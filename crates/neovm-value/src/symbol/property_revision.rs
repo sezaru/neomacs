@@ -2,6 +2,7 @@
 //! Category and overlay-arrow symbols are observed when attached/read. Event
 //! metadata and other unrelated symbol properties do not invalidate rows.
 use super::{SymId, Value};
+use crate::intern::WellKnown;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -43,7 +44,7 @@ impl SymbolPropertyRevision {
     }
 
     pub fn observe_category_property(property: Value, value: Value) {
-        if property.is_bare_symbol_named("category")
+        if property.as_bare_symbol_id() == Some(WellKnown::Category.id())
             && !value.is_nil()
             && let Some(symbol) = value.as_bare_symbol_id()
         {

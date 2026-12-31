@@ -1776,7 +1776,7 @@ fn plist_pairs(plist: &Value) -> Result<Vec<(Value, Value)>, Flow> {
         return Ok(vec![(expect_property_key(plist)?, Value::NIL)]);
     }
 
-    let mut pairs = Vec::new();
+    let mut pairs = Vec::with_capacity(8);
     let mut tail = *plist;
     loop {
         if !tail.is_cons() {
@@ -3124,7 +3124,7 @@ pub fn builtin_add_text_properties_4<H: EditHost>(
     // Same GNU `add_text_properties_1` order as `put-text-property`: the
     // has-all skip runs first, and a no-op add returns nil with no
     // read-only verification, hooks, undo entry, or apply walk.
-    let pairs_for_probe = plist_pairs(&args[2])?;
+    let pairs = plist_pairs(&args[2])?;
     let change = buffer_property_range_for_args(&host.edit_and_vars().0.buffers, &args, 3)?;
     if let Some((buf_id, byte_range)) = change {
         let unchanged = host
@@ -3133,10 +3133,7 @@ pub fn builtin_add_text_properties_4<H: EditHost>(
             .buffers
             .get(buf_id)
             .is_some_and(|buf| {
-                buf.text_props_range_has_all_properties_in_emacs_byte_range(
-                    byte_range,
-                    &pairs_for_probe,
-                )
+                buf.text_props_range_has_all_properties_in_emacs_byte_range(byte_range, &pairs)
             });
         if unchanged {
             return Ok(Value::NIL);
@@ -3144,22 +3141,21 @@ pub fn builtin_add_text_properties_4<H: EditHost>(
         // Read-only text is verified once, inside `with_buffer_property_change`
         // (GNU `prepare_to_modify_buffer_1`).
         with_buffer_property_change(host, buf_id, byte_range, &args, |buffers| {
-            builtin_add_text_properties_in_buffers(buffers, &args)
+            // The hooks may have changed the list, and only the list is rooted.
+            add_text_properties_in_buffers(buffers, &args, &plist_pairs(&args[2])?)
         })
     } else {
-        builtin_add_text_properties_in_buffers(&mut host.edit_and_vars().0.buffers, &args)
+        add_text_properties_in_buffers(&mut host.edit_and_vars().0.buffers, &args, &pairs)
     }
 }
 
-pub(crate) fn builtin_add_text_properties_in_buffers(
+fn add_text_properties_in_buffers(
     buffers: &mut BufferManager,
-    args: &[Value],
+    args: &[Value; 4],
+    pairs: &[(Value, Value)],
 ) -> EvalResult {
-    expect_min_args("add-text-properties", args, 3)?;
-    expect_max_args("add-text-properties", args, 4)?;
     let beg = expect_integer_or_marker_in_buffers(buffers, &args[0])?;
     let end = expect_integer_or_marker_in_buffers(buffers, &args[1])?;
-    let pairs = plist_pairs(&args[2])?;
 
     if let Some(str_val) = is_string_object(args.get(3)) {
         let s = str_val
@@ -3173,7 +3169,7 @@ pub(crate) fn builtin_add_text_properties_in_buffers(
             table.apply_property_plist_for_object_char_len(
                 char_range,
                 len,
-                &pairs,
+                pairs,
                 PropertyPlistApplication::AddProperties,
             )
         })
@@ -3193,7 +3189,7 @@ pub(crate) fn builtin_add_text_properties_in_buffers(
         .apply_buffer_text_property_plist_in_emacs_byte_range(
             buf_id,
             byte_range,
-            &pairs,
+            pairs,
             PropertyPlistApplication::AddProperties,
         )
         .unwrap_or(false);
