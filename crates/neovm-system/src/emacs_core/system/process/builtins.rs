@@ -4951,14 +4951,18 @@ fn finish_make_process_in_state(
                 process_status_exit_value(ChildSpawnOutcome::exec_failure_exit_code(errno)),
             );
         }
-        // A launcher failure proper -- no pty could be allocated, the record
-        // vanished.  The pipe path still reports a failed exec this way; that
-        // asymmetry is measured but not reproduced, see DIVERGENCES.md 174.
-        Err(e) => {
-            return Err(signal(
-                LispCondition::FileMissing,
-                vec![Value::string("Doing vfork"), Value::string(e)],
-            ));
+        // GNU removes the process again (`start_process_unwind`).
+        Err(error) => {
+            processes.delete_process(id);
+            return Err(match error {
+                ChildStartError::Os { operation, error } => {
+                    signal_process_io(operation, None, error)
+                }
+                ChildStartError::Other(message) => signal(
+                    LispCondition::FileError,
+                    vec![Value::string("Doing vfork"), Value::string(message)],
+                ),
+            });
         }
     }
 

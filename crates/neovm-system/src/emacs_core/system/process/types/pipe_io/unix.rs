@@ -66,22 +66,25 @@ fn emacs_invocation_argv0() -> String {
         .unwrap_or_else(|| "emacs".to_string())
 }
 
-/// Write the line GNU's failed child writes, to the file its stderr would
-/// have been (`exec_failed` -> `emacs_perror`, `src/sysdep.c:2867-2887`).
-pub(in super::super) fn write_exec_failure_diagnostic_to_tty(
-    tty: &std::path::Path,
-    program: &std::ffi::OsStr,
-    errno: i32,
-) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let message = format!(
+/// The line GNU's failed child writes to its stderr (`exec_failed` ->
+/// `emacs_perror`, `src/sysdep.c:2867-2887`).
+pub(in super::super) fn exec_failure_diagnostic(program: &std::ffi::OsStr, errno: i32) -> String {
+    format!(
         "{}: {}: {}\n",
         emacs_invocation_argv0(),
         std::path::Path::new(program).display(),
         sys::errno_description(errno)
-    );
+    )
+}
+
+/// Write MESSAGE where the stderr of a failed child on TTY would have been.
+pub(in super::super) fn write_exec_failure_diagnostic_to_tty(
+    tty: &std::path::Path,
+    message: &str,
+) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
     #[expect(
         clippy::disallowed_methods,
         reason = "GNU file or process primitive: writes, copies, or moves the user-named destination with GNU semantics; not the artifact seam."

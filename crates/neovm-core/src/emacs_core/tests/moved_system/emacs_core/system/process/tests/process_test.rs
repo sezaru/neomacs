@@ -3342,6 +3342,55 @@ fn start_process_missing_absolute_program_defers_exit_127() {
     );
 }
 
+/// Expected values recorded from GNU Emacs: without a pty the launcher itself
+/// learns that the program cannot run, and no process stays behind.
+#[cfg(unix)]
+#[test]
+fn a_program_that_cannot_run_leaves_no_process_like_gnu() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let* ((folder (file-name-as-directory (make-temp-file "programs" t)))
+       (program (expand-file-name "program" folder))
+       (errors (get-buffer-create "errors of program"))
+       (start (lambda (pty text &rest more)
+                (write-region text nil program nil 0)
+                (set-file-modes program #o755)
+                (let ((process-connection-type pty) (log nil))
+                  (condition-case err
+                      (let ((p (apply #'make-process :name "p" :command (list program)
+                                      :sentinel (lambda (_ event) (push event log)) more))
+                            (turns 0))
+                        (while (and (< turns 100) (null log))
+                          (accept-process-output nil 0.05)
+                          (setq turns (1+ turns)))
+                        (list (process-status p) (process-exit-status p) log))
+                    (error err))))))
+  (unwind-protect
+      (list (funcall start nil "#!/no/such/interpreter
+")
+            (funcall start nil "no interpreter
+")
+            (process-list)
+            (funcall start t "#!/no/such/interpreter
+" :stderr errors)
+            (progn
+              (while (get-buffer-process errors) (accept-process-output nil 0.05))
+              (with-current-buffer errors
+                (goto-char (point-min))
+                (and (search-forward "program: No such file or directory
+" nil t) t)))
+            (process-list))
+    (delete-directory folder t)))"##,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            r#"OK ((file-missing "Doing vfork" "No such file or directory") "#,
+            r#"(file-error "Doing vfork" "Exec format error") nil "#,
+            "(exit 127 (\"exited abnormally with code 127\n\")) t nil)"
+        )
+    );
+}
+
 #[test]
 fn start_process_buffer_name_program_and_arg_contracts_match_oracle() {
     crate::test_utils::init_test_tracing();
