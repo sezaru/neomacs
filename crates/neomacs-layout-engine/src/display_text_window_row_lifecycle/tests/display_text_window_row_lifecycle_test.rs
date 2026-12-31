@@ -890,3 +890,58 @@ fn partially_visible_wrapped_point_row_recenters_via_measured_rows() {
         "partially visible wrapped point row should recenter to row 4, not fit row 9"
     );
 }
+
+/// Text is added at the end of a window of 996 pixels with lines of 18. The
+/// rows are where Emacs 31 scrolls, and by how many lines.
+#[test]
+fn the_part_of_a_row_below_the_text_belongs_to_the_bottom_scroll_margin() {
+    use neovm_core::window::ScrollMargin;
+
+    for (margin, last_row, in_text, on_empty_row) in [(1, 54, 1, 2), (3, 52, 1, 1), (5, 50, 1, 1)] {
+        for (point_row, lines, last_line) in [
+            (last_row, 0, "abcdefgh"),
+            (last_row + 1, in_text, "abcdefgh"),
+            (last_row, 0, ""),
+            (last_row + 1, on_empty_row, ""),
+        ] {
+            let mut rows = tall_row_snapshots_with_heights(&vec![18; point_row + 1]);
+            if last_line.is_empty() {
+                rows[point_row].end_buffer_pos = rows[point_row].start_buffer_pos;
+            }
+            let end = rows[point_row].end_buffer_pos.unwrap().as_i64() - 1;
+            let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+            let buf_id = eval.buffer_manager().current_buffer().unwrap().id();
+            let text = "abcdefghi\n".repeat(point_row) + last_line;
+            eval.buffer_manager_mut()
+                .get_mut(buf_id)
+                .unwrap()
+                .insert(&text);
+            let access = RustBufferAccess::new(eval.buffer_manager().get(buf_id).unwrap());
+            let outcome = TextWindowVisibilityRetryRequest::new(
+                &rows,
+                0,
+                0,
+                end,
+                end,
+                end,
+                true,
+                0,
+                996,
+                ScrollPolicy::Unlimited,
+                ScrollMargin::from_lisp_values(margin, None),
+                None,
+                &access,
+            )
+            .decide();
+            let start = (lines > 0).then(|| {
+                crate::display_row::walk_state::row_next_window_start_charpos(&rows[lines - 1])
+                    .unwrap()
+            });
+            assert_eq!(
+                outcome.scroll_down_window_start(),
+                start,
+                "scroll-margin {margin}, point in row {point_row}, {last_line:?} there"
+            );
+        }
+    }
+}

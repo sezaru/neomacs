@@ -1414,26 +1414,48 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
 
     /// [`Self::window_row_capacity`] with the window's default line height.
     fn row_capacity_in_lines_of(&self, default_line_height: Option<i64>) -> usize {
-        let laid_out_rows = self.rows_for_scroll_margin(self.rows);
+        let blank_rows = self
+            .blank_below_text(default_line_height)
+            .map_or(0, |(blank, row_height)| blank / row_height);
+        self.rows_for_scroll_margin(self.rows)
+            .saturating_add(usize::try_from(blank_rows).unwrap_or(0))
+    }
+
+    /// The height left below a text that ends in the window, and that of a row
+    /// of it. Negative when the last row is cut off.
+    fn blank_below_text(&self, default_line_height: Option<i64>) -> Option<(i64, i64)> {
         let accessible_end = layout_i64_char_pos_to_lisp_char_pos(self.accessible_end);
-        let reached_accessible_end =
-            self.rows.iter().rev().find_map(|row| row.end_buffer_pos) == Some(accessible_end);
-        if !reached_accessible_end {
-            return laid_out_rows;
+        if self.rows.iter().rev().find_map(|row| row.end_buffer_pos) != Some(accessible_end) {
+            return None;
         }
-        let Some(last) = self.rows.last() else {
-            return laid_out_rows;
-        };
-        let blank_row_height = default_line_height
+        let last = self.rows.last()?;
+        let row_height = default_line_height
             .filter(|&height| height > 0)
             .unwrap_or(last.height);
-        if blank_row_height <= 0 {
-            return laid_out_rows;
-        }
-        let blank_height = self
+        let blank = self
             .text_area_bottom
             .saturating_sub(last.y.saturating_add(last.height));
-        laid_out_rows.saturating_add(usize::try_from(blank_height / blank_row_height).unwrap_or(0))
+        (row_height > 0).then_some((blank, row_height))
+    }
+
+    /// The lowest row that point may be on. The bottom margin is a height, and
+    /// below a text that ends in the window it includes the part of a row at
+    /// the bottom of the window (GNU `partial_line_height`). That holds for a
+    /// cut-off last row too, unless it is empty.
+    fn last_row_for_point(&self, window_rows: usize, default_line_height: Option<i64>) -> i64 {
+        let part_of_a_row = self.scroll_margin.lines(window_rows as i64) > 0
+            && self
+                .blank_below_text(default_line_height)
+                .is_some_and(|(blank, row_height)| {
+                    if blank < 0 {
+                        self.rows
+                            .last()
+                            .is_some_and(|last| last.start_buffer_pos < last.end_buffer_pos)
+                    } else {
+                        blank % row_height > 0
+                    }
+                });
+        last_usable_row(window_rows, self.scroll_margin) + i64::from(part_of_a_row)
     }
 
     /// How many of ROWS the scroll margins are measured in. A last row that is
@@ -1457,7 +1479,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         let capacity = self.row_capacity_in_lines_of(Some(default_line_height));
         let row = self.row_of(layout_i64_char_pos_to_lisp_char_pos(self.point_charpos));
         row.is_some_and(|row| {
-            row as i64 <= last_usable_row(capacity, self.scroll_margin)
+            row as i64 <= self.last_row_for_point(capacity, Some(default_line_height))
                 && (row as i64 >= self.scroll_margin.lines(capacity as i64)
                     || self.window_start <= self.accessible_start)
         })
@@ -1566,7 +1588,11 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // separate or a before-string at BOL spuriously shrinks the viewport.
         let laid_out_rows = self.rows.len() as i64;
         let window_rows = self.window_row_capacity();
-        let bottom_row = last_usable_row(window_rows, self.scroll_margin);
+        let bottom_row = self.last_row_for_point(
+            window_rows,
+            self.tall_point_row_context
+                .map(|ctx| ctx.default_line_height),
+        );
 
         // Which display row point landed on. Inside the laid-out rows this is
         // exact — it accounts for wrapped lines and for text the display hides.
