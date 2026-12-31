@@ -14,8 +14,8 @@ use super::keymap::{
     is_list_keymap, key_event_to_emacs_event, list_keymap_accessible, list_keymap_copy,
     list_keymap_define_seq_runtime_ex, list_keymap_inherits_from_in_obarray,
     list_keymap_parent_in_runtime, list_keymap_set_parent,
-    lookup_key_in_keymaps_in_obarray_runtime, make_list_keymap, make_sparse_list_keymap,
-    maybe_keymap_in_runtime, resolve_keymap_or_autoload,
+    lookup_key_in_keymaps_in_obarray_runtime, lookup_key_in_obarray_runtime, make_list_keymap,
+    make_sparse_list_keymap, maybe_keymap_in_runtime, resolve_keymap_or_autoload,
 };
 pub(crate) use super::symbols::cache_event_symbol_value_properties_in_obarray;
 
@@ -455,6 +455,12 @@ pub fn builtin_lookup_key(eval: &mut super::eval::Context, args: &[Value]) -> Ev
     expect_min_args("lookup-key", &args, 2)?;
     expect_max_args("lookup-key", &args, 3)?;
     let t_ok = args.get(2).is_some_and(|v| v.is_truthy());
+    if is_list_keymap(&args[0], symbol_mode)
+        && let Some(event) = single_plain_event(&args[1])
+    {
+        cache_key_event_symbol_properties(eval, &[event])?;
+        return lookup_key_in_obarray_runtime(eval, args[0], &[event], t_ok);
+    }
     let root_scope = eval.save_specpdl_roots();
     if args[0].is_heap_object() {
         eval.push_specpdl_root(args[0]);
@@ -484,6 +490,22 @@ pub fn builtin_lookup_key(eval: &mut super::eval::Context, args: &[Value]) -> Ev
     })();
     eval.restore_specpdl_roots(root_scope);
     result
+}
+
+/// The event of a one-event KEY that needs no conversion and has no second
+/// spelling to try.
+fn single_plain_event(key: &Value) -> Option<Value> {
+    if let Some(items) = key.as_vector_data() {
+        let event = (items.len() == 1).then(|| items.at(0))?;
+        return (event.is_fixnum()
+            || matches!(event.kind(), ValueKind::Symbol(_))
+                && !event.is_symbol_named("menu-bar", SymbolMode::Bare))
+        .then_some(event);
+    }
+    match key.as_lisp_string()?.as_bytes() {
+        [byte] if byte.is_ascii() => Some(Value::fixnum(i64::from(*byte))),
+        _ => None,
+    }
 }
 
 fn lookup_key_with_menu_compat_runtime(
@@ -545,8 +567,7 @@ fn is_defined_lookup_result(value: &Value) -> bool {
 fn is_menu_bar_key(events: &[Value], symbol_mode: SymbolMode) -> bool {
     events
         .first()
-        .and_then(|event| event.as_symbol_name(symbol_mode))
-        .is_some_and(|name| name == "menu-bar")
+        .is_some_and(|event| event.is_symbol_named("menu-bar", symbol_mode))
 }
 
 /// Resolve a `lookup-key` keymap argument (single keymap, symbol, or list of

@@ -671,7 +671,7 @@ fn parse_written_event_modifier(name: &str) -> Option<(i64, &str)> {
 }
 
 pub fn reorder_event_symbol_modifiers(value: Value, mode: SymbolMode) -> Value {
-    let Some(name) = value.as_symbol_name(mode) else {
+    let Some(name) = value.as_symbol_lisp_string(mode) else {
         return value;
     };
     if !matches!(
@@ -680,6 +680,9 @@ pub fn reorder_event_symbol_modifiers(value: Value, mode: SymbolMode) -> Value {
     ) {
         return value;
     }
+    let Some(name) = name.as_utf8_str() else {
+        return value;
+    };
 
     let mut rest = name;
     let mut modifiers = 0;

@@ -290,3 +290,33 @@ fn minor_mode_maps_come_from_every_entry_before_an_improper_tail() {
     );
     assert_eq!(result, ["OK ((two) ((one) one 2) ((two) 1))"]);
 }
+
+#[test]
+fn lookup_key_of_one_event_answers_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_all(
+        r#"(let ((map (make-sparse-keymap)) (parent (make-sparse-keymap)))
+             (define-key map "a" 'char)
+             (define-key map [f5] 'function-key)
+             (define-key map "\e" (make-sparse-keymap))
+             (define-key map "\M-x" 'meta)
+             (define-key map [t] 'default)
+             (define-key map [menu-bar] 'menu)
+             (define-key parent "b" 'inherited)
+             (set-keymap-parent map parent)
+             (append
+              (mapcar (lambda (key) (lookup-key map key))
+                      (list "a" [?a] "b" "c" [f5] [f6] [M-f5] [?\M-x] "\M-x" "\370" "é"
+                            [menu-bar] [MENU-BAR] [t] [nil] ["a"] ["C-a"] [(control ?a)]))
+              (mapcar (lambda (key) (lookup-key map key t)) (list "c" [f6] [nil]))
+              (list (condition-case err (lookup-key 5 "a") (error err))
+                    (condition-case err (lookup-key map 'a) (error err))
+                    (lookup-key (list map parent) "b"))))"#,
+    );
+    assert_eq!(
+        result,
+        [
+            "OK (char char inherited nil function-key nil nil meta meta meta nil menu nil default nil char nil nil default default default (wrong-type-argument keymapp 5) (wrong-type-argument arrayp a) inherited)"
+        ]
+    );
+}
