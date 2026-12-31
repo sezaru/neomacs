@@ -542,14 +542,9 @@ fn directory_files_and_attributes_from_reader(
                         false,
                     )
                     .map_err(|error| match error {
-                        super::builtins::search::FastStringMatchError::Regexp(msg) => signal(
-                            LispCondition::InvalidRegexp,
-                            vec![Value::string(format!(
-                                "Invalid regexp \"{}\": {}",
-                                super::emacs_char::to_utf8_lossy(pattern.as_bytes()),
-                                msg
-                            ))],
-                        ),
+                        super::builtins::search::FastStringMatchError::Regexp(msg) => {
+                            signal(LispCondition::InvalidRegexp, vec![Value::string(msg)])
+                        }
                         error => error.into_signal(),
                     })?;
                 if matched.is_none() {
@@ -586,10 +581,8 @@ fn directory_files_and_attributes_from_reader(
         }
 
         let mut items: Vec<(LispString, Value)> = items.into_iter().collect();
-        // Sort unless NOSORT is non-nil. Compare byte-faithfully so eight-bit
-        // file names order exactly as GNU's string_lessp does.
         if !nosort {
-            items.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            items.sort_by(|a, b| super::builtins::strings::string_ordering(&a.0, &b.0));
         }
 
         // Build result list of (NAME . ATTRIBUTES) cons cells.

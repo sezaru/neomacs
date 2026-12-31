@@ -127,7 +127,7 @@ impl Iterator for EmacsMultibyteChars<'_> {
 }
 
 /// GNU `string_cmp`: the order `string-lessp' and `value<' both read.
-pub(crate) fn string_ordering(
+pub fn string_ordering(
     left: &neovm_value::heap_types::LispString,
     right: &neovm_value::heap_types::LispString,
 ) -> std::cmp::Ordering {

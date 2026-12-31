@@ -836,11 +836,7 @@ fn directory_files_with_decoder(
                 .search_start(ctx.variables(), &ctx.edit.buffers, pattern, &name, 0, false)
                 .map_err(|error| match error {
                     neovm_eval::emacs_core::builtins::search::FastStringMatchError::Regexp(msg) => {
-                        DirectoryFilesError::InvalidRegexp(format!(
-                            "Invalid regexp \"{}\": {}",
-                            neovm_value::emacs_char::to_utf8_lossy(pattern.as_bytes()),
-                            msg
-                        ))
+                        DirectoryFilesError::InvalidRegexp(msg)
                     }
                     error => DirectoryFilesError::MatchSyntax(error),
                 })?;
@@ -866,7 +862,7 @@ fn directory_files_with_decoder(
 
     let mut result: Vec<neovm_value::heap_types::LispString> = result.into_iter().collect();
     if !nosort {
-        result.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        result.sort_by(neovm_eval::emacs_core::builtins::strings::string_ordering);
     }
     Ok(result)
 }

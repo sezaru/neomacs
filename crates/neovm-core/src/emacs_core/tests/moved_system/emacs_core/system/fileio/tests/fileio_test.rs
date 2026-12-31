@@ -11055,3 +11055,29 @@ fn text_that_arrives_while_a_save_asks_about_the_lock_is_saved_too() {
         "OK (nil \"abcλ\")"
     );
 }
+
+#[test]
+fn file_names_with_raw_bytes_come_after_all_characters() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r##"(let ((folder (make-temp-file "names" t)))
+  (unwind-protect
+      (progn
+        (dolist (name (list "日" "\351" "é" "z"))
+          (write-region "" nil (expand-file-name name folder) nil 0))
+        (let ((answer (lambda (names) (mapcar #'string-to-list (cddr names)))))
+          (list (funcall answer (directory-files folder))
+                (funcall answer (mapcar #'car (directory-files-and-attributes folder)))
+                (mapcar (lambda (list-files)
+                          (condition-case err (funcall list-files folder nil "[")
+                            (invalid-regexp err)))
+                        '(directory-files directory-files-and-attributes)))))
+    (delete-directory folder t)))"##,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            "OK (((122) (233) (26085) (4194281)) ((122) (233) (26085) (4194281)) ",
+            r#"((invalid-regexp "Unmatched [ or [^") (invalid-regexp "Unmatched [ or [^")))"#
+        )
+    );
+}
