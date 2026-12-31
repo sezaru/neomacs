@@ -49,8 +49,6 @@ use neovm_core::window::{
 /// or tall it is, or which font draws it.
 const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
     &crate::fixed_symbols::COMPOSITION,
-    &crate::fixed_symbols::LINE_PREFIX,
-    &crate::fixed_symbols::WRAP_PREFIX,
     &crate::fixed_symbols::LINE_HEIGHT,
     &crate::fixed_symbols::LINE_SPACING,
     &crate::fixed_symbols::CHARSET,
@@ -60,6 +58,8 @@ const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
 const FOLLOWED_TEXT_PROPERTIES: &[&WellKnown] = &[
     &crate::fixed_symbols::DISPLAY,
     &crate::fixed_symbols::INVISIBLE,
+    &crate::fixed_symbols::LINE_PREFIX,
+    &crate::fixed_symbols::WRAP_PREFIX,
 ];
 
 const HAZARD_OVERLAY_PROPERTIES: &[&WellKnown] = &[
@@ -461,8 +461,27 @@ struct PlainRowWalk {
     metrics: CurrentDisplayRowMetrics,
     /// The metrics of the characters behind the last break.
     word_metrics: CurrentDisplayRowMetrics,
-    /// The metrics of a row that has no text yet.
-    empty_row: CurrentDisplayRowMetrics,
+    head: RowHead,
+    /// The head of a row whose text has no prefix.
+    bare_head: RowHead,
+    head_runs: Vec<HeadRun>,
+}
+
+/// What a row begins with, in front of its text.
+#[derive(Clone, Copy)]
+struct RowHead {
+    advance: f32,
+    columns: i64,
+    metrics: CurrentDisplayRowMetrics,
+}
+
+/// The heads of the rows that start in a stretch of text.
+struct HeadRun {
+    end: CharPos0,
+    /// Which prefixes the text has.
+    prefixes: [Option<usize>; 2],
+    line: RowHead,
+    wrap: RowHead,
 }
 
 /// One character on a row.
@@ -612,6 +631,11 @@ impl PlainRowWalk {
         if let Some(digits) = line_number {
             empty_row.include_glyph(digits.height_px(), digits.ascent_px());
         }
+        let bare_head = RowHead {
+            advance: 0.0,
+            columns: 0,
+            metrics: empty_row,
+        };
         Self {
             rows: Vec::with_capacity(4),
             points: Vec::new(),
@@ -643,9 +667,47 @@ impl PlainRowWalk {
             col: 0,
             metrics: empty_row,
             word_metrics: empty_row,
-            empty_row,
+            head: bare_head,
+            bare_head,
+            head_runs: Vec::new(),
             with_points: lines.with_points,
         }
+    }
+
+    /// Take the prefixes of the rows. `None` when the first one has no room.
+    fn set_heads(&mut self, head_runs: Vec<HeadRun>) -> Option<()> {
+        self.head_runs = head_runs;
+        self.set_head(self.head_at(self.row_start, false)).ok()
+    }
+
+    fn head_at(&self, start: CharPos0, wrapped: bool) -> RowHead {
+        let run = self.head_runs.partition_point(|run| run.end <= start);
+        match self.head_runs.get(run) {
+            Some(run) if wrapped => run.wrap,
+            Some(run) => run.line,
+            None => self.bare_head,
+        }
+    }
+
+    /// Begin the row with `head`.
+    fn set_head(&mut self, head: RowHead) -> Result<(), ()> {
+        self.head = head;
+        self.x = head.advance;
+        self.col = head.columns;
+        self.metrics = head.metrics;
+        self.word_metrics = head.metrics;
+        if head.advance > self.max_width {
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn add_cells_to_head(&mut self) {
+        self.x = self
+            .cells
+            .iter()
+            .fold(self.head.advance, |x, cell| x + cell.advance);
+        self.col = self.head.columns + self.cells.iter().map(|cell| cell.columns).sum::<i64>();
     }
 
     fn include_glyph(&mut self, glyph: DisplayRowVerticalMetrics) {
@@ -696,7 +758,7 @@ impl PlainRowWalk {
                         cell: self.cells.len(),
                         metrics: self.metrics,
                     });
-                    self.word_metrics = self.empty_row;
+                    self.word_metrics = self.bare_head.metrics;
                     included = false;
                 }
                 let (advance, columns, vertical) = match (byte, self.tab_policy) {
@@ -723,7 +785,8 @@ impl PlainRowWalk {
                     && self
                         .edge
                         .is_some_and(|edge| !edge.wraps() && self.x < edge.width);
-                if self.x + advance > self.max_width && !clipped_tab {
+                // A word that moves to a row with a wider prefix can fill it.
+                while self.x + advance > self.max_width && !clipped_tab {
                     let Some(edge) = self
                         .edge
                         .filter(|edge| !edge.wraps() || self.tab_policy.is_none())
@@ -745,10 +808,13 @@ impl PlainRowWalk {
                             self.cut = Some(CharPos0::new(pos));
                             return Err(());
                         }
-                    } else if end > edge.width {
-                        self.wrap_row(CharPos0::new(pos), breaks_words)?;
-                        included = false;
+                        break;
                     }
+                    if end <= edge.width {
+                        break;
+                    }
+                    self.wrap_row(CharPos0::new(pos), breaks_words)?;
+                    included = false;
                 }
                 if blank || !included || lone.is_some() {
                     self.include_glyph(vertical);
@@ -824,13 +890,24 @@ impl PlainRowWalk {
     }
 
     /// Pass over text that is not shown.
-    fn skip_hidden(&mut self, hidden: CharRange) {
+    fn skip_hidden(&mut self, hidden: CharRange) -> Option<()> {
         if hidden.start() == self.row_start {
             self.leading_skip = DisplayRowLeadingSkip::Invisible;
+            // Which of two prefixes shows is not worked out here.
+            let [before, behind] = [hidden.start(), hidden.end()].map(|pos| {
+                let run = self.head_runs.partition_point(|run| run.end <= pos);
+                self.head_runs
+                    .get(run)
+                    .map_or([None; 2], |run| run.prefixes)
+            });
+            if before != behind {
+                return None;
+            }
         }
         // Only shown characters count towards the capacity of the line.
         self.line_start = CharPos0::new(self.line_start.get() + hidden.len().get());
         self.reached = hidden.end();
+        Some(())
     }
 
     /// End the row at the newline or the end of the text at `end`.
@@ -886,10 +963,6 @@ impl PlainRowWalk {
     fn begin_row(&mut self) {
         self.cells.clear();
         self.row_end = None;
-        self.x = 0.0;
-        self.col = 0;
-        self.metrics = self.empty_row;
-        self.word_metrics = self.empty_row;
         self.word_break = None;
         self.after_blank = false;
         self.has_space = false;
@@ -936,7 +1009,8 @@ impl PlainRowWalk {
         self.stopped = self.rows.len() == count
             || stop_after.is_some_and(|stop| covered >= Some(stop.to_lisp()))
             || y.is_some_and(|limit| self.y >= limit);
-        if self.stopped { Err(()) } else { Ok(()) }
+        let begun = self.set_head(self.head_at(start, wrapped));
+        if self.stopped { Err(()) } else { begun }
     }
 
     /// End the row before the character at `pos`, which has no room on it, and
@@ -958,28 +1032,33 @@ impl PlainRowWalk {
             None => Vec::new(),
         };
         let last = self.cells.last().ok_or(())?.pos;
-        let metrics = if taken.is_empty() {
-            self.empty_row
-        } else {
-            self.word_metrics
-        };
+        let word_metrics = self.word_metrics;
         let start = taken.first().map_or(pos, |cell| cell.pos);
         self.push_row(last, DisplayRowEndSource::Buffer);
         self.leading_skip = DisplayRowLeadingSkip::None;
         self.after_blank = at_words && !taken.is_empty() && self.after_blank;
-        self.x = taken.iter().fold(0.0, |x, cell| x + cell.advance);
-        self.col = taken.iter().map(|cell| cell.columns).sum();
         self.cells = taken;
-        self.metrics = metrics;
-        self.word_metrics = metrics;
-        self.start_row(start, true)
+        self.start_row(start, true)?;
+        if !self.cells.is_empty() {
+            self.include_glyph(DisplayRowVerticalMetrics::new(
+                word_metrics.height(),
+                word_metrics.ascent(),
+            ));
+            self.add_cells_to_head();
+        }
+        // How a word that is too long for this row breaks is not worked out here.
+        if self.edge.is_some_and(|edge| self.x > edge.width) {
+            return Err(());
+        }
+        Ok(())
     }
 
     fn push_row(&mut self, end: CharPos0, end_source: DisplayRowEndSource) {
         let height = self.metrics.height().max(0.0);
         let row = self.origin.row + self.rows.len() as i64;
         let y = self.y.round() as i64;
-        let (mut x, mut col) = (self.origin.x, self.origin.col);
+        let mut x = self.origin.x + self.head.advance;
+        let mut col = self.origin.col + self.head.columns;
         if self.with_points {
             for cell in &self.cells {
                 // A space of no width is no place to go to.
@@ -1001,8 +1080,7 @@ impl PlainRowWalk {
             }
         }
         if self.wraps() {
-            self.x = self.cells.iter().fold(0.0, |x, cell| x + cell.advance);
-            self.col = self.cells.iter().map(|cell| cell.columns).sum();
+            self.add_cells_to_head();
         }
         self.rows.push(DisplayRowSnapshot {
             row,
@@ -1412,20 +1490,6 @@ fn char_range(buffer: &Buffer, range: EmacsByteRange) -> CharRange {
     )
 }
 
-/// An empty string shows nothing, whether it replaces nothing or is a prefix.
-/// `string-pixel-width` puts one before every string it measures.
-fn is_empty_prefix(property: Value, value: Value) -> bool {
-    [
-        &crate::fixed_symbols::LINE_PREFIX,
-        &crate::fixed_symbols::WRAP_PREFIX,
-    ]
-    .into_iter()
-    .any(|prefix| property.bits() == Value::from_sym_id(prefix.id()).bits())
-        && value
-            .as_lisp_string()
-            .is_some_and(|string| string.is_empty())
-}
-
 /// Whether `property` changes what `range` shows.
 fn text_property_in_range(buffer: &Buffer, range: EmacsByteRange, property: Value) -> bool {
     if range.start() >= range.end() || !buffer.text_props_has_property_anywhere(property) {
@@ -1433,7 +1497,7 @@ fn text_property_in_range(buffer: &Buffer, range: EmacsByteRange, property: Valu
     }
     buffer
         .text_props_get_property_at_emacs_byte_pos(range.start(), property)
-        .is_some_and(|value| !value.is_nil() && !is_empty_prefix(property, value))
+        .is_some_and(|value| !value.is_nil())
         || buffer
             .text_props_next_single_change_after_emacs_byte_pos_bounded(
                 range.start(),
@@ -1441,6 +1505,290 @@ fn text_property_in_range(buffer: &Buffer, range: EmacsByteRange, property: Valu
                 range.end(),
             )
             .is_some_and(|change| change < range.end())
+}
+
+/// A string shown next to the text of a buffer: characters like those of plain
+/// lines, in their own faces.
+struct PlainString {
+    chars: Vec<char>,
+    /// The ends of the stretches with one face.
+    runs: Vec<(usize, Option<Value>)>,
+}
+
+impl PlainString {
+    /// `None` when `string` shows more than that.
+    fn find(string: Value, face_keys: &[Value]) -> Option<Self> {
+        const MANY: usize = 256;
+        let text = string.as_lisp_string()?;
+        let len = text.schars();
+        if len > MANY {
+            return None;
+        }
+        let mut chars = Vec::with_capacity(len);
+        let mut other = CharBytes::default();
+        for &byte in text.as_bytes() {
+            match byte {
+                0x20..=0x7E => chars.push(char::from(byte)),
+                0x80.. if text.is_multibyte() => {
+                    if let Some(ch) = other.push(byte).ok()? {
+                        chars.push(Some(ch).filter(|&ch| is_lone_char(ch))?);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let Some(properties) =
+            neovm_core::emacs_core::value::borrow_string_text_properties_table_for_value(string)
+        else {
+            return Some(Self {
+                chars,
+                runs: vec![(len, None)],
+            });
+        };
+        let run_at = |pos, key| {
+            let (value, _, end) =
+                properties.get_property_run_at_char_pos(CharPos0::new(pos), key, len);
+            (value.filter(|value| !value.is_nil()), end.get().min(len))
+        };
+        let hazard = HAZARD_TEXT_PROPERTIES
+            .iter()
+            .chain(FOLLOWED_TEXT_PROPERTIES)
+            .chain([&&crate::fixed_symbols::CATEGORY])
+            .map(|property| Value::from_sym_id(property.id()))
+            .any(|key| {
+                let mut pos = 0;
+                while pos < len {
+                    let (value, end) = run_at(pos, key);
+                    if value.is_some() {
+                        return true;
+                    }
+                    pos = end.max(pos + 1);
+                }
+                false
+            });
+        if hazard {
+            return None;
+        }
+        let mut runs = Vec::new();
+        let mut pos = 0;
+        while pos < len {
+            let mut run_end = len;
+            let mut face = None;
+            for &key in face_keys {
+                let (value, end) = run_at(pos, key);
+                face = face.or(value);
+                run_end = run_end.min(end);
+            }
+            pos = run_end.max(pos + 1);
+            runs.push((pos, face));
+        }
+        Some(Self { chars, runs })
+    }
+
+    fn others(&self) -> impl Iterator<Item = char> + '_ {
+        self.chars.iter().copied().filter(|ch| !ch.is_ascii())
+    }
+
+    /// Call `add` with the width and the metrics of each character.
+    fn measure(
+        &self,
+        faces: &mut RunFaces<'_>,
+        mut add: impl FnMut(f32, DisplayRowVerticalMetrics),
+    ) -> Option<()> {
+        let mut from = 0;
+        for &(end, face) in &self.runs {
+            let fallback_advance = faces.frame_char_width;
+            let face = faces.get(face, Vec::new())?;
+            for &ch in &self.chars[from..end] {
+                if ch.is_ascii() {
+                    let advance = DisplayRowMeasurementMode::ConcreteFont
+                        .resolve_ascii_byte_advance_px(
+                            face.ascii_widths[ch as usize],
+                            fallback_advance.max(face.char_width),
+                            face.char_width,
+                        );
+                    add(advance, face.vertical);
+                } else {
+                    let glyph = face.lone_glyph(ch)?;
+                    add(glyph.advance, glyph.vertical);
+                }
+            }
+            from = end;
+        }
+        Some(())
+    }
+}
+
+enum RowPrefix {
+    Text(PlainString),
+    Space(PlainSpace),
+}
+
+impl RowPrefix {
+    fn head(&self, bare: RowHead, faces: &mut RunFaces<'_>) -> Option<RowHead> {
+        let mut head = bare;
+        match self {
+            Self::Text(string) => string.measure(faces, |advance, vertical| {
+                head.advance += advance;
+                head.columns += 1;
+                head.metrics
+                    .include_glyph(vertical.height_px(), vertical.ascent_px());
+            })?,
+            Self::Space(PlainSpace::Width(advance) | PlainSpace::AlignTo(advance)) => {
+                if *advance > 0.0 {
+                    let blank = faces.frame_face.blank;
+                    head.advance = *advance;
+                    head.columns = (advance / faces.frame_char_width).ceil() as i64;
+                    head.metrics
+                        .include_glyph(blank.height_px(), blank.ascent_px().trunc());
+                }
+            }
+        }
+        Some(head)
+    }
+}
+
+/// What the rows begin with, by the `line-prefix` and `wrap-prefix` of the text
+/// they start with.
+#[derive(Default)]
+struct RowPrefixes {
+    /// The ends of the stretches where both stay the same, and which prefixes
+    /// these are.
+    runs: Vec<(CharPos0, [Option<usize>; 2])>,
+    shown: Vec<(Value, RowPrefix)>,
+}
+
+impl RowPrefixes {
+    fn properties() -> [Value; 2] {
+        [
+            &crate::fixed_symbols::LINE_PREFIX,
+            &crate::fixed_symbols::WRAP_PREFIX,
+        ]
+        .map(|property| Value::from_sym_id(property.id()))
+    }
+
+    fn has_text_at(buffer: &Buffer, pos: EmacsBytePos) -> bool {
+        Self::properties().into_iter().any(|property| {
+            buffer
+                .text_props_get_property_at_emacs_byte_pos(pos, property)
+                .is_some_and(|value| !value.is_nil())
+        })
+    }
+
+    /// `None` when a prefix is more than plain text or blank space.
+    fn find(
+        buffer: &Buffer,
+        parts: &[EmacsByteRange],
+        face_keys: &[Value],
+        column_width: f32,
+    ) -> Option<Self> {
+        const MANY: usize = 512;
+        let mut found = Self::default();
+        let properties = Self::properties();
+        if !properties
+            .iter()
+            .any(|&property| buffer.text_props_has_property_anywhere(property))
+        {
+            return Some(found);
+        }
+        for part in parts {
+            let mut pos = part.start();
+            while pos < part.end() {
+                if found.runs.len() == MANY {
+                    return None;
+                }
+                let mut run_end = part.end();
+                let mut prefixes = [None; 2];
+                for (property, prefix) in properties.into_iter().zip(&mut prefixes) {
+                    if let Some(change) = buffer
+                        .text_props_next_single_change_after_emacs_byte_pos_bounded(
+                            pos,
+                            property,
+                            part.end(),
+                        )
+                    {
+                        run_end = run_end.min(change);
+                    }
+                    if let Some(value) =
+                        buffer.text_props_get_property_at_emacs_byte_pos(pos, property)
+                    {
+                        *prefix = found.prefix(value, face_keys, column_width)?;
+                    }
+                }
+                let end = buffer.emacs_byte_pos_to_char_pos_clamped(run_end);
+                match found.runs.last_mut() {
+                    Some((last, known)) if *known == prefixes => *last = end,
+                    _ => found.runs.push((end, prefixes)),
+                }
+                pos = run_end;
+            }
+        }
+        Some(found)
+    }
+
+    /// The place of what `value` shows, if it shows anything.
+    fn prefix(
+        &mut self,
+        value: Value,
+        face_keys: &[Value],
+        column_width: f32,
+    ) -> Option<Option<usize>> {
+        if let Some(known) = self
+            .shown
+            .iter()
+            .position(|(known, _)| known.bits() == value.bits())
+        {
+            return Some(Some(known));
+        }
+        let prefix = if let Some(string) = value.as_lisp_string() {
+            if string.is_empty() {
+                return Some(None);
+            }
+            RowPrefix::Text(PlainString::find(value, face_keys)?)
+        } else if value.is_cons() {
+            RowPrefix::Space(PlainSpace::from_display(value, column_width)?)
+        } else {
+            return Some(None);
+        };
+        self.shown.push((value, prefix));
+        Some(Some(self.shown.len() - 1))
+    }
+
+    fn others(&self) -> impl Iterator<Item = char> + '_ {
+        self.shown
+            .iter()
+            .filter_map(|(_, prefix)| match prefix {
+                RowPrefix::Text(string) => Some(string.others()),
+                RowPrefix::Space(_) => None,
+            })
+            .flatten()
+    }
+
+    fn has_space(&self) -> bool {
+        self.shown
+            .iter()
+            .any(|(_, prefix)| matches!(prefix, RowPrefix::Space(_)))
+    }
+
+    fn heads(&self, bare: RowHead, faces: &mut RunFaces<'_>) -> Option<Vec<HeadRun>> {
+        let heads: Vec<RowHead> = self
+            .shown
+            .iter()
+            .map(|(_, prefix)| prefix.head(bare, faces))
+            .collect::<Option<_>>()?;
+        let head = |prefix: Option<usize>| prefix.map_or(bare, |index| heads[index]);
+        Some(
+            self.runs
+                .iter()
+                .map(|&(end, prefixes)| HeadRun {
+                    end,
+                    prefixes,
+                    line: head(prefixes[0]),
+                    wrap: head(prefixes[1]),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// The keys that supply the `face` text property: `face` itself, then its
@@ -2002,6 +2350,19 @@ impl LayoutEngine {
             origin.col = i64::from(width);
             origin.x = width as f32 * digit;
         }
+        let line_number_height = lines.line_numbers.map(|_| frame_face.vertical);
+        let mut faces = RunFaces {
+            service,
+            resolver,
+            remapped: remapped.as_ref(),
+            base,
+            frame_face,
+            frame_char_width,
+            overline_margin: margin,
+            has_tab: lines.has_tab,
+            others: &lines.others,
+            known: Vec::new(),
+        };
         let mut walk = PlainRowWalk::new(
             range.start(),
             origin,
@@ -2014,20 +2375,20 @@ impl LayoutEngine {
                     .map(|stop| buffer.emacs_byte_pos_to_char_pos_clamped(stop)),
                 y: lines.height,
             },
-            lines.line_numbers.map(|_| frame_face.vertical),
+            line_number_height,
         );
+        walk.set_heads(lines.prefixes.heads(walk.bare_head, &mut faces)?)?;
         let faced = lines.text_faces.any_in(buffer, &lines.parts);
         let mut spaces = lines.spaces.as_slice();
         let mut hidden = lines.hidden.iter().map(|&range| char_range(buffer, range));
         let mut next_hidden = hidden.next();
         let mut pos = range.start();
-        let mut faces: Vec<(FaceKey, PlainRunFace)> = Vec::new();
         while pos < range.end() && !walk.stopped {
             while next_hidden.is_some_and(|hidden| hidden.end() <= pos) {
                 next_hidden = hidden.next();
             }
             if let Some(hidden) = next_hidden.filter(|hidden| hidden.start() <= pos) {
-                walk.skip_hidden(hidden);
+                walk.skip_hidden(hidden)?;
                 pos = hidden.end();
                 continue;
             }
@@ -2066,46 +2427,11 @@ impl LayoutEngine {
                 None => None,
             };
             let run = CharRange::new(pos, run_end);
-            if text_face.is_none() && overlay_faces.is_empty() {
-                walk.add_run(buffer, run, space, &frame_face)?;
-                pos = walk.next_run(buffer, run_end, lines);
-                continue;
-            }
-            let key = FaceKey {
-                text: text_face.map(|value| value.bits()),
-                overlays: overlay_faces.iter().map(|value| value.bits()).collect(),
-            };
-            let known = match faces.iter().position(|(known, _)| *known == key) {
-                Some(index) => index,
-                None => {
-                    let sources =
-                        OrderedFaceSources::from_text_and_overlays(text_face, overlay_faces);
-                    let resolved = match &remapped {
-                        Some(view) => {
-                            resolver.resolve_buffer_face_sources_over(view, &base, &sources)
-                        }
-                        None => resolver.resolve_face_sources_over(&base, &sources),
-                    };
-                    if !resolver.take_invalid_face_references().is_empty() {
-                        return None;
-                    }
-                    let measured = PlainRunFace::measure(
-                        service,
-                        FaceId::new(BasicFaceId::SENTINEL),
-                        resolved.as_ref().unwrap_or(&base),
-                        frame_char_width,
-                        margin,
-                        lines.has_tab,
-                        &lines.others,
-                    )?;
-                    faces.push((key, measured));
-                    faces.len() - 1
-                }
-            };
-            walk.add_run(buffer, run, space, &faces[known].1)?;
+            let face = faces.get(text_face, overlay_faces)?;
+            walk.add_run(buffer, run, space, face)?;
             pos = walk.next_run(buffer, run_end, lines);
         }
-        if walk.cut.is_some() {
+        if walk.cut.is_some() || lines.prefixes.has_space() && !faces.are_even() {
             return None;
         }
         // A height that the text reaches with its last newline still shows the
@@ -2114,7 +2440,7 @@ impl LayoutEngine {
             && walk.reached == range.end()
             && (!walk.stopped || lines.height.is_some())
         {
-            walk.push_last_row(&frame_face)?;
+            walk.push_last_row(&faces.frame_face)?;
         } else if !walk.stopped {
             return None;
         }
@@ -2190,6 +2516,73 @@ struct FaceKey {
     overlays: Vec<usize>,
 }
 
+/// How the faces of a query draw their text.
+struct RunFaces<'a> {
+    service: &'a mut FontMetricsService,
+    resolver: &'a FaceResolver,
+    /// The buffer, when it remaps faces.
+    remapped: Option<&'a BorrowedLayoutBuffer<'a>>,
+    base: ResolvedFace,
+    frame_face: PlainRunFace,
+    frame_char_width: f32,
+    overline_margin: crate::types::OverlineMargin,
+    has_tab: bool,
+    others: &'a [char],
+    known: Vec<(FaceKey, PlainRunFace)>,
+}
+
+impl RunFaces<'_> {
+    /// The metrics of the default face with `text_face` and then
+    /// `overlay_faces` over it.
+    fn get(
+        &mut self,
+        text_face: Option<Value>,
+        overlay_faces: Vec<Value>,
+    ) -> Option<&PlainRunFace> {
+        if text_face.is_none() && overlay_faces.is_empty() {
+            return Some(&self.frame_face);
+        }
+        let key = FaceKey {
+            text: text_face.map(|value| value.bits()),
+            overlays: overlay_faces.iter().map(|value| value.bits()).collect(),
+        };
+        if let Some(known) = self.known.iter().position(|(known, _)| *known == key) {
+            return Some(&self.known[known].1);
+        }
+        let sources = OrderedFaceSources::from_text_and_overlays(text_face, overlay_faces);
+        let resolved = match self.remapped {
+            Some(view) => self
+                .resolver
+                .resolve_buffer_face_sources_over(view, &self.base, &sources),
+            None => self
+                .resolver
+                .resolve_face_sources_over(&self.base, &sources),
+        };
+        if !self.resolver.take_invalid_face_references().is_empty() {
+            return None;
+        }
+        let measured = PlainRunFace::measure(
+            self.service,
+            FaceId::new(BasicFaceId::SENTINEL),
+            resolved.as_ref().unwrap_or(&self.base),
+            self.frame_char_width,
+            self.overline_margin,
+            self.has_tab,
+            self.others,
+        )?;
+        self.known.push((key, measured));
+        self.known.last().map(|(_, face)| face)
+    }
+
+    /// Whether every face is as tall as the default face.
+    fn are_even(&self) -> bool {
+        self.known.iter().all(|(_, face)| {
+            face.vertical == self.frame_face.vertical
+                && face.char_width == self.frame_face.char_width
+        })
+    }
+}
+
 /// Fontify the lines a query covers, as its layout would. `None` when that left
 /// something for the caller to handle.
 fn fontify(
@@ -2261,6 +2654,7 @@ struct QueryLines {
     text_faces: TextFaces,
     overlays: Vec<FaceOverlay>,
     spaces: Vec<(EmacsBytePos, PlainSpace)>,
+    prefixes: RowPrefixes,
     parts: Vec<EmacsByteRange>,
     hidden: Vec<EmacsByteRange>,
 }
@@ -2345,7 +2739,7 @@ impl QueryLines {
         };
         let vars = evaluator.variables();
         let invisible = HiddenText::new(buffer, vars, window_id);
-        let lines = plain_lines(
+        let mut lines = plain_lines(
             buffer,
             start,
             extent,
@@ -2359,6 +2753,21 @@ impl QueryLines {
             return None;
         }
         let range = EmacsByteRange::new(start, lines.end);
+        let column_width = frame.char_width.max(1.0);
+        let face_keys = face_property_keys(buffer, vars)?;
+        let prefixes = RowPrefixes::find(buffer, &lines.parts, &face_keys, column_width)?;
+        // The text behind the lines could give the empty last row a prefix.
+        if lines.at_text_end
+            && lines.end < buffer.total_emacs_byte_end_pos()
+            && RowPrefixes::has_text_at(buffer, lines.end)
+        {
+            return None;
+        }
+        for ch in prefixes.others() {
+            if !lines.others.contains(&ch) {
+                lines.others.push(ch);
+            }
+        }
         if !buffer_shows_text_plainly(
             evaluator,
             frame_id,
@@ -2395,7 +2804,6 @@ impl QueryLines {
         } else {
             None
         };
-        let face_keys = face_property_keys(buffer, vars)?;
         if !buffer.text_props_is_empty()
             && HAZARD_TEXT_PROPERTIES.iter().any(|property| {
                 let property = Value::from_sym_id(property.id());
@@ -2410,7 +2818,7 @@ impl QueryLines {
         let text_faces = TextFaces::find(evaluator, buffer, &lines.parts, face_keys)?;
         let mut spaces = Vec::new();
         for &part in &lines.parts {
-            plain_spaces(buffer, part, frame.char_width.max(1.0), &mut spaces)?;
+            plain_spaces(buffer, part, column_width, &mut spaces)?;
         }
         // A space shown for a character comes before the hiding of its text.
         if spaces
@@ -2475,6 +2883,7 @@ impl QueryLines {
             text_faces,
             overlays,
             spaces,
+            prefixes,
             parts: lines.parts,
             hidden: lines.hidden,
         }))

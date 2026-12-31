@@ -439,6 +439,32 @@ const HIDDEN_LINES: &str = "(let ((n 40))
          (put-text-property (+ n 95) (+ n 99) 'invisible t)
          (setq n (+ n 211))))";
 
+/// Lines with something in front of their rows.
+const PREFIXES: &str = "(let ((n 1)
+             (prefixes (vector \"  \" nil (propertize \"> \" 'face 'bold) \"\"
+                               (propertize \"» \" 'face '(:height 1.3))
+                               \"    \" 7)))
+       (while (< n (point-max))
+         (let ((end (min (point-max) (+ n 41 (% n 90)))))
+           (put-text-property n end 'line-prefix (aref prefixes (% n 7)))
+           (put-text-property n end 'wrap-prefix (aref prefixes (% (/ n 7) 7)))
+           (setq n end))))";
+
+/// The same with blank space, in lines that start with hidden characters.
+const SPACE_PREFIXES: &str = "(progn
+       (put-text-property 1 (point-max) 'line-prefix '(space :width 3))
+       (put-text-property 1 (point-max) 'wrap-prefix '(space :align-to 5))
+       (goto-char 1)
+       (while (search-forward \"\n\" nil t)
+         (if (= (% (point) 3) 0)
+             (put-text-property (point) (min (point-max) (+ (point) 4)) 'invisible t)))
+       (goto-char 1))";
+
+/// Rows with less room than the first row of their line.
+const WIDE_WRAP_PREFIX: &str = "(progn
+       (setq word-wrap t)
+       (put-text-property 1 (point-max) 'wrap-prefix (make-string 14 ?>)))";
+
 const SETTINGS: [&str; 22] = [
     "",
     "(setq truncate-lines t)",
@@ -520,6 +546,9 @@ fn settings() -> Vec<String> {
                 "(setq truncate-lines t display-line-numbers t)",
                 HIDDEN_LINES,
             ),
+            PREFIXES.to_owned(),
+            with("(setq truncate-lines t display-line-numbers t)", PREFIXES),
+            SPACE_PREFIXES.to_owned(),
         ])
         .collect()
 }
@@ -556,7 +585,10 @@ fn rows_of_other_lines_match_the_full_layout() {
         "(overlay-put (make-overlay 40 60) 'before-string \"> \")",
         "(overlay-put (make-overlay 40 60) 'after-string \"\\n\")",
         "(overlay-put (make-overlay 40 40) 'after-string \"empty\")",
-        "(put-text-property 1 80 'line-prefix \"  | \")",
+        "(put-text-property 1 80 'line-prefix (propertize \"  | \" 'display '(raise 0.3)))",
+        "(overlay-put (make-overlay 1 80) 'line-prefix \"  | \")",
+        "(progn (put-text-property 1 (point-max) 'wrap-prefix \"  \")
+                (put-text-property 1 (point-max) 'line-prefix \"\tx\"))",
         "(set (make-local-variable 'line-spacing) 4)",
         "(put-text-property 20 60 'line-height 1.4)",
         "(setq display-line-numbers 'visual)",
@@ -606,6 +638,10 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
         HIDDEN_TEXT,
         &with("(setq word-wrap t)", HIDDEN_TEXT),
         &with("(setq word-wrap t display-line-numbers t)", HIDDEN_LINES),
+        PREFIXES,
+        &with("(setq word-wrap t)", PREFIXES),
+        &with("(setq word-wrap t)", SPACE_PREFIXES),
+        WIDE_WRAP_PREFIX,
     ];
     let mut hits = vec![0; settings.len()];
     let mut queries = 0;
