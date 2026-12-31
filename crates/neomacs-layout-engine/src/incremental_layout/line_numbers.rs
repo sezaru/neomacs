@@ -319,6 +319,7 @@ impl KeptLineNumbers {
     ) -> Option<Vec<usize>> {
         let columns = self.shown.columns;
         let point_line = PointLine::at(access, point).number;
+        let end = access.bytepos_to_charpos(access.zv());
         let mut lines = LineCounter::new(access);
         let mut changed = Vec::new();
         for (index, row) in rows {
@@ -345,7 +346,7 @@ impl KeptLineNumbers {
                 .all(|glyph| matches!(glyph.glyph_type, GlyphType::Char { ch: ' ' }));
             if blank {
                 let was_current = was_line == self.shown.point.number;
-                if row.displays_text && was_current != (line == point_line) {
+                if (row.displays_text || start == end) && was_current != (line == point_line) {
                     return None;
                 }
                 continue;

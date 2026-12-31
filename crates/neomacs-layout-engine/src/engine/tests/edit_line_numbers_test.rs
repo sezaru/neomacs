@@ -329,3 +329,69 @@ fn absolute_and_off_newline_edits_preserve_localized_reuse() {
         newline_edits(mode, 3);
     }
 }
+
+/// Whether the number field of each row is in the face of the current line,
+/// as in GNU Emacs 31.2.
+#[test]
+fn the_empty_last_line_has_the_field_of_the_current_line_when_point_is_there() {
+    let mut ctx = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = ctx.buffer_manager().current_buffer().unwrap().id();
+    let frame = ctx
+        .frame_manager_mut()
+        .create_frame("last-line-gutter", 1024, 768, buffer);
+    assert!(ctx.frame_manager_mut().select_frame(frame));
+    let window = ctx.frame_manager().get(frame).unwrap().selected_window;
+    ctx.eval_str(
+        r##"(progn
+      (setq mode-line-format nil header-line-format nil tab-line-format nil display-line-numbers t)
+      (internal-set-lisp-face-attribute 'line-number :background "#101010" (selected-frame))
+      (internal-set-lisp-face-attribute 'line-number-current-line :background "#ffff00" (selected-frame))
+      (insert "one\ntwo\nthree\n")
+      (goto-char (point-min)))"##,
+    )
+    .unwrap();
+    let mut engine = LayoutEngine::new_without_font_metrics();
+    let mut current = |ctx: &mut Context, step: &str| -> Vec<usize> {
+        ctx.eval_str(step).unwrap();
+        let state = redisplay(&mut engine, ctx, frame);
+        let rows = &state
+            .window_matrices
+            .iter()
+            .find(|m| m.window_id.get() == window.0 as i64)
+            .unwrap()
+            .matrix
+            .rows;
+        (0..4)
+            .filter(|&row| {
+                let field = rows[row].glyphs[GlyphArea::Text.index()].first();
+                field.is_some_and(|field| {
+                    state.faces[&field.face_id].background
+                        == neomacs_display_protocol::types::Color::rgb(1.0, 1.0, 0.0)
+                })
+            })
+            .collect()
+    };
+    for (step, expected) in [
+        ("nil", 0),
+        ("(goto-char (point-max))", 3),
+        ("(forward-line -1)", 2),
+        ("(forward-line 1)", 3),
+        ("(insert \"x\")", 3),
+        ("(delete-char -1)", 3),
+        ("(goto-char (point-min))", 0),
+        (
+            "(progn (setq display-line-numbers 'relative) (goto-char (point-max)))",
+            3,
+        ),
+        ("(forward-line -2)", 1),
+    ] {
+        assert_eq!(current(&mut ctx, step), [expected], "{step}");
+    }
+    assert_eq!(
+        current(
+            &mut ctx,
+            "(progn (erase-buffer) (setq display-line-numbers t))"
+        ),
+        [0]
+    );
+}

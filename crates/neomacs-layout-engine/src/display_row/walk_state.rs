@@ -1189,14 +1189,13 @@ impl LineNumberRenderState {
             }
             LineNumberRowPrefix::ReservedBlank(_) => LineNumberTextPrefixContent::Blank,
         };
-        let face = if matches!(
+        let beyond_end = matches!(
             prefix,
             LineNumberRowPrefix::ReservedBlank(LineNumberBlankReason::BeyondAccessibleEnd)
-        ) {
-            LineNumberTextPrefixFace::Normal
-        } else if self.is_current_line() {
+        );
+        let face = if self.is_current_line() {
             LineNumberTextPrefixFace::CurrentLine
-        } else if major_tick > 0 && self.current_line % i64::from(major_tick) == 0 {
+        } else if !beyond_end && major_tick > 0 && self.current_line % i64::from(major_tick) == 0 {
             LineNumberTextPrefixFace::MajorTick
         } else {
             LineNumberTextPrefixFace::Normal
