@@ -188,8 +188,6 @@ mod cut_off_last_row_test;
 mod display_line_numbers_scroll_perf_test;
 #[path = "far_position_test.rs"]
 mod far_position_test;
-#[path = "kept_rows_test.rs"]
-mod kept_rows_test;
 #[path = "fontified_scroll_test.rs"]
 mod fontified_scroll_test;
 #[path = "fontset_context_test.rs"]
@@ -200,6 +198,8 @@ mod forward_jump_test;
 mod ghostel_perf_bench_test;
 #[path = "header_line_change_test.rs"]
 mod header_line_change_test;
+#[path = "kept_rows_test.rs"]
+mod kept_rows_test;
 #[path = "../../tests/engine_layout_validity_test.rs"]
 mod layout_validity;
 #[path = "lazy_text_hit_test.rs"]

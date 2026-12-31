@@ -781,6 +781,36 @@ pub(crate) fn resolve_gui_ascii_face_metrics(
     })
 }
 
+/// The advance and the vertical metrics of `ch`, when the settings of `face`
+/// alone say which font draws it.
+pub(crate) fn resolve_gui_char_metrics(
+    service: &mut FontMetricsService,
+    face_id: FaceId,
+    face: &ResolvedFace,
+    ch: char,
+    overline_margin: crate::types::OverlineMargin,
+) -> Option<(f32, crate::display_row::builder::DisplayRowVerticalMetrics)> {
+    let device_scale = service.device_scale();
+    let default_family = neomacs_display_protocol::face::default_font_family();
+    let selection = realized_selection_for_resolved_face(
+        Some(&*service),
+        face_id,
+        face,
+        default_family.as_ref(),
+    );
+    let vertical = service.vertical_metrics_for_settled_font_char(ch, selection)?;
+    let overline_margin = positive_overline_margin_px(face.overline, overline_margin, device_scale);
+    (vertical.line_height > 0.0).then(|| {
+        (
+            service.char_width_for_realized_face(ch, selection),
+            crate::display_row::builder::DisplayRowVerticalMetrics::new(
+                vertical.line_height + overline_margin,
+                vertical.ascent + overline_margin,
+            ),
+        )
+    })
+}
+
 /// The space width of the font `face` selects, which sets its tab stops.
 pub(crate) fn gui_face_space_width(
     service: &mut FontMetricsService,

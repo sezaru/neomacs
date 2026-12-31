@@ -1454,8 +1454,9 @@ impl FontResolver {
             return cached;
         }
         if self.backend.catalog_known_uncovered_char(ch) {
-            self.store_character(key, None, None, None);
-            return CharacterResolution::none();
+            let uncovered = CharacterResolution::none();
+            self.store_character(key, &uncovered);
+            return uncovered;
         }
 
         let generation = key.fontset_generation;
@@ -1522,12 +1523,7 @@ impl FontResolver {
             prefer_monospace,
             stages,
         );
-        self.store_character(
-            key,
-            resolution.fallback.clone(),
-            resolution.font.clone(),
-            resolution.open_layout_px,
-        );
+        self.store_character(key, &resolution);
         resolution
     }
 
@@ -2230,6 +2226,7 @@ struct CachedCharResolution {
     font: Option<PlatformFontMatch>,
     /// Layout pixels of a font-spec `:size` that replaced the face size.
     open_layout_px: Option<f32>,
+    settled: bool,
 }
 
 pub(crate) struct CharacterResolution {
@@ -2237,6 +2234,8 @@ pub(crate) struct CharacterResolution {
     pub(crate) fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
     /// Set when the winning fontset entry opened at its own `:size`.
     pub(crate) open_layout_px: Option<f32>,
+    /// The font does not depend on the characters shown before.
+    pub(crate) settled: bool,
 }
 
 impl CharacterResolution {
@@ -2245,6 +2244,19 @@ impl CharacterResolution {
             font: None,
             fallback: None,
             open_layout_px: None,
+            settled: false,
+        }
+    }
+
+    pub(super) fn of(
+        answer: crate::font::realized_fontset::RealizedOpenedFont,
+        fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
+    ) -> Self {
+        Self {
+            font: Some(answer.matched),
+            settled: answer.charless && fallback.is_none(),
+            fallback,
+            open_layout_px: answer.open_layout_px,
         }
     }
 }
@@ -2267,23 +2279,19 @@ impl FontResolver {
             font: cached.font.clone(),
             fallback: cached.fallback.clone(),
             open_layout_px: cached.open_layout_px,
+            settled: cached.settled,
         })
     }
 
-    fn store_character(
-        &self,
-        key: CharCacheKey,
-        fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
-        font: Option<PlatformFontMatch>,
-        open_layout_px: Option<f32>,
-    ) {
+    fn store_character(&self, key: CharCacheKey, resolution: &CharacterResolution) {
         if let Ok(mut cache) = self.char_cache.lock() {
             cache.insert(
                 key,
                 CachedCharResolution {
-                    fallback,
-                    font,
-                    open_layout_px,
+                    fallback: resolution.fallback.clone(),
+                    font: resolution.font.clone(),
+                    open_layout_px: resolution.open_layout_px,
+                    settled: resolution.settled,
                 },
             );
         }

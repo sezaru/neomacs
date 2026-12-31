@@ -25,8 +25,17 @@ impl Lcg {
     }
 }
 
-const WORDS: [&str; 9] = [
-    "a", "word", "wrapping", "(defun", "\t", "x)", "\t\t", "=>", "of",
+const WORDS: [&str; 10] = [
+    "a",
+    "word",
+    "wrapping",
+    "(defun",
+    "\t",
+    "x)",
+    "\t\t",
+    "=>",
+    "of",
+    "naïve—«Ø»",
 ];
 
 const FACES: [&str; 8] = [
@@ -76,7 +85,7 @@ fn source(rng: &mut Lcg, lines: usize, plain: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(" ");
             if !plain && rng.below(12) == 0 {
-                line.push('é');
+                line.push_str(["e\u{301}", "\u{5d0}\u{5d1} a", "日本", "a\u{a0}b"][rng.below(4)]);
             }
             line.push('\n');
             line
@@ -162,6 +171,21 @@ fn points(snapshot: &WindowDisplaySnapshot, last: Option<i64>) -> Vec<String> {
         .collect()
 }
 
+/// Whether the fonts come from the system's font matching, the only one that
+/// picks a font without knowing the character.
+fn system_fonts(seed: u64) -> bool {
+    cfg!(target_os = "linux") && !seed.is_multiple_of(5)
+}
+
+fn fonts(seed: u64) -> crate::font::metrics::test_catalog::TestFontCatalog {
+    let catalog = crate::font::metrics::test_catalog::standard_catalog();
+    #[cfg(target_os = "linux")]
+    if system_fonts(seed) {
+        return catalog.to_native_fontconfig();
+    }
+    catalog.clone()
+}
+
 pub(super) struct Session {
     pub(super) eval: Context,
     pub(super) frame: neovm_core::window::FrameId,
@@ -210,7 +234,8 @@ impl Session {
                     .expect("split");
             }
         }
-        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        let mut engine = crate::LayoutEngine::new_without_font_metrics();
+        engine.install_font_metrics(fonts(seed).metrics_service());
         engine.set_display_identity(display);
         engine.layout_frame_rust(&mut eval, frame);
         Self {
@@ -386,7 +411,7 @@ fn splits(seed: u64) -> bool {
     seed.is_multiple_of(3)
 }
 
-const SETTINGS: [&str; 20] = [
+const SETTINGS: [&str; 22] = [
     "",
     "(setq truncate-lines t)",
     "(setq tab-width 4)",
@@ -436,6 +461,19 @@ const SETTINGS: [&str; 20] = [
                                                     (if (= (% n 3) 1) (list (% n 60))
                                                       (cons 2.3 'width))))))
          (setq n (+ n 13))))",
+    "(let ((n 1))
+       (while (< n (- (point-max) 6))
+         (overlay-put (make-overlay n n) 'before-string
+                      (propertize \" \" 'display '((left-fringe right-triangle bold))))
+         (overlay-put (make-overlay n (+ n 5)) 'after-string
+                      (propertize \"xy\" 'display '(right-fringe question-mark)))
+         (setq n (+ n 37))))",
+    "(progn
+       (put 'error-mark 'face '(:height 1.3))
+       (put 'error-mark 'priority 110)
+       (overlay-put (make-overlay 20 60) 'category 'error-mark)
+       (overlay-put (make-overlay 90 120) 'category 'error-mark)
+       (overlay-put (make-overlay 200 220) 'category 'plain-mark))",
 ];
 
 #[test]
@@ -445,7 +483,7 @@ fn rows_of_plain_lines_match_the_full_layout() {
         let setting = seed as usize % SETTINGS.len();
         let mut session = Session::new(seed, 30, true, SETTINGS[setting]);
         session.run(seed, 12);
-        if !splits(seed) {
+        if !splits(seed) && system_fonts(seed) {
             counts[setting].0 += session.engine.plain_row_hits;
             counts[setting].1 += session.queries;
         }
@@ -480,6 +518,16 @@ fn rows_of_other_lines_match_the_full_layout() {
         "(progn (put 'hidden-link 'invisible t) (put-text-property 30 90 'category 'hidden-link))",
         "(put-text-property 20 60 'display '(raise 0.3))",
         "(put-text-property 30 34 'display '(space :width 3))",
+        "(progn (put 'hidden-mark 'invisible t)
+                (overlay-put (make-overlay 30 90) 'category 'hidden-mark))",
+        "(overlay-put (make-overlay 40 60) 'before-string
+                      (concat \"x\" (propertize \" \" 'display '(left-fringe question-mark))))",
+        "(overlay-put (make-overlay (point-max) (point-max)) 'before-string
+                      (propertize \" \" 'display '(left-fringe question-mark)))",
+        "(progn (setq composition-function-table (make-char-table nil))
+                (aset composition-function-table ?ï (list (vector \"ai\" 1 'ignore))))",
+        "(progn (setq glyphless-char-display (make-char-table 'glyphless-char-display))
+                (aset glyphless-char-display ?ï 'hex-code))",
     ];
     for seed in 0..hazards.len() as u64 * 2 {
         let setup = hazards[seed as usize % hazards.len()];
@@ -509,7 +557,13 @@ fn rows_of_wrapping_lines_match_the_full_layout() {
     for seed in 0..settings.len() as u64 * 4 {
         let setting = seed as usize % settings.len();
         let mut rng = Lcg(seed);
-        let text = wrapping_source(&mut rng, 25);
+        let text = wrapping_source(&mut rng, 25)
+            .split_inclusive('\n')
+            .map(|line| match rng.below(3) {
+                0 => line.replace("xxx", "xéx"),
+                _ => line.to_owned(),
+            })
+            .collect();
         let mut session = Session::with_text(rng, seed, text, settings[setting]);
         session.run(seed, 12);
         hits[setting] += session.engine.plain_row_hits;

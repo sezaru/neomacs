@@ -14291,8 +14291,22 @@ fn independent_width_probe_matches_full_row_with_modifiers_and_context() {
             },
         ] {
             for ch in (' '..='~').chain([
-                '\t', '\u{85}', 'é', '─', '●', '中', 'क', 'ﷺ', '😀', '\u{1f3fd}', '\u{301}',
-                '\u{200d}', '\u{fe0f}', '\u{a0}', '\u{ad}', '\u{e0a0}',
+                '\t',
+                '\u{85}',
+                'é',
+                '─',
+                '●',
+                '中',
+                'क',
+                'ﷺ',
+                '😀',
+                '\u{1f3fd}',
+                '\u{301}',
+                '\u{200d}',
+                '\u{fe0f}',
+                '\u{a0}',
+                '\u{ad}',
+                '\u{e0a0}',
             ]) {
                 let mut item = DisplayItem::new(
                     SourceSpan::synthetic(123, 0, 1),

@@ -125,6 +125,9 @@ impl RealizedFontDefKey {
 pub(crate) struct RealizedOpenedFont {
     pub(crate) matched: PlatformFontMatch,
     pub(crate) open_layout_px: Option<f32>,
+    /// Opened in phase 1, so every realized fontset with these settings tries
+    /// it first.
+    pub(crate) charless: bool,
 }
 
 /// Realized state of one `FONT-DEF` inside a realized fontset.
@@ -522,7 +525,7 @@ impl FontResolver {
                     break;
                 }
                 FontsetStageEntry::Font(font) => {
-                    if let Some((font, open_layout_px)) = self.resolve_realized_font_def(
+                    if let Some(answer) = self.resolve_realized_font_def(
                         realized_key,
                         base_specific_scope,
                         inherited_families,
@@ -534,11 +537,7 @@ impl FontResolver {
                         font.repertory_charset,
                         false,
                     ) {
-                        return CharacterResolution {
-                            font: Some(font),
-                            fallback: None,
-                            open_layout_px,
-                        };
+                        return CharacterResolution::of(answer, None);
                     }
                 }
             }
@@ -555,7 +554,7 @@ impl FontResolver {
                         break;
                     }
                     FontsetStageEntry::Font(font) => {
-                        if let Some((font, open_layout_px)) = self.resolve_realized_font_def(
+                        if let Some(answer) = self.resolve_realized_font_def(
                             realized_key,
                             default_specific_scope,
                             inherited_families,
@@ -567,11 +566,7 @@ impl FontResolver {
                             font.repertory_charset,
                             false,
                         ) {
-                            return CharacterResolution {
-                                font: Some(font),
-                                fallback: None,
-                                open_layout_px,
-                            };
+                            return CharacterResolution::of(answer, None);
                         }
                     }
                 }
@@ -598,7 +593,7 @@ impl FontResolver {
                             repertory_charset,
                         } = *stage_font;
                         let winner_key = FallbackEntryKey::new(promotion_entry, repertory_charset);
-                        if let Some((font, open_layout_px)) = self.resolve_realized_font_def(
+                        if let Some(answer) = self.resolve_realized_font_def(
                             realized_key,
                             RealizedFontGroupScope::BaseFallback,
                             inherited_families,
@@ -613,19 +608,18 @@ impl FontResolver {
                             let generation = promote_fallback_with_font(
                                 base_order_key,
                                 &winner_key,
-                                Some(&font.identity),
+                                Some(&answer.matched.identity),
                             );
-                            let winner_font = Some(font.identity.clone());
-                            return CharacterResolution {
-                                font: Some(font),
-                                fallback: Some(FallbackAnswerStamp {
+                            let winner_font = Some(answer.matched.identity.clone());
+                            return CharacterResolution::of(
+                                answer,
+                                Some(FallbackAnswerStamp {
                                     order_key: base_order_key.clone(),
                                     winner: winner_key,
                                     winner_font,
                                     generation,
                                 }),
-                                open_layout_px,
-                            };
+                            );
                         }
                     }
                 }
@@ -657,7 +651,7 @@ impl FontResolver {
                             repertory_charset,
                         } = *stage_font;
                         let winner_key = FallbackEntryKey::new(promotion_entry, repertory_charset);
-                        if let Some((font, open_layout_px)) = self.resolve_realized_font_def(
+                        if let Some(answer) = self.resolve_realized_font_def(
                             realized_key,
                             RealizedFontGroupScope::DefaultFallback,
                             inherited_families,
@@ -672,19 +666,18 @@ impl FontResolver {
                             let generation = promote_fallback_with_font(
                                 &default_order_key,
                                 &winner_key,
-                                Some(&font.identity),
+                                Some(&answer.matched.identity),
                             );
-                            let winner_font = Some(font.identity.clone());
-                            return CharacterResolution {
-                                font: Some(font),
-                                fallback: Some(FallbackAnswerStamp {
+                            let winner_font = Some(answer.matched.identity.clone());
+                            return CharacterResolution::of(
+                                answer,
+                                Some(FallbackAnswerStamp {
                                     order_key: default_order_key,
                                     winner: winner_key,
                                     winner_font,
                                     generation,
                                 }),
-                                open_layout_px,
-                            };
+                            );
                         }
                     }
                 }
@@ -713,11 +706,7 @@ impl FontResolver {
             None,
             false,
         ) {
-            Some((font, open_layout_px)) => CharacterResolution {
-                font: Some(font),
-                fallback: None,
-                open_layout_px,
-            },
+            Some(answer) => CharacterResolution::of(answer, None),
             None => CharacterResolution::none(),
         }
     }
@@ -750,7 +739,7 @@ impl FontResolver {
         spec: &FontsetRenderingSpec,
         repertory_charset: Option<SymId>,
         promote_winner: bool,
-    ) -> Option<(PlatformFontMatch, Option<f32>)> {
+    ) -> Option<RealizedOpenedFont> {
         let def_key = RealizedFontDefKey::from_rendering_spec(group, spec, repertory_charset);
         let open_size = fontset_entry_open_size(realized_key.size, spec.size, self.point_dpi());
         let spec_open_layout_px = (open_size != realized_key.size).then_some(open_size.layout_px());
@@ -831,10 +820,15 @@ impl FontResolver {
                                 RealizedOpenedFont {
                                     matched: opened.clone(),
                                     open_layout_px: spec_open_layout_px,
+                                    charless: true,
                                 },
                             );
                             if self.opened_font_covers(&opened, ch) {
-                                return Some((opened, spec_open_layout_px));
+                                return Some(RealizedOpenedFont {
+                                    matched: opened,
+                                    open_layout_px: spec_open_layout_px,
+                                    charless: true,
+                                });
                             }
                         } else {
                             // GNU `fontset_find_font` (`src/fontset.c:671-680`):
@@ -867,10 +861,15 @@ impl FontResolver {
                                     RealizedOpenedFont {
                                         matched: opened.clone(),
                                         open_layout_px: spec_open_layout_px,
+                                        charless: true,
                                     },
                                 );
                                 if self.opened_font_covers(&opened, ch) {
-                                    return Some((opened, spec_open_layout_px));
+                                    return Some(RealizedOpenedFont {
+                                        matched: opened,
+                                        open_layout_px: spec_open_layout_px,
+                                        charless: true,
+                                    });
                                 }
                             } else {
                                 self.realized_fontsets
@@ -903,7 +902,7 @@ impl FontResolver {
                             &reused.matched,
                         );
                     }
-                    return Some((reused.matched, reused.open_layout_px));
+                    return Some(reused);
                 }
             }
         }
@@ -929,19 +928,20 @@ impl FontResolver {
                     RequiredFontCoverage::Character(ch),
                 )
             })?;
-        let opened = self.finalize_and_enrich(candidate)?;
-        self.realized_fontsets.record_opened(
-            realized_key,
-            def_key.clone(),
-            RealizedOpenedFont {
-                matched: opened.clone(),
-                open_layout_px: phase2_open_layout_px,
-            },
-        );
+        let answer = RealizedOpenedFont {
+            matched: self.finalize_and_enrich(candidate)?,
+            open_layout_px: phase2_open_layout_px,
+            charless: false,
+        };
+        self.realized_fontsets
+            .record_opened(realized_key, def_key.clone(), answer.clone());
         if promote_winner {
-            self.realized_fontsets
-                .promote_opened_in_fallback(realized_key, &def_key, &opened);
+            self.realized_fontsets.promote_opened_in_fallback(
+                realized_key,
+                &def_key,
+                &answer.matched,
+            );
         }
-        Some((opened, phase2_open_layout_px))
+        Some(answer)
     }
 }

@@ -443,12 +443,7 @@ impl FontResolver {
             return cached;
         }
         let resolution = self.resolve_frozen_query(&key, query, &style, &base_order_key);
-        self.store_character(
-            key,
-            resolution.fallback.clone(),
-            resolution.font.clone(),
-            resolution.open_layout_px,
-        );
+        self.store_character(key, &resolution);
         resolution
     }
 

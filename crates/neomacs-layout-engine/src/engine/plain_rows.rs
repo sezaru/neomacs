@@ -5,20 +5,24 @@
 //! a few microseconds. The canonical query lays the window out. When a run of
 //! buffer lines holds nothing but printable ASCII and tabs, fits the width it
 //! is given or wraps, and carries nothing that adds, hides or replaces text, its
-//! geometry follows from the font metrics alone. Anything else is left to the
-//! canonical layout.
+//! geometry follows from the font metrics alone. That includes characters of
+//! other scripts which the font has and nothing composes. Anything else is left
+//! to the canonical layout.
 
 use super::{LayoutEngine, ParkedGuiFrameFonts, scroll_coverage};
 use crate::buffer_source::window_geometry::line_number_field_columns;
+use crate::composition::base_width_cols;
 use crate::display_row::builder::{
     DisplayRowPosition, DisplayRowVerticalMetrics, DisplayTabPolicy,
 };
 use crate::display_row::face_environment::FrameFaces;
 use crate::display_row::face_state::{
     DisplayRowMeasurementMode, gui_face_space_width, resolve_gui_ascii_face_metrics,
+    resolve_gui_char_metrics,
 };
 use crate::display_row::geometry::CurrentDisplayRowMetrics;
 use crate::display_row::walk_state::LineNumberTextPrefixFace;
+use crate::display_spec::parse_display_fringe_layout;
 use crate::font::metrics::{FontMetricsService, FrameCellGeometry};
 use crate::neovm_bridge::{
     BorrowedLayoutBuffer, FaceResolver, LayoutVar, OrderedFaceSources, ResolvedFace,
@@ -57,9 +61,6 @@ const HAZARD_TEXT_PROPERTIES: &[&WellKnown] = &[
 const HAZARD_OVERLAY_PROPERTIES: &[&WellKnown] = &[
     &crate::fixed_symbols::DISPLAY,
     &crate::fixed_symbols::INVISIBLE,
-    &crate::fixed_symbols::BEFORE_STRING,
-    &crate::fixed_symbols::AFTER_STRING,
-    &crate::fixed_symbols::CATEGORY,
     &crate::fixed_symbols::LINE_PREFIX,
     &crate::fixed_symbols::WRAP_PREFIX,
     &crate::fixed_symbols::LINE_HEIGHT,
@@ -106,13 +107,6 @@ fn char_table_is_nil_over(
     true
 }
 
-fn char_table_is_nil_over_printable_ascii(
-    table: Value,
-    symbol_mode: neovm_core::tagged::SymbolMode,
-) -> bool {
-    char_table_is_nil_over(table, 0x20..=0x7E, symbol_mode)
-}
-
 /// Whether the display table in effect changes none of `chars`.
 pub(super) fn display_table_keeps(
     buffer: &Buffer,
@@ -125,12 +119,12 @@ pub(super) fn display_table_keeps(
         .is_none_or(|table| char_table_is_nil_over(table.value(), chars, symbol_mode))
 }
 
-/// Prove in O(1) that `composition-function-table` contains no automatic
-/// composition rules for any printable ASCII byte `0x20..=0x7E`.
-fn ascii_has_no_automatic_compositions(
+/// Whether `composition-function-table` has no rule for any of `chars`.
+fn no_automatic_compositions(
     buffer: &Buffer,
     vars: VariableView<'_>,
     symbol_mode: neovm_core::tagged::SymbolMode,
+    mut chars: impl Iterator<Item = std::ops::RangeInclusive<i64>>,
 ) -> bool {
     if !buffer.get_multibyte() {
         return true;
@@ -148,32 +142,34 @@ fn ascii_has_no_automatic_compositions(
     ) else {
         return true;
     };
-    char_table_is_nil_over_printable_ascii(table, symbol_mode)
+    chars.all(|chars| char_table_is_nil_over(table, chars, symbol_mode))
 }
 
-/// Prove in O(1) that `glyphless-char-display` has no active override for any
-/// printable ASCII byte `0x20..=0x7E`.
-fn ascii_has_no_glyphless_overrides(
+/// Whether `glyphless-char-display` changes none of `chars`.
+fn no_glyphless_overrides(
     buffer: &Buffer,
     vars: VariableView<'_>,
     symbol_mode: neovm_core::tagged::SymbolMode,
+    mut chars: impl Iterator<Item = std::ops::RangeInclusive<i64>>,
 ) -> bool {
     let Some(table) = resolve_single_layout_var(buffer, vars, LayoutVar::GlyphlessCharDisplay)
     else {
         return true;
     };
-    char_table_is_nil_over_printable_ascii(table, symbol_mode)
+    chars.all(|chars| char_table_is_nil_over(table, chars, symbol_mode))
 }
 
 /// Whether nothing in the settings of `buffer`, its window and its frame
-/// changes the geometry or the glyphs of plain ASCII lines. Faces, text
-/// properties, overlays and fontification are the caller's to check.
-fn buffer_shows_ascii_plainly(
+/// changes the geometry or the glyphs of plain lines, which hold `others`
+/// besides ASCII. Faces, text properties, overlays and fontification are the
+/// caller's to check.
+fn buffer_shows_text_plainly(
     evaluator: &Context,
     frame_id: FrameId,
     window: &Window,
     buffer: &Buffer,
     with_tabs: bool,
+    others: &[char],
 ) -> bool {
     let Window::Leaf {
         bounds,
@@ -188,8 +184,12 @@ fn buffer_shows_ascii_plainly(
     let symbol_mode = evaluator.symbol_mode();
     let unset = |var| resolve_single_layout_var(buffer, vars, var).is_none_or(|v| v.is_nil());
     let blanks = if with_tabs { 0x09..=0x0A } else { 0x0A..=0x0A };
-    [blanks, 0x20..=0x7E]
-        .into_iter()
+    let shown = || {
+        let others = others.iter().map(|&ch| i64::from(u32::from(ch)));
+        std::iter::once(0x20..=0x7E).chain(others.map(|ch| ch..=ch))
+    };
+    std::iter::once(blanks)
+        .chain(shown())
         .all(|chars| display_table_keeps(buffer, display.display_table, vars, symbol_mode, chars))
         && *vscroll == 0
         && bounds.height > 0.0
@@ -208,8 +208,8 @@ fn buffer_shows_ascii_plainly(
                 .or_else(|| vars.value_in_buffer(Some(buffer), LayoutVar::LineSpacing.sym_id())),
         )
         && unset(LayoutVar::DefaultTextProperties)
-        && ascii_has_no_automatic_compositions(buffer, vars, symbol_mode)
-        && ascii_has_no_glyphless_overrides(buffer, vars, symbol_mode)
+        && no_automatic_compositions(buffer, vars, symbol_mode, shown())
+        && no_glyphless_overrides(buffer, vars, symbol_mode, shown())
 }
 
 fn overline_margin(buffer: &Buffer, vars: VariableView<'_>) -> crate::types::OverlineMargin {
@@ -221,9 +221,69 @@ fn overline_margin(buffer: &Buffer, vars: VariableView<'_>) -> crate::types::Ove
     )
 }
 
-/// How one face draws ASCII.
-struct AsciiRunFace {
+/// Characters outside ASCII that a row shows one by one from left to right, one
+/// column wide: letters, punctuation, arrows and symbols. The spaces and hyphens
+/// that `nobreak-char-display` highlights are not among them.
+const LONE_CHARS: [std::ops::RangeInclusive<char>; 13] = [
+    '\u{a1}'..='\u{ac}',
+    '\u{ae}'..='\u{2ff}',
+    '\u{37a}'..='\u{3ff}',
+    '\u{400}'..='\u{481}',
+    '\u{48a}'..='\u{52f}',
+    '\u{1e00}'..='\u{1eff}',
+    '\u{2012}'..='\u{2027}',
+    '\u{2030}'..='\u{205e}',
+    '\u{2070}'..='\u{209c}',
+    '\u{20a0}'..='\u{20bf}',
+    '\u{2100}'..='\u{218b}',
+    '\u{2190}'..='\u{23ff}',
+    '\u{2460}'..='\u{2bff}',
+];
+
+fn is_lone_char(ch: char) -> bool {
+    LONE_CHARS.iter().any(|range| range.contains(&ch)) && base_width_cols(ch) == 1
+}
+
+/// Puts the characters of a text together from its bytes.
+#[derive(Default)]
+struct CharBytes {
+    code: u32,
+    missing: u8,
+}
+
+impl CharBytes {
+    /// Take a byte outside ASCII. The character it completes, when it is one
+    /// that lines can hold.
+    fn push(&mut self, byte: u8) -> Result<Option<char>, ()> {
+        match byte {
+            0x80..=0xBF if self.missing > 0 => {
+                self.code = self.code << 6 | u32::from(byte & 0x3F);
+                self.missing -= 1;
+            }
+            0xC2..=0xDF => (self.code, self.missing) = (u32::from(byte & 0x1F), 1),
+            0xE0..=0xEF => (self.code, self.missing) = (u32::from(byte & 0x0F), 2),
+            _ => return Err(()),
+        }
+        if self.missing > 0 {
+            return Ok(None);
+        }
+        char::from_u32(self.code).map(Some).ok_or(())
+    }
+}
+
+/// How one face draws a character outside ASCII.
+#[derive(Clone, Copy, PartialEq)]
+struct LoneGlyph {
+    ch: char,
+    advance: f32,
+    vertical: DisplayRowVerticalMetrics,
+}
+
+/// How one face draws plain text.
+struct PlainRunFace {
     ascii_widths: [f32; 128],
+    /// The characters outside ASCII whose font is certain.
+    others: Vec<LoneGlyph>,
     vertical: DisplayRowVerticalMetrics,
     /// GNU gives a newline and a tab the font's own height, without the room
     /// that an overline takes above a character.
@@ -232,7 +292,7 @@ struct AsciiRunFace {
     space_width: f32,
 }
 
-impl AsciiRunFace {
+impl PlainRunFace {
     fn measure(
         service: &mut FontMetricsService,
         face_id: FaceId,
@@ -240,6 +300,7 @@ impl AsciiRunFace {
         frame_char_width: f32,
         overline_margin: crate::types::OverlineMargin,
         with_tabs: bool,
+        others: &[char],
     ) -> Option<Self> {
         if face.box_type != 0 || face.preferred_charset.is_some() {
             return None;
@@ -269,8 +330,25 @@ impl AsciiRunFace {
         } else {
             vertical
         };
+        let others = others
+            .iter()
+            .filter_map(|&ch| {
+                let (width, vertical) =
+                    resolve_gui_char_metrics(service, face_id, face, ch, overline_margin)?;
+                Some(LoneGlyph {
+                    ch,
+                    advance: DisplayRowMeasurementMode::ConcreteFont.resolve_ascii_byte_advance_px(
+                        width,
+                        frame_char_width.max(char_width),
+                        char_width,
+                    ),
+                    vertical,
+                })
+            })
+            .collect();
         Some(Self {
             ascii_widths: metrics.ascii_widths,
+            others,
             vertical,
             blank,
             char_width,
@@ -285,8 +363,13 @@ impl AsciiRunFace {
 
     fn same_metrics(&self, other: &Self) -> bool {
         self.ascii_widths == other.ascii_widths
+            && self.others == other.others
             && self.vertical == other.vertical
             && self.char_width == other.char_width
+    }
+
+    fn lone_glyph(&self, ch: char) -> Option<LoneGlyph> {
+        self.others.iter().copied().find(|glyph| glyph.ch == ch)
     }
 }
 
@@ -530,7 +613,7 @@ impl PlainRowWalk {
 
     /// Add the characters of `run`. `None` when a row cannot be told from the
     /// metrics.
-    fn measure_run(&mut self, buffer: &Buffer, run: CharRange, face: &AsciiRunFace) -> Option<()> {
+    fn measure_run(&mut self, buffer: &Buffer, run: CharRange, face: &PlainRunFace) -> Option<()> {
         let bytes = EmacsByteRange::new(
             buffer.char_pos_to_emacs_byte_pos_clamped(run.start()),
             buffer.char_pos_to_emacs_byte_pos_clamped(run.end()),
@@ -543,8 +626,16 @@ impl PlainRowWalk {
             .is_some_and(|edge| matches!(edge.overflow, RowOverflow::Wrap { at_words: true }));
         let mut pos = run.start().get();
         let mut included = false;
+        let mut other = CharBytes::default();
         let walked = buffer.try_for_each_emacs_byte_range_chunk(bytes, |chunk| {
             for &byte in chunk {
+                let lone = match byte {
+                    ..0x80 => None,
+                    _ => match other.push(byte)? {
+                        Some(ch) => Some(face.lone_glyph(ch).ok_or(())?),
+                        None => continue,
+                    },
+                };
                 if byte != b'\n' && pos - self.line_start.get() >= self.line_capacity {
                     return Err(());
                 }
@@ -565,6 +656,7 @@ impl PlainRowWalk {
                     included = false;
                 }
                 let (advance, columns, vertical) = match (byte, self.tab_policy) {
+                    _ if let Some(glyph) = lone => (glyph.advance, 1, glyph.vertical),
                     (0x20..0x7f, _) => (
                         mode.resolve_ascii_byte_advance_px(
                             face.ascii_widths[usize::from(byte)],
@@ -604,9 +696,9 @@ impl PlainRowWalk {
                         included = false;
                     }
                 }
-                if blank || !included {
+                if blank || !included || lone.is_some() {
                     self.include_glyph(vertical);
-                    included = !blank;
+                    included = !blank && (included || lone.is_none());
                 }
                 if keeps_cells {
                     self.cells.push(Cell { advance, columns });
@@ -627,7 +719,7 @@ impl PlainRowWalk {
         buffer: &Buffer,
         run: CharRange,
         space: Option<PlainSpace>,
-        face: &AsciiRunFace,
+        face: &PlainRunFace,
     ) -> Option<()> {
         match space {
             Some(space) => self.add_space(run.start(), space, face),
@@ -636,7 +728,7 @@ impl PlainRowWalk {
     }
 
     /// Add the character at `pos`, which is shown as `space`.
-    fn add_space(&mut self, pos: CharPos0, space: PlainSpace, face: &AsciiRunFace) -> Option<()> {
+    fn add_space(&mut self, pos: CharPos0, space: PlainSpace, face: &PlainRunFace) -> Option<()> {
         let advance = match space {
             PlainSpace::Width(width) => width,
             PlainSpace::AlignTo(target) => (target - self.x).max(0.0),
@@ -669,7 +761,7 @@ impl PlainRowWalk {
         &mut self,
         end: CharPos0,
         source: DisplayRowEndSource,
-        face: &AsciiRunFace,
+        face: &PlainRunFace,
     ) -> Result<(), ()> {
         if let Some(cut) = self.cut.take() {
             if cut <= self.row_start {
@@ -839,7 +931,7 @@ impl PlainRowWalk {
     }
 
     /// The row the text ends in, which is empty after a final newline.
-    fn push_last_row(&mut self, face: &AsciiRunFace) -> Option<()> {
+    fn push_last_row(&mut self, face: &PlainRunFace) -> Option<()> {
         self.end_line(self.reached, DisplayRowEndSource::Buffer, face)
             .ok()
     }
@@ -865,8 +957,36 @@ struct PlainLines {
     /// The walk ends in the row holding the end of the text.
     at_text_end: bool,
     has_tab: bool,
+    /// The characters outside ASCII among those shown.
+    others: Vec<char>,
     /// The parts of the lines that can reach the window.
     shown: Vec<EmacsByteRange>,
+}
+
+/// The characters outside ASCII in `ranges`. `None` when a row may not show one
+/// of them like a letter, or when there are too many to look at each.
+fn lone_chars(buffer: &Buffer, ranges: &[EmacsByteRange]) -> Option<Vec<char>> {
+    const MANY: usize = 64;
+    let mut found: Vec<char> = Vec::new();
+    for &range in ranges {
+        let mut other = CharBytes::default();
+        buffer
+            .try_for_each_emacs_byte_range_chunk(range, |chunk| {
+                for &byte in chunk.iter().filter(|byte| !byte.is_ascii()) {
+                    if let Some(ch) = other.push(byte)?
+                        && !found.contains(&ch)
+                    {
+                        if found.len() == MANY || !is_lone_char(ch) {
+                            return Err(());
+                        }
+                        found.push(ch);
+                    }
+                }
+                Ok(())
+            })
+            .ok()?;
+    }
+    Some(found)
 }
 
 /// How far a line that is cut at the edge may go on behind it.
@@ -916,10 +1036,13 @@ fn plain_lines(
             None,
         ),
     };
+    let multibyte = buffer.get_multibyte();
     let mut pos = start.get();
     let mut row_start = pos;
+    let mut row_chars = 0usize;
     let mut rows = 0usize;
     let mut has_tab = false;
+    let mut has_others = false;
     let mut shown = Vec::new();
     let mut shown_from = pos;
     let mut in_view = true;
@@ -944,9 +1067,12 @@ fn plain_lines(
                         }
                         false
                     }
-                    0x20..0x7f | b'\t' => {
+                    0x80..=0xBF if multibyte => false,
+                    0x20..=0x7E | b'\t' | 0xC2..=0xEF if multibyte || byte < 0x80 => {
                         has_tab |= byte == b'\t';
-                        let full = pos - row_start >= row_capacity;
+                        has_others |= byte >= 0x80;
+                        let full = row_chars >= row_capacity;
+                        row_chars += 1;
                         match overflow {
                             None if full => return Err(Stop::NotPlain),
                             Some(RowOverflow::Cut) if full => {
@@ -966,8 +1092,13 @@ fn plain_lines(
                     rows += 1;
                     let covered = stop_after.is_some_and(|stop| pos >= stop.get());
                     row_start = pos + 1;
+                    row_chars = 0;
                     if rows == count || covered {
-                        pos += 1;
+                        pos += match byte {
+                            0xE0.. => 3,
+                            0xC0.. => 2,
+                            _ => 1,
+                        };
                         return Err(Stop::Covered);
                     }
                 }
@@ -983,10 +1114,25 @@ fn plain_lines(
     if in_view {
         shown.push(EmacsByteRange::new(EmacsBytePos::new(shown_from), end));
     }
+    // The character behind the text could go together with its last one.
+    let cuts_text = matches!(extent, LineExtent::Text { .. })
+        && end < buffer.accessible_emacs_byte_region().end()
+        && buffer
+            .emacs_byte_at_pos(end)
+            .is_none_or(|byte| !byte.is_ascii());
+    if cuts_text {
+        return None;
+    }
+    let others = if has_others {
+        lone_chars(buffer, &shown)?
+    } else {
+        Vec::new()
+    };
     Some(PlainLines {
         end,
         at_text_end,
         has_tab,
+        others,
         shown,
     })
 }
@@ -1170,9 +1316,54 @@ struct FaceOverlay {
     face: Option<Value>,
 }
 
+/// Whether a string of an overlay only puts a bitmap into the fringe, as
+/// change and error marks do: no part of it takes room in the text.
+fn shows_only_in_fringe(string: Value) -> bool {
+    let Some(chars) = string.as_lisp_string().map(|string| string.schars()) else {
+        return false;
+    };
+    let Some(properties) =
+        neovm_core::emacs_core::value::borrow_string_text_properties_table_for_value(string)
+    else {
+        return false;
+    };
+    let display = Value::from_sym_id(crate::fixed_symbols::DISPLAY.id());
+    let (spec, start, end) =
+        properties.get_property_run_at_char_pos(CharPos0::new(0), display, chars);
+    let Some(spec) = spec.filter(|_| chars > 0 && start.get() == 0 && end.get() >= chars) else {
+        return false;
+    };
+    let single = spec.is_cons() && spec.cons_car().is_cons() && spec.cons_cdr().is_nil();
+    let spec = if single { spec.cons_car() } else { spec };
+    parse_display_fringe_layout(&spec).is_some()
+}
+
+/// The face that the category of an overlay gives it. `None` when the category
+/// stands for more than a face.
+fn category_face(evaluator: &Context, category: Value) -> Option<Option<Value>> {
+    static WINDOW_PROPERTY: WellKnown = WellKnown::Window;
+    let plist = evaluator
+        .obarray()
+        .symbol_plist_id(category.as_bare_symbol_id()?);
+    let get =
+        |key| neovm_core::emacs_core::plist::plist_get(plist, &key).filter(|value| !value.is_nil());
+    let named = |property: &WellKnown| get(Value::from_sym_id(property.id()));
+    let more = HAZARD_OVERLAY_PROPERTIES
+        .iter()
+        .copied()
+        .chain([
+            &crate::fixed_symbols::BEFORE_STRING,
+            &crate::fixed_symbols::AFTER_STRING,
+            &WINDOW_PROPERTY,
+        ])
+        .any(|property| named(property).is_some());
+    (!more).then(|| named(&crate::fixed_symbols::FACE))
+}
+
 /// The overlays over `lines`. `None` when one of them does more than set a
 /// face, or adds text next to them.
 fn face_overlays(
+    evaluator: &Context,
     buffer: &Buffer,
     lines: EmacsByteRange,
     window_id: WindowId,
@@ -1186,30 +1377,57 @@ fn face_overlays(
         EmacsBytePos::new(lines.start().get().saturating_sub(1)),
         EmacsBytePos::new(lines.end().get() + 1).min(buffer.total_emacs_byte_end_pos()),
     );
+    let text_end = buffer.accessible_emacs_byte_region().end();
     let mut found = Vec::new();
+    let mut has_category = false;
     for overlay in overlays.overlays_in_emacs_byte_range(touching) {
-        if HAZARD_OVERLAY_PROPERTIES.iter().any(|property| {
+        let get = |property: &WellKnown| {
             overlays
                 .overlay_get_named(overlay, Value::from_sym_id(property.id()))
-                .is_some_and(|value| !value.is_nil())
-        }) {
+                .filter(|value| !value.is_nil())
+        };
+        if HAZARD_OVERLAY_PROPERTIES
+            .iter()
+            .any(|property| get(property).is_some())
+        {
             return None;
         }
+        let range = EmacsByteRange::new(
+            overlays.overlay_start_emacs_byte_pos(overlay)?,
+            overlays.overlay_end_emacs_byte_pos(overlay)?,
+        );
+        for string in [
+            &crate::fixed_symbols::BEFORE_STRING,
+            &crate::fixed_symbols::AFTER_STRING,
+        ] {
+            // Motion treats strings at the end of the text in its own way.
+            if let Some(string) = get(string)
+                && (range.end() >= text_end || !shows_only_in_fringe(string))
+            {
+                return None;
+            }
+        }
+        let category = match get(&crate::fixed_symbols::CATEGORY) {
+            Some(category) => {
+                has_category = true;
+                category_face(evaluator, category)?
+            }
+            None => None,
+        };
         if !overlays.overlay_applies_to_window(overlay, Some(window_id.0)) {
             continue;
         }
         found.push(FaceOverlay {
             overlay,
-            range: EmacsByteRange::new(
-                overlays.overlay_start_emacs_byte_pos(overlay)?,
-                overlays.overlay_end_emacs_byte_pos(overlay)?,
-            ),
-            face: overlays
-                .overlay_get_named(overlay, Value::from_sym_id(crate::fixed_symbols::FACE.id()))
-                .filter(|value| !value.is_nil()),
+            range,
+            face: get(&crate::fixed_symbols::FACE).or(category),
         });
     }
     if found.iter().filter(|entry| entry.face.is_some()).count() > 1 {
+        // The order of these may come from their category.
+        if has_category {
+            return None;
+        }
         let mut order: Vec<Value> = found.iter().map(|entry| entry.overlay).collect();
         overlays.sort_overlay_ids_by_priority_desc(&mut order);
         found.sort_by_key(|entry| {
@@ -1442,13 +1660,14 @@ impl LayoutEngine {
         let margin = overline_margin(buffer, vars);
         let frame_char_width = graphic.metrics.char_width.max(1.0);
         let resolver = &parked.resolver;
-        let frame_face = AsciiRunFace::measure(
+        let frame_face = PlainRunFace::measure(
             service,
             FaceId::from(BasicFaceId::Default),
             resolver.default_face(),
             frame_char_width,
             margin,
             lines.has_tab,
+            &lines.others,
         )?;
         let range = char_range(buffer, lines.range);
         let remapped = resolve_single_layout_var(buffer, vars, LayoutVar::FaceRemappingAlist)
@@ -1477,13 +1696,14 @@ impl LayoutEngine {
             Some(view) => {
                 let base = resolver.resolve_buffer_default_face(view);
                 // The rows start from the metrics of the window's default face.
-                AsciiRunFace::measure(
+                PlainRunFace::measure(
                     service,
                     FaceId::new(BasicFaceId::SENTINEL),
                     &base,
                     frame_char_width,
                     margin,
                     lines.has_tab,
+                    &lines.others,
                 )
                 .filter(|face| face.same_metrics(&frame_face))?;
                 base
@@ -1519,7 +1739,7 @@ impl LayoutEngine {
         let faced = lines.text_faces.any_in(buffer, lines.range);
         let mut spaces = lines.spaces.as_slice();
         let mut pos = range.start();
-        let mut faces: Vec<(FaceKey, AsciiRunFace)> = Vec::new();
+        let mut faces: Vec<(FaceKey, PlainRunFace)> = Vec::new();
         while pos < range.end() && !walk.stopped {
             let byte = buffer.char_pos_to_emacs_byte_pos_clamped(pos);
             let (text_face, mut run_end) = if faced {
@@ -1579,13 +1799,14 @@ impl LayoutEngine {
                     if !resolver.take_invalid_face_references().is_empty() {
                         return None;
                     }
-                    let measured = AsciiRunFace::measure(
+                    let measured = PlainRunFace::measure(
                         service,
                         FaceId::new(BasicFaceId::SENTINEL),
                         resolved.as_ref().unwrap_or(&base),
                         frame_char_width,
                         margin,
                         lines.has_tab,
+                        &lines.others,
                     )?;
                     faces.push((key, measured));
                     faces.len() - 1
@@ -1644,7 +1865,7 @@ fn line_number_digit_width(
     service: &mut FontMetricsService,
     resolver: &FaceResolver,
     remapped: Option<&BorrowedLayoutBuffer<'_>>,
-    frame_face: &AsciiRunFace,
+    frame_face: &PlainRunFace,
     frame_char_width: f32,
     margin: crate::types::OverlineMargin,
 ) -> Option<f32> {
@@ -1656,13 +1877,14 @@ fn line_number_digit_width(
                 .resolve_named_face(role.face_name()),
             None => resolver.resolve_named_face(role.face_name()),
         };
-        let measured = AsciiRunFace::measure(
+        let measured = PlainRunFace::measure(
             service,
             FaceId::new(BasicFaceId::SENTINEL),
             &face,
             frame_char_width,
             margin,
             false,
+            &[],
         )?;
         if measured.vertical != frame_face.vertical {
             return None;
@@ -1742,6 +1964,7 @@ struct QueryLines {
     line_numbers: Option<LineNumberColumns>,
     at_text_end: bool,
     has_tab: bool,
+    others: Vec<char>,
     max_width: f32,
     height: Option<f32>,
     tab_width: i32,
@@ -1841,7 +2064,14 @@ impl QueryLines {
             return None;
         }
         let range = EmacsByteRange::new(start, lines.end);
-        if !buffer_shows_ascii_plainly(evaluator, frame_id, window, buffer, lines.has_tab) {
+        if !buffer_shows_text_plainly(
+            evaluator,
+            frame_id,
+            window,
+            buffer,
+            lines.has_tab,
+            &lines.others,
+        ) {
             return None;
         }
         let vars = evaluator.variables();
@@ -1882,7 +2112,7 @@ impl QueryLines {
         if lines.has_tab && !spaces.is_empty() {
             return None;
         }
-        let overlays = face_overlays(buffer, range, window_id)?;
+        let overlays = face_overlays(evaluator, buffer, range, window_id)?;
         if vars
             .value_in_buffer(
                 Some(buffer),
@@ -1924,6 +2154,7 @@ impl QueryLines {
             line_numbers,
             at_text_end: lines.at_text_end,
             has_tab: lines.has_tab,
+            others: lines.others,
             max_width,
             height,
             tab_width: resolve_single_layout_var(buffer, vars, LayoutVar::TabWidth)

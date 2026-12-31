@@ -5070,6 +5070,19 @@ impl FontMetricsService {
             .map(|handle| FontVerticalMetrics::from_layout_font_handle(handle))
     }
 
+    /// The line box of `ch`, unless its font depends on the characters this very
+    /// face has shown before.
+    pub(crate) fn vertical_metrics_for_settled_font_char(
+        &mut self,
+        ch: char,
+        selection: RealizedFaceFontSelection<'_>,
+    ) -> Option<FontVerticalMetrics> {
+        let font = self.materialized_font_for_realized_face_char(ch, selection)?;
+        let settled = font.resolution == FontResolutionSource::FacePrimary
+            || self.resolve_fontset_char(ch, selection).settled;
+        settled.then(|| FontVerticalMetrics::from_layout_font_handle(&font))
+    }
+
     /// Line box for the window-start face probe. Out of line so the hot
     /// measurer keeps the inlined body of
     /// [`Self::vertical_metrics_for_realized_face_char`].
@@ -5965,6 +5978,25 @@ impl FontMetricsService {
         round_integer_advance_px(measured)
     }
 
+    fn resolve_fontset_char(
+        &self,
+        ch: char,
+        selection: RealizedFaceFontSelection<'_>,
+    ) -> crate::font::resolver::CharacterResolution {
+        self.font_resolver.resolve_character_with_charset(
+            selection.family,
+            selection.foundry,
+            selection.fontset_name,
+            ch,
+            selection.weight,
+            selection.slant,
+            selection.width,
+            self.selection_size(selection.font_size()),
+            selection.fontset,
+            selection.preferred_charset,
+        )
+    }
+
     /// Build the semantic shaping request for a character.
     ///
     /// This is deliberately distinct from
@@ -6023,18 +6055,7 @@ impl FontMetricsService {
             };
         }
 
-        let resolution = self.font_resolver.resolve_character_with_charset(
-            selection.family,
-            selection.foundry,
-            selection.fontset_name,
-            ch,
-            selection.weight,
-            requested_slant,
-            selection.width,
-            self.selection_size(selection.font_size()),
-            selection.fontset,
-            selection.preferred_charset,
-        );
+        let resolution = self.resolve_fontset_char(ch, selection);
         if let Some(matched) = resolution.font {
             let resolved_family = self.resolve_family(matched.family(), matched.file_path());
             let resolved_weight = matched.weight().unwrap_or_else(|| {
