@@ -109,6 +109,31 @@ fn gnu_timer_before(delay: Duration, callback: &str) -> Value {
     ])
 }
 
+/// Expected: Emacs 31.2, `--batch`.
+#[test]
+fn a_quit_in_a_timer_ends_the_command_that_waits() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(progn
+                 (put 'odd 'error-conditions '(odd))
+                 (mapcar
+                  (lambda (signal)
+                    (condition-case caught
+                        (progn (run-at-time 0 nil (lambda () (signal (car signal) (cdr signal))))
+                               (sleep-for 0.05)
+                               'done)
+                      ((quit odd error) caught)))
+                  '((quit 1) (error "boo") (minibuffer-quit) (odd 3))))"#,
+        )
+        .expect("quits from timers");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "((quit 1) done (minibuffer-quit) (odd 3))"
+    );
+}
+
 #[test]
 fn gnu_sit_for_matches_subr_el() {
     crate::test_utils::init_test_tracing();

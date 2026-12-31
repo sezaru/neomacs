@@ -382,6 +382,19 @@ impl TimerContextExt for neovm_eval::emacs_core::eval::Context {
         let result = self.unbind_to_with_result(specpdl_count, result);
         self.restore_specpdl_roots(gc_roots);
 
+        // `timer-event-handler` handles errors only. A quit, which is not one,
+        // ends the command that waits, as it does everywhere else.
+        if let Err(flow) = &result
+            && let Some(signal) = flow.as_signal()
+            && !neovm_value::errors::signal_conditions_contain(
+                self.obarray(),
+                signal.symbol,
+                intern("error"),
+                self.symbol_mode(),
+            )
+        {
+            return result.map(drop);
+        }
         self.finish_callback_flow(result, crate::emacs_core::process::AsyncCallbackKind::Timer)
     }
 }
