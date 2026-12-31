@@ -375,72 +375,11 @@ impl TaggedHeap {
         // page snapshot is taken and the roots are seeded), so the GC
         // thread can trace vectors concurrently instead of deferring them to the STW
         // termination. Vectors are heap-side, so capture directly here (no eval.rs
-        // seam, unlike the Context-side obarray). Task #7 stage 2a (Fix A): iterate
-        // the INCREMENTAL VECTOR REGISTRY (`vector_object_addrs`, maintained at
-        // `link_veclike` + the sweep free sites) instead of filtering the whole
-        // `non_cons_object_addrs` set — the filter walk was 11-32% of this
-        // world-stopped start handshake. Vectors allocated mid-cycle are absent from
-        // this capture and are covered by allocate-black.
-        if (cfg!(any(test, feature = "test-support")) && cfg!(debug_assertions))
-            || std::env::var("NEOVM_GC_VERIFY_PARTITION").as_deref() == Ok("1")
-        {
-            // Fix A INVARIANT, stage-3 form: the registry equals the live
-            // owned Vector population = ALLOCATED VECTOR-ARENA PAGE SLOTS ∪
-            // the residual Box Vector subset of `non_cons_object_addrs`.
-            // (The pre-stage-3 form — registry == Vector∩addr-set — would
-            // fire on the first page vector; worse, if the registry were
-            // silently EMPTY the old 0==0 check would pass and the Tier-B
-            // vecsnap below would disable concurrent vector marking without
-            // any test noticing.) Cross-check both directions: counts match
-            // the union of the two disjoint sources, and every registry
-            // address is page-owned xor addr-set-resident. Debug test builds
-            // only (or explicit VERIFY_PARTITION): the release drain
-            // profilers are themselves cfg(test) binaries, and this walk
-            // would re-add cost inside the timed vecsnap region.
-            // SAFETY: the closed start loan retains the admitted heap and
-            // its authoritative non-cons inventory; no sweep, writer or
-            // callback can remove a Box while this header filter reads it.
-            let box_filter_count = self
-                .non_cons_object_addrs
-                .iter()
-                .filter(|&&addr| unsafe {
-                    (*(addr as *const GcHeader)).kind == HeapObjectKind::VecLike
-                        && (*(addr as *const VecLikeHeader)).type_tag == VecLikeType::Vector
-                })
-                .count();
-            let page_vector_count: usize =
-                self.vector_arena.pages.iter().map(|p| p.allocated()).sum();
-            assert_eq!(
-                self.vector_object_addrs.len(),
-                box_filter_count + page_vector_count,
-                "vector registry diverged from page slots ∪ residual Box vectors",
-            );
-            for &addr in &self.vector_object_addrs {
-                let page_owned = self.vector_arena.owns(addr as *const u8);
-                let box_owned = self.non_cons_object_addrs.contains(&addr);
-                assert!(
-                    page_owned ^ box_owned,
-                    "vector registry address must be page-owned xor Box-owned",
-                );
-            }
-            // Task 01 vector-claim inclusion, asserted from the CLAIM ARM's
-            // perspective: every ALLOCATED vector-arena page slot must be
-            // Tier-B-registered ({page vectors} ⊆ `vector_object_addrs`), so
-            // a `vector_page_bases` HIT at `concurrent_try_mark_owned`
-            // implies the claimed vector's backing is in the Tier-B snapshot
-            // built below — its children trace concurrently, which is what
-            // makes the header claim (and the removed termination re-trace)
-            // sound. Retired pages included: their tenured slots drop at the
-            // arm before any children question arises, but keeping them
-            // registered is the standing registry invariant.
-            for slot in self.vector_arena.collect_allocated_slots() {
-                assert!(
-                    self.vector_object_addrs.contains(&(slot as usize)),
-                    "allocated vector page slot missing from the Tier-B \
-                     registry — the claim arm would orphan its children",
-                );
-            }
-        }
+        // seam, unlike the Context-side obarray). Every vector the heap allocates
+        // sits on a page of `vector_arena`, whose allocation bitmaps list the live
+        // ones: a page hit at the claim arm therefore implies that the claimed
+        // vector's backing is in this snapshot. Vectors allocated mid-cycle are
+        // absent from this capture and are covered by allocate-black.
         let vectors = if self.vec_scan == knobs::VecScanMode::Defer {
             // F-G measurement: no Tier-B snapshot; the page snapshot has no
             // vector pages either, so every page vector defers.
@@ -452,20 +391,16 @@ impl TaggedHeap {
             let world = unsafe { scan_contract::SingleMutatorWorld::from_heap(self) };
             let heap = world.heap();
             let mut snap = crate::tagged::header::VectorScanSnapshot::with_capacity(
-                heap.vector_object_addrs.len(),
+                heap.vector_arena.allocated_slots(),
                 &world,
             );
-            for &addr in &heap.vector_object_addrs {
-                // SAFETY: `addr` is a live owned Vector's `GcHeader` addr (the
-                // registry invariant above); a VecLike header begins with its
-                // `GcHeader`, so casting to `*const VectorObj` and reading its
-                // backing is valid.
-                let obj = unsafe { &*(addr as *const VectorObj) };
-                // SAFETY: the registry proves this backing belongs to the
-                // admitted heap; retirement/abandonment retain it until the
-                // marker finishes, and slots follow atomic publication.
-                unsafe { snap.push(obj.data.scan_entry()) };
-            }
+            heap.vector_arena.visit_allocated_slots(|slot| {
+                // SAFETY: an allocated slot is an initialized vector of the
+                // admitted heap; retirement/abandonment retain its backing
+                // until the marker finishes, and slots follow atomic
+                // publication.
+                unsafe { snap.push((*slot).data.scan_entry()) };
+            });
             debug_assert_eq!(snap.heap_identity(), heap.tagged_heap_identity());
             Some(snap)
         };

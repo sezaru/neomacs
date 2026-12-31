@@ -981,8 +981,7 @@ fn concurrent_try_mark_owned_with_symbols<
         // `VectorObj` slots, so a hit is simultaneously the ownership proof
         // and the type classification. CLAIM ONLY ON PAGE-HIT: page-resident
         // vectors are exactly the Tier-B-registered population
-        // ({page vectors} ⊆ `vector_object_addrs` — the launch-time debug
-        // cross-check asserts this inclusion from this arm's perspective),
+        // (the snapshot walks the pages' allocation bitmaps),
         // so a claimed vector's backing is in this cycle's Tier-B snapshot
         // and its children trace concurrently. Box-residual/mapped vectors
         // MISS and keep the STW defer path (termination `mark_value` marks

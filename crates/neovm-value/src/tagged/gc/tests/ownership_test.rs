@@ -2522,102 +2522,50 @@ fn ordinary_non_cons_ownership_index_tracks_sweep() {
     assert!((live.xfloat() - 1.0).abs() < f64::EPSILON);
 }
 
-/// Task #7 stage 2a (Fix A): the incremental vector registry must yield
-/// exactly the Tier-B snapshot the old full-set filter produced, across
-/// alloc/free cycles and both sweep paths. Computes BOTH methods — the
-/// registry walk and the old `non_cons_object_addrs` filter — and compares
-/// snapshot contents (backing base/len/kind), not just counts.
+/// The slots that the mark snapshot reads are exactly the live vectors, across
+/// alloc/free cycles and both sweep paths.
 #[test]
-fn vector_registry_matches_full_filter_across_cycles() {
+fn arena_visit_yields_the_live_vectors_across_cycles() {
     crate::test_utils::init_test_tracing();
     let mut heap = TaggedHeap::new();
     set_tagged_heap(&mut heap);
 
-    fn entry_key(addr: usize) -> (usize, usize, bool) {
-        // Safety: `addr` is a live owned Vector's `GcHeader` address (both
-        // callers iterate live-object sets under a stopped world).
-        let obj = unsafe { &*(addr as *const VectorObj) };
-        (
-            obj.data.as_slice().as_ptr() as usize,
-            obj.data.len(),
-            !obj.data.is_owned(),
-        )
-    }
-    // Ground-truth snapshot contents, stage-3 form: allocated VECTOR
-    // ARENA PAGE SLOTS (walked allocated-bit-first) ∪ any residual
-    // Box Vector in the non-cons set (none are allocated anymore, but
-    // the union keeps the test honest about the invariant's shape).
-    fn full_filter_entries(heap: &TaggedHeap) -> Vec<(usize, usize, bool)> {
-        let mut entries: Vec<(usize, usize, bool)> = heap
-            .non_cons_object_addrs
+    fn assert_live(heap: &TaggedHeap, expected: &[TaggedValue]) {
+        let mut visited = Vec::new();
+        heap.vector_arena
+            .visit_allocated_slots(|slot| visited.push(slot as usize));
+        assert_eq!(visited.len(), heap.vector_arena.allocated_slots());
+        visited.sort_unstable();
+        let mut expected: Vec<_> = expected
             .iter()
-            .filter(|&&addr| unsafe {
-                (*(addr as *const GcHeader)).kind == HeapObjectKind::VecLike
-                    && (*(addr as *const VecLikeHeader)).type_tag == VecLikeType::Vector
-            })
-            .map(|&addr| entry_key(addr))
+            .map(|vector| vector.as_veclike_ptr().unwrap() as usize)
             .collect();
-        entries.extend(
-            heap.vector_arena
-                .collect_allocated_slots()
-                .into_iter()
-                .map(|slot| entry_key(slot as usize)),
-        );
-        entries.sort_unstable();
-        entries
-    }
-    // New-method snapshot contents: iterate the incremental registry.
-    fn registry_entries(heap: &TaggedHeap) -> Vec<(usize, usize, bool)> {
-        let mut entries: Vec<(usize, usize, bool)> = heap
-            .vector_object_addrs
-            .iter()
-            .map(|&addr| entry_key(addr))
-            .collect();
-        entries.sort_unstable();
-        entries
-    }
-    fn assert_snapshots_match(heap: &TaggedHeap) {
-        assert_eq!(
-            registry_entries(heap),
-            full_filter_entries(heap),
-            "registry snapshot != full-filter snapshot",
-        );
+        expected.sort_unstable();
+        assert_eq!(visited, expected);
     }
 
-    // Mixed population: vectors + non-vector decoys, both non-veclike
-    // (float) and veclike-non-Vector (record) — the registry must exclude
-    // every decoy kind.
     let keep_vec = heap.alloc_vector(vec![TaggedValue::fixnum(1); 8]);
     let dead_vec = heap.alloc_vector(vec![TaggedValue::fixnum(2); 4]);
     let keep_float = heap.alloc_float(1.5);
     let _dead_record = heap.alloc_record(vec![TaggedValue::fixnum(3); 5]);
-    assert_snapshots_match(&heap);
-    assert_eq!(registry_entries(&heap).len(), 2);
+    assert_live(&heap, &[keep_vec, dead_vec]);
 
-    // Cycle 1 (synchronous sweep_objects path): the unrooted vector and
-    // record are reclaimed; the registry follows.
-    let _ = dead_vec;
     heap.collect_rooted([keep_vec, keep_float].into_iter());
-    assert_snapshots_match(&heap);
-    assert_eq!(registry_entries(&heap).len(), 1);
+    assert_live(&heap, &[keep_vec]);
 
-    // Cycle 2: fresh vectors on the reused address space, then free one.
     let dead_vec2 = heap.alloc_vector(vec![keep_float; 3]);
     let keep_vec2 = heap.alloc_vector(vec![TaggedValue::fixnum(4); 2]);
-    let _ = dead_vec2;
-    assert_snapshots_match(&heap);
-    assert_eq!(registry_entries(&heap).len(), 3);
+    assert_live(&heap, &[keep_vec, dead_vec2, keep_vec2]);
     heap.collect_rooted([keep_vec, keep_vec2].into_iter());
-    assert_snapshots_match(&heap);
-    assert_eq!(registry_entries(&heap).len(), 2);
+    assert_live(&heap, &[keep_vec, keep_vec2]);
 
-    // A full CONCURRENT cycle exercises the launch-time invariant
-    // cross-check (`cfg(test)`) plus the deferred-sweep removal path
+    // A full CONCURRENT cycle exercises the deferred-sweep removal path
     // (`incremental_sweep_slice`) end to end. Only `keep_vec` is rooted,
     // so `keep_vec2` is reclaimed by the deferred sweep.
     heap.concurrent_begin();
     heap.seed_root(keep_vec);
     heap.launch_concurrent_mark();
+    assert_eq!(heap.handshake_stats().probe_vector_snapshot_len, 2);
     while !heap.concurrent_mark_done() {
         std::thread::yield_now();
     }
@@ -2628,8 +2576,7 @@ fn vector_registry_matches_full_filter_across_cycles() {
     heap.incremental_drain_all();
     heap.incremental_finish_for_test(bytes_before, std::time::Instant::now());
     heap.finish_incremental_sweep_now_for_test();
-    assert_snapshots_match(&heap);
-    assert_eq!(registry_entries(&heap).len(), 1);
+    assert_live(&heap, &[keep_vec]);
 }
 
 /// Task #7 stage 2a (Fix B): a stop request that lands MID-DRAIN (joining

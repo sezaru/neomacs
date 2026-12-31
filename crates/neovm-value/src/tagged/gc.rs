@@ -663,16 +663,10 @@ pub struct TaggedHeap {
     /// the same fast-path split here: mark-time checks must not scan
     /// `all_objects`.
     non_cons_object_addrs: FxHashSet<usize>,
-    /// Task #7 stage 2a (Fix A) INCREMENTAL VECTOR REGISTRY: the exact
-    /// `VecLikeType::Vector` subset of `non_cons_object_addrs`, maintained
-    /// incrementally at the link chokepoint (`link_veclike`) and the sweep
-    /// free sites (`unregister_vector_object`), so `launch_concurrent_mark`
-    /// builds the Tier-B `VectorScanSnapshot` by iterating only the live
-    /// vectors instead of filtering the whole non-cons set (~94K entries)
-    /// inside the world-stopped start handshake. INVARIANT (asserted at every
-    /// launch under `cfg(test)` / `NEOVM_GC_VERIFY_PARTITION=1`): equals the
-    /// set of live owned Vector objects at every handshake.
-    vector_object_addrs: FxHashSet<usize>,
+    /// Inert physical reserve for the former set of live vectors, whose
+    /// authority is the allocation bitmap of `vector_arena`. The type and the
+    /// position keep the JIT-visible offsets behind it.
+    _vector_registry_layout_reserve: FxHashSet<usize>,
     /// Membership shadow for `weak_hash_tables`: registration used to dedup
     /// with a linear contains per table, O(T^2) across a cycle. The vector
     /// stays authoritative for deterministic sweep order.
@@ -1229,7 +1223,7 @@ impl TaggedHeap {
             all_objects: std::ptr::null_mut(),
             tenured_objects: std::ptr::null_mut(),
             non_cons_object_addrs: FxHashSet::default(),
-            vector_object_addrs: FxHashSet::default(),
+            _vector_registry_layout_reserve: FxHashSet::default(),
             mutator_gc: MutatorGcState::new(),
             gc_threshold: 1_000_000 * size_of::<usize>(),
             gc_threshold_overridden: false,
@@ -2303,25 +2297,6 @@ impl TaggedHeap {
     // `link_veclike` below carries the canonical BORN-AT-PARITY comment; the
     // page alloc paths apply the identical store inline.
 
-    /// Task #7 stage 2a (Fix A): drop a dying non-cons object from the
-    /// incremental vector registry. Called with the header still live,
-    /// immediately before `free_gc_object`, so reading the kind/tag here is
-    /// valid and skips the hash probe for the (majority) non-vector kinds.
-    ///
-    /// # Safety
-    /// `header` must point at a still-allocated non-cons object header.
-    #[inline]
-    unsafe fn unregister_vector_object(&mut self, header: *mut GcHeader) {
-        unsafe {
-            if (*header).kind == HeapObjectKind::VecLike
-                && (*(header as *const VecLikeHeader)).type_tag == VecLikeType::Vector
-            {
-                let removed = self.vector_object_addrs.remove(&(header as usize));
-                debug_assert!(removed, "freed vector was not in the registry");
-            }
-        }
-    }
-
     /// Link a veclike object into the all_objects list.
     /// # Safety
     /// `header` must point to a freshly allocated, initialized `VecLikeHeader`.
@@ -2342,15 +2317,10 @@ impl TaggedHeap {
             let gc_header = std::ptr::addr_of_mut!((*header).gc);
             let inserted = self.non_cons_object_addrs.insert(gc_header as usize);
             debug_assert!(inserted, "veclike object linked twice");
-            // Task #7 stage 2a (Fix A): maintain the incremental vector
-            // registry at the veclike link chokepoint. UNREACHABLE for
-            // Vector since stage 3 (alloc_vector allocates from pages and
-            // registers there); kept as the residual-Box seam so any future
-            // Box-vector producer stays registry-correct by construction.
-            if (*header).type_tag == VecLikeType::Vector {
-                let registered = self.vector_object_addrs.insert(gc_header as usize);
-                debug_assert!(registered, "vector linked twice into the registry");
-            }
+            debug_assert!(
+                (*header).type_tag != VecLikeType::Vector,
+                "a vector belongs on an arena page: the mark snapshot reads those"
+            );
             self.all_objects = gc_header;
             self.note_black_born(gc_header);
             #[cfg(any(test, feature = "test-support"))]

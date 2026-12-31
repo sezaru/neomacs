@@ -52,7 +52,7 @@ const _: () = {
     assert!(offset_of!(TaggedHeap, pace_mark_start) == 3000);
     assert!(offset_of!(TaggedHeap, cons_block_index_by_base) == 3016);
     assert!(offset_of!(TaggedHeap, non_cons_object_addrs) == 3048);
-    assert!(offset_of!(TaggedHeap, vector_object_addrs) == 3080);
+    assert!(offset_of!(TaggedHeap, _vector_registry_layout_reserve) == 3080);
     assert!(offset_of!(TaggedHeap, weak_hash_tables_set) == 3112);
     assert!(offset_of!(TaggedHeap, always_swept_weak_tables_set) == 3144);
     assert!(offset_of!(TaggedHeap, mapped_veclike_index_by_addr) == 3176);

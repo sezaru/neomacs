@@ -1477,8 +1477,7 @@ impl<T: PagedObject> ObjectArena<T> {
     ///    (`object_bytes_from_header` — fixed struct + payload storage) is
     ///    summed into the returned live bytes, which both recompute sites
     ///    feed into `live_bytes`.
-    /// 3. Dead slots: `on_free(addr)` (registry eviction hook — the vector
-    ///    class evicts `vector_object_addrs` here), then
+    /// 3. Dead slots: `on_free(addr)` (registry eviction hook), then
     ///    `drop_in_place::<T>` (strings own byte storage + interval tables,
     ///    vectors own their element `Vec` — a bit-clear-only free leaks them
     ///    all; NEVER `Box::from_raw` on page memory), then the alloc bit
@@ -1681,17 +1680,28 @@ impl<T: PagedObject> ObjectArena<T> {
     /// arbitrary `&self`/`&mut self` heap methods (verifiers, promotion).
     pub(super) fn collect_allocated_slots(&self) -> Vec<*mut T> {
         let mut out = Vec::new();
+        self.visit_allocated_slots(|slot| out.push(slot));
+        out
+    }
+
+    /// How many slots [`Self::visit_allocated_slots`] visits.
+    pub(super) fn allocated_slots(&self) -> usize {
+        self.pages.iter().map(|page| page.allocated()).sum()
+    }
+
+    /// Visit every ALLOCATED slot in place, retired pages included. `visit`
+    /// must not touch this arena.
+    pub(super) fn visit_allocated_slots(&self, mut visit: impl FnMut(*mut T)) {
         for page in &self.pages {
             for word_index in 0..ObjectPage::<T>::ALLOC_WORDS {
                 let mut bits = page.alloc_bits[word_index];
                 while bits != 0 {
                     let bit = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    out.push(page.slot_ptr(word_index * usize::BITS as usize + bit));
+                    visit(page.slot_ptr(word_index * usize::BITS as usize + bit));
                 }
             }
         }
-        out
     }
 
     /// Visit the header of every ALLOCATED slot of a non-retired page, in

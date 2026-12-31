@@ -49,7 +49,6 @@ impl TaggedHeap {
                     self.link_old_object_world_stopped(stopped, ptr);
                 } else {
                     self.non_cons_object_addrs.remove(&(ptr as usize));
-                    self.unregister_vector_object(ptr);
                     self.free_gc_object(ptr, ReclamationMode::Explicit);
                     freed += 1;
                 }

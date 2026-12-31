@@ -214,13 +214,9 @@ impl TaggedHeap {
     /// plus the `LispValueVec` built from `items` — a reused slot's stale
     /// bytes never leak), then the unconditional born-at-parity store.
     ///
-    /// INCREMENTAL VECTOR REGISTRY (Fix A) at the page chokepoint: page
-    /// vectors never pass `link_veclike`, so the registry insert lives HERE
-    /// and the matching remove lives in the page sweep's free hook
-    /// (`sweep_arena_pages_ranges`) — the Tier-B vecsnap keeps enumerating
-    /// every live vector. Page vectors never touch `all_objects` /
-    /// `non_cons_object_addrs`; the page sweep is their only reclaimer (its
-    /// `drop_in_place` frees the element `Vec` the vector owns).
+    /// Page vectors never touch `all_objects` / `non_cons_object_addrs`; the
+    /// page sweep is their only reclaimer (its `drop_in_place` frees the
+    /// element `Vec` the vector owns).
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn alloc_vector(&mut self, items: Vec<TaggedValue>) -> TaggedValue {
         let ptr = self.alloc_vector_raw(items);
@@ -247,11 +243,6 @@ impl TaggedHeap {
             // `link_veclike`).
             (*ptr).header.gc.set_marked(self.mark_parity);
         }
-        let registered = self.vector_object_addrs.insert(ptr as usize);
-        debug_assert!(
-            registered,
-            "page vector allocated twice (bitmap/registry out of sync)"
-        );
         // SAFETY: `ptr` was just allocated on this heap with an initialized `GcHeader`.
         unsafe { self.note_black_born(ptr.cast()) };
         // SAFETY: `ptr` points to the initialized `GcHeader` just allocated above.

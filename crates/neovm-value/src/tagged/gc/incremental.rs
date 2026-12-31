@@ -466,7 +466,6 @@ impl TaggedHeap {
                     }
                 } else {
                     self.non_cons_object_addrs.remove(&(current as usize));
-                    self.unregister_vector_object(current);
                     self.free_gc_object(current, ReclamationMode::Explicit);
                     self.current_mutator_gc_mut().allocated_count =
                         self.current_mutator_gc().allocated_count.saturating_sub(1);
@@ -1726,7 +1725,6 @@ impl TaggedHeap {
                         Some(prev) => (*prev).next = next,
                     }
                     self.non_cons_object_addrs.remove(&(current as usize));
-                    self.unregister_vector_object(current);
                     self.current_mutator_gc_mut().allocated_count =
                         self.current_mutator_gc().allocated_count.saturating_sub(1);
                     let expected_head = self.all_objects;
@@ -1747,14 +1745,11 @@ impl TaggedHeap {
     /// the shared page reclaimer behind both sweep entry points. See
     /// `ObjectArena::sweep_range` for the visit contract (allocated-bit-first,
     /// tenured-skip, drop-in-place-before-bit-clear, retired-page skip).
-    /// Vector slots are evicted from the incremental vector registry at the
-    /// free hook — page vectors never pass `unregister_vector_object`.
-    /// Bytecode / lambda / macro / record have no side registry: their free
-    /// hook is a no-op (the `drop_in_place` inside `sweep_range` frees the
-    /// REAL payload — bytecode's ops + constants vectors, params, GNU byte
-    /// maps, docstring; lambda/macro/record's slot `Vec`). SymbolWithPos is
-    /// POD (no payload — its `drop_in_place` compiles out) and likewise has no
-    /// registry.
+    /// No class has a side registry: every free hook is a no-op (the
+    /// `drop_in_place` inside `sweep_range` frees the REAL payload —
+    /// bytecode's ops + constants vectors, params, GNU byte maps, docstring;
+    /// vector/lambda/macro/record's slot `Vec`). SymbolWithPos is POD (no
+    /// payload — its `drop_in_place` compiles out).
     ///
     /// Returns `(survivor bytes, slots freed)` summed over the classes.
     pub(super) fn sweep_arena_pages_ranges(&mut self, ranges: ArenaSweepRanges) -> (usize, usize) {
@@ -1872,20 +1867,12 @@ impl TaggedHeap {
             scope,
             |_| {},
         );
-        let TaggedHeap {
-            vector_arena,
-            vector_object_addrs,
-            ..
-        } = self;
-        let (vl, vf) = vector_arena.sweep_range::<GENERATIONAL>(
+        let (vl, vf) = self.vector_arena.sweep_range::<GENERATIONAL>(
             vector.start,
             vector.end,
             parity,
             scope,
-            |addr| {
-                let removed = vector_object_addrs.remove(&addr);
-                debug_assert!(removed, "freed page vector was not in the registry");
-            },
+            |_| {},
         );
         let freed = ff + sf + vf + bf + laf + maf + ref_ + swf + mkf + bgf + bvf;
         self.current_mutator_gc_mut().allocated_count = self
@@ -2581,10 +2568,7 @@ impl TaggedHeap {
     /// slot's header bytes are never read (allocated-bit-first applies to
     /// verifiers too). Page slots must NOT be in `non_cons_object_addrs`
     /// (the page-span oracle is their sole ownership authority — the
-    /// INVERSE of the float-v1 assertion). For the vector arena, every
-    /// allocated slot must be in the incremental vector registry; bytecode
-    /// slots must NOT be (the registry is the Tier-B vector snapshot source
-    /// — bytecode stays deferred-at-termination and has no registry).
+    /// INVERSE of the float-v1 assertion).
     /// TEST-ONLY page-span ownership probe for the bytecode arena, for tests
     /// that live outside this module (the pdump restore-path round-trip).
     #[cfg(any(test, feature = "test-support"))]
@@ -2691,39 +2675,20 @@ impl TaggedHeap {
         self.assert_one_arena_coherent(&self.marker_arena);
         self.assert_one_arena_coherent(&self.bignum_arena);
         self.assert_one_arena_coherent(&self.bool_vector_arena);
-        // Vector registry ⊇ page vector slots (page alloc inserts; page sweep
-        // removes). The registry may also hold residual Box vectors.
-        for slot in self.vector_arena.collect_allocated_slots() {
-            assert!(
-                self.vector_object_addrs.contains(&(slot as usize)),
-                "allocated page vector slot {slot:p} missing from the vector registry",
-            );
-        }
         // Bytecode slots carry the right type tag (the generic per-arena
-        // check can only see the shared VecLike GcHeader kind) and never
-        // leak into the vector registry.
+        // check can only see the shared VecLike GcHeader kind).
         for slot in self.bytecode_arena.collect_allocated_slots() {
             assert_eq!(
                 unsafe { (*(slot as *const VecLikeHeader)).type_tag },
                 VecLikeType::ByteCode,
                 "bytecode arena slot {slot:p} carries a non-ByteCode type tag",
             );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "bytecode arena slot {slot:p} must NOT be in the vector registry",
-            );
         }
-        // Lambda/macro slots carry their own type tag and never leak into the
-        // vector registry (they have no side registry — like bytecode).
         for slot in self.lambda_arena.collect_allocated_slots() {
             assert_eq!(
                 unsafe { (*(slot as *const VecLikeHeader)).type_tag },
                 VecLikeType::Lambda,
                 "lambda arena slot {slot:p} carries a non-Lambda type tag",
-            );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "lambda arena slot {slot:p} must NOT be in the vector registry",
             );
         }
         for slot in self.macro_arena.collect_allocated_slots() {
@@ -2732,14 +2697,10 @@ impl TaggedHeap {
                 VecLikeType::Macro,
                 "macro arena slot {slot:p} carries a non-Macro type tag",
             );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "macro arena slot {slot:p} must NOT be in the vector registry",
-            );
         }
         // Record-arena slots carry Record, WindowConfiguration, or TsNode tags
-        // (same `RecordObj`, distinct pseudovector types) and never leak into the
-        // vector registry. Native FontObj values use the residual boxed path.
+        // (same `RecordObj`, distinct pseudovector types). Native FontObj
+        // values use the residual boxed path.
         for slot in self.record_arena.collect_allocated_slots() {
             let tag = unsafe { (*(slot as *const VecLikeHeader)).type_tag };
             assert!(
@@ -2748,10 +2709,6 @@ impl TaggedHeap {
                     VecLikeType::Record | VecLikeType::WindowConfiguration | VecLikeType::TsNode
                 ),
                 "record arena slot {slot:p} carries an unrelated tag ({tag:?})",
-            );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "record arena slot {slot:p} must NOT be in the vector registry",
             );
         }
         for slot in self.marker_arena.collect_allocated_slots() {
@@ -2767,10 +2724,6 @@ impl TaggedHeap {
                 VecLikeType::Bignum,
                 "bignum arena slot {slot:p} carries a non-Bignum type tag",
             );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "bignum arena slot {slot:p} must NOT be in the vector registry",
-            );
         }
         for slot in self.bool_vector_arena.collect_allocated_slots() {
             assert_eq!(
@@ -2778,20 +2731,12 @@ impl TaggedHeap {
                 VecLikeType::BoolVector,
                 "bool-vector arena slot {slot:p} carries a non-BoolVector type tag",
             );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "bool-vector arena slot {slot:p} must NOT be in the vector registry",
-            );
         }
         for slot in self.symbol_with_pos_arena.collect_allocated_slots() {
             assert_eq!(
                 unsafe { (*(slot as *const VecLikeHeader)).type_tag },
                 VecLikeType::SymbolWithPos,
                 "symbol-with-pos arena slot {slot:p} carries a non-SymbolWithPos type tag",
-            );
-            assert!(
-                !self.vector_object_addrs.contains(&(slot as usize)),
-                "symbol-with-pos arena slot {slot:p} must NOT be in the vector registry",
             );
         }
     }
