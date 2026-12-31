@@ -3042,27 +3042,32 @@ fn resolve_minor_mode_alist_value(
 
 fn collect_minor_mode_entries_from_alist_in_state(
     vars: VariableView<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
-    buffers: &neovm_edit::buffer::BufferManager,
-    buffer_id: Option<neovm_edit::buffer::BufferId>,
-    alist: &Value,
+    buffer: Option<&neovm_edit::buffer::Buffer>,
+    alist: Value,
     skip_if_in: Option<&Value>,
     maps: &mut Vec<(SymId, Value)>,
     symbol_mode: SymbolMode,
 ) {
     let obarray = vars.obarray();
-    let Some(entries) = list_to_vec(alist) else {
-        return;
-    };
-    for entry in entries {
+    for entry in list_iter(alist) {
         if !entry.is_cons() {
             continue;
         };
         let pair_car = entry.cons_car();
-        let pair_cdr = entry.cons_cdr();
         let Some(mode_id) = pair_car.as_symbol_id(symbol_mode) else {
             continue;
         };
+
+        // GNU `current_minor_maps` resolves the exact symbol stored in the
+        // alist.  Do not round-trip through its printed name: minor modes may
+        // deliberately use an uninterned symbol (for example a `cl-gensym`)
+        // whose value cell is distinct from an interned namesake.
+        if !vars
+            .value_in_buffer(buffer, mode_id)
+            .is_some_and(|value| value.is_truthy())
+        {
+            continue;
+        }
 
         if let Some(skip_alist) = skip_if_in
             && assq_in_alist(skip_alist, &pair_car, symbol_mode)
@@ -3070,20 +3075,9 @@ fn collect_minor_mode_entries_from_alist_in_state(
             continue;
         }
 
-        // GNU `current_minor_maps` resolves the exact symbol stored in the
-        // alist.  Do not round-trip through its printed name: minor modes may
-        // deliberately use an uninterned symbol (for example a `cl-gensym`)
-        // whose value cell is distinct from an interned namesake.
-        let mode_active = dynamic_buffer_or_global_symbol_value_by_sym_id_in_state(
-            vars, dynamic, buffers, buffer_id, mode_id,
-        )
-        .map(|value| value.is_truthy())
-        .unwrap_or(false);
-        if !mode_active {
-            continue;
-        }
-
-        if let Some(resolved) = resolve_minor_mode_alist_value(obarray, pair_cdr, symbol_mode) {
+        if let Some(resolved) =
+            resolve_minor_mode_alist_value(obarray, entry.cons_cdr(), symbol_mode)
+        {
             maps.push((mode_id, resolved));
         }
     }
@@ -3091,7 +3085,7 @@ fn collect_minor_mode_entries_from_alist_in_state(
 
 pub fn collect_map_entries_from_alist_in_state(
     vars: VariableView<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
+    _dynamic: &[OrderedRuntimeBindingMap],
     buffers: &neovm_edit::buffer::BufferManager,
     buffer_id: Option<neovm_edit::buffer::BufferId>,
     alist: &Value,
@@ -3103,10 +3097,8 @@ pub fn collect_map_entries_from_alist_in_state(
     let mut raw = Vec::new();
     collect_minor_mode_entries_from_alist_in_state(
         vars,
-        dynamic,
-        buffers,
-        buffer_id,
-        alist,
+        buffer_id.and_then(|id| buffers.get(id)),
+        *alist,
         skip_if_in,
         &mut raw,
         symbol_mode,
@@ -3120,22 +3112,14 @@ pub fn collect_map_entries_from_alist_in_state(
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 fn assq_in_alist(alist: &Value, key: &Value, symbol_mode: SymbolMode) -> bool {
-    let Some(entries) = list_to_vec(alist) else {
-        return false;
-    };
-
-    for entry in entries {
-        if !entry.is_cons() {
-            continue;
-        };
-        let pair_car = entry.cons_car();
-        let _pair_cdr = entry.cons_cdr();
-        if eq_value_swp(&pair_car, key, symbol_mode == SymbolMode::Positioned) {
-            return true;
-        }
-    }
-
-    false
+    list_iter(*alist).any(|entry| {
+        entry.is_cons()
+            && eq_value_swp(
+                &entry.cons_car(),
+                key,
+                symbol_mode == SymbolMode::Positioned,
+            )
+    })
 }
 
 /// Shared GNU `current_minor_maps` collector (`src/keymap.c:1532-1630`):
@@ -3145,31 +3129,25 @@ fn assq_in_alist(alist: &Value, key: &Value, symbol_mode: SymbolMode) -> bool {
 /// pairs in precedence order.
 pub fn collect_minor_mode_map_entries_in_state(
     vars: VariableView<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
     buffers: &neovm_edit::buffer::BufferManager,
     buffer_id: Option<neovm_edit::buffer::BufferId>,
     symbol_mode: SymbolMode,
 ) -> Vec<(SymId, Value)> {
+    let buffer = buffer_id.and_then(|id| buffers.get(id));
     let mut entries = Vec::new();
 
-    if let Some(emulation_raw) =
-        KeymapBufferVariable::EmulationModeMapAlists.value_in_buffer_id(vars, buffers, buffer_id)
-        && let Some(emulation_entries) = list_to_vec(&emulation_raw)
+    if let Some(emulation) =
+        KeymapBufferVariable::EmulationModeMapAlists.value_in_buffer(vars, buffer)
     {
-        for entry in emulation_entries {
-            let alist_value = match entry.as_symbol_id(symbol_mode) {
-                Some(sym_id) => dynamic_buffer_or_global_symbol_value_by_sym_id_in_state(
-                    vars, dynamic, buffers, buffer_id, sym_id,
-                )
-                .unwrap_or(Value::NIL),
+        for entry in list_iter(emulation) {
+            let alist = match entry.as_symbol_id(symbol_mode) {
+                Some(sym_id) => vars.value_in_buffer(buffer, sym_id).unwrap_or(Value::NIL),
                 None => entry,
             };
             collect_minor_mode_entries_from_alist_in_state(
                 vars,
-                dynamic,
-                buffers,
-                buffer_id,
-                &alist_value,
+                buffer,
+                alist,
                 None,
                 &mut entries,
                 symbol_mode,
@@ -3177,14 +3155,12 @@ pub fn collect_minor_mode_map_entries_in_state(
         }
     }
 
-    let overriding = KeymapBufferVariable::MinorModeOverridingMapAlist
-        .value_in_buffer_id(vars, buffers, buffer_id);
-    if let Some(ref overriding_maps) = overriding {
+    let overriding =
+        KeymapBufferVariable::MinorModeOverridingMapAlist.value_in_buffer(vars, buffer);
+    if let Some(overriding_maps) = overriding {
         collect_minor_mode_entries_from_alist_in_state(
             vars,
-            dynamic,
-            buffers,
-            buffer_id,
+            buffer,
             overriding_maps,
             None,
             &mut entries,
@@ -3192,15 +3168,11 @@ pub fn collect_minor_mode_map_entries_in_state(
         );
     }
 
-    if let Some(regular) =
-        KeymapBufferVariable::MinorModeMapAlist.value_in_buffer_id(vars, buffers, buffer_id)
-    {
+    if let Some(regular) = KeymapBufferVariable::MinorModeMapAlist.value_in_buffer(vars, buffer) {
         collect_minor_mode_entries_from_alist_in_state(
             vars,
-            dynamic,
-            buffers,
-            buffer_id,
-            &regular,
+            buffer,
+            regular,
             overriding.as_ref(),
             &mut entries,
             symbol_mode,
@@ -3212,13 +3184,13 @@ pub fn collect_minor_mode_map_entries_in_state(
 
 pub fn collect_minor_mode_maps_in_state(
     vars: VariableView<'_>,
-    dynamic: &[OrderedRuntimeBindingMap],
+    _dynamic: &[OrderedRuntimeBindingMap],
     buffers: &neovm_edit::buffer::BufferManager,
     buffer_id: Option<neovm_edit::buffer::BufferId>,
     symbol_mode: SymbolMode,
 ) -> Vec<Value> {
     let obarray = vars.obarray();
-    collect_minor_mode_map_entries_in_state(vars, dynamic, buffers, buffer_id, symbol_mode)
+    collect_minor_mode_map_entries_in_state(vars, buffers, buffer_id, symbol_mode)
         .into_iter()
         .filter_map(|(_, val)| maybe_keymap_in_obarray(obarray, &val, symbol_mode))
         .collect()
@@ -3844,7 +3816,6 @@ pub fn minor_mode_key_binding_in_context_runtime(
     let current_buffer_id = ctx.edit.buffers.current_buffer_id();
     let minor_maps = collect_minor_mode_map_entries_in_state(
         ctx.variables(),
-        &[],
         &ctx.edit.buffers,
         current_buffer_id,
         symbol_mode,

@@ -257,3 +257,36 @@ fn event_symbols_are_parsed_once_and_looked_up_in_any_modifier_order() {
         ]
     );
 }
+
+#[test]
+fn minor_mode_maps_come_from_every_entry_before_an_improper_tail() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_all(
+        r#"(let* ((one (make-sparse-keymap)) (two (make-sparse-keymap))
+                  (on (make-symbol "on")) (off (make-symbol "off")) (void (make-symbol "void")))
+             (define-key one "a" 'one)
+             (define-key two "a" 'two)
+             (set on t)
+             (set off nil)
+             (list
+              (let ((minor-mode-map-alist
+                     (cons 5 (cons (cons void one)
+                                   (cons (cons off one) (cons (cons on two) 'tail)))))
+                    (minor-mode-overriding-map-alist nil)
+                    (emulation-mode-map-alists nil))
+                (mapcar #'cdr (minor-mode-key-binding "a")))
+              (let ((minor-mode-map-alist (list (cons on one)))
+                    (minor-mode-overriding-map-alist (cons (cons on two) 7))
+                    (emulation-mode-map-alists
+                     (cons 'no-such-alist (cons (cons (cons on one) 3) 9))))
+                (list (mapcar #'cdr (minor-mode-key-binding "a"))
+                      (key-binding "a")
+                      (length (current-minor-mode-maps))))
+              (let ((minor-mode-map-alist (list (cons on one)))
+                    (minor-mode-overriding-map-alist (list (cons on two)))
+                    (emulation-mode-map-alists nil))
+                (list (mapcar #'cdr (minor-mode-key-binding "a"))
+                      (length (current-minor-mode-maps))))))"#,
+    );
+    assert_eq!(result, ["OK ((two) ((one) one 2) ((two) 1))"]);
+}
