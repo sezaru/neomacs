@@ -5646,6 +5646,11 @@ impl Control {
         keep
     }
 
+    pub(crate) fn forget_kept_turns(&self) {
+        self.kept_turns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Whether a thread other than ME is currently `Wait::Runnable` (actively
     /// running/yielding Lisp rather than blocked or sleeping in select).
     pub(crate) fn has_runnable_peer(&self, me: ThreadKey) -> bool {
@@ -8121,8 +8126,7 @@ impl Control {
         baton: TurnRight,
         receiver: &mpsc::Receiver<Wake>,
     ) -> Result<Wake, Handoff> {
-        self.kept_turns
-            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.forget_kept_turns();
         if matches!(wait, Wait::HostRequest(_)) {
             // Host parks require their linear reservation and publication
             // plan. In particular, NoRunnable must not revive a host waiter.

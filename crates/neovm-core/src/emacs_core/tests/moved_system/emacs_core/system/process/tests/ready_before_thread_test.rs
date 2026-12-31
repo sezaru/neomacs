@@ -27,8 +27,8 @@ fn eval_lexical(context: &mut Context, form: &str) -> String {
     print_value(&value)
 }
 
-/// A process ends while a timer runs that then makes a thread. The four rounds
-/// also show that turns kept in one round don't count in the next.
+/// A process ends while a timer runs that then makes a thread. The twelve
+/// rounds also show that turns kept in one round don't count in the next.
 #[cfg(target_os = "linux")]
 #[test]
 fn output_and_exit_are_served_before_a_thread_that_a_timer_makes() {
@@ -37,7 +37,7 @@ fn output_and_exit_are_served_before_a_thread_that_a_timer_makes() {
         eval_lexical(
             &mut ev,
             r#"(let (rounds)
-  (dotimes (_ 4)
+  (dotimes (_ 12)
     (let* ((events nil) (begun nil) worker
            (proc (make-process :name "rb-a" :command '("cat") :connection-type 'pipe
                                :noquery t
@@ -60,9 +60,9 @@ fn output_and_exit_are_served_before_a_thread_that_a_timer_makes() {
         (while (and (or (null worker) (thread-live-p worker)) (< (float-time) limit))
           (accept-process-output nil 5)))
       (push begun rounds)))
-  rounds)"#,
+  (list (length rounds) (delete-dups rounds)))"#,
         ),
-        r#"(("out" exit) ("out" exit) ("out" exit) ("out" exit))"#,
+        r#"(12 (("out" exit)))"#,
     );
 }
 

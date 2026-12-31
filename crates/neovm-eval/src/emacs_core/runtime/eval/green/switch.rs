@@ -3774,6 +3774,14 @@ impl Context {
             .is_none_or(|seat| seat.control.keep_turn(limit))
     }
 
+    /// This wait gives its turn away, so the turns kept so far don't count.
+    #[doc(hidden)]
+    pub fn green_forget_kept_turns(&mut self) {
+        if let Some(seat) = self.green_seat() {
+            seat.control.forget_kept_turns();
+        }
+    }
+
     /// Yield only when another owner can run. A sleeping selector remains
     /// watched at this safepoint, but an owner that reacquires its own turn
     /// needs no binding exchange or parked-root publication (GNU's

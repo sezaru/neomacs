@@ -2014,6 +2014,9 @@ impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
         {
             return Ok(activity);
         }
+        if !wait_time.is_zero() {
+            idle_guard.ctx.green_forget_kept_turns();
+        }
         let wait_time = match idle_guard.ctx.green_select_switch_with_interest(
             wait_time,
             interest,
