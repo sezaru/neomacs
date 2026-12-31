@@ -1179,6 +1179,171 @@ fn presented_fringe_and_margin_mouse_position_reports_window_x_and_text_area_y()
 }
 
 #[test]
+fn a_click_beside_the_text_has_the_nearest_position() {
+    use crate::window::{
+        DisplayPointRole, DisplayPointSnapshot, DisplayRowSnapshot, PresentedBodyRowSnapshot,
+        WindowDisplaySnapshot,
+    };
+    use neomacs_display_protocol::frame_glyphs::PresentedWindowRegions;
+    use neomacs_display_protocol::{
+        DisplayWindowId, FrameRect, PresentationId, PresentedHitIndex, PresentedHitQuery,
+        PresentedHitRegion, PresentedRegionKind, Rect,
+    };
+    use neovm_edit::buffer::LispCharPos1;
+
+    let mut eval = crate::test_utils::new_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("nearest-position");
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("nearest-position", 400, 300, buffer);
+    let window_id = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+    // "ab\ncd" below a header line, in a window that has room for more lines.
+    let regions = PresentedWindowRegions {
+        outer: Rect::new(100.0, 50.0, 300.0, 200.0),
+        text_body: Rect::new(110.0, 60.0, 280.0, 170.0),
+        header_line: Some(Rect::new(100.0, 50.0, 300.0, 10.0)),
+        left_fringe: Some(Rect::new(100.0, 60.0, 10.0, 170.0)),
+        right_fringe: Some(Rect::new(390.0, 60.0, 10.0, 170.0)),
+        mode_line: Some(Rect::new(100.0, 230.0, 300.0, 20.0)),
+        ..Default::default()
+    };
+    let kinds = [
+        PresentedRegionKind::TextBody,
+        PresentedRegionKind::LeftFringe,
+        PresentedRegionKind::RightFringe,
+        PresentedRegionKind::ModeLine,
+    ];
+    let hit_index = PresentedHitIndex::from_parts(
+        PresentationId::new(23),
+        kinds
+            .into_iter()
+            .map(|kind| {
+                let rect = regions.region(kind).unwrap();
+                PresentedHitRegion::new(
+                    Some(DisplayWindowId::new(window_id.0 as i64)),
+                    kind,
+                    FrameRect::new(rect.x, rect.y, rect.width, rect.height).unwrap(),
+                    0,
+                )
+            })
+            .collect(),
+        Vec::new(),
+    )
+    .unwrap();
+    let column = {
+        let frame = eval.frame_manager_mut().get_mut(frame_id).unwrap();
+        frame.set_window_system(Some(Value::symbol("neo")));
+        let column = frame.char_width.max(1.0).round() as i64;
+        let row = |row: i64, start: i64| DisplayRowSnapshot {
+            row,
+            y: 10 + 16 * row,
+            height: 16,
+            end_x: 2 * column,
+            end_col: 2,
+            start_buffer_pos: Some(LispCharPos1::new(start)),
+            end_buffer_pos: Some(LispCharPos1::new(start + 2)),
+            ..Default::default()
+        };
+        let point = |row: i64, col: i64, position: i64| DisplayPointSnapshot {
+            role: DisplayPointRole::Glyph,
+            buffer_pos: LispCharPos1::new(position),
+            x: col * column,
+            y: 10 + 16 * row,
+            width: if col < 2 { column } else { 0 },
+            height: 16,
+            row,
+            col,
+        };
+        neovm_display::test_support::authority::prepare_and_activate_display_presentation_for_test(
+            frame,
+            crate::window::geometry::PresentationId::new(23),
+            vec![WindowDisplaySnapshot {
+                point_rows: None,
+                window_id,
+                regions,
+                regions_materialized: true,
+                text_area_left_offset: 10,
+                header_line_height: 10,
+                mode_line_height: 20,
+                rows: vec![row(0, 1), row(1, 4)],
+                points: (0..6)
+                    .map(|index| point(index / 3, index % 3, index + 1))
+                    .collect(),
+                body_rows: (0..2)
+                    .map(|row| PresentedBodyRowSnapshot {
+                        output_row: row,
+                        body_row: row,
+                        body_y: 16 * row,
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        column
+    };
+    let mut click = |x: f32, y: f32| {
+        let hit = hit_index
+            .resolve(PresentedHitQuery::new(settled_point(
+                PresentationId::new(23),
+                x,
+                y,
+            )))
+            .unwrap()
+            .unwrap();
+        eval.command_loop_mut()
+            .keyboard
+            .kboard
+            .presented_mouse_observation = Some(PresentedMouseObservation {
+            presentation: 23,
+            hit: Some(hit),
+            x,
+            y,
+            frame_id: frame_id.0,
+        });
+        let posn = crate::emacs_core::Context::make_mouse_position(x, y, frame_id.0, &eval);
+        let parts = neovm_value::value::list_to_vec(&posn).expect("posn");
+        let cell = parts[6].is_cons().then(|| {
+            (
+                parts[6].cons_car().as_fixnum(),
+                parts[6].cons_cdr().as_fixnum(),
+            )
+        });
+        (parts[1], parts[5].as_fixnum(), cell)
+    };
+
+    let text_x = |columns: i64| (110 + columns * column) as f32;
+    // Below the last line, at its end, and also when the click is left of it.
+    assert_eq!(
+        click(text_x(7), 200.0),
+        (Value::fixnum(6), Some(6), Some((Some(7), Some(1))))
+    );
+    assert_eq!(click(text_x(0), 200.0).1, Some(6));
+    // Beside a line.
+    assert_eq!(
+        click(105.0, 80.0),
+        (
+            Value::symbol("left-fringe"),
+            Some(4),
+            Some((Some(0), Some(1)))
+        )
+    );
+    assert_eq!(
+        click(395.0, 65.0),
+        (
+            Value::symbol("right-fringe"),
+            Some(3),
+            Some((Some(0), Some(0)))
+        )
+    );
+    assert_eq!(click(150.0, 240.0).1, None);
+}
+
+#[test]
 fn presented_region_drives_exact_gnu_mouse_position_and_rejects_stale_observation() {
     let mut eval = crate::test_utils::new_context();
     let buffer = eval.buffer_manager_mut().create_buffer("presented-region");

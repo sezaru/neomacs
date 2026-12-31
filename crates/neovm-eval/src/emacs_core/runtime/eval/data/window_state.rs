@@ -7947,6 +7947,33 @@ impl WindowPart {
         }
     }
 
+    /// The text-area coordinate whose buffer position a click on this part
+    /// reports, or `None` for the lines that show no buffer text.
+    ///
+    /// GNU's `x2` (`src/keyboard.c`, `make_lispy_position`): the X relative to
+    /// the text area for that area and for what lies to the right of it, and
+    /// zero elsewhere, where a click carries no column of its own.
+    pub(crate) const fn nearest_text_coordinate(
+        self,
+        text_area_x: i64,
+        window_y: i64,
+        top_chrome_height: i64,
+    ) -> Option<TextAreaCoordinate> {
+        let x = match self {
+            Self::ModeLine | Self::HeaderLine | Self::TabLine => return None,
+            Self::Text | Self::RightFringe | Self::RightMargin | Self::VerticalScrollBar => {
+                text_area_x
+            }
+            Self::VerticalBorder
+            | Self::LeftFringe
+            | Self::LeftMargin
+            | Self::HorizontalScrollBar
+            | Self::RightDivider
+            | Self::BottomDivider => 0,
+        };
+        Some(TextAreaCoordinate::new(x, window_y, top_chrome_height))
+    }
+
     /// The symbol `make_lispy_position` puts in the posn's AREA slot for this
     /// part (src/keyboard.c:5862-5975).
     ///
@@ -8155,22 +8182,16 @@ impl WindowPartGeometry {
                 window_y,
             });
         }
-        // GNU's `x2`: the text-area-relative X for the text area and for the
-        // parts that lie to the RIGHT of it, and zero for everything on the
-        // left, where a click carries no column of its own
-        // (src/keyboard.c:5985-5991). `y2` is `wy` in every case.
-        let text_area_x = match part {
-            WindowPart::Text
-            | WindowPart::RightFringe
-            | WindowPart::RightMargin
-            | WindowPart::VerticalScrollBar => window_x - self.text_area_left_offset,
-            _ => 0,
-        };
+        let at = part.nearest_text_coordinate(
+            window_x - self.text_area_left_offset,
+            window_y,
+            self.top_chrome_height(),
+        )?;
         Some(WindowCoordinate::Buffer {
             part,
             window_x,
             window_y,
-            at: TextAreaCoordinate::new(text_area_x, window_y, self.top_chrome_height()),
+            at,
         })
     }
 }

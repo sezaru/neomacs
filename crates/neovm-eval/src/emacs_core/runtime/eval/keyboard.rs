@@ -11296,19 +11296,31 @@ impl crate::emacs_core::eval::Context {
                     anchor_y: None,
                 }
             }
-            (crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(snapshot), None)
-                if region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody
+            // A click below the text, beside it or on a blank has the position
+            // that is nearest to it.
+            (
+                crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(
+                    snapshot,
+                ),
+                None,
+            ) => {
+                let text_x = (x - regions.text_body().origin().x().get()).round() as i64;
+                let nearest = part
+                    .and_then(|part| {
+                        part.nearest_text_coordinate(
+                            text_x,
+                            (y - outer.origin().y().get()).round() as i64,
+                            snapshot.header_line_height + snapshot.tab_line_height,
+                        )
+                    })
+                    .and_then(|at| snapshot.point_at_coords(at));
+                let on_text =
+                    region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody;
+                let extent = (on_text
                     && frame.effective_window_system().is_none()
-                    && frame.posn_object_extent_mode().enabled() =>
-            {
-                let extent = crate::emacs_core::eval::data::window_state::WindowPart::Text
-                    .text_area_coordinate(
-                        (x - regions.text_body().origin().x().get()).round() as i64,
-                        (y - outer.origin().y().get()).round() as i64,
-                        snapshot.header_line_height + snapshot.tab_line_height,
-                    )
-                    .and_then(|at| snapshot.point_at_coords(at))
-                    .map_or(
+                    && frame.posn_object_extent_mode().enabled())
+                .then(|| {
+                    nearest.as_ref().map_or(
                         neomacs_display_protocol::posn_object_extent::PosnObjectExtent::Undrawn,
                         |point| {
                             crate::emacs_core::eval::data::posn_object_extent::retained_posn_extent(
@@ -11318,20 +11330,52 @@ impl crate::emacs_core::eval::Context {
                                 neomacs_display_protocol::glyph_matrix::GlyphArea::Text,
                             )
                         },
-                    );
-                let (width, height) = extent.dimensions();
-                MousePosnMetrics {
-                    point: fallback_point,
-                    col: None,
-                    row: None,
-                    width: Some(width),
-                    height: Some(height),
-                    anchor_x: None,
-                    anchor_y: None,
+                    )
+                    .dimensions()
+                });
+                let shows_text = part.is_some_and(|part| part.chrome_line().is_none());
+                match nearest {
+                    Some(point) => {
+                        let (width, height) =
+                            extent.unwrap_or((point.width.max(1), point.height.max(1)));
+                        let column_width = frame.char_width.max(1.0).round() as i64;
+                        MousePosnMetrics {
+                            point: Some(point.buffer_pos.as_i64()),
+                            col: Some(if on_text {
+                                point.column_for_click(text_x, column_width)
+                            } else {
+                                0
+                            }),
+                            row: Some(
+                                snapshot
+                                    .body_rows
+                                    .iter()
+                                    .find(|row| row.output_row == point.row)
+                                    .map_or(point.row, |row| row.body_row),
+                            ),
+                            width: Some(width),
+                            height: Some(height),
+                            anchor_x: None,
+                            anchor_y: None,
+                        }
+                    }
+                    None => MousePosnMetrics {
+                        point: fallback_point.filter(|_| shows_text || part.is_none()),
+                        col: None,
+                        row: None,
+                        width: extent.map(|(width, _)| width),
+                        height: extent.map(|(_, height)| height),
+                        anchor_x: None,
+                        anchor_y: None,
+                    },
                 }
             }
-            (crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(_), None)
-            | (crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::GeometryOnly(_), _) => MousePosnMetrics {
+            (
+                crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::GeometryOnly(
+                    _,
+                ),
+                _,
+            ) => MousePosnMetrics {
                 point: fallback_point,
                 col: None,
                 row: None,
