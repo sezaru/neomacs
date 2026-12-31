@@ -2416,32 +2416,33 @@ impl PresentedPointerSourceMap {
                 }
                 let first = u32::try_from(index)
                     .map_err(|_| PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let len = source_span.len;
-                let end = index
-                    .checked_add(len as usize)
-                    .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let primitives = frame
-                    .glyphs
-                    .get(index..end)
-                    .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let compatible = primitives.iter().all(|primitive| {
-                    let same_source_row = primitive.slot_id().is_some_and(|slot| {
-                        slot.window_id == source_span.slot.window_id
-                            && slot.row == source_span.slot.row
-                    }) && primitive.row_role() == Some(source_span.row_role);
-                    same_source_row
-                        && match source_span.kind {
-                            PresentedPrimitiveKind::Glyph => matches!(
-                                primitive,
-                                FrameGlyph::Char { .. } | FrameGlyph::Stretch { .. }
-                            ),
-                            PresentedPrimitiveKind::Image => {
-                                matches!(primitive, FrameGlyph::Image { .. })
-                            }
+                // Glyphs behind the edge of the window are not drawn, so the row
+                // can end before the span does.
+                let primitives = frame.glyphs[index..]
+                    .iter()
+                    .take(source_span.len as usize)
+                    .take_while(|primitive| {
+                        primitive.row_role() == Some(source_span.row_role)
+                            && primitive.slot_id().is_some_and(|slot| {
+                                slot.window_id == source_span.slot.window_id
+                                    && slot.row == source_span.slot.row
+                            })
+                    });
+                let mut len = 0;
+                for primitive in primitives {
+                    let compatible = match source_span.kind {
+                        PresentedPrimitiveKind::Glyph => matches!(
+                            primitive,
+                            FrameGlyph::Char { .. } | FrameGlyph::Stretch { .. }
+                        ),
+                        PresentedPrimitiveKind::Image => {
+                            matches!(primitive, FrameGlyph::Image { .. })
                         }
-                });
-                if !compatible {
-                    return Err(PresentedPointerMapError::PrimitiveKindMismatch);
+                    };
+                    if !compatible {
+                        return Err(PresentedPointerMapError::PrimitiveKindMismatch);
+                    }
+                    len += 1;
                 }
                 let mut next =
                     PresentedPaintSpan::new(source_span.kind, first, len, source_span.clip);

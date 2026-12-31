@@ -1770,3 +1770,68 @@ fn presented_pointer_source_map_role_filter_resolves_chrome_and_mixed_roles() {
         .collect();
     assert_eq!(firsts, vec![0, image_index, mode_line_index]);
 }
+
+#[test]
+fn a_pointer_span_ends_with_the_drawn_glyphs_of_its_row() {
+    let face_id = FaceId::new(2);
+    let window_id = crate::DisplayWindowId::new(1);
+    let mut frame = crate::FrameGlyphBuffer::with_size(24.0, 60.0);
+    frame.faces.insert(face_id, crate::Face::new(face_id));
+    let slot = |row, col| crate::DisplaySlotId {
+        window_id,
+        row,
+        col,
+    };
+    for (row, cols) in [(0, 3), (1, 2)] {
+        for col in 0..cols {
+            frame.glyphs.push(crate::FrameGlyph::Char {
+                window_id,
+                row_role: crate::GlyphRowRole::Text,
+                clip_rect: None,
+                slot_id: slot(row, col),
+                glyph_role: Default::default(),
+                bidi_level: 0,
+                char: 'x',
+                composed: None,
+                x: f32::from(col) * 8.0,
+                y: row as f32 * 10.0,
+                baseline: 8.0,
+                width: 8.0,
+                height: 10.0,
+                ascent: 8.0,
+                face_id,
+                box_vertical_edges: Default::default(),
+            });
+        }
+    }
+    // Both rows were laid out with more glyphs than the window has room for.
+    let source = PresentedPointerSourceMap::new(
+        vec![PresentedPointerRegion::new(
+            rect(0.0, 0.0, 24.0, 20.0),
+            Some(InteractionId::new(10)),
+            Some(PointerAppearanceId::try_from(0usize).unwrap()),
+        )],
+        vec![PresentedPointerSourceAppearance::new(
+            [(slot(0, 1), 0.0), (slot(1, 0), 10.0)]
+                .map(|(slot, y)| {
+                    PresentedSourcePaintSpan::new_run(
+                        PresentedPrimitiveKind::Glyph,
+                        crate::GlyphRowRole::Text,
+                        slot,
+                        9,
+                        rect(0.0, y, 24.0, 10.0),
+                    )
+                })
+                .to_vec(),
+            PointerDrawMode::Face(face_id),
+            PointerDrawMode::Face(face_id),
+        )],
+    );
+    frame.install_presented_pointer_source_map(&source).unwrap();
+    let spans: Vec<(u32, u32)> = frame.presented_pointer().appearances()[0]
+        .paint_spans()
+        .iter()
+        .map(|span| (span.first(), span.len()))
+        .collect();
+    assert_eq!(spans, [(1, 2), (3, 2)]);
+}
