@@ -3,10 +3,10 @@
 use super::RenderApp;
 use super::frame_windows::{ChromePress, GuiFrameWindowState};
 use super::input::{MenuBarHit, frame_chrome_hit, frame_chrome_owns_pointer};
-use super::state::PointerCursorIntent;
 use super::state::PresentedInteractionKey;
 #[cfg(feature = "webview")]
 use super::state::WebViewPointerCapture;
+use super::state::{PointerCursorIntent, PointerOver};
 use crate::backend::wgpu::NEOMACS_SUPER_MASK;
 #[cfg(feature = "webview")]
 use crate::backend::wgpu::{NEOMACS_CTRL_MASK, NEOMACS_META_MASK, NEOMACS_SHIFT_MASK};
@@ -1066,6 +1066,9 @@ impl RenderApp {
                     ));
                 }
                 if button == MouseButton::Left {
+                    let chrome = window_state.chrome_mut();
+                    chrome.cursor_held =
+                        state == ElementState::Pressed && chrome.cursor_intent.drags_an_edge();
                     let target = if window_state.render.pointer_inside {
                         pointer_owner
                             .target()
@@ -1515,27 +1518,21 @@ impl RenderApp {
                 window_state.chrome_mut().resize_edge = edge;
             }
 
-            let presented_resize = pointer_owner.target().and_then(|(x, y, frame_id)| {
-                match window_state
-                    .render
-                    .presented_region_observation(frame_id, x, y)
-                {
-                    Ok(Some((_, Some(hit)))) => hit.region().kind().resize_axis(),
-                    Ok(Some((_, None)) | None) => None,
-                    Err(error) => {
-                        tracing::error!(
-                            ?error,
-                            frame_id,
-                            x,
-                            y,
-                            "rejecting incoherent presented resize-cursor hit"
-                        );
-                        None
-                    }
-                }
-            });
-            let cursor_intent = PointerCursorIntent::resolve(edge, presented_resize);
-            if cursor_intent != window_state.chrome().cursor_intent {
+            let over = pointer_owner
+                .target()
+                .map_or(PointerOver::Nothing, |(x, y, frame_id)| {
+                    window_state
+                        .render
+                        .pointer_over(frame_id, x, y)
+                        .unwrap_or_else(|error| {
+                            tracing::error!(?error, frame_id, x, y, "rejecting incoherent hit");
+                            PointerOver::Nothing
+                        })
+                });
+            let cursor_intent = PointerCursorIntent::resolve(edge, over);
+            if !window_state.chrome().cursor_held
+                && cursor_intent != window_state.chrome().cursor_intent
+            {
                 window_state.chrome_mut().cursor_intent = cursor_intent;
                 if let Some(window) = window_state.window() {
                     window.set_cursor(cursor_intent.icon().into());

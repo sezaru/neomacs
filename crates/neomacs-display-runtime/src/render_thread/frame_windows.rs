@@ -23,8 +23,8 @@ use super::frame_sched::RenderWork;
 use super::geometry_hints::apply_window_geometry_hints;
 use super::state::{
     FpsCounter, GuiChromeInteractionState, IdleDimState, ImeCursorArea, PendingPointerDamage,
-    PointerAppearanceState, PresentedInteractionKey, PresentedPointerHit, PresentedPressCapture,
-    TypingSpeedState, WindowChrome, effective_window_scale_factor,
+    PointerAppearanceState, PointerOver, PresentedInteractionKey, PresentedPointerHit,
+    PresentedPressCapture, TypingSpeedState, WindowChrome, effective_window_scale_factor,
     window_position_from_emacs_pixels, window_size_from_emacs_pixels,
 };
 #[cfg(feature = "neo-term")]
@@ -2044,6 +2044,66 @@ impl GuiFrameRenderState {
         };
         let hit = self.presented_region_hit(target_frame_id, presentation, x, y)?;
         Ok(Some((presentation, hit)))
+    }
+
+    /// What is under a pointer at frame-local `(x, y)`, for its shape.
+    pub(super) fn pointer_over(
+        &self,
+        target_frame_id: u64,
+        x: f32,
+        y: f32,
+    ) -> Result<PointerOver, PresentedHitError> {
+        use neomacs_display_protocol::posn_object_extent::PosnPointRole;
+        use neomacs_display_protocol::{PresentedRegionKind, PresentedResizeAxis, Rect};
+
+        let Some((_, Some(hit))) = self.presented_region_observation(target_frame_id, x, y)? else {
+            return Ok(PointerOver::Nothing);
+        };
+        let region = hit.region();
+        if let Some(axis) = region.kind().resize_axis() {
+            return Ok(PointerOver::WindowEdge(axis));
+        }
+        let lights_up = self
+            .presented_pointer_hit(target_frame_id, x, y)?
+            .is_some_and(|hit| hit.appearance_key().is_some());
+        let bounds = region.bounds();
+        let beside = |edge: f32, other_edge: fn(&Rect) -> f32| {
+            self.frame_for_target(target_frame_id).is_some_and(|frame| {
+                frame.window_infos.iter().any(|info| {
+                    !info.is_minibuffer
+                        && info.bounds.x < bounds.x() + bounds.width()
+                        && bounds.x() < info.bounds.x + info.bounds.width
+                        && (other_edge(&info.bounds) - edge).abs() < 1.5
+                })
+            })
+        };
+        Ok(match region.kind() {
+            PresentedRegionKind::TextBody if lights_up => PointerOver::Clickable,
+            PresentedRegionKind::TextBody => {
+                match hit.text_position().map(|text| text.point_role()) {
+                    Some(PosnPointRole::Glyph | PosnPointRole::OverlayString) => PointerOver::Text,
+                    _ => PointerOver::Nothing,
+                }
+            }
+            PresentedRegionKind::ModeLine
+            | PresentedRegionKind::HeaderLine
+            | PresentedRegionKind::TabLine
+                if lights_up =>
+            {
+                PointerOver::Clickable
+            }
+            PresentedRegionKind::ModeLine
+                if beside(bounds.y() + bounds.height(), |window| window.y) =>
+            {
+                PointerOver::WindowEdge(PresentedResizeAxis::Vertical)
+            }
+            PresentedRegionKind::HeaderLine | PresentedRegionKind::TabLine
+                if beside(bounds.y(), |window| window.y + window.height) =>
+            {
+                PointerOver::WindowEdge(PresentedResizeAxis::Vertical)
+            }
+            _ => PointerOver::Nothing,
+        })
     }
 
     fn presented_pointer_appearance_at(

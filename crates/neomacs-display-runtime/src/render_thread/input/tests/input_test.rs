@@ -7,16 +7,19 @@ use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameRenderState};
 use crate::render_thread::pointer_events::PointerOwner;
 use crate::render_thread::state::{
     ActivePointerAppearance, PointerAppearancePhase, PointerAppearanceState, PointerCursorIntent,
-    PresentedAppearanceKey, PresentedInteractionKey, PresentedPressCapture,
+    PointerOver, PresentedAppearanceKey, PresentedInteractionKey, PresentedPressCapture,
 };
 use neomacs_display_protocol::frame_chrome::InteractionId;
 use neomacs_display_protocol::frame_chrome::PresentationId;
+use neomacs_display_protocol::frame_glyphs::WindowInfo;
+use neomacs_display_protocol::presentation_origin::BufferModiff;
+use neomacs_display_protocol::types::Rect;
 use neomacs_display_protocol::{
-    Face, FaceId, FrameRect, ImageId, PointerAppearanceId,
+    DisplayWindowId, Face, FaceId, FrameRect, ImageId, PointerAppearanceId,
     PointerAppearancePhase as ProtocolPointerAppearancePhase, PointerDrawMode, PointerImageRelief,
     PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins, PresentedHitIndex,
     PresentedHitRegion, PresentedPaintSpan, PresentedPointerAppearance, PresentedPointerRegion,
-    PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind,
+    PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind, PresentedTextPosition,
 };
 use neovm_core::window::DisplayFrameManagerExt;
 use winit::keyboard::{Key, NamedKey, NativeKey, SmolStr};
@@ -33,22 +36,34 @@ fn presented_window_resize_cursor_intent_maps_both_axes_and_has_typed_precedence
         "ordinary presentation regions must not select a resize cursor"
     );
     assert_eq!(
-        PointerCursorIntent::resolve(None, PresentedRegionKind::RightDivider.resize_axis()).icon(),
+        PointerCursorIntent::resolve(
+            None,
+            PointerOver::WindowEdge(PresentedResizeAxis::Horizontal)
+        )
+        .icon(),
         CursorIcon::EwResize
     );
     assert_eq!(
-        PointerCursorIntent::resolve(None, PresentedRegionKind::BottomDivider.resize_axis()).icon(),
+        PointerCursorIntent::resolve(None, PointerOver::WindowEdge(PresentedResizeAxis::Vertical))
+            .icon(),
         CursorIcon::NsResize
     );
     assert_eq!(
         PointerCursorIntent::resolve(
             Some(ResizeDirection::NorthWest),
-            Some(PresentedResizeAxis::Horizontal),
+            PointerOver::WindowEdge(PresentedResizeAxis::Horizontal),
         )
         .icon(),
         CursorIcon::NwResize,
         "native frame-edge resize must take precedence at the outer boundary"
     );
+    for (over, icon) in [
+        (PointerOver::Nothing, CursorIcon::Default),
+        (PointerOver::Text, CursorIcon::Text),
+        (PointerOver::Clickable, CursorIcon::Pointer),
+    ] {
+        assert_eq!(PointerCursorIntent::resolve(None, over).icon(), icon);
+    }
 }
 
 /// Build a minimal `RenderApp` suitable for testing `detect_resize_edge`.
@@ -1932,6 +1947,144 @@ fn tab_release_uses_the_original_capture_after_hover_moves_or_leaves() {
     assert_eq!(render.presented_capture(), None);
 }
 
+fn window_info(id: i64, bounds: (f32, f32, f32, f32), is_minibuffer: bool) -> WindowInfo {
+    WindowInfo {
+        window_id: DisplayWindowId::new(id),
+        buffer_id: 1,
+        window_start: 1,
+        window_end: 100,
+        buffer_size: 100,
+        buffer_modiff: BufferModiff::new(1),
+        bounds: Rect::new(bounds.0, bounds.1, bounds.2, bounds.3),
+        geometry: neomacs_display_protocol::PresentedWindowGeometry::default(),
+        line_number_field: None,
+        mode_line_height: 10.0,
+        header_line_height: 0.0,
+        tab_line_height: 0.0,
+        selected: false,
+        is_minibuffer,
+        char_height: 10.0,
+        buffer_name: String::new(),
+        buffer_file_name: String::new(),
+        modified: false,
+    }
+}
+
+#[test]
+fn the_pointer_has_the_shape_of_what_is_under_it() {
+    let mut frame = FrameGlyphBuffer::with_size(200.0, 120.0);
+    frame.presentation_id = PresentationId::new(33);
+    for face in [0, 9] {
+        frame
+            .faces
+            .insert(FaceId::new(face), Face::new(FaceId::new(face)));
+    }
+    frame.add_char('l', 0.0, 20.0, 30.0, 10.0, 8.0, false);
+    frame.add_char('m', 0.0, 50.0, 20.0, 10.0, 8.0, false);
+    frame.window_infos = vec![
+        window_info(1, (0.0, 0.0, 200.0, 60.0), false),
+        window_info(2, (0.0, 60.0, 200.0, 50.0), false),
+        window_info(3, (0.0, 110.0, 200.0, 10.0), true),
+    ];
+    let rect = |x, y, width, height| FrameRect::new(x, y, width, height).unwrap();
+    let id = |id| Some(DisplayWindowId::new(id));
+    let lit = [
+        (PresentedRegionKind::TextBody, rect(0.0, 20.0, 30.0, 10.0)),
+        (PresentedRegionKind::ModeLine, rect(0.0, 50.0, 20.0, 10.0)),
+    ];
+    frame
+        .install_presented_pointer(
+            lit.iter()
+                .enumerate()
+                .map(|(index, (kind, bounds))| {
+                    PresentedPointerRegion::new_owned(
+                        PresentedRegionId::new(id(1), *kind),
+                        *bounds,
+                        None,
+                        Some(PointerAppearanceId::try_from(index).unwrap()),
+                    )
+                })
+                .collect(),
+            lit.iter()
+                .enumerate()
+                .map(|(index, (_, bounds))| {
+                    PresentedPointerAppearance::new(
+                        vec![PresentedPaintSpan::new(
+                            PresentedPrimitiveKind::Glyph,
+                            u32::try_from(index).unwrap(),
+                            1,
+                            *bounds,
+                        )],
+                        PointerDrawMode::Face(FaceId::new(9)),
+                        PointerDrawMode::Face(FaceId::new(9)),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    let region = |window, kind, bounds| PresentedHitRegion::new(id(window), kind, bounds, 0);
+    let text = |bounds, position, row| {
+        PresentedTextPosition::new(DisplayWindowId::new(1), bounds, position, row, 0)
+    };
+    frame
+        .install_presented_hit_index(
+            PresentedHitIndex::from_parts(
+                frame.presentation_id,
+                vec![
+                    region(
+                        1,
+                        PresentedRegionKind::TextBody,
+                        rect(0.0, 0.0, 200.0, 50.0),
+                    ),
+                    region(
+                        1,
+                        PresentedRegionKind::ModeLine,
+                        rect(0.0, 50.0, 200.0, 10.0),
+                    ),
+                    region(
+                        2,
+                        PresentedRegionKind::TextBody,
+                        rect(0.0, 60.0, 200.0, 40.0),
+                    ),
+                    region(
+                        2,
+                        PresentedRegionKind::ModeLine,
+                        rect(0.0, 100.0, 200.0, 10.0),
+                    ),
+                ],
+                vec![
+                    text(rect(0.0, 0.0, 50.0, 10.0), 1, 0),
+                    text(rect(0.0, 20.0, 30.0, 10.0), 9, 2),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut render = GuiFrameRenderState::new_without_device(
+        0x42,
+        false,
+        neomacs_display_protocol::frame_time::observe_platform_now(),
+    );
+    render.set_current_frame(Some(frame), None, Default::default(), Default::default());
+
+    let between = PointerOver::WindowEdge(neomacs_display_protocol::PresentedResizeAxis::Vertical);
+    for (place, over) in [
+        ((20.0, 5.0), PointerOver::Text),
+        ((120.0, 5.0), PointerOver::Nothing),
+        ((20.0, 25.0), PointerOver::Clickable),
+        ((10.0, 55.0), PointerOver::Clickable),
+        // Only a mode line with a window below it can be dragged.
+        ((120.0, 55.0), between),
+        ((120.0, 105.0), PointerOver::Nothing),
+        ((120.0, 115.0), PointerOver::Nothing),
+    ] {
+        assert_eq!(
+            render.pointer_over(0x42, place.0, place.1),
+            Ok(over),
+            "{place:?}"
+        );
+    }
+}
 
 #[test]
 fn a_button_reports_a_motion_only_when_the_pointer_moved() {
@@ -1986,6 +2139,7 @@ fn a_dragged_tab_is_released_on_the_tab_under_the_pointer() {
         );
     }
 }
+
 #[test]
 fn blank_tab_band_capture_suppresses_release_without_fake_interaction() {
     let mut render = GuiFrameRenderState::new_without_device(

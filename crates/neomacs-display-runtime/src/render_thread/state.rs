@@ -896,11 +896,24 @@ impl Default for FpsCounter {
     }
 }
 
+/// What the pointer is over, as far as its shape goes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum PointerOver {
+    #[default]
+    Nothing,
+    Text,
+    /// Something that lights up under the pointer (`mouse-face`).
+    Clickable,
+    WindowEdge(PresentedResizeAxis),
+}
+
 /// One resolved native cursor policy, ordered from strongest to weakest by
 /// [`Self::resolve`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PointerCursorIntent {
     Default,
+    Text,
+    Clickable,
     PresentedWindowResize(PresentedResizeAxis),
     NativeFrameResize(winit::window::ResizeDirection),
 }
@@ -909,21 +922,34 @@ impl PointerCursorIntent {
     #[must_use]
     pub(super) const fn resolve(
         native_resize: Option<winit::window::ResizeDirection>,
-        presented_resize: Option<PresentedResizeAxis>,
+        over: PointerOver,
     ) -> Self {
         if let Some(direction) = native_resize {
-            Self::NativeFrameResize(direction)
-        } else if let Some(axis) = presented_resize {
-            Self::PresentedWindowResize(axis)
-        } else {
-            Self::Default
+            return Self::NativeFrameResize(direction);
         }
+        match over {
+            PointerOver::Nothing => Self::Default,
+            PointerOver::Text => Self::Text,
+            PointerOver::Clickable => Self::Clickable,
+            PointerOver::WindowEdge(axis) => Self::PresentedWindowResize(axis),
+        }
+    }
+
+    /// A press here begins to drag an edge. The shape stays until the release.
+    #[must_use]
+    pub(super) const fn drags_an_edge(self) -> bool {
+        matches!(
+            self,
+            Self::PresentedWindowResize(_) | Self::NativeFrameResize(_)
+        )
     }
 
     #[must_use]
     pub(super) fn icon(self) -> winit::cursor::CursorIcon {
         match self {
             Self::Default => winit::cursor::CursorIcon::Default,
+            Self::Text => winit::cursor::CursorIcon::Text,
+            Self::Clickable => winit::cursor::CursorIcon::Pointer,
             Self::PresentedWindowResize(axis) => match axis {
                 PresentedResizeAxis::Horizontal => winit::cursor::CursorIcon::EwResize,
                 PresentedResizeAxis::Vertical => winit::cursor::CursorIcon::NsResize,
@@ -942,6 +968,8 @@ pub(super) struct WindowChrome {
     pub(super) transparent_titlebar: Option<bool>,
     pub(super) resize_edge: Option<winit::window::ResizeDirection>,
     pub(super) cursor_intent: PointerCursorIntent,
+    /// An edge is being dragged with the pointer.
+    pub(super) cursor_held: bool,
     pub(super) title: String,
     pub(super) is_fullscreen: bool,
     pub(super) corner_radius: f32,
@@ -976,6 +1004,7 @@ impl Default for WindowChrome {
             transparent_titlebar: None,
             resize_edge: None,
             cursor_intent: PointerCursorIntent::Default,
+            cursor_held: false,
             title: String::from("neomacs"),
             is_fullscreen: false,
             corner_radius: 0.0,
