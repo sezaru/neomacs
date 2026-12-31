@@ -6832,9 +6832,9 @@ fn build_replacement(template: &str, md: &MatchData, source: &[u8]) -> Result<Ve
     let mut i = 0;
 
     while i < len {
-        if bytes[i] == b'\\' && i + 1 < len {
+        if bytes[i] == b'\\' {
             let (next, next_len) =
-                next_char_at(template, i + 1).expect("byte index must be char boundary");
+                next_char_at(template, i + 1).ok_or_else(|| INVALID_BACKSLASH_MSG.to_string())?;
             match next {
                 '&' => {
                     // Whole match

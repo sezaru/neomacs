@@ -46,6 +46,30 @@ fn buffer_replace_match_backref_does_not_copy_source_properties() {
 }
 
 #[test]
+fn replace_match_rejects_a_backslash_at_the_end_of_the_replacement() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let result = ev
+        .eval_str(
+            r#"(progn
+  (insert "foo bar")
+  (goto-char 1)
+  (re-search-forward "foo")
+  (list (condition-case nil (replace-match "a\\") (error 'error))
+        (condition-case nil (replace-match "a\\" t) (error 'error))
+        (progn (string-match "foo" "foo bar")
+               (condition-case nil (replace-match "a\\" nil nil "foo bar") (error 'error)))
+        (buffer-string)))"#,
+        )
+        .expect("the errors are handled");
+    let items = list_to_vec(&result).expect("expected list result");
+    for item in &items[..3] {
+        assert!(item.is_bare_symbol_named("error"), "got {item:?}");
+    }
+    assert_str(items[3], "foo bar");
+}
+
+#[test]
 fn the_end_of_a_partly_propertied_replacement_does_not_keep_the_old_properties() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::runtime_startup_context();

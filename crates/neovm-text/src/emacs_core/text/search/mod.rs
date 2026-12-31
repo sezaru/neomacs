@@ -440,7 +440,7 @@ fn build_replacement_lisp_string<'a>(
         }
 
         let Some((next, next_len)) = lisp_char_at_byte(newtext, pos) else {
-            continue;
+            return Err(INVALID_BACKSLASH_MSG.to_string());
         };
         let next_start = pos;
         pos += next_len;
