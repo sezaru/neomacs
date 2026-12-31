@@ -147,7 +147,11 @@ pub(super) fn file_error_symbol(kind: std::io::ErrorKind) -> &'static str {
 }
 
 pub(crate) fn signal_process_io(action: &str, target: Option<&str>, err: std::io::Error) -> Flow {
-    let mut data = vec![Value::string(action), Value::string(err.to_string())];
+    let reason = match err.raw_os_error() {
+        Some(_) => errno_message(crate::emacs_core::errno::Errno::from_io(&err).get()),
+        None => err.to_string(),
+    };
+    let mut data = vec![Value::string(action), Value::string(reason)];
     if let Some(target) = target {
         data.push(Value::string(target));
     }

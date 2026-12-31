@@ -933,7 +933,7 @@ fn run_configured_command(
         .stdout(outputs.stdout)
         .stderr(outputs.stderr)
         .spawn()
-        .map_err(|e| super::process::signal_process_io("Searching for program", None, e.into()))?;
+        .map_err(|e| super::process::signal_process_io("Doing vfork", None, e.into()))?;
     if destination.no_wait {
         std::thread::spawn(move || {
             let _ = child.wait();

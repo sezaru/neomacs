@@ -241,3 +241,26 @@ fn make_process_signals_for_a_missing_directory_like_gnu() {
         r#"OK (file-missing "Setting current directory" "No such file or directory" "/no/such/folder/")"#
     );
 }
+
+#[test]
+fn call_process_names_the_reason_when_the_program_cannot_run_like_gnu() {
+    let src = r##"(let* ((folder (file-name-as-directory (make-temp-file "programs" t)))
+       (failure (lambda (text)
+                  (let ((program (expand-file-name "program" folder)))
+                    (write-region text nil program nil 0)
+                    (set-file-modes program #o755)
+                    (condition-case err
+                        (call-process program)
+                      (error err))))))
+  (unwind-protect
+      (list (funcall failure "#!/no/such/interpreter\n")
+            (funcall failure "echo no interpreter\n"))
+    (delete-directory folder t)))"##;
+    assert_eq!(
+        eval(src),
+        concat!(
+            r#"OK ((file-missing "Doing vfork" "No such file or directory") "#,
+            r#"(file-error "Doing vfork" "Exec format error"))"#
+        )
+    );
+}
