@@ -5,13 +5,12 @@
 //! flow on the evaluator's handler stack.  The flow constructors and the
 //! `signal` primitive stay in the error layer; these wrappers sit above it.
 
+use neovm_value::error::signal_error_object;
 #[doc(hidden)]
 pub use neovm_value::error::{
     EvalResult, Flow, FlowKind, LispCondition, signal, signal_suppressed,
 };
-use neovm_value::errors::{
-    build_signal_flow, build_signal_flow_id, build_signal_flow_id_suppressed,
-};
+use neovm_value::errors::{build_signal_flow, build_signal_flow_id};
 use neovm_value::intern::intern;
 use neovm_value::value::Value;
 
@@ -22,10 +21,7 @@ fn build_peculiar_signal_flow(eval: &Context, error_object: Value) -> Flow {
     if !error_object.is_cons() {
         unreachable!("peculiar signal error object must be a cons");
     };
-    let pair_car = error_object.cons_car();
-    let pair_cdr = error_object.cons_cdr();
-    let error_symbol = pair_car;
-    let data = pair_cdr;
+    let error_symbol = error_object.cons_car();
 
     let Some(symbol_id) = error_symbol.as_symbol_id(symbol_mode) else {
         return signal(
@@ -45,7 +41,7 @@ fn build_peculiar_signal_flow(eval: &Context, error_object: Value) -> Flow {
         return signal_suppressed("error", vec![Value::string("Invalid error symbol")]);
     }
 
-    build_signal_flow_id_suppressed(symbol_id, data)
+    signal_error_object(symbol_id, error_object, true)
 }
 
 /// `(signal CONS)` with nil DATA: the cons *is* the whole error object,
@@ -56,7 +52,6 @@ fn build_peculiar_signal_flow(eval: &Context, error_object: Value) -> Flow {
 fn build_resignal_flow(eval: &Context, error_object: Value) -> Flow {
     let symbol_mode = eval.symbol_mode();
     let error_symbol = error_object.cons_car();
-    let data = error_object.cons_cdr();
 
     // `Fget (real_error_symbol, Qerror_conditions)` runs `CHECK_SYMBOL`, so a
     // non-symbol car signals `wrong-type-argument symbolp <car>`.
@@ -84,7 +79,7 @@ fn build_resignal_flow(eval: &Context, error_object: Value) -> Flow {
         );
     }
 
-    build_signal_flow_id(symbol_id, data)
+    signal_error_object(symbol_id, error_object, false)
 }
 
 /// Eval-aware `signal`, including GNU's "peculiar error" handling for
@@ -126,8 +121,9 @@ pub fn builtin_signal(eval: &mut Context, args: &[Value]) -> EvalResult {
     // Preserve the *identity* of the error symbol (GNU `Fsignal` passes the
     // actual symbol object to `signal_or_quit`).  An uninterned symbol given
     // `error-conditions' by `define-error' must keep its SymId so condition
-    // matching and `canonicalize_signal_symbol' read the right plist; building
-    // the flow from the symbol's name would re-intern to a different symbol.
+    // matching and the check for an undefined error symbol read the right
+    // plist; building the flow from the symbol's name would re-intern to a
+    // different symbol.
     let Some(symbol_id) = args[0].as_symbol_id(symbol_mode) else {
         return Err(signal(
             LispCondition::WrongTypeArgument,

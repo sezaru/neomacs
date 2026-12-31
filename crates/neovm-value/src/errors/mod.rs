@@ -701,14 +701,6 @@ pub fn build_signal_flow(symbol_name: &str, data: Value) -> Flow {
     signal_with_data(symbol_name, data)
 }
 
-/// Identity-preserving, signal-hook-suppressed variant of `build_signal_flow`.
-#[doc(hidden)]
-pub fn build_signal_flow_id_suppressed(symbol: SymId, data: Value) -> Flow {
-    use crate::error::signal_internal_id;
-    let normalized = list_to_vec(&data).unwrap_or_else(|| vec![data]);
-    signal_internal_id(symbol, normalized, Some(data), true)
-}
-
 /// Identity-preserving variant of `build_signal_flow`.
 #[doc(hidden)]
 pub fn build_signal_flow_id(symbol: SymId, data: Value) -> Flow {

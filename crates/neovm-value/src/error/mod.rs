@@ -66,6 +66,7 @@ pub enum EvalError {
 #[derive(Clone, Debug)]
 pub struct EvalSignalState {
     roots: InFlightRoots,
+    error_object: Option<Value>,
     delivery: SignalDelivery,
     selected_resume: Option<ResumeTarget>,
     search_complete: bool,
@@ -89,6 +90,7 @@ impl EvalError {
             symbol,
             data,
             raw_data,
+            error_object,
             delivery,
             selected_resume,
             search_complete,
@@ -102,6 +104,7 @@ impl EvalError {
             raw_data,
             pin: EvalSignalState {
                 roots: pin,
+                error_object,
                 delivery,
                 selected_resume,
                 search_complete,
@@ -156,6 +159,7 @@ pub fn flow_from_eval_error(err: EvalError) -> Flow {
         } => {
             let EvalSignalState {
                 roots,
+                error_object,
                 delivery,
                 selected_resume,
                 search_complete,
@@ -166,6 +170,7 @@ pub fn flow_from_eval_error(err: EvalError) -> Flow {
                 symbol,
                 data,
                 raw_data,
+                error_object,
                 delivery,
                 selected_resume,
                 search_complete,
@@ -317,6 +322,7 @@ impl Flow {
                 signal.symbol,
                 &signal.data,
                 signal.raw_data,
+                signal.error_object,
                 signal.delivery,
             )),
             FlowRef::Throw(throw) => out.extend(ThrowData::pinned_values(throw.tag, throw.value)),
@@ -553,6 +559,9 @@ pub struct SignalData {
     pub data: Vec<Value>,
     /// Original cdr payload when a signal uses non-list data.
     pub raw_data: Option<Value>,
+    /// The error object, once Lisp has seen it: every handler of a signal gets
+    /// the same object.
+    error_object: Option<Value>,
     delivery: SignalDelivery,
     selected_resume: Option<ResumeTarget>,
     search_complete: bool,
@@ -572,11 +581,13 @@ pub struct SignalData {
 
 impl SignalData {
     /// The values a signal pins in flight: the condition symbol (it may be
-    /// uninterned), the data, the raw data and a memory-exhaustion binding.
+    /// uninterned), the data, the raw data, the error object and a
+    /// memory-exhaustion binding.
     fn pinned_values(
         symbol: SymId,
         data: &[Value],
         raw_data: Option<Value>,
+        error_object: Option<Value>,
         delivery: SignalDelivery,
     ) -> impl Iterator<Item = Value> + '_ {
         let binding = match delivery {
@@ -586,6 +597,7 @@ impl SignalData {
         std::iter::once(Value::from_sym_id(symbol))
             .chain(data.iter().copied())
             .chain(raw_data)
+            .chain(error_object)
             .chain(binding)
     }
 }
@@ -617,11 +629,28 @@ impl SignalData {
         raw_data: Option<Value>,
         delivery: SignalDelivery,
     ) -> Self {
-        let pin = InFlightRoots::pin(Self::pinned_values(symbol, &data, raw_data, delivery));
+        Self::with_error_object(symbol, data, raw_data, None, delivery)
+    }
+
+    fn with_error_object(
+        symbol: SymId,
+        data: Vec<Value>,
+        raw_data: Option<Value>,
+        error_object: Option<Value>,
+        delivery: SignalDelivery,
+    ) -> Self {
+        let pin = InFlightRoots::pin(Self::pinned_values(
+            symbol,
+            &data,
+            raw_data,
+            error_object,
+            delivery,
+        ));
         Self {
             symbol,
             data,
             raw_data,
+            error_object,
             delivery,
             selected_resume: None,
             search_complete: false,
@@ -634,6 +663,22 @@ impl SignalData {
     #[doc(hidden)]
     pub fn delivery(&self) -> SignalDelivery {
         self.delivery
+    }
+
+    /// Give the handlers that follow OBJECT, the error object a handler got.
+    #[doc(hidden)]
+    pub fn keep_error_object(&mut self, object: Value) {
+        if self.error_object.is_some() {
+            return;
+        }
+        self.pin = InFlightRoots::pin(Self::pinned_values(
+            self.symbol,
+            &self.data,
+            self.raw_data,
+            Some(object),
+            self.delivery,
+        ));
+        self.error_object = Some(object);
     }
 
     /// Resolve the signal symbol name via the interner.
@@ -1245,6 +1290,25 @@ fn signal_with_data_internal(
     )
 }
 
+/// Signal the error object OBJECT, a `(SYMBOL . DATA)`, itself.
+#[doc(hidden)]
+pub fn signal_error_object(symbol: SymId, object: Value, suppress_signal_hook: bool) -> Flow {
+    let data = object.cons_cdr();
+    let normalized = crate::value::list_to_vec(&data).unwrap_or_else(|| vec![data]);
+    let delivery = if suppress_signal_hook {
+        SignalDelivery::HookSuppressed
+    } else {
+        SignalDelivery::Ordinary
+    };
+    Flow::signal_boxed(Box::new(SignalData::with_error_object(
+        symbol,
+        normalized,
+        Some(data),
+        Some(object),
+        delivery,
+    )))
+}
+
 /// Identity-preserving signal flow with a raw cdr payload.
 #[doc(hidden)]
 pub fn signal_with_data_id(symbol: SymId, data: Value) -> Flow {
@@ -1259,6 +1323,9 @@ pub fn make_signal_binding_value(sig: &SignalData) -> Value {
         SignalDelivery::MemoryExhausted(binding) => return binding.original(),
         SignalDelivery::Ordinary | SignalDelivery::HookSuppressed => {}
     }
+    if let Some(object) = sig.error_object {
+        return object;
+    }
     if let Some(raw) = &sig.raw_data {
         return Value::cons(Value::symbol(sig.symbol), *raw);
     }
@@ -1272,11 +1339,8 @@ pub fn signal_from_binding_value(value: Value) -> Option<Flow> {
     if !value.is_cons() {
         return None;
     };
-    let pair_car = value.cons_car();
-    let pair_cdr = value.cons_cdr();
-    let tail = pair_cdr;
-    let symbol_id = pair_car.as_bare_symbol_id()?;
-    Some(signal_with_data_id(symbol_id, tail))
+    let symbol_id = value.cons_car().as_bare_symbol_id()?;
+    Some(signal_error_object(symbol_id, value, false))
 }
 
 /// Deliver GNU alloc.c:4142's live memory-signal-data, keeping its original

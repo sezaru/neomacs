@@ -385,6 +385,7 @@ impl Context {
                         None => {
                             let obj = make_signal_binding_value(&sig);
                             self.push_specpdl_root(obj);
+                            sig.keep_error_object(obj);
                             cached_error_object = Some(obj);
                             obj
                         }

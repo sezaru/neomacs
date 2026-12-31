@@ -627,6 +627,9 @@ mod emacs_core_lisp_reader_tests_minibuffer_unwind_order_test_rs;
 #[path = "emacs_core/lisp/native/builtins/tests/compiled_exits_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_compiled_exits_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/error_object_identity_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_error_object_identity_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/native/builtins/tests/hook_walk_live_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_hook_walk_live_test_rs;
 #[cfg(test)]
