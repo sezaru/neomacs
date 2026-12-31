@@ -1308,6 +1308,12 @@ impl WgpuRenderer {
                                 data
                             }
                         };
+                        if rf.underline == UnderlineStyle::None
+                            && !rf.overline
+                            && !rf.strike_through
+                        {
+                            continue;
+                        }
                         let fg = &rf.fg;
                         let underline = &rf.underline;
                         let underline_color = &rf.underline_color;

@@ -2749,7 +2749,7 @@ impl WgpuRenderer {
         Ok((logical_w, logical_h, draw))
     }
 
-    fn face_has_rounded_box(faces: &FrameFaceMap, face_id: FaceId) -> bool {
+    pub(super) fn face_has_rounded_box(faces: &FrameFaceMap, face_id: FaceId) -> bool {
         faces
             .get(&face_id)
             .map(|f| f.box_corner_radius > 0)

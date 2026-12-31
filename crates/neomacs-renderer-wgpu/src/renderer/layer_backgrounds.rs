@@ -6,14 +6,64 @@
 // Option typing, so the literal-unwrap lint is allowed module-wide.
 #![allow(clippy::unnecessary_literal_unwrap)]
 
+use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::frame_glyphs::{FrameGlyph, MaterializedFaceData};
-use neomacs_display_protocol::types::{Color, FaceId};
+use neomacs_display_protocol::types::{Color, FaceId, Rect};
 
 use super::super::vertex::{RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use super::frame_pass::{BoxSpanSet, FrameParams, FramePassCtx, collect_frame_box_spans};
+use super::pointer_override::{FacePaint, clip_new_rect_vertices};
+
+/// The solid background of neighboring glyphs, drawn as one rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BackgroundRun {
+    rect: Rect,
+    clip: Option<Rect>,
+    color: Color,
+}
+
+impl BackgroundRun {
+    /// Glyph advances add up in floating point, so neighbors can miss each
+    /// other by a rounding error.
+    const MAX_GAP: f32 = 1.0 / 256.0;
+
+    fn new(paint: FacePaint, offset_y: f32, color: Color) -> Self {
+        let lowered = |rect: Rect| Rect {
+            y: rect.y + offset_y,
+            ..rect
+        };
+        Self {
+            rect: lowered(paint.domain()),
+            clip: paint.clip().map(lowered),
+            color,
+        }
+    }
+
+    /// Grow over NEXT if it carries on where this run ends.
+    fn absorb(&mut self, next: &Self) -> bool {
+        let follows = self.color == next.color
+            && self.clip == next.clip
+            && self.rect.y == next.rect.y
+            && self.rect.height == next.rect.height
+            && (next.rect.x - self.rect.right()).abs() < Self::MAX_GAP;
+        if follows {
+            self.rect.width = next.rect.right() - self.rect.x;
+        }
+        follows
+    }
+}
 
 impl WgpuRenderer {
+    fn add_background_run(&self, vertices: &mut Vec<RectVertex>, run: Option<BackgroundRun>) {
+        let Some(BackgroundRun { rect, clip, color }) = run else {
+            return;
+        };
+        let start = vertices.len();
+        self.add_rect(vertices, rect.x, rect.y, rect.width, rect.height, &color);
+        clip_new_rect_vertices(vertices, start, clip.as_ref());
+    }
+
     /// Merge adjacent boxed glyphs into spans.
     pub(super) fn collect_box_spans(&self, params: &FrameParams<'_>) -> BoxSpanSet {
         BoxSpanSet {
@@ -168,7 +218,8 @@ impl WgpuRenderer {
             }
         }
         // Non-overlay char backgrounds (skip boxed chars — they get rounded bg instead)
-        let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
+        let mut run_face_cache: Option<(FaceId, MaterializedFaceData, Option<&Face>, bool)> = None;
+        let mut run: Option<BackgroundRun> = None;
         for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
             if let FrameGlyph::Char {
                 x,
@@ -198,16 +249,29 @@ impl WgpuRenderer {
                     // The per-glyph background used to be inlined as
                     // `Some(face.background)` by materialization, so resolving
                     // it from the face reproduces that value exactly.
-                    let rf = match bg_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
+                    let (rf, face, plain) = match run_face_cache {
+                        Some((id, data, face, plain)) if id == face_id => (data, face, plain),
                         _ => {
                             let data = frame_glyphs.resolved_face(face_id);
-                            bg_face_cache = Some((face_id, data));
-                            data
+                            let face = faces.get(&face_id);
+                            let plain = !Self::face_has_rounded_box(faces, face_id)
+                                && face.is_none_or(|face| {
+                                    face.background_gradient.is_none() && face.stipple.is_none()
+                                });
+                            run_face_cache = Some((face_id, data, face, plain));
+                            (data, face, plain)
                         }
                     };
+                    if plain {
+                        let next = BackgroundRun::new(paint, paint_offset_y, rf.bg);
+                        if !run.as_mut().is_some_and(|run| run.absorb(&next)) {
+                            self.add_background_run(&mut non_overlay_rect_vertices, run);
+                            run = Some(next);
+                        }
+                        continue;
+                    }
+                    self.add_background_run(&mut non_overlay_rect_vertices, run.take());
                     let bg: Option<Color> = Some(rf.bg);
-                    let face = faces.get(&face_id);
                     let has_gradient = face
                         .and_then(|resolved| resolved.background_gradient.as_deref())
                         .is_some();
@@ -256,6 +320,7 @@ impl WgpuRenderer {
                 }
             }
         }
+        self.add_background_run(&mut non_overlay_rect_vertices, run);
 
         // Non-overlay image backgrounds: the image texture covers only its
         // margin-inset content rect, so the face background for the full GNU
@@ -263,6 +328,7 @@ impl WgpuRenderer {
         // Without it a masked/transparent image (telega's reply icon) shows
         // the window background through its slot instead of the face
         // background GNU paints behind the glyph.
+        let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
         for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
             if let FrameGlyph::Image {
                 face_id,
@@ -843,3 +909,7 @@ impl WgpuRenderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layer_backgrounds/tests/background_run_test.rs"]
+mod tests;
