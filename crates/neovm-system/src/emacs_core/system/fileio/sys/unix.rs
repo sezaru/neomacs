@@ -167,6 +167,25 @@ pub(in super::super) fn metadata_nlinks(meta: &fs::Metadata) -> u64 {
     meta.nlink()
 }
 
+pub(in super::super) fn is_same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    (left.dev(), left.ino()) == (right.dev(), right.ino())
+}
+
+/// Close FILE and report what dropping it would hide.
+pub(in super::super) fn close_file(file: fs::File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    // SAFETY: the descriptor belongs to nobody else any more.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // The descriptor is closed all the same.
+        Some(libc::EINTR | libc::EINPROGRESS) => Ok(()),
+        _ => Err(error),
+    }
+}
+
 pub(in super::super) fn file_readable(path: &Path) -> bool {
     let Ok(c_path) = path_to_cstring(path) else {
         return false;

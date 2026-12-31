@@ -92,6 +92,15 @@ pub(in super::super) fn metadata_permission_bits(meta: &fs::Metadata) -> u32 {
     metadata_modes(meta)
 }
 
+pub(in super::super) fn is_same_file(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
+    true
+}
+
+pub(in super::super) fn close_file(file: fs::File) -> io::Result<()> {
+    drop(file);
+    Ok(())
+}
+
 pub(in super::super) fn metadata_nlinks(_meta: &fs::Metadata) -> u64 {
     1
 }

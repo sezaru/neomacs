@@ -438,10 +438,8 @@ fn file_attribute_error(
 
 /// Write CONTENT to FILENAME, optionally appending.
 ///
-/// Test-support adapter over the production opening/writing core
-/// [`write_bytes_to_file_with_mode`] that `write-region` uses (`write_region`
-/// calls it with its encoded bytes); the helper only skips the coding step,
-/// so it is not a parallel writer implementation (B15-1).
+/// Test-support adapter over [`open_output_file`], which `write-region` uses
+/// too; the helper only skips the coding step (B15-1).
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_string_to_file(content: &str, filename: &str, append: bool) -> std::io::Result<()> {
     let mode = if append {
@@ -449,14 +447,9 @@ pub fn write_string_to_file(content: &str, filename: &str, append: bool) -> std:
     } else {
         FileWriteMode::Truncate
     };
-    let file = write_bytes_to_file_with_mode(
-        content.as_bytes(),
-        Path::new(filename),
-        mode,
-        DEFAULT_FILE_CREATION_MODE,
-    )?;
-    drop(file);
-    Ok(())
+    open_output_file(Path::new(filename), mode, DEFAULT_FILE_CREATION_MODE)
+        .map_err(|(_, error)| error)?
+        .write_all(content.as_bytes())
 }
 
 #[derive(Clone, Copy)]
@@ -555,21 +548,19 @@ impl WriteRegionCompletion {
 /// src/fileio.c:5645).  The process umask still applies.
 const DEFAULT_FILE_CREATION_MODE: u32 = 0o666;
 
-/// Write raw bytes to a file, returning the open `File` handle so the caller
-/// can optionally `sync_all()` before the handle is dropped.
+/// Open the file that `write-region` writes and go to the place where the text
+/// starts.  An error comes with the action that Emacs names in its message.
 ///
 /// CREATION_MODE is the permission argument of open(2): the umask masks it,
 /// and it only matters when this write creates the file, since an existing
 /// file keeps its modes.  GNU's MS-DOS/Windows build ignores the computed
 /// bits (`mode = S_IREAD | S_IWRITE`, src/fileio.c:5642-5646), which is the
 /// platform default there.
-
-fn write_bytes_to_file_with_mode(
-    content: &[u8],
+fn open_output_file(
     filename: &Path,
     mode: FileWriteMode,
     creation_mode: u32,
-) -> std::io::Result<fs::File> {
+) -> Result<fs::File, (&'static str, std::io::Error)> {
     let mut options = fs::OpenOptions::new();
     options.write(true);
     sys::apply_open_creation_mode(&mut options, creation_mode);
@@ -592,12 +583,74 @@ fn write_bytes_to_file_with_mode(
         clippy::disallowed_methods,
         reason = "GNU file or process primitive: writes, copies, or moves the user-named destination with GNU semantics; not the artifact seam."
     )]
-    let mut file = options.open(filename)?;
+    let mut file = options
+        .open(filename)
+        .map_err(|error| ("Opening output file", error))?;
     if let FileWriteMode::Seek(offset) | FileWriteMode::Excl(offset @ 1..) = mode {
-        file.seek(SeekFrom::Start(offset))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| ("Setting file position", error))?;
     }
-    file.write_all(content)?;
     Ok(file)
+}
+
+/// A file that `write-region` opened and is done with.
+struct WrittenFile {
+    /// The time stamp and size that a buffer visiting the file remembers.
+    state: Option<(VisitedFileModtime, i64)>,
+    /// What went wrong first after the file was opened.
+    failure: Option<std::io::Error>,
+}
+
+fn visited_file_state(metadata: &fs::Metadata) -> Option<(VisitedFileModtime, i64)> {
+    let timestamp = UnixTimestamp::try_from(metadata.modified().ok()?).ok()?;
+    let time = VisitedFileModtime::Known {
+        sec: timestamp.seconds(),
+        nsec: timestamp.nanoseconds() as i32,
+    };
+    Some((time, metadata.len() as i64))
+}
+
+/// Put the text in FILE on disk if SYNC is true, and close it.  FAILURE is an
+/// error that writing the text had.
+fn finish_output_file(
+    file: fs::File,
+    path: &Path,
+    sync: bool,
+    visiting: bool,
+    mut failure: Option<std::io::Error>,
+) -> WrittenFile {
+    if sync
+        && let Err(error) = file.sync_all()
+        // Some file systems and devices cannot do it.
+        && error.raw_os_error() != Some(libc::EINVAL)
+    {
+        failure.get_or_insert(error);
+    }
+    let mut state = None;
+    let mut opened = None;
+    if visiting {
+        match file.metadata() {
+            Ok(metadata) => {
+                state = visited_file_state(&metadata);
+                opened = Some(metadata);
+            }
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    // A network file system may report only here that the text did not fit.
+    if let Err(error) = sys::close_file(file) {
+        failure.get_or_insert(error);
+    }
+    // Some file systems set the time of a change only when the file is closed.
+    if let Some(opened) = opened
+        && let Ok(closed) = fs::metadata(path)
+        && sys::is_same_file(&opened, &closed)
+    {
+        state = visited_file_state(&closed);
+    }
+    WrittenFile { state, failure }
 }
 
 // ===========================================================================
@@ -5470,11 +5523,56 @@ impl WriteRegionSource {
 
 struct PreparedWriteRegion {
     source: WriteRegionSource,
+    /// Whether this writes a buffer from end to end.
+    whole_buffer: bool,
+    annotations: WriteAnnotationStream,
     original_buffer: BufferId,
     annotation_buffers: Vec<BufferId>,
 }
 
 impl PreparedWriteRegion {
+    /// Take in what was typed or arrived while a question about the coding
+    /// system or the lock was open: the buffer counts as saved afterwards.
+    fn follow_edits(&mut self, buffers: &neovm_edit::buffer::BufferManager) -> Result<(), Flow> {
+        if self.whole_buffer {
+            self.source =
+                WriteRegionSource::whole_accessible_buffer(buffers, self.source.coding_buffer())?;
+        }
+        Ok(())
+    }
+
+    fn text(&self, buffers: &neovm_edit::buffer::BufferManager) -> Result<LispString, Flow> {
+        self.source.apply_annotations(buffers, &self.annotations)
+    }
+
+    /// The part of a buffer that this writes with nothing in between, where no
+    /// byte stands for a raw one.
+    fn unmixed_buffer_text(
+        &self,
+        buffers: &neovm_edit::buffer::BufferManager,
+    ) -> Option<(BufferId, EmacsByteRange)> {
+        let WriteRegionSource::BufferRegion { buffer, start, end } = &self.source else {
+            return None;
+        };
+        if !self.annotations.entries.is_empty() {
+            return None;
+        }
+        let text = buffers.get(*buffer)?;
+        let range = EmacsByteRange::new(
+            text.lisp_pos_to_accessible_emacs_byte_pos(*start),
+            text.lisp_pos_to_accessible_emacs_byte_pos(*end),
+        );
+        text.try_for_each_emacs_byte_range_chunk(range, |chunk| {
+            if neovm_text::encoding::internal_text_has_raw_bytes(chunk) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
+        .ok()?;
+        Some((*buffer, range))
+    }
+
     fn run_post_annotation_functions(
         &self,
         eval: &mut neovm_eval::emacs_core::eval::Context,
@@ -5551,18 +5649,19 @@ fn prepare_write_region(
     original_buffer: BufferId,
     start: Value,
     end: Value,
-) -> Result<(PreparedWriteRegion, LispString), Flow> {
+) -> Result<PreparedWriteRegion, Flow> {
     let mut annotation_buffers = vec![original_buffer];
     if let Some(content) = start.as_lisp_string().cloned() {
-        let prepared = PreparedWriteRegion {
+        return Ok(PreparedWriteRegion {
             source: WriteRegionSource::Literal {
-                content: content.clone(),
+                content,
                 coding_buffer: original_buffer,
             },
+            whole_buffer: false,
+            annotations: WriteAnnotationStream::default(),
             original_buffer,
             annotation_buffers,
-        };
-        return Ok((prepared, content));
+        });
     }
 
     // Preserve the caller's original explicit range. build_annotations has
@@ -5672,24 +5771,20 @@ fn prepare_write_region(
     // build_annotations has returned: final buffer identity and ORIGINAL
     // START=nil decide whether to read the current accessible bounds.
     // Use that same late origin for annotation offsets and coding bounds.
-    let materialized = (|| -> Result<(WriteRegionSource, LispString), Flow> {
-        let final_buffer = current_buffer_id_or_error(&eval.edit.buffers)?;
-        let source = if final_buffer != original_buffer || start.is_nil() {
-            WriteRegionSource::whole_accessible_buffer(&eval.edit.buffers, final_buffer)?
-        } else {
-            original_source
-        };
-        let content = source.apply_annotations(&eval.edit.buffers, &annotations)?;
-        Ok((source, content))
-    })();
-    let (source, content) = materialized?;
-
-    let prepared = PreparedWriteRegion {
+    let final_buffer = current_buffer_id_or_error(&eval.edit.buffers)?;
+    let whole_buffer = final_buffer != original_buffer || start.is_nil();
+    let source = if whole_buffer {
+        WriteRegionSource::whole_accessible_buffer(&eval.edit.buffers, final_buffer)?
+    } else {
+        original_source
+    };
+    Ok(PreparedWriteRegion {
         source,
+        whole_buffer,
+        annotations,
         original_buffer,
         annotation_buffers,
-    };
-    Ok((prepared, content))
+    })
 }
 
 type DecodedFileContents = neovm_text::encoding::DecodedFileBytes;
@@ -7594,17 +7689,12 @@ fn write_region_without_handler(
     // GNU builds annotations before coding-system selection and before opening
     // the destination (`src/fileio.c:5596-5627`).  The resulting plan owns the
     // exact source choice and already-interspersed character stream.
-    let (prepared, content) = prepare_write_region(
+    let mut prepared = prepare_write_region(
         eval,
         current_id,
         args[0],
         args.get(1).copied().unwrap_or(Value::NIL),
     )?;
-    // A coding selector can remove the original buffer/annotation string's
-    // properties and collect, so the snapshot is rooted in its own right.
-    let nothing_to_write = content.is_empty();
-    let content = Value::heap_string(content);
-    eval.push_specpdl_root(content);
 
     // GNU `Fwrite_region` runs the chosen coding system through
     // `Fcheck_coding_system`; an explicit but unknown `coding-system-for-write`
@@ -7636,14 +7726,6 @@ fn write_region_without_handler(
         coding_to,
         filename,
     )?;
-    let encoded =
-        neovm_text::encoding::encode_file_region_in_context(eval, content, coding_system)?;
-    // GNU encodes nothing for an empty text, so it has no byte order mark.
-    let bytes: &[u8] = if nothing_to_write {
-        &[]
-    } else {
-        encoded.bytes()
-    };
 
     // GNU `write_region' locks LOCKNAME after coding-system selection and
     // keeps that lock scoped to the native open/write/close operation.  The
@@ -7656,61 +7738,68 @@ fn write_region_without_handler(
         true
     };
 
-    // --- Write encoded bytes and handle fsync ---
-    let write_result = (|| {
-        #[cfg(unix)]
-        let to_fifo = interruptible::write_fifo(eval, &resolved_path, bytes)?;
-        #[cfg(not(unix))]
-        let to_fifo = None;
-        let file = to_fifo
-            .unwrap_or_else(|| {
-                write_bytes_to_file_with_mode(
-                    bytes,
-                    &resolved_path,
-                    append_mode,
-                    native_write_creation_mode(eval),
-                )
-            })
-            .map_err(|err| {
-                // GNU `Fwrite_region` reports *any* open failure via
-                // `report_file_errno ("Opening output file", filename, open_errno)`
-                // (fileio.c:5656) — the action is always "Opening output file",
-                // never "Writing to" (which GNU reserves for `a_write` errors).
-                // `get_file_errno_data` then handles errno specially: a MUSTBENEW
-                // =`excl` collision is EEXIST -> `(file-already-exists "File exists"
-                // FILENAME)` (action omitted), ENOENT -> `file-missing`, etc.
-                signal_file_action_error_value(err, "Opening output file", filename)
-            })?;
-
-        // fsync after write unless write-region-inhibit-fsync is non-nil.
-        let inhibit_fsync = eval
+    let sync = !native_auto_save_active(eval)
+        && !eval
             .visible_variable_value_or_nil("write-region-inhibit-fsync")
             .is_truthy();
-        if !native_auto_save_active(eval) && !inhibit_fsync {
-            file.sync_all()
-                .map_err(|err| signal_file_action_error_value(err, "Writing to", filename))?;
-        }
-        drop(file);
-
-        let visiting_modtime = if visit.visited_file().is_some() {
-            let meta = std::fs::metadata(&resolved_path)
-                .map_err(|err| signal_file_action_error_value(err, "Writing to", filename))?;
-            let mtime = meta
-                .modified()
-                .map_err(|err| signal_file_action_error_value(err, "Writing to", filename))?;
-            let timestamp =
-                UnixTimestamp::try_from(mtime).map_err(|TimestampError::OutOfRange| {
-                    crate::emacs_core::timefns::time_error_overflow()
-                })?;
-            Some((
-                timestamp.seconds(),
-                timestamp.nanoseconds() as i32,
-                meta.len() as i64,
-            ))
+    let visiting = visit.visited_file().is_some();
+    let write_result = (|| {
+        prepared.follow_edits(&eval.edit.buffers)?;
+        let verbatim = if !writes_to_fifo(&resolved_path)
+            && neovm_text::encoding::encoding_copies_internal_text(eval, coding_system)
+        {
+            prepared.unmixed_buffer_text(&eval.edit.buffers)
         } else {
             None
         };
-        Ok::<_, Flow>(visiting_modtime)
+        let (bytes, used_coding) = if verbatim.is_some() {
+            (Vec::new(), coding_system.symbol())
+        } else {
+            let text = prepared.text(&eval.edit.buffers)?;
+            let nothing_to_write = text.is_empty();
+            let text = Value::heap_string(text);
+            eval.push_specpdl_root(text);
+            let encoded =
+                neovm_text::encoding::encode_file_region_in_context(eval, text, coding_system)?;
+            let used = encoded.coding_system();
+            // GNU encodes nothing for an empty text, so it has no byte order mark.
+            let bytes = if nothing_to_write {
+                Vec::new()
+            } else {
+                encoded.into_bytes()
+            };
+            (bytes, used)
+        };
+
+        #[cfg(unix)]
+        let to_fifo = interruptible::write_fifo(eval, &resolved_path, &bytes)?;
+        #[cfg(not(unix))]
+        let to_fifo: Option<Result<(fs::File, Option<std::io::Error>), std::io::Error>> = None;
+        let written = match to_fifo {
+            Some(written) => written.map_err(|error| ("Opening output file", error)),
+            None => open_output_file(
+                &resolved_path,
+                append_mode,
+                native_write_creation_mode(eval),
+            )
+            .map(|mut file| {
+                let result = match verbatim {
+                    Some((buffer, range)) => {
+                        eval.edit.buffers.get(buffer).map_or(Ok(()), |buffer| {
+                            buffer.try_for_each_emacs_byte_range_chunk(range, |chunk| {
+                                file.write_all(chunk)
+                            })
+                        })
+                    }
+                    None => file.write_all(&bytes),
+                };
+                (file, result.err())
+            }),
+        };
+        let (file, failure) = written
+            .map_err(|(action, error)| signal_file_action_error_value(error, action, filename))?;
+        let written = finish_output_file(file, &resolved_path, sync, visiting, failure);
+        Ok::<_, Flow>((written, used_coding))
     })();
 
     // GNU runs the post-annotation callback after the native write and before
@@ -7731,12 +7820,27 @@ fn write_region_without_handler(
     } else {
         Ok(Value::NIL)
     };
-    let visiting_modtime = match (write_result, post_annotation_result, unlock_result) {
+    let (written, used_coding) = match (write_result, post_annotation_result, unlock_result) {
         (Err(write_error), _, _) => return Err(write_error),
         (Ok(_), Err(annotation_error), _) => return Err(annotation_error),
         (Ok(_), Ok(_), Err(unlock_error)) => return Err(unlock_error),
-        (Ok(visiting_modtime), Ok(_), Ok(_)) => visiting_modtime,
+        (Ok(written), Ok(_), Ok(_)) => written,
     };
+    // This comes before the report of an error, so that saving again does not
+    // take what is on disk for somebody else's text.
+    if let Some((time, size)) = written.state
+        && let Some(buffer) = eval.edit.buffers.get_mut(current_id)
+    {
+        buffer.set_visited_file_modtime(time);
+        buffer.set_modtime_size(Some(size));
+    }
+    if let Some(error) = written.failure {
+        return Err(signal_file_action_error_value(
+            error,
+            "Write error",
+            filename,
+        ));
+    }
 
     // GNU5836 reads the flag AFTER annotation/cleanup callbacks.
     let auto_saving_into_visited_file =
@@ -7750,12 +7854,6 @@ fn write_region_without_handler(
         eval.request_mode_line_update(
             neovm_eval::emacs_core::eval::ModeLineUpdateTarget::AllBuffers,
         );
-        if let Some((sec, nsec, size)) = visiting_modtime
-            && let Some(buf) = eval.edit.buffers.get_mut(current_id)
-        {
-            buf.set_visited_file_modtime(VisitedFileModtime::Known { sec, nsec });
-            buf.set_modtime_size(Some(size));
-        }
     }
 
     if auto_saving_into_visited_file
@@ -7770,10 +7868,7 @@ fn write_region_without_handler(
         super::filelock::unlock_file(eval, lock_name)?;
     }
 
-    eval.set_variable(
-        "last-coding-system-used",
-        Value::symbol(encoded.coding_system()),
-    );
+    eval.set_variable("last-coding-system-used", Value::from_sym_id(used_coding));
     if !native_auto_save_active(eval) && visit.reports_completion() && !eval.noninteractive() {
         let completion =
             WriteRegionCompletion::from_append_argument(args.get(3).copied().unwrap_or(Value::NIL));
@@ -7805,6 +7900,13 @@ fn native_auto_save_active(eval: &Context) -> bool {
         eval.auto_save_native_write_policy(),
         AutoSaveNativeWritePolicy::Active { .. }
     )
+}
+
+fn writes_to_fifo(path: &Path) -> bool {
+    #[cfg(unix)]
+    return interruptible::is_fifo(path);
+    #[cfg(not(unix))]
+    return false;
 }
 
 fn native_write_creation_mode(eval: &Context) -> u32 {

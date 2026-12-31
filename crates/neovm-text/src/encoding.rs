@@ -8807,6 +8807,34 @@ pub fn encode_file_region_in_context<H: TextHost>(
     encode_external_text_with_boundary(ctx, text, coding, ExternalEncodingBoundary::FileRegion)
 }
 
+/// Whether encoding with CODING yields the bytes that text has in memory, as
+/// long as [`internal_text_has_raw_bytes`] is false for them.
+#[doc(hidden)]
+pub fn encoding_copies_internal_text<H: TextHost>(ctx: &H, coding: RuntimeCodingSystem) -> bool {
+    let Some(view) = ctx.coding_systems().registered_coding(coding) else {
+        return false;
+    };
+    let attrs = view.attrs();
+    attrs.coding_type == intern("utf-8")
+        && attrs.bom() == CodecBom::Without
+        && matches!(
+            runtime_coding_eol(ctx.coding_systems(), coding),
+            EolType::Unix
+        )
+        && coding_conversion_hook(ctx, coding, true).is_none()
+        && crate::emacs_core::coding::ResolvedTranslationTables::resolve_registered(
+            ctx, coding, true,
+        )
+        .is_empty()
+}
+
+/// Whether TEXT, as buffers and strings have it in memory, may have bytes that
+/// are no characters.
+#[doc(hidden)]
+pub fn internal_text_has_raw_bytes(text: &[u8]) -> bool {
+    memchr::memchr2(0xc0, 0xc1, text).is_some()
+}
+
 /// A file decode result whose coding-system selection remains an interned
 /// protocol value until the file-I/O boundary needs its Lisp name.
 #[doc(hidden)]

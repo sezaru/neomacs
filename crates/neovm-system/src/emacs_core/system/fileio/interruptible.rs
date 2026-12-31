@@ -103,7 +103,7 @@ pub(super) fn read_to_end(
     Ok(Ok(()))
 }
 
-fn is_fifo(path: &Path) -> bool {
+pub(super) fn is_fifo(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_fifo())
 }
 
@@ -130,12 +130,13 @@ pub(super) fn open_for_reading(eval: &mut Context, path: &Path) -> Result<io::Re
 }
 
 /// Write CONTENTS to PATH if that is a FIFO, waiting for a reader and for room
-/// in the pipe; otherwise `None`.
+/// in the pipe; otherwise `None`.  An opened FIFO comes with the error that
+/// writing had.
 pub(super) fn write_fifo(
     eval: &mut Context,
     path: &Path,
     contents: &[u8],
-) -> Result<Option<io::Result<File>>, Flow> {
+) -> Result<Option<io::Result<(File, Option<io::Error>)>>, Flow> {
     use std::io::Write;
 
     if !is_fifo(path) {
@@ -164,11 +165,11 @@ pub(super) fn write_fifo(
             (&file).write(&contents[written..])
         })? {
             Some(Ok(count)) => written += count,
-            Some(Err(error)) => return Ok(Some(Err(error))),
+            Some(Err(error)) => return Ok(Some(Ok((file, Some(error))))),
             None => {}
         }
     }
-    Ok(Some(Ok(file)))
+    Ok(Some(Ok((file, None))))
 }
 
 /// Input that was read together with an earlier line.

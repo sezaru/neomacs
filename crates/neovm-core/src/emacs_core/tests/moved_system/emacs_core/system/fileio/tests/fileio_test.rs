@@ -10938,3 +10938,120 @@ fn write_region_visiting_marks_all_mode_lines_only_on_native_visiting_write() {
         "file-name-handler write-region with visit=t must not raise global update_mode_lines (GNU src/fileio.c:5572-5579)"
     );
 }
+
+#[test]
+fn an_auto_save_file_is_read_with_the_coding_that_wrote_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let form = format!(
+        r##"(let ((default-directory {dir:?}) result)
+             (dolist (text '("aé日\n" "x\200\377y\r\n" "") (nreverse result))
+               (with-temp-buffer
+                 (insert text)
+                 (setq buffer-auto-save-file-name (expand-file-name "#a#"))
+                 (set-buffer-modified-p t)
+                 (do-auto-save t t)
+                 (set-buffer-modified-p nil)
+                 (erase-buffer)
+                 (let ((coding-system-for-read 'auto-save-coding))
+                   (insert-file-contents "#a#"))
+                 (push (list (equal (buffer-string) (string-to-multibyte text)) last-coding-system-used) result))
+               (delete-file "#a#")))"##,
+        dir = format!("{}/", dir.path().display()),
+    );
+    let read = "(t utf-8-emacs-unix)";
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(&form),
+        format!("OK ({read} {read} {read})")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_region_reports_what_failed_after_opening() {
+    let error = |form: &str| {
+        crate::test_utils::runtime_startup_eval_one(&format!(
+            "(let ((write-region-inhibit-fsync nil)) (condition-case e {form} (error e)))"
+        ))
+    };
+    // fsync(2) does not work there, which is no error.
+    assert_eq!(
+        error(r#"(write-region "x" nil "/dev/null" nil 'quiet)"#),
+        "OK nil"
+    );
+    assert_eq!(
+        error(r#"(write-region "x" nil "/dev/full" nil 'quiet)"#),
+        r#"OK (file-error "Write error" "No space left on device" "/dev/full")"#
+    );
+    assert_eq!(
+        error(
+            r#"(with-temp-buffer
+                 (insert "abc")
+                 (condition-case nil (write-region nil nil "/dev/full" nil t) (error nil))
+                 (list (buffer-modified-p) buffer-file-name (consp (visited-file-modtime))
+                       (verify-visited-file-modtime (current-buffer))))"#
+        ),
+        "OK (t nil t t)"
+    );
+}
+
+#[test]
+fn write_region_copies_a_text_or_encodes_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let form = format!(
+        r#"(let ((default-directory {dir:?}) result)
+             (dolist (text (list "aé日\nb" "x\200\377y\n" (string-to-unibyte "\303\251\300\201\377\n")))
+               (dolist (coding '(utf-8-unix utf-8-emacs-unix utf-8 utf-8-with-signature-unix))
+                 (with-temp-buffer
+                   (set-buffer-multibyte (multibyte-string-p text))
+                   (insert text)
+                   (goto-char 3)
+                   (insert "|")
+                   (delete-char -1)
+                   (let ((coding-system-for-write coding))
+                     (write-region 2 (point-max) "f" nil 'quiet))
+                   (let ((used last-coding-system-used))
+                     (set-buffer-multibyte nil)
+                     (erase-buffer)
+                     (let ((coding-system-for-read 'no-conversion))
+                       (insert-file-contents "f"))
+                     (push (cons used (append (buffer-string) nil)) result)))))
+             (nreverse result))"#,
+        dir = format!("{}/", dir.path().display()),
+    );
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(&form),
+        "OK ((utf-8-unix 195 169 230 151 165 10 98) \
+         (utf-8-emacs-unix 195 169 230 151 165 10 98) \
+         (utf-8-unix 195 169 230 151 165 10 98) \
+         (utf-8-with-signature-unix 239 187 191 195 169 230 151 165 10 98) \
+         (utf-8-unix 128 255 121 10) (utf-8-emacs-unix 128 255 121 10) (utf-8-unix 128 255 121 10) \
+         (utf-8-with-signature-unix 239 187 191 128 255 121 10) \
+         (utf-8-unix 169 129 255 10) (utf-8-emacs-unix 169 129 255 10) (utf-8-unix 169 129 255 10) \
+         (utf-8-with-signature-unix 239 187 191 169 129 255 10))"
+    );
+}
+
+/// Emacs writes "abc" here, and then takes the buffer for saved.
+#[cfg(unix)]
+#[test]
+fn text_that_arrives_while_a_save_asks_about_the_lock_is_saved_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::os::unix::fs::symlink("someone@elsewhere.1234:5", dir.path().join(".#f"))
+        .expect("lock of somebody else");
+    let form = format!(
+        r#"(let ((default-directory {dir:?}) (create-lockfiles t))
+             (defalias 'ask-user-about-lock
+               (lambda (&rest _) (goto-char (point-max)) (insert "λ") t))
+             (with-temp-buffer
+               (insert "abc")
+               (write-region nil nil "f" nil t)
+               (prog1 (list (buffer-modified-p)
+                            (with-temp-buffer (insert-file-contents "f") (buffer-string)))
+                 (set-buffer-modified-p nil))))"#,
+        dir = format!("{}/", dir.path().display()),
+    );
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(&form),
+        "OK (nil \"abcλ\")"
+    );
+}
