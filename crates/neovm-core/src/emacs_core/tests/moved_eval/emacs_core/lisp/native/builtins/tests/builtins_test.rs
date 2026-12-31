@@ -4685,6 +4685,25 @@ fn split_window_internal_validates_core_argument_types() {
 }
 
 #[test]
+fn char_equal_folds_letters_that_are_each_others_case() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    for (left, right, equal) in [
+        ('@', '`', false),
+        ('[', '{', false),
+        ('1', '2', false),
+        ('\u{c9}', '\u{e9}', true),
+        ('\u{df}', '\u{1e9e}', true),
+        ('K', '\u{212a}', false),
+        ('\u{3a3}', '\u{3c2}', false),
+    ] {
+        let args = [Value::fixnum(left as i64), Value::fixnum(right as i64)];
+        let found = builtin_char_equal(&mut eval, &args).unwrap();
+        assert_eq!(found.is_truthy(), equal, "{left} {right}");
+    }
+}
+
+#[test]
 fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
@@ -4703,20 +4722,6 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
     );
     eval.obarray_mut()
         .set_symbol_value("case-fold-search", Value::T);
-    let mut full = crate::test_utils::runtime_startup_context();
-    for (left, right, equal) in [
-        ('@', '`', false),
-        ('[', '{', false),
-        ('1', '2', false),
-        ('\u{c9}', '\u{e9}', true),
-        ('\u{df}', '\u{1e9e}', true),
-        ('K', '\u{212a}', false),
-        ('\u{3a3}', '\u{3c2}', false),
-    ] {
-        let args = [Value::fixnum(left as i64), Value::fixnum(right as i64)];
-        let found = builtin_char_equal(&mut full, &args).unwrap();
-        assert_eq!(found.is_truthy(), equal, "{left} {right}");
-    }
 
     let char_type = builtin_char_equal(&mut eval, &[Value::fixnum(1), Value::string("a")])
         .expect_err("char-equal should reject non-character args");
