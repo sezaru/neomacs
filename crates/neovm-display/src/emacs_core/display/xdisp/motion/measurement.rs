@@ -170,6 +170,19 @@ pub(super) fn default_line_height_px(eval: &Context, frame: FrameId) -> u64 {
         .map_or(16, |h| h.round().clamp(1.0, i32::MAX as f32) as u64)
 }
 
+/// The line that scroll margins and pages are counted in: the default one with
+/// the `line-spacing` of `buffer`.
+pub(super) fn spaced_line_height_px(eval: &Context, frame: FrameId, buffer: BufferId) -> i64 {
+    let Some(frame) = eval.frame_manager().get(frame) else {
+        return default_line_height_px(eval, frame) as i64;
+    };
+    let spacing = eval.variables().value_in_buffer(
+        eval.edit.buffers.get(buffer),
+        neovm_value::intern::WellKnown::LineSpacing.id(),
+    );
+    crate::window::default_line_pixel_height(spacing, frame)
+}
+
 /// Backtrack from `origin` by enough source lines to cover `delta_px` pixels,
 /// bounding line retreat by estimated wrap columns when the window wraps lines
 /// (GNU `move_it_vertically_backward`, `src/xdisp.c:11270-11281`).
@@ -182,7 +195,7 @@ pub(super) fn backtrack_for_pixel_delta(
     delta_px: u64,
     max_lines: usize,
 ) -> Option<(LispCharPos1, usize, u64)> {
-    let line_h = default_line_height_px(eval, frame);
+    let line_h = spaced_line_height_px(eval, frame, buffer) as u64;
     let est_lines = delta_px.div_ceil(line_h).clamp(1, max_lines.max(1) as u64) as usize;
     let (start, lines_backed) =
         backtrack_estimated_rows(eval, frame, window, buffer, origin, est_lines)?;

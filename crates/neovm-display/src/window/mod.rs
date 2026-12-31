@@ -44,6 +44,8 @@ pub mod geometry;
 mod history;
 mod invisibility_input;
 pub use invisibility_input::LayoutInvisibilityInput;
+mod line_height;
+pub use line_height::{default_line_pixel_height, extra_line_spacing_px};
 mod parameters;
 pub mod part;
 mod pixel_input;

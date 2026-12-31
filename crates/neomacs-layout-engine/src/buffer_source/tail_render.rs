@@ -280,7 +280,7 @@ impl<'a> BufferSourceTailRequestContext<'a> {
         .with_max_row_chars(self.params.display_line_scan_budget_chars())
         .with_recentered_start(self.tall_point_row_scroll_mode.start_recentered)
         .with_tall_point_row_context(TallPointRowScrollContext {
-            default_line_height: self.char_height.round().max(1.0) as i64,
+            default_line_height: self.params.default_line_pixel_height,
             scroll_step: self.params.scroll_step,
             make_cursor_line_fully_visible: self.params.make_cursor_line_fully_visible,
             point_row_may_be_cut_off: !self.params.make_cursor_line_fully_visible

@@ -559,6 +559,9 @@ pub struct WindowParams {
     pub fill_column_indicator_fg: u32,
     /// Extra line spacing in pixels
     pub extra_line_spacing: f32,
+    /// The line that scroll margins are counted in: the default one with its
+    /// spacing.
+    pub default_line_pixel_height: i64,
     /// Effective `overline-margin` (GNU `src/xdisp.c:33716, 39121-39125`).
     pub overline_margin: OverlineMargin,
     /// selective-display: 0=off, >0=hide lines indented more than N columns

@@ -2813,6 +2813,7 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
 
     let char_width = frame.char_width;
     let char_height = frame.char_height;
+    let line_spacing = effective_buffer_value(buffer, vars, LayoutVar::LineSpacing);
     let device_scale = neomacs_display_protocol::DeviceScale::new(frame.device_scale_factor as f32)
         .unwrap_or(neomacs_display_protocol::DeviceScale::ONE);
     // One authority for the default face's realized pixels, shared with the
@@ -3255,12 +3256,14 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
             .unwrap_or('|'),
         fill_column_indicator_fg: face_fg_pixel(face_table, FixedFace::FillColumnIndicator, 0),
         extra_line_spacing: if is_window_system {
-            crate::incremental_layout::extra_line_spacing_px(
-                effective_buffer_value(buffer, vars, LayoutVar::LineSpacing),
-                frame,
-            )
+            neovm_core::window::extra_line_spacing_px(line_spacing, frame) as f32
         } else {
             0.0
+        },
+        default_line_pixel_height: if is_window_system {
+            neovm_core::window::default_line_pixel_height(line_spacing, frame)
+        } else {
+            char_height.round().max(1.0) as i64
         },
         overline_margin,
         selective_display: buffer_selective_display(buffer),

@@ -1,6 +1,7 @@
 //! Line spacing is row geometry, independent of point and region decoration.
 use super::*;
 use crate::string_property_snapshot::StringSourceRootScope;
+use neovm_core::window::WindowLayoutQueryOutcome;
 
 /// A small buffer newline changes only its own row, independently of point.
 #[test]
@@ -2736,5 +2737,83 @@ fn line_spacing_is_below_every_row_of_a_line_and_of_a_string() {
                 "{wrap} {setting}"
             );
         }
+    }
+}
+
+/// Emacs 31 counts pages, scroll margins and the half window that `recenter`
+/// goes back in lines with their spacing.
+#[test]
+fn pages_and_scroll_margins_are_counted_in_spaced_lines() {
+    let text: String = (1..=300).map(|line| format!("{line}\n")).collect();
+    for (setting, line_height) in [("nil", 16), ("4", 20), ("8", 24), ("0.5", 24), ("0.2", 19)] {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+        let frame = eval
+            .frame_manager_mut()
+            .create_frame("spaced-lines", 400, 900, buffer);
+        eval.frame_manager_mut()
+            .get_mut(frame)
+            .expect("frame")
+            .window_system = Some(Value::symbol("neomacs"));
+        eval.buffer_manager_mut()
+            .get_mut(buffer)
+            .expect("buffer")
+            .insert(&text);
+        let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+        eval.install_window_layout_query(move |eval, frame, window, scope| {
+            match query.query_window_layout(eval, frame, window, scope) {
+                Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+                Err(error) => WindowLayoutQueryOutcome::Failed(error),
+            }
+        })
+        .expect("install the layout-query handler");
+        let height = eval
+            .eval_str(&format!(
+                "(progn (setq line-spacing {setting} scroll-margin 5 scroll-conservatively 0
+                              next-screen-context-lines 2)
+                        (window-body-height nil t))"
+            ))
+            .unwrap()
+            .as_fixnum()
+            .unwrap();
+        let rows = height / line_height;
+        let half = height / 2;
+        let half_rows = half / line_height + i64::from(half % line_height > line_height * 2 / 3);
+        let mut start_line = |form: &str| {
+            eval.eval_str(&format!(
+                "(let ((noninteractive nil)) {form} (line-number-at-pos (window-start)))"
+            ))
+            .unwrap()
+            .as_fixnum()
+            .unwrap()
+        };
+        assert_eq!(
+            start_line("(goto-char 1) (set-window-start nil 1 t) (scroll-up)"),
+            rows - 1,
+            "a page with line-spacing {setting}"
+        );
+        assert_eq!(
+            start_line("(goto-char 1) (forward-line 99) (recenter)"),
+            100 - half_rows,
+            "recenter with line-spacing {setting}"
+        );
+        let point_line = rows - 4;
+        eval.eval_str(&format!(
+            "(progn (goto-char 1) (forward-line {}) (set-window-start nil 1 t))",
+            point_line - 1
+        ))
+        .unwrap();
+        let mut display = LayoutEngine::new_without_font_metrics();
+        display.layout_frame_rust(&mut eval, frame);
+        let shown = eval
+            .eval_str("(line-number-at-pos (window-start))")
+            .unwrap()
+            .as_fixnum()
+            .unwrap();
+        assert_eq!(
+            shown,
+            point_line - half_rows,
+            "point in the bottom margin with line-spacing {setting}"
+        );
     }
 }

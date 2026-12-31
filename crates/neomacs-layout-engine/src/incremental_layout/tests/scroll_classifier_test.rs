@@ -1171,43 +1171,6 @@ fn cursor_only_and_gnu_skip_cached_face_ids_match_raw_glyph_scan() {
 }
 
 #[test]
-fn default_line_pixel_height_matches_gnu_precedence() {
-    use neovm_core::window::DisplayFrameManagerExt;
-    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
-    let buffer = eval.buffer_manager().current_buffer_id().unwrap();
-    let frame = eval
-        .frame_manager_mut()
-        .create_frame("F1", 800, 600, buffer);
-    assert!(eval.frame_manager_mut().select_frame(frame));
-    let window = eval.frame_manager().get(frame).unwrap().selected_window;
-
-    // Baseline: no buffer, default, or frame line-spacing.
-    assert_eq!(default_line_pixel_height(16.0, window, buffer, &eval), 16);
-
-    // Frame parameter fallback when buffer and default are nil.
-    eval.eval_str("(modify-frame-parameters nil '((line-spacing . 5)))")
-        .unwrap();
-    assert_eq!(default_line_pixel_height(16.0, window, buffer, &eval), 21);
-
-    // Default `line-spacing` overrides frame parameter when buffer-local is nil.
-    eval.eval_str("(set-default 'line-spacing 0.5)").unwrap();
-    assert_eq!(default_line_pixel_height(16.0, window, buffer, &eval), 24);
-
-    // Buffer-local fixnum overrides default `line-spacing`.
-    eval.eval_str("(progn (make-local-variable 'line-spacing) (setq line-spacing 16))")
-        .unwrap();
-    assert_eq!(default_line_pixel_height(16.0, window, buffer, &eval), 32);
-
-    // Buffer-local float uses GNU's `(int)(f * height + 0.5)` rounding.
-    eval.eval_str("(setq line-spacing 0.25)").unwrap();
-    assert_eq!(default_line_pixel_height(15.0, window, buffer, &eval), 19);
-
-    // Buffer-local `nil` falls back to default `line-spacing` (GNU xdisp.c:1605).
-    eval.eval_str("(setq line-spacing nil)").unwrap();
-    assert_eq!(default_line_pixel_height(16.0, window, buffer, &eval), 24);
-}
-
-#[test]
 fn changed_cursor_follow_glyph_rejects_unchanged_window_reuse() {
     let previous = synthetic_key(1, 3);
     assert!(RetainedWindowKey::gnu_no_redisplay_eligible(

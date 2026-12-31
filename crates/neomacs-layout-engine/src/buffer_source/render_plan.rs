@@ -1875,7 +1875,7 @@ impl BufferSourceOutputSetup {
                         || {
                             let rows =
                                 laid_out_rows(&scroll.reused_row_snapshots, output_emitter.rows());
-                            let line_height = geometry.char_height.round().max(1.0) as i64;
+                            let line_height = params.default_line_pixel_height;
                             let request =
                             crate::display_text_window_row_lifecycle::TextWindowVisibilityRetryRequest::new(
                                 &rows,
@@ -1971,7 +1971,7 @@ impl BufferSourceOutputSetup {
                             .with_max_row_chars(params.display_line_scan_budget_chars())
                             .with_recentered_start(start_recentered)
                             .with_tall_point_row_context(TallPointRowScrollContext {
-                                default_line_height: geometry.char_height.round().max(1.0) as i64,
+                                default_line_height: params.default_line_pixel_height,
                                 scroll_step: params.scroll_step,
                                 make_cursor_line_fully_visible: params
                                     .make_cursor_line_fully_visible,

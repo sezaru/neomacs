@@ -437,107 +437,6 @@ pub struct RetainedWindowKey {
     pub face_remapping_alist: neovm_core::window::DisplayVarFingerprint,
 }
 
-/// GNU `gui_set_line_spacing` (`src/frame.c:5516-5570`) and `init_iterator`:
-/// convert a `line-spacing` value into pixels.
-fn line_spacing_value_px(val: neovm_core::emacs_core::Value, base_line_height: i64) -> i64 {
-    if val.is_nil() {
-        return 0;
-    }
-    if let Some(n) = val.as_fixnum() {
-        return if (0..=i32::MAX as i64).contains(&n) {
-            n
-        } else {
-            0
-        };
-    }
-    if let Some(f) = val.as_float() {
-        if f.is_finite() && f >= 0.0 {
-            return (f * base_line_height as f64) as i64;
-        }
-        return 0;
-    }
-    if val.is_cons() {
-        let above = val.cons_car();
-        let below = val.cons_cdr();
-        if let (Some(a), Some(b)) = (above.as_fixnum(), below.as_fixnum()) {
-            if (0..=i32::MAX as i64).contains(&a) && (0..=i32::MAX as i64).contains(&b) {
-                return a.saturating_add(b);
-            }
-        } else if let (Some(a), Some(b)) = (above.as_float(), below.as_float())
-            && a.is_finite()
-            && b.is_finite()
-            && a >= 0.0
-            && b >= 0.0
-        {
-            return ((a + b) * base_line_height as f64) as i64;
-        }
-    }
-    0
-}
-
-/// Pixels below every row of a buffer on a graphical frame: `line-spacing`,
-/// else the parameter of the frame.
-pub(crate) fn extra_line_spacing_px(
-    buffer_value: Option<neovm_core::emacs_core::Value>,
-    frame: &neovm_core::window::Frame,
-) -> f32 {
-    let value = buffer_value
-        .filter(|value| !value.is_nil())
-        .or_else(|| frame.known_parameter(neovm_core::window::FrameParam::LineSpacing));
-    let line_height = frame.char_height.round().max(1.0) as i64;
-    value.map_or(0, |value| line_spacing_value_px(value, line_height)) as f32
-}
-
-/// GNU `default_line_pixel_height` (`src/xdisp.c:1595-1624`):
-/// `FRAME_LINE_HEIGHT` plus buffer `line-spacing` (or its default when the
-/// buffer value is `nil`), falling back to the frame's `extra_line_spacing`.
-pub(crate) fn default_line_pixel_height(
-    char_height: f32,
-    window_id: neovm_core::window::WindowId,
-    buffer_id: neovm_core::buffer::BufferId,
-    evaluator: &neovm_core::emacs_core::Context,
-) -> i64 {
-    let base = char_height.round().max(1.0) as i64;
-    let Some(buffer) = evaluator.buffer_manager().get(buffer_id) else {
-        return base;
-    };
-    let line_spacing_sym = crate::neovm_bridge::LayoutVar::LineSpacing.sym_id();
-    let val = buffer
-        .buffer_local_value_id(line_spacing_sym)
-        .filter(|v| !v.is_nil())
-        .or_else(|| {
-            evaluator
-                .buffer_default_value_fixed(&crate::fixed_symbols::LINE_SPACING)
-                .filter(|v| !v.is_nil())
-        });
-    let extra = if let Some(val) = val {
-        if let Some(n) = val.as_fixnum() {
-            if (0..=i32::MAX as i64).contains(&n) {
-                n
-            } else {
-                0
-            }
-        } else if let Some(f) = val.as_float() {
-            if f.is_finite() {
-                let addon = (f * base as f64 + 0.5) as i64;
-                addon.max(0)
-            } else {
-                0
-            }
-        } else {
-            0
-        }
-    } else {
-        evaluator
-            .frame_manager()
-            .find_window_frame_id(window_id)
-            .and_then(|fid| evaluator.frame_manager().get(fid))
-            .and_then(|frame| frame.known_parameter(neovm_core::window::FrameParam::LineSpacing))
-            .map_or(0, |frame_val| line_spacing_value_px(frame_val, base))
-    };
-    base.saturating_add(extra).max(1)
-}
-
 impl RetainedWindowKey {
     /// Row contents are independent of their viewport start and pixel offset.
     /// Keep every source, font, window-policy and geometry invalidator intact.
@@ -672,12 +571,7 @@ impl RetainedWindowKey {
             font_pixel_size: p.font_pixel_size,
             extra_line_spacing: p.extra_line_spacing,
             overline_margin: p.overline_margin,
-            default_line_pixel_height: default_line_pixel_height(
-                p.char_height,
-                neovm_core::window::WindowId(p.window_id as u64),
-                neovm_core::buffer::BufferId(p.buffer_id),
-                evaluator,
-            ),
+            default_line_pixel_height: p.default_line_pixel_height,
             selective_display: p.selective_display,
             selected: p.selected,
             scroll_margin: p.scroll_margin,

@@ -1034,7 +1034,6 @@ fn plan_scroll(
     }
     let frame_id = frame.id;
     let window_id = frame.selected_window;
-    let line_height = (frame.char_height as i64).max(1);
     let Some(Window::Leaf {
         buffer_id,
         window_start,
@@ -1047,6 +1046,7 @@ fn plan_scroll(
     let buffer_id = *buffer_id;
     let mut start = *window_start;
     let hidden_top = -(*vscroll as i64);
+    let line_height = measurement::spaced_line_height_px(eval, frame_id, buffer_id);
     let point = eval
         .edit
         .buffers

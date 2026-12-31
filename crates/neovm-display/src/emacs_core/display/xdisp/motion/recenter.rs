@@ -106,8 +106,9 @@ fn measure(
     )?
     .as_fixnum()
     .unwrap_or(0);
-    let line_height = measurement::default_line_height_px(eval, frame) as i64;
-    let canonical_height = (body_height / line_height).max(1);
+    let empty_line_height = measurement::default_line_height_px(eval, frame) as i64;
+    let line_height = measurement::spaced_line_height_px(eval, frame, buffer);
+    let canonical_height = (body_height / empty_line_height).max(1);
     let margin = policy::ScrollPolicy::capture_for_buffer(eval, buffer)
         .margin_pixels(body_height, line_height)
         / line_height;
@@ -200,13 +201,13 @@ fn measure(
                 // GNU first checks whether the complete advances leave any
                 // room above point. Only then is the final row's extra
                 // spacing ignored by the backward overshoot correction.
-                let reserved = last
-                    .y
-                    .saturating_sub(rows[anchor].y)
-                    .saturating_add(last.height)
-                    .saturating_add(
-                        missing.saturating_mul(line_height.saturating_add(last.extra_line_spacing)),
-                    );
+                let reserved =
+                    last.y
+                        .saturating_sub(rows[anchor].y)
+                        .saturating_add(last.height)
+                        .saturating_add(missing.saturating_mul(
+                            empty_line_height.saturating_add(last.extra_line_spacing),
+                        ));
                 let remaining = body_height.saturating_sub(reserved);
                 if remaining <= 0 {
                     return Ok(Some(RecenterTarget::Keep));
