@@ -511,7 +511,7 @@ fn materialized_frame_columns_preserve_native_and_table_provenance() {
                 .expect("materialized fixture font");
             // Replay identical aggregate values from each origin through the
             // real materialized cache and frame publication entry point.
-            handle.px_metrics = Some(observed);
+            std::sync::Arc::make_mut(&mut handle.opened).px_metrics = Some(observed);
             service
                 .resolved_face_font_cache
                 .insert(key.clone(), Some(handle));

@@ -8,6 +8,7 @@
 //! C fontconfig and cosmic-text resolving different font files.
 
 use super::instance::{FontInstanceInterner, FontInstanceProperties};
+use crate::font::character_cache::FaceCharacterCache;
 use crate::font::frame_fonts::FrameFonts;
 use crate::font::frame_metrics::{FrameFontDomain, GraphicFontSizePx};
 use cosmic_text::{Attrs, AttrsOwned, Buffer, Family, FontSystem, Style, Weight};
@@ -634,7 +635,7 @@ struct ResolvedCharFont {
     slant: FontSlant,
     /// Complete backend answer, when selection crossed the platform seam.
     /// Its identity is authoritative; `family` remains selector metadata.
-    platform: Option<crate::font_backend::PlatformFontMatch>,
+    platform: Option<Arc<crate::font_backend::PlatformFontMatch>>,
     /// Set when this answer came from the fontset fallback group. It stays
     /// valid only while that entry is still the group's front.
     fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
@@ -713,7 +714,8 @@ struct InternedCharFontKey {
 
 #[derive(Debug, Clone)]
 struct LayoutFontHandle {
-    font: ResolvedFont,
+    /// Shared by the handles of every character this font draws.
+    opened: Arc<OpenedLayoutFont>,
     /// Which GNU lookup tier produced this handle for the requesting
     /// character. A property of the request, not of the font: GNU keeps one
     /// font object per entity and pixel size (font.c `font_open_entity`
@@ -724,12 +726,26 @@ struct LayoutFontHandle {
     /// [`ResolvedFont`], whose id-keyed frame table holds one record per
     /// instance.
     resolution: FontResolutionSource,
+}
+
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
+struct OpenedLayoutFont {
+    font: ResolvedFont,
     selector_slant: FontSlant,
     source: LayoutFontSource,
     px_metrics: Option<ObservedFontPxMetrics>,
     /// Advances measured in the opened font's identity-CTM pixel grid.
     /// Raster surface scale does not change these logical layout distances.
     opened_ascii_advances: Option<std::sync::Arc<crate::font::probe::DeviceAsciiAdvances>>,
+}
+
+impl std::ops::Deref for LayoutFontHandle {
+    type Target = OpenedLayoutFont;
+
+    fn deref(&self) -> &OpenedLayoutFont {
+        &self.opened
+    }
 }
 
 /// Aggregate metrics retain their origin through materialization: table
@@ -1583,7 +1599,7 @@ pub struct FontMetricsService {
     /// GNU's `use-default-font-for-symbols` branch can select the ASCII
     /// primary before fontset fallback, so both families belong in this key.
     /// A fallback width carries the same front stamp as `text_extents_cache`.
-    char_cache: HashMap<(RealizedFaceFontCacheKey, char), OrderStamped<f32>>,
+    char_cache: FaceCharacterCache<RealizedFaceFontCacheKey, OrderStamped<f32>>,
     /// Cache: face attrs → font metrics (ascent, descent, etc.)
     metrics_cache: HashMap<MetricsCacheKey, FontMetricObservation>,
     /// Cache for pre-loading font files and resolving fontdb family names
@@ -1667,7 +1683,7 @@ pub struct FontMetricsService {
     /// font. Same generation contract as the other caches: cleared by
     /// `clear_caches`.
     resolved_char_font_cache:
-        HashMap<(RealizedFaceFontCacheKey, char), OrderStamped<Option<LayoutFontHandle>>>,
+        FaceCharacterCache<RealizedFaceFontCacheKey, OrderStamped<Option<LayoutFontHandle>>>,
     /// Cache: exact opened fallback font identity + size/render policy → its
     /// materialized `LayoutFontHandle`. Owned by this service and cleared by
     /// `clear_measurement_caches` on every catalog/render-option invalidation.
@@ -1696,8 +1712,8 @@ pub struct FontMetricsService {
     /// Cache: (realized face/fontset selection, non-ASCII char) → realized
     /// `ResolvedCharGlyph` stamped with `FallbackAnswerStamp`. Cleared by
     /// `clear_measurement_caches` and `drop_local_fontsets`.
-    realized_non_ascii_char_glyph_cache: HashMap<
-        (RealizedFaceFontCacheKey, char),
+    realized_non_ascii_char_glyph_cache: FaceCharacterCache<
+        RealizedFaceFontCacheKey,
         OrderStamped<Option<neomacs_display_protocol::font::ResolvedCharGlyph>>,
     >,
     /// Lookup from `ResolvedFontId` to `ResolvedFont` for entries cached in
@@ -1716,8 +1732,8 @@ pub struct FontMetricsService {
     /// with these before any rule runs; only combining marks and other rare
     /// characters are ever queried, so the map stays small.  Same generation
     /// contract as the other caches.
-    text_extents_cache: HashMap<
-        (char, MetricsCacheKey),
+    text_extents_cache: FaceCharacterCache<
+        MetricsCacheKey,
         OrderStamped<Option<neomacs_font_materializer::GlyphTextMetrics>>,
     >,
     /// Cache: (face attrs, cluster text) → shaped glyphs with interned font
@@ -2230,7 +2246,7 @@ impl FontMetricsService {
             ascii_cache: HashMap::default(),
             platform_faces: platform::PlatformFaceCache::default(),
             face_metrics_mru: Vec::with_capacity(FACE_METRICS_MRU_CAP),
-            char_cache: HashMap::default(),
+            char_cache: FaceCharacterCache::default(),
             metrics_cache: HashMap::default(),
             font_file_cache: FontFileCache::new(),
             shaped_run_cache: HashMap::default(),
@@ -2249,16 +2265,16 @@ impl FontMetricsService {
             rescale_ratio_cache: crate::font::rescale::RescaleRatioCache::default(),
             font_instances: FontInstanceInterner::default(),
             coverage_bitmap_fonts: HashMap::default(),
-            resolved_char_font_cache: HashMap::default(),
+            resolved_char_font_cache: FaceCharacterCache::default(),
             interned_char_font_cache: HashMap::default(),
             probed_px_metrics_cache: std::cell::RefCell::new(HashMap::default()),
             fontdb_coverage: None,
             notdef_fallback_cache: HashMap::default(),
             realized_ascii_char_glyph_cache: HashMap::default(),
-            realized_non_ascii_char_glyph_cache: HashMap::default(),
+            realized_non_ascii_char_glyph_cache: FaceCharacterCache::default(),
             realized_fonts_by_id: HashMap::default(),
             realized_cache_epoch: 0,
-            text_extents_cache: HashMap::default(),
+            text_extents_cache: FaceCharacterCache::default(),
             resolved_cluster_cache: HashMap::default(),
             primary_pin_cache: HashMap::default(),
             primary_match_cache: HashMap::default(),
@@ -2327,13 +2343,13 @@ impl FontMetricsService {
         drop_fontset: &impl Fn(&crate::font::fallback_order::FaceFontsetId) -> bool,
     ) {
         self.char_cache
-            .retain(|(key, _), _| !drop_fontset(&key.fontset));
+            .retain_faces(|key| !drop_fontset(&key.fontset));
         self.resolved_char_font_cache
-            .retain(|(key, _), _| !drop_fontset(&key.fontset));
+            .retain_faces(|key| !drop_fontset(&key.fontset));
         self.realized_non_ascii_char_glyph_cache
-            .retain(|(key, _), _| !drop_fontset(&key.fontset));
+            .retain_faces(|key| !drop_fontset(&key.fontset));
         self.text_extents_cache
-            .retain(|(_, key), _| !drop_fontset(&key.fontset));
+            .retain_faces(|key| !drop_fontset(&key.fontset));
         self.resolved_cluster_cache
             .retain(|(key, _), _| !drop_fontset(&key.fontset));
         self.font_resolver.prune_realized_fontsets(drop_fontset);
@@ -2345,26 +2361,16 @@ impl FontMetricsService {
         let at = |fontset: &crate::font::fallback_order::FaceFontsetId| {
             fontset.frame != 0 && fontset.face_epoch == epoch
         };
-        let chars = self
-            .char_cache
-            .iter()
-            .filter(|((key, _), _)| at(&key.fontset))
-            .count();
+        let chars = self.char_cache.count_in_faces(|key| at(&key.fontset));
         let resolved = self
             .resolved_char_font_cache
-            .iter()
-            .filter(|((key, _), _)| at(&key.fontset))
-            .count()
+            .count_in_faces(|key| at(&key.fontset))
             + self
                 .realized_non_ascii_char_glyph_cache
-                .iter()
-                .filter(|((key, _), _)| at(&key.fontset))
-                .count();
+                .count_in_faces(|key| at(&key.fontset));
         let extents = self
             .text_extents_cache
-            .iter()
-            .filter(|((_, key), _)| at(&key.fontset))
-            .count();
+            .count_in_faces(|key| at(&key.fontset));
         let clusters = self
             .resolved_cluster_cache
             .iter()
@@ -3183,7 +3189,7 @@ impl FontMetricsService {
         }
         Some(SelectedFontInfo {
             foundry: matched.metadata.foundry.clone(),
-            resolved: handle.font,
+            resolved: handle.font.clone(),
             slant: handle.selector_slant,
             metrics: handle.px_metrics?.metrics(),
             glyph_code: None,
@@ -3694,12 +3700,13 @@ impl FontMetricsService {
     /// before treating its identity as authoritative. Fixed bitmap faces are
     /// classified first so they never enter fontdb merely to produce an
     /// expected parse failure; outline/webfont failures remain actionable.
-    fn materialize_platform_match(
-        &mut self,
-        matched: crate::font_backend::PlatformFontMatch,
-    ) -> Option<crate::font_backend::PlatformFontMatch> {
+    fn materialize_platform_match<M>(&mut self, matched: M) -> Option<M>
+    where
+        M: std::borrow::Borrow<crate::font_backend::PlatformFontMatch>,
+    {
+        let font = matched.borrow();
         let weight_tag = u32::from_be_bytes(*b"wght");
-        if matched
+        if font
             .identity
             .variation_coords
             .iter()
@@ -3707,19 +3714,19 @@ impl FontMetricsService {
         {
             tracing::warn!(
                 target: "font_boundary",
-                identity = %matched.identity.stable_key,
+                identity = %font.identity.stable_key,
                 "platform font uses variation axes not yet replayable by cosmic-text; using resolved fallback"
             );
             return None;
         }
-        match matched.metadata.size {
+        match font.metadata.size {
             crate::font_backend::PlatformFontSize::Fixed { .. } => {
-                if matched.asset.file().is_some() {
+                if font.asset.file().is_some() {
                     return Some(matched);
                 }
                 tracing::warn!(
                     target: "font_boundary",
-                    identity = %matched.identity.stable_key,
+                    identity = %font.identity.stable_key,
                     "native-memory font unexpectedly advertised a fixed bitmap strike"
                 );
                 return None;
@@ -3727,17 +3734,17 @@ impl FontMetricsService {
             crate::font_backend::PlatformFontSize::Unknown => {
                 tracing::warn!(
                     target: "font_boundary",
-                    identity = %matched.identity.stable_key,
+                    identity = %font.identity.stable_key,
                     "platform font reached materialization with an unclassified size"
                 );
                 return None;
             }
             crate::font_backend::PlatformFontSize::Scalable => {}
         }
-        if self.pin_outline_as_family(&matched.asset).is_none() {
+        if self.pin_outline_as_family(&font.asset).is_none() {
             tracing::warn!(
                 target: "font_boundary",
-                identity = %matched.identity.stable_key,
+                identity = %font.identity.stable_key,
                 "no exact-font materializer accepted the platform font; using resolved fallback"
             );
             return None;
@@ -4280,7 +4287,7 @@ impl FontMetricsService {
         selection: RealizedFaceFontSelection<'_>,
     ) -> Option<SelectedFontInfo> {
         let materialized = self.materialized_font_for_realized_face_char(ch, selection)?;
-        let resolved = materialized.font;
+        let resolved = materialized.font.clone();
         let metrics = materialized.px_metrics?.metrics();
         // Encode through the OPEN font, like GNU's `font->driver->encode_char`
         // on the realized font object. `get_font` is cosmic-text's cache of
@@ -4331,7 +4338,7 @@ impl FontMetricsService {
         font_size: f32,
     ) -> Option<ResolvedFont> {
         self.materialized_font_for_face(family, weight, italic, font_size)
-            .map(|materialized| materialized.font)
+            .map(|materialized| materialized.font.clone())
     }
 
     /// Resolve a face's primary font with full GNU face attributes (family,
@@ -4349,7 +4356,7 @@ impl FontMetricsService {
             selection.width,
             selection.face_px(),
         )
-        .map(|materialized| materialized.font)
+        .map(|materialized| materialized.font.clone())
     }
 
     fn materialized_font_for_face(
@@ -4738,12 +4745,14 @@ impl FontMetricsService {
             }
         });
         Some(LayoutFontHandle {
-            font,
+            opened: Arc::new(OpenedLayoutFont {
+                font,
+                selector_slant,
+                source: LayoutFontSource::Swash(font_id),
+                px_metrics: observed_px_metrics,
+                opened_ascii_advances,
+            }),
             resolution: FontResolutionSource::FacePrimary,
-            selector_slant,
-            source: LayoutFontSource::Swash(font_id),
-            px_metrics: observed_px_metrics,
-            opened_ascii_advances,
         })
     }
 
@@ -4809,12 +4818,14 @@ impl FontMetricsService {
                 }
             });
         Some(LayoutFontHandle {
-            font,
+            opened: Arc::new(OpenedLayoutFont {
+                font,
+                selector_slant,
+                source: LayoutFontSource::FreeTypeBitmap(opened),
+                px_metrics: Some(ObservedFontPxMetrics::Native(px_metrics)),
+                opened_ascii_advances: None,
+            }),
             resolution,
-            selector_slant,
-            source: LayoutFontSource::FreeTypeBitmap(opened),
-            px_metrics: Some(ObservedFontPxMetrics::Native(px_metrics)),
-            opened_ascii_advances: None,
         })
     }
 
@@ -4846,7 +4857,7 @@ impl FontMetricsService {
         selection: RealizedFaceFontSelection<'_>,
     ) -> Option<ResolvedFont> {
         self.materialized_font_for_realized_face_char(ch, selection)
-            .map(|materialized| materialized.font)
+            .map(|materialized| materialized.font.clone())
     }
 
     /// Read glyph heights without copying the cached font's owned names,
@@ -5161,14 +5172,14 @@ impl FontMetricsService {
         selection: RealizedFaceFontSelection<'_>,
     ) -> Option<neomacs_font_materializer::GlyphTextMetrics> {
         let face_key = self.realized_face_font_cache_key(selection);
-        let key = (ch, face_key);
+        let key = (face_key, ch);
         if let Some(cached) = self.text_extents_cache.get_mut(&key)
             && fallback_stamp_holds(&mut cached.fallback)
         {
             return cached.value;
         }
         let value = self.compute_glyph_text_metrics(ch, selection);
-        let fallback = self.cached_char_fallback(&key.1, ch);
+        let fallback = self.cached_char_fallback(&key.0, ch);
         self.text_extents_cache
             .insert(key, OrderStamped { value, fallback });
         value
@@ -5440,7 +5451,7 @@ impl FontMetricsService {
             (
                 fontdb_face_file(face),
                 face.index,
-                opened_font_family(resolved.platform.as_ref(), Some(face), &resolved.family),
+                opened_font_family(resolved.platform.as_deref(), Some(face), &resolved.family),
                 Some(face.post_script_name.clone()).filter(|name| !name.is_empty()),
                 face.style,
                 face.stretch,
@@ -5480,7 +5491,7 @@ impl FontMetricsService {
                 }
             };
         let observed_px_metrics = self
-            .probe_resolved_font_metrics(&identity, resolved.platform.as_ref(), font_size)
+            .probe_resolved_font_metrics(&identity, resolved.platform.as_deref(), font_size)
             .map(ObservedFontPxMetrics::Native)
             .or_else(|| {
                 self.font_px_metrics_from_selected_face(
@@ -5524,12 +5535,14 @@ impl FontMetricsService {
                     raster_policy,
                 });
         let handle = LayoutFontHandle {
-            font,
+            opened: Arc::new(OpenedLayoutFont {
+                font,
+                selector_slant,
+                source: LayoutFontSource::Swash(font_id),
+                px_metrics: observed_px_metrics,
+                opened_ascii_advances: None,
+            }),
             resolution: FontResolutionSource::FontsetFallback,
-            selector_slant,
-            source: LayoutFontSource::Swash(font_id),
-            px_metrics: observed_px_metrics,
-            opened_ascii_advances: None,
         };
         if let Some(cache_key) = fast_cache_key {
             self.interned_char_font_cache
@@ -5690,12 +5703,8 @@ impl FontMetricsService {
         };
         if crate::composition::composition_glyph_plan(text)
             == crate::composition::CompositionGlyphPlan::SimpleCopy
-            && let Some(
-                primary @ LayoutFontHandle {
-                    source: LayoutFontSource::FreeTypeBitmap(_),
-                    ..
-                },
-            ) = materialized.as_ref()
+            && let Some(primary) = materialized.as_ref()
+            && matches!(primary.source, LayoutFontSource::FreeTypeBitmap(_))
             && let Some(resolved) =
                 self.resolve_bitmap_simple_copy_cluster(text, primary.clone(), selection)
         {
@@ -5813,7 +5822,7 @@ impl FontMetricsService {
                 .iter()
                 .any(|font: &ResolvedFont| font.id == materialized.font.id)
             {
-                fonts.push(materialized.font);
+                fonts.push(materialized.font.clone());
             }
             pen_x += x_advance;
         }
@@ -6097,7 +6106,7 @@ impl FontMetricsService {
                 family: resolved_family,
                 weight: resolved_weight,
                 slant: resolved_slant,
-                platform,
+                platform: platform.map(Arc::new),
                 fallback: None,
                 open_size: selection.face_px(),
             };
@@ -6269,11 +6278,11 @@ impl FontMetricsService {
             .as_ref()
             .map(|font| font.font.glyph_advance)
             .unwrap_or_default();
-        if let Some(LayoutFontHandle {
+        if let Some(OpenedLayoutFont {
             source: LayoutFontSource::FreeTypeBitmap(font),
             px_metrics,
             ..
-        }) = materialized.as_ref()
+        }) = materialized.as_deref()
         {
             let space_width = px_metrics
                 .map(|metrics| metrics.metrics().space_width as f32)
@@ -6990,7 +6999,7 @@ impl FontMetricsService {
                 .map(std::sync::Arc::from);
         }
         if !frame_fonts.contains_key(&handle.font.id) {
-            frame_fonts.insert(handle.font.id, handle.font);
+            frame_fonts.insert(handle.font.id, handle.font.clone());
         }
         true
     }
@@ -7257,7 +7266,7 @@ impl FontMetricsService {
                 let font_id = materialized.font.id;
                 self.realized_fonts_by_id
                     .entry(font_id)
-                    .or_insert(materialized.font);
+                    .or_insert_with(|| materialized.font.clone());
                 Some(neomacs_display_protocol::font::ResolvedCharGlyph {
                     resolved_font_id: font_id,
                     glyph_id: neomacs_display_protocol::font::ResolvedGlyphId::new(glyph_code),

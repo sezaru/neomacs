@@ -96,22 +96,60 @@ impl FallbackEntryKey {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct FallbackAnswerStamp {
-    pub(crate) order_key: FallbackOrderKey,
-    pub(crate) winner: FallbackEntryKey,
+/// The front of a fallback group that an answer depends on.
+#[derive(Debug)]
+struct FallbackFront {
+    order_key: FallbackOrderKey,
+    winner: FallbackEntryKey,
     /// Identity of the winning opened font inside `winner`, so promoting a
     /// sibling font within the same fallback spec invalidates stale caches
     /// (GNU `src/fontset.c:741-750`).
-    pub(crate) winner_font: Option<ResolvedFontIdentity>,
-    /// Observed under the order lock while `(winner, winner_font)` was the front.
-    pub(crate) generation: OrderGeneration,
+    winner_font: Option<ResolvedFontIdentity>,
+}
+
+/// Every cache of characters keeps one of these per character, so the front
+/// itself is shared by all the characters it answered.
+#[derive(Clone, Debug)]
+pub(crate) struct FallbackAnswerStamp {
+    front: Arc<FallbackFront>,
+    /// Observed under the order lock while `front` was the group's front.
+    generation: OrderGeneration,
 }
 
 struct FallbackGroup {
     entries: Vec<FallbackEntryKey>,
     front_font: Option<ResolvedFontIdentity>,
+    /// The front of the last stamp, handed out again while it has not moved.
+    stamped: Option<Arc<FallbackFront>>,
     generation: Arc<AtomicU64>,
+}
+
+impl FallbackGroup {
+    fn stamp(
+        &mut self,
+        order_key: &FallbackOrderKey,
+        winner: &FallbackEntryKey,
+        winner_font: Option<&ResolvedFontIdentity>,
+    ) -> FallbackAnswerStamp {
+        let front = match &self.stamped {
+            Some(front) if front.winner == *winner && front.winner_font.as_ref() == winner_font => {
+                Arc::clone(front)
+            }
+            _ => {
+                let front = Arc::new(FallbackFront {
+                    order_key: order_key.clone(),
+                    winner: winner.clone(),
+                    winner_font: winner_font.cloned(),
+                });
+                self.stamped = Some(Arc::clone(&front));
+                front
+            }
+        };
+        FallbackAnswerStamp {
+            front,
+            generation: OrderGeneration::observe(&self.generation),
+        }
+    }
 }
 
 impl Default for FallbackGroup {
@@ -119,6 +157,7 @@ impl Default for FallbackGroup {
         Self {
             entries: Vec::new(),
             front_font: None,
+            stamped: None,
             generation: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -284,10 +323,11 @@ pub(crate) fn stamp_still_front(stamp: &mut FallbackAnswerStamp) -> bool {
         return true;
     }
     let orders = lock();
-    let Some(group) = orders.get(&stamp.order_key) else {
+    let front = &stamp.front;
+    let Some(group) = orders.get(&front.order_key) else {
         return false;
     };
-    if group.entries.first() != Some(&stamp.winner) || group.front_font != stamp.winner_font {
+    if group.entries.first() != Some(&front.winner) || group.front_font != front.winner_font {
         return false;
     }
     // The winner is the front of the group that exists now. A clear bumps
@@ -332,18 +372,18 @@ pub(crate) fn order_fallback_group(
 /// same lock, after the move.
 #[cfg(test)]
 pub(crate) fn promote_fallback(key: &FallbackOrderKey, found: &FontSpecEntry) -> OrderGeneration {
-    promote_fallback_with_font(key, &FallbackEntryKey::new(found.clone(), None), None)
+    promote_fallback_with_font(key, &FallbackEntryKey::new(found.clone(), None), None).generation
 }
 
 /// Move `found` to index 0 and record `winner_font` as the group's front
 /// opened font. Already-front with the same opened font is a no-op, matching
 /// GNU's `found_index > 0` guard (`src/fontset.c:741-750`). The returned
-/// generation was loaded under the same lock, after the move.
+/// stamp was made under the same lock, after the move.
 pub(crate) fn promote_fallback_with_font(
     key: &FallbackOrderKey,
     found: &FallbackEntryKey,
     winner_font: Option<&ResolvedFontIdentity>,
-) -> OrderGeneration {
+) -> FallbackAnswerStamp {
     let mut orders = lock();
     let group = orders.entry(key.clone()).or_default();
     remember_order_frame(key.fontset.frame);
@@ -366,5 +406,5 @@ pub(crate) fn promote_fallback_with_font(
     if spec_changed || font_changed {
         bump(group);
     }
-    OrderGeneration::observe(&group.generation)
+    group.stamp(key, found, winner_font)
 }

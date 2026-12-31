@@ -1370,6 +1370,7 @@ impl FontResolver {
             crate::font::fallback_order::FaceFontsetId::default(),
         )
         .font
+        .map(Arc::unwrap_or_clone)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2223,14 +2224,14 @@ struct PrimaryCacheKey {
 /// that order moves.
 struct CachedCharResolution {
     fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
-    font: Option<PlatformFontMatch>,
+    font: Option<Arc<PlatformFontMatch>>,
     /// Layout pixels of a font-spec `:size` that replaced the face size.
     open_layout_px: Option<f32>,
     settled: bool,
 }
 
 pub(crate) struct CharacterResolution {
-    pub(crate) font: Option<PlatformFontMatch>,
+    pub(crate) font: Option<Arc<PlatformFontMatch>>,
     pub(crate) fallback: Option<crate::font::fallback_order::FallbackAnswerStamp>,
     /// Set when the winning fontset entry opened at its own `:size`.
     pub(crate) open_layout_px: Option<f32>,

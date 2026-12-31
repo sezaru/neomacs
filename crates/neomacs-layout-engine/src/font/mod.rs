@@ -2,6 +2,7 @@
 
 pub mod catalog;
 // The layout engine prunes these groups when a frame dies.
+mod character_cache;
 pub(crate) mod fallback_order;
 pub mod font_match;
 #[cfg(target_os = "linux")]

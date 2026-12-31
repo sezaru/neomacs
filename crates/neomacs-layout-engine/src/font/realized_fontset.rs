@@ -20,7 +20,7 @@
 //! this exact 4-stage walk and realized-fontset state machine.
 
 use super::fallback_order::{
-    FaceFontsetId, FallbackAnswerStamp, FallbackEntryKey, FallbackOrderKey, order_fallback_group,
+    FaceFontsetId, FallbackEntryKey, FallbackOrderKey, order_fallback_group,
     promote_fallback_with_font,
 };
 use super::policy::{
@@ -123,7 +123,7 @@ impl RealizedFontDefKey {
 /// - Phase 2 (`src/fontset.c:714-715`) passes `Qnil` → `None` (face size for scalable fonts).
 #[derive(Clone, Debug)]
 pub(crate) struct RealizedOpenedFont {
-    pub(crate) matched: PlatformFontMatch,
+    pub(crate) matched: Arc<PlatformFontMatch>,
     pub(crate) open_layout_px: Option<f32>,
     /// Opened in phase 1, so every realized fontset with these settings tries
     /// it first.
@@ -605,21 +605,12 @@ impl FontResolver {
                             repertory_charset,
                             true,
                         ) {
-                            let generation = promote_fallback_with_font(
+                            let stamp = promote_fallback_with_font(
                                 base_order_key,
                                 &winner_key,
                                 Some(&answer.matched.identity),
                             );
-                            let winner_font = Some(answer.matched.identity.clone());
-                            return CharacterResolution::of(
-                                answer,
-                                Some(FallbackAnswerStamp {
-                                    order_key: base_order_key.clone(),
-                                    winner: winner_key,
-                                    winner_font,
-                                    generation,
-                                }),
-                            );
+                            return CharacterResolution::of(answer, Some(stamp));
                         }
                     }
                 }
@@ -663,21 +654,12 @@ impl FontResolver {
                             repertory_charset,
                             true,
                         ) {
-                            let generation = promote_fallback_with_font(
+                            let stamp = promote_fallback_with_font(
                                 &default_order_key,
                                 &winner_key,
                                 Some(&answer.matched.identity),
                             );
-                            let winner_font = Some(answer.matched.identity.clone());
-                            return CharacterResolution::of(
-                                answer,
-                                Some(FallbackAnswerStamp {
-                                    order_key: default_order_key,
-                                    winner: winner_key,
-                                    winner_font,
-                                    generation,
-                                }),
-                            );
+                            return CharacterResolution::of(answer, Some(stamp));
                         }
                     }
                 }
@@ -813,7 +795,7 @@ impl FontResolver {
                         CatalogPass::NamedFamilies,
                         RequiredFontCoverage::Any,
                     ) {
-                        if let Some(opened) = self.finalize_and_enrich(candidate) {
+                        if let Some(opened) = self.finalize_and_enrich(candidate).map(Arc::new) {
                             self.realized_fontsets.record_opened(
                                 realized_key,
                                 def_key.clone(),
@@ -854,7 +836,8 @@ impl FontResolver {
                             CatalogPass::UnconstrainedFallback,
                             RequiredFontCoverage::Any,
                         ) {
-                            if let Some(opened) = self.finalize_and_enrich(candidate) {
+                            if let Some(opened) = self.finalize_and_enrich(candidate).map(Arc::new)
+                            {
                                 self.realized_fontsets.record_opened(
                                     realized_key,
                                     def_key.clone(),
@@ -929,7 +912,7 @@ impl FontResolver {
                 )
             })?;
         let answer = RealizedOpenedFont {
-            matched: self.finalize_and_enrich(candidate)?,
+            matched: Arc::new(self.finalize_and_enrich(candidate)?),
             open_layout_px: phase2_open_layout_px,
             charless: false,
         };

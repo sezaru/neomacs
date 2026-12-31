@@ -205,6 +205,25 @@ fn distinct_native_glyph_probes_share_one_face_open() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn characters_of_one_font_share_its_record() {
+    let file = neomacs_test_fonts::noto_sans_variable();
+    let catalog = test_catalog::TestFontCatalog::from_files(&[file])
+        .expect("pinned Noto Sans")
+        .to_native_fontconfig();
+    let mut service = catalog.metrics_service();
+    let selection = RealizedFaceFontSelection::new("Noto Sans", 400, false, 14.0);
+
+    let [alpha, beta] = ['α', 'β'].map(|ch| {
+        service
+            .materialized_font_for_realized_face_char(ch, selection)
+            .expect("materialized Greek glyph")
+    });
+
+    assert!(Arc::ptr_eq(&alpha.opened, &beta.opened));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn per_glyph_device_path_remeasures_with_new_flags_after_policy_edge() {
     use crate::font::probe::{
         DeviceGlyphProbe, ExactDeviceFontRequest, probe_device_glyph_advance,
