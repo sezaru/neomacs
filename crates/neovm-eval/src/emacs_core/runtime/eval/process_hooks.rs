@@ -32,7 +32,7 @@ pub(crate) mod select;
 /// Open the file descriptor a dynamic module uses to talk to PROCESS.
 pub(crate) type OpenChannelForModule = fn(&mut Context, Value) -> Result<std::ffi::c_int, Flow>;
 /// The printed representation of a process object, if it is still known.
-pub(crate) type PrintProcessHandle = fn(&Value) -> Option<String>;
+pub(crate) type PrintProcessHandle = fn(&Value, bool) -> Option<String>;
 
 /// Opaque process-select handle. The production eval registry keeps
 /// `GreenSelectHandle` behind the token.
@@ -252,8 +252,8 @@ pub fn open_channel_for_module(ctx: &mut Context, process: Value) -> Result<std:
 }
 
 /// The printed representation of a process object.
-pub fn print_process_handle(value: &Value) -> Option<String> {
-    (process_hooks().print_handle)(value)
+pub fn print_process_handle(value: &Value, princ: bool) -> Option<String> {
+    (process_hooks().print_handle)(value, princ)
 }
 
 /// The wake handle for the current wait loop (host input, diagnostics,

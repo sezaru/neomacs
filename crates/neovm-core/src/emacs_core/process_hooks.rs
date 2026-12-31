@@ -22,8 +22,8 @@ fn open_channel_for_module(
     ctx.processes().open_channel_for_module(process)
 }
 
-fn print_process_handle(value: &crate::emacs_core::value::Value) -> Option<String> {
-    crate::emacs_core::process::print_process_handle(value)
+fn print_process_handle(value: &crate::emacs_core::value::Value, princ: bool) -> Option<String> {
+    crate::emacs_core::process::print_process_handle(value, princ)
 }
 
 fn wait_notifier(

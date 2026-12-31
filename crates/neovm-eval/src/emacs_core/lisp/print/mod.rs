@@ -2897,8 +2897,11 @@ fn write_value_stateful_inner(
         }
         ValueKind::Veclike(VecLikeType::Process) => {
             out.push_str(
-                &crate::emacs_core::eval::process_hooks::print_process_handle(value)
-                    .unwrap_or_else(|| "#<process>".to_string()),
+                &crate::emacs_core::eval::process_hooks::print_process_handle(
+                    value,
+                    state.options.print_noescape,
+                )
+                .unwrap_or_else(|| "#<process>".to_string()),
             );
         }
         ValueKind::Veclike(VecLikeType::Terminal) => {

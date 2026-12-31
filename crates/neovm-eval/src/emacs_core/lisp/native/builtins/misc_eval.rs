@@ -1615,8 +1615,9 @@ fn write_print_bytes_from_ctx(
 }
 
 /// Write BYTES, the printed form of OBJECT. GNU sends a number, the end of a
-/// vector, and for `princ` a string or the name of a buffer, to stdout without
-/// a note of the last character, so that `terpri` does not see it.
+/// vector, and for `princ` a string or the name of a buffer or process, to
+/// stdout without a note of the last character, so that `terpri` does not see
+/// it.
 fn write_printed_object(
     ctx: &mut crate::emacs_core::eval::Context,
     target: &Value,
@@ -1629,7 +1630,8 @@ fn write_printed_object(
     write_print_bytes_from_ctx(ctx, Some(target), bytes)?;
     if object.is_number()
         || object.is_vector()
-        || escaping.is_unescaped() && (object.is_string() || object.is_buffer())
+        || escaping.is_unescaped()
+            && (object.is_string() || object.is_buffer() || object.as_process_id().is_some())
     {
         BATCH_STDOUT_LAST.store(last, Relaxed);
     }

@@ -4452,10 +4452,12 @@ thread_local! {
         std::cell::RefCell::new(rustc_hash::FxHashMap::default());
 }
 
-pub fn print_process_handle(value: &Value) -> Option<String> {
+/// The process VALUE as `prin1' writes it, or its bare name as `princ' does.
+pub fn print_process_handle(value: &Value, princ: bool) -> Option<String> {
     let id = value.as_process_id()?;
     let name = PROCESS_NAME_REGISTRY.with(|slot| slot.borrow().get(&id).cloned());
     Some(match name {
+        Some(name) if princ => name,
         Some(name) => format!("#<process {name}>"),
         None => "#<process>".to_string(),
     })

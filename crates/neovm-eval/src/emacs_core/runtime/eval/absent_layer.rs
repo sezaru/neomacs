@@ -697,7 +697,7 @@ macro_rules! eval_absent_layer_slots {
                 absent_layer_panic("ABSENT-LAYER system::process.open_channel (no unit path: system dynamic-module loader only)");
             }
 
-            pub(crate) fn process_print_handle(value: &Value) -> Option<String> {
+            pub(crate) fn process_print_handle(value: &Value, princ: bool) -> Option<String> {
                 absent_layer_panic("ABSENT-LAYER system::process.print_handle");
             }
 

@@ -8165,6 +8165,32 @@ fn value_lt_compares_buffers_by_live_name_and_dead_before_live() {
         Value::T
     );
 }
+/// Only `prin1' and its relatives write a process as an object: `princ',
+/// "%s" and `message' write its name.
+#[test]
+fn a_process_without_escapes_is_its_name() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((process (make-pipe-process :name "my pipe" :noquery t)))
+          (prog1
+              (list (format "%s|%S" process process)
+                    (format-message "%s" process)
+                    (format "%s|%s" (list process) (vector process 'a "b"))
+                    (format "%-9s|%.2s" process process)
+                    (prin1-to-string process)
+                    (prin1-to-string process t)
+                    (with-output-to-string (princ process) (prin1 process))
+                    (message "%s" process)
+                    (error-message-string (list 'error "x" process)))
+            (delete-process process)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK (\"my pipe|#<process my pipe>\" \"my pipe\" \"(my pipe)|[my pipe a b]\" \
+         \"my pipe  |my\" \"#<process my pipe>\" \"my pipe\" \"my pipe#<process my pipe>\" \
+         \"my pipe\" \"x: #<process my pipe>\")"
+    );
+}
 /// GNU `value_cmp` (src/fns.c) orders two processes by `process-name`. This is the process
 /// pair of GNU's fns-value<-ordered.
 #[test]
