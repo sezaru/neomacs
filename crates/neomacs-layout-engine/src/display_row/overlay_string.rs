@@ -18,8 +18,8 @@ use crate::display_row::append_context::DisplayRowAppendSurface;
 use crate::display_row::builder::{DisplayRowGlyphSlot, DisplayRowPosition};
 use crate::display_row::face_state::{DisplayRowActiveFaceState, DisplayRowMeasurementMode};
 use crate::display_row::geometry::{
-    DisplayRowFlags, DisplayRowGeometryDefaults, DisplayRowGeometryState, DisplayRowLimit,
-    DisplayRowVisibilityLimit, DisplayRowYPositions, DisplayRowYRecording,
+    DisplayRowFlagKind, DisplayRowFlags, DisplayRowGeometryDefaults, DisplayRowGeometryState,
+    DisplayRowLimit, DisplayRowVisibilityLimit, DisplayRowYPositions, DisplayRowYRecording,
 };
 use crate::display_row::lisp_string::{
     LispStringSourceAppendRequest, LispStringSourceAppendSessionRequest, LispStringSourceId,
@@ -1081,8 +1081,11 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
             }
             DisplayRowRenderStop::Clipped => {
                 if !row_context.append_surface.line_wrap().wraps() {
-                    // Numeric automatic-mini observation only: do not alter
-                    // the public row flags, glyphs or ordinary transition.
+                    state.geometry.mark_current_row_flag_kind(
+                        state.row_flags,
+                        DisplayRowFlagKind::Truncated,
+                        row_limit,
+                    );
                     state
                         .source_render
                         .output_emitter()

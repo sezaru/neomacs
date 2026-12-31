@@ -6120,6 +6120,86 @@ fn layout_frame_rust_truncated_row_sets_right_arrow_fringe() {
     );
 }
 
+/// Real Emacs draws the arrow at every row that is cut, also at those that lie
+/// inside of an overlay string, as the candidates of a completion menu do.
+#[test]
+fn layout_frame_rust_truncated_overlay_rows_set_right_arrow_fringe() {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buf_id = eval
+        .buffer_manager()
+        .current_buffer()
+        .expect("current buffer")
+        .id();
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("trunc-overlay-fringe", 200, 400, buf_id);
+    assert!(eval.frame_manager_mut().select_frame(frame_id));
+    if let Some(frame) = eval.frame_manager_mut().get_mut(frame_id) {
+        frame.set_window_system(Some(Value::symbol("neo")));
+    }
+    let right_arrow = eval
+        .eval_str(
+            "(progn
+               (setq truncate-lines t)
+               (insert \"a\\nb\\n\")
+               (overlay-put (make-overlay 2 2) 'after-string
+                            (concat \"\\n\" (make-string 99 ?y) \"\\nshort\\n\" (make-string 99 ?z)))
+               (overlay-put (make-overlay 5 5) 'after-string
+                            (concat (make-string 99 ?v) \"\\nshort\\n\" (make-string 99 ?w)))
+               (goto-char 1)
+               (get 'right-arrow 'fringe))",
+        )
+        .expect("buffer setup")
+        .as_fixnum()
+        .expect("fringe index") as u16;
+    let selected_window = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+
+    let state = engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("display state");
+    let entry = state
+        .window_matrices
+        .iter()
+        .find(|entry| entry.window_id.get() == selected_window.0 as i64)
+        .expect("window matrix entry");
+    let rows: Vec<(char, bool)> = entry
+        .matrix
+        .rows
+        .iter()
+        .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
+        .filter_map(|row| {
+            let first = row.glyphs[GlyphArea::Text.index()].first()?;
+            let GlyphType::Char { ch } = first.glyph_type else {
+                return None;
+            };
+            let arrow = row
+                .right_fringe_bitmap
+                .is_some_and(|info| info.bitmap_index == right_arrow);
+            Some((ch, arrow))
+        })
+        .collect();
+    assert_eq!(
+        rows[..8],
+        [
+            ('a', false),
+            ('y', true),
+            ('s', false),
+            ('z', true),
+            ('b', false),
+            ('v', true),
+            ('s', false),
+            ('w', true),
+        ]
+    );
+}
+
 /// Stage 5: a long line with `truncate-lines=nil` (wraps) sets the
 /// `right-curly-arrow` continuation bitmap in the RIGHT fringe of the continued
 /// row, and the `left-curly-arrow` on the continuation row's LEFT fringe.
