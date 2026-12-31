@@ -16,8 +16,8 @@
 
 use enum_map::EnumMap;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use neomacs_display_protocol::frame_time::EventTime;
 
@@ -168,7 +168,7 @@ const LOOP_PSEUDO_WINDOW: u64 = u64::MAX;
 pub(super) fn publish_window_demand(
     demand: impl Iterator<Item = (NativeWindowId, DemandReasonSet)>,
 ) {
-    let mut map = WINDOW_DEMAND.lock().unwrap();
+    let mut map = WINDOW_DEMAND.lock().unwrap_or_else(PoisonError::into_inner);
     let mut old = std::mem::take(&mut *map);
     for (id, set) in demand {
         if id.0 == LOOP_PSEUDO_WINDOW {
@@ -198,7 +198,7 @@ pub(super) fn count_plan(window: NativeWindowId, plan: &FramePlan) {
     if plan.reasons.is_empty() || window.0 == LOOP_PSEUDO_WINDOW {
         return;
     }
-    let mut map = WINDOW_DEMAND.lock().unwrap();
+    let mut map = WINDOW_DEMAND.lock().unwrap_or_else(PoisonError::into_inner);
     let stats = map.entry(window.0).or_insert_with(|| WindowDemandStats {
         active: DemandReasonSet::empty(),
         plans: EnumMap::default(),
@@ -311,7 +311,7 @@ pub struct WindowFrameSnapshot {
 pub fn window_snapshots() -> Vec<WindowFrameSnapshot> {
     WINDOW_DEMAND
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|(id, stats)| WindowFrameSnapshot {
             window: *id,

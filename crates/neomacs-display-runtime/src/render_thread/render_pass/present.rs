@@ -39,7 +39,9 @@ impl RenderApp {
         emacs_frame_id: u64,
         compositor_only_hint: bool,
     ) -> SubmissionResult {
-        self.render_frame_window_impl(emacs_frame_id, compositor_only_hint)
+        self.draw_or_leave_out(|app| {
+            app.render_frame_window_impl(emacs_frame_id, compositor_only_hint)
+        })
     }
 
     fn render_frame_window_impl(

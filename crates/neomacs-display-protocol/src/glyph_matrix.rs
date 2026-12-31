@@ -3475,9 +3475,12 @@ impl FrameDisplayState {
             }
         }
 
-        if !self.presented_pointer_source.is_empty() {
-            buf.install_presented_pointer_source_map(&self.presented_pointer_source)
-                .expect("FrameDisplayState pointer map must match its materialized primitives");
+        if !self.presented_pointer_source.is_empty()
+            && let Err(error) =
+                buf.install_presented_pointer_source_map(&self.presented_pointer_source)
+        {
+            debug_assert!(false, "a frame and its pointer map disagree: {error}");
+            tracing::error!(%error, "a frame and its pointer map disagree");
         }
         let hit_index = if self.presented_hit_index.is_empty() {
             if self.presented_hit_index.presentation() == self.presentation_id {

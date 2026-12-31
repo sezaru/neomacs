@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 const MAX_PENDING: usize = 1024;
 static NEXT_STREAM: AtomicU64 = AtomicU64::new(1);
@@ -48,7 +48,11 @@ impl InputStream {
     /// Refuse tracking when the bounded ledger is full. The caller must still
     /// deliver the input normally, but cannot predict untracked input.
     pub fn issue(&self) -> Option<InputDelivery> {
-        let mut frontier = self.0.frontier.lock().unwrap();
+        let mut frontier = self
+            .0
+            .frontier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if frontier.pending.len() == MAX_PENDING {
             return None;
         }
@@ -68,7 +72,12 @@ impl InputStream {
     fn checkpoint(&self) -> InputCheckpoint {
         InputCheckpoint {
             stream: self.0.id,
-            through: self.0.frontier.lock().unwrap().through,
+            through: self
+                .0
+                .frontier
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .through,
         }
     }
 }
@@ -141,7 +150,12 @@ impl InputReceipt {
         {
             return;
         }
-        let mut frontier = self.stream.0.frontier.lock().unwrap();
+        let mut frontier = self
+            .stream
+            .0
+            .frontier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let Some(offset) = self.serial.checked_sub(frontier.through + 1) else {
             return;
         };

@@ -7,7 +7,11 @@ use crate::thread_comm::{
 };
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use std::{cell::RefCell, rc::Rc};
-use std::{collections::VecDeque, ops::ControlFlow as CommandFlow};
+use std::{
+    collections::VecDeque,
+    ops::ControlFlow as CommandFlow,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -356,6 +360,7 @@ enum Outcome {
     EvaluatorExited,
     Failed(String),
     GpuFailed(GpuStartupError),
+    Panicked(String),
 }
 
 impl Outcome {
@@ -382,7 +387,8 @@ impl Outcome {
             | Self::Running
             | Self::EvaluatorExited
             | Self::Failed(_)
-            | Self::GpuFailed(_) => false,
+            | Self::GpuFailed(_)
+            | Self::Panicked(_) => false,
         }
     }
 
@@ -414,6 +420,7 @@ impl Outcome {
                 StartupInterrupt::Gpu(error),
             )),
             Self::EvaluatorExited => Ok(successful_exit()),
+            Self::Panicked(message) => Err(RenderLoopError::EventLoop(message)),
             Self::Running => result.map(|()| successful_exit()).map_err(|error| {
                 if gpu_cancelled {
                     RenderLoopError::StartupInterrupted(StartupInterrupt::Closed {
@@ -454,6 +461,28 @@ struct StartingApp<F> {
     gpu_prelude: super::gpu_prelude::GpuPreludeSlot,
 }
 
+impl<F> StartingApp<F> {
+    /// Hand an event to the running app. One that cannot go on is torn down
+    /// here, so that the event loop ends like after a lost display connection.
+    fn run_callback(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        callback: impl FnOnce(&mut RenderApp),
+    ) {
+        let Phase::Running(app) = &mut self.phase else {
+            return;
+        };
+        let Err(message) = app.run_callback(callback) else {
+            return;
+        };
+        *self.outcome.borrow_mut() = Outcome::Panicked(message);
+        app.device_lost.mark_lost_now();
+        let app = std::mem::replace(&mut self.phase, Phase::Stopped);
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(app)));
+        event_loop.exit();
+    }
+}
+
 impl<F: FnOnce(InitialWindowSize) -> RenderApp> ApplicationHandler for StartingApp<F> {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.can_create_surfaces = true;
@@ -467,16 +496,12 @@ impl<F: FnOnce(InitialWindowSize) -> RenderApp> ApplicationHandler for StartingA
                 neomacs_display_protocol::frame_time::observe_platform_now(),
             );
         }
-        if let Phase::Running(app) = &mut self.phase {
-            app.can_create_surfaces(event_loop);
-        }
+        self.run_callback(event_loop, |app| app.can_create_surfaces(event_loop));
     }
 
     fn destroy_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.can_create_surfaces = false;
-        if let Phase::Running(app) = &mut self.phase {
-            app.destroy_surfaces(event_loop);
-        }
+        self.run_callback(event_loop, |app| app.destroy_surfaces(event_loop));
     }
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -491,7 +516,7 @@ impl<F: FnOnce(InitialWindowSize) -> RenderApp> ApplicationHandler for StartingA
                 // path. It is not an unexpected native-display interruption.
                 *self.outcome.borrow_mut() = Outcome::Running;
             }
-            app.window_event(event_loop, id, event);
+            self.run_callback(event_loop, |app| app.window_event(event_loop, id, event));
         }
     }
 
@@ -644,9 +669,9 @@ impl<F: FnOnce(InitialWindowSize) -> RenderApp> ApplicationHandler for StartingA
             event_loop.exit();
             return;
         }
+        let gpu_was_ready = matches!(&self.phase, Phase::Running(app) if app.gpu.is_some());
+        self.run_callback(event_loop, |app| app.about_to_wait(event_loop));
         if let Phase::Running(app) = &mut self.phase {
-            let gpu_was_ready = app.gpu.is_some();
-            app.about_to_wait(event_loop);
             let evaluator_exited = self
                 .outcome
                 .borrow_mut()
@@ -679,7 +704,7 @@ pub(super) fn run(
     event_loop.set_control_flow(ControlFlow::Wait);
     let outcome = Rc::new(RefCell::new(Outcome::Preparing));
     let gpu_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let result = event_loop.run_app(Box::new(StartingApp {
+    let app = StartingApp {
         phase: Phase::Preparing {
             initial,
             create,
@@ -696,7 +721,10 @@ pub(super) fn run(
         evaluator: None,
         gpu_cancelled: gpu_cancelled.clone(),
         gpu_prelude: super::gpu_prelude::GpuPreludeSlot::Unstarted,
-    }));
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| event_loop.run_app(Box::new(app)))).map_err(
+        |payload| RenderLoopError::EventLoop(super::callback_panics::panic_message(&*payload)),
+    )?;
     std::mem::take(&mut *outcome.borrow_mut()).finish(
         result,
         gpu_cancelled.load(std::sync::atomic::Ordering::Acquire),

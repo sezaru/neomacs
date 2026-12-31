@@ -3,7 +3,7 @@
 //! revision knowing that no consumer has acquired it.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crossbeam_channel::{Receiver, SendError, Sender, TryRecvError, TrySendError, bounded};
 use neomacs_display_protocol::SealedFramePresentation;
@@ -97,7 +97,7 @@ impl FrameSender {
         state: impl Into<Arc<SealedFramePresentation>>,
     ) -> Result<Option<SupersededPresentation>, SendError<Arc<SealedFramePresentation>>> {
         let state = state.into();
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         // Wake under the lock: the receiver cannot observe an empty slot
         // between notification and publication. A full notification channel
         // already carries a wake; it does not mean the presentation is lost.
@@ -129,7 +129,7 @@ impl FrameSender {
         latest: &mut Arc<SealedFramePresentation>,
         update: &MiniWindowUpdate,
     ) -> Result<MiniWindowSubmission, SendError<()>> {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let queued = pending
             .iter()
             .position(|queued| Arc::ptr_eq(&queued.state, latest))
@@ -176,7 +176,7 @@ impl FrameReceiver {
         &self,
         repetitions: bool,
     ) -> Result<QueuedPresentation, TryRecvError> {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let connected = self.wake.strong_count() > 0;
         let next = if repetitions || !connected {
             (!pending.is_empty()).then_some(0)
@@ -221,7 +221,7 @@ impl FrameReceiver {
     /// One finite batch for the synchronous fallback. Submissions arriving
     /// while it materializes this batch wait for the next native-loop wake.
     pub(crate) fn drain_pending(&self) -> VecDeque<QueuedPresentation> {
-        std::mem::take(&mut *self.pending.lock().unwrap())
+        std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn available(&self) -> &Receiver<()> {

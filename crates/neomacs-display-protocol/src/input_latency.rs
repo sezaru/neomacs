@@ -11,7 +11,7 @@ use std::{
     collections::VecDeque,
     io::Write,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 const MAX_PENDING: usize = 256;
@@ -259,7 +259,7 @@ pub fn received(frame: u64, kind: &'static str, time: PlatformTimestamp) -> Opti
         recorder()?
             .measurements
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .receive(frame, kind, time),
     )
 }
@@ -295,7 +295,7 @@ impl CommandInputs {
             recorder
                 .measurements
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .start(&self.tokens, viewport);
         }
     }
@@ -304,7 +304,7 @@ impl CommandInputs {
             recorder
                 .measurements
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .finish(&self.tokens, viewport);
         }
         self.completed = true;
@@ -315,7 +315,11 @@ impl Drop for CommandInputs {
     fn drop(&mut self) {
         if !self.completed {
             if let Some(recorder) = recorder() {
-                recorder.measurements.lock().unwrap().cancel(&self.tokens);
+                recorder
+                    .measurements
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cancel(&self.tokens);
             }
         }
         CONSUMED.with_borrow_mut(Vec::clear);
@@ -327,7 +331,7 @@ pub fn sealed(frame: u64, layout: PresentationId, viewport: impl FnOnce() -> Vec
         recorder
             .measurements
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .seal(frame, layout, &viewport());
     }
 }
@@ -342,7 +346,7 @@ pub fn projected_requested(tokens: &[InputToken], frame: u64, serial: u64) {
         recorder
             .measurements
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .projected_requested(tokens, frame, serial);
     }
 }
@@ -361,7 +365,7 @@ pub fn projected_observed(
         recorder
             .measurements
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .projected_observed(frame, serial, time, observation);
     }
 }
@@ -379,7 +383,7 @@ pub fn observed(
     let samples = recorder
         .measurements
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .observed(layout, time, observation);
     if samples.is_empty() {
         return;

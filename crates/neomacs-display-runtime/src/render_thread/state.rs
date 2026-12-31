@@ -1514,6 +1514,7 @@ pub(super) struct RenderApp {
     /// and the surface-acquire path; drained at the top of
     /// `handle_about_to_wait`, which runs `recover_from_device_loss`.
     pub(super) device_lost: super::device_loss::DeviceLossDetector,
+    pub(super) callback_panics: super::callback_panics::CallbackPanics,
     /// Adapter choice for the next `init_wgpu`. `SkipFailed` lists every
     /// adapter that failed before the first present. A later failure is
     /// appended so an earlier exclusion is not retried.
@@ -1774,6 +1775,7 @@ impl RenderApp {
             backend_profile,
             render_policy,
             device_lost: super::device_loss::DeviceLossDetector::new(),
+            callback_panics: Default::default(),
             startup_adapter_choice: super::gpu_startup::StartupAdapterChoice::Ranked,
             startup_adapter_exhausted: false,
             faces: rustc_hash::FxHashMap::default(),

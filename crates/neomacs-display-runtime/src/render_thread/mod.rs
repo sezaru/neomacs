@@ -7,6 +7,7 @@ mod app_handler;
 mod application_quit;
 mod asset_commands;
 mod bootstrap;
+mod callback_panics;
 pub(crate) mod child_frames;
 mod command_processing;
 mod cursor;
