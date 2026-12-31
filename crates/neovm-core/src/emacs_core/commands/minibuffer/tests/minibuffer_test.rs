@@ -2124,6 +2124,37 @@ fn test_completion_answers_a_hash_table_like_gnu() {
 
 /// Expectations measured under GNU Emacs 31.2.
 #[test]
+fn completion_compares_raw_bytes_and_tests_the_first_equal_element() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let* ((names (list "\303" "\303\251" "é" "\303é" "Ãb" "x\200a" (concat "x\200" "é")))
+                  (codes (lambda (found) (if (stringp found) (string-to-list found) found)))
+                  (seen 0)
+                  (pick (lambda (elt) (setq seen (1+ seen)) (consp elt))))
+             (list
+              (mapcar (lambda (s)
+                        (list (mapcar (lambda (found) (- 7 (length (member found names))))
+                                      (all-completions s names))
+                              (funcall codes (try-completion s names))))
+                      (list "\303" (string-to-multibyte "\303") "é" "x\200" "x" "\303\251"))
+              (list (test-completion "a" '("a" ("a" . 2)) pick)
+                    (test-completion "a" '(("a" . 2) "a") pick)
+                    (let ((completion-ignore-case t))
+                      (test-completion "A" '("a" "A")
+                                       (lambda (elt) (setq seen (1+ seen)) (equal elt "A"))))
+                    (let ((completion-ignore-case t) (completion-regexp-list '("A"))
+                          (case-fold-search nil))
+                      (test-completion "A" '(b "B" a "A") #'stringp))
+                    seen)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((((0 1 3) (195)) ((0 1 3) (195)) ((2) t) ((5 6) (120 128)) ((5 6) (120 128)) ((1) t)) (nil t nil nil 3))"
+    );
+}
+
+/// Expectations measured under GNU Emacs 31.2.
+#[test]
 fn completion_regexps_narrow_long_and_mixed_collections() {
     crate::test_utils::init_test_tracing();
     let result = crate::test_utils::runtime_startup_eval_one(

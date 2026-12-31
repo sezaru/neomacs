@@ -743,7 +743,12 @@ pub fn lisp_string_chars(
     // shorthand name can have SCHARS independent of payload decoding.
     (0..string.schars()).map(move |index| {
         if !multibyte {
-            return u32::from(bytes[index]);
+            let byte = bytes[index];
+            return if byte.is_ascii() {
+                u32::from(byte)
+            } else {
+                neovm_value::emacs_char::byte8_to_char(byte)
+            };
         }
         let tail = bytes.get(pos..).unwrap_or_default();
         let (code, width) = neovm_value::heap_types::decode_declared_multibyte_char(tail);
@@ -1172,8 +1177,7 @@ impl CandidateFilter {
 /// The bytes of `string` when each is one character with that code.
 fn single_byte_codes(string: &neovm_value::heap_types::LispString) -> Option<&[u8]> {
     let bytes = string.as_bytes();
-    (!string.is_multibyte() || (string.schars() == bytes.len() && bytes.is_ascii()))
-        .then_some(bytes)
+    (string.schars() == bytes.len() && bytes.is_ascii()).then_some(bytes)
 }
 
 /// The character codes of a completion, borrowed when they are its bytes.
@@ -1778,19 +1782,21 @@ fn test_completion_among(
                 &candidate.completion,
                 ignore_case,
                 case_table_parity,
-            )? && lisp_string_matches_completion_regexps(
-                syntax,
-                eval.variables(),
-                &eval.edit.buffers,
-                candidate.completion.lisp_string(),
-                regexps,
-                ignore_case,
-            )? && ordinary_completion_predicate_matches_with(
-                predicate,
-                candidate,
-                |function, call_args| eval.apply(function, call_args),
             )? {
-                return Ok(Value::T);
+                // Only the first one counts, whatever follows it.
+                let accepted = lisp_string_matches_completion_regexps(
+                    syntax,
+                    eval.variables(),
+                    &eval.edit.buffers,
+                    candidate.completion.lisp_string(),
+                    regexps,
+                    ignore_case,
+                )? && ordinary_completion_predicate_matches_with(
+                    predicate,
+                    candidate,
+                    |function, call_args| eval.apply(function, call_args),
+                )?;
+                return Ok(if accepted { Value::T } else { Value::NIL });
             }
         }
     }
