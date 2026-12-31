@@ -678,3 +678,81 @@ fn shared_storage_shares_one_index() {
         indirect.check_line_index_for_test().unwrap();
     });
 }
+
+/// A newline search in lines of tens of KiB takes the index once it exists,
+/// before and after random edits, and answers what a scan answers.
+#[test]
+fn newline_searches_in_long_lines_answer_like_a_scan() {
+    let config = TextLineIndexConfig::with_mode(TextLineIndexMode::Verify);
+    with_text_line_index_config(config, || {
+        for kind in every_backend() {
+            let mut rng = Rng::new(7);
+            let line = "aé日 b".repeat(9_000);
+            let bytes = [line.as_str(), &line[..400], "", &line, &line].join("\n");
+            let mut text = text_with_bytes(kind, bytes.as_bytes(), true);
+            let mut indexed = false;
+            for step in 0..60 {
+                let bytes = all_bytes(&text);
+                let marks = boundaries(&bytes, true);
+                for _ in 0..8 {
+                    let a = marks[rng.below(marks.len())];
+                    let b = marks[rng.below(marks.len())];
+                    let (from, limit) = (a.min(b), a.max(b));
+                    let held = &bytes[from..limit];
+                    assert_eq!(
+                        text.next_newline_emacs_byte(emacs_byte_pos(from), emacs_byte_pos(limit)),
+                        held.iter()
+                            .position(|&b| b == b'\n')
+                            .map(|at| emacs_byte_pos(from + at)),
+                        "step {step}: next in [{from}, {limit})"
+                    );
+                    assert_eq!(
+                        text.prev_newline_emacs_byte(emacs_byte_pos(limit), emacs_byte_pos(from)),
+                        held.iter()
+                            .rposition(|&b| b == b'\n')
+                            .map(|at| emacs_byte_pos(from + at)),
+                        "step {step}: previous in [{from}, {limit})"
+                    );
+                }
+                indexed |= text.has_line_index_for_test();
+                let mark = rng.below(marks.len());
+                let at = marks[mark];
+                if rng.below(3) == 0 {
+                    let end = marks[(mark + rng.below(2_000)).min(marks.len() - 1)];
+                    delete_emacs_byte_range(&mut text, emacs_byte_range(at, end));
+                } else {
+                    let new = ["x", "\n", "é\né", &line[..3_000]][rng.below(4)].as_bytes();
+                    let extent = TextExtent::from_emacs_bytes(new, true);
+                    text.insert_measured_emacs_bytes(emacs_byte_pos(at), new, extent);
+                }
+            }
+            assert!(indexed);
+        }
+    });
+}
+
+/// One search over an ordinary distance leaves a text without an index.
+#[test]
+fn a_short_newline_search_builds_no_index() {
+    with_text_line_index_config(
+        TextLineIndexConfig::with_mode(TextLineIndexMode::Verify),
+        || {
+            let line = "word ".repeat(4_000);
+            let bytes = vec![line.as_str(); 20].join("\n");
+            for kind in every_backend() {
+                let text = text_with_bytes(kind, bytes.as_bytes(), true);
+                let end = emacs_byte_pos(bytes.len());
+                let middle = emacs_byte_pos(20_001 * 9 + 10_000);
+                assert_eq!(
+                    text.next_newline_emacs_byte(middle, end),
+                    Some(emacs_byte_pos(20_001 * 9 + 20_000))
+                );
+                assert_eq!(
+                    text.prev_newline_emacs_byte(middle, EmacsBytePos::ZERO),
+                    Some(emacs_byte_pos(20_001 * 9 - 1))
+                );
+                assert!(!text.has_line_index_for_test());
+            }
+        },
+    );
+}

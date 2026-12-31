@@ -70,6 +70,17 @@ impl LineIndexBuild {
             Self::ExistingOnly
         }
     }
+
+    /// A search that read READ bytes of a text of TEXT_BYTES without finding
+    /// a line end builds an index when that was a sizable part of the text:
+    /// the next searches in this line then save what the build costs.
+    fn for_search(read: usize, text_bytes: usize, config: TextLineIndexConfig) -> Self {
+        if read >= config.min_buffer_bytes.max(text_bytes / 16) {
+            Self::IfLarge
+        } else {
+            Self::ExistingOnly
+        }
+    }
 }
 
 /// An edit of more bytes than this, and than a quarter of the text, drops
@@ -385,6 +396,81 @@ impl BufferText {
                 report_mismatch(
                     "forward lines",
                     &format!("[{from:?}, {limit:?}) n={n}: index {found:?}, scan {scanned:?}"),
+                );
+            }
+        }
+        Some(found)
+    }
+
+    /// The first `\n` in the clamped, non-empty `[from, limit)` from the
+    /// index, or `None` to scan. READ bytes before FROM held none.
+    #[inline(never)]
+    pub(super) fn line_index_next_newline(
+        &self,
+        from: EmacsBytePos,
+        limit: EmacsBytePos,
+        read: usize,
+    ) -> Option<Option<EmacsBytePos>> {
+        let config = text_line_index_config();
+        if !config.enabled() {
+            return None;
+        }
+        let found = {
+            let storage = self.storage.borrow();
+            let text = &*storage.backend;
+            let build = LineIndexBuild::for_search(read, text.byte_len(), config);
+            let index = storage.line_index(config, build)?;
+            let before = index.line_ends_before(text, from.get(), LineEnd::Newline);
+            index
+                .newline_position(text, before + 1)
+                .filter(|&at| at < limit.get())
+                .map(EmacsBytePos::new)
+        };
+        note_event(config, TextLineIndexEvent::ForwardServed);
+        if config.verifies() {
+            let scanned = self.scan_next_newline_emacs_byte(from, limit);
+            if scanned != found {
+                report_mismatch(
+                    "next newline",
+                    &format!("[{from:?}, {limit:?}): index {found:?}, scan {scanned:?}"),
+                );
+            }
+        }
+        Some(found)
+    }
+
+    /// The last `\n` in the clamped, non-empty `[floor, from)` from the
+    /// index, or `None` to scan. READ bytes after FROM held none.
+    #[inline(never)]
+    pub(super) fn line_index_prev_newline(
+        &self,
+        from: EmacsBytePos,
+        floor: EmacsBytePos,
+        read: usize,
+    ) -> Option<Option<EmacsBytePos>> {
+        let config = text_line_index_config();
+        if !config.enabled() {
+            return None;
+        }
+        let found = {
+            let storage = self.storage.borrow();
+            let text = &*storage.backend;
+            let build = LineIndexBuild::for_search(read, text.byte_len(), config);
+            let index = storage.line_index(config, build)?;
+            let before = index.line_ends_before(text, from.get(), LineEnd::Newline);
+            index
+                .newline_position(text, before)
+                .filter(|&at| at >= floor.get())
+                .map(EmacsBytePos::new)
+        };
+        note_event(config, TextLineIndexEvent::BackwardServed);
+        if config.verifies() {
+            let after = found.map_or(floor, |at| EmacsBytePos::new(at.get() + 1));
+            let scanned = self.scan_line_ends_emacs_byte(after, from, LineEnd::Newline);
+            if scanned != 0 {
+                report_mismatch(
+                    "previous newline",
+                    &format!("[{floor:?}, {from:?}): index {found:?}, {scanned} later ones"),
                 );
             }
         }

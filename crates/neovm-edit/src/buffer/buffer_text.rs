@@ -62,6 +62,10 @@ use super::position::{
 /// `memchr`, whose setup costs more than an ordinary line.
 const NEAR_NEWLINE_BYTES: usize = 96;
 
+/// How far a search for a newline reads the text before it asks the text line
+/// index.
+const FAR_NEWLINE_BYTES: usize = 8 * 1024;
+
 /// Witness that every character in a buffer occupies exactly one Emacs byte
 /// (`Z == Z_BYTE` in GNU `src/search.c`), carrying the buffer's end byte
 /// position.
@@ -2086,20 +2090,45 @@ impl BufferText {
     }
 
     /// First `\n` in the logical emacs-byte range `[from, limit)`, or `None`.
-    /// Scans the backend's contiguous chunks (gap segments) in place with no
-    /// copy and stops at the first match, mirroring GNU `find_newline`
-    /// (search.c) scanning forward between `BUFFER_CEILING_OF` boundaries.
+    /// Scans the text in place, and takes the answer from the text line index
+    /// when the line is long.
     pub(crate) fn next_newline_emacs_byte(
         &self,
         from: EmacsBytePos,
         limit: EmacsBytePos,
     ) -> Option<EmacsBytePos> {
         let total = self.emacs_byte_end_pos();
-        let from = from.min(total);
         let limit = limit.min(total);
-        if from >= limit {
-            return None;
+        let mut at = from.min(total);
+        let mut window = EmacsByteLen::new(FAR_NEWLINE_BYTES);
+        while at < limit {
+            let stop = at.add_len(window).min(limit);
+            if let Some(found) = self.scan_next_newline_emacs_byte(at, stop) {
+                return Some(found);
+            }
+            if stop == limit {
+                return None;
+            }
+            at = stop;
+            if let Some(answer) =
+                self.line_index_next_newline(at, limit, at.get().saturating_sub(from.get()))
+            {
+                return answer;
+            }
+            window = window.add_len(window);
         }
+        None
+    }
+
+    /// [`Self::next_newline_emacs_byte`] by scanning, for a clamped,
+    /// non-empty range: the backend's contiguous chunks (gap segments) in
+    /// place with no copy, up to the first match, mirroring GNU `find_newline`
+    /// (search.c) scanning forward between `BUFFER_CEILING_OF` boundaries.
+    fn scan_next_newline_emacs_byte(
+        &self,
+        from: EmacsBytePos,
+        limit: EmacsBytePos,
+    ) -> Option<EmacsBytePos> {
         let mut base = from;
         let mut found = None;
         let _ =
@@ -2191,7 +2220,8 @@ impl BufferText {
     /// after `floor`, honoring `line_end` (`\n` only, or `\n` / `\r` under
     /// `selective-display`).  Uses a backward galloping window so work is
     /// O(distance to line end), not O(from) -- the in-place analog of GNU
-    /// `find_newline` scanning backward with `memrchr` / `memrchr2`.
+    /// `find_newline` scanning backward with `memrchr` / `memrchr2` -- and the
+    /// text line index once the line proves long.
     pub(crate) fn prev_line_end_emacs_byte(
         &self,
         from: EmacsBytePos,
@@ -2229,6 +2259,13 @@ impl BufferText {
                 return None;
             }
             hi = lo;
+            let read = from.get() - hi.get();
+            if read >= FAR_NEWLINE_BYTES
+                && line_end == LineEnd::Newline
+                && let Some(answer) = self.line_index_prev_newline(hi, floor, read)
+            {
+                return answer;
+            }
             window = window.add_len(window);
         }
         None
