@@ -149,3 +149,9 @@ fn complex_script_covers_sinhala_khmer_and_hello_scripts() {
         CompositionGlyphPlan::Shape
     );
 }
+
+#[test]
+fn an_ascii_character_after_a_joiner_is_a_character_of_its_own() {
+    assert!(!continues_cluster('b', Some(('\u{200D}', false))));
+    assert!(!continues_cluster('\\', Some(('\u{200D}', false))));
+}

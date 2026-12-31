@@ -56,14 +56,14 @@ pub(crate) fn composed_cluster_cols(text: &str) -> usize {
 ///
 /// A character continues the cluster when it is a cluster extender
 /// (combining mark, variation selector, ZWJ, skin-tone modifier), when it
-/// follows a ZWJ (a member of an emoji ZWJ sequence), or when it is the
+/// follows a ZWJ and is not ASCII (a member of an emoji ZWJ sequence), or when it is the
 /// second regional indicator after a lone one (a flag pair). This is the
 /// single rule every layout char loop consults so clustering is identical
 /// across buffer text, overlay strings, and display strings — neomacs's
 /// stand-in for GNU's shared `composition_it` walk.
 pub(crate) fn continues_cluster(ch: char, tail: Option<(char, bool)>) -> bool {
     is_cluster_extender(ch)
-        || matches!(tail, Some((prev, _)) if prev == '\u{200D}')
+        || (!ch.is_ascii() && matches!(tail, Some((prev, _)) if prev == '\u{200D}'))
         || (is_regional_indicator(ch as u32) && matches!(tail, Some((_, true))))
 }
 
