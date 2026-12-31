@@ -707,8 +707,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
         // GNU backs up through source lines and measures forward. Expand
         // geometrically only when the measured rows prove the region too short.
         if rows.is_empty() {
-            debug_assert!(false, "Display motion measurement produced no source rows");
-            tracing::error!(
+            tracing::debug!(
                 "Display motion measurement produced no source rows for origin {:?}",
                 request.origin
             );

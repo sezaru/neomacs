@@ -1100,6 +1100,11 @@ fn plan_scroll(
         }
     };
     let rows = snapshot_text_rows(&snapshot);
+    // A body without room for text has no rows, so there are no pixels to
+    // scroll by. The caller counts lines then.
+    if rows.is_empty() {
+        return Ok(None);
+    }
     let point_index =
         snapshot_row_index_for_pos_or_truncated_line(&rows, point, accessible.end_lisp());
     let point_geometry = point_index.map(|index| {
@@ -1157,7 +1162,7 @@ fn plan_scroll(
                 frame: frame_id,
                 window: window_id,
                 buffer: buffer_id,
-                start: rows[index].start_buffer_pos.expect("source row"),
+                start: rows[index].start_buffer_pos.unwrap_or(start),
                 point,
                 hidden_top_pixels: 0,
                 redisplay_keeps_offset: false,
@@ -1433,7 +1438,9 @@ fn plan_scroll(
                 })
                 .ok_or_else(|| failure("Scroll row producer disappeared"))?;
                 let candidate_rows = snapshot_text_rows(&candidate);
-                let first_y = candidate_rows[0].y;
+                let Some(first_y) = candidate_rows.first().map(|row| row.y) else {
+                    return Ok(None);
+                };
                 let entries: Vec<CandidateRow<'_>> = candidate_rows
                     .iter()
                     .map(|row| CandidateRow {
@@ -2615,11 +2622,11 @@ fn select_candidate_point(
         resolve_goal_x_candidate(target.snapshot, target.row, target.top, goal.x)
     } else if point < new_start || delta >= 0 {
         CandidatePointResolution::Resolved(
-            entries[first_idx].row.start_buffer_pos.expect("source row"),
+            entries[first_idx].row.start_buffer_pos.unwrap_or(new_start),
         )
     } else {
         CandidatePointResolution::Resolved(
-            entries[last_idx].row.start_buffer_pos.expect("source row"),
+            entries[last_idx].row.start_buffer_pos.unwrap_or(new_start),
         )
     }
 }
@@ -2893,6 +2900,37 @@ mod tests {
             1,
             "should settle on the very first query when truncated_end_buffer_pos == ZV"
         );
+    }
+
+    #[test]
+    fn scrolling_a_window_without_room_for_text_is_left_to_the_line_count() {
+        use crate::window::display::WindowDisplayContextExt;
+        use crate::window::{DisplayFrameManagerExt, WindowLayoutQuery, WindowLayoutQueryOutcome};
+        let mut eval = crate::test_utils::unit_context();
+        let buf_id = eval.edit.buffers.create_buffer("no-room");
+        {
+            let buf = eval.edit.buffers.get_mut(buf_id).expect("buffer");
+            buf.insert("one\ntwo\nthree\nfour\n");
+        }
+        eval.frame_manager_mut().create_frame("f", 640, 480, buf_id);
+        eval.install_window_layout_query(move |_eval, _fid, wid, _scope| {
+            WindowLayoutQueryOutcome::Ready(WindowLayoutQuery::new(
+                neovm_edit::buffer::LispCharPos1::ONE,
+                Some(crate::window::WindowDisplaySnapshot {
+                    window_id: wid,
+                    ..crate::window::WindowDisplaySnapshot::default()
+                }),
+            ))
+        })
+        .expect("install layout query");
+        for argument in [None, Some(Value::fixnum(3))] {
+            for direction in [-1, 1] {
+                assert!(
+                    !super::try_scroll(&mut eval, argument, direction)
+                        .expect("no rows is not an error")
+                );
+            }
+        }
     }
 
     #[test]
