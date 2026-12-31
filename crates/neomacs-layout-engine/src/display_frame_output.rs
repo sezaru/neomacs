@@ -964,7 +964,13 @@ impl<'a> WindowDividerRectsRenderRequest<'a> {
         }
 
         let inner = Color::from_pixel(self.frame_params.divider_fg);
-        if self.primary_size() < 3.0 {
+        // Emacs wants 3 pixels for the outer lines of a vertical divider, 4 for
+        // those of a horizontal one.
+        let plain_below = match self.orientation {
+            WindowDividerOrientation::Vertical => 3.0,
+            WindowDividerOrientation::Horizontal => 4.0,
+        };
+        if self.primary_size() < plain_below {
             state.add_border(
                 self.window_id,
                 self.x,

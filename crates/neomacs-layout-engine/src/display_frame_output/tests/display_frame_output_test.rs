@@ -734,6 +734,28 @@ fn window_divider_request_splits_wide_vertical_divider() {
 }
 
 #[test]
+fn thin_dividers_have_no_outer_lines() {
+    use WindowDividerOrientation::{Horizontal, Vertical};
+    let frame = frame_params();
+    for (orientation, thickness, expected) in [
+        (Vertical, 2.0, 1),
+        (Vertical, 3.0, 3),
+        (Horizontal, 3.0, 1),
+        (Horizontal, 4.0, 3),
+    ] {
+        let (width, height) = match orientation {
+            Vertical => (thickness, 80.0),
+            Horizontal => (80.0, thickness),
+        };
+        let mut builder = crate::output::builder::DisplayOutputBuilder::new();
+        WindowDividerRectsRenderRequest::new(41, 118.0, 20.0, width, height, orientation, &frame)
+            .render_and_apply(FrameOutputTarget::from_builder(&mut builder));
+        let state = builder.finish(80, 24, 8.0, 16.0);
+        assert_eq!(state.borders.len(), expected, "{orientation:?} {thickness}");
+    }
+}
+
+#[test]
 fn vertical_scroll_bar_metrics_follow_visible_buffer_span() {
     let metrics = VerticalScrollBarMetrics::new(31, 101, 0, 210, 70.0);
 
