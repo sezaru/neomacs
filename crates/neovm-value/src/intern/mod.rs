@@ -416,6 +416,7 @@ pub use reclaim::{hold_symbol_registry_read_for_test, is_collectable_for_test};
 // Staged P9.2/P9.3 shared intern-cache contract vocabulary tested by domain_tests.
 pub(crate) mod shared;
 mod spelling_cache;
+mod symbol_cache;
 #[cfg(not(feature = "test-support"))]
 mod well_known;
 #[cfg(feature = "test-support")]
@@ -438,6 +439,7 @@ use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use symbol_cache::SymbolCache;
 
 use crate::heap_types::LispString;
 use crate::tagged::value::TaggedValue;
@@ -1187,7 +1189,7 @@ impl SymbolNameRootIndex {
 /// Sentinel [`NameId`] for [`SymbolNameOrigin::HeapOnly`] collectable
 /// uninterned symbols that have not needed a process-lifetime name atom.
 ///
-/// `NameId(u32::MAX)` is already reserved globally (see `SymbolCacheEntry`).
+/// `NameId(u32::MAX)` is already reserved globally.
 /// Sentinel `NameId` stored in `SymbolSlot::name` for `HeapOnly` symbols whose
 /// process-lifetime `StringInterner` atom has not been materialized.
 ///
@@ -2567,26 +2569,17 @@ enum RegistryReadMode {
 
 #[inline]
 fn is_canonical_id_with_mode(id: SymId, mode: RegistryReadMode) -> bool {
-    ensure_thread_local_cache_epoch_current();
-    if let Some(is_canonical) = thread_local_is_canonical(id) {
-        return is_canonical;
-    }
     let registry = match mode {
         RegistryReadMode::Shared => global_symbol_registry().read(),
         RegistryReadMode::Recursive => global_symbol_registry().read_recursive(),
     };
-    let is_canonical = registry.is_canonical_id(id);
-    let cacheable = registry.is_tls_cacheable_id(id);
-    drop(registry);
-    if cacheable {
-        thread_local_record_canonical(id, is_canonical);
-    }
-    is_canonical
+    registry.is_canonical_id(id)
 }
 
 #[inline]
 pub fn is_canonical_id(id: SymId) -> bool {
-    is_canonical_id_with_mode(id, RegistryReadMode::Shared)
+    canonical_index::published(id)
+        .unwrap_or_else(|| is_canonical_id_with_mode(id, RegistryReadMode::Shared))
 }
 
 /// Collector-side [`is_canonical_id`].
@@ -2767,17 +2760,13 @@ fn lossy_raw_byte_symbol_name(name: &'static LispString) -> &'static str {
 #[inline]
 pub fn resolve_sym(id: SymId) -> &'static str {
     ensure_thread_local_cache_epoch_current();
-    if let Some(is_canonical) = thread_local_is_canonical(id)
-        && is_canonical
-        && let Some(s) = thread_local_resolve(id)
-    {
+    if let Some(s) = thread_local_resolve(id) {
         return s;
     }
-    let (name_value, is_canonical, cacheable) = {
+    let (name_value, cacheable) = {
         let registry = global_symbol_registry().read();
         (
             registry.try_resolve_lisp_string(id),
-            registry.is_canonical_id(id),
             registry.is_tls_cacheable_id(id),
         )
     };
@@ -2790,10 +2779,7 @@ pub fn resolve_sym(id: SymId) -> &'static str {
         }
     };
     if cacheable {
-        thread_local_record_canonical(id, is_canonical);
-        if is_canonical {
-            thread_local_record_name(id, name_value);
-        }
+        thread_local_record_name(id, name_value);
     }
     name_value
         .as_utf8_str()
@@ -3077,37 +3063,6 @@ pub fn collect_symbol_name_gc_roots(roots: &mut Vec<TaggedValue>, heap_id: usize
 // underlying interned `&'static LispString` is permanently valid, so the
 // (id -> name) mapping is monotonic and stable for the lifetime of the process.
 
-#[derive(Clone, Copy, Debug)]
-struct SymbolCacheEntry {
-    /// A thin pointer is enough here. Converting the interned `LispString` to
-    /// `&str` on a hit avoids paying for a 16-byte fat pointer in every dense
-    /// cache entry.
-    name: Option<&'static LispString>,
-    /// `Some(true)` only after `as_utf8_str` accepted `name`. The hit path
-    /// then rebuilds `&str` without scanning. `Some(false)` is a raw-byte
-    /// name: `thread_local_resolve` misses and `resolve_sym` returns the
-    /// lossy spelling instead of these bytes.
-    utf8: Option<bool>,
-    /// `NameId(u32::MAX)` is reserved globally and doubles as the cache-miss
-    /// sentinel, avoiding the padding of `Option<NameId>`.
-    name_id: u32,
-    canonical: Option<bool>,
-    keyword: Option<bool>,
-}
-
-impl Default for SymbolCacheEntry {
-    fn default() -> Self {
-        Self {
-            name: None,
-            utf8: None,
-            name_id: SYMBOL_NAME_CACHE_MISSING,
-            canonical: None,
-            keyword: None,
-        }
-    }
-}
-
-const SYMBOL_NAME_CACHE_MISSING: u32 = u32::MAX;
 // Canonical `nil` has SymId 0. Leaving its name-cache slot at zero merely
 // makes that one lookup miss the cache; every other canonical SymId can be
 // stored directly, which keeps this dense NameId-indexed table at four bytes
@@ -3119,7 +3074,7 @@ thread_local! {
     // and a u64 needs no borrow flag.
     static THREAD_CACHE_EPOCH: Cell<u64> = const { Cell::new(0) };
     static INTERN_STR_CACHE: RefCell<SpellingCache> = const { RefCell::new(SpellingCache::new()) };
-    static SYMBOL_CACHE: RefCell<Vec<SymbolCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static SYMBOL_CACHE: RefCell<SymbolCache> = const { RefCell::new(SymbolCache::new()) };
     static NAME_CANONICAL_SYMBOL_CACHE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -3211,50 +3166,11 @@ fn ensure_thread_local_cache_epoch_current() {
     });
 }
 
-/// Extra `SymId` slots reserved beyond the current interner span.
-///
-/// Reserve-only headroom: the measured many-threads jobs allocate zero new
-/// symbol ids after owner creation, so this is defensive for callers that do
-/// intern during a job, not a measured requirement. One eighth of the span
-/// keeps the reservation below the doubling capacity the natural growth path
-/// would end at (2x), which is what the reservation is saving.
-const SYMBOL_CACHE_HEADROOM_DIVISOR: usize = 8;
-
-/// The capacity [`prepare_thread_symbol_caches`] reserves for `SYMBOL_CACHE`.
-fn symbol_cache_target(span: usize) -> usize {
-    span.saturating_add(span / SYMBOL_CACHE_HEADROOM_DIVISOR)
-}
-
-/// Reserve the per-OS-thread dense `SymId` cache for a fresh Green owner.
-///
-/// A fresh Green owner runs on a fresh OS thread, whose symbol cache starts
-/// empty and is then rebuilt through `resize` growth as the owner touches
-/// ordinary symbols: the first touches allocate, the next higher id reallocates
-/// and copies the prefix, and the natural doubling can end at twice the span.
-/// Callers invoke this once on the cold owner-creation path so one allocation
-/// up front covers the ids the owner will touch.
-///
-/// Reserve-only: `thread_local_record_name`, `_name_id`, `_canonical` and
-/// `_keyword` keep `resize(idx + 1)` as the fill and as the fallback when the
-/// interner grows past the reservation; the epoch reset above clears without
-/// dropping capacity.
-///
-/// The `NameId`-indexed `NAME_CANONICAL_SYMBOL_CACHE` is not reserved: the
-/// measured many-threads jobs never touch it (its length stayed zero while its
-/// full name span would have been allocated per worker), so its first use
-/// grows it lazily. `INTERN_STR_CACHE` has one size and is
-/// allocated by its first entry.
+/// Allocate the symbol cache of a thread that is about to run Lisp, on the
+/// cold path that creates its owner instead of in the owner's first lookup.
 #[doc(hidden)]
 pub fn prepare_thread_symbol_caches() {
-    let symbol_span = global_symbol_registry().read().symbol_span();
-    let target = symbol_cache_target(symbol_span);
-    SYMBOL_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let len = cache.len();
-        if cache.capacity() < target {
-            cache.reserve_exact(target - len);
-        }
-    });
+    SYMBOL_CACHE.with(|cache| cache.borrow_mut().prepare());
 }
 
 /// A paired spelling/hash query for the private native positive cache.
@@ -3315,7 +3231,7 @@ fn thread_local_resolve(id: SymId) -> Option<&'static str> {
     // spelling. The raw bytes are never a `str`.
     let name = SYMBOL_CACHE.with(|cache| {
         let cache = cache.borrow();
-        let entry = cache.get(id.0 as usize)?;
+        let entry = cache.get(id)?;
         match (entry.name, entry.utf8) {
             (Some(name), Some(true)) => Some(name),
             _ => None,
@@ -3353,7 +3269,7 @@ pub(crate) fn recorded_symbol_name(id: SymId) -> Option<RecordedSymbolName> {
 fn thread_local_recorded_raw_name(id: SymId) -> Option<&'static LispString> {
     SYMBOL_CACHE.with(|cache| {
         let cache = cache.borrow();
-        let entry = cache.get(id.0 as usize)?;
+        let entry = cache.get(id)?;
         match (entry.name, entry.utf8) {
             (Some(name), Some(false)) => Some(name),
             _ => None,
@@ -3365,7 +3281,7 @@ fn thread_local_recorded_raw_name(id: SymId) -> Option<&'static LispString> {
 fn thread_local_resolve_lisp_string(id: SymId) -> Option<&'static LispString> {
     SYMBOL_CACHE.with(|cache| {
         let cache = cache.borrow();
-        cache.get(id.0 as usize).and_then(|entry| entry.name)
+        cache.get(id).and_then(|entry| entry.name)
     })
 }
 
@@ -3374,12 +3290,9 @@ fn thread_local_record_name(id: SymId, name: &'static LispString) {
     let utf8 = name.as_utf8_str().is_some();
     SYMBOL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let idx = id.0 as usize;
-        if cache.len() <= idx {
-            cache.resize(idx + 1, SymbolCacheEntry::default());
-        }
-        cache[idx].name = Some(name);
-        cache[idx].utf8 = Some(utf8);
+        let entry = cache.entry(id);
+        entry.name = Some(name);
+        entry.utf8 = Some(utf8);
     });
 }
 
@@ -3387,44 +3300,14 @@ fn thread_local_record_name(id: SymId, name: &'static LispString) {
 fn thread_local_name_id(id: SymId) -> Option<NameId> {
     SYMBOL_CACHE.with(|cache| {
         let cache = cache.borrow();
-        cache
-            .get(id.0 as usize)
-            .map(|entry| entry.name_id)
-            .filter(|&name_id| name_id != SYMBOL_NAME_CACHE_MISSING)
-            .map(NameId)
+        cache.get(id).and_then(|entry| entry.name_id()).map(NameId)
     })
 }
 
 #[inline]
 fn thread_local_record_name_id(id: SymId, name_id: NameId) {
-    debug_assert_ne!(name_id.0, SYMBOL_NAME_CACHE_MISSING);
     SYMBOL_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let idx = id.0 as usize;
-        if cache.len() <= idx {
-            cache.resize(idx + 1, SymbolCacheEntry::default());
-        }
-        cache[idx].name_id = name_id.0;
-    });
-}
-
-#[inline]
-fn thread_local_is_canonical(id: SymId) -> Option<bool> {
-    SYMBOL_CACHE.with(|cache| {
-        let cache = cache.borrow();
-        cache.get(id.0 as usize).and_then(|entry| entry.canonical)
-    })
-}
-
-#[inline]
-fn thread_local_record_canonical(id: SymId, is_canonical: bool) {
-    SYMBOL_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let idx = id.0 as usize;
-        if cache.len() <= idx {
-            cache.resize(idx + 1, SymbolCacheEntry::default());
-        }
-        cache[idx].canonical = Some(is_canonical);
+        cache.borrow_mut().entry(id).set_name_id(name_id.0);
     });
 }
 
@@ -3456,19 +3339,14 @@ fn thread_local_record_canonical_symbol_for_name(id: NameId, sym_id: SymId) {
 fn thread_local_keyword(id: SymId) -> Option<bool> {
     SYMBOL_CACHE.with(|cache| {
         let cache = cache.borrow();
-        cache.get(id.0 as usize).and_then(|entry| entry.keyword)
+        cache.get(id).and_then(|entry| entry.keyword)
     })
 }
 
 #[inline]
 fn thread_local_record_keyword(id: SymId, is_keyword: bool) {
     SYMBOL_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let idx = id.0 as usize;
-        if cache.len() <= idx {
-            cache.resize(idx + 1, SymbolCacheEntry::default());
-        }
-        cache[idx].keyword = Some(is_keyword);
+        cache.borrow_mut().entry(id).keyword = Some(is_keyword);
     });
 }
 

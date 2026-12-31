@@ -21,12 +21,11 @@
 //! nothing in the tree ever pointed it at a real `neomacs` process. This is
 //! that detector.
 //!
-//! THE ADDRESS-SPACE CAP IS LOAD-BEARING. When a garbage id reaches
-//! `thread_local_record_canonical`, the symbol cache — a `Vec` indexed by
-//! symbol id — resizes to `id * 16` bytes, which for an id near `2^32` is
-//! 64 GiB. Without a cap the process touches it page by page and is OOM-killed
-//! with no diagnosis; with one, the allocation fails fast and Rust prints the
-//! backtrace that names the caller.
+//! THE ADDRESS-SPACE CAP IS LOAD-BEARING. A garbage symbol id or length that
+//! reaches a table indexed by it asks for gigabytes. Without a cap the process
+//! touches them page by page and is OOM-killed with no diagnosis; with one,
+//! the allocation fails fast and Rust prints the backtrace that names the
+//! caller.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
