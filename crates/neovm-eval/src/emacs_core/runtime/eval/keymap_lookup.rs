@@ -2751,11 +2751,10 @@ fn keymap_character_range(event: &Value) -> Option<(i64, i64)> {
 }
 
 fn keymap_storage_event(event: Value, symbol_mode: SymbolMode) -> Value {
-    if event.is_cons() && keymap_character_range(&event).is_none() {
-        reorder_event_symbol_modifiers(symbol_mode.unwrap(event.cons_car()), SymbolMode::Bare)
-    } else {
-        reorder_event_symbol_modifiers(symbol_mode.unwrap(event), SymbolMode::Bare)
+    if keymap_character_range(&event).is_some() {
+        return event;
     }
+    KeymapLookupEvent::from_event(event, symbol_mode).value()
 }
 
 fn keymap_char_table_store_value(def: Value, remove: bool) -> Value {
@@ -5052,7 +5051,14 @@ pub fn list_keymap_define_seq_runtime_ex(
     if events.is_empty() {
         return Ok(());
     }
+    let check_not_reserved = |ctx: &Context, event: Value| {
+        if KeymapMarker::Keymap.is_value(event, symbol_mode) {
+            return Err(ctx.signal_c_error("`keymap' is reserved for embedded parent maps"));
+        }
+        Ok(())
+    };
     if events.len() == 1 {
+        check_not_reserved(ctx, events[0])?;
         if remove {
             list_keymap_remove(keymap, events[0], symbol_mode);
         } else {
@@ -5075,6 +5081,7 @@ pub fn list_keymap_define_seq_runtime_ex(
         for (i, event) in events.iter().enumerate() {
             let symbol_mode = ctx.symbol_mode();
             if i == events.len() - 1 {
+                check_not_reserved(ctx, *event)?;
                 if remove {
                     list_keymap_remove(current_map, *event, symbol_mode);
                 } else {
@@ -5102,6 +5109,7 @@ pub fn list_keymap_define_seq_runtime_ex(
             } else if binding.is_nil() {
                 // No binding, create a new prefix keymap.
                 // Matches GNU `define_as_prefix` (keymap.c:1446-1452).
+                check_not_reserved(ctx, *event)?;
                 let prefix_map = make_sparse_list_keymap();
                 list_keymap_define(current_map, *event, prefix_map, symbol_mode);
                 current_map = prefix_map;

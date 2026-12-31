@@ -18,6 +18,7 @@ use super::keymap::{
     make_sparse_list_keymap, maybe_keymap_in_runtime, resolve_keymap_or_autoload,
 };
 pub(crate) use super::symbols::cache_event_symbol_value_properties_in_obarray;
+use neovm_value::keyboard_pure::{event_modifier_prefix, reorder_event_symbol_modifiers};
 
 fn map_keymap_binding_value(binding: Value, symbol_mode: SymbolMode) -> Value {
     if eq_value_swp(&binding, &Value::T, symbol_mode == SymbolMode::Positioned) {
@@ -78,7 +79,7 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
                     // list; those remain parameterized events and key lookup
                     // matches on their car.
                     ValueKind::Cons => {
-                        if let Some(event) = convert_lucid_event_type_list(&item, symbol_mode) {
+                        if let Some(event) = convert_lucid_event_type_list(&item, symbol_mode)? {
                             // GNU `Fdefine_key` converts a Lucid event type list
                             // such as `(shift tab)` via `Fevent_convert_list`
                             // (src/keymap.c:1156-1157, 1264-1265).  That routine
@@ -96,7 +97,7 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
                     _other => {
                         return Err(signal(
                             LispCondition::WrongTypeArgument,
-                            vec![Value::symbol("arrayp"), *value],
+                            vec![Value::symbol("stringp"), item],
                         ));
                     }
                 }
@@ -108,6 +109,22 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
             Ok(key_events.iter().map(key_event_to_emacs_event).collect())
         }
     }
+}
+
+/// Say which events of the key are strings, which are stored all the same.
+fn report_string_events(eval: &mut super::eval::Context, events: &[Value]) -> Result<(), Flow> {
+    for event in events {
+        if event.is_string() {
+            super::misc_pure::builtin_message(
+                eval,
+                &[
+                    Value::string("Key sequence contains invalid event %s"),
+                    *event,
+                ],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn cache_key_event_symbol_properties(
@@ -122,6 +139,13 @@ fn cache_key_event_symbol_properties(
         eval.obarray.with_legacy_value_write(|obarray| {
             for event in events {
                 cache_event_symbol_value_properties_in_obarray(obarray, *event, symbol_mode)?;
+                let stored =
+                    reorder_event_symbol_modifiers(symbol_mode.unwrap(*event), SymbolMode::Bare);
+                if stored != symbol_mode.unwrap(*event)
+                    && let ValueKind::Symbol(id) = stored.kind()
+                {
+                    obarray.ensure_interned_global_id(id);
+                }
             }
             Ok(Value::NIL)
         })
@@ -152,9 +176,12 @@ fn lucid_event_type_list_p(value: &Value, symbol_mode: SymbolMode) -> bool {
     cursor.is_nil()
 }
 
-fn convert_lucid_event_type_list(value: &Value, symbol_mode: SymbolMode) -> Option<Value> {
+fn convert_lucid_event_type_list(
+    value: &Value,
+    symbol_mode: SymbolMode,
+) -> Result<Option<Value>, Flow> {
     if !lucid_event_type_list_p(value, symbol_mode) {
-        return None;
+        return Ok(None);
     }
 
     let mut items = Vec::new();
@@ -163,7 +190,78 @@ fn convert_lucid_event_type_list(value: &Value, symbol_mode: SymbolMode) -> Opti
         items.push(symbol_mode.unwrap(cursor.cons_car()));
         cursor = cursor.cons_cdr();
     }
-    neovm_value::keyboard_pure::convert_lucid_event_list(&items, SymbolMode::Bare)
+    neovm_value::keyboard_pure::convert_lucid_event_list(&items, SymbolMode::Bare).map(Some)
+}
+
+/// Reject the events GNU `Fdefine_key` rejects: a character range whose end is
+/// not a character or that is not the last event, and the name of a character
+/// such as RET written as a symbol.
+fn check_events_to_define(events: &[Value], symbol_mode: SymbolMode) -> Result<(), Flow> {
+    for (index, event) in events.iter().enumerate() {
+        let event = symbol_mode.unwrap(*event);
+        if event.is_cons() {
+            let is_character = |value: Value| {
+                value
+                    .as_fixnum()
+                    .is_some_and(|code| (0..=KEY_CHAR_CODE_MASK).contains(&code))
+            };
+            let wrong_type = |predicate, value| {
+                signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol(predicate), value],
+                )
+            };
+            if is_character(event.cons_car()) && !is_character(event.cons_cdr()) {
+                return Err(wrong_type("characterp", event.cons_cdr()));
+            }
+            if event.cons_car().is_fixnum() && index + 1 < events.len() {
+                return Err(wrong_type("stringp", event));
+            }
+        } else if let Some(name) = event.as_symbol_name(SymbolMode::Bare) {
+            check_event_symbol_name(name)?;
+        }
+    }
+    Ok(())
+}
+
+/// GNU `silly_event_symbol_error` (keymap.c).
+fn check_event_symbol_name(name: &str) -> Result<(), Flow> {
+    let character = match name.rsplit('-').next() {
+        Some("DEL") => "\\d",
+        Some("TAB") => "\\t",
+        Some("RET") => "\\r",
+        Some("ESC") => "\\e",
+        Some("SPC") => " ",
+        _ => return Ok(()),
+    };
+    let (modifiers, base) = super::symbols::parse_event_modifiers_gnu(name);
+    if base.len() != 3 {
+        return Ok(());
+    }
+    let prefix = event_modifier_prefix(i64::from(modifiers));
+    let escapes: String = prefix
+        .split_inclusive('-')
+        .filter(|modifier| modifier.len() == 2)
+        .map(|modifier| format!("\\{modifier}"))
+        .collect();
+    Err(signal(
+        "error",
+        vec![Value::string(format!(
+            "To bind the key {prefix}{base}, use [?{escapes}{character}], not [{prefix}{base}]"
+        ))],
+    ))
+}
+
+/// GNU `store_in_keymap` stores a copy of the first cons of a menu item.
+fn copy_menu_item_cons(definition: Value, symbol_mode: SymbolMode) -> Value {
+    if definition.is_cons()
+        && (definition.cons_car().is_string()
+            || KeymapMarker::MenuItem.is_value(definition.cons_car(), symbol_mode))
+    {
+        Value::cons(definition.cons_car(), definition.cons_cdr())
+    } else {
+        definition
+    }
 }
 
 /// GNU `Fdefine_key` treats a vector whose first element is a cons as an
@@ -174,18 +272,18 @@ fn normalize_keyboard_macro_definition(
     eval: &mut super::eval::Context,
     definition: Value,
     symbol_mode: SymbolMode,
-) -> Value {
+) -> EvalResult {
     let Some(items) = definition.as_vector_data() else {
-        return definition;
+        return Ok(definition);
     };
     if items.first().is_none_or(|item| !item.is_cons()) {
-        return definition;
+        return Ok(definition);
     }
 
-    let converted: Vec<Value> = items
+    let converted = items
         .iter()
-        .map(
-            |item| match convert_lucid_event_type_list(&item, symbol_mode) {
+        .map(|item| {
+            Ok(match convert_lucid_event_type_list(&item, symbol_mode)? {
                 Some(event) => {
                     // GNU keymap.c:1132-1139 converts each XEmacs-style
                     // keyboard-macro element with Fevent_convert_list, whose
@@ -196,10 +294,10 @@ fn normalize_keyboard_macro_definition(
                     event
                 }
                 None => item,
-            },
-        )
-        .collect();
-    Value::vector(converted)
+            })
+        })
+        .collect::<Result<Vec<Value>, Flow>>()?;
+    Ok(Value::vector(converted))
 }
 
 /// Parse a key description from a Value (must be a string or vector).
@@ -366,7 +464,10 @@ fn define_key_in_rooted_keymap(
         crate::emacs_core::reader::publish_derived_symbols(eval, *event);
     }
     cache_key_event_symbol_properties(eval, &events)?;
-    let def = normalize_keyboard_macro_definition(eval, args[2], symbol_mode);
+    check_events_to_define(&events, symbol_mode)?;
+    report_string_events(eval, &events)?;
+    let def = normalize_keyboard_macro_definition(eval, args[2], symbol_mode)?;
+    let def = copy_menu_item_cons(def, symbol_mode);
     // GNU `Fdefine_key` stores the definition object; it interns nothing
     // from it. Walking DEF here made every definition pay for the whole
     // graph it stores, which is O(N) per call on a growing keymap and was
@@ -1126,14 +1227,13 @@ pub(crate) fn builtin_keymapp_impl(
 pub fn builtin_event_convert_list(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_args("event-convert-list", &args, 1)?;
     let symbol_mode = eval.symbol_mode();
-    let Some(items) = list_to_vec(&args[0]) else {
-        return Ok(Value::NIL);
-    };
-    if items.is_empty() {
-        return Ok(Value::NIL);
+    let mut items = Vec::new();
+    let mut tail = args[0];
+    while tail.is_cons() && items.len() < MAX_KEYMAP_SPINE_STEPS {
+        items.push(tail.cons_car());
+        tail = tail.cons_cdr();
     }
-    let converted = convert_lucid_event_list(&items, symbol_mode)
-        .ok_or_else(|| signal("error", vec![Value::string("Invalid event description")]))?;
+    let converted = convert_lucid_event_list(&items, symbol_mode)?;
     // GNU `Fevent_convert_list` derives the name in `apply_modifiers`, which
     // interns it (keyboard.c:7800-7830). Publish at the producer so a caller
     // that stores the result without going through define-key still sees a
@@ -1164,11 +1264,11 @@ pub fn builtin_single_key_description(args: &[Value], symbol_mode: SymbolMode) -
 pub fn builtin_key_description(args: &[Value], symbol_mode: SymbolMode) -> EvalResult {
     expect_args_range("key-description", &args, 1, 2)?;
     let mut events = if let Some(prefix) = args.get(1) {
-        key_sequence_values(prefix, symbol_mode)?
+        key_sequence_values(prefix)?
     } else {
         vec![]
     };
-    events.extend(key_sequence_values(&args[0], symbol_mode)?);
+    events.extend(key_sequence_values(&args[0])?);
     let description = describe_key_sequence(&events, symbol_mode)?;
     Ok(Value::heap_string(description.into_lisp_string()))
 }

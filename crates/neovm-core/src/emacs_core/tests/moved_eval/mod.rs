@@ -647,6 +647,9 @@ mod emacs_core_lisp_native_builtins_tests_error_object_identity_test_rs;
 #[path = "emacs_core/lisp/native/builtins/tests/hook_walk_live_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_hook_walk_live_test_rs;
 #[cfg(test)]
+#[path = "emacs_core/lisp/native/builtins/tests/key_events_test.rs"]
+mod emacs_core_lisp_native_builtins_tests_key_events_test_rs;
+#[cfg(test)]
 #[path = "emacs_core/lisp/native/builtins/tests/list_building_gnu_test.rs"]
 mod emacs_core_lisp_native_builtins_tests_list_building_gnu_test_rs;
 #[cfg(test)]

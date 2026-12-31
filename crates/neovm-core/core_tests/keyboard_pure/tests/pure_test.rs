@@ -99,7 +99,7 @@ fn describe_single_key_value_string() {
 fn key_sequence_values_string() {
     crate::test_utils::init_test_tracing();
     let val = Value::string("abc");
-    let keys = key_sequence_values(&val, crate::tagged::value::SymbolMode::Bare).unwrap();
+    let keys = key_sequence_values(&val).unwrap();
     assert_eq!(keys.len(), 3);
     assert_eq!(keys[0], Value::fixnum('a' as i64));
     assert_eq!(keys[1], Value::fixnum('b' as i64));
@@ -112,7 +112,7 @@ fn key_sequence_values_unibyte_meta_bytes() {
     let val = Value::heap_string(crate::heap_types::LispString::from_unibyte(vec![
         0x80, 0x9b, 0xf8, 0xff,
     ]));
-    let keys = key_sequence_values(&val, crate::tagged::value::SymbolMode::Bare).unwrap();
+    let keys = key_sequence_values(&val).unwrap();
     assert_eq!(
         keys,
         vec![
@@ -128,14 +128,14 @@ fn key_sequence_values_unibyte_meta_bytes() {
 fn key_sequence_values_vector() {
     crate::test_utils::init_test_tracing();
     let val = Value::vector(vec![Value::fixnum(1), Value::fixnum(2)]);
-    let keys = key_sequence_values(&val, crate::tagged::value::SymbolMode::Bare).unwrap();
+    let keys = key_sequence_values(&val).unwrap();
     assert_eq!(keys, vec![Value::fixnum(1), Value::fixnum(2)]);
 }
 
 #[test]
 fn key_sequence_values_nil() {
     crate::test_utils::init_test_tracing();
-    let keys = key_sequence_values(&Value::NIL, crate::tagged::value::SymbolMode::Bare).unwrap();
+    let keys = key_sequence_values(&Value::NIL).unwrap();
     assert!(keys.is_empty());
 }
 
@@ -193,7 +193,7 @@ fn convert_lucid_event_list_single_char_symbol_base_matches_gnu() {
         ],
         crate::tagged::value::SymbolMode::Bare,
     );
-    assert_eq!(event, Some(Value::fixnum(KEY_CHAR_META | 1)));
+    assert_eq!(event.unwrap(), Value::fixnum(KEY_CHAR_META | 1));
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn convert_lucid_event_list_modifier_aliases_match_gnu() {
         &[Value::symbol("C"), Value::symbol("M"), Value::symbol("a")],
         crate::tagged::value::SymbolMode::Bare,
     );
-    assert_eq!(event, Some(Value::fixnum(KEY_CHAR_META | 1)));
+    assert_eq!(event.unwrap(), Value::fixnum(KEY_CHAR_META | 1));
 }
 
 #[test]
@@ -217,22 +217,25 @@ fn convert_lucid_event_list_mouse_modifiers_match_gnu() {
                 Value::symbol("mouse-1"),
             ],
             crate::tagged::value::SymbolMode::Bare
-        ),
-        Some(Value::symbol("down-mouse-1"))
+        )
+        .unwrap(),
+        Value::symbol("down-mouse-1")
     );
     assert_eq!(
         convert_lucid_event_list(
             &[Value::symbol("click"), Value::symbol("mouse-1")],
             crate::tagged::value::SymbolMode::Bare
-        ),
-        Some(Value::symbol("mouse-1"))
+        )
+        .unwrap(),
+        Value::symbol("mouse-1")
     );
     assert_eq!(
         convert_lucid_event_list(
             &[Value::symbol("double"), Value::symbol("mouse-1")],
             crate::tagged::value::SymbolMode::Bare
-        ),
-        Some(Value::symbol("double-mouse-1"))
+        )
+        .unwrap(),
+        Value::symbol("double-mouse-1")
     );
 }
 
@@ -263,18 +266,20 @@ fn positioned_keyboard_events_and_lucid_modifiers_follow_symbol_policy() {
         describe_single_key_value(&left, false, SymbolMode::Positioned).unwrap(),
         b"<left>"
     );
+    assert!(convert_lucid_event_list(&[control, base], SymbolMode::Bare).is_err());
     assert_eq!(
-        convert_lucid_event_list(&[control, base], SymbolMode::Bare),
-        None
-    );
-    assert_eq!(
-        convert_lucid_event_list(&[control, base], SymbolMode::Positioned),
-        Some(Value::fixnum(1))
+        convert_lucid_event_list(&[control, base], SymbolMode::Positioned).unwrap(),
+        Value::fixnum(1)
     );
     let sequence = Value::vector(vec![Value::list(vec![control, base])]);
     assert_eq!(
-        key_sequence_values(&sequence, SymbolMode::Positioned).unwrap(),
-        vec![Value::fixnum(1)]
+        describe_single_key_value(
+            &key_sequence_values(&sequence).unwrap()[0],
+            false,
+            SymbolMode::Positioned
+        )
+        .unwrap(),
+        b"C-a"
     );
 }
 

@@ -5522,7 +5522,7 @@ fn init_standard_event_symbol(obarray: &mut Obarray, name: &str, kind: Option<&'
 
 /// Parse event symbol modifiers matching GNU keyboard.c logic.
 /// Returns (modifier_bitmask, base_event_name).
-fn parse_event_modifiers_gnu(name: &str) -> (u32, &str) {
+pub(super) fn parse_event_modifiers_gnu(name: &str) -> (u32, &str) {
     const UP: u32 = 1 << 0;
     const DOWN: u32 = 1 << 1;
     const DRAG: u32 = 1 << 2;

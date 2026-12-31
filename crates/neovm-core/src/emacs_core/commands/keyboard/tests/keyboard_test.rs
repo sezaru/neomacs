@@ -21,11 +21,11 @@ fn key_sequence_values_accept_string_and_list() {
     let list: Value =
         crate::emacs_core::value::Value::list(vec![Value::fixnum(97), Value::fixnum(98)]);
     assert_eq!(
-        key_sequence_values(&string, crate::tagged::value::SymbolMode::Bare).unwrap(),
+        key_sequence_values(&string).unwrap(),
         vec![Value::fixnum(97), Value::fixnum(98), Value::fixnum(99)]
     );
     assert_eq!(
-        key_sequence_values(&list, crate::tagged::value::SymbolMode::Bare).unwrap(),
+        key_sequence_values(&list).unwrap(),
         vec![Value::fixnum(97), Value::fixnum(98)]
     );
 }
