@@ -8515,6 +8515,9 @@ pub(crate) fn builtin_do_auto_save(
     // owner-scoped overwrite so a `ParallelActive` peer's press is preserved).
     eval.overwrite_owned_quit_flag(saved_quit_flag);
 
+    if eval.shutdown_phase == ShutdownPhase::Dying {
+        super::os_signal::note_texts_saved();
+    }
     Ok(Value::NIL)
 }
 

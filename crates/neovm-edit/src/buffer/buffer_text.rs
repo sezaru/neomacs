@@ -2007,6 +2007,30 @@ impl BufferText {
             .for_each_emacs_byte_range_chunk(range, f)
     }
 
+    /// The whole text in pieces, also in the middle of an edit.
+    ///
+    /// # Safety
+    /// Nothing changes the buffer until this returns.
+    pub(in crate::buffer) unsafe fn text_of_stopped_editor<E>(
+        &self,
+        f: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        // SAFETY: the caller's promise.
+        let backend = unsafe { &(*self.storage.as_ptr()).backend };
+        let end = EmacsBytePos::new(backend.metrics().emacs_byte_len().get());
+        backend.for_each_emacs_byte_range_chunk(EmacsByteRange::new(EmacsBytePos::new(0), end), f)
+    }
+
+    /// When the text was changed and when it was saved, in ticks.
+    ///
+    /// # Safety
+    /// Nothing changes the buffer until this returns.
+    pub(in crate::buffer) unsafe fn ticks_of_stopped_editor(&self) -> (i64, i64) {
+        // SAFETY: the caller's promise.
+        let storage = unsafe { &*self.storage.as_ptr() };
+        (storage.modified_tick, storage.save_modified_tick)
+    }
+
     /// Whether every byte of RANGE is below 0x80, read in place.
     pub(crate) fn emacs_byte_range_is_ascii(&self, range: EmacsByteRange) -> bool {
         self.for_each_emacs_byte_range_chunk(

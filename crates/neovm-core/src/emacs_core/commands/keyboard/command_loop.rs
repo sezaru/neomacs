@@ -1457,6 +1457,7 @@ pub fn initialize_termination_signals(noninteractive: bool) {
 /// lives above eval, so this entry is a core-side free function; the
 /// binary calls it with the evaluator context.
 pub fn recursive_edit(ctx: &mut Context) -> Result<(), String> {
+    let _texts = crate::emacs_core::os_signal::save_texts_on_fault(ctx);
     match ctx.recursive_edit_inner() {
         Ok(_) => Ok(()),
         // kill-emacs unwinds the recursive edit; the pending shutdown

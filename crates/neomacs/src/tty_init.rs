@@ -567,6 +567,7 @@ pub fn tty_init_terminal() -> Result<(), String> {
     );
 
     crossterm::terminal::enable_raw_mode().map_err(|error| error.to_string())?;
+    neovm_core::emacs_core::restore_terminal_on_fault(tty_shutdown_terminal);
     PRIMARY_TTY_STATE.store(
         PrimaryTtyState::Active,
         std::sync::atomic::Ordering::Release,

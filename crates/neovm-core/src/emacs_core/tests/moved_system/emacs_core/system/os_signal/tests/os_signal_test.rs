@@ -1880,3 +1880,120 @@ fn p2b_r12_l3_child_signal_wake_active_detects_overwritten_sigchld() {
         "L3: child_signal_wake_active must return true after reclaim_child_signal"
     );
 }
+
+/// Start this test again in a process of its own, which `die` ends.
+#[cfg(unix)]
+fn texts_after_death(test: &str, die: fn()) -> (i32, tempfile::TempDir) {
+    use std::os::unix::process::ExitStatusExt;
+
+    const DIRECTORY: &str = "NEOMACS_TEST_DEATH_DIRECTORY";
+    if let Some(directory) = std::env::var_os(DIRECTORY) {
+        let mut editor = crate::test_utils::runtime_startup_context();
+        editor.set_variable(
+            "default-directory",
+            neovm_value::value::Value::string(format!("{}/", directory.to_string_lossy())),
+        );
+        editor
+            .eval_str(
+                r##"(progn
+                     (setq auto-save-list-file-name (expand-file-name "list/saves"))
+                     (write-region "" nil "secret")
+                     (set-file-modes "secret" #o600)
+                     (dolist (x '(("secret" "aé\200日\n" t) ("clean" "clean" nil) ("long" nil t)))
+                       (set-buffer (get-buffer-create (car x)))
+                       (insert (or (cadr x) (make-string 300000 ?x)))
+                       (goto-char 2)
+                       (insert "|")
+                       (setq buffer-file-name (expand-file-name (car x))
+                             buffer-auto-save-file-name (expand-file-name (format "#%s#" (car x))))
+                       (set-buffer-modified-p (nth 2 x)))
+                     (set-buffer (get-buffer-create "no auto-save file"))
+                     (insert "x"))"##,
+            )
+            .expect("buffers with changes");
+        os_signal::install_termination(false);
+        let _texts = os_signal::save_texts_on_fault(&mut editor).expect("a writer");
+        die();
+        unreachable!("the process has to end");
+    }
+    let directory = tempfile::tempdir().expect("tempdir");
+    let (_, module) = module_path!().split_once("::").expect("a module");
+    let status = std::process::Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "--nocapture", &format!("{module}::{test}")])
+        .env(DIRECTORY, directory.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("run the test again");
+    (status.signal().expect("death by a signal"), directory)
+}
+
+#[cfg(unix)]
+fn assert_texts_saved(directory: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let read = |name: &str| std::fs::read(directory.join(name)).expect(name);
+    assert_eq!(
+        read("#secret#"),
+        ["a|é".as_bytes(), &[0x80], "日\n".as_bytes()].concat()
+    );
+    let mode = std::fs::metadata(directory.join("#secret#"))
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(read("#long#").len(), 300_001);
+    assert!(!directory.join("#clean#").exists());
+    let list = String::from_utf8(read("list/saves")).expect("ASCII names");
+    let mut names: Vec<&str> = list
+        .lines()
+        .map(|line| line.rsplit('/').next().unwrap_or(line))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["#clean#", "#long#", "#secret#", "clean", "long", "secret"]
+    );
+    assert_eq!(
+        std::fs::read_dir(directory).expect("directory").count(),
+        4,
+        "nothing else stays there"
+    );
+}
+
+/// As Emacs does before it dies (`terminate_due_to_signal`).
+#[cfg(unix)]
+#[test]
+fn a_fault_saves_the_texts() {
+    let (signal, directory) = texts_after_death("a_fault_saves_the_texts", || {
+        // SAFETY: the write fails on purpose.
+        unsafe { std::ptr::without_provenance_mut::<u8>(16).write_volatile(1) };
+    });
+    assert_eq!(signal, libc::SIGSEGV);
+    assert_texts_saved(directory.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_abort_saves_the_texts() {
+    let (signal, directory) = texts_after_death("an_abort_saves_the_texts", || {
+        extern "C" fn cannot_unwind() {
+            panic!("on purpose");
+        }
+        cannot_unwind();
+    });
+    assert_eq!(signal, libc::SIGABRT);
+    assert_texts_saved(directory.path());
+}
+
+/// The thread that runs Lisp saves when another one has the fault, or is
+/// taken for dead after a while.
+#[cfg(unix)]
+#[test]
+fn a_fault_of_another_thread_saves_the_texts() {
+    let (signal, directory) = texts_after_death("a_fault_of_another_thread_saves_the_texts", || {
+        std::thread::spawn(|| std::process::abort()).join().unwrap();
+    });
+    assert_eq!(signal, libc::SIGABRT);
+    assert_texts_saved(directory.path());
+}

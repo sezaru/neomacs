@@ -251,9 +251,10 @@ pub use neovm_system::emacs_core::host_input;
 #[path = "load_boot.rs"]
 pub mod load_boot;
 pub(crate) use neovm_system::emacs_core::os_signal;
-// The frontend's one seam into os_signal: GNU's xwidget re-claim of SIGCHLD
-// after WebKit/WPE init. The rest of the module stays crate-private.
-pub use neovm_system::emacs_core::os_signal::reclaim_child_signal;
+// The frontend's seams into os_signal: GNU's xwidget re-claim of SIGCHLD
+// after WebKit/WPE init, and the terminal that a fault must leave usable. The
+// rest of the module stays crate-private.
+pub use neovm_system::emacs_core::os_signal::{reclaim_child_signal, restore_terminal_on_fault};
 pub use neovm_system::emacs_core::path_exec;
 pub use neovm_system::emacs_core::perf_trace;
 pub(crate) use neovm_system::emacs_core::platform_facts;

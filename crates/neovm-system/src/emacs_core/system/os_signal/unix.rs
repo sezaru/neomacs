@@ -295,7 +295,7 @@ impl AsyncSignalScope {
         PENDING[signal as usize].fetch_add(1, Ordering::SeqCst);
     }
 
-    fn record_termination(&self, sig: libc::c_int) {
+    fn request_termination(&self, sig: libc::c_int) {
         if TERMINATION_SIGNAL
             .compare_exchange(0, sig, Ordering::SeqCst, Ordering::Acquire)
             .is_ok()
@@ -303,6 +303,8 @@ impl AsyncSignalScope {
             neovm_eval::emacs_core::eval::ASYNC_ATTENTION
                 .raise(neovm_eval::emacs_core::eval::AsyncSource::TerminationSignal);
         }
+        self.set_pending_signals();
+        self.wake();
     }
 
     /// GNU's `pending_signals = true` (src/keyboard.c:8512, :8431), the flag
@@ -349,12 +351,14 @@ fn write_self_pipe_wake() {
 }
 
 /// The signals GNU's `maybe_fatal_sig` captures as process-fatal
-/// (`src/sysdep.c:2044-2046`): SIGHUP, SIGINT, SIGTERM.
+/// (`src/sysdep.c:2044-2046`): SIGHUP, SIGINT, SIGTERM.  An interactive Emacs
+/// also ends orderly on SIGQUIT when it has no frame on its terminal
+/// (`handle_interrupt_signal`, src/keyboard.c).
 ///
 /// One list, read by both the installer and the handler, so a signal cannot
 /// be installed without also being latched — which is exactly how SIGINT was
 /// once installed and then silently dropped on delivery.
-const FATAL_SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+const FATAL_SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGQUIT];
 
 fn is_fatal_signal(sig: libc::c_int) -> bool {
     FATAL_SIGNALS.contains(&sig)
@@ -375,9 +379,7 @@ extern "C" fn deliver_user_signal(sig: libc::c_int) {
 
     if is_fatal_signal(sig) {
         let scope = AsyncSignalScope(std::marker::PhantomData);
-        scope.record_termination(sig);
-        scope.set_pending_signals();
-        scope.wake();
+        scope.request_termination(sig);
     } else if let Some(signal) = HandledSignal::from_raw(sig) {
         let scope = AsyncSignalScope(std::marker::PhantomData);
         match signal.disposition() {
@@ -498,7 +500,7 @@ pub(super) fn install_termination(noninteractive: bool) {
                 std::io::Error::last_os_error()
             );
         }
-        if noninteractive && old.sa_sigaction == libc::SIG_IGN {
+        if noninteractive && (old.sa_sigaction == libc::SIG_IGN || sig == libc::SIGQUIT) {
             continue;
         }
         let action =
@@ -778,13 +780,8 @@ unsafe fn raise_fault_now(sig: libc::c_int) -> ! {
     }
 }
 
-/// The handler Rust std's stack-overflow detector is chained from.
-///
-/// P4 scope: a synthetic delivery (kill-sent) and a real fault the previous
-/// handler did not claim both report with the async-signal-safe subset and
-/// die by the signal here. P3 replaces this with the FatalPhase latch plus
-/// the safe-point `shut_down_emacs` (auto-save), which needs threadsig's A1
-/// entry first.
+/// Save the texts, report and die by the signal.  For SIGSEGV and SIGBUS, Rust
+/// std's stack-overflow detector comes first.
 ///
 /// # Safety
 ///
@@ -812,6 +809,9 @@ unsafe extern "C" fn deliver_fatal_fault(
             unsafe { previous(sig, info, context) };
         }
     }
+    super::rescue::save_before_death(|| {
+        AsyncSignalScope(std::marker::PhantomData).request_termination(sig);
+    });
     // SAFETY: async-signal-safe subset only: backtrace (warmed), the tty
     // diagnostic, the frame dump, then SIG_DFL + raise.
     unsafe {
@@ -855,9 +855,18 @@ fn install_fault_dispositions(noninteractive: bool) {
         // SAFETY: a one-element stack buffer.
         unsafe { libc::backtrace(warm.as_mut_ptr(), 1) };
 
-        for (sig, previous_action, previous_flags) in [
-            (libc::SIGSEGV, &PREVIOUS_SEGV_ACTION, &PREVIOUS_SEGV_FLAGS),
-            (libc::SIGBUS, &PREVIOUS_BUS_ACTION, &PREVIOUS_BUS_FLAGS),
+        let previous_segv = (&PREVIOUS_SEGV_ACTION, &PREVIOUS_SEGV_FLAGS);
+        let previous_bus = (&PREVIOUS_BUS_ACTION, &PREVIOUS_BUS_FLAGS);
+        for (sig, previous) in [
+            (libc::SIGSEGV, Some(previous_segv)),
+            (libc::SIGBUS, Some(previous_bus)),
+            (libc::SIGILL, None),
+            (libc::SIGTRAP, None),
+            (libc::SIGABRT, None),
+            (libc::SIGFPE, None),
+            (libc::SIGSYS, None),
+            (libc::SIGXCPU, None),
+            (libc::SIGXFSZ, None),
         ] {
             // GNU builds these with `emacs_sigaction_init` and adds SA_ONSTACK;
             // this port also takes SA_SIGINFO so a genuine guard-page hit can
@@ -869,9 +878,11 @@ fn install_fault_dispositions(noninteractive: bool) {
             // SAFETY: both pointers are to initialised locals and `sig` is a
             // valid signal number.
             let installed = unsafe { libc::sigaction(sig, &action, &mut old) };
-            if installed == 0 {
-                previous_action.store(old.sa_sigaction, Ordering::Release);
-                previous_flags.store(old.sa_flags, Ordering::Release);
+            if installed == 0
+                && let Some((action, flags)) = previous
+            {
+                action.store(old.sa_sigaction, Ordering::Release);
+                flags.store(old.sa_flags, Ordering::Release);
             }
         }
     });

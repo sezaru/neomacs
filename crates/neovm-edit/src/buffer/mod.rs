@@ -34,6 +34,7 @@ mod overlay_bplus;
 pub(crate) mod overlay_index;
 mod overlay_order;
 pub mod position;
+pub mod rescue;
 pub mod shared;
 pub mod text;
 #[cfg(not(any(test, feature = "test-support")))]

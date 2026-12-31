@@ -137,6 +137,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 mod platform;
+#[cfg(unix)]
+mod rescue;
 
 std::cfg_select! {
     unix => {
@@ -459,6 +461,34 @@ pub fn install() -> &'static InstallReport {
 #[doc(hidden)]
 pub fn install_termination(noninteractive: bool) {
     sys::install_termination(noninteractive);
+}
+
+/// Auto-save the texts of an editor when a fault ends the process, for as long
+/// as the result lives.
+#[cfg(unix)]
+pub fn save_texts_on_fault(
+    editor: &mut neovm_eval::emacs_core::eval::Context,
+) -> Option<rescue::SavedOnFault> {
+    rescue::SavedOnFault::enter(editor)
+}
+
+#[cfg(not(unix))]
+pub fn save_texts_on_fault(_editor: &mut neovm_eval::emacs_core::eval::Context) -> Option<()> {
+    None
+}
+
+/// Call RESTORE before a fault ends the process.
+pub fn restore_terminal_on_fault(restore: fn()) {
+    #[cfg(unix)]
+    rescue::restore_terminal_with(restore);
+    #[cfg(not(unix))]
+    let _ = restore;
+}
+
+/// The editor auto-saved everything while it shuts down.
+pub(crate) fn note_texts_saved() {
+    #[cfg(unix)]
+    rescue::note_texts_saved();
 }
 
 /// Emit GNU `shut_down_emacs`'s `"Fatal error 6: Aborted\n"` diagnostic to

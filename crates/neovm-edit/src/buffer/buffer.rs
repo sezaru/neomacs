@@ -9319,6 +9319,11 @@ impl BufferManager {
         None
     }
 
+    /// The live buffers from the oldest to the newest.
+    pub(in crate::buffer) fn live_buffers_by_id(&self) -> impl Iterator<Item = &Buffer> {
+        self.buffers.slots.iter().flatten().map(|buffer| &**buffer)
+    }
+
     /// List all live buffer ids in buffer-list order, with the most recently
     /// displayed or selected buffers first.
     pub fn buffer_list(&self) -> Vec<BufferId> {
