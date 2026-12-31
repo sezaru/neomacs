@@ -1917,3 +1917,54 @@ fn a_replacement_in_a_string_keeps_its_properties_and_takes_the_case() {
         )
     );
 }
+
+#[test]
+fn replace_match_on_a_string_orders_properties_like_gnu() {
+    crate::test_utils::init_test_tracing();
+    let form = |arguments: &str| {
+        format!(
+            r##"(let ((s (concat "ab" (propertize "cd" 'r 1 'q 2 'p 3) "ef"))
+                      (new (propertize "zy" 'a 1 'b 2 'c 3))
+                      (replace (lambda (new s regexp &rest flags)
+                                 (string-match regexp s)
+                                 (apply #'replace-match new (car flags) (cadr flags) s (cddr flags)))))
+                  {arguments})"##
+        )
+    };
+    for (arguments, expected) in [
+        (
+            r##"(funcall replace new s "c")"##,
+            r##"#("abzydef" 2 4 (c 3 b 2 a 1) 4 5 (p 3 q 2 r 1))"##,
+        ),
+        (
+            r##"(funcall replace new s "c" t t)"##,
+            r##"#("abzydef" 2 4 (c 3 b 2 a 1) 4 5 (p 3 q 2 r 1))"##,
+        ),
+        (
+            r##"(funcall replace new s ".*")"##,
+            r##"#("zy" 0 2 (c 3 b 2 a 1))"##,
+        ),
+        (
+            r##"(funcall replace (propertize "z\\&y\\&x" 'a 1 'b 2) s "cd" t)"##,
+            r##"#("abzcdycdxef" 2 3 (b 2 a 1) 3 5 (r 1 q 2 p 3) 5 6 (a 1 b 2) 6 8 (p 3 q 2 r 1) 8 9 (b 2 a 1))"##,
+        ),
+        (
+            r##"(funcall replace (propertize "\\1-\\\\-\\2" 'a 1 'b 2) s "\\(c\\)\\(d\\)" t)"##,
+            r##"#("abc-\\-def" 2 3 (p 3 q 2 r 1) 3 5 (b 2 a 1) 5 6 (a 1 b 2) 6 7 (p 3 q 2 r 1))"##,
+        ),
+        (
+            r##"(funcall replace "z" s "f")"##,
+            r##"#("abcdez" 2 4 (p 3 q 2 r 1))"##,
+        ),
+        (
+            r##"(replace-regexp-in-string "[c-e]+" new s)"##,
+            r##"#("abzyf" 2 4 (a 1 b 2 c 3))"##,
+        ),
+    ] {
+        assert_eq!(
+            crate::test_utils::runtime_startup_eval_one(&form(arguments)),
+            format!("OK {expected}"),
+            "{arguments}"
+        );
+    }
+}

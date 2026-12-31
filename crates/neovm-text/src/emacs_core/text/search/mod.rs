@@ -18,6 +18,10 @@ use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_fixnum};
 use neovm_value::value::ValueKind;
+use neovm_value::value::positions::CharLen;
+use neovm_value::value::text_props::{
+    PropertyPlistApplication, ShiftedTextPropertySource, TextPropertyTable,
+};
 use neovm_value::value::*;
 use std::borrow::Cow;
 
@@ -418,6 +422,8 @@ fn build_replacement_lisp_string<'a>(
     }
 
     let mut pieces = Vec::new();
+    // How many of the pieces each backslash construct ended.
+    let mut steps = Vec::new();
     let mut pos = 0usize;
     let mut last = 0usize;
     let len = newtext.byte_len();
@@ -464,6 +470,7 @@ fn build_replacement_lisp_string<'a>(
                     );
                 }
                 last = pos;
+                steps.push(pieces.len());
             }
             c if (b'1' as u32..=b'9' as u32).contains(&c) => {
                 if ch_start != last {
@@ -490,6 +497,7 @@ fn build_replacement_lisp_string<'a>(
                     );
                 }
                 last = pos;
+                steps.push(pieces.len());
             }
             c if c == b'\\' as u32 => {
                 pieces.push(
@@ -502,6 +510,7 @@ fn build_replacement_lisp_string<'a>(
                     .expect("validated escaped-backslash replacement slice"),
                 );
                 last = pos;
+                steps.push(pieces.len());
             }
             c if c == b'?' as u32 && string_replacement => {
                 // GNU `Freplace_match` (search.c:2567) only tolerates `\?' as a
@@ -526,11 +535,53 @@ fn build_replacement_lisp_string<'a>(
         );
     }
 
+    if preserve_substitution_properties {
+        pieces = order_properties_like_accumulated_concat(pieces, &steps);
+    }
+
     Ok(Cow::Owned(if pieces.is_empty() {
         empty_lisp_string(source.is_multibyte() || newtext.is_multibyte())
     } else {
         concat_lisp_string_pieces(pieces)
     }))
+}
+
+/// GNU appends what each backslash construct stands for with a `concat` of its
+/// own, and `concat` turns the order of every property list around. So the
+/// pieces of the last construct come out turned around, those of the one
+/// before it do not, and so on. STEPS says after how many pieces each
+/// construct ends.
+fn order_properties_like_accumulated_concat(
+    pieces: Vec<neovm_value::heap_types::LispString>,
+    steps: &[usize],
+) -> Vec<neovm_value::heap_types::LispString> {
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let step = steps.partition_point(|&end| end <= index);
+            if step < steps.len() && (steps.len() - step) % 2 == 1 {
+                with_property_order_turned_around(piece)
+            } else {
+                piece
+            }
+        })
+        .collect()
+}
+
+fn with_property_order_turned_around(
+    string: neovm_value::heap_types::LispString,
+) -> neovm_value::heap_types::LispString {
+    let turned = string.intervals().as_table().map(|table| {
+        TextPropertyTable::from_shifted_sources(
+            &[ShiftedTextPropertySource::new(table, CharLen::ZERO)],
+            PropertyPlistApplication::AddProperties,
+        )
+    });
+    match turned {
+        Some(turned) => string.with_text_properties(turned),
+        None => string,
+    }
 }
 
 fn lisp_string_slice_for_replace_match(
@@ -634,6 +685,9 @@ fn replace_match_lisp_string_with_syntax_and_properties(
         if let Some(cased) = in_case_of_match(&text, &matched, true, buffer_case_context) {
             text = Cow::Owned(cased);
         }
+    }
+    if text.has_intervals() {
+        text = Cow::Owned(with_property_order_turned_around(text.into_owned()));
     }
     if whole && (text.is_multibyte() || !source.is_multibyte()) {
         return Ok(text.into_owned());
