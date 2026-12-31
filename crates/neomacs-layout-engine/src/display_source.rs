@@ -3177,6 +3177,7 @@ impl BufferDisplayReplacementStringSource<LispStringSourceCursor> {
     }
 
     /// The text of the string itself.
+    #[cfg(test)]
     pub(crate) fn text(&self) -> Option<EmacsTextSlice<'_>> {
         let frame = self.source.stack.frames.first()?;
         Some(EmacsTextSlice::new(&frame.text, frame.storage))
