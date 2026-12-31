@@ -301,24 +301,28 @@ fn accept_without_a_process_ends_at_its_deadline_while_output_goes_on() {
 fn accept_without_a_process_collects_output_until_it_pauses() {
     let mut eval = crate::emacs_core::eval_hook_installers::new_context();
     let start = std::time::Instant::now();
-    // The steps of the shell can take longer on a busy machine, so one try in
-    // which they came in time is enough.
+    // Every chunk asks for the next one. On a busy machine an answer can take
+    // longer, so one try in which all came in time is enough.
     let collected = eval
         .eval_str(
             r#"(let ((chunks 0) (tries 0))
-                 (while (and (/= chunks 3) (< tries 50))
+                 (while (and (/= chunks 20) (< tries 50))
                    (setq chunks 0 tries (1+ tries))
                    (let ((process
                           (make-process
-                           :name "output-in-steps" :connection-type 'pipe :noquery t
-                           :command '("sh" "-c" "printf x; sleep 0.002; printf x; sleep 0.002; printf x; exec sleep 100")
-                           :filter (lambda (_p _s) (setq chunks (1+ chunks))))))
+                           :name "echo-steps" :connection-type 'pipe :noquery t
+                           :command '("cat")
+                           :filter (lambda (process _s)
+                                     (setq chunks (1+ chunks))
+                                     (if (< chunks 20)
+                                         (process-send-string process "x"))))))
+                     (process-send-string process "x")
                      (accept-process-output nil 90)
                      (delete-process process)))
                  chunks)"#,
         )
         .unwrap();
-    assert_eq!(collected, Value::make_int(3));
+    assert_eq!(collected, Value::make_int(20));
     assert!(start.elapsed().as_secs() < 90);
 }
 
