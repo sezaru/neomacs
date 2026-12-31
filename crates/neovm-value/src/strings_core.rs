@@ -28,10 +28,7 @@ use crate::value::positions::{CharLen, CharPos0, CharRange};
 use crate::value::text_props::{
     PropertyPlistApplication, ShiftedTextPropertySource, TextPropertyTable,
 };
-use crate::value::{
-    Value, ValueKind, VecLikeType, borrow_string_text_properties_table_for_value,
-    set_string_text_properties_table_for_value,
-};
+use crate::value::{Value, ValueKind, VecLikeType, borrow_string_text_properties_table_for_value};
 
 /// Iterate Emacs character codes from a `LispString`.
 ///
@@ -143,7 +140,7 @@ pub fn substring_impl(name: &'static str, args: &[Value], preserve_props: bool) 
                 None
             };
             let src = args[0].as_lisp_string().unwrap();
-            let (result, sliced_props) = (|| {
+            let result = (|| {
                 let src_bytes = src.as_bytes();
                 let normalize_index =
                     |value: &Value, default: i64, len: i64| -> Result<i64, Flow> {
@@ -186,13 +183,10 @@ pub fn substring_impl(name: &'static str, args: &[Value], preserve_props: bool) 
                             ],
                         ));
                     }
-                    let result = if preserve_props {
-                        src.slice(from, to).expect("validated ascii slice")
-                    } else {
+                    return Ok::<_, Flow>(
                         src.slice_no_properties(from, to)
-                            .expect("validated ascii slice")
-                    };
-                    return Ok::<_, Flow>((result, None));
+                            .expect("validated ascii slice"),
+                    );
                 }
 
                 let len = src.schars() as i64;
@@ -249,33 +243,15 @@ pub fn substring_impl(name: &'static str, args: &[Value], preserve_props: bool) 
                         ],
                     ));
                 }
-                let result = if preserve_props {
-                    src.slice_with_char_bounds(byte_from, byte_to, from, to)
-                        .expect("validated storage substring bounds")
-                } else {
-                    src.slice_no_properties_with_char_bounds(byte_from, byte_to, from, to)
-                        .expect("validated storage substring bounds")
-                };
-                let sliced_props = if let Some(src_table) = src_props {
-                    let sliced = src_table
-                        .slice_copy_text_properties_char_range(string_char_range(from, to));
-                    (!sliced.is_empty()).then_some(sliced)
-                } else {
-                    None
-                };
-                Ok::<_, Flow>((result, sliced_props))
+                let result = src
+                    .slice_no_properties_with_char_bounds(byte_from, byte_to, from, to)
+                    .expect("validated storage substring bounds");
+                let sliced = src_props.map(|table| {
+                    table.slice_copy_text_properties_char_range(string_char_range(from, to))
+                });
+                Ok::<_, Flow>(result.with_any_text_properties(sliced))
             })()?;
-            let new_val = Value::heap_string(result);
-
-            // Preserve text properties from source string
-            if preserve_props
-                && new_val.is_string()
-                && let Some(sliced) = sliced_props
-            {
-                set_string_text_properties_table_for_value(new_val, sliced);
-            }
-
-            Ok(new_val)
+            Ok(Value::heap_string(result))
         }
         ValueKind::Veclike(VecLikeType::Vector) if name == "substring" => {
             let items = args[0].as_vector_data().unwrap().clone();
@@ -534,16 +510,14 @@ pub fn concat_impl(args: &[Value]) -> EvalResult {
             }
         }
 
-        let new_val = Value::heap_string(if dest_multibyte {
+        let result = if dest_multibyte {
             concat_multibyte_result(combined, result_chars, count_kind)?
         } else {
             crate::heap_types::LispString::from_unibyte(combined)
-        });
-
-        if let Some(combined_table) = concatenated_string_text_properties(&string_sources) {
-            set_string_text_properties_table_for_value(new_val, combined_table);
-        }
-        return Ok(new_val);
+        };
+        return Ok(Value::heap_string(result.with_any_text_properties(
+            concatenated_string_text_properties(&string_sources),
+        )));
     }
 
     let mut dest_multibyte = false;
@@ -614,20 +588,14 @@ pub fn concat_impl(args: &[Value]) -> EvalResult {
         }
     }
 
-    let new_val = Value::heap_string(if dest_multibyte {
+    let result = if dest_multibyte {
         concat_multibyte_result(result, result_chars, count_kind)?
     } else {
         crate::heap_types::LispString::from_unibyte(result)
-    });
-
-    // Preserve text properties from string sources
-    if new_val.is_string()
-        && let Some(combined_table) = concatenated_string_text_properties(&string_sources)
-    {
-        set_string_text_properties_table_for_value(new_val, combined_table);
-    }
-
-    Ok(new_val)
+    };
+    Ok(Value::heap_string(result.with_any_text_properties(
+        concatenated_string_text_properties(&string_sources),
+    )))
 }
 
 // ---------------------------------------------------------------------------

@@ -21356,3 +21356,49 @@ fn funcall_with_delayed_message_shows_its_message_after_the_timeout() {
         )
     );
 }
+
+/// Expectations measured under GNU Emacs 31.2.
+#[test]
+fn copies_of_a_string_keep_the_shape_and_order_of_its_properties() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let* ((s (concat "ab" (propertize "cdé" 'face 'bold 'x 1) "fg" (propertize "hi" 'face 'bold 'x 1)
+                            (propertize "jk" 'x 1 'face 'bold) "l"))
+                 (odd (copy-sequence "abcdef"))
+                 (p (list 'a 1 'b 2)))
+            (put-text-property 1 3 'k (list 1) s)
+            (set-text-properties 1 4 p odd)
+            (setcdr (cdr p) (list 'a 3 'c))
+            (list (object-intervals s)
+                  (object-intervals (substring s 0 4))
+                  (object-intervals (substring s 1 -1))
+                  (object-intervals (substring s 5 7))
+                  (object-intervals (substring s 3 3))
+                  (object-intervals (substring s 4))
+                  (object-intervals (substring odd 2))
+                  (object-intervals (concat odd s))
+                  (object-intervals (concat "x" (substring s 8 10) (list ?y) [?z]))
+                  (object-intervals (propertize s 'x 2 'y nil))
+                  (object-intervals (propertize "" 'x 2))
+                  (object-intervals (propertize "ab" 'x 2 'y 3 'x 4))
+                  (let* ((a (propertize "abc" 'x (list 1))) (b (substring a 1)))
+                    (put-text-property 0 1 'x 5 b)
+                    (list (get-text-property 1 'x a) (eq (get-text-property 0 'x a) (get-text-property 1 'x b))))))"#,
+    );
+    let expected = [
+        "((0 1 nil) (1 2 (k (1))) (2 3 (k (1) x 1 face bold)) (3 5 (x 1 face bold)) (5 7 nil) (7 9 (x 1 face bold)) (9 11 (face bold x 1)) (11 12 nil))",
+        "((0 1 nil) (1 2 (k (1))) (2 3 (face bold x 1 k (1))) (3 4 (face bold x 1)))",
+        "((0 1 (k (1))) (1 2 (face bold x 1 k (1))) (2 4 (face bold x 1)) (4 6 nil) (6 8 (face bold x 1)) (8 10 (x 1 face bold)))",
+        "nil",
+        "nil",
+        "((0 1 (face bold x 1)) (1 3 nil) (3 5 (face bold x 1)) (5 7 (x 1 face bold)) (7 8 nil))",
+        "((0 2 (b 2 a 1)) (2 4 nil))",
+        "((0 1 nil) (1 4 (b 2 a 1)) (4 7 nil) (7 8 (k (1))) (8 9 (face bold x 1 k (1))) (9 11 (face bold x 1)) (11 13 nil) (13 15 (face bold x 1)) (15 17 (x 1 face bold)) (17 18 nil))",
+        "((0 1 nil) (1 2 (x 1 face bold)) (2 3 (face bold x 1)) (3 5 nil))",
+        "((0 1 (x 2 y nil)) (1 2 (x 2 y nil k (1))) (2 3 (y nil k (1) x 2 face bold)) (3 5 (y nil x 2 face bold)) (5 7 (x 2 y nil)) (7 9 (y nil x 2 face bold)) (9 11 (y nil face bold x 2)) (11 12 (x 2 y nil)))",
+        "nil",
+        "((0 2 (y 3 x 2)))",
+        "((1) t)",
+    ];
+    assert_eq!(result, format!("OK ({})", expected.join(" ")));
+}

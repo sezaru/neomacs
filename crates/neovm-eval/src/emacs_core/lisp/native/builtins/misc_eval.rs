@@ -2658,7 +2658,7 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
     // real Private-Use glyph as a raw byte.
     // GNU copies SCHARS and SBYTES independently (editfns.c:3314,
     // fns.c:789-794). Recounting bytes loses supplied shorthand metadata.
-    let new_str = Value::heap_string(string.without_properties());
+    let new_str = string.without_properties();
 
     // GNU `Fpropertize' starts with `Fcopy_sequence', whose string branch
     // copies the interval tree and each interval plist spine.  Sharing the
@@ -2670,7 +2670,7 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
     // before calling `add-text-properties`, so select that typed application
     // policy rather than encoding the semantic distinction as iterator
     // direction at this call site.
-    if args.len() > 1 {
+    let table = if args.len() > 1 {
         let char_len = string.schars();
         let properties: smallvec::SmallVec<[(Value, Value); 8]> = args[1..]
             .chunks_exact(2)
@@ -2693,12 +2693,11 @@ pub fn builtin_propertize(args: &[Value]) -> EvalResult {
                 application,
             ),
         };
-        set_string_text_properties_table_for_value(new_str, table);
-    } else if let Some(table) = copied {
-        set_string_text_properties_table_for_value(new_str, table);
-    }
-
-    Ok(new_str)
+        Some(table)
+    } else {
+        copied
+    };
+    Ok(Value::heap_string(new_str.with_any_text_properties(table)))
 }
 
 #[doc(hidden)]

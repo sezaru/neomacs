@@ -1267,8 +1267,22 @@ impl LispString {
     #[doc(hidden)]
     #[inline]
     pub fn with_text_properties(mut self, table: TextPropertyTable) -> Self {
-        *self.intervals_mut() = table;
+        if self.has_intervals() {
+            *self.intervals_mut() = table;
+        } else {
+            *self.intervals.get_mut() = Box::into_raw(Box::new(table));
+        }
         self
+    }
+
+    /// Attach TABLE before publishing this string if it holds any property.
+    #[doc(hidden)]
+    #[inline]
+    pub fn with_any_text_properties(self, table: Option<TextPropertyTable>) -> Self {
+        match table {
+            Some(table) if !table.is_empty() => self.with_text_properties(table),
+            _ => self,
+        }
     }
 
     /// Backward-compat accessor matching the old `pub multibyte` field.

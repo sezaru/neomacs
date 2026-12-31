@@ -1546,6 +1546,22 @@ impl IntervalRun {
         Self::new_in_char_range(range, Value::NIL)
     }
 
+    /// What applying the properties of PLIST gives RANGE of an object that has
+    /// none there. The new plist is a scratch root: later ones may collect.
+    fn with_plist_applied(
+        range: CharRange,
+        plist: IntervalPlist,
+        application: PropertyPlistApplication,
+    ) -> Option<Self> {
+        let properties = PlistPairs(plist).collect::<smallvec::SmallVec<[_; 8]>>();
+        if range.is_empty() || properties.is_empty() {
+            return None;
+        }
+        let plist = plist_value_from_pairs(&properties_of_empty_object(&properties, application));
+        push_scratch_gc_root(plist);
+        Some(Self::new_in_char_range(range, plist))
+    }
+
     fn new_in_char_range(range: CharRange, plist: IntervalPlist) -> Self {
         let watched_props = IntervalNode::plist_watched_props(plist);
         Self {
@@ -6498,23 +6514,14 @@ impl TextPropertyTable {
             source
                 .table
                 .for_each_interval_overlapping(whole, |start, end, _, node| {
-                    if node.plist.is_nil() {
-                        return;
-                    }
-                    let properties = PlistPairs(node.plist).collect::<smallvec::SmallVec<[_; 8]>>();
-                    let plist = plist_value_from_pairs(&properties_of_empty_object(
-                        &properties,
+                    let range = CharRange::new(
+                        CharPos0::new(start).add_len(source.char_offset),
+                        CharPos0::new(end).add_len(source.char_offset),
+                    );
+                    runs.extend(IntervalRun::with_plist_applied(
+                        range,
+                        node.plist,
                         application,
-                    ));
-                    // Later plist construction may collect.  Keep every fresh
-                    // destination spine alive until the finished tree owns it.
-                    push_scratch_gc_root(plist);
-                    runs.push(IntervalRun::new_in_char_range(
-                        CharRange::new(
-                            CharPos0::new(start).add_len(source.char_offset),
-                            CharPos0::new(end).add_len(source.char_offset),
-                        ),
-                        plist,
                     ));
                 });
         }
@@ -6535,10 +6542,16 @@ impl TextPropertyTable {
             return Self::new();
         }
         let plist = plist_value_from_pairs(&properties_of_empty_object(properties, application));
-        Self::from_interval_runs_preserving_shape(vec![IntervalRun::new_in_char_range(
-            CharRange::from_start_len(CharPos0::ZERO, len),
-            plist,
-        )])
+        let run =
+            IntervalRun::new_in_char_range(CharRange::from_start_len(CharPos0::ZERO, len), plist);
+        let mut table = Self::new();
+        *table.property_names.get_mut() =
+            ConservativePropertyNames::from_runs(std::slice::from_ref(&run));
+        table
+            .intervals
+            .build_normalized_runs(std::slice::from_ref(&run));
+        table.interval_tree_present = true;
+        table
     }
 
     /// What a table with one interval takes.
@@ -9218,21 +9231,20 @@ impl TextPropertyTable {
         let start = range.start().get();
         let end = range.end().get();
 
-        let mut table = TextPropertyTable::new();
+        let saved_roots = save_scratch_gc_roots();
+        let mut runs = Vec::new();
         self.for_each_interval_overlapping(range, |interval_start, node_end, _, node| {
-            let new_start = interval_start.max(start) - start;
-            let new_end = node_end.min(end) - start;
-            if new_start >= new_end {
-                return;
-            }
-            for (name, value) in plist_pairs(node.plist) {
-                table.put_property_in_char_range(
-                    CharRange::new(CharPos0::new(new_start), CharPos0::new(new_end)),
-                    name,
-                    value,
-                );
-            }
+            runs.extend(IntervalRun::with_plist_applied(
+                CharRange::new(
+                    CharPos0::new(interval_start.max(start) - start),
+                    CharPos0::new(node_end.min(end) - start),
+                ),
+                node.plist,
+                PropertyPlistApplication::AddProperties,
+            ));
         });
+        let table = Self::from_interval_runs_preserving_shape(runs);
+        restore_scratch_gc_roots(saved_roots);
         table
     }
 
