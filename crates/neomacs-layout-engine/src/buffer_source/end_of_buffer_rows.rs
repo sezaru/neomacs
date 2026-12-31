@@ -328,11 +328,9 @@ impl<'a> EndOfBufferRowsFillRequest<'a> {
         }
 
         let mut installed = 0usize;
-        // Fill until we run out of visual rows (mode-line guard) or pixels
-        // (echo-area / text-area bottom guard). The `+ char_height <= bottom_y`
-        // check mirrors GNU's `current_row_is_visible`: a row only counts if it
-        // fits entirely within the text area.
-        while row < self.max_rows && y + char_height <= bottom_y + 0.5 {
+        // GNU produces rows while `it.current_y < it.last_visible_y`
+        // (try_window, src/xdisp.c), so the last one may be cut by the mode line.
+        while row < self.max_rows && y + 0.5 < bottom_y {
             let display_row_index = self.display_text_row_base + row;
             let mut glyph_row = self
                 .line_prefix

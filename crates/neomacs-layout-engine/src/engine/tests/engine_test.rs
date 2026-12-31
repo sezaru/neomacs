@@ -7446,6 +7446,48 @@ fn layout_frame_rust_fills_rows_beyond_eob_with_line_number_text_prefix() {
 }
 
 #[test]
+fn empty_lines_are_marked_down_to_the_mode_line() {
+    for height in 400..=424 {
+        let (mut eval, frame_id, buffer_id, selected_window) =
+            incr_editing_frame("hello\n", 640, height);
+        realize_test_gui_frame(&mut eval, frame_id);
+        eval.buffer_manager_mut()
+            .get_mut(buffer_id)
+            .expect("buffer")
+            .set_buffer_local("indicate-empty-lines", Value::T);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame_id);
+        let state = engine
+            .last_frame_display_state
+            .as_ref()
+            .expect("display state");
+        let rows = &state
+            .window_matrices
+            .iter()
+            .find(|entry| entry.window_id.get() == selected_window.0 as i64)
+            .expect("selected window matrix")
+            .matrix
+            .rows;
+        let mode_line = rows
+            .iter()
+            .find(|row| row.enabled && row.role == GlyphRowRole::ModeLine)
+            .expect("mode line")
+            .pixel_y;
+        let last = rows
+            .iter()
+            .rfind(|row| row.enabled && row.role == GlyphRowRole::Text)
+            .expect("rows");
+        assert!(last.left_fringe_bitmap.is_some(), "height {height}");
+        assert!(
+            last.pixel_y < mode_line && last.pixel_y + last.height_px + 0.5 >= mode_line,
+            "height {height}: last row {}+{}, mode line {mode_line}",
+            last.pixel_y,
+            last.height_px
+        );
+    }
+}
+
+#[test]
 fn layout_frame_rust_lays_out_word_wrap() {
     let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
     let setup = |buffer: &mut neovm_core::buffer::Buffer, _buf_id: BufferId, _text: &str| {

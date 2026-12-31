@@ -629,7 +629,7 @@ fn preserved_vscroll_replay_matches_full_layout_on_clipped_cursor_and_eob_filler
     );
 
     // 3. `indicate-empty-lines = t` near EOB with vscroll = 7: edit last line
-    //    via edit replay and verify empty-line fillers stop at physical bottom.
+    //    via edit replay and verify empty-line fillers begin above the mode line.
     let short_text = "alpha\nbeta\ngamma\ndelta\nepsilon\n";
     let inc_eob = {
         let (mut eval, frame_id, _buf_id, win_id) = incr_editing_frame(short_text, 800, 320);
@@ -692,10 +692,10 @@ fn preserved_vscroll_replay_matches_full_layout_on_clipped_cursor_and_eob_filler
         filler_rows.len()
     );
     for filler in &filler_rows {
-        let bottom = f32::from_bits(filler.pixel_y_bits) + f32::from_bits(filler.height_px_bits);
+        let top = f32::from_bits(filler.pixel_y_bits);
         assert!(
-            bottom <= mode_line_y + 0.5,
-            "empty-line filler row must stop at physical viewport bottom ({bottom} <= {mode_line_y})"
+            top < mode_line_y,
+            "an empty-line filler row begins above the mode line ({top} < {mode_line_y})"
         );
     }
     assert_eq!(

@@ -102,7 +102,7 @@ pub(super) fn installation_map(
             continue;
         };
         let new_y = row.pixel_y + if shift_y { dy } else { 0.0 };
-        if super::row_clipped_at_bottom(row, new_y, bottom_y) || new_index >= index_limit {
+        if super::row_is_below(new_y, bottom_y) || new_index >= index_limit {
             continue;
         }
         if end.is_some_and(|expected| old != expected) {
@@ -221,7 +221,7 @@ pub(super) fn install(
         let Ok(new_index) = usize::try_from(old_index as i64 + dvpos) else {
             continue;
         };
-        if super::row_clipped_at_bottom(&row, new_y, bottom_y) || new_index >= index_limit {
+        if super::row_is_below(new_y, bottom_y) || new_index >= index_limit {
             continue;
         }
         let row = if shift_y {
