@@ -120,6 +120,25 @@ fn description(update: &MiniWindowUpdate) -> String {
     })
 }
 
+#[test]
+fn a_message_is_shown_although_fontifying_it_sends_another() {
+    for graphical in [true, false] {
+        let mut messages = Messages::new(graphical);
+        let shown = messages.eval(
+            r#"(progn
+                 (setq calls 0)
+                 (setq fontification-functions
+                       (list (lambda (_pos)
+                               (setq calls (1+ calls))
+                               (message "fontified\n%s" calls))))
+                 (message "hello"))"#,
+        );
+        assert!(shown.is_some());
+        messages.eval("(setq fontification-functions nil)");
+        assert!(!description(&messages.send("bye").update).is_empty());
+    }
+}
+
 const ALPHABET: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 #[test]

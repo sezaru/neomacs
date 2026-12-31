@@ -548,13 +548,6 @@ impl RedisplayHookOwnership {
     }
 }
 
-/// A numeric failure reason local to one exclusively owned display attempt.
-/// Independent mutators share no state through this immutable enum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RedisplayMiniPreparationFailure {
-    DidNotConverge,
-}
-
 impl Context {
     /// Whether an accepted base can receive native coverage without entering
     /// ordinary redisplay. Unlike RedisplayTransaction's final skip check,
@@ -862,23 +855,6 @@ impl Context {
             window_display_table_hash,
             display_identity,
         })
-    }
-
-    /// Build a rooted failure for the full minibuffer display-motion producer.
-    /// The caller exclusively owns this Context; the Flow owns its Lisp payload
-    /// through the existing in-flight root contract and adds no shared cache.
-    #[cold]
-    #[inline(never)]
-    pub fn failed_redisplay_mini_preparation(
-        &self,
-        reason: RedisplayMiniPreparationFailure,
-    ) -> Flow {
-        let message = match reason {
-            RedisplayMiniPreparationFailure::DidNotConverge => {
-                "Minibuffer geometry preparation did not converge"
-            }
-        };
-        neovm_value::error::signal("error", vec![Value::string(message)])
     }
 
     /// A successful preparatory resize owns the GNU frame geometry/change

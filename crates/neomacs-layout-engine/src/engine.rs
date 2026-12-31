@@ -3485,10 +3485,7 @@ impl LayoutEngine {
             FrameAttemptMode::Converging => match coordinator.request_retry(request) {
                 Ok(()) => RelayoutDecision::Retry,
                 Err(error) => {
-                    if matches!(
-                        purpose,
-                        LayoutPurpose::Redisplay | LayoutPurpose::SynchronousQuery { .. }
-                    ) {
+                    if purpose != LayoutPurpose::Snapshot {
                         tracing::warn!(
                             presentation = presentation_id,
                             ?purpose,
@@ -9636,7 +9633,12 @@ impl LayoutEngine {
             None => match self.measured_prompt_height(evaluator, request, max_height) {
                 Some(height) => (height.max(char_height), None, None),
                 None => {
-                    let walk = self.walk_mini_window(evaluator, request, echo_walk_eligible)?;
+                    let Some(walk) =
+                        self.walk_mini_window(evaluator, request, echo_walk_eligible)?
+                    else {
+                        tracing::warn!("the mini-window keeps its height, its text kept changing");
+                        return Ok(Value::NIL);
+                    };
                     let height = walk.height.unwrap_or(char_height).max(char_height);
                     (height, None, Some(walk))
                 }
@@ -9780,7 +9782,7 @@ impl LayoutEngine {
         evaluator: &mut neovm_core::emacs_core::Context,
         request: neovm_core::emacs_core::eval::RedisplayMiniGeometryRequest,
         pure_source: bool,
-    ) -> Result<plain_message::MiniWindowWalk, neovm_core::emacs_core::error::Flow> {
+    ) -> Result<Option<plain_message::MiniWindowWalk>, neovm_core::emacs_core::error::Flow> {
         self.mini_preparation_height = None;
         self.mini_rows = None;
         self.mini_rows_wanted = request.paint;
@@ -9805,23 +9807,18 @@ impl LayoutEngine {
         self.query_body_cache_state = QueryBodyCacheState::Disabled;
         self.report_image_failures(evaluator);
         // Drain any deferred non-local exit (e.g. `fontification-functions` or
-        // `display (when ...)` throw during mini preparation) BEFORE mapping
-        // `None` to `DidNotConverge` so the real throw propagates and cannot
+        // `display (when ...)` throw during mini preparation), which would
         // leak into a subsequent unrelated command.
         if let Some(flow) = evaluator.take_deferred_display_flow() {
             return Err(flow);
         }
-        let query = query.ok_or_else(|| {
-            evaluator.failed_redisplay_mini_preparation(
-                neovm_core::emacs_core::eval::RedisplayMiniPreparationFailure::DidNotConverge,
-            )
-        })?;
-        Ok(plain_message::MiniWindowWalk {
+        let height = self.mini_preparation_height.take();
+        Ok(query.map(|query| plain_message::MiniWindowWalk {
             query,
             rows,
-            height: self.mini_preparation_height.take(),
+            height,
             pure,
-        })
+        }))
     }
 
     /// The rows the last mini-window preparation was asked to show.

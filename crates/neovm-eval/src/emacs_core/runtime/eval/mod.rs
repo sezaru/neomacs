@@ -9534,9 +9534,7 @@ pub use redisplay_hooks::{
     AuxiliaryRedisplayRefusal, DisplayMaintenanceOutcome, DisplayMaintenancePublication,
     GuiBoundaryServiceActivity,
 };
-pub use redisplay_hooks::{
-    ForceStartSavedBufferPoint, RedisplayMiniGeometryRequest, RedisplayMiniPreparationFailure,
-};
+pub use redisplay_hooks::{ForceStartSavedBufferPoint, RedisplayMiniGeometryRequest};
 
 mod vm_shared;
 

@@ -51,7 +51,7 @@ mod moved_eval_prelude {
         BodyRedisplayRevision, ForcedBodyRedisplay, FrameManager,
     };
     pub use crate::emacs_core::eval::redisplay_hooks::{
-        RedisplayMiniGeometryRequest, RedisplayMiniGeometrySource, RedisplayMiniPreparationFailure,
+        RedisplayMiniGeometryRequest, RedisplayMiniGeometrySource,
     };
     pub use crate::emacs_core::eval::{
         collect_thread_local_gc_roots, for_each_thread_local_root_source,
