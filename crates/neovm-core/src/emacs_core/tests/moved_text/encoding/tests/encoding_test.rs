@@ -2543,3 +2543,30 @@ fn an_unpaired_surrogate_survives_utf_16() {
         "OK (((56450 65) (66 56450) (57343 57343) (128512)) t)"
     );
 }
+
+/// Opening and saving a text that mixes charsets leaves its bytes alone.
+#[test]
+fn iso_2022_keeps_a_character_in_the_charset_it_came_from() {
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let ((text (concat "a" (propertize "日é\nz~" 'charset 'chinese-gb2312)
+                               (propertize "日日" 'charset 'japanese-jisx0208)
+                               (propertize "日" 'charset 'japanese-jisx0208-1978)
+                               (propertize "日" 'charset 'nosuch) "本\n"))
+                 (bytes "\e$BF|\e$AHU\e(B\nx \e$(CZc\e$@F|\e(B\n\n\e$A1>\e$BK\\\e(B\n"))
+             (list (mapcar (lambda (coding)
+                             (string-replace "\e" "E" (encode-coding-string text coding)))
+                           '(iso-2022-7bit iso-2022-jp iso-2022-jp-2))
+                   (mapcar (lambda (coding)
+                             (let ((bytes (encode-coding-string
+                                           (string-to-multibyte bytes) coding)))
+                               (equal bytes (encode-coding-string
+                                             (decode-coding-string bytes coding) coding))))
+                           '(iso-2022-7bit-unix iso-2022-7bit-dos iso-2022-7bit-mac))))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((\"aE$AHU(&E(B\nz~E$BF|F|E$@F|E$AHU1>E(B\n\" \
+         \"aE$BF|E(B \nz~E$BF|F|E$@F|E$BF|K\\\\E(B\n\" \
+         \"aE$AHU(&E(B\nz~E$BF|F|E$@F|E$BF|K\\\\E(B\n\") (t t t))"
+    );
+}

@@ -33,7 +33,9 @@ fn coding_symbol_value(name: &str) -> Value {
 use std::collections::HashMap;
 // encoding.rs: sentinel imports removed; using emacs_char + LispString directly
 use encoding_rs::{BIG5, GBK};
-use neovm_edit::buffer::{CharLen, EmacsBytePos, EmacsByteRange, LispCharPos1, TextPositionAnchor};
+use neovm_edit::buffer::{
+    CharLen, CharPos0, EmacsBytePos, EmacsByteRange, LispCharPos1, TextPositionAnchor,
+};
 use neovm_edit::emacs_core::display_metrics::display_glyph_character;
 pub use neovm_value::emacs_char::char_width;
 use neovm_value::emacs_char::{GNU_DEFAULT_WIDE_RANGES, ZERO_WIDTH_RANGES};
@@ -480,6 +482,51 @@ fn expand_source_eol_policy(
     } else {
         neovm_value::heap_types::LispString::from_unibyte(expanded)
     })
+}
+
+/// The charsets from which the characters of TEXT were decoded, at the places
+/// that they have in EXPANDED, the same text with longer line ends.
+fn charsets_after_eol_expansion(
+    text: &neovm_value::heap_types::LispString,
+    expanded: &neovm_value::heap_types::LispString,
+) -> Vec<StringTextPropertyRun> {
+    let mut runs = Vec::new();
+    let Some(table) = text.intervals().as_table() else {
+        return runs;
+    };
+    let name = Value::symbol("charset");
+    let added = expanded.schars() - text.schars();
+    let mut start = 0;
+    while start < text.schars() {
+        let at = CharPos0::new(start);
+        let end = table
+            .next_single_property_change_after_char_pos(at, name)
+            .map_or(text.schars(), CharPos0::get);
+        if let Some(charset) = table
+            .get_property_at_char_pos(at, name)
+            .filter(|charset| charset.is_truthy())
+        {
+            runs.push(StringTextPropertyRun {
+                start,
+                end,
+                plist: Value::list(vec![name, charset]),
+            });
+        }
+        start = end;
+    }
+    if added > 0 && !runs.is_empty() {
+        let line_ends: Vec<usize> = coding_source_codepoints(text)
+            .enumerate()
+            .filter_map(|(index, c)| (c == u32::from('\n')).then_some(index))
+            .collect();
+        for run in &mut runs {
+            for place in [&mut run.start, &mut run.end] {
+                let before = line_ends.partition_point(|&line_end| line_end < *place);
+                *place += before;
+            }
+        }
+    }
+    runs
 }
 
 /// GNU's whole `decode_eol` (src/coding.c:6760) for a coding-system NAME:
@@ -5188,8 +5235,9 @@ fn encode_via_iso2022_with_default(
     default_char: Option<u32>,
 ) -> Vec<u8> {
     use crate::emacs_core::charset::{
-        charset_encode_char, charset_encode_char_physical, charset_iso2022_designation,
-        charset_iso2022_designation_physical, iso2022_encode_candidates_among,
+        charset_defined_identity, charset_encode_char, charset_encode_char_physical,
+        charset_iso2022_designation, charset_iso2022_designation_physical,
+        iso2022_encode_candidates_among,
     };
     use crate::emacs_core::coding::IsoFlag;
     let seven = spec.flags.contains(IsoFlag::SevenBits);
@@ -5241,6 +5289,23 @@ fn encode_via_iso2022_with_default(
     };
 
     let dc = default_char.unwrap_or(0x20);
+    // FULL_SUPPORT walks `Viso_2022_charset_list` by id. That list
+    // holds table slots, so an alias of the public name does not
+    // retarget the encoder. A concrete `:charset-list` is public
+    // names and still resolves once.
+    let encode_in = |cs: SymId, c: u32| -> Option<(SymId, i64, i64, bool)> {
+        let (_, dim, c96) = if full_support {
+            charset_iso2022_designation_physical(cs)
+        } else {
+            charset_iso2022_designation(cs)
+        }?;
+        let code = if full_support {
+            charset_encode_char_physical(cs, i64::from(c))
+        } else {
+            charset_encode_char(cs, i64::from(c))
+        }?;
+        Some((cs, code, dim, c96))
+    };
     let try_classify = |c: u32| -> Option<(SymId, i64, i64, bool)> {
         if c < 0x80 {
             // The use-roman flag (japanese-iso-7bit-1978-irv / old-jis) maps
@@ -5259,26 +5324,7 @@ fn encode_via_iso2022_with_default(
             // iso-2022-jp (jisx0208 before -1978) from japanese-iso-7bit-1978-irv
             // (-1978 first). For FULL_SUPPORT codings `candidates` is the broad
             // id-ordered set (with -1978 already dropped).
-            for &cs in &candidates {
-                // FULL_SUPPORT walks `Viso_2022_charset_list` by id. That list
-                // holds table slots, so an alias of the public name does not
-                // retarget the encoder. A concrete `:charset-list` is public
-                // names and still resolves once.
-                let desig_of = if full_support {
-                    charset_iso2022_designation_physical(cs)
-                } else {
-                    charset_iso2022_designation(cs)
-                };
-                let encoded = if full_support {
-                    charset_encode_char_physical(cs, i64::from(c))
-                } else {
-                    charset_encode_char(cs, i64::from(c))
-                };
-                if let (Some((_, dim, c96)), Some(code)) = (desig_of, encoded) {
-                    return Some((cs, code, dim, c96));
-                }
-            }
-            None
+            candidates.iter().find_map(|&cs| encode_in(cs, c))
         }
     };
     let classify = |c: u32| -> (SymId, i64, i64, bool) {
@@ -5286,6 +5332,33 @@ fn encode_via_iso2022_with_default(
             .or_else(|| try_classify(dc))
             .unwrap_or((ascii, 0x20, 1, false))
     };
+
+    // A character stays in the charset from which it was decoded.
+    let charsets = s
+        .intervals()
+        .as_table()
+        .filter(|_| spec.flags.contains(IsoFlag::Designation));
+    let preferred_charset = |index: usize| -> (Option<SymId>, usize) {
+        let Some(table) = charsets else {
+            return (None, usize::MAX);
+        };
+        let (value, _, end) = table.get_property_run_at_char_pos(
+            CharPos0::new(index),
+            Value::symbol("charset"),
+            s.schars(),
+        );
+        let charset = value
+            .and_then(|value| value.as_symbol_id(neovm_value::tagged::SymbolMode::Bare))
+            .and_then(charset_defined_identity)
+            .filter(|charset| match (full_support, &spec.safe_charsets) {
+                (false, _) => candidates.contains(charset),
+                (true, Some(safe)) => safe.contains(charset),
+                (true, None) => true,
+            });
+        (charset, end.get())
+    };
+    let mut preferred = None;
+    let mut preferred_end = 0;
 
     let chars: Vec<u32> = coding_source_codepoints(s).collect();
     let mut at_bol = true;
@@ -5342,7 +5415,13 @@ fn encode_via_iso2022_with_default(
             out.push(neovm_value::emacs_char::char_to_byte8(c));
             continue;
         }
-        let (charset, code, dim, chars_96) = classify(c);
+        if index > preferred_end {
+            (preferred, preferred_end) = preferred_charset(index - 1);
+        }
+        let (charset, code, dim, chars_96) = preferred
+            .filter(|_| c >= 0x80)
+            .and_then(|charset| encode_in(charset, c))
+            .unwrap_or_else(|| classify(c));
         // Register the charset is designated to: an existing designation, else
         // the reg-usage rule for its set size (GNU `setup_iso_safe_charsets`).
         let reg = desig
@@ -7826,7 +7905,11 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
         } else if let Some(expanded) =
             expand_source_eol_policy(source, codecs.eol.for_encode(encode_eol_conversion))
         {
+            let charsets = charsets_after_eol_expansion(source, &expanded);
             args[0] = Value::heap_string(expanded);
+            if !charsets.is_empty() {
+                neovm_value::value::set_string_text_properties_for_value(args[0], charsets);
+            }
             // The fall-through arm re-reads `args[1]`, so the name has to be
             // spent there too or `encode_lisp_string` would expand a second
             // time and emit CR CR LF.
