@@ -226,6 +226,28 @@ fn first_display_of_short_lines_fontifies_only_what_the_window_shows() {
     );
 }
 
+/// Emacs 31 enters a hook that declines at the newlines of truncated lines:
+/// 1 401 802 1203 ... for lines of 400 characters, up to that of the line
+/// below the window, whatever the height of the window is.
+#[test]
+fn a_declining_hook_is_entered_at_the_newlines_of_truncated_lines() {
+    for rows in [37, 36] {
+        let text = ("a".repeat(400) + "\n").repeat(60);
+        let (mut eval, frame_id, buffer_id, window_id) = tty_probe_frame(&text, 160, rows);
+        install_recording_fontification_hook(&mut eval, "declined-stops");
+        eval.eval_str("(progn (setq truncate-lines t auto-composition-mode t) (put-text-property 1 2 'marked t))")
+            .unwrap();
+        walk_and_published_end(&mut eval, frame_id, buffer_id, window_id);
+        let mut stops = recorded_fontification_positions(&mut eval, "declined-stops");
+        stops.sort_unstable();
+        stops.dedup();
+        let expected: Vec<i64> = std::iter::once(1)
+            .chain((1..=rows + 1).map(|line| line * 401))
+            .collect();
+        assert_eq!(stops, expected, "{rows} rows");
+    }
+}
+
 /// GNU's probe row follows `current_matrix_up_to_date_p`, not Neo's reuse
 /// choice.
 ///

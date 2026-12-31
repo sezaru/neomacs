@@ -13594,7 +13594,13 @@ impl LayoutEngine {
                 })
                 .unwrap_or(VisibleFontificationCoverage::Complete);
             match coverage {
-                VisibleFontificationCoverage::Requires(plan) => Some((probe, plan)),
+                VisibleFontificationCoverage::Requires(plan) => {
+                    let over_rests_of_lines = (params.wrap_mode
+                        == crate::types::LineWrapMode::Truncate)
+                        .then(|| plan.over_rests_of_lines(buffer))
+                        .flatten();
+                    Some((probe, plan, over_rests_of_lines))
+                }
                 VisibleFontificationCoverage::Complete => None,
             }
         } else {
@@ -13611,7 +13617,7 @@ impl LayoutEngine {
         // first: fontification's `put-text-property` then mutates the live
         // `TextPropertyTable` in place with zero copy-on-write clones.
         let post_walk_display_when = layout_buffer.into_post_walk_display_when();
-        if let Some((probe, plan)) = visible_fontification_plan {
+        if let Some((probe, plan, over_rests_of_lines)) = visible_fontification_plan {
             // Every span here comes from the same certified walk. Fontify
             // all of them before replaying: a successful fontification
             // necessarily changes the buffer's property ticks, so testing
@@ -13621,18 +13627,27 @@ impl LayoutEngine {
             // retry budget -- so that shape could never converge.
             let mut requires_replay = false;
             let spans: Vec<_> = plan.spans().collect();
-            let last_span = spans.len().checked_sub(1);
-            for (index, span) in spans.iter().enumerate() {
-                let span_probe = if Some(index) == last_span {
-                    probe
-                } else {
-                    neovm_core::emacs_core::xdisp::ProbeRow::None
-                };
+            let no_probe = neovm_core::emacs_core::xdisp::ProbeRow::None;
+            let mut walks: Vec<_> = over_rests_of_lines
+                .iter()
+                .map(|whole| (whole.start(), whole.start() + 1, no_probe))
+                .chain(
+                    spans
+                        .iter()
+                        .map(|span| (span.start(), span.end(), no_probe)),
+                )
+                .collect();
+            if let Some(last) = walks.last_mut() {
+                last.2 = probe;
+            }
+            let mut index = 0;
+            while let Some(&(start, end, span_probe)) = walks.get(index) {
+                index += 1;
                 let outcome = lisp_ledger.rows_fontification.ensure(
                     evaluator,
                     buf_id,
-                    span.start(),
-                    span.end(),
+                    start,
+                    end,
                     params.point_charpos().get() as i64 + 1,
                     neovm_core::emacs_core::xdisp::RedisplayFontificationRequest::VisibleWalk,
                     span_probe,
@@ -13649,6 +13664,24 @@ impl LayoutEngine {
                         evaluator.reject_redisplay_window_end_attempt(attempt);
                     }
                     return LeafLayoutAttempt::LogicalInputsChanged;
+                }
+                // A hook that declines is entered at stops counted from the
+                // last one, also when a row ends before the next.
+                if index == 1
+                    && let Some(whole) = over_rests_of_lines
+                    && matches!(
+                        outcome,
+                        neovm_core::emacs_core::xdisp::RedisplayFontificationOutcome::CallbacksUnchanged
+                    )
+                    && let Some(next) =
+                        neovm_core::emacs_core::xdisp::next_declining_fontification_stop(
+                            evaluator,
+                            buf_id,
+                            start + 1,
+                        )
+                {
+                    walks.truncate(index);
+                    walks.push((next - 1, whole.end(), probe));
                 }
             }
             // Check freshness once, after the whole plan ran. The property

@@ -11,7 +11,7 @@
 mod fontify_coverage;
 
 use crate::neovm_bridge::LayoutBufferView;
-use neovm_core::buffer::{CharLen, CharPos0};
+use neovm_core::buffer::{CharLen, CharPos0, EmacsBytePos};
 use neovm_core::emacs_core::Value;
 use neovm_core::window::{DisplayRowLeadingSkip, WindowDisplaySnapshot};
 
@@ -57,6 +57,31 @@ pub(crate) struct VisibleFontificationPlan {
 impl VisibleFontificationPlan {
     pub(crate) fn spans(&self) -> impl Iterator<Item = VisibleFontificationSpan> + '_ {
         self.spans.iter().copied()
+    }
+
+    /// From the first to the last shown character, when only the rest of
+    /// truncated lines is hidden between them. GNU's iterator goes through a
+    /// rest of up to `MAX_NEWLINE_DISTANCE` characters to find its newline.
+    pub(crate) fn over_rests_of_lines<B: LayoutBufferView + ?Sized>(
+        &self,
+        buffer: &B,
+    ) -> Option<VisibleFontificationSpan> {
+        const MAX_NEWLINE_DISTANCE: usize = 500;
+        let (first, last) = (self.spans.first()?, self.spans.last()?);
+        let invisible = Value::symbol(&crate::fixed_symbols::INVISIBLE);
+        let hides_only_rests = buffer.layout_overlays().is_empty()
+            && !buffer.layout_text_prop_present_anywhere(invisible)
+            && self.spans.windows(2).all(|pair| {
+                let (hidden, shown) = (pair[0].end, pair[1].start);
+                let start = buffer.layout_char_pos_to_emacs_byte_pos(shown).get();
+                hidden < shown
+                    && shown.get() - hidden.get() <= MAX_NEWLINE_DISTANCE
+                    && buffer.layout_emacs_byte_at_pos(EmacsBytePos::new(start - 1)) == Some(b'\n')
+            });
+        hides_only_rests.then_some(VisibleFontificationSpan {
+            start: first.start,
+            end: last.end,
+        })
     }
 
     fn push_range(&mut self, start: CharPos0, end: CharPos0) {

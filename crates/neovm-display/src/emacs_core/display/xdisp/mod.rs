@@ -12812,7 +12812,7 @@ fn next_unfontified_position(
 ///
 /// The returned position is always greater than POS, so one request never
 /// enters the hook twice at the same position.
-fn next_declining_fontification_stop(
+pub fn next_declining_fontification_stop(
     ctx: &neovm_eval::emacs_core::eval::Context,
     buf_id: BufferId,
     pos: i64,
