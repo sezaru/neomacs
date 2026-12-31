@@ -38,6 +38,11 @@ pub(crate) fn builtin_replace_region_contents(
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
     let start = expect_integer_or_marker_in_buffers(&eval.edit.buffers, &args[0])?;
     let end = expect_integer_or_marker_in_buffers(&eval.edit.buffers, &args[1])?;
+    crate::emacs_core::editfns::current_buffer_accessible_char_region_in_buffers(
+        &eval.edit.buffers,
+        &args[0],
+        &args[1],
+    )?;
 
     // GNU editfns.c `Freplace_region_contents`: if SOURCE is a function, call
     // it with no arguments and the current buffer narrowed to BEG..END, and use

@@ -1215,9 +1215,9 @@ pub fn builtin_buffer_line_statistics(
 fn replace_region_contents_type_predicate() -> Value {
     Value::list(vec![
         Value::symbol("or"),
-        Value::symbol("stringp"),
-        Value::symbol("bufferp"),
-        Value::symbol("vectorp"),
+        Value::symbol("string"),
+        Value::symbol("buffer"),
+        Value::symbol("vector"),
     ])
 }
 

@@ -546,3 +546,25 @@ fn a_quit_ends_the_comparison() {
     assert_eq!(value, crate::emacs_core::value::Value::symbol("quit"));
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn a_region_outside_the_accessible_text_is_an_error() {
+    assert_eq!(
+        eval_one(
+            r#"(with-temp-buffer
+  (insert "abcdef")
+  (narrow-to-region 2 5)
+  (append
+   (mapcar (lambda (args)
+             (condition-case err (apply #'replace-region-contents args)
+               (error (cons (car err) (last err 2)))))
+           '((1 3 "x") (4 9 "x" 0) (9 9 "x") (0 2 "x" 0) (3 4 7)))
+   (list (progn (widen) (buffer-string)))))"#
+        ),
+        concat!(
+            "OK ((args-out-of-range 1 3) (args-out-of-range 4 9) (args-out-of-range 9 9) ",
+            "(args-out-of-range 0 2) (wrong-type-argument (or string buffer vector) 7) \"abcdef\")"
+        )
+    );
+}
