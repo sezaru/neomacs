@@ -163,6 +163,64 @@ fn set_lisp_face_attribute_bumps_face_change_count() {
 }
 
 #[test]
+fn a_face_attribute_that_stays_the_same_is_no_face_change() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    let frame_id = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    let frame = Value::make_frame(frame_id.0);
+    let face = Value::symbol("__neovm_unchanged_attribute_face");
+    let mut set = |value: &str, frame: Value| {
+        let before = eval.face_change_count_for_test();
+        builtin_internal_set_lisp_face_attribute(
+            &mut eval,
+            &[
+                face,
+                Value::keyword(":foreground"),
+                Value::string(value),
+                frame,
+            ],
+        )
+        .unwrap();
+        eval.face_change_count_for_test() - before
+    };
+
+    assert_eq!(set("green", frame), 1);
+    assert_eq!(set("green", frame), 0);
+    assert_eq!(set("red", Value::T), 0, "new frames only");
+    assert_eq!(set("blue", Value::fixnum(0)), 1);
+}
+
+#[test]
+fn a_face_height_function_runs_once_for_each_domain() {
+    crate::test_utils::init_test_tracing();
+    clear_font_cache_state();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    let calls = eval
+        .eval_str(
+            "(progn
+               (defvar vm-height-calls nil)
+               (mapcar
+                #'(lambda (frame)
+                    (setq vm-height-calls 0)
+                    (internal-set-lisp-face-attribute
+                     'bold :height
+                     #'(lambda (height)
+                         (setq vm-height-calls (1+ vm-height-calls))
+                         (+ height 10))
+                     frame)
+                    vm-height-calls)
+                (list (selected-frame) nil t 0)))",
+        )
+        .unwrap();
+    assert_eq!(
+        calls,
+        Value::list(vec![1, 1, 1, 2].into_iter().map(Value::fixnum).collect())
+    );
+}
+
+#[test]
 fn frame_face_attribute_setter_defers_runtime_realization_until_redisplay() {
     crate::test_utils::init_test_tracing();
     clear_font_cache_state();

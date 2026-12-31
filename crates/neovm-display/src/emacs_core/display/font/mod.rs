@@ -350,6 +350,18 @@ pub(crate) fn live_frame_designator_in_state(frames: &FrameManager, value: &Valu
     }
 }
 
+/// GNU `decode_live_frame` for a frame argument that is not nil.
+pub(crate) fn require_live_frame_id(frames: &FrameManager, value: &Value) -> Result<FrameId, Flow> {
+    frame_id_from_designator(value)
+        .filter(|frame_id| frames.get(*frame_id).is_some())
+        .ok_or_else(|| {
+            signal(
+                LispCondition::WrongTypeArgument,
+                vec![Value::symbol("frame-live-p"), *value],
+            )
+        })
+}
+
 pub(crate) fn frame_id_from_designator(value: &Value) -> Option<FrameId> {
     match value.kind() {
         // No `Fixnum` arm -- an integer is not a frame; see `frame::builtin_framep`.
