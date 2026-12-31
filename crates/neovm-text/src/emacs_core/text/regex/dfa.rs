@@ -539,7 +539,7 @@ impl Nfa {
         scratch: &mut ClosureScratch,
         out: &mut Vec<u16>,
     ) -> bool {
-        scratch.begin(self.bytecode.len() + 1);
+        scratch.begin(self.bytecode.len() + 1, self.positions.len());
         let mut accept = false;
         for &item in items {
             if item_lit_off(item) != 0 {
@@ -635,48 +635,46 @@ impl<H: Haystack + ?Sized> Place<'_, H> {
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
-/// Reusable closure state: a generation-stamped `seen` set over opcode
-/// positions and consuming positions, and the DFS stack.
+/// Reusable closure state: the opcode positions and the consuming positions
+/// seen so far, one bit each, and the DFS stack.
 #[derive(Default, Debug)]
 pub(crate) struct ClosureScratch {
-    seen_pc: Vec<u32>,
-    seen_position: Vec<u32>,
-    generation: u32,
+    seen_pc: Vec<u64>,
+    seen_position: Vec<u64>,
     stack: Vec<usize>,
 }
 
 impl ClosureScratch {
-    fn begin(&mut self, pcs: usize) {
-        if self.seen_pc.len() < pcs {
-            self.seen_pc.resize(pcs, 0);
-        }
-        if self.seen_position.len() < MAX_POSITIONS {
-            self.seen_position.resize(MAX_POSITIONS, 0);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.seen_pc.fill(0);
-            self.seen_position.fill(0);
-            self.generation = 1;
+    fn begin(&mut self, pcs: usize, positions: usize) {
+        for (seen, bits) in [
+            (&mut self.seen_pc, pcs),
+            (&mut self.seen_position, positions),
+        ] {
+            seen.clear();
+            seen.resize(bits.div_ceil(64), 0);
         }
         self.stack.clear();
     }
 
     #[inline]
     fn first_visit(&mut self, pc: usize) -> bool {
-        let slot = &mut self.seen_pc[pc];
-        let first = *slot != self.generation;
-        *slot = self.generation;
-        first
+        insert_bit(&mut self.seen_pc, pc)
     }
 
     #[inline]
     fn first_visit_position(&mut self, position: u16) -> bool {
-        let slot = &mut self.seen_position[position as usize];
-        let first = *slot != self.generation;
-        *slot = self.generation;
-        first
+        insert_bit(&mut self.seen_position, position as usize)
     }
+}
+
+/// Set bit `at` of `bits`; whether it was clear.
+#[inline]
+fn insert_bit(bits: &mut [u64], at: usize) -> bool {
+    let word = &mut bits[at / 64];
+    let bit = 1 << (at % 64);
+    let first = *word & bit == 0;
+    *word |= bit;
+    first
 }
 
 // ---------------------------------------------------------------------------
@@ -1177,10 +1175,12 @@ static_assertions::assert_eq_size!((u32, PositionalSyntaxFacts, u8), (u32, u8, u
 pub(crate) struct CharClasses {
     /// Class of each byte: every byte of unibyte text, ASCII of multibyte.
     pub(crate) byte_class: [u8; 256],
-    /// Direct-mapped `(character code, class)` memo for the other characters.
+    /// Direct-mapped `(character code, class)` memo for the other characters,
+    /// empty until there is one.
     wide: Box<[(u32, u8)]>,
     /// Direct-mapped `(character code, syntax facts there, class)` memo for
-    /// characters inside `syntax-table` property runs.
+    /// characters inside `syntax-table` property runs, empty until there is
+    /// one.
     positional: Box<[(u32, PositionalSyntaxFacts, u8)]>,
     /// The facts of each tabled byte's character ([`NO_FACTS`]: not known
     /// yet), for the character before a candidate, which the DFA need not
@@ -1203,10 +1203,12 @@ pub(crate) struct CharClasses {
 pub struct CharClasses {
     /// Class of each byte: every byte of unibyte text, ASCII of multibyte.
     pub(crate) byte_class: [u8; 256],
-    /// Direct-mapped `(character code, class)` memo for the other characters.
+    /// Direct-mapped `(character code, class)` memo for the other characters,
+    /// empty until there is one.
     wide: Box<[(u32, u8)]>,
     /// Direct-mapped `(character code, syntax facts there, class)` memo for
-    /// characters inside `syntax-table` property runs.
+    /// characters inside `syntax-table` property runs, empty until there is
+    /// one.
     positional: Box<[(u32, PositionalSyntaxFacts, u8)]>,
     /// The facts of each tabled byte's character ([`NO_FACTS`]: not known
     /// yet), for the character before a candidate, which the DFA need not
@@ -1225,8 +1227,8 @@ impl CharClasses {
     pub(crate) fn new(mask: Facts) -> Self {
         Self {
             byte_class: [UNKNOWN_CLASS; 256],
-            wide: vec![(WIDE_EMPTY, 0); WIDE_SLOTS].into_boxed_slice(),
-            positional: vec![POSITIONAL_EMPTY; POSITIONAL_SLOTS].into_boxed_slice(),
+            wide: Box::default(),
+            positional: Box::default(),
             byte_facts: [NO_FACTS; 256],
             keys: Vec::new(),
             ids: FxHashMap::default(),
@@ -1312,17 +1314,20 @@ impl CharClasses {
         let (ch, len) = re_text_char(text, d, pattern.target_multibyte)
             .expect("a class is asked for a character inside the text");
         let code = ch.code();
-        if !tabled {
-            let slot = self.wide[code as usize % WIDE_SLOTS];
-            if slot.0 == code {
-                return Ok((slot.1, len));
-            }
+        if !tabled
+            && let Some(&(known, class)) = self.wide.get(code as usize % WIDE_SLOTS)
+            && known == code
+        {
+            return Ok((class, len));
         }
         let key = nfa.class_key_at(pattern, text, d, ch, len, base, self.mask);
         let class = self.intern(key)?;
         if tabled {
             self.byte_class[byte as usize] = class;
         } else {
+            if self.wide.is_empty() {
+                self.wide = vec![(WIDE_EMPTY, 0); WIDE_SLOTS].into_boxed_slice();
+            }
             self.wide[code as usize % WIDE_SLOTS] = (code, class);
         }
         Ok((class, len))
@@ -1367,9 +1372,11 @@ impl CharClasses {
         let slot_index =
             (code as usize ^ ((promoted as usize) << 4) ^ ((current_symbol as usize) << 3))
                 % POSITIONAL_SLOTS;
-        let slot = self.positional[slot_index];
-        if slot.0 == code && slot.1 == here {
-            return Ok((slot.2, len));
+        if let Some(&(known, facts, class)) = self.positional.get(slot_index)
+            && known == code
+            && facts == here
+        {
+            return Ok((class, len));
         }
         let base_promoted = base.emacs_char_syntax(ch);
         let base_current = if self.mask.contains(Facts::CURRENT_WORD_OR_SYMBOL) {
@@ -1389,6 +1396,9 @@ impl CharClasses {
             let key = nfa.class_key_at(pattern, text, d, ch, len, syntax, self.mask);
             self.intern(key)?
         };
+        if self.positional.is_empty() {
+            self.positional = vec![POSITIONAL_EMPTY; POSITIONAL_SLOTS].into_boxed_slice();
+        }
         self.positional[slot_index] = (code, here, class);
         Ok((class, len))
     }

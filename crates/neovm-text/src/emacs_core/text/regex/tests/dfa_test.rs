@@ -329,3 +329,36 @@ fn nfa_of(pattern: &str) -> Nfa {
     let compiled = regex_compile(pattern, false, false).expect("pattern compiles");
     Nfa::build(&compiled).unwrap_or_else(|why| panic!("{pattern:?} is ineligible: {why:?}"))
 }
+
+#[test]
+fn the_tables_of_a_pattern_grow_with_what_it_reads() {
+    let compiled = regex_compile("[ab]+c", false, false).unwrap();
+    let mut dfa = ExistenceDfa::new(Nfa::build(&compiled).unwrap());
+    let context = ClassContext::of_search(&compiled, dfa.nfa(), &DefaultSyntaxLookup).unwrap();
+    dfa.classes.sync(context);
+    let mut exists = |dfa: &mut ExistenceDfa, text: &str| {
+        dfa.begin_search(&compiled, &DefaultSyntaxLookup);
+        dfa.anchored_exists(
+            &compiled,
+            text.as_bytes(),
+            0,
+            text.len(),
+            0,
+            &DefaultSyntaxLookup,
+        )
+    };
+    assert_eq!(exists(&mut dfa, "abac"), Exists::Yes);
+    assert_eq!(exists(&mut dfa, "abd"), Exists::No { consumed: 2 });
+    assert!(dfa.classes.wide.is_empty());
+    assert!(dfa.classes.positional.is_empty());
+    let bits = (dfa.scratch.seen_pc.capacity() + dfa.scratch.seen_position.capacity()) * 64;
+    assert!(
+        bits < 1024,
+        "{bits} bits for {} bytes",
+        dfa.nfa.bytecode.len()
+    );
+    for _ in 0..2 {
+        assert_eq!(exists(&mut dfa, "abλc"), Exists::No { consumed: 2 });
+        assert_eq!(dfa.classes.wide.is_empty(), !compiled.target_multibyte);
+    }
+}
