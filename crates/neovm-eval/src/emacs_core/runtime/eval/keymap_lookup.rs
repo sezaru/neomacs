@@ -93,12 +93,11 @@ impl KeymapMarker {
             .find(|marker| symbol == marker.symbol_id())
     }
 
+    #[inline]
     pub fn is_value(self, value: Value, symbol_mode: SymbolMode) -> bool {
-        eq_value_swp(
-            &value,
-            &self.symbol_value(),
-            symbol_mode == SymbolMode::Positioned,
-        )
+        let marker = self.symbol_value();
+        value.bits() == marker.bits()
+            || (symbol_mode == SymbolMode::Positioned && eq_value_swp(&value, &marker, true))
     }
 }
 
@@ -140,6 +139,7 @@ impl MenuItemProperty {
 }
 
 /// Check if a value is a keymap: `(consp x) && (car x) == 'keymap`.
+#[inline]
 pub fn is_list_keymap(v: &Value, symbol_mode: SymbolMode) -> bool {
     match v.kind() {
         ValueKind::Cons => KeymapMarker::Keymap.is_value(v.cons_car(), symbol_mode),
@@ -5524,7 +5524,8 @@ fn accessible_keymaps(
             else {
                 return;
             };
-            let mut newseq = thisseq.clone();
+            let mut newseq = Vec::with_capacity(thisseq.len() + 1);
+            newseq.extend_from_slice(&thisseq);
             let metized = match (seq_ends_in_meta_prefix, key.as_fixnum()) {
                 (true, Some(code)) => {
                     *newseq

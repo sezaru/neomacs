@@ -3653,6 +3653,16 @@ fn where_is_indexed_command_remapping(
         .remapping_for(command)
 }
 
+/// Whether SEQUENCE is PREFIX followed by EVENT. The last event is compared
+/// first, for that is where the keys of one command differ.
+fn is_prefix_and_event(sequence: &[Value], prefix: &[Value], event: Value) -> bool {
+    sequence.split_last().is_some_and(|(last, first)| {
+        first.len() == prefix.len()
+            && (*last == event)
+            && first.iter().zip(prefix).all(|(a, b)| a == b)
+    })
+}
+
 /// Scan every accessible binding once and group its key sequences by command.
 /// In contrast, calling `collect_where_is_sequences_value` for every M-x
 /// candidate scans the same map graph thousands of times.
@@ -3665,8 +3675,8 @@ fn build_where_is_reverse_index(
     // `define-key` or keymap-autoload mutation during the walk invalidates the
     // resulting index rather than being stamped as already observed.
     let epoch = keymap_mutation_epoch();
-    let mut sequences_by_definition: HashMap<WhereIsDefinitionKey, Vec<Vec<Value>>> =
-        HashMap::new();
+    let mut sequences_by_definition: rustc_hash::FxHashMap<WhereIsDefinitionKey, Vec<Vec<Value>>> =
+        Default::default();
     let mut remapping_by_command = HashMap::new();
 
     for keymap in keymaps {
@@ -3674,17 +3684,14 @@ fn build_where_is_reverse_index(
             if where_is_prefix_starts_with_mouse_event(&map_prefix, SymbolMode::Bare) {
                 continue;
             }
+            let remap_prefix = map_prefix.len() == 1
+                && KeymapMarker::Remap.is_value(map_prefix[0], SymbolMode::Bare);
 
             list_keymap_for_each_binding_recursive(
                 &map,
                 Some(obarray),
                 |event, binding| {
-                    let mut sequence = map_prefix.clone();
-                    sequence.push(event);
-                    if let Some(command) =
-                        where_is_remap_pseudo_key_command(&sequence, SymbolMode::Bare)
-                            .and_then(|command| command.as_bare_symbol_id())
-                    {
+                    if remap_prefix && let Some(command) = event.as_bare_symbol_id() {
                         remapping_by_command.entry(command).or_insert_with(|| {
                             command_remapping_normalize_target(binding, SymbolMode::Bare)
                         });
@@ -3695,7 +3702,13 @@ fn build_where_is_reverse_index(
                         return;
                     };
                     let sequences = sequences_by_definition.entry(definition).or_default();
-                    if !sequences.contains(&sequence) {
+                    if !sequences
+                        .iter()
+                        .any(|seen| is_prefix_and_event(seen, &map_prefix, event))
+                    {
+                        let mut sequence = Vec::with_capacity(map_prefix.len() + 1);
+                        sequence.extend_from_slice(&map_prefix);
+                        sequence.push(event);
                         sequences.push(sequence);
                     }
                 },
@@ -3707,7 +3720,11 @@ fn build_where_is_reverse_index(
     let has_unloaded_autoload_member =
         keymaps_have_unloaded_autoload_member(obarray, keymaps, SymbolMode::Bare);
     let state = WhereIsKeymapState::new(keymaps, epoch, has_unloaded_autoload_member);
-    WhereIsReverseIndex::from_parts(state, sequences_by_definition, remapping_by_command)
+    WhereIsReverseIndex::from_parts(
+        state,
+        sequences_by_definition.into_iter().collect(),
+        remapping_by_command,
+    )
 }
 
 fn collect_where_is_sequences_value(
