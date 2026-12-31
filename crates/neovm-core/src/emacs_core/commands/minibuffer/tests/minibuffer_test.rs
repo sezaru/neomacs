@@ -2317,6 +2317,34 @@ fn completion_primitives_observe_buffer_local_regexp_filters() {
     assert_eq!(result, r#"OK ("Alpha" ("Alpha") t nil)"#);
 }
 
+/// A prompt whose Lisp selects another window of the same buffer for a moment, as completion
+/// interfaces do, gives the calling window its own point back.
+#[test]
+fn a_prompt_keeps_the_point_of_a_buffer_in_several_windows() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(let (points)
+  (add-hook 'minibuffer-setup-hook
+            (lambda ()
+              (with-selected-window (next-window (minibuffer-selected-window)))))
+  (dolist (read-minibuffer-restore-windows '(t nil))
+    (dolist (end '(?\r ?\C-g))
+      (delete-other-windows)
+      (switch-to-buffer (generate-new-buffer "b"))
+      (split-window)
+      (insert "nnn")
+      (condition-case nil
+          (progn
+            (define-key global-map [f5]
+                        (lambda () (interactive) (read-string "prompt: ")))
+            (execute-kbd-macro (vector 'f5 ?a end)))
+        (quit nil))
+      (push (list (point) (mapcar #'window-point (window-list nil 1))) points)))
+  points)"#,
+    );
+    assert_eq!(result, "OK ((4 (4 1)) (4 (4 1)) (4 (4 1)) (4 (4 1)))");
+}
+
 /// GNU `barf_if_interaction_inhibited` (src/minibuf.c) runs first in `read-from-minibuffer` and in
 /// `read-char`, `read-event` and `read-char-exclusive` (src/keyboard.c), so with
 /// `inhibit-interaction` non-nil they signal `inhibited-interaction` without data, in batch mode

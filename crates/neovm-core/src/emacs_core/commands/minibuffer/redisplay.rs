@@ -189,6 +189,16 @@ fn restore_selection(
         active_minibuffer_window,
         saved,
     );
+    // Lisp run by the prompt may have moved the buffer's point while it had
+    // another window of the same buffer selected.
+    if selected.is_some_and(|(_, window)| window != saved.calling_selected_window)
+        && eval
+            .frame_manager()
+            .get(saved.calling_frame.0)
+            .is_some_and(|frame| frame.selected_window == saved.calling_selected_window)
+    {
+        crate::emacs_core::window_cmds::select_selected_window_buffer(eval, saved.calling_frame.0);
+    }
 }
 
 /// GNU's separately registered minibuffer_unwind restores buffer/start/point
