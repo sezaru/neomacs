@@ -1071,3 +1071,39 @@ fn lface_snapshot_handles_exponential_shared_dag_in_linear_time() {
         builder.remaining_nodes
     );
 }
+
+#[test]
+fn a_height_function_sets_the_height_that_is_drawn() {
+    let mut context = neovm_eval::emacs_core::eval::Context::new(crate::test_utils::unit_runtime());
+    let frame = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut context);
+    context
+        .frame_manager_mut()
+        .get_mut(frame)
+        .expect("selected frame")
+        .window_system = Some(Value::symbol("neo"));
+    let cases: [(&str, fn(i32) -> i32); 3] = [
+        ("#'(lambda (height) height)", |height| height),
+        ("#'(lambda (height) (if height 137))", |_| 137),
+        ("2.5", |height| height * 5 / 2),
+    ];
+    for (function, expected) in cases {
+        context
+            .eval_str(&format!(
+                "(progn (internal-make-lisp-face 'height-function-face (selected-frame))
+                        (internal-set-lisp-face-attribute
+                         'height-function-face :height {function} (selected-frame)))"
+            ))
+            .expect("face definition lands");
+        prepare_runtime_faces_result(&mut context, frame).expect("refresh publishes");
+        let table = context.face_table();
+        let default = table.resolve("default");
+        let Some(crate::face::FaceHeight::Absolute(height)) = default.height else {
+            panic!("the default height is absolute: {:?}", default.height);
+        };
+        assert_eq!(
+            default.merge(&table.resolve("height-function-face")).height,
+            Some(crate::face::FaceHeight::Absolute(expected(height))),
+            "{function}"
+        );
+    }
+}

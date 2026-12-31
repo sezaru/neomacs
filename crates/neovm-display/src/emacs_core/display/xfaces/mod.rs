@@ -2712,6 +2712,76 @@ pub(crate) fn runtime_face_table_from_frame_lisp_faces_resolved(
     table
 }
 
+/// The faces of `frame_id` whose `:height` is a function, as scales of the
+/// default height. GNU calls the function at every merge
+/// (`merge_face_heights`, src/xfaces.c); the runtime table has only numbers,
+/// so it is called once here with the height of the default face.
+pub(crate) fn function_face_scales(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame_id: FrameId,
+) -> Vec<(SymId, f64)> {
+    let is_function = |value: &Value| {
+        !matches!(value.kind(), ValueKind::Fixnum(_) | ValueKind::Float)
+            && !runtime_unspecified_lisp_face_attr(LFaceAttr::Height, *value)
+    };
+    let Some(table) = eval
+        .frame_manager()
+        .get(frame_id)
+        .filter(|frame| frame.window_system.is_some())
+        .map(|frame| frame.face_hash_table())
+    else {
+        return Vec::new();
+    };
+    let Some(table) = table.as_hash_table() else {
+        return Vec::new();
+    };
+    let functions: Vec<(SymId, Value)> = table
+        .data
+        .iter()
+        .filter_map(|(key, entry)| {
+            let ValueKind::Symbol(symbol) = key.kind() else {
+                return None;
+            };
+            let vector = face_hash_entry_lisp_vector(*entry)?;
+            let height = lisp_face_vector_attr(vector, LFaceAttr::Height)?;
+            is_function(&height).then_some((symbol, height))
+        })
+        .collect();
+    let Some(default) = (!functions.is_empty())
+        .then(|| lookup_frame_lisp_face_vector(eval, frame_id, "default"))
+        .flatten()
+        .and_then(|vector| lisp_face_vector_attr(vector, LFaceAttr::Height)?.as_fixnum())
+        .filter(|height| *height > 0)
+    else {
+        return Vec::new();
+    };
+    let _roots = realization::RealizationRoots::from_values(functions.iter().map(|(_, f)| *f));
+    functions
+        .iter()
+        .filter_map(|(symbol, function)| {
+            let height =
+                merge_face_height_value(Some(eval), *function, Value::fixnum(default), Value::NIL)
+                    .as_fixnum()
+                    .filter(|height| *height > 0)?;
+            // Merging a scale rounds down.
+            Some((*symbol, (height as f64 + 0.5) / default as f64))
+        })
+        .collect()
+}
+
+pub(crate) fn set_face_scales(table: &mut crate::face::FaceTable, scales: &[(SymId, f64)]) {
+    if scales.is_empty() {
+        return;
+    }
+    table.update_faces(|faces| {
+        for (symbol, scale) in scales {
+            if let Some(face) = faces.get_mut(&Value::from_sym_id(*symbol)) {
+                face.height = Some(crate::face::FaceHeight::Relative(*scale));
+            }
+        }
+    });
+}
+
 /// Refresh the runtime table by re-deriving only the names marked dirty,
 /// reusing every untouched entry from `previous` through shared copy-on-write
 /// storage. GNU never re-derives an unchanged definition: a set writes one
@@ -3142,6 +3212,7 @@ pub fn sync_runtime_face_table_from_frame_lisp_faces(
     frame_id: FrameId,
 ) {
     realize_default_lisp_face_for_frame(eval, frame_id);
+    let scales = function_face_scales(eval, frame_id);
     // GNU realize_tty_face resolves every face color name through the tty
     // color table (map_tty_color, xfaces.c:6620); do the same for TTY frames
     // so the renderer paints the registered palette (xterm "white" is
@@ -3158,8 +3229,10 @@ pub fn sync_runtime_face_table_from_frame_lisp_faces(
         },
         None => FaceColorResolver::for_gui(eval),
     };
-    *eval.face_table_mut() =
+    let mut table =
         runtime_face_table_from_frame_lisp_faces_resolved(eval, frame_id, false, resolver);
+    set_face_scales(&mut table, &scales);
+    *eval.face_table_mut() = table;
     // The palette travels with the table: everything downstream that realizes
     // one more face -- an anonymous attribute plist from a text property, an
     // overlay, or `face-remapping-alist` -- must use the same one.

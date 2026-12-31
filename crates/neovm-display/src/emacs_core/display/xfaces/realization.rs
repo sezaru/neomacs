@@ -194,7 +194,7 @@ pub(crate) fn record_face_change_for(
 /// storing Lisp state in a new TLS cache. Drop restores it on every exit.
 #[must_use]
 #[derive(Debug)]
-struct RealizationRoots {
+pub(super) struct RealizationRoots {
     saved_len: usize,
     _mutator: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -206,7 +206,7 @@ impl RealizationRoots {
         Self::from_values(roots)
     }
 
-    fn from_values(values: impl IntoIterator<Item = Value>) -> Self {
+    pub(super) fn from_values(values: impl IntoIterator<Item = Value>) -> Self {
         let scope = Self {
             saved_len: neovm_eval::emacs_core::eval::save_scratch_gc_roots(),
             _mutator: Default::default(),
@@ -880,19 +880,22 @@ pub(crate) fn prepare_runtime_faces_result(
         *eval.face_table_mut() = table;
         return Ok(false);
     }
+    realize_default_lisp_face_for_frame(eval, frame);
+    // The height functions can change faces, so the count is read after them.
+    let scales = function_face_scales(eval, frame);
+    let generation = eval.face_change_count();
     // A no-purge mutation keeps the valid realization generation while
     // retiring just its raw source table. Refresh it without forcing basics.
     let definitions_only = eval
         .frame_manager()
         .get(frame)
         .is_some_and(|owner| owner.face_realization.generation_matches(generation));
-    realize_default_lisp_face_for_frame(eval, frame);
     // Purged realizations and a definitions-only refresh share the reuse
     // rule: untouched definitions re-derive to the same content, so the
     // previous entry passes through shared storage unchanged. Only names in
     // the frame's dirty set -- and `default`, refreshed from live frame
     // parameters just above -- pay a Lisp derivation.
-    let table = match eval.frame_manager().get(frame).and_then(|owner| {
+    let mut table = match eval.frame_manager().get(frame).and_then(|owner| {
         (!owner.face_realization.definitions_all_dirty())
             .then(|| owner.face_realization.reusable_definitions())
             .flatten()
@@ -902,6 +905,7 @@ pub(crate) fn prepare_runtime_faces_result(
         }
         None => runtime_face_table_from_frame_lisp_faces(eval, frame, false),
     };
+    set_face_scales(&mut table, &scales);
     if let Some(owner) = eval.frame_manager_mut().get_mut(frame) {
         if definitions_only {
             owner.face_realization.replace_recorded_definitions(
