@@ -174,6 +174,7 @@ pub(crate) enum DisplayReplacementStringRowStop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DisplayReplacementStringLineBreak {
     face_id: FaceId,
+    newline_look: crate::display_row::line_end::NewlineCellLook,
     metrics: DisplayRowMeasuredFaceMetrics,
     extend_face: Option<DisplayRowExtendFace>,
     line_height: DisplayLineHeightPolicy,
@@ -218,6 +219,7 @@ impl DisplayReplacementStringLineBreak {
         );
         Self {
             face_id,
+            newline_look: crate::display_row::line_end::NewlineCellLook::of_face(face),
             metrics,
             extend_face: face
                 .extend
@@ -251,6 +253,10 @@ impl DisplayReplacementStringLineBreak {
 
     pub(crate) fn metrics(self) -> DisplayRowMeasuredFaceMetrics {
         self.metrics
+    }
+
+    pub(crate) fn newline_look(self) -> crate::display_row::line_end::NewlineCellLook {
+        self.newline_look
     }
 
     pub(crate) fn extend_face(self) -> Option<DisplayRowExtendFace> {

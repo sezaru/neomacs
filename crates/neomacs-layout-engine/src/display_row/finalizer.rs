@@ -12,7 +12,7 @@ use crate::display_item::{DisplayLineHeightPolicy, DisplayRowBreak};
 use crate::display_row::builder::DisplayRowVerticalMetrics;
 use crate::display_row::face_state::{DisplayRowFace, DisplayRowMeasurementMode};
 use crate::display_row::line_end::{
-    LineEndContext, LineEndExtend, LineEndFillGeometry, NoNamedLineEndFaces, plan,
+    LineEndContext, LineEndExtend, LineEndFillGeometry, NewlineCellLook, NoNamedLineEndFaces, plan,
 };
 use crate::display_row::metrics::{DisplayLineHeightMetrics, DisplayRowFallbackMetrics};
 use crate::glyph_row_writer::push_stretch_to_area;
@@ -36,14 +36,10 @@ pub(crate) struct DisplayRowLineEndFinalizer {
     remaining_width_px: f32,
     fallback_metrics: DisplayRowFallbackMetrics,
     base_background: Color,
-    /// GNU `append_space_for_newline` (xdisp.c:24122) appends the terminal
-    /// end-of-line glyph only for [`DisplayRowMeasurementMode::LogicalCells`]
-    /// rows: on terminal frames the appended space KEEPS the newline's face
-    /// (`it->face_id`), so a face spanning the newline -- e.g. a font-lock
-    /// comment -- paints its foreground on the end-of-line cell.
-    /// Window-system frames append with the DEFAULT face instead (invisible,
-    /// cursor-hosting only), which our GUI path already covers without a
-    /// glyph. The shared line-end seam encodes that rule.
+    /// GNU `append_space_for_newline` (xdisp.c:24122) appends a space in the
+    /// newline's face (`it->face_id`), so a face spanning the newline paints
+    /// the end-of-line cell. Rows of a window-system frame get it only where
+    /// that cell looks different. The shared line-end seam encodes that rule.
     measurement_mode: DisplayRowMeasurementMode,
     box_vertical_edges: BoxVerticalEdges,
     box_run_membership: neomacs_display_protocol::face::BoxRunMembership,
@@ -163,8 +159,22 @@ impl DisplayRowLineEndFinalizer {
         let extend_face = faces
             .iter()
             .find(|face| face.face_id == self.row_break_face_id && face.extend);
+        let newline_look = faces
+            .iter()
+            .find(|face| face.face_id == self.row_break_face_id)
+            .map_or(
+                NewlineCellLook {
+                    bg: self.base_background,
+                    lined: false,
+                },
+                |face| NewlineCellLook {
+                    bg: face.background,
+                    lined: face.underline_style != 0 || face.overline || face.strike_through,
+                },
+            );
         let ctx = LineEndContext {
             newline_face_id: self.row_break_face_id,
+            newline_look,
             measurement_mode: self.measurement_mode,
             pen_x: 0.0,
             pen_col: 0,

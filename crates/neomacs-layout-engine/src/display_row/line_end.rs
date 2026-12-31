@@ -21,8 +21,8 @@
 //! on its context.
 //!
 //! Rules encoded here (and nowhere else):
-//! - the appended newline glyph exists only on terminal rows
-//!   ([`DisplayRowMeasurementMode::LogicalCells`]) with room left on the row;
+//! - the appended newline glyph exists only with room left on the row, and in
+//!   window-system rows only where the newline's face makes its cell visible;
 //! - the `display-fill-column-indicator` merge is checked at the PRE-advance
 //!   pen column: when the pen sits exactly at the indicator column, the
 //!   appended glyph IS the indicator character with the indicator face (GNU
@@ -103,12 +103,30 @@ pub(crate) fn extend_fill_runs(
     }
 }
 
+/// How the newline's own face looks on the blank cell behind the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NewlineCellLook {
+    pub(crate) bg: Color,
+    /// The face draws a line under, over or through its characters.
+    pub(crate) lined: bool,
+}
+
+impl NewlineCellLook {
+    pub(crate) fn of_face(face: &crate::neovm_bridge::ResolvedFace) -> Self {
+        Self {
+            bg: Color::from_pixel(face.bg),
+            lined: face.underline_style != 0 || face.overline || face.strike_through,
+        }
+    }
+}
+
 /// Everything the line-end decision needs, as pure data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineEndContext {
     /// Face carried by the newline itself (`it->face_id` in GNU): the
     /// appended terminal space keeps this face.
     pub(crate) newline_face_id: FaceId,
+    pub(crate) newline_look: NewlineCellLook,
     pub(crate) measurement_mode: DisplayRowMeasurementMode,
     /// Pen x BEFORE any line-end glyph is appended.
     pub(crate) pen_x: f32,
@@ -136,6 +154,19 @@ pub(crate) struct LineEndContext {
 impl LineEndContext {
     fn remaining_px(&self) -> f32 {
         self.right_edge_x - self.pen_x
+    }
+
+    /// Whether the newline's cell differs from what follows it in the row.
+    /// GNU appends its glyph to every row of a window-system frame; it is
+    /// left out of the rows where nobody could see it.
+    fn newline_cell_shows(&self) -> bool {
+        match self.effective_extend() {
+            Some(extend) if extend.face_id == self.newline_face_id => false,
+            extend => {
+                let behind = extend.map_or(self.frame_background, |extend| extend.bg);
+                self.newline_look.lined || self.newline_look.bg != behind
+            }
+        }
     }
 
     /// The `:extend` face that actually paints, after GNU's frame-type-gated
@@ -202,13 +233,15 @@ pub(crate) fn plan(ctx: &LineEndContext) -> LineEndPlan {
         .indicator
         .filter(|indicator| indicator.col >= 0 && ctx.char_width > 0.0);
 
-    // GNU append_space_for_newline: terminal rows only, and only when the row
-    // has room left.
-    let append =
-        ctx.measurement_mode == DisplayRowMeasurementMode::LogicalCells && ctx.remaining_px() > 0.0;
     // Indicator merge is decided at the PRE-advance pen column.
-    let merged =
-        append && indicator.is_some_and(|indicator| ctx.pen_col == i64::from(indicator.col));
+    let at_indicator = indicator.is_some_and(|indicator| ctx.pen_col == i64::from(indicator.col));
+    // GNU append_space_for_newline: only when the row has room left.
+    let append = ctx.remaining_px() > 0.0
+        && match ctx.measurement_mode {
+            DisplayRowMeasurementMode::LogicalCells => true,
+            DisplayRowMeasurementMode::ConcreteFont => !at_indicator && ctx.newline_cell_shows(),
+        };
+    let merged = append && at_indicator;
     if append {
         let (ch, face) = match (merged, indicator) {
             (true, Some(indicator)) => (indicator.ch, AppendedGlyphFace::MergedIndicator),
@@ -530,7 +563,7 @@ impl DisplayCurrentRowMutation for SourceCheckedLineEndPlan<'_> {
     }
 }
 
-/// GNU `append_space_for_newline` (xdisp.c:24122) for terminal rows: append
+/// GNU `append_space_for_newline` (xdisp.c:24122): append
 /// one glyph at a real line end. Normally a space carrying the NEWLINE's
 /// face, so a face spanning the newline (a font-lock comment, a string)
 /// paints its foreground on the end-of-line cell exactly as GNU does. When

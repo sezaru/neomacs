@@ -10,6 +10,10 @@ fn frame_bg() -> Color {
 fn terminal_ctx() -> LineEndContext {
     LineEndContext {
         newline_face_id: NEWLINE_FACE,
+        newline_look: NewlineCellLook {
+            bg: frame_bg(),
+            lined: false,
+        },
         measurement_mode: DisplayRowMeasurementMode::LogicalCells,
         pen_x: 24.0,
         pen_col: 3,
@@ -29,6 +33,7 @@ fn with_extend(mut ctx: LineEndContext) -> LineEndContext {
         bg: Color::from_pixel(0x00112233),
         face_id: EXTEND_FACE,
     });
+    ctx.newline_look.bg = Color::from_pixel(0x00112233);
     ctx
 }
 
@@ -227,6 +232,39 @@ fn gui_rows_get_no_appended_glyph() {
         &[LineEndStep::ExtendFill { from_x: 24.0 }],
         "GUI fill starts at the unadvanced pen"
     );
+}
+
+#[test]
+fn a_gui_row_gets_the_newline_glyph_where_its_face_can_be_seen() {
+    let highlight = Color::from_pixel(0x00D0D0FF);
+    let mut ctx = terminal_ctx();
+    ctx.measurement_mode = DisplayRowMeasurementMode::ConcreteFont;
+    let space = LineEndStep::AppendGlyph {
+        ch: ' ',
+        face: AppendedGlyphFace::NewlineFace,
+    };
+    ctx.newline_look.lined = true;
+    assert_eq!(plan(&ctx).steps(), &[space]);
+    ctx.newline_look = NewlineCellLook {
+        bg: highlight,
+        lined: false,
+    };
+    assert_eq!(plan(&ctx).steps(), &[space]);
+    // behind it the line goes on in the face that extends
+    let mut extended = with_extend(ctx);
+    extended.newline_look = ctx.newline_look;
+    assert_eq!(
+        plan(&extended).steps(),
+        &[space, LineEndStep::ExtendFill { from_x: 32.0 }]
+    );
+    let mut extends_itself = extended;
+    extends_itself.newline_face_id = EXTEND_FACE;
+    assert_eq!(
+        plan(&extends_itself).steps(),
+        &[LineEndStep::ExtendFill { from_x: 24.0 }]
+    );
+    ctx.pen_x = ctx.right_edge_x;
+    assert_eq!(plan(&ctx).steps(), &[]);
 }
 
 #[test]

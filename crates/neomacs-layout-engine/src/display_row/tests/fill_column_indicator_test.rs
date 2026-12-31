@@ -167,6 +167,10 @@ impl super::LineEndFaceResolver for TestFaces {
 fn indicator_column_uses_the_default_face_advance_not_the_line_end_face() {
     let ctx = super::LineEndContext {
         newline_face_id: TEXT_FACE,
+        newline_look: super::NewlineCellLook {
+            bg: neomacs_display_protocol::types::Color::from_pixel(0x00FFFFFF),
+            lined: false,
+        },
         measurement_mode: crate::display_row::face_state::DisplayRowMeasurementMode::ConcreteFont,
         pen_x: 8.0,
         pen_col: 1,

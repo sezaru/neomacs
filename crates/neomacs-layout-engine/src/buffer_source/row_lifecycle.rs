@@ -21,7 +21,7 @@ use crate::display_row::geometry::{
     DisplayRowGeometryState, DisplayRowLimit, DisplayRowYPositions,
 };
 use crate::display_row::line_end::{
-    LineEndContext, LineEndExtend, LineEndFillGeometry, LineEndIndicator,
+    LineEndContext, LineEndExtend, LineEndFillGeometry, LineEndIndicator, NewlineCellLook,
 };
 use crate::display_row::metrics::DisplayRowFallbackMetrics;
 use crate::display_row::overlay_string::{
@@ -3068,6 +3068,7 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                 .unwrap_or_else(|| context.active_face_state.metrics());
             let line_end_ctx = LineEndContext {
                 newline_face_id: context.active_face_state.face_id(),
+                newline_look: NewlineCellLook::of_face(context.active_face_state.resolved_face()),
                 measurement_mode: source_render.measurement_mode(),
                 pen_x: progress.row_progress().x(),
                 pen_col: progress.row_progress().col() as i64,
@@ -3335,32 +3336,36 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
             // buffer newline: append_space_for_newline, optional fill-column
             // indicator, then extend_face_to_end_of_line. Only its semantic
             // face/source position differs from the buffer walk.
-            let (newline_face_id, extend) = self.display_string_line_break.map_or_else(
-                || {
-                    (
-                        context.active_face_state.face_id(),
-                        row_build
-                            .row_extend
-                            .value_on(row_build.row_geometry)
-                            .copied()
-                            .map(|face| LineEndExtend {
+            let (newline_face_id, newline_look, extend) =
+                self.display_string_line_break.map_or_else(
+                    || {
+                        (
+                            context.active_face_state.face_id(),
+                            NewlineCellLook::of_face(context.active_face_state.resolved_face()),
+                            row_build
+                                .row_extend
+                                .value_on(row_build.row_geometry)
+                                .copied()
+                                .map(|face| LineEndExtend {
+                                    bg: face.background(),
+                                    face_id: face.face_id(),
+                                }),
+                        )
+                    },
+                    |face| {
+                        (
+                            face.face_id(),
+                            face.newline_look(),
+                            face.extend_face().map(|face| LineEndExtend {
                                 bg: face.background(),
                                 face_id: face.face_id(),
                             }),
-                    )
-                },
-                |face| {
-                    (
-                        face.face_id(),
-                        face.extend_face().map(|face| LineEndExtend {
-                            bg: face.background(),
-                            face_id: face.face_id(),
-                        }),
-                    )
-                },
-            );
+                        )
+                    },
+                );
             let line_end_ctx = LineEndContext {
                 newline_face_id,
+                newline_look,
                 measurement_mode: source_render.measurement_mode(),
                 pen_x: progress.row_progress().x(),
                 pen_col: progress.row_progress().col() as i64,

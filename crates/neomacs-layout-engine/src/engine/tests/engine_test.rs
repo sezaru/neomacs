@@ -9542,6 +9542,61 @@ fn the_ellipsis_has_the_faces_of_its_glyph_codes() {
     assert_eq!(colors[5..], [[red, green]; 4]);
 }
 
+/// A search match over the end of a line shows a cell behind the text, as
+/// GNU's `append_space_for_newline` makes it. Other rows get no such cell.
+#[test]
+fn a_highlighted_newline_shows_its_cell() {
+    let (mut eval, frame, _buffer, _window) =
+        incr_editing_frame("one\ntwo\nthree\n\nfour\n", 640, 480);
+    {
+        let frame = eval.frame_manager_mut().get_mut(frame).expect("frame");
+        frame.window_system = Some(Value::symbol("neomacs"));
+        frame.char_width = 8.0;
+        frame.char_height = 16.0;
+        frame.font_pixel_size = 16.0;
+    }
+    eval.eval_str(
+        "(progn
+           (setq mode-line-format nil header-line-format nil tab-line-format nil)
+           (overlay-put (make-overlay 3 6) 'face '(:background \"#00ff00\"))
+           (put-text-property 13 15 'face '(:underline t))
+           (put-text-property 15 16 'face '(:background \"#00ff00\")))",
+    )
+    .expect("highlighted text");
+    let mut engine = LayoutEngine::new_without_font_metrics();
+    engine.layout_frame_rust(&mut eval, frame);
+    let state = engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("display state");
+    // Marked characters are in upper case, a marked space is an underscore.
+    let rows: Vec<String> = state
+        .window_matrices
+        .iter()
+        .flat_map(|entry| entry.matrix.rows.iter())
+        .filter(|row| row.enabled && row.role == GlyphRowRole::Text)
+        .take(5)
+        .map(|row| {
+            row.glyphs[1]
+                .iter()
+                .map(|glyph| {
+                    let face = state.faces.get(&glyph.face_id).expect("face");
+                    let green = [face.background.r, face.background.g] == [0.0, 1.0];
+                    let underlined = face.underline_style
+                        != neomacs_display_protocol::face::UnderlineStyle::None;
+                    let text = glyphs_logical_text(std::slice::from_ref(glyph));
+                    if green || underlined {
+                        text.to_uppercase().replace(' ', "_")
+                    } else {
+                        text
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows, ["onE_", "Two", "threE_", "_", "four"]);
+}
+
 #[test]
 fn layout_frame_rust_lays_out_nobreak_chars() {
     // U+00A0 NBSP and U+00AD SHY are delivered as plain Text by the typed cursor;
