@@ -531,10 +531,8 @@ fn writer_without_fixed_cell_certificate_uses_current_measurement() {
 }
 
 #[test]
-fn writer_unicode_fallback_respects_a_changed_prefix_cluster_tail() {
-    let reservoir = memo(fingerprint("abc"), row("abc"))
-        .glyph_reservoir(&fingerprint("dbc"))
-        .expect("same owner context");
+fn text_after_a_prefix_that_ends_in_a_joiner_is_the_same_reused_and_fresh() {
+    let reservoir = writer_reservoir();
     let range = CharRange::new(CharPos0::new(1), CharPos0::new(3));
     assert!(reservoir.glyphs_for(range, "bc", FACE).is_some());
     let mut current = item("bc");
