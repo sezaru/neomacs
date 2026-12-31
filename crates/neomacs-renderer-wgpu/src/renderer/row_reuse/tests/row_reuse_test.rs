@@ -194,12 +194,11 @@ fn fake_coverage_glyph(c: char, x: f32, y: f32, fg_color: [f32; 4]) -> CoverageG
 }
 
 /// Test knobs for the fake tessellator, mirroring the conditions the live
-/// tessellator detects (gradient faces, clip-band trims).
+/// tessellator detects.
 #[derive(Default, Clone)]
 struct FakeConfig {
     fail_revalidate: bool,
     gradient_faces: std::collections::HashSet<FaceId>,
-    clip_band: Option<(f32, f32)>,
     unbound: bool,
 }
 
@@ -239,6 +238,7 @@ impl RowTessellator for FakeTessellator<'_> {
                 width,
                 height,
                 face_id,
+                clip_rect,
                 ..
             } = &self.glyphs[glyph_index]
             else {
@@ -251,23 +251,34 @@ impl RowTessellator for FakeTessellator<'_> {
             if self.config.gradient_faces.contains(face_id) {
                 tessellation.verbatim_only = true;
             }
-            if let Some((top, bottom)) = self.config.clip_band
-                && glyph_extent_touches_band(*y, 12.0, top, bottom)
-            {
-                tessellation.verbatim_only = true;
+            let (top, bottom) =
+                clip_rect.map_or((f32::MIN, f32::MAX), |clip| (clip.y, clip.y + clip.height));
+            tessellation.at_band_edge |= glyph_extent_touches_band(*y, 12.0, top, bottom);
+            if *y + 12.0 <= top || *y >= bottom {
+                continue;
             }
+            let cut_quad = |mut glyph: CoverageGlyph| {
+                glyph.rect[1] = glyph.rect[1].max(top);
+                glyph.rect[3] = glyph.rect[3].min(bottom);
+                glyph
+            };
             let entry = fake_entry(*c);
             let fg = [face_id.get() as f32 / 255.0, 0.25, 0.5, 1.0];
             match entry {
                 AnyAtlasEntry::Subpixel(_) => {
                     out.subpixel
-                        .push((entry, fake_coverage_glyph(*c, *x, *y, fg)));
+                        .push((entry, cut_quad(fake_coverage_glyph(*c, *x, *y, fg))));
                 }
                 AnyAtlasEntry::Color(_) => {
-                    out.color.push((entry, fake_glyph_quad(*c, *x, *y, fg)));
+                    let mut quad = fake_glyph_quad(*c, *x, *y, fg);
+                    for vertex in &mut quad {
+                        vertex.position[1] = vertex.position[1].clamp(top, bottom);
+                    }
+                    out.color.push((entry, quad));
                 }
                 AnyAtlasEntry::Alpha(_) => {
-                    out.mask.push((entry, fake_coverage_glyph(*c, *x, *y, fg)));
+                    out.mask
+                        .push((entry, cut_quad(fake_coverage_glyph(*c, *x, *y, fg))));
                 }
             }
             out.bounds.push(RenderedCharBounds {
@@ -1123,22 +1134,120 @@ fn gradient_face_rows_never_splice_shifted_but_splice_verbatim() {
     assert_eq!(fingerprint(&verbatim.out), fingerprint(&full_a.out));
 }
 
+fn in_band(mut glyphs: Vec<FrameGlyph>, top: f32, bottom: f32) -> Vec<FrameGlyph> {
+    for glyph in &mut glyphs {
+        if let FrameGlyph::Char { clip_rect, .. } = glyph {
+            *clip_rect = Some(Rect::new(0.0, top, 400.0, bottom - top));
+        }
+    }
+    glyphs
+}
+
+#[test]
+fn rows_are_drawn_again_where_another_band_cuts_them() {
+    let origins = origins();
+    let config = FakeConfig::default();
+    // The rows reach from 5 to 17 and from 19 to 31.
+    for (name, from, to, shift, drawn, reused) in [
+        (
+            "the window grows below a cut row",
+            (0.0, 25.0),
+            (0.0, 60.0),
+            0.0,
+            2,
+            2,
+        ),
+        (
+            "a row is cut at another place",
+            (0.0, 25.0),
+            (0.0, 28.0),
+            0.0,
+            2,
+            2,
+        ),
+        (
+            "a letter was behind the edge",
+            (0.0, 18.0),
+            (0.0, 60.0),
+            0.0,
+            2,
+            2,
+        ),
+        (
+            "the window shrinks onto a whole row",
+            (0.0, 60.0),
+            (0.0, 25.0),
+            0.0,
+            2,
+            2,
+        ),
+        (
+            "the window shrinks below the rows",
+            (0.0, 60.0),
+            (0.0, 40.0),
+            0.0,
+            0,
+            4,
+        ),
+        ("the same band", (0.0, 25.0), (0.0, 25.0), 0.0, 0, 4),
+        ("a header line comes", (0.0, 60.0), (10.0, 60.0), 0.0, 2, 2),
+        (
+            "a whole row moves to the edge",
+            (0.0, 40.0),
+            (0.0, 40.0),
+            10.0,
+            2,
+            2,
+        ),
+        (
+            "a whole row moves up to the edge",
+            (0.0, 40.0),
+            (0.0, 40.0),
+            -5.0,
+            2,
+            2,
+        ),
+    ] {
+        let before = in_band(two_window_glyphs(5.0), from.0, from.1);
+        let cache = warm_cache_with(&before, &origins, &config);
+        let after = in_band(two_window_glyphs(5.0 + shift), to.0, to.1);
+        let damage = all_rows(|_, _| {
+            if shift == 0.0 {
+                RowDamage::Reused
+            } else {
+                RowDamage::ReusedShifted { dvpos: Px(shift) }
+            }
+        });
+        let ran = run_pass_with(&after, &base_ctx(Some(&damage), &origins), &cache, &config);
+        assert_eq!(ran.stats.rows_tessellated, drawn, "{name}");
+        assert_eq!(
+            ran.stats.rows_reused_verbatim + ran.stats.rows_reused_shifted,
+            reused,
+            "{name}"
+        );
+        let full = run_pass_with(
+            &after,
+            &base_ctx(None, &origins),
+            &RowReuseCache::default(),
+            &config,
+        );
+        assert_eq!(fingerprint(&ran.out), fingerprint(&full.out), "{name}");
+    }
+}
+
 #[test]
 fn band_edge_rows_never_splice_shifted() {
     // Rows whose glyph extents touch the clip band edge carry y-dependent
-    // trims; they are verbatim-only.
-    let glyphs_a = two_window_glyphs(0.0);
+    // trims.
     let origins = origins();
     // Band [0, 20): row 0 (y=0) touches the top edge, row 1 (y=14, quad
     // height 12 → extent 26) crosses the bottom edge.
-    let config = FakeConfig {
-        clip_band: Some((0.0, 20.0)),
-        ..FakeConfig::default()
-    };
+    let glyphs_a = in_band(two_window_glyphs(0.0), 0.0, 20.0);
+    let config = FakeConfig::default();
     let cache = warm_cache_with(&glyphs_a, &origins, &config);
 
     let dvpos = 2.0f32;
-    let glyphs_b = two_window_glyphs(dvpos);
+    let glyphs_b = in_band(two_window_glyphs(dvpos), 0.0, 20.0);
     let damage = all_rows(|_, _| RowDamage::ReusedShifted { dvpos: Px(dvpos) });
     let ran = run_pass_with(
         &glyphs_b,

@@ -29,8 +29,11 @@
 //!   bit-exact against fresh tessellation. Rows are captured VERBATIM-ONLY
 //!   (never spliced shifted) when any glyph's face has a background gradient
 //!   (the sampled color is a function of the glyph's y, which the row hash
-//!   does not cover) or when any glyph's extent touches/crosses its clip
-//!   band edge (the y-trim depends on absolute y vs the band).
+//!   does not cover).
+//! - the clip band of the window: a row cut at an edge of the band is reused
+//!   only in the same band at the same y, and a whole row only where it is
+//!   whole again (`RowFit`). A window that grows or shrinks changes the band
+//!   and leaves the content of its rows alone.
 //!
 //! Residual caveat (documented, accepted): even under the power-of-two scale
 //! gate, a shifted splice can diverge from fresh tessellation by 1 ULP — and
@@ -51,6 +54,7 @@ use std::ops::Range;
 use neomacs_display_protocol::font::FrameFontBindings;
 use neomacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use neomacs_display_protocol::glyph_matrix::{FrameDisplayState, RowDamage};
+use neomacs_display_protocol::types::Rect;
 
 use super::super::glyph_atlas::AnyAtlasEntry;
 use super::super::vertex::{CoverageGlyph, GlyphVertex};
@@ -144,6 +148,53 @@ pub(super) struct RowKey {
     pub(super) overlay: bool,
 }
 
+/// The top and bottom of a clip rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ClipBand {
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+}
+
+impl ClipBand {
+    fn of(clip: Rect) -> Self {
+        Self {
+            top: clip.y,
+            bottom: clip.y + clip.height,
+        }
+    }
+}
+
+/// How the captured glyphs of a row lie in the clip band of their window.
+#[derive(Debug, Clone, Copy)]
+enum RowFit {
+    /// A glyph touches or crosses an edge of this band.
+    AtEdge(Option<ClipBand>),
+    /// The glyphs lie inside of the band, from `top` to `bottom`.
+    Inside { top: f32, bottom: f32 },
+}
+
+impl RowFit {
+    /// Whether the row looks the same `dy` further down in BAND.
+    fn holds_in(self, band: Option<ClipBand>, dy: f32) -> bool {
+        match self {
+            Self::AtEdge(cut) => dy == 0.0 && cut == band,
+            Self::Inside { top, bottom } => {
+                band.is_none_or(|band| top + dy > band.top && bottom + dy < band.bottom)
+            }
+        }
+    }
+
+    fn moved_down(self, dy: f32) -> Self {
+        match self {
+            Self::AtEdge(_) => self,
+            Self::Inside { top, bottom } => Self::Inside {
+                top: top + dy,
+                bottom: bottom + dy,
+            },
+        }
+    }
+}
+
 /// A run of consecutive glyphs belonging to one (window, row) in one text
 /// pass. `glyphs` is a range over the frame's flat glyph array; non-Char
 /// glyphs inside the range are ignored by tessellation, exactly as the
@@ -154,6 +205,8 @@ pub(super) struct RowChunk {
     pub(super) glyphs: Range<usize>,
     /// Row y of the first Char glyph (frame-absolute logical px).
     pub(super) row_y: f32,
+    /// The band the row's glyphs are cut to.
+    pub(super) band: Option<ClipBand>,
     /// False when this (window, row) appeared in more than one run — the
     /// glyph stream is then not row-contiguous and the row is never cached.
     pub(super) cacheable: bool,
@@ -244,6 +297,7 @@ pub(super) fn plan_row_order(
             window_id,
             slot_id,
             row_role,
+            clip_rect,
             y,
             ..
         } = glyph
@@ -284,6 +338,7 @@ pub(super) fn plan_row_order(
                     key,
                     glyphs: i..i + 1,
                     row_y: *y,
+                    band: clip_rect.map(ClipBand::of),
                     cacheable: true,
                 });
             }
@@ -407,6 +462,24 @@ impl RowStreams {
         }
     }
 
+    /// The top of the highest and the bottom of the lowest glyph.
+    fn vertical_extent(&self) -> (f32, f32) {
+        self.mask
+            .iter()
+            .chain(&self.transparent_mask)
+            .chain(&self.subpixel)
+            .map(|(_, glyph)| (glyph.rect[1], glyph.rect[3]))
+            .chain(
+                self.color
+                    .iter()
+                    .map(|(_, verts)| (verts[0].position[1], verts[2].position[1])),
+            )
+            .fold(
+                (f32::INFINITY, f32::NEG_INFINITY),
+                |(top, bottom), (y0, y1)| (top.min(y0), bottom.max(y1)),
+            )
+    }
+
     fn entries(&self) -> impl Iterator<Item = AnyAtlasEntry> + '_ {
         self.mask
             .iter()
@@ -442,8 +515,9 @@ pub(super) struct CachedRow {
     all_bound: bool,
     /// Row may only be reused at its captured y (dy == 0): it contains
     /// y-dependent vertex data the row hash does not cover (gradient-face
-    /// background samples, clip-band y-trims).
+    /// background samples).
     verbatim_only: bool,
+    fit: RowFit,
     /// Whether `streams.bounds` was populated when this row was captured.
     /// If runtime debug tracing is enabled later, rows captured without bounds
     /// bail so overlap/alignment diagnostics stay complete.
@@ -594,9 +668,11 @@ pub(super) struct ReusePassCtx<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct RowTessellation {
     /// A glyph's vertex data depended on its absolute y beyond the row hash
-    /// (gradient-face background sample, clip-band y-trim/edge-touch): the
-    /// captured row must never be spliced shifted.
+    /// (gradient-face background sample): the captured row must never be
+    /// spliced shifted.
     pub(super) verbatim_only: bool,
+    /// A glyph touches or crosses an edge of its clip band.
+    pub(super) at_band_edge: bool,
     /// The layout published no glyph for one of the characters.
     pub(super) unbound: bool,
 }
@@ -657,8 +733,11 @@ fn classify(chunk: &RowChunk, ctx: &ReusePassCtx<'_>, cache: &RowReuseCache) -> 
         return tess(true);
     };
     if dvpos != 0.0 && cached.verbatim_only {
-        // The cached vertices bake y-dependent data (gradient samples,
-        // clip trims); only a same-y splice reproduces them.
+        // The cached vertices bake y-dependent data (gradient samples); only
+        // a same-y splice reproduces them.
+        return tess(true);
+    }
+    if !cached.fit.holds_in(chunk.band, dvpos) {
         return tess(true);
     }
     if cached.row_hash != info.row_hash
@@ -832,6 +911,7 @@ fn assemble_chunk_slice(
                             font_bindings: ctx.font_bindings,
                             all_bound: cached.all_bound,
                             verbatim_only: cached.verbatim_only,
+                            fit: cached.fit.moved_down(dy),
                             has_debug_bounds: ctx.collect_debug_bounds,
                             streams: out.segment_since(marks),
                             tick: 0,
@@ -879,6 +959,13 @@ fn capture_after_tessellation(
         return None;
     }
     let &origin = ctx.window_origins.get(&chunk.key.window_id)?;
+    let streams = out.segment_since(marks);
+    let fit = if tessellation.at_band_edge {
+        RowFit::AtEdge(chunk.band)
+    } else {
+        let (top, bottom) = streams.vertical_extent();
+        RowFit::Inside { top, bottom }
+    };
     Some((
         chunk.key,
         CachedRow {
@@ -891,8 +978,9 @@ fn capture_after_tessellation(
             font_bindings: ctx.font_bindings,
             all_bound: !tessellation.unbound,
             verbatim_only: tessellation.verbatim_only,
+            fit,
             has_debug_bounds: ctx.collect_debug_bounds,
-            streams: out.segment_since(marks),
+            streams,
             tick: 0,
         },
     ))
@@ -933,7 +1021,7 @@ pub(super) fn window_origin_bits(frame_glyphs: &FrameGlyphBuffer) -> HashMap<i64
 
 /// True when a glyph spanning `[y, y + height)` touches or crosses either
 /// edge of the clip band `[top, bottom)`. Such glyphs are y-trimmed (or would
-/// become trimmed under any vertical shift), so their row is verbatim-only.
+/// become trimmed under any vertical shift).
 pub(super) fn glyph_extent_touches_band(y: f32, height: f32, top: f32, bottom: f32) -> bool {
     y <= top || y + height >= bottom
 }

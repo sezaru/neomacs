@@ -622,7 +622,7 @@ impl row_reuse::RowTessellator for LiveRowTessellator<'_, '_> {
                                 if row_reuse::glyph_extent_touches_band(y0, h0, top, bottom) {
                                     // Trimmed (or trim-prone under any shift): the
                                     // baked v-range depends on absolute y vs the band.
-                                    tessellation.verbatim_only = true;
+                                    tessellation.at_band_edge = true;
                                 }
                                 if y0 < top {
                                     let cut = top - y0;
