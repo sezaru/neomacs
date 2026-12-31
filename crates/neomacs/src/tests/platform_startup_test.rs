@@ -245,7 +245,7 @@ fn freed_memory_goes_back_to_the_system_while_nothing_allocates() {
     const BYTES: usize = 4 * 1024 * 1024;
     const NO_THREAD_CACHE: i32 = 1 << 8;
 
-    platform_startup::jemalloc_purge_while_idle();
+    crate::startup::platform_startup::jemalloc_purge_while_idle();
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     let resident_pages = |block: *mut libc::c_void| {
         let mut pages = vec![0_u8; BYTES.div_ceil(page)];
