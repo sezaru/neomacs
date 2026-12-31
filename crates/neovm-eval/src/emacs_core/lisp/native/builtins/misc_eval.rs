@@ -798,9 +798,6 @@ pub fn builtin_garbage_collect(eval: &mut super::eval::Context, args: &[Value]) 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn builtin_load(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_min_args("load", &args, 1)?;
-    // GNU lread.c:1136-1139 passes every fixed slot for the original magic
-    // filename. Its later found-file handler call (lread.c:1247) is not yet
-    // implemented by our loader; that separate compatibility gap is tracked.
     let handler_args = [
         args[0],
         args.optional(1).unwrap_or(Value::NIL),

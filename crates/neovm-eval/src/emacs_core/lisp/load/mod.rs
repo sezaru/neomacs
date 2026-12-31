@@ -14,10 +14,12 @@ use neovm_value::intern::{format_symbol_name_for_diagnostic, intern, resolve_sym
 pub use neovm_value::runtime_root::image_data_directory;
 use neovm_value::runtime_root::{compile_time_project_root, runtime_project_root};
 use neovm_value::symbol::CanonicalAccess;
+use neovm_value::system_vocab::errno::Errno;
 use neovm_value::value::{Value, ValueKind, VecLikeType, equal_value, list_to_vec};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -70,12 +72,17 @@ fn load_string_text(value: &Value) -> Option<String> {
         .map(|ls| neovm_value::emacs_char::to_utf8_lossy(ls.as_bytes()))
 }
 
-pub(crate) fn cannot_open_load_file_signal(file: &LispString) -> Flow {
+pub(crate) fn cannot_open_load_file_signal(file: &LispString, errno: Errno) -> Flow {
+    let condition = match errno.get() {
+        libc::ENOENT => "file-missing",
+        libc::EACCES => "permission-denied",
+        _ => "file-error",
+    };
     signal(
-        LispCondition::FileMissing,
+        condition,
         vec![
             Value::string("Cannot open load file"),
-            Value::string("No such file or directory"),
+            Value::string(errno.message()),
             Value::heap_string(file.clone()),
         ],
     )
@@ -957,23 +964,52 @@ fn append_lisp_load_suffix(base: &LispString, suffix: &LispString) -> LispString
     base.concat(suffix)
 }
 
+/// Whether `load` can read PATH. A directory never counts, a pipe or a device
+/// does; those are not opened here, since that may take the data away.
+fn check_loadable(path: &Path) -> Result<(), Errno> {
+    let meta = fs::metadata(path).map_err(|error| Errno::from_io(&error))?;
+    if meta.is_dir() {
+        return Err(Errno::from_io_error_kind(std::io::ErrorKind::IsADirectory));
+    }
+    if meta.is_file() {
+        fs::File::open(path).map_err(|error| Errno::from_io(&error))?;
+    }
+    Ok(())
+}
+
+/// [`check_loadable`], where FAILURE keeps the last error that says more than
+/// that there is no such file.
+fn is_loadable(path: &Path, failure: &mut Errno) -> bool {
+    match check_loadable(path) {
+        Ok(()) => true,
+        Err(errno) => {
+            if !matches!(errno.get(), libc::ENOENT | libc::ENOTDIR) {
+                *failure = errno;
+            }
+            false
+        }
+    }
+}
+
+const NO_SUCH_FILE: Errno = Errno::from_io_error_kind(std::io::ErrorKind::NotFound);
+
 fn pick_suffixed_in_context(
     eval: &mut super::eval::Context,
     base: &LispString,
     prefer_newer: bool,
     suffixes: &[LispString],
+    failure: &mut Errno,
 ) -> Result<Option<ResolvedLoadFile>, Flow> {
     let skip_elc = prefer_el_only();
     let mut best: Option<(SystemTime, ResolvedLoadFile)> = None;
     for suffix in suffixes {
-        let suffix_bytes = suffix.as_bytes();
-        if suffix_bytes.ends_with(b".gz") || (skip_elc && suffix_bytes.ends_with(b".elc")) {
+        if skip_elc && suffix.as_bytes().ends_with(b".elc") {
             continue;
         }
         let candidate = append_lisp_load_suffix(base, suffix);
         let os_path =
             crate::emacs_core::eval::data::file_coding::encode_file_path(eval, &candidate)?;
-        if !os_path.is_file() {
+        if !is_loadable(&os_path, failure) {
             continue;
         }
         let resolved = ResolvedLoadFile {
@@ -1000,10 +1036,11 @@ fn find_for_base_in_context(
     no_suffix: bool,
     prefer_newer: bool,
     suffixes: &[LispString],
+    failure: &mut Errno,
 ) -> Result<Option<ResolvedLoadFile>, Flow> {
     if no_suffix {
         let os_path = crate::emacs_core::eval::data::file_coding::encode_file_path(eval, base)?;
-        if os_path.is_file() {
+        if is_loadable(&os_path, failure) {
             return Ok(Some(ResolvedLoadFile {
                 found: base.clone(),
                 os_path,
@@ -1012,7 +1049,7 @@ fn find_for_base_in_context(
         return Ok(None);
     }
 
-    if let Some(suffixed) = pick_suffixed_in_context(eval, base, prefer_newer, suffixes)? {
+    if let Some(suffixed) = pick_suffixed_in_context(eval, base, prefer_newer, suffixes, failure)? {
         return Ok(Some(suffixed));
     }
 
@@ -1187,13 +1224,15 @@ pub(crate) fn find_file_in_load_path_with_flags(
 /// candidate path through `file-name-coding-system` (GNU `openp` -> `ENCODE_FILE`).
 ///
 /// This is the runtime seam shared by `load`, `require`, and `autoload-do-load`.
+/// The inner error says why no candidate could be opened.
 pub(crate) fn resolve_load_path_file_in_context(
     eval: &mut super::eval::Context,
     file: &LispString,
     requirement: LoadSuffixRequirement,
-) -> Result<Option<ResolvedLoadFile>, Flow> {
+) -> Result<Result<ResolvedLoadFile, Errno>, Flow> {
+    let mut failure = NO_SUCH_FILE;
     if file.as_bytes().is_empty() {
-        return Ok(None);
+        return Ok(Err(failure));
     }
     if file.as_bytes().contains(&0) {
         return Err(signal(
@@ -1222,7 +1261,7 @@ pub(crate) fn resolve_load_path_file_in_context(
     let load_path = filtered_load_path(eval, load_path, file, &suffixes)?;
     let load_path = load_path_directories(load_path, &default_dir);
 
-    find_lisp_file_in_load_path_in_context(
+    let found = find_lisp_file_in_load_path_in_context(
         eval,
         file,
         &load_path,
@@ -1231,7 +1270,9 @@ pub(crate) fn resolve_load_path_file_in_context(
         exact_name_only,
         prefer_newer,
         &suffixes,
-    )
+        &mut failure,
+    )?;
+    Ok(found.ok_or(failure))
 }
 
 fn filtered_load_path(
@@ -1265,6 +1306,7 @@ fn find_lisp_file_in_load_path_in_context(
     no_suffix: bool,
     prefer_newer: bool,
     suffixes: &[LispString],
+    failure: &mut Errno,
 ) -> Result<Option<ResolvedLoadFile>, Flow> {
     if neovm_value::system_vocab::file_names::file_name_absolute_bytes_p(name.as_bytes()) {
         let expanded =
@@ -1273,7 +1315,14 @@ fn find_lisp_file_in_load_path_in_context(
                 Some(default_dir),
                 home_dir,
             );
-        return find_for_base_in_context(eval, &expanded, no_suffix, prefer_newer, suffixes);
+        return find_for_base_in_context(
+            eval,
+            &expanded,
+            no_suffix,
+            prefer_newer,
+            suffixes,
+            failure,
+        );
     }
 
     let expanded_default_dir_bytes =
@@ -1319,7 +1368,7 @@ fn find_lisp_file_in_load_path_in_context(
             ),
         );
         if let Some(resolved) =
-            find_for_base_in_context(eval, &expanded, no_suffix, prefer_newer, suffixes)?
+            find_for_base_in_context(eval, &expanded, no_suffix, prefer_newer, suffixes, failure)?
         {
             return Ok(Some(resolved));
         }
@@ -1572,16 +1621,16 @@ pub(crate) fn plan_load_in_context(
     }
 
     match resolve_load_path_file_in_context(roots.context(), &file_lisp, requirement)? {
-        Some(resolved) => Ok(LoadPlan::Load {
+        Ok(resolved) => Ok(LoadPlan::Load {
             requested: file_lisp,
             found: resolved.found,
             path: resolved.os_path,
         }),
-        None => {
+        Err(errno) => {
             if noerror_flag {
                 Ok(LoadPlan::Return(Value::NIL))
             } else {
-                Err(cannot_open_load_file_signal(&file_lisp))
+                Err(cannot_open_load_file_signal(&file_lisp, errno))
             }
         }
     }
@@ -1643,7 +1692,7 @@ pub(crate) fn plan_load_in_state(
             if noerror {
                 Ok(LoadPlan::Return(Value::NIL))
             } else {
-                Err(cannot_open_load_file_signal(&file))
+                Err(cannot_open_load_file_signal(&file, NO_SUCH_FILE))
             }
         }
     }
@@ -3118,6 +3167,24 @@ pub(crate) fn load_file_with_found_options(
     load_file_with_requested_and_found_options(eval, turn, path, found, found, options)
 }
 
+/// `load` of FOUND by its file name handler, if it has one.
+#[cold]
+fn load_found_file_through_handler(
+    eval: &mut super::eval::Context,
+    found: &LispString,
+    options: LoadOptions,
+) -> Result<Option<Value>, EvalError> {
+    let arguments = [
+        Value::heap_string(found.clone()),
+        Value::bool_val(options.missing_file.as_noerror()),
+        Value::bool_val(options.messages == LoadMessagePolicy::Suppress),
+        Value::T,
+        Value::NIL,
+    ];
+    crate::emacs_core::eval::lifecycle::dispatch_file_handler(eval, "load", &arguments)
+        .map_err(map_flow)
+}
+
 /// The load body every file load funnels into: GNU `Fload` from the
 /// `Vloads_in_progress` check on. It pushes the World-wide
 /// `loads_in_progress`, so it runs only under the World turn (B9 Part 2).
@@ -3130,6 +3197,24 @@ pub(crate) fn load_file_with_requested_and_found_options(
     options: LoadOptions,
 ) -> Result<Value, EvalError> {
     eval.note_load_effect();
+    let user_init_file = intern("user-init-file");
+    if eval
+        .visible_runtime_variable_value_by_id(user_init_file)
+        .map_err(map_flow)?
+        == Some(Value::T)
+    {
+        eval.try_set_runtime_binding_by_id(user_init_file, Value::heap_string(found.clone()))
+            .map_err(map_flow)?;
+    }
+
+    // A name `load` was given has met its handler already; here the search has
+    // found another one, such as a compressed file for a plain library name.
+    if !has_load_suffix(found)
+        && !load_name_equal(found, requested)
+        && let Some(result) = load_found_file_through_handler(eval, found, options)?
+    {
+        return Ok(result);
+    }
     if is_unsupported_compiled_path(path) {
         return Err(EvalError::signal(
             intern("error"),
@@ -3139,16 +3224,6 @@ pub(crate) fn load_file_with_requested_and_found_options(
             ))],
             None,
         ));
-    }
-
-    let user_init_file = intern("user-init-file");
-    if eval
-        .visible_runtime_variable_value_by_id(user_init_file)
-        .map_err(map_flow)?
-        == Some(Value::T)
-    {
-        eval.try_set_runtime_binding_by_id(user_init_file, Value::heap_string(found.clone()))
-            .map_err(map_flow)?;
     }
 
     // GNU Emacs only signals `Recursive load` once the same found filename is
@@ -3631,6 +3706,23 @@ fn format_stale_mtime(time: SystemTime) -> String {
     }
 }
 
+/// Whether PATH holds compiled code, by its name or else by its first bytes
+/// (a compressed `.elc` file is loaded from a copy that has no suffix).
+fn is_compiled_file(path: &Path) -> bool {
+    match path.extension() {
+        Some(extension) if extension == "elc" => true,
+        Some(extension) if extension == "el" => false,
+        _ => {
+            let mut magic = [0; 4];
+            path.is_file()
+                && fs::File::open(path)
+                    .and_then(|mut file| file.read_exact(&mut magic))
+                    .is_ok()
+                && magic == *b";ELC"
+        }
+    }
+}
+
 fn load_file_body(
     eval: &mut super::eval::Context,
     path: &Path,
@@ -3638,7 +3730,7 @@ fn load_file_body(
     found: &LispString,
     options: LoadOptions,
 ) -> Result<Value, EvalError> {
-    let is_elc = path.extension().and_then(|e| e.to_str()) == Some("elc");
+    let is_elc = is_compiled_file(path);
     let hist_file_name = load_hist_file_name(eval, requested, found);
     let reports_progress = options.messages == LoadMessagePolicy::Report
         || eval

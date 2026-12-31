@@ -5572,7 +5572,7 @@ pub(crate) fn plan_require_in_context(
 
     match super::load::resolve_load_path_file_in_context(roots.context(), &requested, requirement)?
     {
-        Some(resolved) => Ok(RequirePlan::Load {
+        Ok(resolved) => Ok(RequirePlan::Load {
             sym_id,
             name,
             requested,
@@ -5580,11 +5580,11 @@ pub(crate) fn plan_require_in_context(
             path: resolved.os_path,
             missing_file,
         }),
-        None => {
+        Err(errno) => {
             if missing_file == super::load::MissingFilePolicy::ReturnNil {
                 return Ok(RequirePlan::Return(Value::NIL));
             }
-            Err(super::load::cannot_open_load_file_signal(&requested))
+            Err(super::load::cannot_open_load_file_signal(&requested, errno))
         }
     }
 }
