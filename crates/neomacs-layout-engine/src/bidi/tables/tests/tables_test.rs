@@ -686,3 +686,25 @@ fn canonical_bracket_passes_through_others() {
     assert_eq!(canonical_bracket('A'), 'A');
     assert_eq!(canonical_bracket('\u{3008}'), '\u{3008}');
 }
+
+#[test]
+fn text_that_stays_left_to_right_has_no_other_level() {
+    use crate::bidi::{BidiDir, paragraph_base_level, resolve_levels};
+    let kept: Vec<char> = ('\u{0590}'..=char::MAX)
+        .step_by(7)
+        .filter(|&ch| stays_left_to_right(ch))
+        .collect();
+    for part in kept.chunks(200) {
+        let text: String = part
+            .iter()
+            .flat_map(|&ch| ['1', ch, '-', '(', 'a', ')'])
+            .collect();
+        assert_eq!(paragraph_base_level(&text, BidiDir::Auto), 0, "{part:?}");
+        assert!(
+            resolve_levels(&text, BidiDir::LTR)
+                .iter()
+                .all(|&level| level == 0),
+            "{part:?}"
+        );
+    }
+}

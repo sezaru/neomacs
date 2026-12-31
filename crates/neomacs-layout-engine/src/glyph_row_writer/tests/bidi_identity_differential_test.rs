@@ -641,7 +641,6 @@ fn bidi_identity_refuses_other_unicode_without_changing_resolved_output() {
         "אבג",
         "abc אב 12",
         "العربية",
-        "中",
         "a\u{202e}bc\u{202c}",
         "a\u{2067}אב\u{2069}",
     ] {
@@ -652,6 +651,30 @@ fn bidi_identity_refuses_other_unicode_without_changing_resolved_output() {
                 .is_none()
         );
         assert_eq!(row, before, "refusal mutated the source row");
+        for col in [None, Some(0), Some(1), Some(9)] {
+            row.cursor_col = col;
+            assert_legacy_row(&row, col);
+        }
+    }
+}
+
+#[test]
+fn bidi_identity_takes_symbols_and_other_scripts_that_run_left_to_right() {
+    for text in [
+        "中",
+        "find-file… 12",
+        "… (3)",
+        "│ 12 │ x │",
+        "\u{f0219} main.rs [+4]",
+        "— 4.5% ✓",
+        "😀 1",
+    ] {
+        let mut row = source_row(text);
+        assert!(
+            LtrBidiUnits::certify(&collect_bidi_units(&row.glyphs[GlyphArea::Text.index()]))
+                .is_some(),
+            "{text}"
+        );
         for col in [None, Some(0), Some(1), Some(9)] {
             row.cursor_col = col;
             assert_legacy_row(&row, col);

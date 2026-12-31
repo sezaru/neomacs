@@ -18,6 +18,26 @@ pub fn bidi_class(ch: char) -> BidiClass {
     bidi_class_from_ranges(cp)
 }
 
+/// Whether text of nothing but such characters keeps its order and its level in
+/// a left-to-right paragraph.
+pub fn stays_left_to_right(ch: char) -> bool {
+    ch < '\u{0590}'
+        || matches!(
+            bidi_class(ch),
+            BidiClass::L
+                | BidiClass::EN
+                | BidiClass::ES
+                | BidiClass::ET
+                | BidiClass::CS
+                | BidiClass::NSM
+                | BidiClass::BN
+                | BidiClass::B
+                | BidiClass::S
+                | BidiClass::WS
+                | BidiClass::ON
+        )
+}
+
 /// Bidi class for ASCII characters.
 fn ascii_bidi_class(b: u8) -> BidiClass {
     match b {

@@ -38,7 +38,7 @@ impl<'a> LtrBidiUnits<'a> {
     fn certify(units: &'a [BidiGlyphUnit]) -> Option<Self> {
         units
             .iter()
-            .all(|unit| unit.ch < '\u{0590}')
+            .all(|unit| bidi::stays_left_to_right(unit.ch))
             .then_some(Self { units })
     }
 
@@ -731,7 +731,7 @@ pub(crate) fn resolve_row_paragraph_direction(
     let text = &row.glyphs[GlyphArea::Text.index()];
     if text
         .iter()
-        .all(|glyph| bidi_char_for_glyph(glyph).is_none_or(|ch| ch < '\u{0590}'))
+        .all(|glyph| bidi_char_for_glyph(glyph).is_none_or(bidi::stays_left_to_right))
     {
         return ResolvedRowParagraphDirection::LeftToRight;
     }
@@ -760,8 +760,8 @@ pub(crate) fn reorder_row_bidi_with_direction(
     }
 
     // Zero-allocation fast path for simple unboxed LTR rows (no padding,
-    // no non-char media glyphs, no box edges, and all chars < U+0590 unless
-    // bidi reordering is Off). Every glyph is its own 1-column unit at level 0,
+    // no non-char media glyphs, no box edges, and no char that can turn text
+    // around unless bidi reordering is Off). Every glyph is its own 1-column unit at level 0,
     // so visual order, cursor_col, and box_vertical_edges are identical to
     // `LtrBidiUnits::finish` without heap-allocating `Vec<BidiGlyphUnit>`.
     if paragraph_direction != ParagraphDirection::RightToLeft
@@ -770,7 +770,7 @@ pub(crate) fn reorder_row_bidi_with_direction(
                 return false;
             };
             glyph.box_vertical_edges == neomacs_display_protocol::face::BoxVerticalEdges::Unboxed
-                && (paragraph_direction == ParagraphDirection::Off || ch < '\u{0590}')
+                && (paragraph_direction == ParagraphDirection::Off || bidi::stays_left_to_right(ch))
         })
     {
         let text_mut = &mut row.glyphs[GlyphArea::Text.index()];
@@ -794,16 +794,12 @@ pub(crate) fn reorder_row_bidi_with_direction(
         return LtrBidiUnits { units: &units }.finish(row, phys_cursor_col);
     };
 
-    // Fast path: when every representative char is below U+0590 (the first RTL
-    // block) the row has no R/AL/AN and no explicit bidi controls, so UAX#9
-    // resolves all chars to even (LTR) levels with paragraph base 0 — visual
-    // order is the identity and the row is not reversed. Skip BOTH resolver
-    // passes (resolve_levels + paragraph_base_level), which otherwise run per row
-    // on EVERY redisplay even for pure-ASCII/code buffers (the common case, and
-    // the rank-1 redisplay-layout cost center). Soundness: I1 bumps European
-    // digits to level 2, but 2 is even — every consumer tests `bidi_level & 1`,
-    // and an all-even row has no odd run for rule L2 to reverse, so the result is
-    // observably identical to a full resolve.
+    // Fast path: when no representative char is R/AL/AN or an explicit bidi
+    // control, UAX#9 resolves all chars to even (LTR) levels with paragraph
+    // base 0 — visual order is the identity and the row is not reversed. Skip
+    // BOTH resolver passes (resolve_levels + paragraph_base_level), which
+    // otherwise run per row on EVERY redisplay even for text that only has an
+    // ellipsis, an icon or a line drawing character in it.
     // The identity shortcut is sound only when the paragraph base level is
     // even: with an explicit `right-to-left` direction GNU pins the base to
     // R2L (`bidi_paragraph_init`), so even an all-LTR row is reversed_p and
