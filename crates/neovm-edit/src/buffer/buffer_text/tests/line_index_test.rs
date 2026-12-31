@@ -683,7 +683,10 @@ fn shared_storage_shares_one_index() {
 /// before and after random edits, and answers what a scan answers.
 #[test]
 fn newline_searches_in_long_lines_answer_like_a_scan() {
-    let config = TextLineIndexConfig::with_mode(TextLineIndexMode::Verify);
+    let config = TextLineIndexConfig {
+        min_buffer_bytes: 1000,
+        ..TextLineIndexConfig::with_mode(TextLineIndexMode::Verify)
+    };
     with_text_line_index_config(config, || {
         for kind in every_backend() {
             let mut rng = Rng::new(7);
