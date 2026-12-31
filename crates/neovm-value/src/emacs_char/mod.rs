@@ -1169,17 +1169,120 @@ pub fn chars_in_multibyte(bytes: &[u8]) -> usize {
 /// Every character in the internal encoding is exactly one lead byte
 /// (anything outside 0x80..=0xBF) followed by its continuation bytes — for
 /// ASCII, the C0/C1 raw-byte encoding, and 2..5-byte sequences alike (see
-/// `multibyte_length`). Counting leads therefore counts characters, and this
-/// bytewise form auto-vectorizes to a few bytes per cycle where the previous
-/// per-char `multibyte_length` loop paid a validation ladder per character —
-/// position-conversion scans were 10 percent of an elisp editing profile.
-/// GNU walks `BYTES_BY_CHAR_HEAD` per char (character.h); on well-formed
-/// content this computes the same count without the walk.
+/// `multibyte_length`). Counting leads therefore counts characters, where the
+/// previous per-char `multibyte_length` loop paid a validation ladder per
+/// character — position-conversion scans were 10 percent of an elisp editing
+/// profile. GNU walks `BYTES_BY_CHAR_HEAD` per char (character.h); on
+/// well-formed content this computes the same count without the walk.
+///
+/// The count of a block fits its byte, so the vectorized sum needs no wider
+/// lanes: over ten times as many bytes per cycle as a `usize` count.
 #[inline]
-fn count_lead_bytes(bytes: &[u8]) -> usize {
+#[doc(hidden)]
+pub fn count_lead_bytes(bytes: &[u8]) -> usize {
     #[cfg(any(test, feature = "test-support"))]
     record_position_conversion_walked_bytes(bytes.len());
-    bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count()
+    bytes
+        .chunks(LEAD_BYTE_BLOCK)
+        .map(|block| {
+            let leads: u8 = block.iter().map(|&b| u8::from((b & 0xC0) != 0x80)).sum();
+            usize::from(leads)
+        })
+        .sum()
+}
+
+const LEAD_BYTE_BLOCK: usize = 192;
+
+/// One bit, the lowest of its byte, for each lead byte among the eight.
+#[inline]
+fn lead_byte_bits(word: [u8; 8]) -> u64 {
+    let word = u64::from_le_bytes(word);
+    (!(word >> 7) | (word >> 6)) & 0x0101_0101_0101_0101
+}
+
+/// Sum of the eight bytes of `bits`, each at most one.
+#[inline]
+fn lead_bits_len(bits: u64) -> usize {
+    (bits.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize
+}
+
+#[inline]
+fn nth_lead_bit(mut bits: u64, n: usize) -> usize {
+    for _ in 0..n {
+        bits &= bits - 1;
+    }
+    bits.trailing_zeros() as usize / 8
+}
+
+/// The offset in `bytes` of the lead byte that `ahead` others precede. With
+/// fewer than that, takes the ones there are from `ahead`.
+#[doc(hidden)]
+pub fn find_lead_byte(bytes: &[u8], ahead: &mut usize) -> Option<usize> {
+    let mut rest = bytes;
+    while *ahead >= LEAD_BYTE_BLOCK / 4
+        && let Some((block, behind)) = rest.split_first_chunk::<LEAD_BYTE_BLOCK>()
+    {
+        let leads = count_lead_bytes(block);
+        if leads > *ahead {
+            break;
+        }
+        *ahead -= leads;
+        rest = behind;
+    }
+    while let Some((word, behind)) = rest.split_first_chunk::<8>() {
+        let bits = lead_byte_bits(*word);
+        let leads = lead_bits_len(bits);
+        if leads > *ahead {
+            return Some(bytes.len() - rest.len() + nth_lead_bit(bits, *ahead));
+        }
+        *ahead -= leads;
+        rest = behind;
+    }
+    for (offset, &byte) in rest.iter().enumerate() {
+        if (byte & 0xC0) != 0x80 {
+            if *ahead == 0 {
+                return Some(bytes.len() - rest.len() + offset);
+            }
+            *ahead -= 1;
+        }
+    }
+    None
+}
+
+/// The offset in `bytes` of its `back`-th lead byte from the end, counting from
+/// one. With fewer than that, takes the ones there are from `back`.
+#[doc(hidden)]
+pub fn find_lead_byte_from_end(bytes: &[u8], back: &mut usize) -> Option<usize> {
+    debug_assert!(*back > 0);
+    let mut rest = bytes;
+    while *back > LEAD_BYTE_BLOCK / 4
+        && let Some((before, block)) = rest.split_last_chunk::<LEAD_BYTE_BLOCK>()
+    {
+        let leads = count_lead_bytes(block);
+        if leads >= *back {
+            break;
+        }
+        *back -= leads;
+        rest = before;
+    }
+    while let Some((before, word)) = rest.split_last_chunk::<8>() {
+        let bits = lead_byte_bits(*word);
+        let leads = lead_bits_len(bits);
+        if leads >= *back {
+            return Some(before.len() + nth_lead_bit(bits, leads - *back));
+        }
+        *back -= leads;
+        rest = before;
+    }
+    for (offset, &byte) in rest.iter().enumerate().rev() {
+        if (byte & 0xC0) != 0x80 {
+            *back -= 1;
+            if *back == 0 {
+                return Some(offset);
+            }
+        }
+    }
+    None
 }
 
 /// The pre-vectorization per-char counting loop, kept as the debug oracle

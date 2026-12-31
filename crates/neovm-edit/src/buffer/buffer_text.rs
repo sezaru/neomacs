@@ -5262,103 +5262,6 @@ const POSITION_ANCHOR_STRIDE: usize = 512;
 /// conversions walked past a stride fill it).
 const POSITION_ANCHOR_TABLE_CAP: usize = 4096;
 
-struct ForwardMultibytePositionScan {
-    byte_pos: EmacsBytePos,
-    char_pos: CharPos0,
-    pending: [u8; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH],
-    pending_len: usize,
-}
-
-impl ForwardMultibytePositionScan {
-    fn new(anchor: TextPositionAnchor) -> Self {
-        Self {
-            byte_pos: anchor.emacs_byte_pos(),
-            char_pos: anchor.char_pos(),
-            pending: [0; neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH],
-            pending_len: 0,
-        }
-    }
-
-    fn finish_pending_char(&mut self, chunk: &[u8], offset: &mut usize) -> bool {
-        if self.pending_len == 0 {
-            return true;
-        }
-
-        let expected = emacs_multibyte_candidate_len(self.pending[0]);
-        let take = expected.saturating_sub(self.pending_len).min(chunk.len());
-        self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&chunk[..take]);
-        self.pending_len += take;
-        self.byte_pos = self.byte_pos.add_len(EmacsByteLen::new(take));
-        *offset += take;
-
-        if self.pending_len < expected {
-            return false;
-        }
-
-        let (_, len) = neovm_value::emacs_char::string_char(&self.pending[..expected]);
-        debug_assert_eq!(
-            len, expected,
-            "forward position scan should only complete valid Emacs characters"
-        );
-        self.pending_len = 0;
-        self.char_pos = self.char_pos.add_len(CharLen::new(1));
-        true
-    }
-
-    fn consume_chunk_until_char(&mut self, chunk: &[u8], target: CharPos0) -> Option<EmacsBytePos> {
-        let mut offset = 0;
-        if !self.finish_pending_char(chunk, &mut offset) {
-            return None;
-        }
-        if self.char_pos >= target {
-            return Some(self.byte_pos);
-        }
-
-        while offset < chunk.len() {
-            // ASCII fast path: a maximal run of ASCII bytes is one char per byte,
-            // so cross it in bulk (bounded by the chars still needed) instead of
-            // decoding each char. The `position` scan over `b >= 0x80`
-            // auto-vectorizes; GNU's marker charpos<->bytepos scan walks
-            // char-by-char, so this beats it on the dominant ASCII code path.
-            if chunk[offset] < 0x80 {
-                // Scan only as far as we could possibly advance (the chars still
-                // needed), NOT to the next non-ASCII byte in the whole chunk --
-                // otherwise a short conversion over all-ASCII text scans the
-                // entire remaining segment.
-                let window = (target.get() - self.char_pos.get()).min(chunk.len() - offset);
-                let ascii_run = chunk[offset..offset + window]
-                    .iter()
-                    .position(|&b| b >= 0x80)
-                    .unwrap_or(window);
-                offset += ascii_run;
-                self.byte_pos = self.byte_pos.add_len(EmacsByteLen::new(ascii_run));
-                self.char_pos = self.char_pos.add_len(CharLen::new(ascii_run));
-                if self.char_pos >= target {
-                    return Some(self.byte_pos);
-                }
-                continue;
-            }
-            let expected = emacs_multibyte_candidate_len(chunk[offset]);
-            let available = chunk.len() - offset;
-            if available < expected {
-                self.pending[..available].copy_from_slice(&chunk[offset..]);
-                self.pending_len = available;
-                self.byte_pos = self.byte_pos.add_len(EmacsByteLen::new(available));
-                return None;
-            }
-
-            let (_, len) = neovm_value::emacs_char::string_char(&chunk[offset..offset + expected]);
-            offset += len;
-            self.byte_pos = self.byte_pos.add_len(EmacsByteLen::new(len));
-            self.char_pos = self.char_pos.add_len(CharLen::new(1));
-            if self.char_pos >= target {
-                return Some(self.byte_pos);
-            }
-        }
-        None
-    }
-}
-
 /// Walk forward from `anchor` to reach `target` chars.
 /// Returns the byte position.
 fn scan_forward(
@@ -5376,12 +5279,16 @@ fn scan_forward(
     }
 
     let range = EmacsByteRange::new(bp, backend.metrics().emacs_byte_end());
-    let mut scan = ForwardMultibytePositionScan::new(anchor);
+    let mut ahead = target.saturating_offset_from(cp).get();
+    let mut pos = bp;
     match backend.for_each_emacs_byte_range_chunk(range, |chunk| {
-        scan.consume_chunk_until_char(chunk, target)
-            .map_or(Ok(()), Err)
+        if let Some(offset) = neovm_value::emacs_char::find_lead_byte(chunk, &mut ahead) {
+            return Err(pos.add_len(EmacsByteLen::new(offset)));
+        }
+        pos = pos.add_len(EmacsByteLen::new(chunk.len()));
+        Ok(())
     }) {
-        Ok(()) => scan.byte_pos,
+        Ok(()) => pos,
         Err(result) => result,
     }
 }
@@ -5410,66 +5317,31 @@ fn scan_backward(
     // This crosses the gap without copying, per-byte backend lookups, or an
     // oversized forward scan to count and then locate the same character.
     const WINDOW: usize = 4096;
-    let mut remaining = cp.saturating_offset_from(target).get();
-    while remaining > 0 {
+    let mut back = cp.saturating_offset_from(target).get();
+    while bp > EmacsBytePos::ZERO {
         if let Some((start, chunk)) = backend.contiguous_window_before(bp) {
-            for (offset, &byte) in chunk.iter().enumerate().rev() {
-                #[cfg(test)]
-                BACKWARD_SCAN_BYTE_VISITS.with(|visits| visits.set(visits.get() + 1));
-                if (byte & 0xC0) != 0x80 {
-                    remaining -= 1;
-                    if remaining == 0 {
-                        return EmacsBytePos::new(start.get() + offset);
-                    }
-                }
+            let found = neovm_value::emacs_char::find_lead_byte_from_end(chunk, &mut back);
+            #[cfg(test)]
+            BACKWARD_SCAN_BYTE_VISITS
+                .with(|visits| visits.set(visits.get() + chunk.len() - found.unwrap_or(0)));
+            if let Some(offset) = found {
+                return start.add_len(EmacsByteLen::new(offset));
             }
             bp = start;
             continue;
         }
-        // Retain the chunked fallback for storage without a borrowed span.
-        // Normal tree-backed conversions use the backend index before here.
-        let span = remaining
-            .saturating_mul(neovm_value::emacs_char::MAX_MULTIBYTE_LENGTH)
-            .min(WINDOW);
-        let win_start = EmacsBytePos::new(bp.get().saturating_sub(span));
-        let range = EmacsByteRange::new(win_start, bp);
-        let mut count = 0usize;
-        let _ = backend.for_each_emacs_byte_range_chunk(range, |chunk| {
-            #[cfg(test)]
-            BACKWARD_SCAN_BYTE_VISITS.with(|visits| visits.set(visits.get() + chunk.len()));
-            count += chunk.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+        // Storage without a borrowed span. Normal tree-backed conversions use
+        // the backend index before here.
+        let start = EmacsBytePos::new(bp.get().saturating_sub(WINDOW));
+        let mut window = Vec::with_capacity(WINDOW);
+        let _ = backend.for_each_emacs_byte_range_chunk(EmacsByteRange::new(start, bp), |chunk| {
+            window.extend_from_slice(chunk);
             Ok::<(), ()>(())
         });
-        if count >= remaining {
-            // The answer is the (count - remaining)-th character start of
-            // this window, counting from its beginning.
-            let wanted = count - remaining;
-            let mut seen = 0usize;
-            let mut pos = win_start.get();
-            let found = backend.for_each_emacs_byte_range_chunk(range, |chunk| {
-                for &b in chunk {
-                    #[cfg(test)]
-                    BACKWARD_SCAN_BYTE_VISITS.with(|visits| visits.set(visits.get() + 1));
-                    if (b & 0xC0) != 0x80 {
-                        if seen == wanted {
-                            return Err(pos);
-                        }
-                        seen += 1;
-                    }
-                    pos += 1;
-                }
-                Ok(())
-            });
-            return match found {
-                Err(pos) => EmacsBytePos::new(pos),
-                Ok(()) => win_start,
-            };
+        if let Some(offset) = neovm_value::emacs_char::find_lead_byte_from_end(&window, &mut back) {
+            return start.add_len(EmacsByteLen::new(offset));
         }
-        remaining -= count;
-        bp = win_start;
-        if bp == EmacsBytePos::ZERO {
-            break;
-        }
+        bp = start;
     }
     bp
 }
@@ -5497,7 +5369,7 @@ fn scan_forward_bytes(
     note_byte_to_char_scanned_bytes(end.saturating_offset_from(bp).get());
     let mut starts = 0usize;
     let _ = backend.for_each_emacs_byte_range_chunk(EmacsByteRange::new(bp, end), |chunk| {
-        starts += chunk.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+        starts += neovm_value::emacs_char::count_lead_bytes(chunk);
         Ok::<(), ()>(())
     });
     cp.add_len(CharLen::new(starts))
@@ -5528,7 +5400,7 @@ fn scan_backward_bytes(
     note_byte_to_char_scanned_bytes(bp.saturating_offset_from(target).get());
     let mut starts = 0usize;
     let _ = backend.for_each_emacs_byte_range_chunk(EmacsByteRange::new(target, bp), |chunk| {
-        starts += chunk.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+        starts += neovm_value::emacs_char::count_lead_bytes(chunk);
         Ok::<(), ()>(())
     });
     let inside_char = backend

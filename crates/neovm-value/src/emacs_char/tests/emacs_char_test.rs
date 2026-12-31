@@ -232,6 +232,51 @@ fn checked_decoder_bounds_five_byte_tails_at_the_character_domain() {
 // -----------------------------------------------------------------------
 
 #[test]
+fn lead_bytes_are_found_from_both_ends_across_blocks() {
+    let raw = [0xC0, 0x80, 0xC1, 0xBF];
+    let mut text = Vec::new();
+    for round in 0..40 {
+        text.extend_from_slice(["a", "é", "日", "🙂", "plain words "][round % 5].as_bytes());
+        text.extend_from_slice(&raw[..2 * (round % 3)]);
+        text.extend(std::iter::repeat_n(b'x', if round == 20 { 300 } else { 0 }));
+    }
+    let leads: Vec<usize> = (0..text.len())
+        .filter(|&at| (text[at] & 0xC0) != 0x80)
+        .collect();
+    for start in [0, 1, 7, 100, text.len() - 5, text.len()] {
+        for end in [start, start + 1, start + 9, start + 200, text.len()] {
+            let Some(bytes) = text.get(start..end) else {
+                continue;
+            };
+            let inside: Vec<usize> = leads
+                .iter()
+                .filter(|lead| (start..end).contains(*lead))
+                .map(|lead| lead - start)
+                .collect();
+            assert_eq!(count_lead_bytes(bytes), inside.len());
+            for wanted in 0..inside.len() + 3 {
+                let mut ahead = wanted;
+                assert_eq!(
+                    find_lead_byte(bytes, &mut ahead),
+                    inside.get(wanted).copied()
+                );
+                let mut back = wanted + 1;
+                assert_eq!(
+                    find_lead_byte_from_end(bytes, &mut back),
+                    inside.iter().rev().nth(wanted).copied()
+                );
+                if wanted >= inside.len() {
+                    assert_eq!(
+                        (ahead, back),
+                        (wanted - inside.len(), wanted + 1 - inside.len())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn chars_in_multibyte_mixed() {
     // "Ae\u{0301}" (A, e-acute) + raw byte 0x80
     // A = 1 byte, e-acute = 2 bytes, raw 0x80 = 2 bytes → 5 bytes, 3 chars
