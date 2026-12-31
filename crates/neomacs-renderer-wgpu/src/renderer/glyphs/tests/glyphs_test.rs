@@ -1370,6 +1370,8 @@ fn tall_cursors_clip_to_window_text_body_for_all_styles() {
             regions: PresentedWindowRegions {
                 outer: Rect::new(0.0, 0.0, 656.0, 153.0),
                 text_body: body,
+                left_fringe: Some(Rect::new(0.0, body.y, 8.0, body.height)),
+                right_fringe: Some(Rect::new(648.0, body.y, 8.0, body.height)),
                 ..PresentedWindowRegions::default()
             },
         },
@@ -1386,8 +1388,22 @@ fn tall_cursors_clip_to_window_text_body_for_all_styles() {
     };
     frame.window_infos.push(info);
     assert_eq!(
-        WgpuRenderer::cursor_text_body_clip(&frame, wid, 10.0, 20.0),
+        WgpuRenderer::cursor_clip(&frame, wid, 640.0, 8.0, 10.0, 20.0),
         Some(Rect::new(18.0, 37.0, 640.0, 119.0))
+    );
+    // Behind a line that fills the text area the cursor is in the fringe.
+    assert_eq!(
+        WgpuRenderer::cursor_clip(&frame, wid, 648.0, 8.0, 0.0, 0.0),
+        Some(Rect::new(8.0, 17.0, 648.0, 119.0))
+    );
+    assert_eq!(
+        WgpuRenderer::cursor_clip(&frame, wid, 0.0, 8.0, 0.0, 0.0),
+        Some(Rect::new(0.0, 17.0, 648.0, 119.0))
+    );
+    // Not when the glyph before it is cut off at the edge.
+    assert_eq!(
+        WgpuRenderer::cursor_clip(&frame, wid, 651.0, 8.0, 0.0, 0.0),
+        Some(body)
     );
 }
 

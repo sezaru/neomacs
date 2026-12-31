@@ -1158,7 +1158,7 @@ fn tall_filled_box_cursor_clips_to_text_body_on_retained_static_composite() {
         assert_eq!(
             cells[0].mini.window_infos.len(),
             1,
-            "{label}: mini-frame must carry owning WindowInfo for cursor_text_body_clip"
+            "{label}: mini-frame must carry owning WindowInfo for cursor_clip"
         );
         let (_, sy, _, sh) = cells[0].scissor;
         assert!(

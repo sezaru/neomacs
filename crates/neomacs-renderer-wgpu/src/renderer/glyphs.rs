@@ -1155,12 +1155,14 @@ impl WgpuRenderer {
         (max_cx > min_cx && max_cy > min_cy).then_some(clamped)
     }
 
-    /// Look up the window's `text_body` clip rectangle for cursor painting
+    /// Look up the window's clip rectangle for painting a cursor
     /// (GNU `x_clip_to_row` / text-area clip, so a tall or top-vscrolled cursor
     /// cannot paint over the mode line, header line, or adjacent windows).
-    pub(super) fn cursor_text_body_clip(
+    pub(super) fn cursor_clip(
         frame_glyphs: &FrameGlyphBuffer,
         window_id: DisplayWindowId,
+        cursor_x: f32,
+        cursor_width: f32,
         offset_x: f32,
         offset_y: f32,
     ) -> Option<Rect> {
@@ -1172,16 +1174,15 @@ impl WgpuRenderer {
                 neomacs_display_protocol::frame_glyphs::PresentedWindowGeometry::Complete {
                     regions,
                     ..
-                } => Some(regions.text_body),
+                } => regions.cursor_clip(cursor_x, cursor_width),
                 _ => None,
             })
-            .filter(|body| body.width > 0.0 && body.height > 0.0)
-            .map(|body| {
+            .map(|clip| {
                 Rect::new(
-                    body.x + offset_x,
-                    body.y + offset_y,
-                    body.width,
-                    body.height,
+                    clip.x + offset_x,
+                    clip.y + offset_y,
+                    clip.width,
+                    clip.height,
                 )
             })
     }

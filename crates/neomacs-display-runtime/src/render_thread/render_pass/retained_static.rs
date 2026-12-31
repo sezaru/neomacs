@@ -374,21 +374,19 @@ pub(super) fn build_filled_box_cursor_cells(
             .window_infos
             .iter()
             .find(|info| info.window_id == cursor.clip_window_id());
-        let text_body = matching_info.and_then(|info| match info.geometry {
+        let (draw_x, draw_y, draw_w, draw_h) = frame.resolved_cursor_rect(cursor);
+        let clip = matching_info.and_then(|info| match info.geometry {
             neomacs_display_protocol::frame_glyphs::PresentedWindowGeometry::Complete {
                 regions,
                 ..
-            } if regions.text_body.width > 0.0 && regions.text_body.height > 0.0 => {
-                Some(regions.text_body)
-            }
+            } => regions.cursor_clip(draw_x, draw_w),
             _ => None,
         });
-        let (draw_x, draw_y, draw_w, draw_h) = frame.resolved_cursor_rect(cursor);
-        let (cx, cy, cw, ch) = if let Some(body) = text_body {
-            let x0 = draw_x.max(body.x);
-            let y0 = draw_y.max(body.y);
-            let x1 = (draw_x + draw_w).min(body.x + body.width);
-            let y1 = (draw_y + draw_h).min(body.y + body.height);
+        let (cx, cy, cw, ch) = if let Some(clip) = clip {
+            let x0 = draw_x.max(clip.x);
+            let y0 = draw_y.max(clip.y);
+            let x1 = (draw_x + draw_w).min(clip.x + clip.width);
+            let y1 = (draw_y + draw_h).min(clip.y + clip.height);
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
@@ -434,7 +432,7 @@ pub(super) fn build_filled_box_cursor_cells(
         if let Some(effects) = frame.window_cursor_effects(cursor.window_id) {
             mini.set_window_cursor_effects(cursor.window_id, effects.clone());
         }
-        // The box covers the cell clipped to the owning window's text_body;
+        // The box covers the cell clipped to the owning window;
         // scissor to it in physical pixels (glyph positions are logical,
         // scaled by the uniform, so the scissor rect is logical * scale).
         let scissor = (x0, y0, x1 - x0, y1 - y0);

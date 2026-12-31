@@ -1171,6 +1171,35 @@ impl BufferViewportRegion {
 }
 
 impl PresentedWindowRegions {
+    /// Where a cursor at `x` may be painted: in the text area, which can cut
+    /// it off, or in the fringe when it comes behind a line that fills the
+    /// text area exactly.
+    #[must_use]
+    pub fn cursor_clip(&self, x: f32, width: f32) -> Option<Rect> {
+        let body = self.text_body;
+        if body.width <= 0.0 || body.height <= 0.0 {
+            return None;
+        }
+        let meets = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let fringe = if meets(x, body.x + body.width) {
+            self.right_fringe
+                .filter(|fringe| meets(fringe.x, body.x + body.width))
+        } else if meets(x + width, body.x) {
+            self.left_fringe
+                .filter(|fringe| meets(fringe.x + fringe.width, body.x))
+        } else {
+            None
+        };
+        Some(fringe.map_or(body, |fringe| {
+            Rect::new(
+                body.x.min(fringe.x),
+                body.y,
+                body.width + fringe.width,
+                body.height,
+            )
+        }))
+    }
+
     /// Where the region of KIND is, if a window has such regions at all and
     /// this one shows it.
     #[must_use]

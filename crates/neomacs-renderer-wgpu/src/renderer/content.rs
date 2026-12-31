@@ -555,8 +555,14 @@ impl WgpuRenderer {
                 )
             };
 
-            let clip_rect =
-                Self::cursor_text_body_clip(frame, cursor.clip_window_id(), offset_x, offset_y);
+            let clip_rect = Self::cursor_clip(
+                frame,
+                cursor.clip_window_id(),
+                target_x,
+                target_width,
+                offset_x,
+                offset_y,
+            );
             match cursor.style {
                 CursorStyle::FilledBox => {
                     let paint = PresentedCursorPaint::resolve(
