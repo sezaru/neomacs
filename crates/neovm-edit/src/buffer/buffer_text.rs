@@ -3286,6 +3286,20 @@ impl BufferText {
             .next_watched_property_change(pos, cap, keys)
     }
 
+    /// Like [`Self::next_watched_property_change_at_char_pos`], but a key that
+    /// is there with the value nil differs from one that is missing.
+    pub(crate) fn next_watched_property_state_change_at_char_pos(
+        &self,
+        pos: CharPos0,
+        cap: CharPos0,
+        keys: &[Value],
+    ) -> CharPos0 {
+        self.storage
+            .borrow()
+            .text_props
+            .next_watched_property_state_change(pos, cap, keys)
+    }
+
     /// True when `name` may occur in any interval of this text.
     pub fn text_props_has_property_anywhere(&self, name: Value) -> bool {
         self.storage.borrow().text_props.has_property_anywhere(name)

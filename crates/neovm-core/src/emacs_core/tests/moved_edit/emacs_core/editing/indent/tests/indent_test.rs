@@ -1908,3 +1908,44 @@ fn a_column_does_not_end_between_a_character_and_its_combining_marks() {
          ((1 2) (4 6) (6 10) (8 12)))"
     );
 }
+
+#[test]
+fn text_hidden_through_a_category_an_alias_or_a_default_takes_no_columns() {
+    crate::test_utils::init_test_tracing();
+    let results = runtime_startup_eval_all(
+        r##"
+        (put 'tst-hidden 'invisible t)
+        (mapcar
+         (lambda (hide)
+           (with-temp-buffer
+             (insert "ab cd ef\n  hidden hidden\nxyz\n")
+             (funcall hide)
+             (goto-char 9)
+             (list (current-column) (move-to-column 7) (point)
+                   (progn (goto-char 12) (current-indentation))
+                   (compute-motion 1 '(0 . 0) (point-max) '(5 . 1) 79 nil nil)
+                   (progn (goto-char 3) (vertical-motion 1) (point)))))
+         (list (lambda () (put-text-property 4 16 'invisible t))
+               (lambda () (put-text-property 4 16 'category 'tst-hidden))
+               (lambda ()
+                 (setq-local char-property-alias-alist '((invisible tst-alias)))
+                 (put-text-property 4 16 'tst-alias t))
+               (lambda ()
+                 (setq-local default-text-properties '(invisible t))
+                 (put-text-property 1 4 'invisible nil)
+                 (put-text-property 16 30 'invisible nil))
+               (lambda ()
+                 (put-text-property 1 16 'category 'tst-hidden)
+                 (put-text-property 1 4 'invisible nil))
+               (lambda ()
+                 (setq-local char-property-alias-alist '((invisible tst-alias)))
+                 (put-text-property 1 16 'tst-alias t)
+                 (put-text-property 1 4 'invisible nil))))
+        "##,
+    );
+    let hidden = "(3 7 20 0 (30 0 2 3 nil) 26)";
+    assert_eq!(
+        results[1],
+        format!("OK ({hidden} {hidden} {hidden} {hidden} {hidden} {hidden})")
+    );
+}

@@ -443,6 +443,51 @@ pub(crate) fn buffer_has_char_property_aliases<'a, Vars: EditVariableRead<'a>>(
     .is_some_and(|v| v.is_cons())
 }
 
+/// The names under which the text and the overlays of a buffer can give a
+/// character property: its own, its aliases and `category`.
+pub(crate) struct CharPropertyNames {
+    keys: CharPropertyWatchKeys,
+    has_default: bool,
+}
+
+impl CharPropertyNames {
+    pub(crate) fn of<'a, const N: usize, Vars: EditVariableRead<'a>>(
+        vars: Vars,
+        buf: &Buffer,
+        props: [Value; N],
+    ) -> [Self; N] {
+        let list = |variable| {
+            textprop_variable_value_for_buffer(vars, Some(buf), variable)
+                .filter(|value| value.is_cons())
+        };
+        let aliases = list(TextPropertyControlVariable::CharPropertyAliasAlist);
+        let defaults = list(TextPropertyControlVariable::DefaultTextProperties);
+        props.map(|prop| Self {
+            keys: CharPropertyWatchKeys::from_prop_and_aliases(
+                prop,
+                aliases
+                    .and_then(|aliases| assq_rest(aliases, prop))
+                    .unwrap_or(Value::NIL),
+                true,
+            ),
+            has_default: defaults
+                .and_then(|defaults| plist_get_value(defaults, prop))
+                .is_some(),
+        })
+    }
+
+    pub(crate) fn keys(&self) -> &[Value] {
+        self.keys.as_slice()
+    }
+
+    /// False when no character of `buf` can have the property.
+    pub(crate) fn may_apply_in(&self, buf: &Buffer) -> bool {
+        self.has_default
+            || !buf.overlays().is_empty()
+            || !buf.text_props_property_names_are_absent(self.keys())
+    }
+}
+
 /// Whether `default-text-properties` is nil (or unbound) in `buf`.
 ///
 /// Used by display/motion fast paths to prove that an overlay-free buffer with

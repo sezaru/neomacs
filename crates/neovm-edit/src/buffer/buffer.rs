@@ -4423,6 +4423,17 @@ impl Buffer {
             .next_watched_property_change_at_char_pos(pos, cap, keys)
     }
 
+    /// See [`BufferText::next_watched_property_state_change_at_char_pos`].
+    pub(crate) fn next_watched_property_state_change_at_char_pos(
+        &self,
+        pos: CharPos0,
+        cap: CharPos0,
+        keys: &[Value],
+    ) -> CharPos0 {
+        self.text
+            .next_watched_property_state_change_at_char_pos(pos, cap, keys)
+    }
+
     /// True when `name` may occur in any interval of this buffer's text.
     pub fn text_props_has_property_anywhere(&self, name: Value) -> bool {
         self.text.text_props_has_property_anywhere(name)

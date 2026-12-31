@@ -19,6 +19,7 @@ use crate::emacs_core::display_metrics::{
 };
 use crate::emacs_core::edit_host::{EditHost, EditVariableRead};
 use crate::emacs_core::line_start_reach::LineStartReach;
+use crate::emacs_core::textprop::CharPropertyNames;
 use crate::emacs_core::word_wrap::{WordWrapDirection, WordWrapOpportunity, WordWrapPolicy};
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
@@ -3014,21 +3015,41 @@ fn next_display_stop<'a, Vars: EditVariableRead<'a>>(
     // Watched keys derive from the SAME source as the probes (DisplayStopProp),
     // so a new probe automatically becomes a watched key here.
     let watched = DisplayStopProp::ALL.map(|prop| prop.watched_symbol());
-    let change_char = buf.next_watched_property_change_at_char_pos(char_pos, cap_char, &watched);
-    let mut stop = buf.char_pos_to_emacs_byte_pos_clamped(change_char).get();
-    let overlay_boundary =
-        if crate::emacs_core::textprop::buffer_has_char_property_aliases(vars, buf) {
-            buf.overlays
-                .next_boundary_after_emacs_byte_pos(EmacsBytePos::new(byte))
+    let has_aliases = crate::emacs_core::textprop::buffer_has_char_property_aliases(vars, buf);
+    // An explicit nil hides what an alias, a category or a default gives.
+    let nil_is_a_value = has_aliases
+        || !crate::emacs_core::textprop::buffer_default_text_properties_is_nil(vars, buf)
+        || buf.text_props_has_property_anywhere(category_prop_symbol());
+    let next_change = |cap: CharPos0, keys: &[Value]| {
+        if nil_is_a_value {
+            buf.next_watched_property_state_change_at_char_pos(char_pos, cap, keys)
         } else {
-            let [invisible, display, composition] = watched;
-            buf.overlays
-                .next_property_boundary_after_until_emacs_byte_pos(
-                    EmacsBytePos::new(byte),
-                    EmacsBytePos::new(stop.min(end)),
-                    &[invisible, display, composition, category_prop_symbol()],
-                )
-        };
+            buf.next_watched_property_change_at_char_pos(char_pos, cap, keys)
+        }
+    };
+    let mut stop;
+    let overlay_boundary;
+    if has_aliases {
+        let change_char = CharPropertyNames::of(vars, buf, watched)
+            .iter()
+            .fold(cap_char, |cap, names| next_change(cap, names.keys()));
+        stop = buf.char_pos_to_emacs_byte_pos_clamped(change_char).get();
+        overlay_boundary = buf
+            .overlays
+            .next_boundary_after_emacs_byte_pos(EmacsBytePos::new(byte));
+    } else {
+        let [invisible, display, composition] = watched;
+        let keys = [invisible, display, composition, category_prop_symbol()];
+        let change_char = next_change(cap_char, &keys);
+        stop = buf.char_pos_to_emacs_byte_pos_clamped(change_char).get();
+        overlay_boundary = buf
+            .overlays
+            .next_property_boundary_after_until_emacs_byte_pos(
+                EmacsBytePos::new(byte),
+                EmacsBytePos::new(stop.min(end)),
+                &keys,
+            );
+    }
     if let Some(overlay_boundary) = overlay_boundary {
         stop = stop.min(overlay_boundary.get());
     }
@@ -3778,8 +3799,8 @@ fn current_buffer_line_bounds(
     Ok(line_bounds(buf, point))
 }
 
-/// Byte position of the next change of char-property `prop` (text property
-/// or overlay) strictly after `byte`, clamped to `limit`.  GNU's
+/// Byte position of the next change of the char-property with `names` (text
+/// property or overlay) strictly after `byte`, clamped to `limit`.  GNU's
 /// `scan_for_column` re-probes `invisible` only when `scan == next_boundary`
 /// (`skip_invisible`, indent.c); neomacs extends the same memo to the
 /// `display` and `composition` probes, so a property-free line costs one
@@ -3792,7 +3813,7 @@ fn next_char_property_boundary_byte(
     buffers: &BufferManager,
     buffer_id: crate::buffer::BufferId,
     byte: usize,
-    prop: Value,
+    names: &CharPropertyNames,
     limit: usize,
 ) -> usize {
     let Some(buf) = buffers.get(buffer_id) else {
@@ -3807,7 +3828,11 @@ fn next_char_property_boundary_byte(
     let limit_pos = EmacsBytePos::new(limit);
     let pos = EmacsBytePos::new(byte);
     let text_next = buf
-        .text_props_next_single_change_after_emacs_byte_pos_bounded(pos, prop, limit_pos)
+        .next_watched_property_state_change_after_emacs_byte_pos_bounded(
+            pos,
+            limit_pos,
+            names.keys(),
+        )
         .map(|p| p.get())
         .unwrap_or(limit);
     let overlay_next = buf
@@ -4575,30 +4600,34 @@ fn scan_for_column<H: EditHost>(
     // Property probes are re-run only at the next change boundary of their
     // property (GNU `skip_invisible`'s `next_boundary`, extended to all
     // three); between boundaries the answer cannot change.
-    let invisible_sym = invisible_prop_symbol();
-    let display_sym = display_prop_symbol();
-    let composition_sym = composition_prop_symbol();
-    // `invisible`, `display` and `composition` reach the column scan only
-    // through text properties or overlays (`composition_width_at` reads the
-    // text property); a buffer with no overlays and a name never assigned
-    // (the conservative presence summary) cannot have a run of it, so that
+    // A buffer with no overlays and none of the names of a property (the
+    // conservative presence summary) cannot have a run of it, so that
     // probe -- three byte<->char conversions and two tree queries per run --
     // is skipped for the whole line.
-    let (invisible_possible, display_possible, composition_possible) = {
-        let buf = host.edit_and_vars().0.buffers.get(buffer_id);
-        let possible = |name: Value| {
-            buf.is_none_or(|buf| {
-                !buf.overlays.is_empty()
-                    || buf.text_props_property_name_presence(name)
-                        != crate::buffer::text_props::PropertyNamePresence::DefinitelyAbsent
-            })
-        };
-        (
-            possible(invisible_sym),
-            possible(display_sym),
-            possible(composition_sym),
-        )
+    let names = {
+        let (edit, vars) = host.edit_and_vars();
+        let buf = edit.buffers.get(buffer_id).ok_or_else(|| {
+            signal(
+                LispCondition::Error,
+                vec![Value::string("No current buffer")],
+            )
+        })?;
+        let names = CharPropertyNames::of(
+            vars,
+            buf,
+            [
+                invisible_prop_symbol(),
+                display_prop_symbol(),
+                composition_prop_symbol(),
+            ],
+        );
+        let possible = names.each_ref().map(|names| names.may_apply_in(buf));
+        (names, possible)
     };
+    let (
+        [invisible_names, display_names, composition_names],
+        [invisible_possible, display_possible, composition_possible],
+    ) = names;
     let mut next_invisible_probe = if invisible_possible { scan } else { end };
     let mut next_display_probe = if display_possible { scan } else { end };
     let mut next_composition_probe = if composition_possible { scan } else { end };
@@ -4630,7 +4659,7 @@ fn scan_for_column<H: EditHost>(
                 &host.edit_and_vars().0.buffers,
                 buffer_id,
                 scan,
-                invisible_sym,
+                &invisible_names,
                 end,
             );
         }
@@ -4667,7 +4696,7 @@ fn scan_for_column<H: EditHost>(
                 &host.edit_and_vars().0.buffers,
                 buffer_id,
                 scan,
-                display_sym,
+                &display_names,
                 end,
             );
         }
@@ -4698,7 +4727,7 @@ fn scan_for_column<H: EditHost>(
                 &host.edit_and_vars().0.buffers,
                 buffer_id,
                 scan,
-                composition_sym,
+                &composition_names,
                 end,
             );
         }
@@ -4956,19 +4985,20 @@ pub fn current_indentation<H: EditHost>(host: &mut H) -> EvalResult {
     let Some(current_id) = host.edit_and_vars().0.buffers.current_buffer_id() else {
         return Ok(Value::fixnum(0));
     };
-    let (mut scan, end, tabw, invisible_possible) = {
+    let (mut scan, end, tabw, invisible_names, invisible_possible) = {
         let (edit, vars) = host.edit_and_vars();
         let Some(buf) = edit.buffers.get(current_id) else {
             return Ok(Value::fixnum(0));
         };
         let line = line_bounds(buf, buf.point_emacs_byte_pos());
+        let [invisible] = CharPropertyNames::of(vars, buf, [invisible_prop_symbol()]);
+        let possible = invisible.may_apply_in(buf);
         (
             line.start().get(),
             buf.accessible_emacs_byte_region().end().get(),
             tab_width_in_state(vars, &[], Some(buf)),
-            !buf.overlays.is_empty()
-                || buf.text_props_property_name_presence(Value::symbol("invisible"))
-                    != crate::buffer::text_props::PropertyNamePresence::DefinitelyAbsent,
+            invisible,
+            possible,
         )
     };
     let mut column = 0usize;
@@ -4987,7 +5017,7 @@ pub fn current_indentation<H: EditHost>(host: &mut H) -> EvalResult {
                 &host.edit_and_vars().0.buffers,
                 current_id,
                 scan,
-                Value::symbol("invisible"),
+                &invisible_names,
                 end,
             );
         }
@@ -5504,15 +5534,7 @@ pub fn compute_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
     // buffers with no invisible text, no compositions, no selective-display,
     // and no truncation) or the host-aware path that shares the exact same
     // `ComputeMotionState` state machine.
-    let (
-        buffer_id,
-        from_pos,
-        to_pos,
-        limits,
-        needs_host_scan,
-        may_have_invisible,
-        may_have_composition,
-    ) = {
+    let (buffer_id, from_pos, to_pos, limits, needs_host_scan, invisible, may_have_composition) = {
         let (edit, vars) = host.edit_and_vars();
         let Some(buffer_id) = edit.buffers.current_buffer_id() else {
             return Ok(Value::list(vec![
@@ -5592,14 +5614,14 @@ pub fn compute_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
         };
         let truncate = hscroll > 0 || partial_width_truncate || buf.truncate_lines_p();
         let invis_spec = buf.slots[crate::buffer::buffer::BUFFER_SLOT_INVISIBILITY_SPEC.index()];
-        let has_overlays = !buf.overlays.is_empty();
-        let may_have_invisible = !invis_spec.is_nil()
-            && (has_overlays
-                || buf.text_props_property_name_presence(invisible_prop_symbol())
-                    != crate::buffer::text_props::PropertyNamePresence::DefinitelyAbsent);
-        let may_have_composition = has_overlays
-            || buf.text_props_property_name_presence(composition_prop_symbol())
-                != crate::buffer::text_props::PropertyNamePresence::DefinitelyAbsent;
+        let [invisible, composition] = CharPropertyNames::of(
+            vars,
+            buf,
+            [invisible_prop_symbol(), composition_prop_symbol()],
+        );
+        let invisible =
+            Some(invisible).filter(|names| !invis_spec.is_nil() && names.may_apply_in(buf));
+        let may_have_composition = composition.may_apply_in(buf);
 
         let limits = MotionLimits {
             to_hpos,
@@ -5615,14 +5637,14 @@ pub fn compute_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
             selective_rlen,
         };
         let needs_host_scan =
-            may_have_invisible || may_have_composition || selective.is_active() || truncate;
+            invisible.is_some() || may_have_composition || selective.is_active() || truncate;
         (
             buffer_id,
             from_pos,
             to_pos,
             limits,
             needs_host_scan,
-            may_have_invisible,
+            invisible,
             may_have_composition,
         )
     };
@@ -5643,7 +5665,7 @@ pub fn compute_motion<H: EditHost>(host: &mut H, args: &[Value]) -> EvalResult {
             to_pos,
             start,
             limits,
-            may_have_invisible,
+            invisible,
             may_have_composition,
         )?
     } else {
@@ -6143,14 +6165,14 @@ fn scan_compute_motion_with_host<H: EditHost>(
     to_pos: EmacsBytePos,
     start: MotionScan,
     limits: MotionLimits,
-    may_have_invisible: bool,
+    invisible: Option<CharPropertyNames>,
     may_have_composition: bool,
 ) -> Result<MotionScan, Flow> {
     let mut state = ComputeMotionState::new(start, limits.tab_offset);
     let mut next_boundary = from_pos;
 
     loop {
-        if may_have_invisible {
+        if let Some(invisible) = &invisible {
             while state.pos == next_boundary {
                 if state.reached_topos(&limits) {
                     state.maybe_rewind_topos_continuation(&limits);
@@ -6177,7 +6199,7 @@ fn scan_compute_motion_with_host<H: EditHost>(
                         &host.edit_and_vars().0.buffers,
                         buffer_id,
                         state.pos.get(),
-                        invisible_prop_symbol(),
+                        invisible,
                         to_pos.get(),
                     );
                     next_boundary = EmacsBytePos::new(next.max(state.pos.get().saturating_add(1)));
