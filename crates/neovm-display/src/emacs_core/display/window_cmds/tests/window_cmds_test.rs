@@ -8796,6 +8796,114 @@ fn a_new_frame_window_start_is_restricted_to_the_buffer() {
     );
 }
 
+/// A split gives the new window the buffer's point and last start and no
+/// scroll, whatever the split window shows (values from GNU Emacs).
+#[test]
+fn a_split_window_shows_the_buffer_from_its_last_start_unscrolled() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let probe = ev.edit.buffers.create_buffer("probe");
+    ev.edit.buffers.set_current(probe);
+    ev.edit
+        .buffers
+        .get_mut(probe)
+        .unwrap()
+        .insert(&"some text\n".repeat(50));
+    let _ = ev
+        .edit
+        .buffers
+        .set_buffer_last_window_start(probe, LispCharPos1::new(41));
+    let frame_id = ev.frame_manager_mut().create_frame("F1", 800, 600, probe);
+    crate::emacs_core::terminal::pure::mark_selected_terminal_usable_for_test(&ev);
+    let old = ev.frame_manager().get(frame_id).unwrap().selected_window;
+    if let Some(crate::window::Window::Leaf {
+        window_start,
+        hscroll,
+        min_hscroll,
+        vscroll,
+        force_start,
+        margins,
+        display,
+        ..
+    }) = ev
+        .frame_manager_mut()
+        .get_mut(frame_id)
+        .unwrap()
+        .find_window_mut(old)
+    {
+        *window_start = LispCharPos1::new(201);
+        *hscroll = 7;
+        *min_hscroll = 7;
+        *vscroll = -9;
+        *force_start = true;
+        *margins = crate::window::WindowMargins::new(3, 0);
+        display.left_fringe_width = 4;
+        display.fringes_persistent = true;
+        display.cursor_type = Value::symbol("bar");
+        display.display_table = Value::fixnum(1);
+    }
+    let half = ev
+        .frame_manager()
+        .get(frame_id)
+        .unwrap()
+        .find_window(old)
+        .unwrap()
+        .bounds()
+        .height as i64
+        / 2;
+    super::builtin_set_window_new_pixel(&mut ev, &[Value::make_window(old.0), Value::fixnum(half)])
+        .expect("set-window-new-pixel");
+    let new = super::builtin_split_window_internal(
+        &mut ev,
+        &[
+            Value::make_window(old.0),
+            Value::fixnum(half),
+            Value::NIL,
+            Value::NIL,
+        ],
+    )
+    .expect("split-window-internal");
+    let new = crate::window::WindowId(new.as_window_id().unwrap());
+    match ev
+        .frame_manager()
+        .get(frame_id)
+        .unwrap()
+        .find_window(new)
+        .unwrap()
+    {
+        crate::window::Window::Leaf {
+            window_start,
+            point,
+            hscroll,
+            min_hscroll,
+            vscroll,
+            force_start,
+            margins,
+            display,
+            ..
+        } => {
+            assert_eq!(
+                (*window_start, *point),
+                (LispCharPos1::new(41), LispCharPos1::new(501))
+            );
+            assert_eq!(
+                (*hscroll, *min_hscroll, *vscroll, *force_start),
+                (0, 0, 0, false)
+            );
+            assert_eq!((margins.left(), display.left_fringe_width), (3, 4));
+            assert_eq!(
+                (
+                    display.fringes_persistent,
+                    display.cursor_type,
+                    display.display_table
+                ),
+                (false, Value::T, Value::NIL)
+            );
+        }
+        other => panic!("expected the new leaf, got {other:?}"),
+    }
+}
+
 /// A minibuffer-only child frame's root window is its minibuffer window,
 /// shown with `set_window_buffer` on ` *Minibuf-0*` (GNU
 /// `make_minibuffer_frame`): its point is that buffer's, not the current

@@ -5316,6 +5316,17 @@ pub(crate) fn split_window_internal_impl_in_state_with_normal(
     // sibling, not just the split target, and `window.el' has already staged
     // each sibling's share -- so the primitive must apply that plan instead of
     // computing a layout of its own.
+    // The new window shows its buffer like any window that begins to show it:
+    // at the buffer's point and last start, not at those of the old window.
+    let display = buffers.get(buf_id).map(FreshWindowDisplay::of_buffer);
+    if let Some(display) = display
+        && let Some(new_window) = frames
+            .get_mut(fid)
+            .and_then(|frame| frame.find_window_mut(new_wid))
+    {
+        new_window.show_fresh(display);
+    }
+
     frames.apply_staged_split_sizes(fid, new_wid, Some(request.size()), normal_size, direction);
 
     // GNU allocates independent start/point/old-point markers for the new

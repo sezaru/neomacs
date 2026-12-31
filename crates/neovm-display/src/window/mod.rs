@@ -902,8 +902,15 @@ fn make_split_sibling(
         window_end,
         point,
         old_point,
+        hscroll,
+        min_hscroll,
+        suspend_auto_hscroll,
+        hscroll_set_tick,
         vscroll,
         preserve_vscroll_p,
+        force_start,
+        start_placed,
+        display,
         old_buffer,
         change_stamp,
         ..
@@ -933,17 +940,29 @@ fn make_split_sibling(
         // owns these numeric IDs/stamps; no shared Lisp state is added.
         *old_buffer = None;
         *change_stamp = None;
+        *hscroll = 0;
+        *min_hscroll = 0;
+        *suspend_auto_hscroll = false;
+        *hscroll_set_tick = 0;
+        *vscroll = 0;
+        *preserve_vscroll_p = false;
+        *force_start = false;
+        *start_placed = false;
         if !same_buffer {
             *window_start = LispCharPos1::ONE;
             *point = LispCharPos1::ONE;
             *old_point = LispCharPos1::ONE;
-            *vscroll = 0;
-            *preserve_vscroll_p = false;
         }
-    }
-    if let Some(display) = sibling.display_mut() {
+        let copied = std::mem::take(display);
         // GNU make_window starts each new sibling with an independent scale.
-        display.glyph_matrix_row_scale = display.glyph_matrix_row_scale.fresh_window();
+        display.glyph_matrix_row_scale = copied.glyph_matrix_row_scale.fresh_window();
+        display.left_fringe_width = copied.left_fringe_width;
+        display.right_fringe_width = copied.right_fringe_width;
+        display.fringes_outside_margins = copied.fringes_outside_margins;
+        display.scroll_bar_width = copied.scroll_bar_width;
+        display.vertical_scroll_bar_type = copied.vertical_scroll_bar_type;
+        display.scroll_bar_height = copied.scroll_bar_height;
+        display.horizontal_scroll_bar_type = copied.horizontal_scroll_bar_type;
     }
     sibling
 }
