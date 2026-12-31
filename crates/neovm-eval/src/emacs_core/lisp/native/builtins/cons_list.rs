@@ -1052,6 +1052,12 @@ pub(crate) fn nreverse_value(arg: Value) -> EvalResult {
     }
 }
 
+/// GNU `eq_comparable_value`: `equal` to VALUE means `eq` to it.
+#[inline]
+fn equal_is_eq(value: Value) -> bool {
+    value.is_bare_symbol() || value.is_fixnum()
+}
+
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
 pub(crate) fn builtin_member(args: &[Value]) -> EvalResult {
     builtin_member_with_symbols(args, false)
@@ -1075,6 +1081,9 @@ pub(crate) fn builtin_member_values(
     list: Value,
     symbols_with_pos_enabled: bool,
 ) -> EvalResult {
+    if equal_is_eq(target) {
+        return builtin_memq_values(target, list, symbols_with_pos_enabled);
+    }
     if unobserved_list_scan() {
         builtin_member_values_scan::<false>(target, list, symbols_with_pos_enabled)
     } else {
@@ -1128,6 +1137,9 @@ pub fn builtin_memql_2(eval: &mut super::eval::Context, target: Value, list: Val
 }
 
 fn builtin_memql_values(target: Value, list: Value, symbols_with_pos_enabled: bool) -> EvalResult {
+    if !target.is_float() && !target.is_bignum() {
+        return builtin_memq_values(target, list, symbols_with_pos_enabled);
+    }
     if unobserved_list_scan() {
         builtin_memql_values_scan::<false>(target, list, symbols_with_pos_enabled)
     } else {
@@ -1170,6 +1182,9 @@ pub fn builtin_assoc_3(
 /// `assoc` without a TESTFN: the first entry whose car is KEY (`eq`, then
 /// `equal`). Runs no Lisp; shared with the builtin's leaf.
 pub(crate) fn assoc_values(key: Value, list: Value, symbols_with_pos_enabled: bool) -> EvalResult {
+    if equal_is_eq(key) {
+        return builtin_assq_values(key, list, symbols_with_pos_enabled);
+    }
     if unobserved_list_scan() {
         assoc_values_scan::<false>(key, list, symbols_with_pos_enabled)
     } else {

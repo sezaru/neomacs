@@ -709,6 +709,9 @@ mod append_gc_test;
 #[path = "tests/assoc_callbacks_test.rs"]
 mod assoc_callbacks_test;
 #[cfg(test)]
+#[path = "tests/list_lookup_test.rs"]
+mod list_lookup_test;
+#[cfg(test)]
 #[path = "tests/predicate_walk_gc_test.rs"]
 mod predicate_walk_gc_test;
 
