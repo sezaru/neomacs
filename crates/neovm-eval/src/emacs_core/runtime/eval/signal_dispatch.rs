@@ -12,6 +12,21 @@ enum SignalDisposition {
     Continued,
 }
 
+/// Conditions that a command only signals when its code is wrong.
+const PROGRAM_FAULTS: &[&str] = &[
+    "void-function",
+    "void-variable",
+    "invalid-function",
+    "wrong-type-argument",
+    "wrong-number-of-arguments",
+    "args-out-of-range",
+    "setting-constant",
+    "excessive-lisp-nesting",
+    "cl-assertion-failed",
+    "cl-no-applicable-method",
+    "cl-no-next-method",
+];
+
 impl Context {
     #[doc(hidden)]
     pub fn push_condition_frame(&mut self, frame: ConditionFrame) {
@@ -760,7 +775,9 @@ impl Context {
     /// interrupt the user.  A quit is routine by construction
     /// (`signal_quit_p', src/eval.c:2181-2190).  This port's command-loop
     /// log follows the same ranking, so `C-g` and "End of line" are not
-    /// errors in the log while a void function still is.
+    /// errors in the log while a void function still is.  Beyond that only the
+    /// conditions in [`PROGRAM_FAULTS`] count: a failed search or a file that
+    /// does not exist answers the user, it is no fault of the program.
     ///
     /// Two departures from GNU, both deliberate.  GNU consults
     /// `skip_debugger' only when the debugger is otherwise wanted
@@ -778,6 +795,17 @@ impl Context {
             return CommandErrorSeverity::Routine;
         }
         let conditions = self.signal_conditions_value(sig);
+        let mode = self.symbol_mode();
+        let is_program_fault = list_to_vec(&conditions).is_some_and(|conditions| {
+            conditions.iter().any(|condition| {
+                condition
+                    .as_symbol_name(mode)
+                    .is_some_and(|name| PROGRAM_FAULTS.contains(&name))
+            })
+        });
+        if !is_program_fault {
+            return CommandErrorSeverity::Routine;
+        }
         match self.skip_debugger(sig, &conditions) {
             Ok(true) => CommandErrorSeverity::Routine,
             Ok(false) => CommandErrorSeverity::Diagnostic,

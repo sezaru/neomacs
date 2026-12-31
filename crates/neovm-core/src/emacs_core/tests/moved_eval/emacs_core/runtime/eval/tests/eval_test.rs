@@ -658,12 +658,19 @@ fn command_error_severity_follows_gnus_debug_ignored_errors() {
     )
     .expect("define evil's end-of-line error and a child of user-error");
 
-    // With nothing ignored, evil's error ranks like any other.
+    // A condition that answers the user is routine, also when nothing is ignored.
     let end_of_line = signal_of("end-of-line", vec![]);
-    assert_eq!(
-        ev.command_error_severity(&end_of_line),
-        CommandErrorSeverity::Diagnostic
-    );
+    for answer in [
+        &end_of_line,
+        &signal_of("search-failed", vec![Value::string("zzz")]),
+        &signal_of("error", vec![Value::string("No surrounding delimiters")]),
+        &signal_of("file-missing", vec![Value::string("Opening input file")]),
+    ] {
+        assert_eq!(
+            ev.command_error_severity(answer),
+            CommandErrorSeverity::Routine
+        );
+    }
 
     // evil pushes the condition onto `debug-ignored-errors'; GNU's default
     // list already has `end-of-buffer' and `user-error'.
@@ -712,6 +719,14 @@ fn command_error_severity_follows_gnus_debug_ignored_errors() {
         ev.command_error_severity(&void),
         CommandErrorSeverity::Diagnostic
     );
+
+    // Lisp can declare such a condition uninteresting.
+    ev.eval_str("(setq debug-ignored-errors '(void-function))")
+        .expect("ignore void functions");
+    assert_eq!(
+        ev.command_error_severity(&void),
+        CommandErrorSeverity::Routine
+    );
 }
 
 /// `command_loop_2' is GNU's sole recovery owner; nothing on its error path
@@ -732,7 +747,7 @@ fn command_error_severity_never_signals_on_a_bad_ignore_list() {
     }
     ev.eval_str(r#"(setq debug-ignored-errors '("[" end-of-buffer))"#)
         .expect("install a broken regexp entry");
-    let sig = match neovm_value::error::signal("end-of-buffer", vec![]).into_kind() {
+    let sig = match neovm_value::error::signal("void-function", vec![Value::NIL]).into_kind() {
         FlowKind::Signal(sig) => sig,
         other => panic!("expected signal flow, got {other:?}"),
     };

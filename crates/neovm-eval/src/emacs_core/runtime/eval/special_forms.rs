@@ -2003,7 +2003,12 @@ impl Context {
         self.with_load_turn(|eval, turn| eval.require_in_turn(turn, feature, filename, noerror))
     }
 
-    #[tracing::instrument(name = "require_value", level = "info", skip(self, turn), err(Debug))]
+    #[tracing::instrument(
+        name = "require_value",
+        level = "info",
+        skip(self, turn),
+        err(level = "debug", Debug)
+    )]
     fn require_in_turn(
         &mut self,
         turn: super::LoadTurn<'_>,
