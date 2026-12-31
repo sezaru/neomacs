@@ -172,6 +172,78 @@ pub fn collect_hook_functions_in_state(
     functions
 }
 
+/// GNU `run_hook_with_args`'s walk (eval.c): call each function of
+/// HOOK_VALUE until CALL returns a value. The list is read while the functions
+/// run, so a function sees and may change what comes after it, and the
+/// default value is read when the walk reaches `t`. The caller's scope roots
+/// what CALL needs besides the function.
+fn walk_hook_functions<R: HookRuntime>(
+    runtime: &mut R,
+    hook_sym: SymId,
+    hook_value: Value,
+    inherit_global: bool,
+    call: &mut dyn FnMut(&mut R, Value) -> Result<Option<Value>, Flow>,
+) -> Result<Option<Value>, Flow> {
+    match hook_value_layout(runtime.hook_context(), hook_value) {
+        HookValueLayout::Empty => return Ok(None),
+        HookValueLayout::Single => {
+            return runtime.with_hook_root_scope(|runtime| {
+                runtime.push_hook_root(hook_value);
+                call(runtime, hook_value)
+            });
+        }
+        HookValueLayout::FunctionList => {}
+    }
+    let mut cursor = hook_value;
+    while cursor.is_cons() {
+        let function = cursor.cons_car();
+        let found = runtime.with_hook_root_scope(|runtime| {
+            runtime.push_hook_root(cursor);
+            if !function.is_t() {
+                call(runtime, function)
+            } else if inherit_global {
+                let global_value = runtime
+                    .hook_context()
+                    .variables()
+                    .default_value(hook_sym)
+                    .unwrap_or(Value::NIL);
+                walk_hook_functions(runtime, hook_sym, global_value, false, call)
+            } else {
+                Ok(None)
+            }
+        })?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        cursor = cursor.cons_cdr();
+    }
+    Ok(None)
+}
+
+/// [`walk_hook_functions`] with ARGS rooted for the whole walk. An empty hook
+/// runs nothing, so it needs no roots.
+fn walk_hook_with_args<R: HookRuntime>(
+    runtime: &mut R,
+    hook_sym: SymId,
+    hook_value: Value,
+    inherit_global: bool,
+    args: &[Value],
+    call: &mut dyn FnMut(&mut R, Value) -> Result<Option<Value>, Flow>,
+) -> Result<Option<Value>, Flow> {
+    if hook_value.is_nil() {
+        return Ok(None);
+    }
+    if args.is_empty() {
+        return walk_hook_functions(runtime, hook_sym, hook_value, inherit_global, call);
+    }
+    runtime.with_hook_root_scope(|runtime| {
+        for arg in args.iter().copied() {
+            runtime.push_hook_root(arg);
+        }
+        walk_hook_functions(runtime, hook_sym, hook_value, inherit_global, call)
+    })
+}
+
 /// GNU `run_hook_with_args` returns nil when `Vrun_hooks` is nil
 /// (`eval.c:3006-3007`). That static becomes nil in `shut_down_emacs`
 /// and is not restored; `ShutdownPhase::Dying` is that state.
@@ -267,32 +339,18 @@ fn run_hook_value_authorized<R: HookRuntime>(
     inherit_global: bool,
     authorization: &HookWalkAuthorization<'_>,
 ) -> EvalResult {
-    let funcs = collect_hook_functions_in_state(
-        runtime.hook_context(),
+    walk_hook_with_args(
+        runtime,
         hook_sym,
         hook_value,
         inherit_global,
-    );
-    // Most hooks are empty most of the time (every command runs several).
-    // With nothing to call, nothing allocates, so no GC can see the roots
-    // the scope below would push and restore.  Mirrors GNU
-    // `run_hook_with_args` returning on a nil hook value before it binds
-    // anything.
-    if funcs.is_empty() {
-        return Ok(Value::NIL);
-    }
-    runtime.with_hook_root_scope(|runtime| {
-        for func in funcs.iter().copied() {
-            runtime.push_hook_root(func);
-        }
-        for arg in hook_args.iter().copied() {
-            runtime.push_hook_root(arg);
-        }
-        for func in funcs {
-            let _ = runtime.call_hook_callable(func, hook_args, authorization)?;
-        }
-        Ok(Value::NIL)
-    })
+        hook_args,
+        &mut |runtime, function| {
+            runtime.call_hook_callable(function, hook_args, authorization)?;
+            Ok(None)
+        },
+    )?;
+    Ok(Value::NIL)
 }
 
 fn remove_eq_from_hook_list(hook_value: Value, function: Value) -> Option<Value> {
@@ -380,32 +438,24 @@ fn safe_run_hook_value_authorized<R: HookRuntime>(
     inherit_global: bool,
     authorization: &HookWalkAuthorization<'_>,
 ) -> EvalResult {
-    let funcs = collect_hook_functions_in_state(
-        runtime.hook_context(),
+    walk_hook_with_args(
+        runtime,
         hook_sym,
         hook_value,
         inherit_global,
-    );
-    // Nothing to call: no roots to push (see `run_hook_value`).
-    if funcs.is_empty() {
-        return Ok(Value::NIL);
-    }
-    runtime.with_hook_root_scope(|runtime| {
-        for func in funcs.iter().copied() {
-            runtime.push_hook_root(func);
-        }
-        for arg in hook_args.iter().copied() {
-            runtime.push_hook_root(arg);
-        }
-        for func in funcs {
-            if let Some(signal) = call_safe_hook_callable(runtime, func, hook_args, authorization)?
+        hook_args,
+        &mut |runtime, function| {
+            runtime.push_hook_root(function);
+            if let Some(signal) =
+                call_safe_hook_callable(runtime, function, hook_args, authorization)?
             {
-                let _ = runtime.report_safe_hook_error(hook_sym, func, &signal)?;
-                runtime.remove_hook_function_after_error(hook_sym, func)?;
+                runtime.report_safe_hook_error(hook_sym, function, &signal)?;
+                runtime.remove_hook_function_after_error(hook_sym, function)?;
             }
-        }
-        Ok(Value::NIL)
-    })
+            Ok(None)
+        },
+    )?;
+    Ok(Value::NIL)
 }
 
 /// GNU keyboard.c:1944-1961 installs internal_condition_case_n(Qt) for
@@ -478,31 +528,18 @@ fn run_hook_value_until_success_authorized<R: HookRuntime>(
     inherit_global: bool,
     authorization: &HookWalkAuthorization<'_>,
 ) -> EvalResult {
-    let funcs = collect_hook_functions_in_state(
-        runtime.hook_context(),
+    let found = walk_hook_with_args(
+        runtime,
         hook_sym,
         hook_value,
         inherit_global,
-    );
-    // Nothing to call: no roots to push (see `run_hook_value`).
-    if funcs.is_empty() {
-        return Ok(Value::NIL);
-    }
-    runtime.with_hook_root_scope(|runtime| {
-        for func in funcs.iter().copied() {
-            runtime.push_hook_root(func);
-        }
-        for arg in hook_args.iter().copied() {
-            runtime.push_hook_root(arg);
-        }
-        for func in funcs {
-            let value = runtime.call_hook_callable(func, hook_args, authorization)?;
-            if value.is_truthy() {
-                return Ok(value);
-            }
-        }
-        Ok(Value::NIL)
-    })
+        hook_args,
+        &mut |runtime, function| {
+            let value = runtime.call_hook_callable(function, hook_args, authorization)?;
+            Ok(value.is_truthy().then_some(value))
+        },
+    )?;
+    Ok(found.unwrap_or(Value::NIL))
 }
 
 #[doc(hidden)]
@@ -540,31 +577,18 @@ fn run_hook_value_until_failure_authorized<R: HookRuntime>(
     inherit_global: bool,
     authorization: &HookWalkAuthorization<'_>,
 ) -> EvalResult {
-    let funcs = collect_hook_functions_in_state(
-        runtime.hook_context(),
+    let failed = walk_hook_with_args(
+        runtime,
         hook_sym,
         hook_value,
         inherit_global,
-    );
-    // Nothing to call: no roots to push (see `run_hook_value`).
-    if funcs.is_empty() {
-        return Ok(Value::T);
-    }
-    runtime.with_hook_root_scope(|runtime| {
-        for func in funcs.iter().copied() {
-            runtime.push_hook_root(func);
-        }
-        for arg in hook_args.iter().copied() {
-            runtime.push_hook_root(arg);
-        }
-        for func in funcs {
-            let value = runtime.call_hook_callable(func, hook_args, authorization)?;
-            if value.is_nil() {
-                return Ok(Value::NIL);
-            }
-        }
-        Ok(Value::T)
-    })
+        hook_args,
+        &mut |runtime, function| {
+            let value = runtime.call_hook_callable(function, hook_args, authorization)?;
+            Ok(value.is_nil().then_some(value))
+        },
+    )?;
+    Ok(failed.unwrap_or(Value::T))
 }
 
 fn run_hook_value_wrapped_authorized<R: HookRuntime>(
@@ -576,35 +600,22 @@ fn run_hook_value_wrapped_authorized<R: HookRuntime>(
     inherit_global: bool,
     authorization: &HookWalkAuthorization<'_>,
 ) -> EvalResult {
-    let funcs = collect_hook_functions_in_state(
-        runtime.hook_context(),
+    let mut call_args: smallvec::SmallVec<[Value; 8]> = smallvec::smallvec![wrapper];
+    call_args.extend_from_slice(wrapped_args);
+    let roots = call_args.clone();
+    let found = walk_hook_with_args(
+        runtime,
         hook_sym,
         hook_value,
         inherit_global,
-    );
-    // Nothing to call: no roots to push (see `run_hook_value`).
-    if funcs.is_empty() {
-        return Ok(Value::NIL);
-    }
-    runtime.with_hook_root_scope(|runtime| {
-        for func in funcs.iter().copied() {
-            runtime.push_hook_root(func);
-        }
-        runtime.push_hook_root(wrapper);
-        for arg in wrapped_args.iter().copied() {
-            runtime.push_hook_root(arg);
-        }
-        for func in funcs {
-            let mut call_args = Vec::with_capacity(wrapped_args.len() + 1);
-            call_args.push(func);
-            call_args.extend(wrapped_args.iter().copied());
+        &roots,
+        &mut |runtime, function| {
+            call_args[0] = function;
             let value = runtime.call_hook_callable(wrapper, &call_args, authorization)?;
-            if value.is_truthy() {
-                return Ok(value);
-            }
-        }
-        Ok(Value::NIL)
-    })
+            Ok(value.is_truthy().then_some(value))
+        },
+    )?;
+    Ok(found.unwrap_or(Value::NIL))
 }
 
 #[doc(hidden)]
