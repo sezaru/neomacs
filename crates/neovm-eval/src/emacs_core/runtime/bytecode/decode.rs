@@ -387,15 +387,15 @@ pub(crate) fn verify_stack_effects_with_tables(
         return None;
     }
     let mut switch_targets: Vec<(i64, u32)> = Vec::new();
-    let mut depths: Vec<u32> = vec![StackProof::UNREACHABLE; ops.len()];
-    depths[0] = entry_depth as u32;
+    let mut depths: Vec<u16> = vec![StackProof::UNREACHABLE; ops.len()];
+    depths[0] = entry_depth as u16;
     let mut worklist: Vec<u32> = Vec::with_capacity(16);
     worklist.push(0);
 
     // Merge `depth` into pc's state; false = inconsistent or out of bounds.
     #[inline]
     fn flow(
-        depths: &mut [u32],
+        depths: &mut [u16],
         worklist: &mut Vec<u32>,
         pc: usize,
         depth: usize,
@@ -405,13 +405,13 @@ pub(crate) fn verify_stack_effects_with_tables(
             return false;
         }
         let existing = depths[pc];
-        let depth_u32 = depth as u32;
+        let depth = depth as u16;
         if existing == StackProof::UNREACHABLE {
-            depths[pc] = depth_u32;
+            depths[pc] = depth;
             worklist.push(pc as u32);
             true
         } else {
-            existing == depth_u32
+            existing == depth
         }
     }
 
@@ -625,7 +625,7 @@ pub(crate) fn verify_stack_effects_with_tables(
             return None;
         }
     }
-    // Every admitted stream keeps its depth table (`Vec<u32>` directly, with
+    // Every admitted stream keeps its depth table (`Vec<u16>` directly, with
     // `StackProof::UNREACHABLE` marking dead PCs). Resume checks one entry in
     // O(1), and a switch still uses the same table after a mutated jump table
     // retargets.

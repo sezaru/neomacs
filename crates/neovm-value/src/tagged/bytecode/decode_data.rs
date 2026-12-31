@@ -26,7 +26,7 @@
 #[doc(hidden)]
 pub struct StackProof {
     pub(crate) switch_targets: Box<[(i64, u32)]>,
-    pub(crate) depths: Vec<u32>,
+    pub(crate) depths: Vec<u16>,
     /// `max_stack` the verifier used. A resume may trust this proof only
     /// when the function still declares the same limit.
     pub(crate) max_stack: u32,
@@ -37,7 +37,7 @@ pub struct StackProof {
 // consumer of the lowered type needs an upper-layer helper to interpret it.
 impl StackProof {
     #[doc(hidden)]
-    pub const UNREACHABLE: u32 = u32::MAX;
+    pub const UNREACHABLE: u16 = u16::MAX;
 
     /// The pre-resolved instruction index of an admitted jump-table value.
     #[inline]
@@ -77,7 +77,7 @@ impl StackProof {
     /// Copy the per-instruction depth table. The `Vec` stays private.
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn copy_depths_for_test(&self, out: &mut Vec<u32>) {
+    pub(crate) fn copy_depths_for_test(&self, out: &mut Vec<u16>) {
         out.extend_from_slice(&self.depths);
     }
 
@@ -97,7 +97,7 @@ impl StackProof {
     #[doc(hidden)]
     pub unsafe fn from_parts(
         switch_targets: Box<[(i64, u32)]>,
-        depths: Vec<u32>,
+        depths: Vec<u16>,
         max_stack: usize,
     ) -> Self {
         debug_assert!(max_stack <= u32::MAX as usize);
