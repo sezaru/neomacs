@@ -2869,9 +2869,12 @@ fn write_value_stateful_inner(
             let wid = value.as_window_id().unwrap();
             write!(out, "#<window {}>", wid).unwrap();
         }
-        ValueKind::Veclike(VecLikeType::TsNode) => {
-            out.push_str("#<treesit-node>");
-        }
+        ValueKind::Veclike(VecLikeType::TsNode) => match &state.context {
+            PrinterContext::Evaluator(ctx) => {
+                out.push_str(&super::builtins::printed_node(ctx, *value));
+            }
+            PrinterContext::Standalone(_) => out.push_str("#<treesit-node>"),
+        },
         ValueKind::Veclike(VecLikeType::WindowConfiguration) => {
             out.push_str("#<window-configuration>");
         }

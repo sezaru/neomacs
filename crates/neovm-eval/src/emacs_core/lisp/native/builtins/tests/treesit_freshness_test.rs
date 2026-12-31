@@ -1025,3 +1025,30 @@ fn two_values_for_one_node_are_equal() {
     );
     assert_eq!(printed, ["nil", "(t nil nil nil)", "t", "t", "t"]);
 }
+
+#[test]
+fn nodes_print_with_their_type_and_place() {
+    let printed = printed_values(
+        "[1, {\"a\": 3}, 4]",
+        &[
+            "(progn (setq ts-r (treesit-parser-root-node ts-p))
+                    (setq ts-a (treesit-node-child ts-r 0))
+                    (list ts-r ts-a (treesit-node-child ts-a 0) (treesit-node-child ts-a 1)))",
+            "(format \"%s\" (treesit-node-child ts-a 0))",
+            "(progn (goto-char 1) (insert \" \") (list ts-r ts-a))",
+            "(treesit-parser-root-node ts-p)",
+            "ts-a",
+        ],
+    );
+    assert_eq!(
+        printed,
+        [
+            "(#<treesit-node document in 1-17> #<treesit-node array in 1-17> \
+             #<treesit-node \"[\" in 1-2> #<treesit-node number in 2-3>)",
+            "\"#<treesit-node \\\"[\\\" in 1-2>\"",
+            "(#<treesit-node document in 1-17> #<treesit-node array in 1-17>)",
+            "#<treesit-node document in 2-18>",
+            "#<treesit-node-outdated>",
+        ]
+    );
+}

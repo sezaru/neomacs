@@ -819,6 +819,27 @@ fn make_node_value_for_parser(
     runtime::make_node_value(id, node.id(), parser_value, reparse_epoch)
 }
 
+/// How a node prints: its type, in quotes for an anonymous one, and where it is.
+pub(crate) fn printed_node(eval: &super::eval::Context, value: Value) -> String {
+    let current = ensure_current_node(eval, "prin1", value)
+        .ok()
+        .and_then(|handle| {
+            let parser = eval.treesit.parser(handle.parser_id)?;
+            let buf = eval.edit.buffers.get(parser.orig_buffer_id())?;
+            let start = parser_visible_start(parser)?;
+            let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
+            let quote = if node.is_named() { "" } else { "\"" };
+            let lisp_pos = |byte| byte_offset_to_lisp_pos(buf, start, byte).as_fixnum();
+            Some(format!(
+                "#<treesit-node {quote}{}{quote} in {}-{}>",
+                node.kind(),
+                lisp_pos(node.start_byte())?,
+                lisp_pos(node.end_byte())?
+            ))
+        });
+    current.unwrap_or_else(|| "#<treesit-node-outdated>".to_owned())
+}
+
 fn treesit_check_position(
     buffers: &BufferManager,
     buf: &Buffer,
