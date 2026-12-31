@@ -10657,6 +10657,7 @@ fn x_create_frame_impl_prepared(
             let _ = frames.note_window_selected(selected_wid);
         }
         buffers.adopt_current_buffer(current_buffer_id);
+        record_buffer_in_state(frames, buffers, current_buffer_id, fid)?;
     }
     Ok(Value::make_frame(fid.0))
 }

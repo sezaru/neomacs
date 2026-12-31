@@ -3030,6 +3030,8 @@ fn x_create_frame_creates_opening_frame_and_notifies_host() {
         .expect("created opening frame");
     assert_eq!(frame.parameter("width"), Some(Value::fixnum(80)));
     assert_eq!(frame.parameter("height"), Some(Value::fixnum(25)));
+    // GNU Emacs 31.2 -Q: (frame-parameter nil 'buffer-list) is (*scratch*).
+    assert_eq!(frame.buffer_list, vec![scratch]);
     let requests = requests.borrow();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].frame_id, created_id);
