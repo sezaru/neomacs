@@ -6650,16 +6650,8 @@ impl crate::emacs_core::eval::Context {
                 input_decode_translation.application,
             );
 
-            if self
-                .command_loop
-                .keyboard
-                .kboard
-                .current_key_sequence
-                .raw_events()
-                .len()
-                == 1
-                && let Some(prefixed) =
-                    Self::maybe_prefix_mouse_area(self, &translated_events, self.symbol_mode())
+            if let Some(prefixed) =
+                Self::maybe_prefix_mouse_area(self, &translated_events, self.symbol_mode())
             {
                 self.rewrite_key_sequence_translation(
                     prefixed.clone(),
@@ -6771,14 +6763,7 @@ impl crate::emacs_core::eval::Context {
             }
             menu_event_in_sequence = false;
 
-            if self
-                .command_loop
-                .keyboard
-                .kboard
-                .current_key_sequence
-                .raw_events()
-                .len()
-                == 1
+            if Self::begins_with_mouse_event(&translated_events, self.symbol_mode())
                 && saved_current_buffer.is_none()
                 && let Some(target_buffer_id) = Self::key_sequence_target_buffer_id(
                     &translated_events,
@@ -10353,15 +10338,17 @@ impl crate::emacs_core::eval::Context {
         events: &[Value],
         mode: SymbolMode,
     ) -> Option<Vec<Value>> {
-        let first = events.first()?;
+        // The event that was read last, which may have been decoded from the
+        // bytes of a terminal.
+        let (event, before) = events.split_last()?;
         // GNU's first branch turns a posn area into a leading key element
         // only when the event head's `event-kind` is `mouse-click` or
         // `touchscreen` (`src/keyboard.c:11403-11406`).  Movement heads have
         // kind `mouse-movement` and keep their area inside the posn.
-        if !first.is_cons() {
+        if !event.is_cons() {
             return None;
         }
-        let kind_name = first
+        let kind_name = event
             .cons_car()
             .as_symbol_name(mode)
             .and_then(|name| {
@@ -10369,33 +10356,43 @@ impl crate::emacs_core::eval::Context {
                     .get_property_id(intern(name), intern("event-kind"))
             })
             .and_then(|kind| kind.as_symbol_name(mode));
-        if let Some(kind_name) = kind_name
-            && (kind_name == "mouse-click" || kind_name == "touchscreen")
-        {
-            let position = Self::event_position(first, mode)?;
-            let area = Self::event_position_area(&position, mode)?;
-            return Some(Self::prepend_mouse_area(area, events));
+        let area = if kind_name == Some("mouse-click") || kind_name == Some("touchscreen") {
+            Self::event_position_area(&Self::event_position(event, mode)?, mode)?
+        } else {
+            // GNU's second branch is independent of `event-kind`: menu-bar,
+            // tool-bar and tab-bar events carry their area as the fake prefix
+            // whenever they come directly from the keyboard buffer
+            // (`src/keyboard.c:11445-11482`, and the `read_char` split at
+            // `:3171-3184`).
+            let area = Self::list_slot(&Self::list_slot(event, 1)?, 1)?;
+            let name = area.as_symbol_name(mode)?;
+            if !matches!(name, "menu-bar" | "tool-bar" | "tab-bar") {
+                return None;
+            }
+            area
+        };
+        if Self::is_area_prefix(before.last(), area, mode) {
+            return None;
         }
-        // GNU's second branch is independent of `event-kind`: menu-bar,
-        // tool-bar and tab-bar events carry their area as the fake prefix
-        // whenever they come directly from the keyboard buffer
-        // (`src/keyboard.c:11445-11482`, and the `read_char` split at
-        // `:3171-3184`).
-        let position = Self::list_slot(first, 1)?;
-        let area = Self::list_slot(&position, 1)?;
-        let area_name = area.as_symbol_name(mode)?;
-        if area_name == "menu-bar" || area_name == "tool-bar" || area_name == "tab-bar" {
-            return Some(Self::prepend_mouse_area(area, events));
-        }
-        None
+        let mut prefixed = before.to_vec();
+        prefixed.extend([area, *event]);
+        Some(prefixed)
     }
 
-    #[doc(hidden)]
-    pub fn prepend_mouse_area(area: Value, events: &[Value]) -> Vec<Value> {
-        let mut prefixed = Vec::with_capacity(events.len() + 1);
-        prefixed.push(area);
-        prefixed.extend_from_slice(events);
-        prefixed
+    fn is_area_prefix(key: Option<&Value>, area: Value, mode: SymbolMode) -> bool {
+        key.is_some_and(|key| mode.unwrap(*key) == mode.unwrap(area))
+    }
+
+    /// Whether the sequence is one mouse event, with or without the area that
+    /// stands before it.
+    fn begins_with_mouse_event(events: &[Value], mode: SymbolMode) -> bool {
+        match events {
+            [event] => event.is_cons(),
+            [area, event] => Self::event_position(event, mode)
+                .and_then(|position| Self::event_position_area(&position, mode))
+                .is_some_and(|of_event| Self::is_area_prefix(Some(area), of_event, mode)),
+            _ => false,
+        }
     }
 
     #[doc(hidden)]
@@ -10416,14 +10413,12 @@ impl crate::emacs_core::eval::Context {
         symbol_name: &str,
         mode: SymbolMode,
     ) -> Option<Value> {
+        let head = Value::from_sym_id(intern(symbol_name));
         match mode.unwrap(event).kind() {
-            ValueKind::Symbol(_) => Some(Value::from_sym_id(intern(symbol_name))),
+            ValueKind::Symbol(_) => Some(head),
             ValueKind::Cons => {
-                let mut slots = neovm_value::value::list_to_vec(&event)?;
-                let head = slots.first_mut()?;
-                head.as_symbol_name(mode)?;
-                *head = Value::from_sym_id(intern(symbol_name));
-                Some(Value::list(slots))
+                event.cons_car().as_symbol_name(mode)?;
+                Some(Value::list(vec![head, Self::list_slot(&event, 1)?]))
             }
             _ => None,
         }
