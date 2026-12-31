@@ -421,7 +421,7 @@ fn all_rows(damage_kind: impl Fn(i64, u32) -> RowDamage) -> FrameRowDamage {
 
 struct Ran {
     out: RowStreams,
-    captures: Vec<(RowKey, CachedRow)>,
+    kept: KeptRows,
     stats: RowReuseStats,
 }
 
@@ -434,12 +434,8 @@ fn run_pass_with(
     let chunks = chunk_text_rows(glyphs, false, FRAME);
     let mut tess = FakeTessellator::new(glyphs);
     tess.config = config.clone();
-    let (out, captures, stats) = assemble_rows_with_reuse(&chunks, ctx, cache, &mut tess);
-    Ran {
-        out,
-        captures,
-        stats,
-    }
+    let (out, kept, stats) = assemble_rows_with_reuse(&chunks, ctx, cache, &mut tess);
+    Ran { out, kept, stats }
 }
 
 fn run_pass(
@@ -468,6 +464,7 @@ fn base_ctx<'a>(
         scale_bits: 1.0f32.to_bits(),
         scale_pow2: true,
         scale_factor: 1.0,
+        background_bits: BackgroundBits::default(),
         atlas_generation: 1,
         font_bindings_identity: FrameFontBindingsIdentity::default(),
         cursor_row: None,
@@ -490,8 +487,8 @@ fn warm_cache_with(
     let damage = all_rows(|_, _| RowDamage::New);
     let ran = run_pass_with(glyphs, &base_ctx(Some(&damage), origins), &cache, config);
     assert_eq!(ran.stats.rows_tessellated, 4);
-    assert_eq!(ran.captures.len(), 4);
-    cache.stage(ran.captures);
+    assert_eq!(ran.kept.captured.len(), 4);
+    cache.stage(ran.kept);
     cache.commit_frame();
     assert_eq!(cache.len(), 4);
     cache
@@ -621,8 +618,9 @@ fn golden_reused_rows_splice_byte_identical_to_full_tessellation() {
     assert_eq!(full.stats.rows_tessellated, 4);
 
     assert_eq!(fingerprint(&reused.out), fingerprint(&full.out));
-    // Spliced rows are carried forward so the next frame can reuse them too.
-    assert_eq!(reused.captures.len(), 4);
+    // Rows that stand still stay in the cache without a copy.
+    assert_eq!(reused.kept.unmoved.len(), 4);
+    assert!(reused.kept.captured.is_empty());
 }
 
 #[test]
@@ -666,7 +664,7 @@ fn spliced_rows_rebase_so_next_frame_reuses_them_again() {
         false,
     );
     assert_eq!(ran_b.stats.rows_reused_shifted, 4);
-    cache.stage(ran_b.captures);
+    cache.stage(ran_b.kept);
     cache.commit_frame();
 
     // Frame C: unchanged relative to B → verbatim reuse of the rebased rows.
@@ -728,6 +726,57 @@ fn changed_frame_font_bindings_force_full_retessellation() {
         |ctx| ctx.font_bindings_identity = FrameFontBindingsIdentity(1),
         4,
     );
+}
+
+#[test]
+fn changed_frame_background_or_opacity_forces_full_retessellation() {
+    assert_all_rows_bail(|ctx| ctx.background_bits[0] = 1.0f32.to_bits(), 4);
+    assert_all_rows_bail(|ctx| ctx.background_bits[4] = 0.85f32.to_bits(), 4);
+}
+
+#[test]
+fn rows_of_a_translucent_frame_are_reused_again_and_again() {
+    let glyphs = two_window_glyphs(0.0);
+    let origins = origins();
+    let opacity: BackgroundBits = [0, 0, 0, 1.0f32.to_bits(), 0.85f32.to_bits()];
+    let mut cache = RowReuseCache::default();
+    for frame in 0..3 {
+        let damage = all_rows(|_, _| match frame {
+            0 => RowDamage::New,
+            _ => RowDamage::Reused,
+        });
+        let mut ctx = base_ctx(Some(&damage), &origins);
+        ctx.background_bits = opacity;
+        let ran = run_pass(&glyphs, &ctx, &cache, false);
+        assert_eq!(
+            ran.stats.rows_reused_verbatim,
+            if frame == 0 { 0 } else { 4 }
+        );
+        cache.stage(ran.kept);
+        cache.commit_frame();
+    }
+    assert_eq!(cache.len(), 4);
+}
+
+/// The damage of a frame is relative to the one before it. A row that was
+/// drawn without being kept leaves no older picture behind.
+#[test]
+fn a_row_drawn_under_the_cursor_leaves_no_older_picture() {
+    let glyphs = two_window_glyphs(0.0);
+    let origins = origins();
+    let mut cache = warm_cache(&glyphs, &origins);
+    let changed = all_rows(|_, _| RowDamage::New);
+    let mut ctx = base_ctx(Some(&changed), &origins);
+    ctx.cursor_row = Some((10, 1));
+    let ran = run_pass(&glyphs, &ctx, &cache, false);
+    cache.stage(ran.kept);
+    cache.commit_frame();
+    assert_eq!(cache.len(), 3);
+
+    let damage = all_rows(|_, _| RowDamage::Reused);
+    let ran = run_pass(&glyphs, &base_ctx(Some(&damage), &origins), &cache, false);
+    assert_eq!(ran.stats.rows_reused_verbatim, 3);
+    assert_eq!(ran.stats.rows_tessellated, 1);
 }
 
 #[test]
@@ -809,7 +858,7 @@ fn adversarial_non_power_of_two_scale_never_splices_shifted() {
     warm_ctx.scale_bits = 3.0f32.to_bits();
     warm_ctx.scale_pow2 = false;
     let warmed = run_pass(&glyphs_a, &warm_ctx, &cache, false);
-    cache.stage(warmed.captures);
+    cache.stage(warmed.kept);
     cache.commit_frame();
 
     // dvpos * 3.0 is integral, but 3.0 is not a power of two → divisions in
@@ -876,11 +925,13 @@ fn cursor_row_never_spliced_and_never_captured() {
     // The cursor row is not captured either (its vertices may carry the
     // inverse-video swap).
     assert!(
-        ran.captures
+        ran.kept
+            .unmoved
             .iter()
-            .all(|(key, _)| (key.window_id, key.row) != (10, 1))
+            .all(|key| (key.window_id, key.row) != (10, 1))
     );
-    assert_eq!(ran.captures.len(), 3);
+    assert_eq!(ran.kept.unmoved.len(), 3);
+    assert!(ran.kept.captured.is_empty());
 }
 
 #[test]
@@ -918,7 +969,7 @@ fn global_effects_disable_reuse_and_capture() {
     assert_eq!(ran.stats.rows_tessellated, 4);
     assert_eq!(ran.stats.reuse_bails, 4);
     // Effect-polluted vertices must never enter the cache.
-    assert!(ran.captures.is_empty());
+    assert!(ran.kept.captured.is_empty());
 }
 
 #[test]
@@ -940,7 +991,12 @@ fn pointer_paint_invalidates_only_the_intersecting_row() {
     assert_eq!(ran.stats.rows_reused_verbatim, 3);
     assert_eq!(ran.stats.rows_tessellated, 1);
     assert_eq!(ran.stats.reuse_bails, 1);
-    assert_eq!(ran.captures.len(), 3, "pointer-painted row is not cached");
+    assert_eq!(ran.kept.unmoved.len(), 3);
+    assert_eq!(
+        ran.kept.dropped.len(),
+        1,
+        "pointer-painted row is not cached"
+    );
 }
 
 #[test]
@@ -982,8 +1038,8 @@ fn non_contiguous_row_bails_even_when_damage_says_reused() {
         false,
     );
     // Dup row (10, 0) is uncacheable: only the three clean rows captured.
-    assert_eq!(warmed.captures.len(), 3);
-    cache.stage(warmed.captures);
+    assert_eq!(warmed.kept.captured.len(), 3);
+    cache.stage(warmed.kept);
     cache.commit_frame();
 
     let damage = all_rows(|_, _| RowDamage::Reused);
@@ -1284,8 +1340,8 @@ fn debug_bounds_gate_skips_splicing_bounds_when_disabled_and_bails_when_enabled(
     ctx_off.collect_debug_bounds = false;
     let ran0 = run_pass(&glyphs, &ctx_off, &cache, false);
     assert_eq!(ran0.stats.rows_tessellated, 4);
-    assert_eq!(ran0.captures.len(), 4);
-    cache.stage(ran0.captures);
+    assert_eq!(ran0.kept.captured.len(), 4);
+    cache.stage(ran0.kept);
     cache.commit_frame();
 
     // Reusing while still disabled succeeds with zero bails and emits zero bounds.

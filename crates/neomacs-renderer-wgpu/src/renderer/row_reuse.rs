@@ -421,6 +421,7 @@ fn shift_subpixel_quad(mut verts: [CoverageGlyphVertex; 6], dy: f32) -> [Coverag
 pub(super) struct CachedRow {
     row_hash: u64,
     scale_bits: u32,
+    background_bits: BackgroundBits,
     origin_bits: (u32, u32),
     row_y_bits: u32,
     atlas_generation: u64,
@@ -446,16 +447,30 @@ pub(super) struct CachedRow {
 #[derive(Default)]
 pub(crate) struct RowReuseCache {
     rows: HashMap<RowKey, CachedRow>,
-    staged: Vec<(RowKey, CachedRow)>,
+    staged: KeptRows,
     tick: u64,
+}
+
+/// What one text pass leaves behind for the next frame.
+#[derive(Default)]
+pub(super) struct KeptRows {
+    /// Rows tessellated or moved in this pass.
+    pub(super) captured: Vec<(RowKey, CachedRow)>,
+    /// Cached rows spliced where they already were.
+    pub(super) unmoved: Vec<RowKey>,
+    /// Rows drawn in a way that must not be reused. An older picture of such
+    /// a row is stale: the next damage is relative to this frame.
+    pub(super) dropped: Vec<RowKey>,
 }
 
 /// Entries untouched for this many commits are pruned (closed windows/frames).
 const CACHE_STALE_TICKS: u64 = 600;
 
 impl RowReuseCache {
-    pub(super) fn stage(&mut self, captures: Vec<(RowKey, CachedRow)>) {
-        self.staged.extend(captures);
+    pub(super) fn stage(&mut self, kept: KeptRows) {
+        self.staged.captured.extend(kept.captured);
+        self.staged.unmoved.extend(kept.unmoved);
+        self.staged.dropped.extend(kept.dropped);
     }
 
     /// Commit this frame's staged rows; prune entries no frame has refreshed
@@ -463,7 +478,15 @@ impl RowReuseCache {
     pub(super) fn commit_frame(&mut self) {
         self.tick += 1;
         let tick = self.tick;
-        for (key, mut row) in self.staged.drain(..) {
+        for key in self.staged.dropped.drain(..) {
+            self.rows.remove(&key);
+        }
+        for key in self.staged.unmoved.drain(..) {
+            if let Some(row) = self.rows.get_mut(&key) {
+                row.tick = tick;
+            }
+        }
+        for (key, mut row) in self.staged.captured.drain(..) {
             row.tick = tick;
             self.rows.insert(key, row);
         }
@@ -504,6 +527,8 @@ pub(super) struct ReusePassCtx<'a> {
     /// bit-exact shifted splices.
     pub(super) scale_pow2: bool,
     pub(super) scale_factor: f32,
+    /// Glyph vertices carry the color that they are blended over.
+    pub(super) background_bits: BackgroundBits,
     pub(super) atlas_generation: u64,
     pub(super) font_bindings_identity: super::super::glyph_atlas::FrameFontBindingsIdentity,
     /// The active cursor's row, if any: vertices there carry the
@@ -597,6 +622,7 @@ fn classify(chunk: &RowChunk, ctx: &ReusePassCtx<'_>, cache: &RowReuseCache) -> 
     }
     if cached.row_hash != info.row_hash
         || cached.scale_bits != ctx.scale_bits
+        || cached.background_bits != ctx.background_bits
         || cached.atlas_generation != ctx.atlas_generation
         || cached.font_bindings_identity != ctx.font_bindings_identity
         || (ctx.collect_debug_bounds && !cached.has_debug_bounds)
@@ -629,9 +655,9 @@ pub(super) fn assemble_rows_with_reuse(
     ctx: &ReusePassCtx<'_>,
     cache: &RowReuseCache,
     tessellator: &mut dyn RowTessellator,
-) -> (RowStreams, Vec<(RowKey, CachedRow)>, RowReuseStats) {
+) -> (RowStreams, KeptRows, RowReuseStats) {
     let mut out = RowStreams::default();
-    let mut captures: Vec<(RowKey, CachedRow)> = Vec::new();
+    let mut kept = KeptRows::default();
     let mut stats = RowReuseStats::default();
     assemble_chunk_slice(
         chunks,
@@ -639,10 +665,10 @@ pub(super) fn assemble_rows_with_reuse(
         cache,
         tessellator,
         &mut out,
-        &mut captures,
+        &mut kept,
         &mut stats,
     );
-    (out, captures, stats)
+    (out, kept, stats)
 }
 
 /// Assemble a [`RowOrderPlan`] into flat text vertex streams plus exact
@@ -655,12 +681,12 @@ pub(super) fn assemble_row_order_with_reuse(
 ) -> (
     RowStreams,
     Vec<RowOrderDrawSegment>,
-    Vec<(RowKey, CachedRow)>,
+    KeptRows,
     RowReuseStats,
 ) {
     let mut out = RowStreams::default();
     let mut draw_segments = Vec::with_capacity(plan.segments.len());
-    let mut captures: Vec<(RowKey, CachedRow)> = Vec::new();
+    let mut kept = KeptRows::default();
     let mut stats = RowReuseStats::default();
 
     for segment in &plan.segments {
@@ -676,7 +702,7 @@ pub(super) fn assemble_row_order_with_reuse(
                     cache,
                     tessellator,
                     &mut out,
-                    &mut captures,
+                    &mut kept,
                     &mut stats,
                 );
                 let mask_range = mask_start..out.mask.len();
@@ -704,7 +730,7 @@ pub(super) fn assemble_row_order_with_reuse(
         }
     }
 
-    (out, draw_segments, captures, stats)
+    (out, draw_segments, kept, stats)
 }
 
 fn assemble_chunk_slice(
@@ -713,7 +739,7 @@ fn assemble_chunk_slice(
     cache: &RowReuseCache,
     tessellator: &mut dyn RowTessellator,
     out: &mut RowStreams,
-    captures: &mut Vec<(RowKey, CachedRow)>,
+    kept: &mut KeptRows,
     stats: &mut RowReuseStats,
 ) {
     for chunk in chunks {
@@ -746,14 +772,17 @@ fn assemble_chunk_slice(
                 } else {
                     stats.rows_reused_shifted += 1;
                 }
-                if ctx.allow_store {
+                if ctx.allow_store && dy == 0.0 {
+                    kept.unmoved.push(chunk.key);
+                } else if ctx.allow_store {
                     // Carry the row forward, rebased to its new position, so
                     // next frame can reuse it again.
-                    captures.push((
+                    kept.captured.push((
                         chunk.key,
                         CachedRow {
                             row_hash: cached.row_hash,
                             scale_bits: cached.scale_bits,
+                            background_bits: cached.background_bits,
                             origin_bits: cached.origin_bits,
                             row_y_bits: chunk.row_y.to_bits(),
                             atlas_generation: ctx.atlas_generation,
@@ -773,10 +802,9 @@ fn assemble_chunk_slice(
                 if bailed {
                     stats.reuse_bails += 1;
                 }
-                if let Some(capture) =
-                    capture_after_tessellation(chunk, ctx, tessellation, out, marks)
-                {
-                    captures.push(capture);
+                match capture_after_tessellation(chunk, ctx, tessellation, out, marks) {
+                    Some(capture) => kept.captured.push(capture),
+                    None => kept.dropped.push(chunk.key),
                 }
             }
         }
@@ -812,6 +840,7 @@ fn capture_after_tessellation(
         CachedRow {
             row_hash: info.row_hash,
             scale_bits: ctx.scale_bits,
+            background_bits: ctx.background_bits,
             origin_bits: origin,
             row_y_bits: chunk.row_y.to_bits(),
             atlas_generation: ctx.atlas_generation,
@@ -827,6 +856,21 @@ fn capture_after_tessellation(
 // ---------------------------------------------------------------------------
 // Frame-level helpers used by layer_text
 // ---------------------------------------------------------------------------
+
+/// A frame's background color and its opacity, compared bit by bit.
+pub(super) type BackgroundBits = [u32; 5];
+
+pub(super) fn background_bits(frame_glyphs: &FrameGlyphBuffer) -> BackgroundBits {
+    let color = frame_glyphs.background;
+    [
+        color.r,
+        color.g,
+        color.b,
+        color.a,
+        frame_glyphs.background_alpha,
+    ]
+    .map(f32::to_bits)
+}
 
 /// Window id → frame-absolute bounds origin bits.
 pub(super) fn window_origin_bits(frame_glyphs: &FrameGlyphBuffer) -> HashMap<i64, (u32, u32)> {

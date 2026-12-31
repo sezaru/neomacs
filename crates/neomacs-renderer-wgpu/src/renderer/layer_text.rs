@@ -247,8 +247,7 @@ impl WgpuRenderer {
             .map(|cursor| (cursor.window_id.get(), cursor.slot_id.row));
         // These effects mutate vertex colors/positions per frame; cached rows
         // would bake stale values in, so reuse and capture shut off entirely.
-        let global_effects_active = frame_glyphs.background_alpha != 1.0
-            || params.has_line_anims
+        let global_effects_active = params.has_line_anims
             || !self.fx.text_fade.active.is_empty()
             || !self.fx.mode_line_fade.active.is_empty();
         let mut invalidated_rows = plan
@@ -286,6 +285,7 @@ impl WgpuRenderer {
             scale_bits: self.scale_factor.to_bits(),
             scale_pow2: row_reuse::scale_is_power_of_two(self.scale_factor),
             scale_factor: self.scale_factor,
+            background_bits: row_reuse::background_bits(frame_glyphs),
             atlas_generation: glyph_atlas.eviction_generation(),
             font_bindings_identity: glyph_atlas.frame_font_bindings_identity(),
             cursor_row,
@@ -297,7 +297,7 @@ impl WgpuRenderer {
         };
 
         let record_key_stats = super::stats::stats_enabled();
-        let (out, segments, captures, reuse_stats) = {
+        let (out, segments, kept, reuse_stats) = {
             let renderer: &WgpuRenderer = self;
             let cache = &renderer.row_reuse;
             let mut tessellator = LiveRowTessellator {
@@ -317,7 +317,7 @@ impl WgpuRenderer {
             row_reuse::assemble_row_order_with_reuse(&plan, &ctx, cache, &mut tessellator)
         };
 
-        self.row_reuse.stage(captures);
+        self.row_reuse.stage(kept);
         stats.rows_tessellated += reuse_stats.rows_tessellated;
         stats.rows_reused_verbatim += reuse_stats.rows_reused_verbatim;
         stats.rows_reused_shifted += reuse_stats.rows_reused_shifted;
