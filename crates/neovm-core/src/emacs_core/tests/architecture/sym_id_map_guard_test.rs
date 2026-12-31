@@ -520,13 +520,6 @@ const AUDITED_SYMID_MAPS: &[AuditedSymIdMap] = &[
     },
     AuditedSymIdMap {
         crate_dir: "neovm-value",
-        relative: "intern/mod.rs",
-        owner: "thread_local",
-        field: "INTERN_STR_CACHE",
-        policy: SymIdTablePolicy::CanonicalOnly,
-    },
-    AuditedSymIdMap {
-        crate_dir: "neovm-value",
         relative: "intern/reclaim.rs",
         owner: "CollectableSymbols",
         field: "births",

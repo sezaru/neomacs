@@ -23,8 +23,10 @@ fn successful_native_lookup_caches_the_immutable_canonical_spelling() {
     assert_eq!(lookup_interned(&query), Some(id));
     INTERN_STR_CACHE.with(|cache| {
         let cache = cache.borrow();
-        let (key, cached_id) = cache.get_key_value(query.as_str()).expect("positive cache");
-        assert_eq!(*cached_id, id);
+        let (key, cached_id) = cache
+            .get(&NativeCacheQuery::from(query.as_str()))
+            .expect("positive cache");
+        assert_eq!(cached_id, id);
         assert_eq!(key.as_ptr(), canonical.as_ptr());
     });
     drop(query);

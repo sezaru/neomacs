@@ -153,13 +153,7 @@ fn storage_bytes(registry: &SymbolRegistry) -> RetainedBytes {
             .saturating_mul(size_of::<(NameId, SymId)>()),
     ))
     .saturating_add(map_bytes(&registry.name_values))
-    .saturating_add(RetainedBytes::from(
-        registry
-            .names
-            .map
-            .capacity()
-            .saturating_mul(size_of::<(SymbolNameKey, NameId)>()),
-    ))
+    .saturating_add(RetainedBytes::from(registry.names.index.retained_bytes()))
     .saturating_add(RetainedBytes::from(
         registry
             .names
@@ -214,10 +208,10 @@ impl PreparedData {
                 if name_id == crate::symbol::SYMBOL_NAME_SENTINEL {
                     return Err(RegistrationError::Exhausted);
                 }
-                registry
-                    .names
-                    .map
-                    .try_reserve(1)
+                let names = &mut registry.names;
+                names
+                    .index
+                    .try_reserve(&names.strings, 1)
                     .map_err(|_| RegistrationError::Capacity)?;
                 (
                     name_id,
@@ -317,11 +311,12 @@ impl PreparedFreshCanonical<'_, '_> {
         let atom_bytes =
             RetainedBytes::from(data.atom.as_ref().map_or(0, |atom| atom.value.sbytes()));
         if let Some(atom) = data.atom {
-            let atom = atom.install(&mut registry.names.strings);
-            registry
-                .names
-                .map
-                .insert(SymbolNameKey(atom), data.metadata.name);
+            let atom = atom.install(&mut registry.names.strings).0;
+            let probe = NameProbe::new(atom.as_bytes(), SymbolNameCharacterCount::from(atom));
+            let names = &mut registry.names;
+            names
+                .index
+                .insert_new(&names.strings, &probe, data.metadata.name);
         }
         let pushed = registry.symbols.push_unpublished(
             data.metadata.name,
@@ -393,7 +388,7 @@ pub(crate) fn fresh_registry_facts_for_test(
         epoch: symbol_registry_epoch_value(),
         symbols: registry.symbols.len(),
         atoms: registry.names.strings.len(),
-        atom_names: registry.names.map.len(),
+        atom_names: registry.names.index.len(),
         canonical_names: registry.canonical.len(),
         name_values: registry.name_values.len(),
         heap_buckets: registry.name_value_roots.by_heap.len(),

@@ -386,9 +386,9 @@ fn runtime_intern_cache_borrows_canonical_name_storage() {
     INTERN_STR_CACHE.with(|cache| {
         let cache = cache.borrow();
         let (cached_name, cached_id) = cache
-            .get_key_value(input.as_str())
+            .get(&NativeCacheQuery::from(input.as_str()))
             .expect("intern should populate the thread-local string cache");
-        assert_eq!(*cached_id, id);
+        assert_eq!(cached_id, id);
         assert_eq!(cached_name.as_ptr(), canonical_name.as_ptr());
     });
 }
@@ -944,7 +944,7 @@ fn reader_name_templates_preserve_first_encoding_without_gc_roots() {
     let mb = LispString::from_utf8("reader-frozen-first-mb");
     let symbol = registry.intern_reader_name(mb, ReaderSymbolKind::Canonical);
     assert!(registry.resolve_name_template(symbol).is_multibyte());
-    assert!(!registry.resolve_lisp_string(symbol).is_multibyte());
+    assert!(registry.reader_name_atoms.is_empty());
     let ub = LispString::from_unibyte_slice(b"reader-frozen-first-mb");
     assert_eq!(
         registry.intern_reader_name(ub.clone(), ReaderSymbolKind::Canonical),
@@ -960,6 +960,42 @@ fn reader_name_templates_preserve_first_encoding_without_gc_roots() {
     assert!(roots.is_empty());
     assert!(registry.name_values.is_empty());
     assert!(registry.materialized_name_values.is_empty());
+}
+
+#[test]
+fn a_symbol_made_from_rust_text_is_unibyte_beside_a_multibyte_atom() {
+    let mut registry = SymbolRegistry::new();
+    let name = "rust-text-beside-reader-atom";
+    let read = registry.intern_reader_name(
+        LispString::from_utf8(name),
+        ReaderSymbolKind::Uninterned(SymbolLifetime::Permanent),
+    );
+    let made = [
+        registry.make_uninterned_symbol(name),
+        registry.make_uninterned_symbol_lisp_string(&LispString::from_utf8(name)),
+        registry.intern(name),
+    ];
+
+    assert!(registry.resolve_name_template(read).is_multibyte());
+    for symbol in made {
+        assert_eq!(registry.name_id(symbol), registry.name_id(read));
+        assert!(!registry.resolve_name_template(symbol).is_multibyte());
+    }
+}
+
+#[test]
+fn names_are_found_after_the_index_has_grown() {
+    let mut names = StringInterner::new();
+    let ids: Vec<NameId> = (0..5000)
+        .map(|n| names.intern(&format!("grown-{n}")))
+        .collect();
+
+    assert_eq!(names.len(), 5000);
+    for (n, id) in ids.into_iter().enumerate() {
+        assert_eq!(names.lookup(&format!("grown-{n}")), Some(id));
+        assert_eq!(names.intern(&format!("grown-{n}")), id);
+    }
+    assert_eq!(names.lookup("grown-5000"), None);
 }
 
 #[test]

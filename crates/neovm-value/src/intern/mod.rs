@@ -395,6 +395,7 @@ pub fn is_gnu_startup_uninterned_spelling(name: &str) -> bool {
         .is_ok()
 }
 mod canonical_index;
+mod name_index;
 #[cfg(feature = "test-support")]
 pub mod parallel;
 #[cfg(not(feature = "test-support"))]
@@ -414,6 +415,7 @@ pub use reclaim::{hold_symbol_registry_read_for_test, is_collectable_for_test};
 #[allow(dead_code)]
 // Staged P9.2/P9.3 shared intern-cache contract vocabulary tested by domain_tests.
 pub(crate) mod shared;
+mod spelling_cache;
 #[cfg(not(feature = "test-support"))]
 mod well_known;
 #[cfg(feature = "test-support")]
@@ -424,12 +426,14 @@ pub(crate) use well_known::NAMES as WELL_KNOWN_NAMES;
 pub use well_known::{FIRST_ID as FIRST_WELL_KNOWN_SYM_ID, WellKnown};
 
 use hashbrown::HashMap;
+use name_index::{NameIndex, NameProbe};
 use parking_lot::RwLock;
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use spelling_cache::SpellingCache;
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::BuildHasher;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -881,42 +885,12 @@ impl<'a> From<&'a LispString> for SymbolNameQuery<'a> {
     }
 }
 
-/// A key referring only to append-only, immutable NameAtomStorage.
-/// GNU `oblookup` compares character count and bytes, ignoring the MB flag
-/// (`lread.c:4945`). This is deliberately separate from LispString Eq/Hash.
-/// Threading: the referenced atom never moves or mutates; registry locking
-/// serializes publication and map changes. It carries no mutator-owned Value.
-#[derive(Clone, Copy, Debug)]
-struct SymbolNameKey(NameAtomRef);
-
-impl SymbolNameKey {
-    fn name(self) -> &'static LispString {
-        self.0.0
-    }
-}
-
-impl PartialEq for SymbolNameKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.name().schars() == other.name().schars()
-            && self.name().as_bytes() == other.name().as_bytes()
-    }
-}
-
-impl Eq for SymbolNameKey {}
-
-impl Hash for SymbolNameKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name().as_bytes().hash(state);
-        SymbolNameCharacterCount::from(self.name()).hash(state);
-    }
-}
-
 static_assertions::assert_impl_all!(SymbolNameCharacterCount: Send, Sync);
 
 /// Append-only string interner used only for symbol names.
 pub(crate) struct StringInterner {
     strings: NameAtomStorage,
-    map: HashMap<SymbolNameKey, NameId, FxBuildHasher>,
+    index: NameIndex,
 }
 
 static_assertions::assert_impl_all!(StringInterner: Send, Sync);
@@ -929,7 +903,7 @@ impl Default for StringInterner {
 
 /// Preserve the existing canonical atom storage for ordinary ASCII names.
 ///
-/// SymbolNameKey decides identity by SCHARS and bytes independently of this
+/// The name index decides identity by SCHARS and bytes independently of this
 /// storage choice. Fold only when the declared count equals the byte count:
 /// supplied shorthand counts may differ even for ASCII payloads. The actual
 /// Lisp-visible symbol-name object retains its original MB flag/properties.
@@ -949,33 +923,19 @@ impl StringInterner {
     pub fn new() -> Self {
         Self {
             strings: NameAtomStorage::new(),
-            map: HashMap::with_hasher(FxBuildHasher),
+            index: NameIndex::default(),
         }
     }
 
     fn reserve_additional_names(&mut self, additional: usize) {
         self.strings.reserve(additional);
-        self.map.reserve(additional);
-    }
-
-    #[inline]
-    fn hash_name_parts(&self, bytes: &[u8], chars: SymbolNameCharacterCount) -> u64 {
-        // Match SymbolNameKey::hash exactly for allocation-free raw queries.
-        let mut hasher = self.map.hasher().build_hasher();
-        bytes.hash(&mut hasher);
-        chars.hash(&mut hasher);
-        hasher.finish()
+        self.index.reserve(&self.strings, additional);
     }
 
     #[inline]
     fn lookup_name_parts(&self, bytes: &[u8], chars: SymbolNameCharacterCount) -> Option<NameId> {
-        let hash = self.hash_name_parts(bytes, chars);
-        self.map
-            .raw_entry()
-            .from_hash(hash, |candidate| {
-                candidate.name().schars() == chars.0 && candidate.name().as_bytes() == bytes
-            })
-            .map(|(_, id)| *id)
+        self.index
+            .find(&self.strings, &NameProbe::new(bytes, chars))
     }
 
     fn name_atom_from_str(s: &str) -> LispString {
@@ -992,8 +952,7 @@ impl StringInterner {
         if let Some(idx) = self.lookup_name_parts(s.as_bytes(), chars) {
             return idx;
         }
-        let atom = Self::name_atom_from_str(s);
-        self.intern_lisp_string(&atom)
+        self.push_new(Self::name_atom_from_str(s))
     }
 
     /// Intern a symbol-name atom from an exact Lisp string representation.
@@ -1002,62 +961,47 @@ impl StringInterner {
             return idx;
         }
         let normalized = Self::normalize_symbol_name_lisp_string(s);
-        let idx = NameId(self.strings.len() as u32);
+        self.push_new(normalized.into_owned())
+    }
+
+    /// Store NAME, which has no atom yet, as it is.
+    fn push_new(&mut self, name: LispString) -> NameId {
+        debug_assert_eq!(self.lookup_lisp_string(&name), None);
+        let probe = NameProbe::new(name.as_bytes(), SymbolNameCharacterCount::from(&name));
+        let id = NameId(self.strings.len() as u32);
         // Bit 31 (`symbol::SYMBOL_NAME_COLLECTABLE_BIT`) is reserved as the
         // collectable-uninterned cell tag on `LispSymbol::name`, with
         // `u32::MAX` (`SYMBOL_NAME_SENTINEL`) marking empty slots and
         // `u32::MAX - 1` (`SYMBOL_NAME_HEAP_ONLY_SENTINEL`) marking atom-free
         // `HeapOnly` collectable slots.
         debug_assert!(
-            idx.0 < crate::symbol::SYMBOL_NAME_COLLECTABLE_BIT,
+            id.0 < crate::symbol::SYMBOL_NAME_COLLECTABLE_BIT,
             "NameId space exhausted: a real symbol name collided with the \
              obarray collectable/sentinel tag bit (1 << 31)",
         );
-        let interned = self.strings.push(normalized.into_owned());
-        self.map.insert(SymbolNameKey(interned), idx);
-        idx
+        self.index.insert_new(&self.strings, &probe, id);
+        self.strings.push(name);
+        id
     }
 
-    /// Dump-table bulk intern: `name` was written by a valid interner, so it
-    /// is already normalized (debug-checked), and a mapped name's bytes stay
-    /// mapped for the process lifetime — so the general path's deep
-    /// `LispString::clone` (an allocation + byte copy per name, ~17k names at
-    /// startup) is replaced by a header-word [`LispString::borrowed_alias`].
-    /// Owned or interval-carrying names fall back to the general path.
+    /// Dump-table bulk intern. A mapped name's bytes stay mapped for the
+    /// process lifetime, so the atom borrows them; an owned name is copied.
     pub(crate) fn intern_dump_lisp_string(&mut self, name: &LispString) -> NameId {
-        debug_assert!(
-            matches!(
-                Self::normalize_symbol_name_lisp_string(name),
-                Cow::Borrowed(_)
-            ),
-            "dump symbol name arrived unnormalized"
-        );
-        let Some(alias) = name.borrowed_alias() else {
-            return self.intern_lisp_string(name);
-        };
-        let bytes = name.as_bytes();
-        let chars = SymbolNameCharacterCount::from(name);
-        // One hash per name: the probe and the insert share it. The lookup
-        // followed by `map.insert` hashed every new dump name twice -- 18K
-        // names per load.
-        let hash = self.hash_name_parts(bytes, chars);
-        match self.map.raw_entry_mut().from_hash(hash, |candidate| {
-            candidate.name().schars() == chars.0 && candidate.name().as_bytes() == bytes
-        }) {
-            hashbrown::hash_map::RawEntryMut::Occupied(entry) => *entry.get(),
-            hashbrown::hash_map::RawEntryMut::Vacant(entry) => {
-                let idx = NameId(self.strings.len() as u32);
-                debug_assert_ne!(
-                    idx,
-                    crate::symbol::SYMBOL_NAME_SENTINEL,
-                    "NameId space exhausted: a real symbol name collided with the \
-                     obarray empty-slot presence sentinel (u32::MAX)",
-                );
-                let interned = self.strings.push(alias);
-                entry.insert_hashed_nocheck(hash, SymbolNameKey(interned), idx);
-                idx
-            }
+        let probe = NameProbe::new(name.as_bytes(), SymbolNameCharacterCount::from(name));
+        if let Some(id) = self.index.find(&self.strings, &probe) {
+            return id;
         }
+        let id = NameId(self.strings.len() as u32);
+        debug_assert_ne!(
+            id,
+            crate::symbol::SYMBOL_NAME_SENTINEL,
+            "NameId space exhausted: a real symbol name collided with the \
+             obarray empty-slot presence sentinel (u32::MAX)",
+        );
+        self.index.insert_new(&self.strings, &probe, id);
+        self.strings
+            .push(name.borrowed_alias().unwrap_or_else(|| name.clone()));
+        id
     }
 
     /// Number of interned name ids allocated so far.
@@ -1661,7 +1605,8 @@ impl SymbolRegistry {
         if let Some(existing) = self.canonical.get(name) {
             return existing;
         }
-        self.alloc_symbol(name, true, NewSymbolName::AtomOnly)
+        let origin = self.plain_name_origin(name);
+        self.alloc_symbol(name, true, origin)
     }
 
     fn intern_lisp_string(&mut self, s: &LispString) -> SymId {
@@ -1669,17 +1614,20 @@ impl SymbolRegistry {
         if let Some(existing) = self.canonical.get(name) {
             return existing;
         }
-        self.alloc_symbol(name, true, NewSymbolName::AtomOnly)
+        let origin = self.plain_name_origin(name);
+        self.alloc_symbol(name, true, origin)
     }
 
     fn make_uninterned_symbol(&mut self, s: &str) -> SymId {
         let name = self.names.intern(s);
-        self.alloc_symbol(name, false, NewSymbolName::AtomOnly)
+        let origin = self.plain_name_origin(name);
+        self.alloc_symbol(name, false, origin)
     }
 
     fn make_uninterned_symbol_lisp_string(&mut self, s: &LispString) -> SymId {
         let name = self.names.intern_lisp_string(s);
-        self.alloc_symbol(name, false, NewSymbolName::AtomOnly)
+        let origin = self.plain_name_origin(name);
+        self.alloc_symbol(name, false, origin)
     }
 
     /// GNU `Fintern` on a Lisp string: return the canonical symbol of that
@@ -1727,8 +1675,19 @@ impl SymbolRegistry {
         )
     }
 
+    /// The name of a symbol that is not made from Lisp text: unibyte when it is
+    /// ASCII, whichever spelling the atom was made from.
+    fn plain_name_origin(&mut self, name: NameId) -> NewSymbolName {
+        match normalize_symbol_name_lisp_string(self.names.resolve_lisp_string(name)) {
+            Cow::Borrowed(_) => NewSymbolName::AtomOnly,
+            Cow::Owned(unibyte) => {
+                NewSymbolName::ReaderAtom(self.reader_name_storage.push(unibyte))
+            }
+        }
+    }
+
     /// A reader token has no pre-existing Lisp string identity to retain.
-    /// Freeze only a representation that the identity atom would normalize;
+    /// Freeze only a representation that differs from the identity atom's;
     /// the existing per-heap materializer supplies its first observable object.
     fn reader_name_origin(&mut self, name: LispString, identity: NameId) -> NewSymbolName {
         assert!(
@@ -1771,10 +1730,22 @@ impl SymbolRegistry {
     }
 
     fn intern_reader_name(&mut self, name: LispString, kind: ReaderSymbolKind) -> SymId {
-        let identity = self.names.intern_lisp_string(&name);
         let (canonical, lifetime) = match kind {
             ReaderSymbolKind::Canonical => (true, SymbolLifetime::Permanent),
             ReaderSymbolKind::Uninterned(lifetime) => (false, lifetime),
+        };
+        let Some(identity) = self.names.lookup_lisp_string(&name) else {
+            assert!(
+                !name.has_intervals(),
+                "reader symbol names carry no properties"
+            );
+            let identity = self.names.push_new(name);
+            return self.alloc_symbol_with_lifetime(
+                identity,
+                canonical,
+                NewSymbolName::AtomOnly,
+                lifetime,
+            );
         };
         if canonical && let Some(existing) = self.canonical.get(identity) {
             return existing;
@@ -2033,13 +2004,7 @@ impl SymbolRegistry {
         self.symbols.reserve(symbol_names.len());
         let mut name_remap = Vec::with_capacity(names.len());
         for name in names {
-            name_remap.push(
-                if name.is_multibyte() && name.is_ascii() && name.schars() == name.sbytes() {
-                    self.names.intern_lisp_string(name)
-                } else {
-                    self.names.intern_dump_lisp_string(name)
-                },
-            );
+            name_remap.push(self.names.intern_dump_lisp_string(name));
         }
 
         let derived_flags;
@@ -3153,8 +3118,7 @@ thread_local! {
     // Cell, not RefCell: read on EVERY cached symbol query (epoch check),
     // and a u64 needs no borrow flag.
     static THREAD_CACHE_EPOCH: Cell<u64> = const { Cell::new(0) };
-    static INTERN_STR_CACHE: RefCell<HashMap<&'static str, SymId, FxBuildHasher>> =
-        RefCell::new(HashMap::with_hasher(FxBuildHasher));
+    static INTERN_STR_CACHE: RefCell<SpellingCache> = const { RefCell::new(SpellingCache::new()) };
     static SYMBOL_CACHE: RefCell<Vec<SymbolCacheEntry>> = const { RefCell::new(Vec::new()) };
     static NAME_CANONICAL_SYMBOL_CACHE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
@@ -3278,9 +3242,8 @@ fn symbol_cache_target(span: usize) -> usize {
 /// The `NameId`-indexed `NAME_CANONICAL_SYMBOL_CACHE` is not reserved: the
 /// measured many-threads jobs never touch it (its length stayed zero while its
 /// full name span would have been allocated per worker), so its first use
-/// grows it lazily. The sparse name-keyed `INTERN_STR_CACHE` is likewise left
-/// to its lazy growth: its size follows the distinct spellings an owner
-/// interns, not the `SymId` span.
+/// grows it lazily. `INTERN_STR_CACHE` has one size and is
+/// allocated by its first entry.
 #[doc(hidden)]
 pub fn prepare_thread_symbol_caches() {
     let symbol_span = global_symbol_registry().read().symbol_span();
@@ -3321,13 +3284,7 @@ impl<'a> From<&'a str> for NativeCacheQuery<'a> {
 #[inline(always)]
 fn thread_local_interned_str(s: &str) -> Option<SymId> {
     let query = NativeCacheQuery::from(s);
-    match INTERN_STR_CACHE.try_with(|cache| {
-        cache
-            .borrow()
-            .raw_entry()
-            .from_hash(query.hash, |candidate| *candidate == query.name)
-            .map(|(_, id)| *id)
-    }) {
+    match INTERN_STR_CACHE.try_with(|cache| cache.borrow().get(&query).map(|(_, id)| id)) {
         Ok(sym_id) => sym_id,
         Err(error) => panic_intern_str_cache_access(error),
     }
