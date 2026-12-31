@@ -55,14 +55,14 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
         // Vectors: use elements directly — integers are already emacs event codes,
         // symbols are already event symbols.
         ValueKind::Veclike(VecLikeType::Vector) => {
-            let items = value.as_vector_data().unwrap().clone();
+            let items = value.as_vector_data().unwrap();
             let mut events = Vec::with_capacity(items.len());
-            for item in &items {
-                match symbol_mode.unwrap(*item).kind() {
+            for item in items.iter() {
+                match symbol_mode.unwrap(item).kind() {
                     // Integer event codes (character + modifier bits)
-                    ValueKind::Fixnum(_) => events.push(*item),
+                    ValueKind::Fixnum(_) => events.push(item),
                     // Symbol events (function keys, remap, etc.)
-                    ValueKind::Symbol(_) => events.push(*item),
+                    ValueKind::Symbol(_) => events.push(item),
                     // nil and t can appear as events in vectors
                     ValueKind::Nil => events.push(Value::symbol("nil")),
                     ValueKind::T => events.push(Value::symbol("t")),
@@ -70,7 +70,7 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
                     // string events in vectors (e.g. `menu-bar-select-buffer' and
                     // `possibly_translate_key_sequence' returning `key' unchanged when
                     // `key-valid-p' returns nil, GNU bug#64927).
-                    ValueKind::String => events.push(*item),
+                    ValueKind::String => events.push(item),
                     // GNU only treats a cons vector element as a Lucid-style
                     // event type list when every element is an integer or a
                     // symbol.  Real mouse events are lists like
@@ -78,7 +78,7 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
                     // list; those remain parameterized events and key lookup
                     // matches on their car.
                     ValueKind::Cons => {
-                        if let Some(event) = convert_lucid_event_type_list(item, symbol_mode) {
+                        if let Some(event) = convert_lucid_event_type_list(&item, symbol_mode) {
                             // GNU `Fdefine_key` converts a Lucid event type list
                             // such as `(shift tab)` via `Fevent_convert_list`
                             // (src/keymap.c:1156-1157, 1264-1265).  That routine
@@ -90,7 +90,7 @@ pub fn expect_key_events(value: &Value, symbol_mode: SymbolMode) -> Result<Vec<V
                             // stored key matches GNU exactly.
                             events.push(event);
                         } else {
-                            events.push(*item);
+                            events.push(item);
                         }
                     }
                     _other => {

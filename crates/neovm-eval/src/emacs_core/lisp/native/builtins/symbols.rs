@@ -5264,6 +5264,17 @@ pub(crate) fn cache_event_symbol_properties_in_obarray(
     obarray: &mut Obarray,
     symbol: SymId,
 ) -> EvalResult {
+    // Like GNU `parse_modifiers` (`src/keyboard.c:7560-7562`), answer from the
+    // property once it is there.
+    static MASK: std::sync::OnceLock<SymId> = std::sync::OnceLock::new();
+    let mask_property = *MASK.get_or_init(|| intern("event-symbol-element-mask"));
+    if obarray
+        .get_property_id(symbol, mask_property)
+        .is_some_and(|mask| mask.is_cons())
+    {
+        return Ok(Value::NIL);
+    }
+
     // GNU creates every derived event symbol in `modify_event_symbol` /
     // `apply_modifiers` with `intern` (src/keyboard.c:7800-7830), so the
     // event heads a keymap or a Lisp caller observes are obarray members.
@@ -5292,7 +5303,7 @@ pub(crate) fn cache_event_symbol_properties_in_obarray(
     // GNU `parse_modifiers' caches both properties before returning
     // `event-symbol-elements' (`src/keyboard.c:7523-7578`).  Lisp
     // `event-basic-type' reads the latter directly.
-    obarray.put_property_id(symbol, intern("event-symbol-element-mask"), mask)?;
+    obarray.put_property_id(symbol, mask_property, mask)?;
     obarray.put_property_id(symbol, intern("event-symbol-elements"), elements)?;
 
     Ok(Value::NIL)

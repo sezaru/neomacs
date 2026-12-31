@@ -674,6 +674,12 @@ pub fn reorder_event_symbol_modifiers(value: Value, mode: SymbolMode) -> Value {
     let Some(name) = value.as_symbol_name(mode) else {
         return value;
     };
+    if !matches!(
+        name.as_bytes(),
+        [b'A' | b'C' | b'H' | b'M' | b'S' | b's', b'-', ..] | [b'd' | b't' | b'u', ..]
+    ) {
+        return value;
+    }
 
     let mut rest = name;
     let mut modifiers = 0;

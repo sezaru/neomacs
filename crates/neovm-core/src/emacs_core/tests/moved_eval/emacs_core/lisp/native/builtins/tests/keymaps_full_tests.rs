@@ -225,3 +225,35 @@ fn define_key_keeps_a_symbol_keymap_alive_while_parsing_the_key() {
         [r#"OK (cyc-command (keymap (3 keymap (98 . cyc-command))))"#]
     );
 }
+
+#[test]
+fn event_symbols_are_parsed_once_and_looked_up_in_any_modifier_order() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_all(
+        r#"(let ((map (make-sparse-keymap)))
+             (put 'M-early 'event-symbol-elements '(replaced))
+             (define-key map [M-early] 'early)
+             (define-key map [M-late] 'late)
+             (put 'M-late 'event-symbol-elements '(kept))
+             (list (lookup-key map [M-early]) (get 'M-early 'event-symbol-elements)
+                   (lookup-key map [M-late]) (get 'M-late 'event-symbol-elements)))
+           (let ((map (make-sparse-keymap)))
+             (define-key map [C-M-bar] 'x)
+             (define-key map [Apple] 'y)
+             (define-key map [down-mouse-9] 'z)
+             (define-key map [remap ignore] 'r)
+             (define-key map [s-S-C-q1] 'w)
+             (list (mapcar (lambda (key) (lookup-key map key))
+                           '([M-C-bar] [C-M-bar] [Apple] [down-mouse-9] [remap ignore]
+                             [S-s-C-q1] [C-s-S-q1]))
+                   (mapcar (lambda (event) (get event 'event-symbol-elements))
+                           '(C-M-bar M-C-bar Apple down-mouse-9 q1))))"#,
+    );
+    assert_eq!(
+        result,
+        [
+            "OK (early (early meta) late (kept))",
+            "OK ((x x y z r w w) ((bar meta control) (bar meta control) (Apple) (mouse-9 down) nil))",
+        ]
+    );
+}
