@@ -473,7 +473,22 @@ pub(super) fn chrome_height_pixels(
             WindowChromeLine::HeaderLine => snapshot.header_line_height,
             WindowChromeLine::TabLine => snapshot.tab_line_height,
         })
-        .filter(|height| *height > 0);
+        .filter(|height| *height > 0)
+        // GNU keeps `w->mode_line_height` and its siblings when a window
+        // changes its size, until a redisplay measures the line again.
+        .or_else(|| {
+            let shown = frame
+                .completed_presentation_geometry()?
+                .window(wid)?
+                .regions
+                .as_ref()?;
+            let rect = match line {
+                WindowChromeLine::ModeLine => shown.mode_line,
+                WindowChromeLine::HeaderLine => shown.header_line,
+                WindowChromeLine::TabLine => shown.tab_line,
+            }?;
+            Some(rect.height().get() as i64).filter(|height| *height > 0)
+        });
     Ok(measured.unwrap_or(frame.char_height.max(1.0) as i64))
 }
 

@@ -270,6 +270,42 @@ fn publish_selected_gui_window_regions(
         .expect("presented GUI geometry");
 }
 
+/// Expected: GNU Emacs 31.2, `window-mode-line-height` before and after a
+/// redisplay.
+#[test]
+fn chrome_heights_stay_as_shown_when_a_window_changes_its_size() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let buf = ev.edit.buffers.create_buffer("*scratch*");
+    ev.edit.buffers.set_current(buf);
+    let fid = ev.frame_manager_mut().create_frame("F1", 800, 600, buf);
+    ev.frame_manager_mut()
+        .get_mut(fid)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
+    publish_selected_gui_window_regions(
+        &mut ev,
+        fid,
+        1,
+        crate::window::PresentedWindowRegions {
+            outer: neomacs_display_protocol::types::Rect::new(0.0, 0.0, 800.0, 584.0),
+            text_body: neomacs_display_protocol::types::Rect::new(0.0, 0.0, 800.0, 557.0),
+            mode_line: Some(neomacs_display_protocol::types::Rect::new(
+                0.0, 557.0, 800.0, 27.0,
+            )),
+            ..Default::default()
+        },
+    );
+    let height = |ev: &mut Context| {
+        super::builtin_window_mode_line_height(ev, &[Value::NIL]).expect("mode line height")
+    };
+    assert_eq!(height(&mut ev), Value::fixnum(27));
+    let window = ev.frame_manager().get(fid).expect("frame").selected_window;
+    let frame = ev.frame_manager_mut().get_mut(fid).expect("frame");
+    let _ = frame.remove_redisplay_cache_entry(window);
+    assert_eq!(height(&mut ev), Value::fixnum(27));
+}
+
 #[test]
 fn active_minibuffer_window_tracks_live_minibuffer_state() {
     crate::test_utils::init_test_tracing();
