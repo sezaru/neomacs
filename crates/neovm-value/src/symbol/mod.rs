@@ -2689,7 +2689,7 @@ impl Obarray {
             }
             ValueCell::Plain(value) => {
                 if let Some(buf) = buf
-                    && let Some(binding) = buf.local_binding(id, false)
+                    && let Some(binding) = buf.unslotted_binding(id)
                 {
                     return binding.as_value();
                 }
@@ -2697,7 +2697,7 @@ impl Obarray {
             }
             ValueCell::Forwarded(fwd) => {
                 if let Some(buf) = buf
-                    && let Some(binding) = buf.local_binding(id, false)
+                    && let Some(binding) = buf.unslotted_binding(id)
                 {
                     return binding.as_value();
                 }
@@ -2772,7 +2772,7 @@ impl Obarray {
             }
             ValueCell::Plain(value) => {
                 if let Some(buf) = buf
-                    && let Some(binding) = buf.local_binding(current, false)
+                    && let Some(binding) = buf.unslotted_binding(current)
                 {
                     return binding.as_value();
                 }
@@ -2780,7 +2780,7 @@ impl Obarray {
             }
             ValueCell::Forwarded(fwd) => {
                 if let Some(buf) = buf
-                    && let Some(binding) = buf.local_binding(current, false)
+                    && let Some(binding) = buf.unslotted_binding(current)
                 {
                     return binding.as_value();
                 }

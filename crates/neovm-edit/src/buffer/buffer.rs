@@ -11230,6 +11230,15 @@ impl BufferLocalView for Buffer {
     }
 
     #[inline]
+    fn unslotted_binding(&self, id: SymId) -> Option<neovm_value::value::RuntimeBindingValue> {
+        debug_assert!(lookup_buffer_slot_by_sym_id(id).is_none());
+        if DedicatedBufferLocal::is_not_dedicated_fast(id) {
+            return None;
+        }
+        self.get_buffer_local_binding_by_sym_id_gated(id, false)
+    }
+
+    #[inline]
     fn local_binding_cell(&self, id: SymId) -> Option<Value> {
         self.local_variable_binding_cell(id)
     }

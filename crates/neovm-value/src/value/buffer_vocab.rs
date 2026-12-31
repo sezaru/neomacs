@@ -183,5 +183,11 @@ pub trait BufferLocalView {
         id: SymId,
         localized: bool,
     ) -> Option<crate::value::RuntimeBindingValue>;
+    /// [`Self::local_binding`] of an id that names no slot and is not
+    /// localized, which only a binding kept apart from both can have.
+    #[inline]
+    fn unslotted_binding(&self, id: SymId) -> Option<crate::value::RuntimeBindingValue> {
+        self.local_binding(id, false)
+    }
     fn local_binding_cell(&self, id: SymId) -> Option<Value>;
 }

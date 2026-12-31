@@ -8130,6 +8130,34 @@ fn message_log_is_trimmed_at_a_line_wherever_its_gap_is() {
 }
 
 #[test]
+fn buffer_undo_list_and_print_settings_are_read_in_their_buffer() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(progn
+                 (defvaralias 'vm-undo-alias 'buffer-undo-list)
+                 (let ((a (generate-new-buffer "vm-a")) (b (generate-new-buffer "vm-b")))
+                   (unwind-protect
+                       (progn
+                         (with-current-buffer a (insert "x"))
+                         (with-current-buffer b (setq vm-undo-alias t))
+                         (list (buffer-local-value 'buffer-undo-list a)
+                               (buffer-local-value 'vm-undo-alias a)
+                               (buffer-local-value 'vm-undo-alias b)
+                               (with-current-buffer b buffer-undo-list)
+                               (with-current-buffer b
+                                 (setq-local print-length 2)
+                                 (prin1 '(1 2 3) b)
+                                 (buffer-string))
+                               (prin1-to-string '(1 2 3))))
+                     (kill-buffer a)
+                     (kill-buffer b))))"#
+        ),
+        r#"OK (((1 . 2) (t . 0)) ((1 . 2) (t . 0)) t t "(1 2 ...)" "(1 2 3)")"#
+    );
+}
+
+#[test]
 fn overlay_put_on_attached_and_deleted_overlays() {
     crate::test_utils::init_test_tracing();
     assert_eq!(
