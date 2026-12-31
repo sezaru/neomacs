@@ -4707,7 +4707,7 @@ fn barf_bury_char_equal_cl_type_and_cancel_semantics() {
         ('1', '2', false),
         ('\u{c9}', '\u{e9}', true),
         ('\u{df}', '\u{1e9e}', true),
-        ('K', '\u{212a}', true),
+        ('K', '\u{212a}', false),
         ('\u{3a3}', '\u{3c2}', false),
     ] {
         let args = [Value::fixnum(left as i64), Value::fixnum(right as i64)];

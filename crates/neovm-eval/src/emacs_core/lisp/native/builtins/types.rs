@@ -577,18 +577,22 @@ pub fn builtin_char_equal_2(eval: &mut super::eval::Context, c1: Value, c2: Valu
         return Ok(Value::bool_val(false));
     }
     // GNU compares `downcase (i1) == downcase (i2)` using the current buffer's
-    // downcase table (`editfns.c:4440`). Consult a custom case table first, then
-    // fall through to the hardwired Unicode case-fold mapping.
+    // downcase table (`editfns.c:4440`). In a unibyte buffer a code from 128
+    // to 255 is a raw byte (`UNIBYTE_TO_CHAR`), not a Latin-1 letter.
+    let unibyte = eval
+        .edit
+        .buffers
+        .current_buffer()
+        .is_some_and(|buf| !buf.get_multibyte());
     let casetab =
         crate::emacs_core::eval::case_tables::case_table_override_for_current_buffer(eval)?;
-    if casetab.is_custom() {
-        let down_left = casetab
-            .map(neovm_text::emacs_core::casetab::CaseMap::Down, left)
-            .unwrap_or_else(|| downcase_char_code_emacs_compat(left));
-        let down_right = casetab
-            .map(neovm_text::emacs_core::casetab::CaseMap::Down, right)
-            .unwrap_or_else(|| downcase_char_code_emacs_compat(right));
-        return Ok(Value::bool_val(down_left == down_right));
-    }
-    Ok(Value::bool_val(chars_equal_folded(left, right)))
+    let downcase = |code: i64| {
+        if unibyte && (0x80..0x100).contains(&code) {
+            return neovm_value::emacs_char::byte8_to_char(code as u8) as i64;
+        }
+        casetab
+            .map(neovm_text::emacs_core::casetab::CaseMap::Down, code)
+            .unwrap_or_else(|| downcase_char_code_emacs_compat(code))
+    };
+    Ok(Value::bool_val(downcase(left) == downcase(right)))
 }

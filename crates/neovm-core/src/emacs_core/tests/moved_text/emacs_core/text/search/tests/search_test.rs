@@ -1744,3 +1744,23 @@ fn a_regexp_search_propertizes_only_what_it_reads() {
         "OK ((11 11 11 12 1) (1 1 1 2 nil) (11 11 11 12 1) (1 1 1 2 nil) (16 16 16 19 1) (6 6 6 9 nil) (nil 21 7 8 0) (nil 21 7 8 nil) (nil 21 7 8 1) (nil 21 7 8 nil) (14 14 14 17 1) (4 4 4 7 nil) (12 12 11 12 0) (nil 11 11 12 nil) (12 12 11 12 1) (nil 11 11 12 nil) (19 19 14 19 1) (nil 11 14 19 nil) (123 123 121 123 1) (nil 11 121 123 nil) (nil 11 7 8 1) (nil 11 7 8 nil) (17 17 14 17 1) (nil 11 14 17 nil))"
     );
 }
+
+#[test]
+fn char_equal_folds_through_the_downcase_table() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let result = eval
+        .eval_str(
+            "(progn
+               (setq case-fold-search t)
+               (let ((multibyte (mapcar #'(lambda (p) (char-equal (car p) (cdr p)))
+                                        '((?k . #x212a) (?s . #x17f) (#xdf . #x1e9e)
+                                          (#xc9 . #xe9) (?A . ?a) (#x3a3 . #x3c2)))))
+                 (set-buffer-multibyte nil)
+                 (format \"%S %S\" multibyte
+                         (mapcar #'(lambda (p) (char-equal (car p) (cdr p)))
+                                 '((#xc9 . #xe9) (?A . ?a) (#xe9 . #x3fffe9))))))",
+        )
+        .expect("char-equal");
+    assert_eq!(result.as_utf8_str(), Some("(nil nil t t t nil) (nil t t)"));
+}
