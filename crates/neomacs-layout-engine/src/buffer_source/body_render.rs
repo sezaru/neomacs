@@ -87,6 +87,7 @@ pub(crate) struct BufferSourceWalkSetupRequest {
     reserve_right_border_col: bool,
     reserve_right_special_col: bool,
     tab_width: i32,
+    line_spacing: f32,
     trailing_whitespace_enabled: bool,
     trailing_whitespace_bg: u32,
     image_scale_environment: ImageScaleEnvironment,
@@ -201,6 +202,7 @@ impl BufferSourceWalkSetupRequest {
             reserve_right_border_col,
             reserve_right_special_col,
             tab_width,
+            line_spacing: 0.0,
             trailing_whitespace_enabled,
             trailing_whitespace_bg,
             image_scale_environment: ImageScaleEnvironment::default(),
@@ -288,6 +290,7 @@ impl BufferSourceWalkSetupRequest {
             params.right_margin_width,
         )
         .with_image_scale_environment(params.image_scale_environment);
+        request.line_spacing = params.extra_line_spacing;
         request.source_extent = params.source_extent;
         request.growing_rows = params.measurement_pixels.is_some();
         request.initial_rows = geometry.display_text_rows;
@@ -301,7 +304,8 @@ impl BufferSourceWalkSetupRequest {
             self.metrics.row_height(),
             self.metrics.ascent(),
             self.measurement_mode,
-        );
+        )
+        .with_line_spacing(self.line_spacing);
 
         // GNU mini resizing measures through ZV before clipping the result, and
         // pixel-budget queries use `max_rows = height` as a 1px-row ceiling.

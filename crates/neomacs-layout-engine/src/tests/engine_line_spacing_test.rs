@@ -2476,3 +2476,65 @@ fn routed_row_keeps_tall_glyph_metrics_when_newline_returns_to_default_face() {
         glyph_height
     );
 }
+
+/// Emacs 31 puts the spacing below every row it draws: also below the rows of a
+/// line that wraps, of one that is cut off, and of a string.
+#[test]
+fn line_spacing_is_below_every_row_of_a_line_and_of_a_string() {
+    let long = "abcdefghij ".repeat(30);
+    let text = format!("one\n{long}\ntwo\nthree\nfour\n");
+    let last = text.chars().count();
+    let heights = |setup: &str| {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame(&text, 800, 600);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!(
+            "(progn (overlay-put (make-overlay {last} {last}) 'before-string \"x\ny\n\") {setup})"
+        ))
+        .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let FrameLayoutAttempt::Prepared(output) = engine.redisplay_frame_attempt(&mut eval, frame)
+        else {
+            panic!("the frame should prepare: {setup}");
+        };
+        let rows = &output
+            .window_matrices
+            .iter()
+            .find(|entry| entry.window_id.get() == window.0 as i64)
+            .unwrap()
+            .matrix
+            .rows;
+        rows.iter()
+            .filter(|row| {
+                row.role == neomacs_display_protocol::frame_glyphs::GlyphRowRole::Text
+                    && row.displays_text
+            })
+            .map(|row| row.height_px)
+            .collect::<Vec<_>>()
+    };
+    for wrap in [
+        "(setq truncate-lines nil word-wrap nil)",
+        "(setq truncate-lines nil word-wrap t)",
+        "(setq truncate-lines t)",
+    ] {
+        let plain = heights(wrap);
+        let row_height = plain[0];
+        assert!(
+            plain.iter().all(|&height| height == row_height),
+            "{plain:?}"
+        );
+        for (setting, spacing) in [
+            ("(setq line-spacing 4)", 4.0),
+            ("(setq line-spacing 0.5)", (row_height * 0.5).floor()),
+            ("(set-default 'line-spacing 3)", 3.0),
+            ("(modify-frame-parameters nil '((line-spacing . 5)))", 5.0),
+        ] {
+            let spaced = heights(&format!("{wrap} {setting}"));
+            assert_eq!(
+                spaced,
+                vec![row_height + spacing; plain.len()],
+                "{wrap} {setting}"
+            );
+        }
+    }
+}

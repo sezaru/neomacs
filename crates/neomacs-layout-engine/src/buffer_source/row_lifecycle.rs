@@ -1421,7 +1421,7 @@ impl<'a> BufferSourceHscrollSkipRenderContext<'a> {
                 line_break_transition,
                 next_row_start,
                 row_position,
-                0.0,
+                context.row_geometry_defaults.line_spacing(),
                 row_carryover.render_state(context.has_prefix),
                 progress.row_progress_mut().coordinates_mut().1,
             );
@@ -1787,7 +1787,7 @@ impl<'a> BufferSourceSelectiveDisplayTailRenderRequest<'a> {
             line_break_transition,
             LayoutCharPos0::new(progress.charpos()),
             row_position,
-            0.0,
+            context.row_geometry_defaults.line_spacing(),
             row_carryover.render_state(context.has_prefix),
             progress.row_progress_mut().coordinates_mut().1,
         );

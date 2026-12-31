@@ -156,7 +156,7 @@ fn current_display_row_metrics_advances_visual_wrap_without_line_spacing() {
             row_extra_y: 2.0,
             default_height: 16.0,
             default_ascent: 12.0,
-            kind: DisplayRowAdvanceKind::VisualWrap,
+            kind: DisplayRowAdvanceKind::VisualWrap { line_spacing: 0.0 },
         },
         DisplayRowMeasurementMode::ConcreteFont,
     );
@@ -218,6 +218,7 @@ fn display_row_geometry_cursor_advances_row_position_and_resets_metrics() {
             height: 16.0,
             ascent: 12.0,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            line_spacing: 0.0,
         },
         DisplayRowAdvanceKind::LineBreak { line_spacing: 4.0 },
     );
@@ -856,6 +857,7 @@ fn display_row_geometry_cursor_finishes_and_builds_next_display_text_row_begin()
             height: 16.0,
             ascent: 12.0,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            line_spacing: 0.0,
         },
         DisplayRowAdvanceKind::LineBreak { line_spacing: 4.0 },
         5,
@@ -921,6 +923,7 @@ fn finishing_a_row_boundary_advances_the_geometry_and_stamps_the_next_row_start(
             height: 16.0,
             ascent: 12.0,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            line_spacing: 0.0,
         },
         5,
         7,
@@ -968,6 +971,7 @@ fn display_row_geometry_transition_target_groups_truncation_transition_and_commi
                 height: 16.0,
                 ascent: 12.0,
                 measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+                line_spacing: 0.0,
             },
             5,
             7,
@@ -1024,6 +1028,7 @@ fn display_row_geometry_transition_target_line_break_constructor_sets_kind() {
                 height: 16.0,
                 ascent: 12.0,
                 measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+                line_spacing: 0.0,
             },
             5,
             7,
@@ -1070,6 +1075,7 @@ fn display_row_geometry_state_can_finish_boundary_without_row_y_recording() {
             height: 16.0,
             ascent: 12.0,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            line_spacing: 0.0,
         },
         5,
         7,
@@ -1096,6 +1102,7 @@ fn display_row_geometry_defaults_constructor_groups_row_baseline_metrics() {
             height: 16.0,
             ascent: 12.0,
             measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+            line_spacing: 0.0,
         }
     );
 }
@@ -1135,6 +1142,7 @@ fn a_boundary_target_constructor_encodes_its_advance_kind_and_the_next_row_start
         height: 16.0,
         ascent: 12.0,
         measurement_mode: DisplayRowMeasurementMode::ConcreteFont,
+        line_spacing: 0.0,
     };
 
     let mut line_break_y_positions = DisplayRowYPositions::with_first_row(8.0, 16.0);
@@ -1173,10 +1181,10 @@ fn a_boundary_target_constructor_encodes_its_advance_kind_and_the_next_row_start
     ));
     assert!(matches!(
         truncation.transition.kind,
-        DisplayRowAdvanceKind::Truncation
+        DisplayRowAdvanceKind::Truncation { line_spacing: 0.0 }
     ));
     assert!(matches!(
         visual_wrap.transition.kind,
-        DisplayRowAdvanceKind::VisualWrap
+        DisplayRowAdvanceKind::VisualWrap { line_spacing: 0.0 }
     ));
 }

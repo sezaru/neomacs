@@ -58,6 +58,18 @@ pub(crate) struct RowProgramGeometry {
 }
 
 impl RowProgramGeometry {
+    /// A row without a newline of its own has the `line-spacing` of the buffer.
+    fn add_inherited_line_spacing(
+        &self,
+        row: &mut GlyphRow,
+        measurement_mode: DisplayRowMeasurementMode,
+    ) {
+        if measurement_mode.uses_concrete_font_geometry() {
+            row.line_spacing_px = self.inherited_line_spacing;
+            row.height_px += self.inherited_line_spacing;
+        }
+    }
+
     fn right_edge(&self) -> f32 {
         self.text_origin.frame_x() + self.width
     }
@@ -1219,6 +1231,8 @@ impl RowProgram {
                         .span
                         .end
                         .clone();
+                    self.geometry
+                        .add_inherited_line_spacing(&mut row, measurement_mode);
                     crate::glyph_row_writer::normalize_external_row(&mut row);
                     rows.push(ComputedRow {
                         row,
@@ -1369,6 +1383,8 @@ impl RowProgram {
                 {
                     return Err(RowProgramError::Budget);
                 }
+                self.geometry
+                    .add_inherited_line_spacing(&mut row, measurement_mode);
                 crate::glyph_row_writer::normalize_external_row(&mut row);
                 completed_glyphs += row.glyphs.iter().map(Vec::len).sum::<usize>();
                 rows.push(ComputedRow {

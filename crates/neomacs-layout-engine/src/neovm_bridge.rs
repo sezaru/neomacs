@@ -3237,10 +3237,13 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
             .map(|(_, character)| character)
             .unwrap_or('|'),
         fill_column_indicator_fg: face_fg_pixel(face_table, FixedFace::FillColumnIndicator, 0),
-        extra_line_spacing: match buffer_local_value(buffer, LayoutVar::LineSpacing) {
-            Some(v) if v.is_fixnum() => v.as_fixnum().unwrap() as f32,
-            Some(v) if v.is_float() => v.xfloat() as f32,
-            _ => 0.0,
+        extra_line_spacing: if is_window_system {
+            crate::incremental_layout::extra_line_spacing_px(
+                effective_buffer_value(buffer, vars, LayoutVar::LineSpacing),
+                frame,
+            )
+        } else {
+            0.0
         },
         overline_margin,
         selective_display: buffer_selective_display(buffer),

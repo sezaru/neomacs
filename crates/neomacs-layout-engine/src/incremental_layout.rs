@@ -437,9 +437,9 @@ pub struct RetainedWindowKey {
     pub face_remapping_alist: neovm_core::window::DisplayVarFingerprint,
 }
 
-/// GNU `gui_set_line_spacing` (`src/frame.c:5516-5570`): convert a frame's
-/// `line-spacing` parameter into `f->extra_line_spacing` pixels.
-fn frame_extra_line_spacing_px(val: neovm_core::emacs_core::Value, base_line_height: i64) -> i64 {
+/// GNU `gui_set_line_spacing` (`src/frame.c:5516-5570`) and `init_iterator`:
+/// convert a `line-spacing` value into pixels.
+fn line_spacing_value_px(val: neovm_core::emacs_core::Value, base_line_height: i64) -> i64 {
     if val.is_nil() {
         return 0;
     }
@@ -473,6 +473,19 @@ fn frame_extra_line_spacing_px(val: neovm_core::emacs_core::Value, base_line_hei
         }
     }
     0
+}
+
+/// Pixels below every row of a buffer on a graphical frame: `line-spacing`,
+/// else the parameter of the frame.
+pub(crate) fn extra_line_spacing_px(
+    buffer_value: Option<neovm_core::emacs_core::Value>,
+    frame: &neovm_core::window::Frame,
+) -> f32 {
+    let value = buffer_value
+        .filter(|value| !value.is_nil())
+        .or_else(|| frame.known_parameter(neovm_core::window::FrameParam::LineSpacing));
+    let line_height = frame.char_height.round().max(1.0) as i64;
+    value.map_or(0, |value| line_spacing_value_px(value, line_height)) as f32
 }
 
 /// GNU `default_line_pixel_height` (`src/xdisp.c:1595-1624`):
@@ -520,7 +533,7 @@ pub(crate) fn default_line_pixel_height(
             .find_window_frame_id(window_id)
             .and_then(|fid| evaluator.frame_manager().get(fid))
             .and_then(|frame| frame.known_parameter(neovm_core::window::FrameParam::LineSpacing))
-            .map_or(0, |frame_val| frame_extra_line_spacing_px(frame_val, base))
+            .map_or(0, |frame_val| line_spacing_value_px(frame_val, base))
     };
     base.saturating_add(extra).max(1)
 }

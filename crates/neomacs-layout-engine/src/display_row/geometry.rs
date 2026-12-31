@@ -184,15 +184,16 @@ pub(crate) struct CurrentDisplayRowMetrics {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DisplayRowAdvanceKind {
     LineBreak { line_spacing: f32 },
-    Truncation,
-    VisualWrap,
+    Truncation { line_spacing: f32 },
+    VisualWrap { line_spacing: f32 },
 }
 
 impl DisplayRowAdvanceKind {
     fn line_spacing(self) -> ResolvedLineSpacing {
         match self {
-            Self::LineBreak { line_spacing } => ResolvedLineSpacing::from_pixels(line_spacing),
-            Self::Truncation | Self::VisualWrap => ResolvedLineSpacing::NONE,
+            Self::LineBreak { line_spacing }
+            | Self::Truncation { line_spacing }
+            | Self::VisualWrap { line_spacing } => ResolvedLineSpacing::from_pixels(line_spacing),
         }
     }
 }
@@ -223,6 +224,7 @@ pub(crate) struct DisplayRowGeometryDefaults {
     pub(crate) height: f32,
     pub(crate) ascent: f32,
     measurement_mode: DisplayRowMeasurementMode,
+    line_spacing: f32,
 }
 
 impl DisplayRowGeometryDefaults {
@@ -237,7 +239,19 @@ impl DisplayRowGeometryDefaults {
             height,
             ascent,
             measurement_mode,
+            line_spacing: 0.0,
         }
+    }
+
+    /// The `line-spacing` of the buffer, which every row gets that has no
+    /// newline with a value of its own.
+    pub(crate) fn with_line_spacing(mut self, line_spacing: f32) -> Self {
+        self.line_spacing = line_spacing;
+        self
+    }
+
+    pub(crate) fn line_spacing(self) -> f32 {
+        self.line_spacing
     }
 
     pub(crate) fn initial_state(self) -> DisplayRowGeometryState {
@@ -573,7 +587,9 @@ impl<'a> DisplayRowGeometryTransitionTarget<'a> {
     ) -> Self {
         Self::new(
             defaults,
-            DisplayRowAdvanceKind::Truncation,
+            DisplayRowAdvanceKind::Truncation {
+                line_spacing: defaults.line_spacing,
+            },
             row_base,
             col,
             x,
@@ -590,7 +606,9 @@ impl<'a> DisplayRowGeometryTransitionTarget<'a> {
     ) -> Self {
         Self::new(
             defaults,
-            DisplayRowAdvanceKind::VisualWrap,
+            DisplayRowAdvanceKind::VisualWrap {
+                line_spacing: defaults.line_spacing,
+            },
             row_base,
             col,
             x,

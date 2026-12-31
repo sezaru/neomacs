@@ -100,7 +100,7 @@ fn lazy_sync_conditional_overlay_string_preserves_real_callback_and_full_output(
 #[test]
 fn failed_sync_allowed_keeps_eager_source_reads_and_complete_frame() {
     let text = source();
-    let forms = ["(setq line-spacing 2)", "(insert \"x\")"];
+    let forms = ["(setq show-trailing-whitespace t)", "(insert \"x\")"];
     let off = observed(
         false,
         false,
@@ -122,7 +122,7 @@ fn failed_sync_allowed_keeps_eager_source_reads_and_complete_frame() {
     assert_eq!(on.0, off.0);
     assert_eq!(
         on.3, off.3,
-        "a line-spacing refusal must retain eager proof orchestration"
+        "a trailing-whitespace refusal must retain eager proof orchestration"
     );
     assert_eq!(on.3.lazy_entries, 0);
     assert_eq!(on.3.sync_admissions, 0);

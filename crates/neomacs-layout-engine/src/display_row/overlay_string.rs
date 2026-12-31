@@ -212,6 +212,7 @@ pub(crate) struct OverlayStringRenderRowContext<'a> {
     pub(crate) append_surface: &'a DisplayRowAppendSurface,
     pub(crate) metrics: DisplayRowFallbackMetrics,
     text_y: f32,
+    line_spacing: f32,
     pub(crate) row_base: usize,
     pub(crate) max_rows: usize,
     row_visibility_limit: Option<DisplayRowVisibilityLimit>,
@@ -230,11 +231,17 @@ impl<'a> OverlayStringRenderRowContext<'a> {
             append_surface,
             metrics,
             text_y,
+            line_spacing: 0.0,
             row_base,
             max_rows,
             row_visibility_limit: None,
             row_transitions: OverlayStringRowTransitions::Allow,
         }
+    }
+
+    fn with_line_spacing(mut self, line_spacing: f32) -> Self {
+        self.line_spacing = line_spacing;
+        self
     }
 
     fn with_row_visibility_limit(
@@ -264,6 +271,7 @@ impl<'a> OverlayStringRenderRowContext<'a> {
             self.metrics.ascent(),
             measurement_mode,
         )
+        .with_line_spacing(self.line_spacing)
     }
 
     pub(crate) fn row_limit(self) -> DisplayRowLimit {
@@ -456,6 +464,7 @@ pub(crate) struct BufferOverlayStringTextRowRenderContext<'a> {
     append_surface: &'a DisplayRowAppendSurface,
     metrics: DisplayRowFallbackMetrics,
     text_y: f32,
+    line_spacing: f32,
     row_base: usize,
     max_rows: usize,
     row_visibility_limit: Option<DisplayRowVisibilityLimit>,
@@ -479,12 +488,18 @@ impl<'a> BufferOverlayStringTextRowRenderContext<'a> {
             append_surface,
             metrics,
             text_y,
+            line_spacing: 0.0,
             row_base,
             max_rows,
             row_visibility_limit: None,
             continuation_row_prelude: None,
             row_transitions: OverlayStringRowTransitions::Allow,
         }
+    }
+
+    pub(crate) fn with_line_spacing(mut self, line_spacing: f32) -> Self {
+        self.line_spacing = line_spacing;
+        self
     }
 
     pub(crate) fn with_row_visibility_limit(
@@ -535,6 +550,7 @@ impl<'a> BufferOverlayStringTextRowRenderContext<'a> {
             self.row_base,
             self.max_rows,
         )
+        .with_line_spacing(self.line_spacing)
         .with_row_visibility_limit(self.row_visibility_limit)
         .with_row_transitions(self.row_transitions)
     }
@@ -825,7 +841,7 @@ impl<'a> OverlayStringRowBreakRenderContext<'a> {
             self.row_context.row_base,
             0,
             content_x,
-            0.0,
+            self.row_context.line_spacing,
             DisplayRowYRecording::None,
             self.row_context.max_rows,
         )
