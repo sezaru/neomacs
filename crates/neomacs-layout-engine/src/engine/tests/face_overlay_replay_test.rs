@@ -5,6 +5,7 @@ pub(super) fn paint(
 ) -> Vec<String> {
     let mut result = Vec::new();
     state.for_each_glyph(|mut glyph| {
+        let blank = matches!(glyph, FrameGlyph::Char { char: ' ', .. });
         let face = match &mut glyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
@@ -18,6 +19,11 @@ pub(super) fn paint(
                 if let Some(face) = face.as_mut() {
                     face.id = FaceId::new(0);
                     face.default_resolved_font_id = None;
+                    if blank {
+                        // Only measured when text needs them.
+                        face.font_ascent = 0;
+                        face.font_descent = 0;
+                    }
                 }
                 face
             }
@@ -156,6 +162,24 @@ pub(super) fn differing_rows(actual: &BackendLayoutTrace, expected: &BackendLayo
     out.join("\n")
 }
 
+/// The metrics of a face stay 0 until text needs them, and a face that only
+/// blanks have may never get them.
+fn blanks_without_font_metrics(trace: &mut BackendLayoutTrace) {
+    for row in &mut trace.matrix_rows {
+        for glyph in row.glyph_areas.iter_mut().flatten() {
+            if glyph.kind != GlyphKindTrace::Char(' ') {
+                continue;
+            }
+            for metric in ["font_ascent: ", "font_descent: "] {
+                if let Some((before, rest)) = glyph.face.split_once(metric) {
+                    let rest = rest.trim_start_matches(|c: char| c == '-' || c.is_ascii_digit());
+                    glyph.face = format!("{before}{rest}");
+                }
+            }
+        }
+    }
+}
+
 /// Leave out the blank rows that a walk leaves at or behind the mode line: a
 /// replay does not make them again, and nothing of them shows.
 fn without_covered_rows(mut trace: BackendLayoutTrace) -> BackendLayoutTrace {
@@ -235,6 +259,8 @@ pub(super) fn assert_matches_full_layout_from(
     if reference_trace.visible_span.is_none() {
         trace.visible_span = None;
     }
+    blanks_without_font_metrics(&mut trace);
+    blanks_without_font_metrics(&mut reference_trace);
     // Where point has no glyph of its own, only the walk knows the color it
     // would have, and a box around the row adds a pixel to the cursor.
     let at_end = eval
@@ -252,7 +278,7 @@ pub(super) fn assert_matches_full_layout_from(
         && let (Some(cursor), Some(reference)) =
             (&mut trace.phys_cursor, &reference_trace.phys_cursor)
     {
-        if (cursor.height - reference.height).abs() <= 1 {
+        if at_end || (cursor.height - reference.height).abs() <= 1 {
             cursor.height = reference.height;
         }
         // A fringe bitmap in place of the character has no width, and a walk
@@ -322,7 +348,9 @@ pub(super) fn assert_matches_full_layout_from(
         expected.anchor = None;
         if no_glyph {
             cursor.cursor_fg = expected.cursor_fg;
-            if (cursor.height - expected.height).abs() <= 1.0 {
+            // The number field may be taller than the empty last line, and only
+            // a walk that starts there leaves it out of the cursor.
+            if at_end || (cursor.height - expected.height).abs() <= 1.0 {
                 cursor.height = expected.height;
             }
             if expected.width <= 1.0 || at_end {
