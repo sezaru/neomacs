@@ -1428,9 +1428,9 @@ fn write_print_output_to_target(
 fn write_print_bytes_to_target(
     ctx: &mut crate::emacs_core::eval::Context,
     target: Value,
-    bytes: &[u8],
+    bytes: Vec<u8>,
 ) -> Result<(), Flow> {
-    let ls = neovm_value::heap_types::LispString::from_emacs_bytes(bytes.to_vec());
+    let ls = neovm_value::heap_types::LispString::from_emacs_bytes(bytes);
     match target.kind() {
         ValueKind::T | ValueKind::Nil => {
             ctx.append_to_log_fragment(&ls);
@@ -1530,17 +1530,17 @@ impl PrintAccumulatorScope {
 
     /// GNU `print_finish`: insert `buffer[0..pos]` into TARGET (when it has a
     /// real buffer/marker identity), then run `unbind_to`'s recorded unwind
-    /// (the partial restore). Returns the inserted bytes -- the value
-    /// Fprin1_to_string reads back for its virtual destination.
+    /// (the partial restore). Without a TARGET, returns the bytes -- the
+    /// value Fprin1_to_string reads back for its virtual destination.
     pub(crate) fn finish(
         self,
         ctx: &mut crate::emacs_core::eval::Context,
         target: Option<Value>,
     ) -> Result<Vec<u8>, Flow> {
         // GNU inserts into the destination BEFORE unbind_to runs the unwind.
-        let pending = ctx.world_print().pending(self.active);
+        let mut pending = ctx.world_print().pending(self.active);
         if let Some(target) = target {
-            write_print_bytes_to_target(ctx, target, &pending)?;
+            write_print_bytes_to_target(ctx, target, std::mem::take(&mut pending))?;
         }
         // GNU print_finish's unbind_to(pc->specpdl_count, Qnil): runs the
         // PrintBufferUnwind entry pushed by prepare (partial restore).
@@ -1603,7 +1603,7 @@ fn write_print_bytes_from_ctx(
         ctx.set_noninteractive_need_newline(true);
         return Ok(());
     }
-    write_print_bytes_to_target(ctx, target, bytes)
+    write_print_bytes_to_target(ctx, target, bytes.to_vec())
 }
 
 fn write_terpri_output(eval: &mut super::eval::Context, target: Value) -> Result<(), Flow> {

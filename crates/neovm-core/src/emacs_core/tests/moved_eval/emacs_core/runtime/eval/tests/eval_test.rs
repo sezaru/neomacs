@@ -8130,6 +8130,25 @@ fn message_log_is_trimmed_at_a_line_wherever_its_gap_is() {
 }
 
 #[test]
+fn printing_into_a_buffer_and_at_a_marker() {
+    crate::test_utils::init_test_tracing();
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(with-temp-buffer
+                 (princ "aé" (current-buffer))
+                 (prin1 "b\"" (current-buffer))
+                 (let ((m (copy-marker 2)))
+                   (princ 12 m)
+                   (terpri m)
+                   (list (buffer-string) (marker-position m) (point)
+                         (prin1-to-string 'x\ y)
+                         (with-output-to-string (princ "") (princ 'a) (print "é")))))"#
+        ),
+        "OK (\"a12\né\\\"b\\\\\\\"\\\"\" 5 11 \"x\\\\ y\" \"a\n\\\"é\\\"\n\")"
+    );
+}
+
+#[test]
 fn buffer_undo_list_and_print_settings_are_read_in_their_buffer() {
     crate::test_utils::init_test_tracing();
     assert_eq!(

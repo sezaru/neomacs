@@ -506,15 +506,19 @@ impl WorldPrintAccess<'_> {
             .append(active, bytes);
     }
 
-    /// The bytes `print_finish` inserts: `buffer[0..pos_byte]`.
+    /// The bytes `print_finish` inserts, `buffer[0..pos_byte]`, with room for
+    /// the NUL that ends a string made of them.
     #[inline]
     pub(crate) fn pending(&self, active: super::print_buffer::PrintActive) -> Vec<u8> {
-        self.context
+        let bytes = self
+            .context
             .global_state()
             .print_state
             .buffer
-            .pending(active)
-            .to_vec()
+            .pending(active);
+        let mut pending = Vec::with_capacity(bytes.len() + 1);
+        pending.extend_from_slice(bytes);
+        pending
     }
 
     /// The number of bytes the accumulator currently holds (GNU
