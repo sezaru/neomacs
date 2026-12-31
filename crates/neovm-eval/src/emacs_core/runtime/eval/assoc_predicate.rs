@@ -81,7 +81,52 @@ pub(crate) struct ResolvedAssocPredicate {
     native: Option<CheckedNativeCallback>,
 }
 
+/// The predicate of one walk over a property list. The walk owns the roots of
+/// both function values.
+pub(crate) struct PlistPredicate {
+    designator: Value,
+    resolved: Option<ResolvedAssocPredicate>,
+    verified: bool,
+}
+
+impl PlistPredicate {
+    /// Whether KEY, a property of the list, is the property looked for.
+    #[inline]
+    pub(crate) fn matches(
+        &mut self,
+        ctx: &mut Context,
+        key: Value,
+        prop: Value,
+    ) -> Result<bool, Flow> {
+        let Some(resolved) = &self.resolved else {
+            return Ok(ctx.apply2(self.designator, key, prop)?.is_truthy());
+        };
+        if let Some(matches) = ctx.compare_without_call(resolved, &mut self.verified, key, prop) {
+            return Ok(matches);
+        }
+        self.verified = false;
+        Ok(ctx
+            .apply2_assoc_predicate(self.designator, resolved, key, prop)?
+            .is_truthy())
+    }
+}
+
 impl Context {
+    /// Prepare DESIGNATOR for a walk over a property list, in the caller's
+    /// root scope.
+    pub(crate) fn plist_predicate(&mut self, designator: Value) -> PlistPredicate {
+        let resolved = self.resolve_assoc_predicate(designator);
+        self.push_specpdl_root(designator);
+        if let Some(resolved) = &resolved {
+            self.push_specpdl_root(resolved.callable);
+        }
+        PlistPredicate {
+            designator,
+            resolved,
+            verified: false,
+        }
+    }
+
     /// Resolve a callable once without changing the original designator.
     /// GNU Fassoc's calln reads that designator's cell on every comparison:
     /// unlike sort, assoc must observe a callback redefining its TESTFN.

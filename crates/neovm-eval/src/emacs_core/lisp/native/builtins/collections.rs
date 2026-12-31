@@ -1713,11 +1713,10 @@ pub(crate) fn builtin_plist_get_with_ctx(
 
     let plist = args[0];
     let prop = args[1];
-    let predicate = args[2];
     let roots = eval.save_specpdl_roots();
     eval.push_specpdl_root(plist);
     eval.push_specpdl_root(prop);
-    eval.push_specpdl_root(predicate);
+    let mut predicate = eval.plist_predicate(args[2]);
 
     // The predicate can setcdr the plist mid-walk, unlinking the interior
     // cells this cursor still points at; root the moving cursor in one
@@ -1736,8 +1735,8 @@ pub(crate) fn builtin_plist_get_with_ctx(
                 if !cursor.cons_cdr().is_cons() {
                     break Ok(Value::NIL);
                 }
-                match eval.apply2(predicate, cursor.cons_car(), prop) {
-                    Ok(value) => {
+                match predicate.matches(eval, cursor.cons_car(), prop) {
+                    Ok(matches) => {
                         // GNU re-reads XCDR (tail) after the call: the
                         // predicate may have replaced the value cell. GNU
                         // dereferences a non-cons here; plist-get never
@@ -1746,7 +1745,7 @@ pub(crate) fn builtin_plist_get_with_ctx(
                         if !pair_cdr.is_cons() {
                             break Ok(Value::NIL);
                         }
-                        if value.is_truthy() {
+                        if matches {
                             break Ok(pair_cdr.cons_car());
                         }
                         cursor = pair_cdr.cons_cdr();
@@ -1797,12 +1796,11 @@ pub fn builtin_plist_put_with_ctx(eval: &mut super::eval::Context, args: &[Value
     let plist = args[0];
     let key = args[1];
     let new_val = args[2];
-    let predicate = args[3];
     let roots = eval.save_specpdl_roots();
     eval.push_specpdl_root(plist);
     eval.push_specpdl_root(key);
     eval.push_specpdl_root(new_val);
-    eval.push_specpdl_root(predicate);
+    let mut predicate = eval.plist_predicate(args[3]);
 
     // Root the moving cursor and the trailing prev cell across the
     // predicate calls (see plist_get above); prev is written back to on
@@ -1826,12 +1824,12 @@ pub fn builtin_plist_put_with_ctx(eval: &mut super::eval::Context, args: &[Value
                     ));
                 }
 
-                match eval.apply2(predicate, cursor.cons_car(), key) {
-                    Ok(value) => {
+                match predicate.matches(eval, cursor.cons_car(), key) {
+                    Ok(matches) => {
                         // GNU re-reads XCDR (tail) after the call: the
                         // predicate may have replaced the value cell.
                         let entry_rest = cursor.cons_cdr();
-                        if value.is_truthy() {
+                        if matches {
                             // Fsetcar (XCDR (tail), val) checks the cell.
                             if !entry_rest.is_cons() {
                                 break Err(signal(
@@ -1949,12 +1947,9 @@ fn builtin_plist_put_eq_swp(args: &[Value], symbols_with_pos_enabled: bool) -> E
 
 #[doc(hidden)]
 pub fn builtin_plist_member(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    let predicate = args
-        .get(2)
-        .and_then(|value| if value.is_nil() { None } else { Some(*value) });
-    if predicate.is_none() {
+    let Some(predicate) = args.get(2).copied().filter(|value| !value.is_nil()) else {
         return plist_member_eq_swp(args, eval.symbols_with_pos_enabled);
-    }
+    };
 
     expect_args_range("plist-member", args, 2, 3)?;
     let plist = args[0];
@@ -1964,9 +1959,7 @@ pub fn builtin_plist_member(eval: &mut super::eval::Context, args: &[Value]) -> 
     let roots = eval.save_specpdl_roots();
     eval.push_specpdl_root(plist);
     eval.push_specpdl_root(prop);
-    if let Some(p) = predicate {
-        eval.push_specpdl_root(p);
-    }
+    let mut predicate = eval.plist_predicate(predicate);
 
     // Root the moving cursor and the cycle tortoise across the predicate
     // calls (see plist_get).
@@ -1979,17 +1972,9 @@ pub fn builtin_plist_member(eval: &mut super::eval::Context, args: &[Value]) -> 
             ValueKind::Cons => {
                 eval.set_specpdl_root_slot(&cursor_slot, cursor);
                 eval.set_specpdl_root_slot(&tortoise_slot, cycle.tortoise());
-                let entry_key = cursor.cons_car();
-
-                let matches = if let Some(predicate) = &predicate {
-                    match eval.apply2(*predicate, entry_key, prop) {
-                        Ok(v) => v.is_truthy(),
-                        Err(e) => {
-                            break Err(e);
-                        }
-                    }
-                } else {
-                    eq_value(&entry_key, &prop)
+                let matches = match predicate.matches(eval, cursor.cons_car(), prop) {
+                    Ok(matches) => matches,
+                    Err(e) => break Err(e),
                 };
                 if matches {
                     break Ok(cursor);
