@@ -1786,8 +1786,7 @@ impl Drop for FrameFontScope<'_> {
 /// neovm-core, resolves faces, computes layout, and publishes immutable
 /// display snapshots for the render thread and TTY backend.
 pub struct LayoutEngine {
-    /// Reusable text buffer to avoid allocation per frame
-    text_buf: Vec<u8>,
+    window_text: crate::window_text::WindowText,
     /// Hit-test data being built for current frame
     /// Authoritative visible glyph geometry published back into core state.
     /// Presentation geometry paired with its live-publication domain.
@@ -3860,7 +3859,7 @@ impl LayoutEngine {
     /// `new_without_font_metrics()` to skip the scan.
     pub fn new() -> Self {
         let mut engine = Self {
-            text_buf: Vec::with_capacity(64 * 1024), // 64KB initial
+            window_text: crate::window_text::WindowText::new(),
             window_snapshots: Vec::new(),
             query_translation_proof:
                 crate::buffer_source::render_attempt::QueryTranslationProof::Inexact,
@@ -3987,7 +3986,7 @@ impl LayoutEngine {
     /// should use `new()` instead.
     pub fn new_without_font_metrics() -> Self {
         Self {
-            text_buf: Vec::with_capacity(64 * 1024),
+            window_text: crate::window_text::WindowText::new(),
             window_snapshots: Vec::new(),
             query_translation_proof:
                 crate::buffer_source::render_attempt::QueryTranslationProof::Inexact,
@@ -4378,6 +4377,7 @@ impl LayoutEngine {
             None,
             None,
         );
+        self.window_text.frame_done();
         self.retire_removed_frame_owners(evaluator);
         if evaluator.has_mode_line_display_flow() || evaluator.redisplay_hook_flow_pending() {
             self.last_frame_display_state = None;
@@ -13196,7 +13196,7 @@ impl LayoutEngine {
                 chrome_eval_mode,
                 saved_force_start_point,
             ),
-            &mut self.text_buf,
+            self.window_text.bytes_mut(),
             if is_continuation_snap {
                 0
             } else {
@@ -13206,6 +13206,7 @@ impl LayoutEngine {
             scroll_replay,
             &mut self.pass_records,
         );
+        self.window_text.window_done();
         // Even a walk that only led to another viewport used the structural
         // rule for the clause, so nothing it decided can stand.
         if display_when_scan_skipped

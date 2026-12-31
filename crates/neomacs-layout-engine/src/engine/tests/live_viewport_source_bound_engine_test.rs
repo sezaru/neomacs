@@ -884,7 +884,7 @@ fn short_truncated_lines_at_large_hscroll_stay_newline_bounded() {
         .expect("tty pixels at hscroll 100k");
     assert_eq!(viewport_read_retries_for_test(), 0);
     assert_eq!(
-        engine.text_buf.len(),
+        engine.window_text.len(),
         2_000,
         "40-byte truncated lines at hscroll=100k must stop at the 50th preserved newline (2,000 B), not copy 40 KB or scale with hscroll"
     );
@@ -933,9 +933,9 @@ fn gui_pixels_until_caps_read_via_production_viewport_char_horizon_and_retries_c
         .expect("gui pixels_until capped");
     assert_eq!(viewport_read_retries_for_test(), 0);
     assert_eq!(
-        engine.text_buf.len(),
+        engine.window_text.len(),
         440,
-        "production GUI PixelsUntil must cap text_buf via WindowCharsWithinStop (11 * 40 B = 440 B)"
+        "production GUI PixelsUntil must cap the window text via WindowCharsWithinStop (11 * 40 B = 440 B)"
     );
     assert_eq!(
         capped.end(),
@@ -1005,9 +1005,9 @@ fn gui_pixels_until_caps_read_via_production_viewport_char_horizon_and_retries_c
         .expect("gui pixels_until pre-start stop");
     assert_eq!(viewport_read_retries_for_test(), 0);
     assert_eq!(
-        engine.text_buf.len(),
+        engine.window_text.len(),
         80,
-        "pre-start stop_after must cap text_buf at 2 preserved newlines from window_start (80 B)"
+        "pre-start stop_after must cap the window text at 2 preserved newlines from window_start (80 B)"
     );
     assert_eq!(
         pre_start.end(),

@@ -71,7 +71,7 @@ fn truncated_position_target_stops_before_long_physical_tail() {
                     .unwrap();
                 assert_eq!(engine.query_row_coverage, QueryRowCoverage::TargetPrefix);
                 assert!(
-                    engine.text_buf.len() < 4_096,
+                    engine.window_text.len() < 4_096,
                     "acquisition must remain geometry bounded"
                 );
                 assert!(
@@ -128,7 +128,7 @@ fn truncated_multibyte_target_keeps_absolute_source_positions() {
         .into_geometry()
         .unwrap();
     assert_eq!(engine.query_row_coverage, QueryRowCoverage::TargetPrefix);
-    assert!(engine.text_buf.len() < 8_192);
+    assert!(engine.window_text.len() < 8_192);
     let target = geometry
         .point_for_buffer_pos(LispCharPos1::new(41))
         .unwrap();
@@ -158,7 +158,7 @@ fn truncated_target_edge_keeps_the_real_end_distinct() {
         let point = edge.point_for_buffer_pos(LispCharPos1::new(80)).unwrap();
         assert_eq!((point.col, point.row), (79, 0));
         assert_eq!(engine.query_row_coverage, QueryRowCoverage::TargetPrefix);
-        assert!(engine.text_buf.len() < 4_096);
+        assert!(engine.window_text.len() < 4_096);
         let after = engine
             .query_window_layout(
                 &mut eval,
