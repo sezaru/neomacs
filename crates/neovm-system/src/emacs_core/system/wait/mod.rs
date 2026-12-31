@@ -18,6 +18,7 @@ use super::process::{
 };
 use crate::emacs_core::timer::TimerContextExt;
 use neovm_eval::emacs_core::eval::GnuTimerTimestamp;
+use neovm_eval::emacs_core::eval::data::process_state::READ_OUTPUT_DELAY_INCREMENT_MS;
 use neovm_value::error::Flow;
 
 /// Upper bound on the zero-time MINIMUM drain that follows a live read.
@@ -31,6 +32,10 @@ use neovm_value::error::Flow;
 /// one-byte-read regression test builds.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) const MAX_MINIMUM_DRAIN_PASSES: usize = 4096;
+
+/// A wait for the output of any process goes on for this long after output
+/// (GNU `READ_OUTPUT_DELAY_INCREMENT`, src/process.c).
+const OUTPUT_QUIET: Duration = Duration::from_millis(READ_OUTPUT_DELAY_INCREMENT_MS);
 
 /// GNU's `status_notify` call *inside* `wait_reading_process_output`
 /// (src/process.c:5554 and :5854), as a capability that only this module can
@@ -283,6 +288,9 @@ enum ProcessWaitPolicy {
     None,
     ServiceAny,
     Any,
+    /// Output of any process, collected until none came for `OUTPUT_QUIET` or
+    /// the deadline is over.
+    AnyUntilQuiet,
     Target(ProcessId),
     TargetOnly(ProcessId),
     TlsHandshake(ProcessId),
@@ -300,7 +308,7 @@ impl ProcessWaitPolicy {
     fn target_process(self) -> Option<ProcessId> {
         match self {
             Self::Target(id) | Self::TargetOnly(id) | Self::TlsHandshake(id) => Some(id),
-            Self::None | Self::ServiceAny | Self::Any => None,
+            Self::None | Self::ServiceAny | Self::Any | Self::AnyUntilQuiet => None,
         }
     }
 
@@ -315,7 +323,7 @@ impl ProcessWaitPolicy {
 
     fn satisfied_by(self, outcome: WaitServiceOutcome) -> bool {
         match self {
-            Self::Any => outcome.has_any_process_activity(),
+            Self::Any | Self::AnyUntilQuiet => outcome.has_any_process_activity(),
             Self::Target(_) | Self::TargetOnly(_) => outcome.has_target_process_activity(),
             Self::TlsHandshake(_) => outcome.handshake_ready,
             Self::None | Self::ServiceAny => false,
@@ -709,7 +717,9 @@ impl WaitRequest {
         use neovm_eval::emacs_core::eval::{ProcessSelectInterest, WaiterInterest};
         let processes = match self.processes {
             ProcessWaitPolicy::None => ProcessSelectInterest::None,
-            ProcessWaitPolicy::ServiceAny | ProcessWaitPolicy::Any => ProcessSelectInterest::Any,
+            ProcessWaitPolicy::ServiceAny
+            | ProcessWaitPolicy::Any
+            | ProcessWaitPolicy::AnyUntilQuiet => ProcessSelectInterest::Any,
             ProcessWaitPolicy::Target(id) | ProcessWaitPolicy::TlsHandshake(id) => {
                 ProcessSelectInterest::Target {
                     target: id,
@@ -741,6 +751,7 @@ impl WaitRequest {
             }
             ProcessWaitPolicy::ServiceAny
             | ProcessWaitPolicy::Any
+            | ProcessWaitPolicy::AnyUntilQuiet
             | ProcessWaitPolicy::Target(_)
             | ProcessWaitPolicy::TlsHandshake(_) => {
                 super::process::types::ResumedSelectProcessMask::Claimed
@@ -776,9 +787,9 @@ impl WaitRequest {
     fn process_output_service_request(self) -> ProcessOutputServiceRequest {
         match self.processes {
             ProcessWaitPolicy::None => ProcessOutputServiceRequest::none(),
-            ProcessWaitPolicy::ServiceAny | ProcessWaitPolicy::Any => {
-                ProcessOutputServiceRequest::any(None)
-            }
+            ProcessWaitPolicy::ServiceAny
+            | ProcessWaitPolicy::Any
+            | ProcessWaitPolicy::AnyUntilQuiet => ProcessOutputServiceRequest::any(None),
             ProcessWaitPolicy::Target(target) | ProcessWaitPolicy::TlsHandshake(target) => {
                 ProcessOutputServiceRequest::any(Some(target))
             }
@@ -926,7 +937,23 @@ impl WaitRequest {
         completion: WaitCompletion,
         outcome: WaitServiceOutcome,
     ) -> bool {
-        completion == WaitCompletion::ProcessActivity && outcome.has_any_process_activity()
+        completion == WaitCompletion::ProcessActivity
+            && outcome.has_any_process_activity()
+            && !self.collects_after(completion)
+    }
+
+    /// A wait without a process to wait for that may take time collects what
+    /// comes in short succession. A poll only takes what is there.
+    fn until_quiet(mut self) -> Self {
+        if self.processes == ProcessWaitPolicy::Any && self.deadline != WaitDeadline::Poll {
+            self.processes = ProcessWaitPolicy::AnyUntilQuiet;
+        }
+        self
+    }
+
+    fn collects_after(self, completion: WaitCompletion) -> bool {
+        completion == WaitCompletion::ProcessActivity
+            && self.processes == ProcessWaitPolicy::AnyUntilQuiet
     }
 }
 
@@ -1311,6 +1338,20 @@ impl WaitTimeoutChoice {
 
         self.shortened_by_timer || !self.finite_deadline_timeout || activity.has_external_activity()
     }
+
+    /// End the block after LIMIT at the latest. The wait ends with it, so
+    /// timers that become ripe at that moment don't run in this wait.
+    fn bounded_by(self, limit: Duration) -> Self {
+        if limit < self.duration {
+            Self {
+                duration: limit,
+                finite_deadline_timeout: true,
+                shortened_by_timer: false,
+            }
+        } else {
+            self
+        }
+    }
 }
 
 /// How the wait loop blocks for one iteration.
@@ -1393,6 +1434,13 @@ pub trait WaitContextExt {
     -> Result<WaitCompletion, Flow>;
 
     fn wait_for_process_output(
+        &mut self,
+        request: ProcessOutputWaitRequest,
+    ) -> Result<ProcessOutputWaitOutcome, Flow>;
+
+    /// `wait_for_process_output` as `accept-process-output` needs it: without a
+    /// process, what comes in short succession is taken in one wait.
+    fn collect_process_output(
         &mut self,
         request: ProcessOutputWaitRequest,
     ) -> Result<ProcessOutputWaitOutcome, Flow>;
@@ -1546,6 +1594,15 @@ fn record_notify_and_redisplay_status_changes(
         context.redisplay()?;
     }
     Ok(notified)
+}
+
+/// The deadline is over; a wait that has collected output reports the output.
+fn completion_at_deadline(quiet_at: Option<Instant>) -> WaitCompletion {
+    if quiet_at.is_some() {
+        WaitCompletion::ProcessActivity
+    } else {
+        WaitCompletion::DeadlineElapsed
+    }
 }
 
 impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
@@ -1780,6 +1837,16 @@ impl WaitContextExt for neovm_eval::emacs_core::eval::Context {
     ) -> Result<ProcessOutputWaitOutcome, Flow> {
         self.wait_reading_process_output(WaitRequest::accept_process_output_request(request))
             .map(ProcessOutputWaitOutcome::from_completion)
+    }
+
+    fn collect_process_output(
+        &mut self,
+        request: ProcessOutputWaitRequest,
+    ) -> Result<ProcessOutputWaitOutcome, Flow> {
+        self.wait_reading_process_output(
+            WaitRequest::accept_process_output_request(request).until_quiet(),
+        )
+        .map(ProcessOutputWaitOutcome::from_completion)
     }
 
     #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -2613,6 +2680,11 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
             && request.needs_minimum_process_drain_before_completion(completion, *outcome)
         {
             for _ in 0..MAX_MINIMUM_DRAIN_PASSES {
+                // GNU drains past the deadline only for the process it waits
+                // for. A filter slower than its producer never sees an end.
+                if request.target_process().is_none() && request.deadline_elapsed(Instant::now()) {
+                    break;
+                }
                 let drained = self.service_minimum_process_drain(request)?;
                 if drained.target_drain == WaitTargetDrain::Finished {
                     outcome.target_drain = WaitTargetDrain::Finished;
@@ -2732,10 +2804,14 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
             self.processes_mut()
                 .clear_adaptive_read_skips(&zero_poll_skips);
         }
+        let mut quiet_at = None;
         if let Some(completion) =
             self.complete_wait_after_required_minimum_drain(&request, &mut outcome)?
         {
-            return Ok(completion);
+            if !request.collects_after(completion) {
+                return Ok(completion);
+            }
+            quiet_at = Some(Instant::now() + OUTPUT_QUIET);
         }
         if let (Some(pid), Some(prev)) = (request.target_pid(), prev_wait_proc_nbytes_read)
             && self.processes().nbytes_read(pid) != prev
@@ -2748,7 +2824,7 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
             return Ok(WaitCompletion::TargetProcessTerminated);
         }
         if request.poll_or_deadline_elapsed(Instant::now()) {
-            return Ok(WaitCompletion::DeadlineElapsed);
+            return Ok(completion_at_deadline(quiet_at));
         }
 
         loop {
@@ -2780,10 +2856,17 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
 
             let now = Instant::now();
             if request.deadline_elapsed(now) {
-                return Ok(WaitCompletion::DeadlineElapsed);
+                return Ok(completion_at_deadline(quiet_at));
             }
 
-            let wait_timeout = self.next_wait_request_timeout(&request, now);
+            let mut wait_timeout = self.next_wait_request_timeout(&request, now);
+            // While adaptive reading holds a process back, silence says nothing
+            // (GNU's `process_skipped`).
+            let block_quiet_at =
+                quiet_at.filter(|_| self.processes().adaptive_read_timeout().is_none());
+            if let Some(quiet_at) = block_quiet_at {
+                wait_timeout = wait_timeout.bounded_by(quiet_at.saturating_duration_since(now));
+            }
             // A zero-time block does not enter the poller, and its following
             // service walks every live process. Leave the skip flags set
             // across that walk so the deferred channels are not read in the
@@ -2815,7 +2898,8 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
                     ctx.continue_collection_while_idle(IDLE_COLLECTION_BUDGET);
                 });
             }
-            let deadline_elapsed = request.deadline_elapsed(Instant::now());
+            let block_end = Instant::now();
+            let deadline_elapsed = request.deadline_elapsed(block_end);
             let run_timers = wait_timeout.run_timers_after_block(&activity, deadline_elapsed);
             let notified = if matches!(request.quit, WaitQuitPolicy::PreserveForReadChar) {
                 self.run_main_lisp_in_read_char(|ctx| {
@@ -2863,7 +2947,14 @@ impl WaitProcessLoopExt for neovm_eval::emacs_core::eval::Context {
                     )?
                 };
                 outcome.absorb_process_activity(late);
-                return Ok(completion);
+                if !request.collects_after(completion) {
+                    return Ok(completion);
+                }
+                quiet_at = Some(Instant::now() + OUTPUT_QUIET);
+                continue;
+            }
+            if block_quiet_at.is_some_and(|quiet_at| quiet_at <= block_end) {
+                return Ok(WaitCompletion::ProcessActivity);
             }
             if let (Some(pid), Some(prev)) = (request.target_pid(), prev_wait_proc_nbytes_read)
                 && self.processes().nbytes_read(pid) != prev

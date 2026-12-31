@@ -6330,7 +6330,7 @@ pub(crate) fn builtin_accept_process_output(
         return Ok(Value::NIL);
     };
 
-    match eval.wait_for_process_output(request.wait)? {
+    match eval.collect_process_output(request.wait)? {
         ProcessOutputWaitOutcome::ProcessActivity => Ok(Value::T),
         ProcessOutputWaitOutcome::NoProcessActivity => Ok(Value::NIL),
     }

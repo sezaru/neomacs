@@ -267,6 +267,61 @@ fn completed_accept_yields_after_a_bounded_minimum_drain() {
     drop(writer);
 }
 
+/// GNU returns t after 55 to 96 ms from this wait of 50 ms.
+#[test]
+fn accept_without_a_process_ends_at_its_deadline_while_output_goes_on() {
+    let mut eval = crate::emacs_core::eval_hook_installers::new_context();
+    eval.eval_str(
+        r#"(progn
+             (setq output-started nil)
+             (make-process :name "endless-output" :connection-type 'pipe :noquery t
+                           :command '("sh" "-c" "exec yes")
+                           :filter (lambda (_p _s)
+                                     (setq output-started t)
+                                     (let ((end (+ (float-time) 0.02)))
+                                       (while (< (float-time) end)))))
+             (while (null output-started)
+               (accept-process-output nil 0.01)))"#,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let result = eval.eval_str("(accept-process-output nil 0.05)");
+    let elapsed = start.elapsed();
+    eval.eval_str(r#"(delete-process (get-process "endless-output"))"#)
+        .unwrap();
+
+    assert_eq!(result.unwrap(), Value::T);
+    assert!(elapsed.as_millis() >= 50, "{elapsed:?}");
+    assert!(elapsed.as_secs() < 10, "{elapsed:?}");
+}
+
+/// GNU takes chunks that follow each other within 10 ms in one call, however
+/// long the wait could take.
+#[test]
+fn accept_without_a_process_collects_output_until_it_pauses() {
+    let mut eval = crate::emacs_core::eval_hook_installers::new_context();
+    let start = std::time::Instant::now();
+    // The steps of the shell can take longer on a busy machine, so one try in
+    // which they came in time is enough.
+    let collected = eval
+        .eval_str(
+            r#"(let ((chunks 0) (tries 0))
+                 (while (and (/= chunks 3) (< tries 50))
+                   (setq chunks 0 tries (1+ tries))
+                   (let ((process
+                          (make-process
+                           :name "output-in-steps" :connection-type 'pipe :noquery t
+                           :command '("sh" "-c" "printf x; sleep 0.002; printf x; sleep 0.002; printf x; exec sleep 100")
+                           :filter (lambda (_p _s) (setq chunks (1+ chunks))))))
+                     (accept-process-output nil 90)
+                     (delete-process process)))
+                 chunks)"#,
+        )
+        .unwrap();
+    assert_eq!(collected, Value::make_int(3));
+    assert!(start.elapsed().as_secs() < 90);
+}
+
 #[test]
 fn status_notification_pass_services_every_ready_source() {
     let mut eval = crate::emacs_core::eval_hook_installers::new_context();
