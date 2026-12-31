@@ -4178,3 +4178,36 @@ fn a_read_only_buffer_is_named_before_its_read_only_text() {
         "OK ((buffer-read-only buffer-read-only buffer-read-only buffer-read-only ok buffer-read-only) (text-read-only text-read-only ok text-read-only ok text-read-only))"
     );
 }
+
+/// Expected values are GNU Emacs 31.2's.
+#[test]
+fn text_that_a_category_or_an_alias_makes_writable_can_change_in_a_read_only_buffer() {
+    assert_eq!(
+        crate::test_utils::runtime_startup_eval_one(
+            r#"(progn
+  (put 'my-writable 'inhibit-read-only t)
+  (defun my-try (&rest plist)
+    (with-temp-buffer
+      (insert "aébc")
+      (add-text-properties 2 3 plist)
+      (setq buffer-read-only t)
+      (mapcar (lambda (edit)
+                (condition-case e (progn (funcall edit) 'ok) (error (car e))))
+              (list (lambda () (barf-if-buffer-read-only 2))
+                    (lambda () (barf-if-buffer-read-only 3))
+                    (lambda () (goto-char 2) (barf-if-buffer-read-only))
+                    (lambda () (put-text-property 2 5 'face 'bold))
+                    (lambda () (insert "x"))
+                    (lambda () (goto-char 4) (insert "x"))
+                    (lambda () (delete-region 2 4))))))
+  (list (my-try 'inhibit-read-only t)
+        (my-try 'category 'my-writable)
+        (my-try 'category 'my-writable 'inhibit-read-only nil)
+        (let ((char-property-alias-alist '((inhibit-read-only q))))
+          (my-try 'q t))
+        (let ((default-text-properties '(inhibit-read-only t)))
+          (my-try 'q t))))"#
+        ),
+        "OK ((ok buffer-read-only ok buffer-read-only ok buffer-read-only buffer-read-only) (ok buffer-read-only ok buffer-read-only ok buffer-read-only buffer-read-only) (buffer-read-only buffer-read-only buffer-read-only buffer-read-only buffer-read-only buffer-read-only buffer-read-only) (ok buffer-read-only ok buffer-read-only ok buffer-read-only buffer-read-only) (ok ok ok ok ok ok ok))"
+    );
+}

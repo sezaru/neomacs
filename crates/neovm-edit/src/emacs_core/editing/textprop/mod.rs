@@ -1342,6 +1342,21 @@ pub(crate) fn lookup_buffer_text_property_at_emacs_byte_pos<'a, Vars: EditVariab
     )
 }
 
+/// PROP of the text of BUF at POS as `get-text-property` answers it: category,
+/// aliases and defaults count.
+pub(crate) fn effective_text_property_at<'a, Vars: EditVariableRead<'a>>(
+    vars: Vars,
+    buf: &crate::buffer::buffer::Buffer,
+    pos: EmacsBytePos,
+    prop: Value,
+) -> Value {
+    CharPropertyResolver::snapshot_for_buffer(vars, buf, prop).resolve_buffer_text_at_char_pos(
+        buf,
+        buf.emacs_byte_pos_to_char_pos_clamped(pos),
+        BufferPropertyLookupDomain::Accessible,
+    )
+}
+
 /// Whether [`lookup_overlay_property`] can find `prop` on one of `overlays`.
 pub(crate) fn overlays_may_supply_property<'a, Vars: EditVariableRead<'a>>(
     vars: Vars,

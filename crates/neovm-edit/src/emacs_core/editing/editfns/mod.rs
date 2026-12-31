@@ -135,9 +135,13 @@ fn inhibit_read_only_in_state<'a, Vars: EditVariableRead<'a>>(
     let symbol = inhibit_read_only_symbol();
     vars.value_in_buffer(Some(buf), symbol)
         .is_some_and(|value| value.is_truthy())
-        || buf
-            .text_props_get_property_at_emacs_byte_pos(at, Value::from_sym_id(symbol))
-            .is_some_and(|value| value.is_truthy())
+        || crate::emacs_core::textprop::effective_text_property_at(
+            vars,
+            buf,
+            at,
+            Value::from_sym_id(symbol),
+        )
+        .is_truthy()
 }
 
 /// Signal `buffer-read-only` unless the current buffer may be changed at AT,
