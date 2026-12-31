@@ -308,7 +308,9 @@ impl CollectableSymbols {
         crate::tagged::gc::note_growth_freed_by_full_collection(COLLECTABLE_SYMBOL_BYTES);
         let birth = self.next_birth;
         self.next_birth = SymbolBirth(birth.0 + 1);
-        FIRST_COLLECTABLE_SYM_ID.fetch_min(id.0, Ordering::Release);
+        if id.0 < FIRST_COLLECTABLE_SYM_ID.load(Ordering::Relaxed) {
+            FIRST_COLLECTABLE_SYM_ID.fetch_min(id.0, Ordering::Release);
+        }
         if heap_only_name.is_some() {
             LIVE_HEAP_ONLY_SYMBOLS.fetch_add(1, Ordering::Relaxed);
         }

@@ -618,6 +618,22 @@ fn restore_dump_publishes_all_slots_in_one_section() {
 }
 
 #[test]
+fn an_uninterned_symbol_opens_no_publication_section_in_a_published_chunk() {
+    crate::test_utils::init_test_tracing();
+    let mut registry = global_symbol_registry().write();
+    // The first one may be the first of its chunk.
+    registry.make_uninterned_symbol("published-chunk-a");
+    let before = super::canonical_index::publication_sections_opened_for_test();
+    let id = registry.make_uninterned_symbol("published-chunk-b");
+    let sections = super::canonical_index::publication_sections_opened_for_test() - before;
+    let first_of_chunk = id.0 % 4096 == 0;
+    assert_eq!(sections, u64::from(first_of_chunk));
+    assert_eq!(super::canonical_index::published(id), Some(false));
+    let interned = registry.intern("published-chunk-interned");
+    assert_eq!(super::canonical_index::published(interned), Some(true));
+}
+
+#[test]
 fn restore_dump_slots_remaps_reordered_layout() {
     crate::test_utils::init_test_tracing();
     let mut registry = SymbolRegistry::new();

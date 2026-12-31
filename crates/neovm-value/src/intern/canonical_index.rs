@@ -207,6 +207,15 @@ impl CanonicalIndex {
         canonical: bool,
         symbols: &mut SymbolSlots,
     ) {
+        // The published bit of an uninterned symbol is already clear unless its
+        // chunk is new, and a section costs two locked instructions.
+        if !canonical
+            && self.publication == CanonicalPublication::Global
+            && canonical_flag::published(id) == Some(false)
+        {
+            symbols.set_canonical(id, SlotCanonical::UNPUBLISHED);
+            return;
+        }
         let section = canonical_flag::begin(self.publication);
         symbols.set_canonical(id, SlotCanonical::from_bool(canonical));
         if canonical {
