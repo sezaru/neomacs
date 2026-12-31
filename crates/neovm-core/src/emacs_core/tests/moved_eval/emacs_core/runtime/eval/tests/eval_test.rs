@@ -26467,6 +26467,51 @@ fn command_loop_error_uses_buffer_local_command_error_function() {
     );
 }
 
+#[test]
+fn an_error_in_a_keyboard_macro_says_how_often_the_macro_ran() {
+    crate::test_utils::init_test_tracing();
+    let (mut ev, _) = command_loop_error_test_context();
+    ev.eval_str(
+        r#"(progn
+             (setq neo-contexts nil neo-left 0
+                   neo-keys '(f7 f8 f9 f10 ?q))
+             (set (make-local-variable 'command-error-function)
+                  (lambda (_data context _caller)
+                    (setq neo-contexts (cons context neo-contexts)
+                          unread-command-events (list (car neo-keys))
+                          neo-keys (cdr neo-keys))))
+             (fset 'neo-count-down
+                   (lambda () (interactive)
+                     (if (= (setq neo-left (1- neo-left)) 0) (signal 'error '("boom")))))
+             (fset 'neo-fail-at
+                   (lambda (n) (setq neo-left n) (execute-kbd-macro [f5] 5)))
+             (let ((map (current-global-map)))
+               (define-key map [f5] 'neo-count-down)
+               (define-key map [f6] (lambda () (interactive) (neo-fail-at 1)))
+               (define-key map [f7] (lambda () (interactive) (neo-fail-at 2)))
+               (define-key map [f8] (lambda () (interactive) (neo-fail-at 3)))
+               (define-key map [f9] (lambda () (interactive) (signal 'error '("boom"))))
+               (define-key map [f10]
+                 (lambda () (interactive) (neo-fail-at 9) (signal 'error '("boom"))))
+               (define-key map "q" 'neo-stop-command-loop-error-test-command)))"#,
+    )
+    .expect("install the commands");
+    ev.command_loop_mut().unread_event(Value::symbol("f6"));
+    ev.command_loop_mut().running = true;
+    ev.recursive_edit_inner().expect("the command loop goes on");
+
+    assert_eq!(
+        ev.eval_str("(nreverse neo-contexts)").expect("contexts"),
+        Value::list(vec![
+            Value::string("After 0 kbd macro iterations: "),
+            Value::string("After 1 kbd macro iteration: "),
+            Value::string("After 2 kbd macro iterations: "),
+            Value::string(""),
+            Value::string(""),
+        ])
+    );
+}
+
 /// GNU decides whether an error is ignored while dispatching the signal, before
 /// `cmd_error_internal' invokes the buffer-local `command-error-function'.  A
 /// presentation callback may mutate `debug-ignored-errors', but that mutation

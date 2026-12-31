@@ -610,8 +610,9 @@ pub struct KBoard {
     pub executing_kbd_macro: Option<Vec<Value>>,
     /// Index into executing keyboard macro.
     pub kbd_macro_index: usize,
-    /// Number of successful iterations for the innermost executing macro.
-    pub(crate) executing_kbd_macro_iterations: usize,
+    /// Number of successful iterations of the innermost executing macro; an
+    /// error leaves it for the message about that error.
+    pub(crate) executing_kbd_macro_iterations: Option<usize>,
     /// Open dribble file handle. GNU
     /// `src/keyboard.c:64 (FILE *dribble)` is the global file
     /// handle that `open-dribble-file` opens and
@@ -784,7 +785,7 @@ impl KBoard {
             kbd_macro_end: 0,
             executing_kbd_macro: None,
             kbd_macro_index: 0,
-            executing_kbd_macro_iterations: 0,
+            executing_kbd_macro_iterations: None,
             dribble: None,
             in_input_method_function: false,
             last_read_menu_rejected: false,
@@ -1046,7 +1047,7 @@ impl KBoard {
     pub(crate) fn begin_executing_kbd_macro(&mut self, events: Vec<Value>) {
         self.executing_kbd_macro = Some(events);
         self.kbd_macro_index = 0;
-        self.executing_kbd_macro_iterations = 0;
+        self.executing_kbd_macro_iterations = Some(0);
     }
 
     pub(crate) fn is_executing_kbd_macro(&self) -> bool {
@@ -1082,7 +1083,24 @@ impl KBoard {
 
     #[doc(hidden)]
     pub fn note_executing_kbd_macro_iteration(&mut self, success_count: usize) {
-        self.executing_kbd_macro_iterations = success_count;
+        self.executing_kbd_macro_iterations = Some(success_count);
+    }
+
+    /// The start of the message about an error that ended a keyboard macro.
+    #[doc(hidden)]
+    pub fn take_kbd_macro_error_context(&mut self) -> String {
+        match self.executing_kbd_macro_iterations.take() {
+            None => String::new(),
+            Some(1) => "After 1 kbd macro iteration: ".to_owned(),
+            Some(iterations) => format!("After {iterations} kbd macro iterations: "),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn forget_ended_kbd_macro(&mut self) {
+        if self.executing_kbd_macro.is_none() {
+            self.executing_kbd_macro_iterations = None;
+        }
     }
 }
 

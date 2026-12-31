@@ -119,6 +119,12 @@ fn execute_kbd_macro_events_with_runtime_state(
         Ok(Value::NIL)
     });
     eval.set_read_command_keys(saved_command_keys);
+    if result.is_ok() {
+        eval.command_loop_mut()
+            .keyboard
+            .kboard
+            .forget_ended_kbd_macro();
+    }
     result
 }
 

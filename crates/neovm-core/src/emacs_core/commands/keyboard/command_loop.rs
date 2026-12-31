@@ -568,10 +568,15 @@ impl CommandLoopHost for Context {
                     self.kset(kb, KeyboardVariable::LastPrefixArg, Value::NIL);
                     self.cancel_key_echo_state();
 
+                    let context = self
+                        .command_loop_mut()
+                        .keyboard
+                        .kboard
+                        .take_kbd_macro_error_context();
                     let data = self.signal_error_data_value(&sig);
                     self.report_command_error(
                         data,
-                        "",
+                        &context,
                         neovm_eval::emacs_core::eval::CommandErrorQuitPolicy::ResetTopLevel,
                     )?;
 
@@ -659,6 +664,10 @@ impl CommandLoopHost for Context {
             let _completed_inputs = self.input_progress.begin_command();
 
             self.flush_pending_safe_funcalls();
+            self.command_loop_mut()
+                .keyboard
+                .kboard
+                .forget_ended_kbd_macro();
             sync_current_buffer_to_selected_window(self);
 
             // Save the outgoing `current-prefix-arg` into
