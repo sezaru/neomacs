@@ -1017,6 +1017,7 @@ fn backend_mut(backend: &mut Rc<TextBackend>) -> &mut TextBackend {
     Rc::make_mut(backend)
 }
 
+#[cfg(test)]
 fn emacs_multibyte_candidate_len(lead: u8) -> usize {
     if lead < 0x80 || (0x80..0xC0).contains(&lead) {
         1
