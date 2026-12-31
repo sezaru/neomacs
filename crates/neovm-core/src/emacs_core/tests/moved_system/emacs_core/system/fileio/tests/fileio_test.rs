@@ -6519,6 +6519,11 @@ fn insert_file_contents_runs_post_insert_steps_after_a_file_name_handler() {
         results[7],
         r#"OK ((("/vm-ifc:x" 5) ((format-decode 5 1 nil) (after-insert 5 1 t))) (("/vm-ifc:x" 99) nil))"#
     );
+    // The handler gets a URL as its own `expand-file-name` returned it.
+    assert_eq!(
+        results[8],
+        r#"OK (("web://host/a b?q" 4) ("web://host/x" 4) "page")"#
+    );
 }
 
 #[test]

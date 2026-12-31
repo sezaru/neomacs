@@ -6536,9 +6536,10 @@ pub(crate) fn builtin_insert_file_contents(
     let coding_system_for_read = file_read_coding_variable(eval);
     // GNU `Finsert_file_contents` runs `Fexpand_file_name` on the filename
     // first (dispatching the expand-file-name magic handler) before looking up
-    // the insert-file-contents handler.
+    // the insert-file-contents handler. The name may be a URL here, which the
+    // handler's `expand-file-name` leaves as it is.
     let expanded = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let resolved = resolve_filename_lisp_for_eval(eval, &expect_lisp_string_strict(&expanded)?);
+    let resolved = expect_lisp_string_strict(&expanded)?;
     let mut handler_args = Vec::with_capacity(5);
     handler_args.push(Value::heap_string(resolved.clone()));
     handler_args.extend_from_slice(&args[1..]);

@@ -79,3 +79,17 @@
                 (list (insert-file-contents "/vm-ifc:x") (reverse vm-ifc-log))))
           (fset 'format-decode original))))))
  '(5 99))
+(let ((default-directory "/tmp/")
+      (file-name-handler-alist
+       (list (cons "\\`web://"
+                   (lambda (operation &rest args)
+                     (cond ((eq operation 'expand-file-name) (car args))
+                           ((eq operation 'insert-file-contents)
+                            (insert "page")
+                            (list (car args) 4))))))))
+  (with-temp-buffer
+    (let ((plain (insert-file-contents "web://host/a b?q"))
+          (visited (progn (erase-buffer)
+                          (insert-file-contents "web://host/x" t))))
+      (set-visited-file-name nil)
+      (list plain visited (buffer-string)))))
