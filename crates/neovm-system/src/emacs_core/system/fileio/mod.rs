@@ -5644,6 +5644,11 @@ fn file_read_coding_variable(eval: &Context) -> Option<neovm_value::intern::SymI
     let value = eval.visible_variable_value_or_nil("coding-system-for-read");
     match value.kind() {
         ValueKind::Nil => None,
+        // No coding system has this name. `insert-file-contents` takes it for
+        // the coding system that auto-saving writes.
+        ValueKind::Symbol(id) if id == intern("auto-save-coding") => {
+            Some(intern("utf-8-emacs-unix"))
+        }
         ValueKind::Symbol(id) => Some(id),
         ValueKind::String => value
             .as_lisp_string()
@@ -6377,15 +6382,7 @@ pub(crate) fn builtin_insert_file_contents(
         }
     }
 
-    let coding_val = eval.visible_variable_value_or_nil("coding-system-for-read");
-    let coding_system_for_read = match coding_val.kind() {
-        ValueKind::Nil => None,
-        ValueKind::Symbol(id) => Some(id),
-        ValueKind::String => coding_val
-            .as_lisp_string()
-            .map(|string| intern(&neovm_value::emacs_char::to_utf8_lossy(string.as_bytes()))),
-        _ => None,
-    };
+    let coding_system_for_read = file_read_coding_variable(eval);
     // GNU `Finsert_file_contents` runs `Fexpand_file_name` on the filename
     // first (dispatching the expand-file-name magic handler) before looking up
     // the insert-file-contents handler.
