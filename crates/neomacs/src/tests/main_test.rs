@@ -6005,6 +6005,42 @@ fn redisplay_title_sync_formats_frame_title_format_for_primary_window() {
         )),
         "expected redisplay title sync to publish the formatted primary title, got {commands:?}"
     );
+
+    // GNU Emacs 31.2 names the frame after its title until it is given a name.
+    let mut names = |form: &str| {
+        eval.eval_str(form).expect("form should evaluate");
+        sync_live_gui_frame_titles(&mut eval);
+        let name = eval
+            .eval_str("(frame-parameter nil 'name)")
+            .expect("frame name should read");
+        let shown = cmd_rx
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                RenderCommand::Window(WindowCommand::SetFrameWindowTitle { title, .. }) => {
+                    Some(title)
+                }
+                _ => None,
+            })
+            .last();
+        (print_value_with_eval(&eval, &name), shown)
+    };
+    assert_eq!(names("nil"), (r#""oracle-title""#.to_owned(), None));
+    assert_eq!(
+        names(r#"(modify-frame-parameters nil '((title . "T")))"#),
+        (r#""oracle-title""#.to_owned(), Some("T".to_owned()))
+    );
+    assert_eq!(
+        names(r#"(setq frame-title-format "A %b B")"#).0,
+        r#""A *scratch* B""#
+    );
+    assert_eq!(
+        names(r#"(modify-frame-parameters nil '((name . "Fixed") (title)))"#),
+        (r#""Fixed""#.to_owned(), Some("Fixed".to_owned()))
+    );
+    assert_eq!(
+        names(r#"(setq frame-title-format "C")"#),
+        (r#""Fixed""#.to_owned(), None)
+    );
 }
 
 #[test]

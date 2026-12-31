@@ -4846,14 +4846,14 @@ impl DisplayHost for PrimaryWindowDisplayHost {
 }
 
 fn frame_host_title(eval: &mut Context, frame_id: FrameId) -> LispString {
-    let Some((selected_window_id, buffer_id, fallback_title, target_cols, fixed_title)) =
+    let Some((selected_window_id, buffer_id, fallback_title, target_cols, explicit_name)) =
         eval.frame_manager().get(frame_id).map(|frame| {
             let fallback_title = frame.host_title_lisp_string();
             // GNU `x_set_name` (xfns.c:2309-2349): a `title' parameter
             // overrides the name for the native title, and an explicit
             // `name' stops `frame-title-format' from renaming the frame
             // (`x_implicitly_set_name' returns while `explicit_name').
-            let fixed_title = frame.title.as_lisp_string().is_some() || frame.explicit_name;
+            let explicit_name = frame.explicit_name;
             let buffer_id = match frame.selected_window() {
                 Some(Window::Leaf { buffer_id, .. }) => Some(*buffer_id),
                 _ => None,
@@ -4870,13 +4870,13 @@ fn frame_host_title(eval: &mut Context, frame_id: FrameId) -> LispString {
                 buffer_id,
                 fallback_title,
                 target_cols.max(1),
-                fixed_title,
+                explicit_name,
             )
         })
     else {
         return LispString::from_utf8("Neomacs");
     };
-    if fixed_title {
+    if explicit_name {
         return fallback_title;
     }
 
@@ -4906,12 +4906,27 @@ fn frame_host_title(eval: &mut Context, frame_id: FrameId) -> LispString {
         target_cols,
     );
     match rendered {
-        Ok(rendered) => rendered.as_lisp_string().cloned().unwrap_or(fallback_title),
+        Ok(rendered) => name_frame_implicitly(eval, frame_id, rendered).unwrap_or(fallback_title),
         Err(flow) => {
             eval.defer_mode_line_display_flow(flow);
             fallback_title
         }
     }
+}
+
+/// GNU `x_implicitly_set_name` (src/xfns.c): the formatted title becomes the
+/// frame's name, and the native window shows it unless `title' is set.
+fn name_frame_implicitly(
+    eval: &mut Context,
+    frame_id: FrameId,
+    formatted: Value,
+) -> Option<LispString> {
+    let frame = eval.frame_manager_mut().get_mut(frame_id)?;
+    let name = formatted.as_lisp_string()?;
+    if !frame.explicit_name && frame.name.as_lisp_string() != Some(name) {
+        frame.set_generated_name_value(formatted);
+    }
+    Some(frame.title.as_lisp_string().unwrap_or(name).clone())
 }
 
 #[cfg(test)]
