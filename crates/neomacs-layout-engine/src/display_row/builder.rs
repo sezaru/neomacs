@@ -3981,6 +3981,9 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             keep_len = index + 1;
             if width > remaining_px {
                 glyph.pixel_width = remaining_px;
+                if let GlyphType::Stretch { width_cols } = &mut glyph.glyph_type {
+                    *width_cols = (remaining_px / char_width_px.max(1.0)).ceil().max(1.0) as u16;
+                }
                 break;
             }
             remaining_px -= width;

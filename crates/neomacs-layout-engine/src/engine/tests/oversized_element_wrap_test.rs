@@ -81,3 +81,74 @@ fn a_terminal_window_of_one_column_ends_a_wide_character() {
     }
 }
 
+/// The text and the last x position of the rows of a window of 80 columns.
+fn rows_with_spaces(text: &str, setup: &str) -> Vec<(String, f32)> {
+    let (_, _, _, rows, _, _) =
+        layout_main_text_rows_with_width_and_frame_kind(text, 640, true, |eval, buffer| {
+            eval.buffer_manager_mut().set_current(buffer);
+            eval.eval_str("(setq left-fringe-width 0 right-fringe-width 0)")
+                .unwrap();
+            eval.eval_str(setup).unwrap();
+        });
+    rows.iter()
+        .map(|row| {
+            let glyphs = &row.glyphs[1];
+            let text = glyphs
+                .iter()
+                .filter(|glyph| matches!(glyph.glyph_type, GlyphType::Char { .. }))
+                .cloned()
+                .collect::<Vec<_>>();
+            let width = glyphs.iter().map(|glyph| glyph.pixel_width).sum();
+            (glyphs_logical_text(&text).trim_end().to_owned(), width)
+        })
+        .collect()
+}
+
+#[test]
+fn a_space_wider_than_the_rest_of_the_row_ends_at_the_edge() {
+    for (spec, width) in [
+        ("(space :width 200)", 639.0),
+        ("(space :align-to 200)", 639.0),
+        ("(space :align-to right)", 640.0),
+    ] {
+        let rows = rows_with_spaces(
+            "abxcd\nab",
+            &format!("(put-text-property 3 4 'display '{spec})"),
+        );
+        assert_eq!(rows[0], ("ab".to_owned(), width), "{spec}");
+        assert_eq!(rows[1].0, "cd", "{spec}");
+        assert_eq!(rows[2].0, "ab", "{spec}");
+    }
+    let rows = rows_with_spaces(
+        "xcd",
+        "(put-text-property 1 2 'display '(space :width 200))",
+    );
+    assert_eq!(rows[0], (String::new(), 639.0));
+    assert_eq!(rows[1].0, "cd");
+    let rows = rows_with_spaces(
+        "abcd",
+        "(overlay-put (make-overlay 3 3) 'before-string \
+         (concat (propertize \" \" 'display '(space :width 200)) \"Q\"))",
+    );
+    assert_eq!(rows[0], ("ab".to_owned(), 639.0));
+    assert_eq!(rows[1].0, "Qcd");
+}
+
+#[test]
+fn a_cropped_space_has_the_columns_that_it_covers() {
+    let (_, _, _, rows, _, _) =
+        layout_main_text_rows_with_width_and_frame_kind("abxcd", 640, true, |eval, buffer| {
+            eval.buffer_manager_mut().set_current(buffer);
+            eval.eval_str("(setq left-fringe-width 0 right-fringe-width 0)")
+                .unwrap();
+            eval.eval_str("(put-text-property 3 4 'display '(space :width 70000))")
+                .unwrap();
+        });
+    let columns = rows[0].glyphs[1]
+        .iter()
+        .find_map(|glyph| match glyph.glyph_type {
+            GlyphType::Stretch { width_cols } => Some(width_cols),
+            _ => None,
+        });
+    assert_eq!(columns, Some(78));
+}
