@@ -4419,6 +4419,41 @@ fn a_release_after_pointer_movement_is_a_drag_event_like_gnu() {
     );
 }
 
+/// The values are those of GNU Emacs.
+#[test]
+fn an_autoloaded_keymap_is_a_prefix_and_loads_with_the_next_key() {
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let result = eval
+        .eval_str(
+            r#"(let* ((file (make-temp-file
+                    "autoloaded-keymap" nil ".el"
+                    ";; -*- lexical-binding: t -*-
+(setq autoloaded-count (1+ autoloaded-count))
+(defalias 'autoloaded-prefix (make-sparse-keymap))
+(define-key 'autoloaded-prefix \"a\" 'forward-char)"))
+       (map (make-sparse-keymap))
+       (global (current-global-map)))
+  (defvar autoloaded-count 0)
+  (use-global-map map)
+  (define-key map [3 ?k] 'autoloaded-prefix)
+  (unwind-protect
+      (mapcar
+       (lambda (events)
+         (fset 'autoloaded-prefix (list 'autoload file nil t 'keymap))
+         (let ((unread-command-events events))
+           (list (append (read-key-sequence-vector nil) nil)
+                 autoloaded-count unread-command-events)))
+       '((3 ?k ?a) (3 ?k f7) (3 ?k ?z ?y)))
+    (use-global-map global)
+    (delete-file file)))"#,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::emacs_core::print_value(&result),
+        "(((3 107 97) 1 nil) ((3 107 f7) 2 nil) ((3 107 122) 3 (121)))"
+    );
+}
+
 /// GNU only turns a posn area into a leading key element when the event
 /// head's `event-kind` is `mouse-click` or `touchscreen`
 /// (`src/keyboard.c:11403-11406`).  A `mouse-movement` head has kind

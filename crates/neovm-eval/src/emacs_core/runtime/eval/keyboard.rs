@@ -6492,7 +6492,7 @@ impl crate::emacs_core::eval::Context {
     ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
         use super::keymap_lookup::resolve_active_key_binding;
         use crate::emacs_core::eval::keymap_lookup::{
-            DefaultBindingMode, resolve_prefix_keymap_binding_in_obarray,
+            DefaultBindingMode, resolve_keymap_or_autoload,
         };
 
         self.sync_keyboard_terminal_owner();
@@ -6764,9 +6764,9 @@ impl crate::emacs_core::eval::Context {
                 || pre_function_key_binding.is_nil()
                 || self.symbol_mode().unwrap(pre_function_key_binding)
                     == Value::symbol(&UNDEFINED_SYMBOL);
-            let pre_function_key_is_prefix = resolve_prefix_keymap_binding_in_obarray(
-                &self.obarray,
-                &pre_function_key_resolution.lookup,
+            let pre_function_key_is_prefix = resolve_keymap_or_autoload(
+                pre_function_key_resolution.lookup,
+                Some(&self.obarray),
                 self.symbol_mode(),
             )
             .is_some();
@@ -7030,11 +7030,13 @@ impl crate::emacs_core::eval::Context {
                 }
             }
 
-            let prefix_keymap = resolve_prefix_keymap_binding_in_obarray(
-                &self.obarray,
-                &resolved.lookup,
+            // The lookup of the next event loads an autoloaded keymap.
+            let prefix_keymap = resolve_keymap_or_autoload(
+                resolved.lookup,
+                Some(&self.obarray),
                 self.symbol_mode(),
-            );
+            )
+            .map(|resolution| resolution.as_value());
 
             if let Some(prefix_keymap) = prefix_keymap {
                 // The read that produces the next event of this sequence is
