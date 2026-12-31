@@ -526,6 +526,67 @@ fn x_popup_menu_interactive_keymap_collapses_submenu_on_tty() {
     assert_eq!(shown[0].entries[0].depth, 0);
 }
 
+/// The rows are those that GNU shows for the same menu in a terminal.
+#[test]
+fn a_menu_in_a_terminal_shows_the_state_of_its_buttons_as_text() {
+    let mut eval = crate::test_utils::new_context();
+    let scratch = eval.edit.buffers.create_buffer("*scratch*");
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("popup-owner", 800, 600, scratch);
+    eval.frame_manager_mut().select_frame(frame_id);
+    let tx = crate::host_input::HostInputPublisher::install(&mut eval);
+    let host = RecordingPopupHost::default();
+    let shown = Arc::clone(&host.shown);
+    eval.set_display_host(Box::new(host));
+
+    let menu = eval
+        .eval_str(
+            r#"'(keymap
+                 (plain menu-item "Plain" ignore)
+                 (on menu-item "On" ignore :button (:toggle . t))
+                 (off menu-item "Off" ignore :button (:toggle . nil))
+                 (line menu-item "--")
+                 (chosen menu-item "Chosen" ignore :button (:radio . t))
+                 (other menu-item "Other" ignore :button (:radio . nil))
+                 (sub menu-item "Sub" (keymap (x menu-item "X" ignore)))
+                 (last menu-item "Last" ignore))"#,
+        )
+        .unwrap();
+    tx.send(
+        neovm_eval::emacs_core::eval::keyboard::InputEvent::MenuSelection {
+            index: -1,
+            token: None,
+        },
+    )
+    .unwrap();
+    super::builtin_x_popup_menu(
+        &mut eval,
+        &[Value::list(vec![Value::NIL, Value::NIL]), menu],
+    )
+    .unwrap();
+
+    let shown = shown.lock().unwrap();
+    let rows: Vec<&str> = shown[0]
+        .entries
+        .iter()
+        .map(|entry| entry.label.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "    Plain",
+            "[X] On",
+            "[ ] Off",
+            "--",
+            "(*) Chosen",
+            "( ) Other",
+            "    Sub >",
+            "    Last",
+        ]
+    );
+}
+
 #[test]
 fn x_popup_menu_interactive_keymap_returns_selected_event() {
     let mut eval = crate::test_utils::new_context();

@@ -1,6 +1,8 @@
 //! Evaluator-owned menu semantics. Presentation contains no Lisp values.
 
-use neomacs_display_protocol::menu::{MenuAvailability, MenuIndicator, MenuItemKind};
+use neomacs_display_protocol::menu::{
+    MenuAvailability, MenuCheckState, MenuIndicator, MenuItemKind,
+};
 use neovm_eval::emacs_core::eval::Context;
 use neovm_eval::emacs_core::eval::PopupMenuEntry;
 use neovm_eval::emacs_core::eval::keymap_lookup as keymap;
@@ -440,6 +442,7 @@ fn append(
         // Pre-bootstrap contexts can still inspect simple structural menus.
         map
     };
+    let first = out.entries.len();
     let mut bindings = Vec::new();
     let mut seen = std::collections::HashSet::new();
     keymap::list_keymap_for_each_binding_recursive(
@@ -472,5 +475,31 @@ fn append(
         traversal.path.pop();
     }
     traversal.ancestors.remove(&original_map);
+    if is_tty {
+        write_buttons_as_text(&mut out.entries[first..]);
+    }
     Ok(())
+}
+
+/// GNU `single_menu_item` (src/menu.c:338-403): a terminal has no check boxes,
+/// so the state of a button is text in front of its name. The other items of
+/// the pane are indented to line up with it.
+fn write_buttons_as_text(pane: &mut [PopupMenuEntry]) {
+    if pane
+        .iter()
+        .all(|entry| entry.indicator() == MenuIndicator::None)
+    {
+        return;
+    }
+    for entry in pane {
+        let prefix = match entry.indicator() {
+            MenuIndicator::Toggle(MenuCheckState::On) => "[X] ",
+            MenuIndicator::Toggle(MenuCheckState::Off) => "[ ] ",
+            MenuIndicator::Radio(MenuCheckState::On) => "(*) ",
+            MenuIndicator::Radio(MenuCheckState::Off) => "( ) ",
+            MenuIndicator::None if entry.label.is_empty() || entry.label.starts_with('-') => "",
+            MenuIndicator::None => "    ",
+        };
+        entry.label.insert_str(0, prefix);
+    }
 }
