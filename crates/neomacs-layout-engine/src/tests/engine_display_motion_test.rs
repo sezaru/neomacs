@@ -2094,6 +2094,68 @@ fn motion_by_lines_passes_the_rows_of_overlay_strings() {
     }
 }
 
+/// Every position of small buffers with overlay strings.
+#[test]
+fn motion_by_lines_counts_the_rows_of_overlay_strings() {
+    assert_eq!(
+        wrong_motions(include_str!("overlay_line_motion.eld")),
+        "nil"
+    );
+}
+
+fn wrong_motions(data: &str) -> String {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = eval.buffer_manager().current_buffer().expect("buffer").id();
+    eval.frame_manager_mut()
+        .create_frame("overlay-rows", 800, 640, buffer);
+    let mut query = WindowLayoutQueryEngine::new_without_font_metrics();
+    eval.install_window_layout_query(move |eval, frame, window, scope| {
+        match query.query_window_layout(eval, frame, window, scope) {
+            Ok(query) => WindowLayoutQueryOutcome::Ready(query),
+            Err(error) => WindowLayoutQueryOutcome::Failed(error),
+        }
+    })
+    .expect("install the layout-query handler");
+    let form = format!(
+        r#"(let ((noninteractive nil) (entries '{data}) (wrong nil))
+             (while entries
+               (let* ((entry (car entries))
+                      (strings (reverse (nth 1 entry)))
+                      (goal (nth 2 entry))
+                      (runs (nthcdr 3 entry))
+                      (overlays nil))
+                 (erase-buffer)
+                 (insert (car entry))
+                 (while strings
+                   (let* ((string (car strings))
+                          (overlay (make-overlay (car string) (nth 1 string))))
+                     (overlay-put overlay (nth 2 string) (nth 3 string))
+                     (setq overlays (cons overlay overlays)))
+                   (setq strings (cdr strings)))
+                 (while runs
+                   (let* ((run (car runs)) (lines (car run)) (from 1))
+                     (while (setq run (cdr run))
+                       (goto-char from)
+                       (let* ((moved (vertical-motion (if goal (cons goal lines) lines)))
+                              (answer (cons moved (point))))
+                         (if (equal answer (car run))
+                             nil
+                           (setq wrong (cons (list (car entry) (nth 1 entry) goal lines from
+                                                     'expected (car run) 'got answer)
+                                               wrong))))
+                       (setq from (1+ from))))
+                   (setq runs (cdr runs)))
+                 (while overlays
+                   (delete-overlay (car overlays))
+                   (setq overlays (cdr overlays))))
+               (setq entries (cdr entries)))
+             (let ((print-escape-newlines t))
+               (prin1-to-string (nreverse wrong))))"#
+    );
+    let wrong = eval.eval_str(&form).expect("motion");
+    wrong.as_utf8_str().expect("string").to_owned()
+}
+
 /// `move-to-window-line` in a window of 20 lines, with some lines three times as
 /// high. The answers are GNU's.
 #[test]

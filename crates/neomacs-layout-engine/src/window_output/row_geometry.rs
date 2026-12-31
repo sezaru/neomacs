@@ -658,17 +658,29 @@ impl WindowRowGeometry {
         buffer_pos: LispCharPos1,
         kind: crate::display_origin::OverlayStringKind,
         cell: Option<super::DisplayRowTerminatorCell>,
-        continues_replacement: bool,
+        row_break: crate::display_origin::OverlayStringRowBreak,
     ) {
-        use crate::display_origin::OverlayStringKind;
+        use crate::display_origin::{OverlayStringKind, OverlayStringRowBreak};
         self.note_display_buffer_pos(buffer_pos);
-        self.current_row_end_source = match (kind, continues_replacement) {
-            (OverlayStringKind::Before, false) => DisplayRowEndSource::OverlayBeforeString,
-            (OverlayStringKind::After, false) => DisplayRowEndSource::OverlayAfterString,
-            (OverlayStringKind::Before, true) => {
+        self.current_row_end_source = match (kind, row_break) {
+            (OverlayStringKind::Before, OverlayStringRowBreak::InString) => {
+                DisplayRowEndSource::OverlayBeforeString
+            }
+            (OverlayStringKind::After, OverlayStringRowBreak::InString) => {
+                DisplayRowEndSource::OverlayAfterString
+            }
+            (OverlayStringKind::Before, OverlayStringRowBreak::BehindString) => {
+                DisplayRowEndSource::OverlayBeforeStringEnd
+            }
+            (OverlayStringKind::After, OverlayStringRowBreak::BehindString) => {
+                DisplayRowEndSource::OverlayAfterStringEnd
+            }
+            (OverlayStringKind::Before, OverlayStringRowBreak::InReplacement) => {
                 DisplayRowEndSource::OverlayBeforeStringReplacement
             }
-            (OverlayStringKind::After, true) => DisplayRowEndSource::OverlayAfterStringReplacement,
+            (OverlayStringKind::After, OverlayStringRowBreak::InReplacement) => {
+                DisplayRowEndSource::OverlayAfterStringReplacement
+            }
         };
         if let Some(cell) = cell {
             self.current_row_display_string_terminator = Some((

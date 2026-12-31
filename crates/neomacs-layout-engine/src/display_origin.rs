@@ -10,6 +10,14 @@ pub(crate) enum OverlayStringKind {
     After,
 }
 
+/// Where the row below a row break in an overlay string goes on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OverlayStringRowBreak {
+    InString,
+    BehindString,
+    InReplacement,
+}
+
 /// Which property carrier a `display` replacement string came from.
 ///
 /// GNU distinguishes these — `handle_display_prop` reads the spec through

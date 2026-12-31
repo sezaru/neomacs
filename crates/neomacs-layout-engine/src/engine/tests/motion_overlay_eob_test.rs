@@ -197,6 +197,11 @@ fn assert_two_line_motion(eval: &mut Context, start: i64, following_rows: i64, c
 #[test]
 fn multiline_eob_overlay_rows_preserve_repeated_anchors_and_a_sourceless_tail() {
     for (property, end_source) in OVERLAY_KINDS {
+        let string_end = if end_source.is_overlay_before_string() {
+            DisplayRowEndSource::OverlayBeforeStringEnd
+        } else {
+            DisplayRowEndSource::OverlayAfterStringEnd
+        };
         for tail in ["\nX", "\nX\nY", "\nX\n"] {
             for narrowed in [false, true] {
                 let (mut eval, frame, window, start) =
@@ -232,6 +237,11 @@ fn multiline_eob_overlay_rows_preserve_repeated_anchors_and_a_sourceless_tail() 
                         "{case}"
                     );
                     assert_eq!(row.end_buffer_pos, Some(LispCharPos1::new(end)), "{case}");
+                    let end_source = if has_tail || index + 1 < breaks {
+                        end_source
+                    } else {
+                        string_end
+                    };
                     assert_eq!(row.end_source, end_source, "{case}");
                 }
                 if has_tail {

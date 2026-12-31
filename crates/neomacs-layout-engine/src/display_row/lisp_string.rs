@@ -887,10 +887,19 @@ impl<'a> LispStringSourceRowAppendSession<'a> {
             && !self.source_session.source.has_remaining_text()
     }
 
-    pub(crate) fn continues_display_replacement(&self) -> bool {
-        self.source_session
+    pub(crate) fn overlay_string_row_break(&self) -> crate::display_origin::OverlayStringRowBreak {
+        use crate::display_origin::OverlayStringRowBreak;
+        if self
+            .source_session
             .source
             .inside_display_replacement(self.source_session.source_state.pending_string_position())
+        {
+            OverlayStringRowBreak::InReplacement
+        } else if self.is_exhausted() {
+            OverlayStringRowBreak::BehindString
+        } else {
+            OverlayStringRowBreak::InString
+        }
     }
 
     pub(crate) fn discard_pending_until_row_break(

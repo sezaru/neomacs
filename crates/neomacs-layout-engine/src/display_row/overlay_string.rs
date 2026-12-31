@@ -1052,7 +1052,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                         .map(|(string_index, charpos)| {
                             crate::window_output::DisplayStringGlyphPos::new(string_index, charpos)
                         }),
-                    source_context.continues_display_replacement(),
+                    source_context.overlay_string_row_break(),
                 );
             let continuation = row_break_context.finish_row(
                 buffer,
@@ -1106,7 +1106,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                             source_request.kind,
                             None,
                             None,
-                            source_context.continues_display_replacement(),
+                            source_context.overlay_string_row_break(),
                         );
                     let continuation = row_break_context.finish_visual_row(
                         buffer,
@@ -1127,7 +1127,7 @@ fn render_overlay_string<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServi
                             source_request.kind,
                             None,
                             None,
-                            source_context.continues_display_replacement(),
+                            source_context.overlay_string_row_break(),
                         );
                     let continuation = row_break_context.finish_row(
                         buffer,

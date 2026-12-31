@@ -5,6 +5,7 @@
 //! GNU's intentionally different batch engine stays in `editing/indent`.
 
 mod measurement;
+mod overlay_rows;
 pub(crate) mod paging;
 pub(crate) mod pixels;
 pub(crate) mod policy;
@@ -1395,10 +1396,6 @@ fn vertical_motion_on_rows(
     vertical_motion_on_rows_opt_wrap(snapshot, request, accessible, Some(wrap))
 }
 
-fn shows_only_an_overlay_string(row: &DisplayRowSnapshot) -> bool {
-    row.end_source.is_overlay_string() && row.start_buffer_pos == row.end_buffer_pos
-}
-
 fn vertical_motion_on_rows_opt_wrap(
     snapshot: &WindowDisplaySnapshot,
     request: MotionRequest,
@@ -1429,6 +1426,9 @@ fn vertical_motion_on_rows_opt_wrap(
         });
     }
     let mut rows = snapshot_text_rows(snapshot);
+    if let Some(motion) = overlay_row_motion(snapshot, &rows, request, accessible, wrap) {
+        return motion;
+    }
     // Further EOB overlay rows carry the same anchor, so they are not distinct
     // source landings. Keep their physical distance in the producer's extent
     // instead of trying to recover it from repeated or sourceless rows.
@@ -1474,21 +1474,6 @@ fn vertical_motion_on_rows_opt_wrap(
             current_idx += 1;
         }
     }
-    // Lines above are above the rows that strings put before this row's text.
-    if request.rows < 0 && request.origin < accessible.end_lisp() {
-        while current_idx + 1 < rows.len()
-            && rows[current_idx].end_source.is_overlay_before_string()
-            && rows[current_idx].end_buffer_pos == Some(request.origin)
-        {
-            current_idx += 1;
-        }
-        while current_idx > 0
-            && shows_only_an_overlay_string(&rows[current_idx - 1])
-            && rows[current_idx - 1].start_buffer_pos == rows[current_idx].start_buffer_pos
-        {
-            current_idx -= 1;
-        }
-    }
     let mut target_idx = (current_idx as i64).saturating_add(request.rows);
     let mut source_floor = None;
 
@@ -1509,7 +1494,7 @@ fn vertical_motion_on_rows_opt_wrap(
             });
         }
         let mut first_step = current_idx + 1;
-        while first_step < rows.len() && shows_only_an_overlay_string(&rows[first_step]) {
+        while first_step < rows.len() && rows[first_step].end_source.is_overlay_string() {
             first_step += 1;
         }
         if first_step == rows.len() {
@@ -1618,12 +1603,12 @@ fn vertical_motion_on_rows_opt_wrap(
     };
     if request.rows > 0 && !target_starts_in_overlay_replacement {
         while target_idx + 1 < rows.len()
-            && shows_only_an_overlay_string(&rows[target_idx])
+            && rows[target_idx].end_source.is_overlay_string()
             && rows[target_idx].end_buffer_pos != Some(accessible.end_lisp())
         {
             target_idx += 1;
         }
-        if shows_only_an_overlay_string(&rows[target_idx])
+        if rows[target_idx].end_source.is_overlay_string()
             && rows[target_idx].end_buffer_pos != Some(accessible.end_lisp())
         {
             return RowMotion::NeedsMoreRows;
@@ -1651,25 +1636,8 @@ fn vertical_motion_on_rows_opt_wrap(
         target_idx as i64 - current_idx as i64
     };
     if request.goal_x.is_some() && !snapshot.row_has_points(rows.at(target_idx).row) {
-        let Some(viewport_anchor) = rows.first().and_then(|r| r.start_buffer_pos) else {
-            return RowMotion::NeedsPoints;
-        };
-        let target_row = rows.at(target_idx);
-        let Some(target_start) = target_row.start_buffer_pos else {
-            return RowMotion::NeedsPoints;
-        };
-        let first_y = rows[0].y;
-        return RowMotion::NeedsGoalColumnRow {
-            target: paging::TargetRowIdentity::from_row(
-                target_row,
-                target_start,
-                target_row.y - first_y,
-            ),
-            viewport_anchor,
-            target_row_index: target_idx,
-            moved,
-            source_floor: source_floor.and_then(|(idx, pos)| (idx == target_idx).then_some(pos)),
-        };
+        let source_floor = source_floor.and_then(|(idx, pos)| (idx == target_idx).then_some(pos));
+        return needs_goal_column_row(&rows, target_idx, moved, source_floor);
     }
     let Some(mut target) = snapshot_target_pos_on_row(
         snapshot,
@@ -1702,6 +1670,92 @@ fn vertical_motion_on_rows_opt_wrap(
         RowMotion::AccessibleBoundary(motion)
     } else {
         RowMotion::Complete(motion)
+    }
+}
+
+fn needs_goal_column_row(
+    rows: &SnapshotTextRows<'_>,
+    target_idx: usize,
+    moved: i64,
+    source_floor: Option<LispCharPos1>,
+) -> RowMotion {
+    let Some(viewport_anchor) = rows.first().and_then(|r| r.start_buffer_pos) else {
+        return RowMotion::NeedsPoints;
+    };
+    let target_row = rows.at(target_idx);
+    let Some(target_start) = target_row.start_buffer_pos else {
+        return RowMotion::NeedsPoints;
+    };
+    RowMotion::NeedsGoalColumnRow {
+        target: paging::TargetRowIdentity::from_row(
+            target_row,
+            target_start,
+            target_row.y - rows.at(0).y,
+        ),
+        viewport_anchor,
+        target_row_index: target_idx,
+        moved,
+        source_floor,
+    }
+}
+
+/// The motion when overlay strings break lines on the way, `None` otherwise.
+fn overlay_row_motion(
+    snapshot: &WindowDisplaySnapshot,
+    rows: &SnapshotTextRows<'_>,
+    request: MotionRequest,
+    accessible: AccessibleCharRange,
+    wrap: LineWrap,
+) -> Option<RowMotion> {
+    use overlay_rows::{OverlayRowMotion, OverlayRows};
+
+    let overlay_rows = OverlayRows::new(snapshot, rows, accessible)?;
+    let mut motion = overlay_rows.motion(request.origin, request.rows);
+    loop {
+        let stop = match motion {
+            OverlayRowMotion::Uninvolved => return None,
+            OverlayRowMotion::NeedsMoreRows => return Some(RowMotion::NeedsMoreRows),
+            OverlayRowMotion::Stop(stop) => stop,
+        };
+        let landed = |target| {
+            Some(RowMotion::Complete(MeasuredMotion {
+                target,
+                moved: stop.moved,
+            }))
+        };
+        if request.goal_x.is_none() || stop.at_end || stop.row >= rows.len() {
+            return landed(stop.pos);
+        }
+        let row = rows.at(stop.row);
+        if !snapshot.row_has_points(row.row) {
+            if request.rows >= 0 && row.end_source.is_overlay_string() {
+                return Some(RowMotion::NeedsPoints);
+            }
+            return Some(needs_goal_column_row(
+                rows,
+                stop.row,
+                stop.moved,
+                Some(stop.pos),
+            ));
+        }
+        let Some(target) = snapshot_target_pos_on_row(
+            snapshot,
+            row,
+            request.goal_x,
+            request.column_width_px,
+            wrap,
+        ) else {
+            return Some(RowMotion::NeedsMoreRows);
+        };
+        let target = target.max(stop.pos);
+        let next = overlay_rows
+            .leaves_strings(request.origin, request.rows)
+            .then(|| overlay_rows.leave_string(stop, target))
+            .flatten();
+        match next {
+            Some(next) => motion = next,
+            None => return landed(target),
+        }
     }
 }
 

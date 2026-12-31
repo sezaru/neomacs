@@ -681,13 +681,18 @@ pub(super) fn resolve_with_snapshot_min_rows(
             | RowMotion::NeedsMoreRows
             | RowMotion::NeedsWrapInfo => {}
         }
-        if ends_at_origin && request.rows == 0 {
+        let rows = snapshot_text_rows(&snapshot);
+        // The rows also end where a string in front of the origin has a
+        // newline.
+        let cut_in_string = rows.last().is_some_and(|row| {
+            row.end_source.is_overlay_string() && row.end_buffer_pos == Some(request.origin)
+        });
+        if ends_at_origin && (request.rows == 0 || cut_in_string) {
             ends_at_origin = false;
             continue;
         }
         // GNU backs up through source lines and measures forward. Expand
         // geometrically only when the measured rows prove the region too short.
-        let rows = snapshot_text_rows(&snapshot);
         if rows.is_empty() {
             debug_assert!(false, "Display motion measurement produced no source rows");
             tracing::error!(
@@ -711,13 +716,14 @@ pub(super) fn resolve_with_snapshot_min_rows(
             OriginRowLookup::Found(idx) => Some(idx),
             OriginRowLookup::NeedsWrapInfo | OriginRowLookup::Missing => None,
         };
+        let incomplete_at_end = matches!(
+            snapshot.eob_overlay_motion,
+            crate::window::EobOverlayMotionCoverage::Incomplete { anchor }
+                if anchor == accessible.end_lisp()
+        );
         let incomplete_eob_tail = request.rows > 0
             && request.goal_x.is_none()
-            && matches!(
-                snapshot.eob_overlay_motion,
-                crate::window::EobOverlayMotionCoverage::Incomplete { anchor }
-                    if anchor == accessible.end_lisp()
-            )
+            && incomplete_at_end
             && origin_idx.is_some();
         let stamp = super::MeasurementProgressStamp::from_rows(start, &rows);
         let last_end = stamp.last_end();
@@ -744,7 +750,7 @@ pub(super) fn resolve_with_snapshot_min_rows(
                 .expect("validated source buffer");
             start = backtrack(buffer, start, extra_lines, reach);
             backtrack_lines = backtrack_lines.saturating_add(extra_lines);
-        } else if (last_end == Some(accessible.end_lisp()) && !incomplete_eob_tail)
+        } else if (last_end == Some(accessible.end_lisp()) && !incomplete_at_end)
             || stopped_without_exhausting_budget
             || made_no_progress
         {

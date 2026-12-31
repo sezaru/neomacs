@@ -1786,8 +1786,16 @@ pub enum DisplayRowEndSource {
     BufferNewline,
     DisplayStringNewline,
     DisplayStringWrap,
+    /// The next row starts inside the before-string.
     OverlayBeforeString,
+    /// The next row starts inside the after-string.
     OverlayAfterString,
+    /// The row ended with the last newline of the before-string, which has
+    /// nothing behind it.
+    OverlayBeforeStringEnd,
+    /// The row ended with the last newline of the after-string, which has
+    /// nothing behind it.
+    OverlayAfterStringEnd,
     /// The next row starts inside a display replacement of the before-string.
     OverlayBeforeStringReplacement,
     /// The next row starts inside a display replacement of the after-string.
@@ -5207,14 +5215,25 @@ impl DisplayRowEndSource {
     pub const fn is_overlay_before_string(self) -> bool {
         matches!(
             self,
-            Self::OverlayBeforeString | Self::OverlayBeforeStringReplacement
+            Self::OverlayBeforeString
+                | Self::OverlayBeforeStringEnd
+                | Self::OverlayBeforeStringReplacement
         )
     }
 
     pub const fn is_overlay_after_string(self) -> bool {
         matches!(
             self,
-            Self::OverlayAfterString | Self::OverlayAfterStringReplacement
+            Self::OverlayAfterString
+                | Self::OverlayAfterStringEnd
+                | Self::OverlayAfterStringReplacement
+        )
+    }
+
+    pub const fn is_overlay_string_end(self) -> bool {
+        matches!(
+            self,
+            Self::OverlayBeforeStringEnd | Self::OverlayAfterStringEnd
         )
     }
 

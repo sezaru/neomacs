@@ -492,9 +492,7 @@ fn recentering_counts_leading_before_string_rows_as_display_rows() {
     let rows = all_rows(&eval);
     let string_rows = rows
         .iter()
-        .take_while(|row| {
-            row.end_source == neovm_core::window::DisplayRowEndSource::OverlayBeforeString
-        })
+        .take_while(|row| row.end_source.is_overlay_before_string())
         .count();
     let window_rows = rows
         .iter()
