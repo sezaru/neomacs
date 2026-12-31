@@ -15,13 +15,13 @@ use crate::display_cursor::{
 };
 use crate::display_row::append_context::DisplayRowAppendSurface;
 use crate::display_row::builder::{DisplayRowAppendStatus, DisplayRowPosition};
-use crate::display_row::face_state::DisplayRowActiveFaceState;
+use crate::display_row::face_state::{DisplayRowActiveFaceState, DisplayRowExtendFace};
 use crate::display_row::geometry::{
     DisplayRowExtendState, DisplayRowFlagKind, DisplayRowFlags, DisplayRowGeometryDefaults,
     DisplayRowGeometryState, DisplayRowLimit, DisplayRowYPositions,
 };
 use crate::display_row::line_end::{
-    LineEndContext, LineEndExtend, LineEndFillGeometry, LineEndIndicator, NewlineCellLook,
+    LineEndContext, LineEndFillGeometry, LineEndIndicator, NewlineCellLook,
 };
 use crate::display_row::metrics::DisplayRowFallbackMetrics;
 use crate::display_row::overlay_string::{
@@ -3098,10 +3098,7 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                     .row_extend
                     .value_on(row_build.row_geometry)
                     .copied()
-                    .map(|face| LineEndExtend {
-                        bg: face.background(),
-                        face_id: face.face_id(),
-                    }),
+                    .map(DisplayRowExtendFace::line_end_extend),
                 frame_background: context.frame_background,
                 trailing_whitespace_enabled: row_carryover.trailing_whitespace.is_enabled(),
                 box_vertical_edges: self.box_vertical_edges,
@@ -3358,20 +3355,15 @@ impl<'a> BufferSourceLineBreakRenderRequest<'a> {
                                 .row_extend
                                 .value_on(row_build.row_geometry)
                                 .copied()
-                                .map(|face| LineEndExtend {
-                                    bg: face.background(),
-                                    face_id: face.face_id(),
-                                }),
+                                .map(DisplayRowExtendFace::line_end_extend),
                         )
                     },
                     |face| {
                         (
                             face.face_id(),
                             face.newline_look(),
-                            face.extend_face().map(|face| LineEndExtend {
-                                bg: face.background(),
-                                face_id: face.face_id(),
-                            }),
+                            face.extend_face()
+                                .map(DisplayRowExtendFace::line_end_extend),
                         )
                     },
                 );

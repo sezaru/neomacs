@@ -23,8 +23,8 @@ use crate::display_row::builder::{
 };
 use crate::display_row::face_environment::WindowFaces;
 use crate::display_row::face_state::{
-    DisplayRowActiveFaceState, DisplayRowMeasurementMode, DisplayRowMeasurementPolicy,
-    DisplayRowResolvedMeasuredFace,
+    DisplayRowActiveFaceState, DisplayRowExtendFace, DisplayRowMeasurementMode,
+    DisplayRowMeasurementPolicy, DisplayRowResolvedMeasuredFace,
 };
 pub(crate) use crate::display_row::finalizer::RowExtendFill;
 use crate::display_row::geometry::{
@@ -2268,17 +2268,14 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             return false;
         }
         let extend_face = row_extend.value_on(row_geometry).copied();
-        let extend = extend_face.map(|face| LineEndExtend {
-            bg: face.background(),
-            face_id: face.face_id(),
-        });
+        let extend = extend_face.map(DisplayRowExtendFace::line_end_extend);
         // Same rule as the line-end seam, encoded once: the frame-background
         // skip is GNU's FRAME_WINDOW_P-guarded early return (xdisp.c:24388) and
         // never applies to a terminal row.
         if !line_end::extend_fill_runs(self.measurement_mode(), extend, frame_background) {
             return false;
         }
-        let LineEndExtend { bg, face_id } =
+        let LineEndExtend { bg, face_id, .. } =
             extend.expect("extend_fill_runs returns false without an extend face");
         let metrics = extend_face
             .expect("extend_fill_runs returns false without an extend face")

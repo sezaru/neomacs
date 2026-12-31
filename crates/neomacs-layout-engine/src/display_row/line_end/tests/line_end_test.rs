@@ -32,6 +32,7 @@ fn with_extend(mut ctx: LineEndContext) -> LineEndContext {
     ctx.extend = Some(LineEndExtend {
         bg: Color::from_pixel(0x00112233),
         face_id: EXTEND_FACE,
+        drawn_on_any_background: false,
     });
     ctx.newline_look.bg = Color::from_pixel(0x00112233);
     ctx
@@ -45,6 +46,7 @@ fn with_invisible_extend(mut ctx: LineEndContext) -> LineEndContext {
     ctx.extend = Some(LineEndExtend {
         bg: frame_bg(),
         face_id: EXTEND_FACE,
+        drawn_on_any_background: false,
     });
     ctx
 }
@@ -302,4 +304,49 @@ fn trailing_whitespace_enabled_puts_highlight_first() {
             LineEndStep::ExtendFill { from_x: 32.0 },
         ]
     );
+}
+
+/// GNU `extend_face_to_end_of_line` skips a face with the background of the
+/// frame only if it has no box, no line and no stipple.
+#[test]
+fn an_extended_line_shows_on_the_background_of_the_frame() {
+    let mut ctx = with_invisible_extend(terminal_ctx());
+    ctx.measurement_mode = DisplayRowMeasurementMode::ConcreteFont;
+    assert_eq!(plan(&ctx).steps(), &[]);
+    ctx.extend.as_mut().unwrap().drawn_on_any_background = true;
+    assert_eq!(
+        plan(&ctx).steps(),
+        &[LineEndStep::ExtendFill { from_x: 24.0 }]
+    );
+}
+
+#[test]
+fn a_newline_that_shows_gets_a_cell_on_a_window_system_row() {
+    let cell = LineEndStep::AppendGlyph {
+        ch: ' ',
+        face: AppendedGlyphFace::NewlineFace,
+    };
+    let mut ctx = terminal_ctx();
+    ctx.measurement_mode = DisplayRowMeasurementMode::ConcreteFont;
+    ctx.newline_look.lined = true;
+    assert_eq!(plan(&ctx).steps(), &[cell]);
+    assert_eq!(
+        plan(&with_extend(ctx)).steps(),
+        &[cell, LineEndStep::ExtendFill { from_x: 32.0 }]
+    );
+    assert_eq!(
+        plan(&with_indicator(ctx, 3)).steps(),
+        &[LineEndStep::IndicatorFill { from_x: 24.0 }]
+    );
+    ctx.newline_face_id = EXTEND_FACE;
+    assert_eq!(
+        plan(&with_extend(ctx)).steps(),
+        &[LineEndStep::ExtendFill { from_x: 24.0 }],
+        "the fill looks like the cell"
+    );
+    ctx.newline_face_id = NEWLINE_FACE;
+    ctx.right_edge_x = ctx.pen_x + 3.0;
+    assert_eq!(ctx.appended_glyph_width(), 3.0);
+    ctx.right_edge_x = ctx.pen_x;
+    assert_eq!(plan(&ctx).steps(), &[]);
 }

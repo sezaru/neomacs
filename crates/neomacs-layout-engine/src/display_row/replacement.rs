@@ -42,7 +42,7 @@ use crate::frame_face_arena::FrameFaceAttempt;
 use crate::neovm_bridge::{LayoutBufferView, ResolvedFace};
 use crate::string_property_snapshot::StringPropertySnapshot;
 use crate::types::WindowParams;
-use neomacs_display_protocol::types::{Color, FaceId};
+use neomacs_display_protocol::types::FaceId;
 use neovm_core::buffer::{CharPos0, CharRange};
 use neovm_core::emacs_core::Value;
 use neovm_core::emacs_core::eval::DisplayHost;
@@ -115,7 +115,7 @@ impl<M: DisplayRowRenderPolicy> DisplayRowRenderPolicy
                 line_break.metrics = metrics;
                 line_break.extend_face = line_break
                     .extend_face
-                    .map(|face| DisplayRowExtendFace::new(face.background(), face_id, metrics));
+                    .map(|face| face.measured(face_id, metrics));
             }
             self.produced_row_break = Some(line_break);
             true
@@ -223,7 +223,7 @@ impl DisplayReplacementStringLineBreak {
             metrics,
             extend_face: face
                 .extend
-                .then(|| DisplayRowExtendFace::new(Color::from_pixel(face.bg), face_id, metrics)),
+                .then(|| DisplayRowExtendFace::from_resolved(face, face_id, metrics)),
             line_height,
             line_spacing,
             box_vertical_edges,
@@ -241,9 +241,7 @@ impl DisplayReplacementStringLineBreak {
         face_id: FaceId,
     ) -> Self {
         self.metrics = metrics;
-        self.extend_face = self
-            .extend_face
-            .map(|face| DisplayRowExtendFace::new(face.background(), face_id, metrics));
+        self.extend_face = self.extend_face.map(|face| face.measured(face_id, metrics));
         self
     }
 
@@ -478,13 +476,9 @@ impl DisplayReplacementStringRowSession {
                         resolved.newline_ascent,
                         face.space_width(),
                     );
-                    line_break.extend_face = line_break.extend_face.map(|face| {
-                        DisplayRowExtendFace::new(
-                            face.background(),
-                            line_break.face_id,
-                            line_break.metrics,
-                        )
-                    });
+                    line_break.extend_face = line_break
+                        .extend_face
+                        .map(|face| face.measured(line_break.face_id, line_break.metrics));
                 }
             }
             DisplayReplacementStringRowStop::RowBreak(line_break)

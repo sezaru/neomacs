@@ -6187,6 +6187,15 @@ impl std::hash::Hash for GuiDistantFaceKey {
 pub(crate) type GuiDistantPaintCache = rustc_hash::FxHashMap<GuiDistantFaceKey, bool>;
 
 impl ResolvedFace {
+    /// A box, a line or a stipple shows whatever the background is.
+    pub(crate) fn is_drawn_on_any_background(&self) -> bool {
+        self.underline_style != 0
+            || self.overline
+            || self.strike_through
+            || self.box_type != 0
+            || self.stipple.is_some()
+    }
+
     pub fn is_italic(&self) -> bool {
         self.font_slant.is_italic()
     }

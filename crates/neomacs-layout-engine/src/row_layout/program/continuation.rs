@@ -16,10 +16,7 @@ pub(super) fn extend_background(
         };
         if crate::display_row::line_end::extend_fill_runs(
             mode,
-            Some(crate::display_row::line_end::LineEndExtend {
-                bg: extend.background(),
-                face_id: extend.face_id(),
-            }),
+            Some(extend.line_end_extend()),
             geometry.background,
         ) {
             let metrics = extend.metrics();

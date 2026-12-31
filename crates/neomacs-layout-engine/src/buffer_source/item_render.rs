@@ -23,7 +23,6 @@ use crate::display_source::DisplaySourceStepChar;
 use crate::display_source::DisplaySourceStepItem;
 use crate::neovm_bridge::LayoutBufferView;
 use crate::types::WindowParams;
-use neomacs_display_protocol::types::Color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BufferSourceItemRenderOutcome {
@@ -305,8 +304,8 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
             .as_ref()
             .and_then(|(face_id, face)| {
                 face.extend.then(|| {
-                    crate::display_row::face_state::DisplayRowExtendFace::new(
-                        Color::from_pixel(face.bg),
+                    crate::display_row::face_state::DisplayRowExtendFace::from_resolved(
+                        face,
                         *face_id,
                         active_face_state.metrics(),
                     )

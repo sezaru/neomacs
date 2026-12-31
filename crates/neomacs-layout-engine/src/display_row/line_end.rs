@@ -66,6 +66,15 @@ pub(crate) struct LineEndIndicator {
 pub(crate) struct LineEndExtend {
     pub(crate) bg: Color,
     pub(crate) face_id: FaceId,
+    /// A box, a line or a stipple shows on the background of the frame too.
+    pub(crate) drawn_on_any_background: bool,
+}
+
+impl LineEndExtend {
+    /// Can a cell in this face be told from the empty frame?
+    pub(crate) fn shows_on(self, background: Color) -> bool {
+        self.drawn_on_any_background || self.bg != background
+    }
 }
 
 /// Does the plain `:extend` fill run for this line end?
@@ -99,7 +108,7 @@ pub(crate) fn extend_fill_runs(
     };
     match mode {
         DisplayRowMeasurementMode::LogicalCells => true,
-        DisplayRowMeasurementMode::ConcreteFont => extend.bg != frame_background,
+        DisplayRowMeasurementMode::ConcreteFont => extend.shows_on(frame_background),
     }
 }
 
@@ -107,7 +116,7 @@ pub(crate) fn extend_fill_runs(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NewlineCellLook {
     pub(crate) bg: Color,
-    /// The face draws a line under, over or through its characters.
+    /// The face draws a line, a box or a stipple.
     pub(crate) lined: bool,
 }
 
@@ -115,7 +124,7 @@ impl NewlineCellLook {
     pub(crate) fn of_face(face: &crate::neovm_bridge::ResolvedFace) -> Self {
         Self {
             bg: Color::from_pixel(face.bg),
-            lined: face.underline_style != 0 || face.overline || face.strike_through,
+            lined: face.is_drawn_on_any_background(),
         }
     }
 }
@@ -166,6 +175,13 @@ impl LineEndContext {
                 let behind = extend.map_or(self.frame_background, |extend| extend.bg);
                 self.newline_look.lined || self.newline_look.bg != behind
             }
+        }
+    }
+
+    fn appended_glyph_width(&self) -> f32 {
+        match self.measurement_mode {
+            DisplayRowMeasurementMode::LogicalCells => self.char_width,
+            DisplayRowMeasurementMode::ConcreteFont => self.char_width.min(self.remaining_px()),
         }
     }
 
@@ -251,7 +267,12 @@ pub(crate) fn plan(ctx: &LineEndContext) -> LineEndPlan {
     }
 
     // Every later fill starts from the POST-advance pen.
-    let from_x = ctx.pen_x + if append { ctx.char_width } else { 0.0 };
+    let from_x = ctx.pen_x
+        + if append {
+            ctx.appended_glyph_width()
+        } else {
+            0.0
+        };
 
     if merged {
         // The appended glyph already was the indicator; neither the indicator
@@ -399,7 +420,7 @@ fn resolve_step<R: LineEndFaceResolver>(
             ResolvedLineEndStep::AppendGlyph {
                 ch,
                 face_id,
-                char_width: ctx.char_width,
+                char_width: ctx.appended_glyph_width(),
             }
         }
         LineEndStep::IndicatorFill { from_x } => ResolvedLineEndStep::IndicatorFill(

@@ -221,6 +221,15 @@ impl DisplayRowFace {
         .with_width(self.font_width)
     }
 
+    /// A box, a line or a stipple shows whatever the background is.
+    pub(crate) fn is_drawn_on_any_background(&self) -> bool {
+        self.underline_style != 0
+            || self.overline
+            || self.strike_through
+            || self.box_type != BoxType::None
+            || self.stipple.is_some()
+    }
+
     pub(crate) fn from_resolved(face_id: FaceId, face: &ResolvedFace) -> Self {
         let box_type = BoxType::from_gnu_code(face.box_type).unwrap_or_default();
         let font_family = if face.font_family.is_empty() {
@@ -1870,9 +1879,13 @@ impl DisplayRowActiveFaceState {
     }
 
     pub(crate) fn row_extend_fill(&self) -> Option<DisplayRowExtendFace> {
-        self.resolved_face()
-            .extend
-            .then(|| DisplayRowExtendFace::new(self.background(), self.face_id(), self.metrics()))
+        self.resolved_face().extend.then(|| {
+            DisplayRowExtendFace::from_resolved(
+                self.resolved_face(),
+                self.face_id(),
+                self.metrics(),
+            )
+        })
     }
 
     pub(crate) fn metrics(&self) -> DisplayRowMeasuredFaceMetrics {
@@ -1959,6 +1972,7 @@ impl DisplayRowActiveFaceState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DisplayRowExtendFace {
     background: Color,
+    drawn_on_any_background: bool,
     face_id: FaceId,
     metrics: DisplayRowMeasuredFaceMetrics,
 }
@@ -1971,8 +1985,42 @@ impl DisplayRowExtendFace {
     ) -> Self {
         Self {
             background,
+            drawn_on_any_background: false,
             face_id,
             metrics,
+        }
+    }
+
+    pub(crate) fn from_resolved(
+        face: &ResolvedFace,
+        face_id: FaceId,
+        metrics: DisplayRowMeasuredFaceMetrics,
+    ) -> Self {
+        Self::new(Color::from_pixel(face.bg), face_id, metrics)
+            .with_drawn_on_any_background(face.is_drawn_on_any_background())
+    }
+
+    pub(crate) const fn with_drawn_on_any_background(mut self, drawn: bool) -> Self {
+        self.drawn_on_any_background = drawn;
+        self
+    }
+
+    /// The same fill with the metrics of a font that was measured later.
+    pub(crate) const fn measured(
+        mut self,
+        face_id: FaceId,
+        metrics: DisplayRowMeasuredFaceMetrics,
+    ) -> Self {
+        self.face_id = face_id;
+        self.metrics = metrics;
+        self
+    }
+
+    pub(crate) fn line_end_extend(self) -> super::line_end::LineEndExtend {
+        super::line_end::LineEndExtend {
+            bg: self.background,
+            face_id: self.face_id,
+            drawn_on_any_background: self.drawn_on_any_background,
         }
     }
 

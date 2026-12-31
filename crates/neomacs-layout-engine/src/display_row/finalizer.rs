@@ -169,7 +169,7 @@ impl DisplayRowLineEndFinalizer {
                 },
                 |face| NewlineCellLook {
                     bg: face.background,
-                    lined: face.underline_style != 0 || face.overline || face.strike_through,
+                    lined: face.is_drawn_on_any_background(),
                 },
             );
         let ctx = LineEndContext {
@@ -187,6 +187,7 @@ impl DisplayRowLineEndFinalizer {
             extend: extend_face.map(|face| LineEndExtend {
                 bg: face.background,
                 face_id: face.face_id,
+                drawn_on_any_background: face.is_drawn_on_any_background(),
             }),
             frame_background: self.base_background,
             trailing_whitespace_enabled: false,
