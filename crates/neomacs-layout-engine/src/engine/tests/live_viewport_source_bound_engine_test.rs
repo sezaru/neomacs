@@ -263,7 +263,8 @@ fn collapsed_newlines_render_full_viewport_and_single_truncated_row() {
             .expect("frame")
             .set_window_system(None);
         eval.eval_str(
-            "(let ((dt (make-char-table 'display-table nil))) \
+            "(let ((dt (progn (put 'display-table 'char-table-extra-slots 18) \
+                              (make-char-table 'display-table nil)))) \
                (aset dt ?\\n []) \
                (set (make-local-variable 'buffer-display-table) dt) \
                (set (make-local-variable 'truncate-lines) nil) \
@@ -308,7 +309,8 @@ fn collapsed_newlines_render_full_viewport_and_single_truncated_row() {
             .expect("frame")
             .set_window_system(None);
         eval.eval_str(
-            "(let ((dt (make-char-table 'display-table nil))) \
+            "(let ((dt (progn (put 'display-table 'char-table-extra-slots 18) \
+                              (make-char-table 'display-table nil)))) \
                (aset dt ?\\n [? ]) \
                (set (make-local-variable 'buffer-display-table) dt) \
                (set (make-local-variable 'truncate-lines) t) \
@@ -362,7 +364,8 @@ fn collapsed_newlines_render_full_viewport_and_single_truncated_row() {
             .expect("frame")
             .set_window_system(None);
         eval.eval_str(
-            "(let ((dt (make-char-table 'display-table nil))) \
+            "(let ((dt (progn (put 'display-table 'char-table-extra-slots 18) \
+                              (make-char-table 'display-table nil)))) \
                (aset dt ?\\n [? ]) \
                (set (make-local-variable 'buffer-display-table) dt) \
                (set (make-local-variable 'truncate-lines) t) \
@@ -462,7 +465,8 @@ fn collapsed_newlines_render_full_viewport_and_single_truncated_row() {
             .expect("frame")
             .set_window_system(None);
         eval.eval_str(
-            "(let ((dt (make-char-table 'display-table nil))) \
+            "(let ((dt (progn (put 'display-table 'char-table-extra-slots 18) \
+                              (make-char-table 'display-table nil)))) \
                (aset dt ?\\n [? ]) \
                (set (make-local-variable 'buffer-display-table) dt) \
                (set (make-local-variable 'truncate-lines) t) \
