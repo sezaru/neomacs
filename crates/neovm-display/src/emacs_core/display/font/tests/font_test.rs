@@ -7084,6 +7084,7 @@ fn realized_font_object_key_and_ref_hash_equivalently_and_canonicalize_relative_
 
 #[test]
 fn fcname_roman_word_is_a_slant() {
+    crate::test_utils::init_test_tracing();
     for (name, slant) in [
         ("Foo:light:roman", "roman"),
         ("Foo:italic:roman", "roman"),
