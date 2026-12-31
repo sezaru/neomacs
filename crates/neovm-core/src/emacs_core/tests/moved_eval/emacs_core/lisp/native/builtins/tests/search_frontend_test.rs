@@ -192,7 +192,7 @@ fn a_search_past_propertized_text_starts_over_only_for_the_syntax_it_reads() {
             attempts("(progn (goto-char (point-max)) (re-search-backward \"c\\\\_>\" nil t))"),
             attempts("(progn (goto-char 5003) (re-search-backward \"b\\\\_>\" nil t))"),
         ],
-        [(None, 1), (Some(5003), 2), (Some(5003), 1), (Some(5001), 1)]
+        [(None, 1), (Some(5003), 2), (Some(5003), 2), (Some(5001), 2)]
     );
     set_builtin_frontend_for_test(None);
 }
@@ -369,11 +369,7 @@ fn point_assertion_of_a_counted_search_stays_at_point() {
         let rows = run_form(form, frontend);
         assert_eq!(rows.len(), 2 * expected.len());
         for (index, row) in rows.iter().enumerate() {
-            assert_eq!(
-                row,
-                expected[index / 2],
-                "row {index}, frontend {frontend}"
-            );
+            assert_eq!(row, expected[index / 2], "row {index}, frontend {frontend}");
         }
     }
 }

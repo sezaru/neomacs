@@ -1682,3 +1682,35 @@ fn posix_looking_at_drops_the_match_data_of_a_repeated_attempt() {
     );
     assert_eq!(result, "OK (nil (1 2) 3012)");
 }
+
+#[test]
+fn a_regexp_search_propertizes_only_what_it_reads() {
+    crate::test_utils::init_test_tracing();
+    let result = crate::test_utils::runtime_startup_eval_one(
+        r#"(with-temp-buffer
+  (insert "ab .cd ef\nab .cd ef\n" (make-string 100 ?\s) "x\n")
+  (setq-local parse-sexp-lookup-properties t)
+  (let (log out)
+    (setq-local syntax-propertize-function
+                (lambda (start end)
+                  (push (list start end) log)
+                  (goto-char start)
+                  (while (search-forward "." end t)
+                    (put-text-property (1- (point)) (point) 'syntax-table '(2)))))
+    (dolist (function '(re-search-backward re-search-forward))
+      (dolist (regexp '("^a\\|\\s." "\\s-*a" "\\w+ e" "[[:space:]]b\\|x\\s-" "\\s.\\|z" "\\w\\w\\w"))
+        (dolist (count '(1 2))
+          (goto-char (if (eq function 're-search-forward) 11 14))
+          (insert "x") (syntax-propertize (point)) (delete-char -1)
+          (goto-char (if (eq function 're-search-forward) 11 21))
+          (setq log nil)
+          (set-match-data '(7 8))
+          (let ((value (funcall function regexp nil t count)))
+            (push (list value (point) (match-beginning 0) (match-end 0) (and (= count 1) (length log))) out)))))
+    (nreverse out)))"#,
+    );
+    assert_eq!(
+        result,
+        "OK ((11 11 11 12 1) (1 1 1 2 nil) (11 11 11 12 1) (1 1 1 2 nil) (16 16 16 19 1) (6 6 6 9 nil) (nil 21 7 8 0) (nil 21 7 8 nil) (nil 21 7 8 1) (nil 21 7 8 nil) (14 14 14 17 1) (4 4 4 7 nil) (12 12 11 12 0) (nil 11 11 12 nil) (12 12 11 12 1) (nil 11 11 12 nil) (19 19 14 19 1) (nil 11 14 19 nil) (123 123 121 123 1) (nil 11 121 123 nil) (nil 11 7 8 1) (nil 11 7 8 nil) (17 17 14 17 1) (nil 11 14 17 nil))"
+    );
+}

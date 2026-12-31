@@ -2392,7 +2392,7 @@ fn run_buffer_regexp_search(
 /// (`update_syntax_table_forward` -> `parse_sexp_propertize`); ours cannot run
 /// Lisp mid-match. So a search that may get past it stops at its first syntax
 /// read there, uncommitted; the text up to that read is propertized and the
-/// search starts over with everything re-read.
+/// search goes on from the same candidate with everything re-read.
 ///
 /// `None`, having changed nothing observable, sends the call to the general
 /// path: the knob is off, REGEXP is not a string, COUNT is 0, or a search for
@@ -2417,6 +2417,7 @@ fn buffer_regexp_search_fast(
     let mut lookahead = 0usize;
     let mut previous_frontier = None;
     let mut propertized_to_point = false;
+    let suspended = std::cell::Cell::new(None);
     loop {
         let context = match BufferSearchContext::current(&eval.edit.buffers, args, kind) {
             Ok(context) => context,
@@ -2464,8 +2465,8 @@ fn buffer_regexp_search_fast(
             };
             if neovm_text::emacs_core::syntax::syntax_propertize_would_run(eval, target) {
                 match context.opts.direction {
-                    SearchDirection::Forward if context.opts.steps != 1 => return None,
-                    SearchDirection::Forward => {}
+                    _ if context.opts.steps == 1 => {}
+                    SearchDirection::Forward => return None,
                     SearchDirection::Backward if !propertized_to_point => {
                         propertized_to_point = true;
                         let point = context.start_char.max(1) as usize;
@@ -2507,8 +2508,9 @@ fn buffer_regexp_search_fast(
             syntax_properties,
         );
         if let Some(byte) = frontier {
-            match_context =
-                match_context.with_frontier(super::regex::PropertizeFrontier::new(byte, &crossed));
+            match_context = match_context.with_frontier(
+                super::regex::PropertizeFrontier::new(byte, &crossed).suspending(&suspended),
+            );
         }
         let inhibit_changing = read_inhibit_changing_match_data(eval);
         let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
@@ -2531,19 +2533,18 @@ fn buffer_regexp_search_fast(
         let Some(crossed) = crossed.get().filter(|_| !quit_ctrl.aborted()) else {
             return Some(result);
         };
-        let crossed_lisp = eval
-            .edit
-            .buffers
-            .get(context.buffer)?
-            .emacs_byte_pos_to_char_pos_clamped(crossed)
-            .get()
-            + 1;
+        let buf = eval.edit.buffers.get(context.buffer)?;
+        let text = buf.chars_modified_tick();
+        let crossed_lisp = buf.emacs_byte_pos_to_char_pos_clamped(crossed).get() + 1;
         let ahead = crossed_lisp.saturating_add(lookahead).min(reach);
         if let Err(flow) = neovm_text::emacs_core::syntax::maybe_syntax_propertize_for_scan(
             eval,
             ahead.max(crossed_lisp + 1),
         ) {
             return Some(Err(flow));
+        }
+        if eval.edit.buffers.get(context.buffer)?.chars_modified_tick() != text {
+            suspended.set(None);
         }
         lookahead = lookahead.saturating_mul(4).max(1024);
     }
