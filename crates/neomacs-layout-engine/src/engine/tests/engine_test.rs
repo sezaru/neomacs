@@ -42089,7 +42089,8 @@ mod live_viewport_source_bound_tests;
 
 #[path = "edits_below_window_test.rs"]
 mod edits_below_window_test;
-
+#[path = "frame_session_test.rs"]
+mod frame_session_test;
 #[cfg(test)]
 #[path = "freshness_spans_engine_test.rs"]
 mod freshness_spans_engine_test;

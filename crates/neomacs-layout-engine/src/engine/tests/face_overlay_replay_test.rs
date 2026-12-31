@@ -1,6 +1,8 @@
 use super::*;
 
-fn paint(state: &neomacs_display_protocol::glyph_matrix::FrameDisplayState) -> Vec<String> {
+pub(super) fn paint(
+    state: &neomacs_display_protocol::glyph_matrix::FrameDisplayState,
+) -> Vec<String> {
     let mut result = Vec::new();
     state.for_each_glyph(|mut glyph| {
         let face = match &mut glyph {
