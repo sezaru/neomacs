@@ -814,16 +814,16 @@ fn start_above_point(
     rows: i64,
     half_window: Option<crate::scroll_policy::HalfWindow>,
 ) -> Option<neovm_core::buffer::CharPos0> {
-    let back = |evaluator: &mut neovm_core::emacs_core::Context, rows| {
-        evaluator.redisplay_start_before_point_by_display_rows(buffer_id, window_id, point, rows)
+    let back = |evaluator: &mut neovm_core::emacs_core::Context, from, rows| {
+        evaluator.redisplay_start_before_point_by_display_rows(buffer_id, window_id, from, rows)
     };
     let half_window = half_window.map(crate::scroll_policy::HalfWindow::rows);
     let Some((plain, wrapped)) =
         half_window.filter(|(plain, wrapped)| (*plain - 1..=*wrapped + 1).contains(&rows))
     else {
-        return back(evaluator, rows);
+        return back(evaluator, point, rows);
     };
-    let start = back(evaluator, plain)?;
+    let start = back(evaluator, point, plain)?;
     let takes_a_row_each = || {
         let buffer = evaluator.buffer_manager().get(buffer_id)?;
         let line = crate::scroll_policy::line_start_above(
@@ -837,7 +837,7 @@ fn start_above_point(
     if plain == wrapped || takes_a_row_each().unwrap_or(true) {
         Some(start)
     } else {
-        back(evaluator, wrapped)
+        back(evaluator, start, wrapped - plain)
     }
 }
 
