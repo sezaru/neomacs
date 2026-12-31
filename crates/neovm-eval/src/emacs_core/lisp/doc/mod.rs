@@ -856,76 +856,6 @@ pub(crate) fn load_lazy_doc_string(
     }
 }
 
-#[cfg_attr(feature = "test-support", visibility::make(pub))]
-fn startup_doc_quote_style_display(doc: &str) -> String {
-    let mut out = String::with_capacity(doc.len());
-    let mut backtick_open = false;
-    let mut escaped_backtick_open = false;
-    let mut chars = doc.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.peek().copied() {
-                Some('`') => {
-                    chars.next();
-                    escaped_backtick_open = true;
-                    backtick_open = false;
-                    continue;
-                }
-                Some('\'') if escaped_backtick_open => {
-                    chars.next();
-                    escaped_backtick_open = false;
-                    continue;
-                }
-                _ => {
-                    out.push(ch);
-                    continue;
-                }
-            }
-        }
-
-        if escaped_backtick_open {
-            if ch == '\'' {
-                escaped_backtick_open = false;
-            } else {
-                out.push(ch);
-            }
-            continue;
-        }
-
-        match ch {
-            '`' => {
-                if backtick_open {
-                    out.push('\u{2019}');
-                    backtick_open = false;
-                } else {
-                    out.push('\u{2018}');
-                    backtick_open = true;
-                }
-            }
-            '\'' => {
-                out.push('\u{2019}');
-                if backtick_open {
-                    backtick_open = false;
-                }
-            }
-            _ => out.push(ch),
-        }
-    }
-
-    out
-}
-
-fn startup_doc_quote_style_raw(doc: &str) -> String {
-    doc.chars()
-        .map(|ch| match ch {
-            '\u{2018}' => '`',
-            '\u{2019}' => '\'',
-            _ => ch,
-        })
-        .collect()
-}
-
 /// `(documentation-property SYMBOL PROP &optional RAW)` -- return the
 /// documentation property PROP of SYMBOL.
 ///
@@ -1005,8 +935,6 @@ fn documentation_property_plan(
             neovm_value::plist::plist_get_swp(plist, &prop, eval.symbols_with_pos_enabled);
     }
 
-    let raw = args.get(2).is_some_and(|v| v.is_truthy());
-
     // GNU reads the plist and nothing else (`src/doc.c:418`), because by the
     // time anyone asks, `Fsnarf_documentation` has already written every doc
     // `etc/DOC` has onto the symbol it belongs to -- over the top of the Lisp
@@ -1023,15 +951,7 @@ fn documentation_property_plan(
                 && let Some(text) =
                     super::var_docs::doc_image().text_at(value.as_int().unwrap_or(0))
             {
-                // The grave/curly conversion is applied here because a caller
-                // may be in a context where `substitute-command-keys'
-                // (lisp/help.el) is not reachable.
-                let doc = if raw {
-                    startup_doc_quote_style_raw(text)
-                } else {
-                    startup_doc_quote_style_display(text)
-                };
-                return Ok(DocumentationPlan::Final(Value::string(doc)));
+                return Ok(DocumentationPlan::Final(Value::string(text)));
             }
             documentation_plan_from_property_value(lisp_directory.as_deref(), value)
         }

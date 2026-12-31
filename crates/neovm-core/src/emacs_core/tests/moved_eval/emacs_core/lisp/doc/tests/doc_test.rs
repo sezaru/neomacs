@@ -892,23 +892,6 @@ fn documentation_wrong_arity() {
 }
 
 #[test]
-fn startup_doc_quote_style_display_handles_backtick_pairs() {
-    crate::test_utils::init_test_tracing();
-    assert_eq!(
-        startup_doc_quote_style_display("`C source code`."),
-        "‘C source code’."
-    );
-    assert_eq!(
-        startup_doc_quote_style_display("`default-directory'"),
-        "‘default-directory’"
-    );
-    assert_eq!(
-        startup_doc_quote_style_display("Keymap for subcommands of \\`C-x 4'."),
-        "Keymap for subcommands of C-x 4."
-    );
-}
-
-#[test]
 fn documentation_property_eval_returns_string_property() {
     crate::test_utils::init_test_tracing();
     let mut evaluator = crate::test_utils::new_context();
@@ -1089,40 +1072,6 @@ fn documentation_property_eval_fill_column_uses_full_gnu_per_buffer_doc() {
     assert!(doc.contains("current-fill-column"));
     assert!(doc.contains("\\[set-fill-column]"));
     assert!(!doc.contains("\\\\[set-fill-column]"));
-}
-
-#[test]
-fn documentation_property_eval_load_path_raw_t_preserves_ascii_quotes() {
-    crate::test_utils::init_test_tracing();
-    let mut evaluator = snarfed_context();
-    let display = builtin_documentation_property(
-        &mut evaluator,
-        &[
-            Value::symbol("load-path"),
-            Value::symbol("variable-documentation"),
-            Value::NIL,
-        ],
-    )
-    .unwrap();
-    let raw = builtin_documentation_property(
-        &mut evaluator,
-        &[
-            Value::symbol("load-path"),
-            Value::symbol("variable-documentation"),
-            Value::T,
-        ],
-    )
-    .unwrap();
-    let display = display
-        .as_utf8_str()
-        .expect("display documentation-property should return a string");
-    let raw = raw
-        .as_utf8_str()
-        .expect("raw documentation-property should return a string");
-
-    assert_ne!(display, raw);
-    assert!(display.contains("‘default-directory’"));
-    assert!(raw.contains("`default-directory'"));
 }
 
 /// `ctl-x-4-map`'s documentation, on the surface that has one.
