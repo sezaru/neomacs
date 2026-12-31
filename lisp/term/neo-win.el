@@ -1121,25 +1121,36 @@ method locale X-LOCALE, or nil if no coding system was found."
 
 (define-key special-event-map [preedit-text] #'x-preedit-text)
 
-;; Drag-and-drop file handling
+;; Drag-and-drop of files and text
 (require 'dnd)
 
 (defun neomacs-drag-n-drop (event)
-  "Handle a drag-n-drop EVENT by opening dropped files.
-Files are opened via the standard `dnd-protocol-alist' handlers."
+  "Handle a drag-n-drop EVENT by opening dropped files or inserting text.
+The third element of EVENT is a string of text, or a list of URLs that
+the standard `dnd-protocol-alist' handlers open."
   (interactive "e")
-  (let* ((window (posn-window (event-start event)))
-         (urls (car (cdr (cdr event)))))
+  (let* ((position (event-start event))
+         (window (posn-window position))
+         (data (car (cdr (cdr event)))))
     (cond ((window-live-p window)
-           (select-window window))
+           (when (or (not (window-minibuffer-p window))
+                     (eq window (active-minibuffer-window)))
+             (select-window window)))
           ((frame-live-p window)
            (select-frame window)))
     (raise-frame)
+    (when (and (eq window (selected-window))
+               (not (window-minibuffer-p window))
+               (not mouse-yank-at-point)
+               (posn-point position))
+      (goto-char (posn-point position)))
     (setq window (selected-window))
-    (when (listp urls)
-      (dnd-handle-multiple-urls window urls 'private)
-      (when (window-live-p window)
-        (set-buffer (window-buffer window))))))
+    (cond ((stringp data)
+           (dnd-insert-text window 'copy data))
+          ((listp data)
+           (dnd-handle-multiple-urls window data 'private)
+           (when (window-live-p window)
+             (set-buffer (window-buffer window)))))))
 
 (define-key special-event-map [drag-n-drop] #'neomacs-drag-n-drop)
 

@@ -346,13 +346,39 @@ pub(crate) fn convert_display_event(event: &DisplayEvent) -> EvaluatorInputBatch
         target,
     } = event
     {
-        return convert_file_drop_input(paths, *position, *target);
+        return convert_drop_input(
+            KbInputEvent::FileDrop {
+                paths: paths.clone(),
+                x: position.x,
+                y: position.y,
+                target_frame_id: position.target_frame_id,
+            },
+            *position,
+            *target,
+        );
+    }
+    if let DisplayEvent::TextDrop {
+        text,
+        position,
+        target,
+    } = event
+    {
+        return convert_drop_input(
+            KbInputEvent::TextDrop {
+                text: text.clone(),
+                x: position.x,
+                y: position.y,
+                target_frame_id: position.target_frame_id,
+            },
+            *position,
+            *target,
+        );
     }
     EvaluatorInputBatch::optional(convert_single_display_event(event))
 }
 
-fn convert_file_drop_input(
-    paths: &[String],
+fn convert_drop_input(
+    drop: KbInputEvent,
     position: PointerPosition,
     target: PointerTarget,
 ) -> EvaluatorInputBatch {
@@ -366,15 +392,7 @@ fn convert_file_drop_input(
         }),
         PointerTarget::Unpresented => None,
     };
-    EvaluatorInputBatch::positioned(
-        observation,
-        KbInputEvent::FileDrop {
-            paths: paths.to_vec(),
-            x: position.x,
-            y: position.y,
-            target_frame_id: position.target_frame_id,
-        },
-    )
+    EvaluatorInputBatch::positioned(observation, drop)
 }
 
 fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorInputBatch {
@@ -484,7 +502,8 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
         DisplayEvent::Observed { .. }
         | DisplayEvent::Tracked { .. }
         | DisplayEvent::PositionedPointer(_)
-        | DisplayEvent::FileDrop { .. } => {
+        | DisplayEvent::FileDrop { .. }
+        | DisplayEvent::TextDrop { .. } => {
             unreachable!("handled by convert_display_event")
         }
         DisplayEvent::RawTtyBytes {

@@ -32773,6 +32773,57 @@ fn neomacs_drag_n_drop_handles_frame_posn_target_without_error() {
     assert_eq!(parts[1], Value::T);
 }
 
+/// The results are from text dropped by another program on GNU Emacs 31.2.
+#[test]
+fn dropped_text_is_inserted_where_it_was_dropped() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = boot_neo_win_context_for_file_drop();
+    let result = eval
+        .eval_str(
+            r#"(let ((drop (lambda (window position)
+                            (neomacs-drag-n-drop
+                             (list 'drag-n-drop
+                                   (list window (or position 'mode-line) '(0 . 0) 0
+                                         nil position)
+                                   "héllo"))
+                            (list (buffer-string) (point) (car kill-ring))))
+                     (window (selected-window)))
+                 (switch-to-buffer (get-buffer-create "dropped"))
+                 (insert "one two")
+                 (goto-char 1)
+                 (list (funcall drop window 5)
+                       (progn (goto-char 1) (funcall drop window nil))
+                       (progn (setq buffer-read-only t) (funcall drop window 9))
+                       (progn (setq buffer-read-only nil)
+                              (funcall drop (minibuffer-window) 1))))"#,
+        )
+        .expect("drop text");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        r#"(("one héllotwo" 10 nil) ("hélloone héllotwo" 6 nil) ("hélloone héllotwo" 9 "héllo") ("hélloonehéllo héllotwo" 14 "héllo"))"#
+    );
+}
+
+#[test]
+fn a_text_drop_is_an_event_with_a_string() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let frame = eval.frame_manager().selected_frame().unwrap().id.0;
+    eval.command_loop_mut()
+        .keyboard
+        .pending_input_events
+        .push_back(crate::emacs_core::eval::keyboard::InputEvent::TextDrop {
+            text: "two\nlines".to_string(),
+            x: 24.0,
+            y: 36.0,
+            target_frame_id: frame,
+        });
+    let (keys, _) = eval.read_key_sequence().unwrap();
+    let event = neovm_value::value::list_to_vec(&keys[0]).unwrap();
+    assert_eq!(event[0], Value::symbol("drag-n-drop"));
+    assert_eq!(event[2].as_utf8_str(), Some("two\nlines"));
+}
+
 #[test]
 fn file_drop_uri_encoding_covers_posix_utf8_windows_and_schemed_uris() {
     use crate::emacs_core::eval::keyboard::dropped_path_to_dnd_uri;

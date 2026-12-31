@@ -307,6 +307,12 @@ pub enum InputEvent {
         position: PointerPosition,
         target: PointerTarget,
     },
+    /// Text dropped onto a frame window.
+    TextDrop {
+        text: String,
+        position: PointerPosition,
+        target: PointerTarget,
+    },
     /// Toolbar button clicked (index into toolbar items)
     ToolBarClick {
         index: i32,
@@ -1726,6 +1732,7 @@ impl RenderComms {
             InputEvent::VideoFailed { .. } => "video-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
+            InputEvent::TextDrop { .. } => "text-drop",
             InputEvent::ToolBarClick { .. } => "toolbar-click",
             InputEvent::PresentedPointer { .. } => "presented-pointer",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
