@@ -1663,15 +1663,29 @@ impl KeyboardRuntime {
         ignored_while_no_input: impl Fn(&str) -> bool,
         mode: SymbolMode,
     ) -> bool {
+        // File notifications can queue up by the thousand, all of one kind.
+        let mut ignored_head = None;
         self.readable_kboards().any(|kboard| {
             !kboard.locked_out_input.is_empty()
                 || kboard.unread_events.iter().copied().any(|event| {
-                    Self::low_level_event_counts_as_pending(
+                    let head = if event.is_cons() {
+                        event.cons_car()
+                    } else {
+                        event
+                    };
+                    if ignored_head == Some(head.bits()) {
+                        return false;
+                    }
+                    let pending = Self::low_level_event_counts_as_pending(
                         event,
                         filter,
                         &ignored_while_no_input,
                         mode,
-                    )
+                    );
+                    if !pending {
+                        ignored_head = Some(head.bits());
+                    }
+                    pending
                 })
         })
     }

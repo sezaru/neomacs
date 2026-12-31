@@ -17079,6 +17079,22 @@ fn input_pending_p_filters_default_ignored_events_like_gnu() {
 }
 
 #[test]
+fn input_pending_p_finds_an_event_among_ignored_ones() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let mut pending_with = |queue: &str| {
+        let events = ev.eval_str(queue).expect("events");
+        let events = neovm_value::value::list_to_vec(&events).expect("list");
+        ev.command_loop_mut().keyboard.kboard.unread_events = events.into();
+        crate::emacs_core::keyboard::builtin_input_pending_p(&mut ev, &[]).expect("pending")
+    };
+    let ignored = "'((file-notify a b) (file-notify c d) focus-in (file-notify e f)";
+    assert_eq!(pending_with(&format!("{ignored})")), Value::NIL);
+    assert_eq!(pending_with(&format!("{ignored} ?a)")), Value::T);
+    assert_eq!(pending_with(&format!("{ignored} (mouse-1 nil))")), Value::T);
+}
+
+#[test]
 fn with_temp_message_accepts_min_arity_and_runs_body() {
     crate::test_utils::init_test_tracing();
     let results = bootstrap_eval_all(
