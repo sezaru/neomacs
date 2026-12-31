@@ -527,44 +527,42 @@ fn rtl_window_complete_lifecycle_still_reorders_once_against_borrowed_reference(
 }
 
 #[test]
-fn conflicting_prepared_face_refuses_before_replacing_a_window_row() {
+fn a_row_whose_face_has_another_rendering_is_installed_and_the_published_face_stays() {
     let arena = FrameFaceArena::default();
     let mut attempt = arena.begin_attempt();
-    let mut first = Face::new(FaceId::new(101));
-    first.font_family = "unpublished-first".into();
-    let prepared = attempt
-        .prepare_face(first)
-        .expect("prepared before conflicting publication");
-    let mut published = Face::new(FaceId::new(101));
-    published.font_family = "published-other".into();
-    let published = attempt
-        .prepare_face(published)
-        .expect("still unpublished ID");
+    let id = FaceId::new(101);
+    let prepare = |attempt: &FrameFaceAttempt, family: &str| {
+        let mut face = Face::new(id);
+        face.font_family = family.into();
+        attempt.prepare_face(face).expect("unpublished face")
+    };
+    let row_with = |face| {
+        measured(
+            WindowChromeKind::ModeLine,
+            DisplayRowBoundsPolicy::MeasureIntrinsic,
+            88.0,
+            vec![face],
+        )
+    };
+    let other_attempt = arena.begin_attempt();
+    let mut expected = window_builder(other_attempt.clone());
+    let agreeing = row_with(prepare(&other_attempt, "published-other"));
+    install_measured_window_display_row(&mut expected, agreeing);
+
+    let conflicting = row_with(prepare(&attempt, "unpublished-first"));
+    let published = prepare(&attempt, "published-other");
     attempt
         .publish_face(&published)
         .expect("publish one rendering");
-    let candidate = measured(
-        WindowChromeKind::ModeLine,
-        DisplayRowBoundsPolicy::MeasureIntrinsic,
-        88.0,
-        vec![prepared],
+    let mut builder = window_builder(attempt);
+    let face_before = builder.output_face(id);
+    install_measured_window_display_row(&mut builder, conflicting);
+
+    assert!(builder.current_window_row(1).is_some());
+    assert_eq!(
+        builder.current_window_row(1),
+        expected.current_window_row(1)
     );
-    let mut builder = window_builder(attempt.clone());
-    let before = builder.current_window_row(1).cloned();
-    let face_before = builder.output_face(FaceId::new(101));
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        install_measured_window_display_row(&mut builder, candidate)
-    }));
-    let payload = result.expect_err("conflicting prepared rendering must be refused");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or("");
-    assert!(
-        message.contains("published face must belong to the output attempt"),
-        "{message}"
-    );
-    assert_eq!(builder.current_window_row(1), before.as_ref());
-    assert_eq!(builder.output_face(FaceId::new(101)), face_before);
+    assert!(face_before.is_some());
+    assert_eq!(builder.output_face(id), face_before);
 }
