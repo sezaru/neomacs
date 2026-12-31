@@ -25,11 +25,17 @@ fn buffer_changes_reach_the_cache() {
     };
     assert_eq!((byte, char), (18, usize::MAX));
 
-    // A deletion and a replace-match: the lower of the two (the replacement
-    // text's properties are set too).
+    // A deletion and a replace-match: the lower of the two. The replacement
+    // writes no property either.
     eval.eval_str("(delete-region 20 22) (goto-char 1) (looking-at \"(a\") (replace-match \"[a\")")
         .expect("delete, replace");
-    assert_eq!(drain(&eval), Invalidation::From { byte: 0, char: 0 });
+    assert_eq!(
+        drain(&eval),
+        Invalidation::From {
+            byte: 0,
+            char: usize::MAX
+        }
+    );
 
     // A `syntax-table' property: its first character.
     eval.eval_str("(put-text-property 5 9 'syntax-table '(1))")
