@@ -1,6 +1,6 @@
 use super::super::{
-    IN_FLIGHT_ROOTS, InFlightRegistryHandle, PinnedWord, collect_in_flight_registry_gc_roots,
-    install_in_flight_registry_handle,
+    IN_FLIGHT_ROOTS, InFlightRegistryHandle, PinnedWord, PinnedWords,
+    collect_in_flight_registry_gc_roots, install_in_flight_registry_handle,
 };
 use super::{
     DetachedInFlightRegistry, InFlightDetachError, InFlightDetachFailure,
@@ -33,7 +33,9 @@ fn push_fixnum(handle: &InFlightRegistryHandle, n: i64) {
     let mut table = handle.table.lock().expect("table");
     table
         .slots
-        .push(Some(vec![PinnedWord::of(Value::fixnum(n))]));
+        .push(Some(PinnedWords::from_iter([PinnedWord::of(
+            Value::fixnum(n),
+        )])));
 }
 
 fn collected(handle: &InFlightRegistryHandle) -> Vec<Value> {

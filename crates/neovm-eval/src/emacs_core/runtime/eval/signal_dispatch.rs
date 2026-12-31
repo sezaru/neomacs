@@ -8,7 +8,7 @@ use super::*;
 /// [`Continued`] is `quit()` after the debugger returned (`src/eval.c:2059`).
 /// [`Propagate`] is every other searched signal, including `(signal 'quit nil)`.
 enum SignalDisposition {
-    Propagate(SignalData),
+    Propagate(Box<SignalData>),
     Continued,
 }
 
@@ -201,8 +201,8 @@ impl Context {
     ) -> Result<Box<SignalData>, Flow> {
         // `Fsignal` is not continuable (`src/eval.c:1926`). `quit()` goes
         // through [`Self::dispatch_signal_result_cold`] with the flag set.
-        match self.dispatch_signal_inner(*sig, false)? {
-            SignalDisposition::Propagate(out) => Ok(Box::new(out)),
+        match self.dispatch_signal_inner(sig, false)? {
+            SignalDisposition::Propagate(out) => Ok(out),
             SignalDisposition::Continued => {
                 unreachable!("Fsignal does not continue a quit (src/eval.c:1926)")
             }
@@ -238,9 +238,9 @@ impl Context {
     #[doc(hidden)]
     pub fn dispatch_signal_result_cold(&mut self, result: EvalResult) -> EvalResult {
         neovm_value::error::with_signal_result!(result, sig => {
-            match self.dispatch_signal_inner(*sig, true) {
+            match self.dispatch_signal_inner(sig, true) {
                 Ok(SignalDisposition::Propagate(dispatched)) => {
-                    Err(Flow::signal_boxed(Box::new(dispatched)))
+                    Err(Flow::signal_boxed(dispatched))
                 }
                 Ok(SignalDisposition::Continued) => Ok(Value::NIL),
                 Err(flow) => Err(flow),
@@ -251,7 +251,7 @@ impl Context {
     #[doc(hidden)]
     fn dispatch_signal_inner(
         &mut self,
-        mut sig: SignalData,
+        mut sig: Box<SignalData>,
         allow_continue: bool,
     ) -> Result<SignalDisposition, Flow> {
         if sig.search_complete() {
@@ -275,8 +275,8 @@ impl Context {
         let mut conditions = self
             .obarray
             .get_property_id(real_symbol, error_conditions_symbol());
-        sig = self.canonicalize_signal_symbol_with_conditions(sig, conditions.as_ref());
-        if sig.symbol != real_symbol {
+        if let Some(invalid) = self.invalid_error_symbol_signal(&sig, conditions.as_ref()) {
+            *sig = invalid;
             // An undefined condition becomes GNU's `signal_error ("Invalid
             // error symbol", ...)`, which re-enters `signal_or_quit`: that
             // fresh ordinary signal runs its hook and reads its own
@@ -402,7 +402,7 @@ impl Context {
                         }
                         Err(FlowKind::Signal(next_sig)) => {
                             let dispatched =
-                                self.dispatch_signal_inner(*next_sig, allow_continue)?;
+                                self.dispatch_signal_inner(next_sig, allow_continue)?;
                             self.pop_condition_frame();
                             self.restore_specpdl_roots(specpdl_root_scope);
                             // A continued quit inside the handler returns from
@@ -533,24 +533,15 @@ impl Context {
         self.unbind_to_with_result(count, result).map(|_| ())
     }
 
-    #[doc(hidden)]
-    pub fn canonicalize_signal_symbol(&self, sig: SignalData) -> SignalData {
-        let conditions = self
-            .obarray
-            .get_property_id(sig.symbol, error_conditions_symbol());
-        self.canonicalize_signal_symbol_with_conditions(sig, conditions.as_ref())
-    }
-
-    /// [`Self::canonicalize_signal_symbol`] with the `error-conditions` value
-    /// already read by the caller.  `dispatch_signal` uses this so the same
-    /// single read (GNU eval.c:1978) feeds the validity check and the walk.
-    fn canonicalize_signal_symbol_with_conditions(
+    /// The `error` GNU signals instead of SIG when SIG's symbol has no
+    /// `error-conditions`; CONDITIONS is that property.
+    fn invalid_error_symbol_signal(
         &self,
-        sig: SignalData,
+        sig: &SignalData,
         conditions: Option<&Value>,
-    ) -> SignalData {
+    ) -> Option<SignalData> {
         if sig.symbol == error_symbol() || sig.symbol == quit_symbol() {
-            return sig;
+            return None;
         }
         // GNU `signal_or_quit` reads `error-conditions` directly from the
         // signalled symbol object (`Fget (real_error_symbol, Qerror_conditions)`,
@@ -560,7 +551,7 @@ impl Context {
         // *different*, interned symbol with no conditions and spuriously
         // canonicalize to "Invalid error symbol".  Use identity instead.
         if conditions.is_some() {
-            return sig;
+            return None;
         }
 
         let delivery = match sig.delivery() {
@@ -572,7 +563,7 @@ impl Context {
                 neovm_value::error::SignalDelivery::HookSuppressed
             }
         };
-        SignalData::new_with_delivery(
+        Some(SignalData::new_with_delivery(
             error_symbol(),
             vec![
                 Value::string("Invalid error symbol"),
@@ -580,7 +571,7 @@ impl Context {
             ],
             None,
             delivery,
-        )
+        ))
     }
 
     #[doc(hidden)]

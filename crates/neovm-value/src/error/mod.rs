@@ -7,12 +7,13 @@
 use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::{self, Formatter};
+use std::sync::OnceLock;
 
 use crate::intern::{SymId, intern, resolve_sym};
 use crate::tagged::SymbolMode;
 use crate::value::flow_vocab::ResumeTarget;
 use crate::value::{Value, ValueKind};
-use strum::IntoStaticStr;
+use strum::{EnumCount, IntoStaticStr};
 
 mod bytecode_backtrace;
 #[cfg(feature = "test-support")]
@@ -722,7 +723,7 @@ thread_local! {
 #[derive(Default)]
 struct InFlightRootTable {
     /// One entry per live pin; `None` marks a reusable slot.
-    slots: Vec<Option<Vec<PinnedWord>>>,
+    slots: Vec<Option<PinnedWords>>,
     free: Vec<usize>,
 }
 
@@ -734,6 +735,9 @@ struct InFlightRootTable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct PinnedWord(usize);
+
+/// The words of one payload; most have a symbol and two or three values.
+pub(crate) type PinnedWords = smallvec::SmallVec<[PinnedWord; 4]>;
 
 impl PinnedWord {
     fn of(value: Value) -> Self {
@@ -889,7 +893,7 @@ impl InFlightRoots {
     /// and an uninterned symbol's value/function/plist cells survive only
     /// while something marks it. In flight, nothing else does.
     fn pin(payload: impl IntoIterator<Item = Value>) -> Self {
-        let mut values: Vec<PinnedWord> = Vec::new();
+        let mut values = PinnedWords::new();
         for value in payload {
             Self::push_if_traceable(&mut values, value);
         }
@@ -907,7 +911,7 @@ impl InFlightRoots {
     /// non-canonical symbol's cells. Fixnums, `nil` and `t` are immediates the
     /// collector never touches.
     #[inline]
-    fn push_if_traceable(values: &mut Vec<PinnedWord>, value: Value) {
+    fn push_if_traceable(values: &mut PinnedWords, value: Value) {
         if value.is_nil() || value.is_t() {
             return;
         }
@@ -916,7 +920,7 @@ impl InFlightRoots {
         }
     }
 
-    fn claim(registry: InFlightRegistryHandle, values: Vec<PinnedWord>) -> Self {
+    fn claim(registry: InFlightRegistryHandle, values: PinnedWords) -> Self {
         let slot = {
             let mut table = registry.lock();
             match table.free.pop() {
@@ -1007,7 +1011,7 @@ pub type EvalResult = Result<Value, Flow>;
 /// of a string literal makes the condition name typo-proof at compile
 /// time; user-defined conditions (`define-error` from Lisp) still
 /// signal by name through the `&str` impl of [`IntoConditionSym`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumCount, IntoStaticStr)]
 #[doc(hidden)]
 pub enum LispCondition {
     #[strum(serialize = "args-out-of-range")]
@@ -1120,9 +1124,11 @@ pub trait IntoConditionSym {
 }
 
 impl IntoConditionSym for LispCondition {
-    #[inline(always)]
+    #[inline]
     fn condition_sym(self) -> SymId {
-        intern(self.name())
+        static SYMBOLS: [OnceLock<SymId>; LispCondition::COUNT] =
+            [const { OnceLock::new() }; LispCondition::COUNT];
+        *SYMBOLS[self as usize].get_or_init(|| intern(self.name()))
     }
 }
 
@@ -1256,10 +1262,8 @@ pub fn make_signal_binding_value(sig: &SignalData) -> Value {
     if let Some(raw) = &sig.raw_data {
         return Value::cons(Value::symbol(sig.symbol), *raw);
     }
-    let mut values = Vec::with_capacity(sig.data.len() + 1);
-    values.push(Value::symbol(sig.symbol));
-    values.extend(sig.data.clone());
-    Value::list(values)
+    let data = Value::list_from_slice(&sig.data);
+    Value::cons(Value::symbol(sig.symbol), data)
 }
 
 /// Reconstruct a signal flow from a condition-case/thread error binding form.
