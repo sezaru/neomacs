@@ -2010,6 +2010,7 @@ impl GuiFrameRenderState {
             frame.presentation_id,
             hit.interaction(),
             hit.appearance(),
+            hit.shape(),
         )))
     }
 
@@ -2076,9 +2077,11 @@ impl GuiFrameRenderState {
         if let Some(axis) = region.kind().resize_axis() {
             return Ok(PointerOver::WindowEdge(axis));
         }
-        let lights_up = self
-            .presented_pointer_hit(target_frame_id, x, y)?
-            .is_some_and(|hit| hit.appearance_key().is_some());
+        let pointer = self.presented_pointer_hit(target_frame_id, x, y)?;
+        if let Some(shape) = pointer.and_then(|hit| hit.shape()) {
+            return Ok(PointerOver::Shaped(shape));
+        }
+        let lights_up = pointer.is_some_and(|hit| hit.appearance_key().is_some());
         let bounds = region.bounds();
         let beside = |edge: f32, other_edge: fn(&Rect) -> f32| {
             self.frame_for_target(target_frame_id).is_some_and(|frame| {

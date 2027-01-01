@@ -5,8 +5,9 @@ use rustc_hash::FxHashMap;
 use neomacs_display_protocol::glyph_matrix::{GlyphPointerAppearance, GlyphPointerSourceIdentity};
 use neomacs_display_protocol::{
     DisplaySlotId, DisplayWindowId, FrameRect, GlyphRowRole, PointerAppearanceId, PointerDrawMode,
-    PresentedPointerRegion, PresentedPointerSourceAppearance, PresentedPointerSourceMap,
-    PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind, PresentedSourcePaintSpan,
+    PointerShape, PresentedPointerRegion, PresentedPointerSourceAppearance,
+    PresentedPointerSourceMap, PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind,
+    PresentedSourcePaintSpan,
 };
 
 /// Stable producer-local identity used by non-buffer pointer plans.
@@ -49,7 +50,8 @@ impl std::error::Error for PresentedPointerMapBuildError {}
 struct PendingRegion {
     owner: PresentedRegionId,
     bounds: FrameRect,
-    appearance_index: usize,
+    appearance_index: Option<usize>,
+    shape: Option<PointerShape>,
 }
 
 struct AppearanceAggregate {
@@ -104,7 +106,12 @@ impl PresentedPointerMapBuilder {
                 GlyphRowRole::TabBar => PresentedRegionKind::TabBar,
             },
         );
-        let mode = PointerDrawMode::Face(appearance.face_id);
+        let shape = appearance.shape;
+        let Some(face_id) = appearance.face_id else {
+            self.push_region(owner, bounds, None, shape);
+            return;
+        };
+        let mode = PointerDrawMode::Face(face_id);
         let index = if let Some(&index) = self.positions.get(&key) {
             index
         } else {
@@ -162,9 +169,20 @@ impl PresentedPointerMapBuilder {
             spans.push(span);
         }
 
+        self.push_region(owner, bounds, Some(index), shape);
+    }
+
+    fn push_region(
+        &mut self,
+        owner: PresentedRegionId,
+        bounds: FrameRect,
+        appearance_index: Option<usize>,
+        shape: Option<PointerShape>,
+    ) {
         if let Some(previous) = self.regions.last_mut()
             && previous.owner == owner
-            && previous.appearance_index == index
+            && previous.appearance_index == appearance_index
+            && previous.shape == shape
             && let Some(combined) = adjacent_rect(previous.bounds, bounds)
         {
             previous.bounds = combined;
@@ -172,7 +190,8 @@ impl PresentedPointerMapBuilder {
             self.regions.push(PendingRegion {
                 owner,
                 bounds,
-                appearance_index: index,
+                appearance_index,
+                shape,
             });
         }
     }
@@ -196,14 +215,20 @@ impl PresentedPointerMapBuilder {
             .regions
             .into_iter()
             .map(|region| {
-                let appearance = PointerAppearanceId::try_from(region.appearance_index)
+                let appearance = region
+                    .appearance_index
+                    .map(PointerAppearanceId::try_from)
+                    .transpose()
                     .map_err(|_| PresentedPointerMapBuildError::TooManyAppearances)?;
-                Ok::<_, PresentedPointerMapBuildError>(PresentedPointerRegion::new_owned(
-                    region.owner,
-                    region.bounds,
-                    None,
-                    Some(appearance),
-                ))
+                Ok::<_, PresentedPointerMapBuildError>(
+                    PresentedPointerRegion::new_owned(
+                        region.owner,
+                        region.bounds,
+                        None,
+                        appearance,
+                    )
+                    .with_shape(region.shape),
+                )
             })
             .collect::<Result<Vec<_>, PresentedPointerMapBuildError>>()?;
         Ok(PresentedPointerSourceMap::new(regions, appearances))

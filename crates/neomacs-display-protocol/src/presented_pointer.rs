@@ -458,6 +458,7 @@ pub struct PresentedUnifiedHit {
     semantic: Option<PresentedHit>,
     interaction: Option<InteractionId>,
     appearance: Option<PointerAppearanceId>,
+    shape: Option<PointerShape>,
 }
 
 impl PresentedUnifiedHit {
@@ -465,13 +466,21 @@ impl PresentedUnifiedHit {
         semantic: Option<PresentedHit>,
         interaction: Option<InteractionId>,
         appearance: Option<PointerAppearanceId>,
+        shape: Option<PointerShape>,
     ) -> Self {
         Self {
             semantic,
             interaction,
             appearance,
+            shape,
         }
     }
+
+    #[must_use]
+    pub const fn shape(self) -> Option<PointerShape> {
+        self.shape
+    }
+
     #[must_use]
     pub const fn semantic(self) -> Option<PresentedHit> {
         self.semantic
@@ -1300,6 +1309,7 @@ impl PresentedHitIndex {
             semantic,
             pointer.and_then(PresentedPointerRegion::interaction),
             pointer.and_then(PresentedPointerRegion::appearance),
+            pointer.and_then(PresentedPointerRegion::shape),
         )))
     }
 
@@ -2162,6 +2172,32 @@ impl PointerImageRelief {
 }
 
 /// Renderer operation selected for a hovered or pressed appearance.
+/// Shape of the mouse pointer that Lisp asks for with the `pointer` property.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
+pub enum PointerShape {
+    Arrow,
+    Hand,
+    Text,
+    HorizontalDrag,
+    VerticalDrag,
+    Hourglass,
+}
+
+impl PointerShape {
+    /// GNU `define_frame_cursor1`: a name it does not know is an arrow.
+    #[must_use]
+    pub fn from_symbol_name(name: &str) -> Self {
+        match name {
+            "hand" => Self::Hand,
+            "text" => Self::Text,
+            "hdrag" => Self::HorizontalDrag,
+            "nhdrag" => Self::VerticalDrag,
+            "hourglass" => Self::Hourglass,
+            _ => Self::Arrow,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum PointerDrawMode {
     Face(FaceId),
@@ -2317,6 +2353,7 @@ pub struct PresentedPointerRegion {
     bounds: FrameRect,
     interaction: Option<InteractionId>,
     appearance: Option<PointerAppearanceId>,
+    shape: Option<PointerShape>,
 }
 
 /// Protocol-safe pointer metadata awaiting the one canonical materialization pass.
@@ -2418,6 +2455,7 @@ impl PresentedPointerSourceMap {
             let mut remapped =
                 PresentedPointerRegion::new(region.bounds, region.interaction, appearance);
             remapped.owner = region.owner;
+            remapped.shape = region.shape;
             remapped_regions.push(remapped);
         }
         self.appearances.extend(other.appearances);
@@ -2629,12 +2667,13 @@ impl PresentedPointerSourceMap {
             } else {
                 None
             };
-            if region.interaction.is_none() && appearance.is_none() {
+            if region.interaction.is_none() && appearance.is_none() && region.shape.is_none() {
                 continue;
             }
             let mut resolved =
                 PresentedPointerRegion::new(region.bounds, region.interaction, appearance);
             resolved.owner = region.owner;
+            resolved.shape = region.shape;
             regions.push(resolved);
         }
         Ok((regions, resolved_appearances))
@@ -2653,6 +2692,7 @@ impl PresentedPointerRegion {
             bounds,
             interaction,
             appearance,
+            shape: None,
         }
     }
 
@@ -2668,7 +2708,19 @@ impl PresentedPointerRegion {
             bounds,
             interaction,
             appearance,
+            shape: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_shape(mut self, shape: Option<PointerShape>) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    #[must_use]
+    pub const fn shape(&self) -> Option<PointerShape> {
+        self.shape
     }
 
     #[must_use]
@@ -2887,7 +2939,8 @@ impl PresentedPointerMap {
             if !rect_has_valid_geometry(region.bounds) {
                 return Err(PresentedPointerMapError::InvalidRegionGeometry);
             }
-            if region.interaction.is_none() && region.appearance.is_none() {
+            if region.interaction.is_none() && region.appearance.is_none() && region.shape.is_none()
+            {
                 return Err(PresentedPointerMapError::MissingRegionBehavior);
             }
             if let Some(appearance) = region.appearance

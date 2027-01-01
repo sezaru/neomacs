@@ -54,7 +54,8 @@ fn bitmap_dependencies_keep_all_glyph_and_hover_faces() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(14),
+        face_id: Some(FaceId::new(14)),
+        shape: None,
     })
     .expect("one hover appearance fits the row-local table");
     row.left_fringe_bitmap = Some(bitmap(1, 21));

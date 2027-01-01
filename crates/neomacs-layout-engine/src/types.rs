@@ -445,6 +445,12 @@ pub struct WindowParams {
     /// number of lines of context kept between point and the top or bottom
     /// window edge on a minimal scroll (GNU `window_scroll_margin`).
     pub scroll_margin: neovm_core::window::ScrollMargin,
+    /// Whether a point that is on screen has to stay clear of the scroll
+    /// margin. Not in a window scrolled by part of a line (GNU `try_window`
+    /// leaves the margins to vscroll then), except below a start that a command
+    /// forced and when nothing but point moved (`try_cursor_movement`). A point
+    /// off the screen always comes back clear of the margin.
+    pub visible_point_keeps_margin: bool,
 
     /// Default face foreground/background for this window
     pub default_fg: u32,

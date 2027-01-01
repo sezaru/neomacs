@@ -22,7 +22,8 @@ fn appearance(source_id: u64, face: u32) -> GlyphPointerAppearance {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(face),
+        face_id: Some(FaceId::new(face)),
+        shape: None,
     }
 }
 

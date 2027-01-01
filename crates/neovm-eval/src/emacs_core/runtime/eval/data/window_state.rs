@@ -3140,6 +3140,22 @@ impl Window {
         )
     }
 
+    /// Whether the last redisplay showed this window where it still is and with
+    /// the text of BUFFER as it still is, so that at most point has moved.
+    pub fn shows_current_text(&self, buffer: &neovm_edit::buffer::Buffer) -> bool {
+        self.window_end_valid() == Some(true)
+            && self
+                .display()
+                .and_then(|display| display.redisplay_output.as_ref()?.gnu_accuracy)
+                .is_some_and(|accuracy| {
+                    accuracy.source_is_current_for(
+                        buffer.id(),
+                        buffer.modified_tick(),
+                        buffer.overlay_modified_tick(),
+                    )
+                })
+    }
+
     /// Stamp only the output committed by this exact completed presentation.
     /// Queries, geometry-only publications and older output cannot gain it.
     #[doc(hidden)]

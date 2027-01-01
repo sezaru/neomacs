@@ -415,6 +415,7 @@ pub(crate) struct TextWindowVisibilityRetryRequest<'a, 'buf, B: LayoutBufferView
     text_area_bottom: i64,
     scroll_policy: ScrollPolicy,
     scroll_margin: ScrollMargin,
+    visible_point_keeps_margin: bool,
     wrap_mode: LineWrapMode,
     text_columns: Option<usize>,
     start_recentered: bool,
@@ -1023,6 +1024,7 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             text_area_bottom,
             scroll_policy,
             scroll_margin,
+            visible_point_keeps_margin: true,
             wrap_mode: LineWrapMode::Wrap,
             text_columns: None,
             start_recentered: false,
@@ -1085,6 +1087,12 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
     ) -> Self {
         self.default_line_height = Some(context.default_line_height);
         self.tall_point_row_context = Some(context);
+        self
+    }
+
+    #[inline]
+    pub(crate) fn with_visible_point_keeping_margin(mut self, keeps_margin: bool) -> Self {
+        self.visible_point_keeps_margin = keeps_margin;
         self
     }
 
@@ -1264,15 +1272,17 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         // GNU `redisplay_window` `force_start` branch (src/xdisp.c:20837-20842):
         // when point IS visible on screen under a forced start, entering the top
         // `scroll-margin` still drops `force_start` and goes to `try_to_scroll`.
+        // So does a point on a first row that vscroll cuts off.
         let scroll_down = if matches!(scroll_down, ViewportDecision::Keep)
             && !point_beyond_visible_span
             && self.window_start > self.accessible_start
             && (self.point_charpos < self.accessible_end
                 || self.scroll_policy == ScrollPolicy::Recenter)
-            && self
+            && let Some(row_idx) = point_row_index
+            && (self
                 .tall_point_row_context
                 .is_some_and(|ctx| ctx.force_start)
-            && let Some(row_idx) = point_row_index
+                || !self.visible_point_keeps_margin && self.rows[row_idx].y < self.text_area_top)
         {
             let capacity = self.window_row_capacity();
             let effective_margin = self.scroll_margin.lines(capacity as i64);
@@ -1735,6 +1745,15 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
         let point_row_in_rows = self
             .row_of(point_lisp)
             .or_else(|| self.cut_row_of(point_lisp));
+        let suspended_margin = !self.visible_point_keeps_margin && !self.scroll_margin.is_zero();
+        if suspended_margin
+            && point_row_in_rows.is_some_and(|row| {
+                let row = &self.rows[row];
+                row.y.saturating_add(row.height) <= self.text_area_bottom
+            })
+        {
+            return ViewportDecision::Keep;
+        }
         // Point on a cut-off last row may be fine. From further down it comes
         // up to the last whole one (GNU `partial_line_height`).
         let window_rows = if point_row_in_rows.is_none() && point_beyond_visible_span {
@@ -1779,7 +1798,10 @@ impl<'a, 'buf, B: LayoutBufferView> TextWindowVisibilityRetryRequest<'a, 'buf, B
             }
             None => return ViewportDecision::Keep,
         };
-        let dy = point_row - bottom_row;
+        // GNU scrolls a line further for a row that was laid out but cut off
+        // (`last_line_misfit`).
+        let misfit = i64::from(suspended_margin && point_row_in_rows.is_some());
+        let dy = point_row - bottom_row + misfit;
         if dy <= 0 {
             return ViewportDecision::Keep;
         }

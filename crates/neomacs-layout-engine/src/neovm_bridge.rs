@@ -3220,6 +3220,9 @@ pub(crate) fn window_params_from_neovm_with_font_sizing_and_resolver(
         scroll_minibuffer_conservatively,
         make_cursor_line_fully_visible,
         scroll_margin,
+        visible_point_keeps_margin: vscroll == 0
+            || force_start
+            || window.shows_current_text(buffer),
         default_fg,
         default_bg,
         frame_foreground,

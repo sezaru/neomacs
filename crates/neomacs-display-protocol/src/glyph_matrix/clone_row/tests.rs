@@ -203,7 +203,8 @@ fn complete_row(mixed: bool) -> GlyphRow {
                 anchor: 10,
             },
         },
-        face_id: FaceId::new(53),
+        face_id: Some(FaceId::new(53)),
+        shape: None,
     });
     row.image_margins
         .push(ImageMargins::asymmetric(1.0, 2.0, 3.0, 4.0));

@@ -4035,7 +4035,7 @@ enum OverlayPropertyRelevance {
 ///
 /// Fixed `WellKnown` identities, as GNU compares against `Qface` and friends:
 /// no obarray lookup, and nothing a pdump load can make stale.
-const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 13] = [
+const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 14] = [
     WellKnown::Face,
     // Every font-lock and comint buffer reads it as another name for `face`
     // (`char-property-alias-alist`).
@@ -4050,6 +4050,7 @@ const RENDERED_OVERLAY_PROPERTIES: [WellKnown; 13] = [
     WellKnown::Window,
     WellKnown::Cursor,
     WellKnown::MouseFace,
+    WellKnown::Pointer,
     WellKnown::NeomacsCursorEffect,
 ];
 

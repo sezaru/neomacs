@@ -12514,7 +12514,10 @@ impl LayoutEngine {
         } else {
             resolved_params = {
                 let mut resolved = params.clone();
-                resolved.window_start = resolved_window_start.get();
+                if resolved.window_start != resolved_window_start.get() {
+                    resolved.window_start = resolved_window_start.get();
+                    resolved.visible_point_keeps_margin = true;
+                }
                 if let ViewportResolutionPhase::ContinuationSnap(ref measurement) =
                     viewport_resolution
                 {
@@ -14350,6 +14353,7 @@ impl LayoutEngine {
                     // The recorded end belongs to the start before the scroll;
                     // measured from it, the next attempt would scroll again.
                     retry_params.previous_visible_end = None;
+                    retry_params.visible_point_keeps_margin = true;
                 }
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
                     params: retry_params,
@@ -14368,6 +14372,7 @@ impl LayoutEngine {
                 measurement_params.window_start = measurement.probe_window_start().get();
                 measurement_params.force_start = false;
                 measurement_params.previous_visible_end = None;
+                measurement_params.visible_point_keeps_margin = true;
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
                     params: measurement_params,
                     remaining_visibility_retries: remaining_visibility_retries.saturating_sub(1),
@@ -14455,6 +14460,7 @@ impl LayoutEngine {
                 retry_params.window_start = resolved_start.get();
                 retry_params.force_start = false;
                 retry_params.previous_visible_end = None;
+                retry_params.visible_point_keeps_margin = true;
                 return LeafLayoutAttempt::Retry(Box::new(WindowLayoutRetry {
                     params: retry_params,
                     remaining_visibility_retries: next_visibility_retries,
@@ -14481,6 +14487,7 @@ impl LayoutEngine {
                 // The retry re-lays the window from a different start, so the
                 // previous layout's visible end describes nothing about it.
                 retry_params.previous_visible_end = None;
+                retry_params.visible_point_keeps_margin = true;
                 // A visibility retry re-flows the window from a new window_start,
                 // so the Phase A fast-path plan (snapshotted against the original
                 // window_start) no longer applies — re-lay from scratch.

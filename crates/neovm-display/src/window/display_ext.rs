@@ -3285,6 +3285,7 @@ impl DisplayFrameManagerExt for FrameManager {
         if let Some(Window::Leaf {
             vscroll,
             preserve_vscroll_p: preserve,
+            window_end,
             ..
         }) = frame.find_window_mut(window_id)
         {
@@ -3292,6 +3293,7 @@ impl DisplayFrameManagerExt for FrameManager {
             *vscroll = next_raw;
             *preserve = preserve_vscroll_p;
             if changed {
+                window_end.invalidate();
                 frame.remove_redisplay_snapshot(window_id);
             }
         }

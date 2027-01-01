@@ -46,7 +46,8 @@ fn source_row(pointer: bool) -> MatrixRow {
                         anchor: 101,
                     },
                 },
-                face_id: FaceId::new(11),
+                face_id: Some(FaceId::new(11)),
+                shape: None,
             })
             .unwrap();
         row.glyphs[GlyphArea::Text.index()][0].pointer_appearance = Some(pointer);

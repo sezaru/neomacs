@@ -13,8 +13,8 @@ use crate::thread_comm::{FrameShaderAvailability, RenderComms};
 pub(super) use neomacs_display_protocol::PointerAppearancePhase;
 use neomacs_display_protocol::{
     EffectsConfig, FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadAttempt,
-    ImageLoadToken, InteractionId, PointerAppearanceId, PointerAppearanceSelection, PresentationId,
-    PresentedResizeAxis, TransitionPolicy, VisualConfig,
+    ImageLoadToken, InteractionId, PointerAppearanceId, PointerAppearanceSelection, PointerShape,
+    PresentationId, PresentedResizeAxis, TransitionPolicy, VisualConfig,
 };
 use neomacs_renderer_wgpu::{
     ImageAdmissionTicket, ImageReconciliationEvent, ImageUsageReconciliation, RowRange,
@@ -904,6 +904,8 @@ pub(super) enum PointerOver {
     Text,
     /// Something that lights up under the pointer (`mouse-face`).
     Clickable,
+    /// The shape its `pointer` property asks for.
+    Shaped(PointerShape),
     WindowEdge(PresentedResizeAxis),
 }
 
@@ -914,6 +916,7 @@ pub(super) enum PointerCursorIntent {
     Default,
     Text,
     Clickable,
+    Shaped(PointerShape),
     PresentedWindowResize(PresentedResizeAxis),
     NativeFrameResize(winit::window::ResizeDirection),
 }
@@ -931,6 +934,7 @@ impl PointerCursorIntent {
             PointerOver::Nothing => Self::Default,
             PointerOver::Text => Self::Text,
             PointerOver::Clickable => Self::Clickable,
+            PointerOver::Shaped(shape) => Self::Shaped(shape),
             PointerOver::WindowEdge(axis) => Self::PresentedWindowResize(axis),
         }
     }
@@ -950,6 +954,14 @@ impl PointerCursorIntent {
             Self::Default => winit::cursor::CursorIcon::Default,
             Self::Text => winit::cursor::CursorIcon::Text,
             Self::Clickable => winit::cursor::CursorIcon::Pointer,
+            Self::Shaped(shape) => match shape {
+                PointerShape::Arrow => winit::cursor::CursorIcon::Default,
+                PointerShape::Hand => winit::cursor::CursorIcon::Pointer,
+                PointerShape::Text => winit::cursor::CursorIcon::Text,
+                PointerShape::HorizontalDrag => winit::cursor::CursorIcon::EwResize,
+                PointerShape::VerticalDrag => winit::cursor::CursorIcon::NsResize,
+                PointerShape::Hourglass => winit::cursor::CursorIcon::Wait,
+            },
             Self::PresentedWindowResize(axis) => match axis {
                 PresentedResizeAxis::Horizontal => winit::cursor::CursorIcon::EwResize,
                 PresentedResizeAxis::Vertical => winit::cursor::CursorIcon::NsResize,
@@ -1057,6 +1069,7 @@ pub(super) struct PresentedPointerHit {
     presentation: PresentationId,
     interaction: Option<InteractionId>,
     appearance: Option<PointerAppearanceId>,
+    shape: Option<PointerShape>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1155,13 +1168,19 @@ impl PresentedPointerHit {
         presentation: PresentationId,
         interaction: Option<InteractionId>,
         appearance: Option<PointerAppearanceId>,
+        shape: Option<PointerShape>,
     ) -> Self {
         Self {
             frame_id,
             presentation,
             interaction,
             appearance,
+            shape,
         }
+    }
+
+    pub(super) const fn shape(self) -> Option<PointerShape> {
+        self.shape
     }
 
     pub(super) const fn presentation(self) -> PresentationId {

@@ -3545,7 +3545,7 @@ fn overlay_string_mouse_faces_are_scoped_to_the_overlay_occurrence() {
         (metadata[1], 10, true),
         (metadata[2], 11, false),
     ] {
-        assert_eq!(actual.face_id, FaceId::new(11));
+        assert_eq!(actual.face_id, Some(FaceId::new(11)));
         assert_eq!(actual.source.range_start, 0);
         assert_eq!(actual.source.range_end, 2);
         assert_eq!(

@@ -17,6 +17,7 @@ pub(crate) static COMPOSITION: WellKnown = WellKnown::Composition;
 pub(crate) static FACE: WellKnown = WellKnown::Face;
 pub(crate) static FONT_LOCK_FACE: WellKnown = WellKnown::FontLockFace;
 pub(crate) static MOUSE_FACE: WellKnown = WellKnown::MouseFace;
+pub(crate) static POINTER: WellKnown = WellKnown::Pointer;
 pub(crate) static LINE_HEIGHT: WellKnown = WellKnown::LineHeight;
 pub(crate) static LINE_SPACING: WellKnown = WellKnown::LineSpacing;
 pub(crate) static PRIORITY: WellKnown = WellKnown::Priority;

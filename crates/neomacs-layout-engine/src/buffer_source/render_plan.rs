@@ -1869,7 +1869,11 @@ impl BufferSourceOutputSetup {
                 use crate::display_text_window_row_lifecycle::TextWindowCursorPublishStatus;
                 let point = scroll.new_point.max(0) as usize;
                 let viewport_rows = i64::try_from(geometry.max_rows).unwrap_or(i64::MAX);
-                let scroll_margin = params.scroll_margin.lines(viewport_rows);
+                let scroll_margin = if params.visible_point_keeps_margin {
+                    params.scroll_margin.lines(viewport_rows)
+                } else {
+                    0
+                };
                 let text_bounds = (
                     (layout_box.body().y - params.bounds.y).round() as i64,
                     visible_bottom.round() as i64,
@@ -2035,6 +2039,7 @@ impl BufferSourceOutputSetup {
                                 buf_access,
                             )
                             .with_ordinary_eob_row_admission(ordinary_eob_row_admission)
+                            .with_visible_point_keeping_margin(params.visible_point_keeps_margin)
                             .with_wrap_mode(params.wrap_mode)
                             .with_text_columns(params.text_columns())
                             .with_recentered_start(start_recentered)

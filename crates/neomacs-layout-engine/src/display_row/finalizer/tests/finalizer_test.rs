@@ -86,7 +86,8 @@ fn bidi_reorder_carries_pointer_metadata_with_its_glyph() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     };
     let pointer_token = row
         .intern_pointer_appearance(pointer)

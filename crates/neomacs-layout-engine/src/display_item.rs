@@ -1,6 +1,6 @@
 mod pointer;
 pub(crate) use pointer::{
-    DisplayPointerAppearance, DisplayPointerOccurrence, DisplayPointerSourceRange,
+    DisplayPointerAppearance, DisplayPointerOccurrence, DisplayPointerSourceRange, pointer_shape,
 };
 
 use crate::buffer_source::producer::frame::ReplacementCoveredSpan;

@@ -18,7 +18,8 @@ fn pointer() -> GlyphPointerAppearance {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     }
 }
 

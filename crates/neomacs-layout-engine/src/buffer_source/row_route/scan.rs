@@ -1962,8 +1962,11 @@ pub(super) fn routed_row_replacement_scan<B: LayoutBufferView>(
 /// [`routed_row_replacement_scan`] owns every display-prop decision (routable
 /// string replacements become plan spans; everything else records a
 /// positioned hazard the classifier applies against the routed coverage).
-pub(super) const ROUTE_HAZARD_TEXT_PROPS: [WellKnown; 2] =
-    [WellKnown::MouseFace, WellKnown::LineHeight];
+pub(super) const ROUTE_HAZARD_TEXT_PROPS: [WellKnown; 3] = [
+    WellKnown::MouseFace,
+    WellKnown::Pointer,
+    WellKnown::LineHeight,
+];
 
 /// Whether a static `composition` text property at `probe` can replace its
 /// covered chars in the pipeline, routed through the same GNU-derived

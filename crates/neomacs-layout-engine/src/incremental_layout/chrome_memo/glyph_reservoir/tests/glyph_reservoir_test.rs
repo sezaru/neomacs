@@ -405,7 +405,8 @@ fn writer_reservoir() -> ChromeGlyphReservoir {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(99),
+        face_id: Some(FaceId::new(99)),
+        shape: None,
     });
     for glyph in &mut old_row.glyphs[GlyphArea::Text.index()] {
         glyph.provenance = GlyphProvenance::buffer(9_000);
@@ -447,7 +448,10 @@ fn writer_reuse_rebinds_current_source_pointer_boxes_and_fractional_pen() {
     assert_eq!(reused.0.ascent_px, 17.0);
     assert_eq!(reused.1.end(), DisplayRowPosition::new(20.25, 4));
     assert_eq!(reused.0.pointer_appearances().len(), 1);
-    assert_eq!(reused.0.pointer_appearances()[0].face_id, FaceId::new(13));
+    assert_eq!(
+        reused.0.pointer_appearances()[0].face_id,
+        Some(FaceId::new(13))
+    );
 }
 
 /// Required glyph queries make a degenerate all-fallback implementation fail.

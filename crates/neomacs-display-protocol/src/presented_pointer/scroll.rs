@@ -127,8 +127,9 @@ impl PresentedPointerSourceMap {
                 region.appearance = Some(next);
             }
         }
-        self.regions
-            .retain(|region| region.appearance.is_some() || region.interaction.is_some());
+        self.regions.retain(|region| {
+            region.appearance.is_some() || region.interaction.is_some() || region.shape.is_some()
+        });
         self.appearances = appearances;
         Ok(())
     }
