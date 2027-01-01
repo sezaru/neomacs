@@ -16,7 +16,8 @@ const KEYS: &str = r#"(progn
     (let ((case-fold-search 'bound))
       (with-temp-buffer (insert "scratch") (test-panic))))
   (keymap-set global-map "p" 'test-panicking-command)
-  (keymap-set global-map "q" 'exit-recursive-edit))"#;
+  (keymap-set global-map "q" 'exit-recursive-edit)
+  (keymap-set global-map "e" (lambda () (interactive) (test-end-loop))))"#;
 
 /// A context that contains panics, with a modified file buffer "one".
 struct Panicking {
@@ -38,6 +39,10 @@ impl Panicking {
         let frame = ev.frame_manager_mut().create_frame("F1", 640, 384, buffer);
         assert!(ev.frame_manager_mut().select_frame(frame));
         ev.register_subr(SubrSpec::fixed0("test-panic", |_| panic!("native trouble")));
+        ev.register_subr(SubrSpec::fixed0("test-end-loop", |ctx| {
+            ctx.command_loop_mut().running = false;
+            Ok(Value::NIL)
+        }));
         ev.eval_str(KEYS).unwrap();
         let input = HostInputPublisher::install(&mut ev);
         let mut this = Self {
@@ -75,15 +80,12 @@ impl Panicking {
         Some(saved)
     }
 
-    fn unread(&mut self, key: char) {
-        self.ev
-            .command_loop_mut()
-            .unread_event(Value::fixnum(key as i64));
-    }
-
+    /// Run the outermost command loop on `keys`, of which `e` ends it.
     fn type_keys(&mut self, keys: &str) {
         for key in keys.chars() {
-            self.unread(key);
+            self.ev
+                .command_loop_mut()
+                .unread_event(Value::fixnum(key as i64));
         }
         self.ev.command_loop_mut().running = true;
         self.ev
@@ -108,7 +110,7 @@ impl Panicking {
 #[test]
 fn a_panic_in_a_command_leaves_the_buffer_and_the_next_command() {
     let mut test = Panicking::new();
-    test.type_keys("xpyq");
+    test.type_keys("xpye");
     test.is_reported_and_saved("onex");
     test.holds(r#"(equal (buffer-name) "notes")"#);
     test.holds(r#"(equal (buffer-string) "onexy")"#);
@@ -128,9 +130,9 @@ fn a_panic_in_a_nested_command_loop_stays_in_it() {
              (keymap-set global-map "r" 'test-nested)
              (keymap-set global-map "d" 'test-depth))"#,
     );
-    test.type_keys("drdpdqdq");
+    test.type_keys("drdpdqde");
     test.is_reported_and_saved("one");
-    test.holds("(equal test-depths '(1 (left 1) 2 2 1))");
+    test.holds("(equal test-depths '(0 (left 0) 1 1 0))");
 }
 
 #[test]
@@ -144,7 +146,7 @@ fn a_panic_while_reading_from_the_minibuffer_leaves_the_prompt() {
              (keymap-set minibuffer-local-map "p" 'test-panicking-command)
              (keymap-set global-map "a" 'test-ask))"#,
     );
-    test.type_keys("aupv\rq");
+    test.type_keys("aupv\re");
     test.is_reported_and_saved("one");
     test.holds(r#"(equal test-answer "uv")"#);
 }
@@ -257,9 +259,13 @@ fn an_evaluator_that_panicked_is_as_after_an_error() {
 #[test]
 fn a_command_loop_that_only_panics_saves_and_ends() {
     let mut test = Panicking::new();
-    for _ in 0..3 {
-        test.unread('p');
-    }
+    // With input in between the panics are not in a row.
+    test.eval(
+        r#"(progn
+             (defun test-panicking-command () (interactive)
+               (setq num-nonmacro-input-events 0) (test-panic))
+             (setq unread-command-events (list ?p ?p ?p) command-error-function 'ignore))"#,
+    );
     test.ev.command_loop_mut().running = true;
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         test.ev.recursive_edit_inner()
