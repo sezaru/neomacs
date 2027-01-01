@@ -1204,6 +1204,32 @@ fn an_integer_cursor_property_of_an_overlay_string_counts_from_the_text_before_i
     }
 }
 
+/// The string starts where point would be drawn without it.
+#[test]
+fn a_string_with_the_cursor_shows_it_beside_line_numbers() {
+    for (numbers, property) in [("nil", 1), ("t", 0), ("t", 1), ("'relative", 1)] {
+        let (mut eval, frame, _, _) = incr_editing_frame("plain\nab tag\nend\n", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let mut cursor_with = |form: &str| {
+            eval.eval_str(form).unwrap();
+            engine.layout_frame_rust(&mut eval, frame);
+            let state = engine.last_frame_display_state.as_ref().unwrap();
+            let cursor = state.phys_cursor.as_ref().unwrap();
+            assert_eq!(cursor.slot_id.col, cursor.col);
+            (cursor.x, cursor.y, cursor.row, cursor.col)
+        };
+        let plain = cursor_with(&format!(
+            "(progn (goto-char 13) (setq display-line-numbers {numbers}))"
+        ));
+        let string = cursor_with(&format!(
+            "(overlay-put (make-overlay 13 13) 'after-string (propertize \"<\" 'cursor {property}))"
+        ));
+        assert_eq!(string, plain, "{numbers} {property}");
+    }
+}
+
 /// A `composition` property without components draws the characters under it
 /// over one another.  The columns behind the string are from GNU 31.2.
 #[test]

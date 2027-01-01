@@ -559,6 +559,23 @@ fn row_slot_plan<'row>(
     }
 }
 
+fn text_row_geometry(
+    row: &GlyphRow,
+    text_bounds: Rect,
+    char_width: f32,
+    units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
+) -> neomacs_display_protocol::glyph_matrix::TextRowGeometry<'_> {
+    neomacs_display_protocol::glyph_matrix::TextRowGeometry::new_with_units(
+        row,
+        text_bounds,
+        char_width,
+        units,
+        neomacs_display_protocol::glyph_matrix::TerminalCharWidths::new(
+            neovm_core::encoding::char_width,
+        ),
+    )
+}
+
 impl CursorVisualColumnResolutionRequest {
     pub(crate) fn row_index(self) -> usize {
         self.row
@@ -1034,6 +1051,39 @@ impl CursorVisualColumnResolutionRequest {
         })
     }
 
+    /// The slot of the glyph drawn at `x`. A string that asks for the cursor
+    /// knows where its glyph is, but counts columns without a line number.
+    pub(crate) fn coordinates_at_x(
+        self,
+        x: f32,
+        context: CursorVisualColumnResolutionContext<'_>,
+        text_bounds: Rect,
+        char_width: f32,
+        units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
+    ) -> Option<ResolvedCursorCoordinatePair> {
+        if !cursor_window_matches_current(self.window_id, context.current_window_id) {
+            return None;
+        }
+        let row = context.rows?.row(self.row)?;
+        let window_id = DisplayWindowId::new(self.window_id);
+        let plan = row_slot_plan(row, window_id, RowIndex::from_usize(self.row)?);
+        let geometry = text_row_geometry(row, text_bounds, char_width, units);
+        let text_start_col = plan.text_start_col().get();
+        plan.text_cells().find_map(|cell| {
+            let col = cell.render_cell().col().get();
+            let slot = neomacs_display_protocol::glyph_matrix::TextSlotColumn::new(
+                col.checked_sub(text_start_col)?,
+            );
+            ((geometry.x_at_slot(slot)? - x).abs() < 0.5).then(|| ResolvedCursorCoordinatePair {
+                window_id,
+                row: self.row as u32,
+                output_col: CursorOutputCol::new(col - plan.left_margin_cols().get()),
+                display_col: CursorDisplayCol::new(col),
+                anchor: None,
+            })
+        })
+    }
+
     /// Resolve the cursor after a post-layout decoration has changed the row's
     /// glyphs.  Unlike ordinary semantic resolution, this also recomputes the
     /// exact measured text-area pen consumed by pixel and terminal backends.
@@ -1062,15 +1112,7 @@ impl CursorVisualColumnResolutionRequest {
             return None;
         }
 
-        let geometry = neomacs_display_protocol::glyph_matrix::TextRowGeometry::new_with_units(
-            row,
-            text_bounds,
-            char_width,
-            units,
-            neomacs_display_protocol::glyph_matrix::TerminalCharWidths::new(
-                neovm_core::encoding::char_width,
-            ),
-        );
+        let geometry = text_row_geometry(row, text_bounds, char_width, units);
         let x = geometry.x_at_slot(neomacs_display_protocol::glyph_matrix::TextSlotColumn::new(
             target_col - left_margin_cols,
         ))?;

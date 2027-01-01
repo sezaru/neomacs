@@ -419,6 +419,21 @@ impl DisplayOutputBuilder {
         )
     }
 
+    pub(crate) fn cursor_coordinates_at_x(
+        &self,
+        request: CursorVisualColumnResolutionRequest,
+        x: f32,
+        char_width: f32,
+    ) -> Option<crate::display_cursor::ResolvedCursorCoordinatePair> {
+        request.coordinates_at_x(
+            x,
+            self.cursor_visual_column_context(),
+            self.window_state.current_window_text_pixel_bounds(),
+            char_width,
+            self.window_state.current_text_geometry_units(),
+        )
+    }
+
     /// Find the current window's buffer-text row containing `charpos` (Phase 2
     /// scroll cursor re-decorate target).
     pub(crate) fn find_current_window_cursor_row(&self, charpos: usize) -> Option<usize> {

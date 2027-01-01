@@ -910,10 +910,15 @@ pub(crate) enum TextWindowCursorGeometry {
 /// resolved pair in one enum variant prevents a fast path from overwriting the
 /// output identity while it maps through a line-number gutter or truncation
 /// marker. An unresolved full-walk capture cannot pretend to have a display
-/// slot until [`TextWindowCursor::resolve`] consults the completed row.
+/// slot until [`TextWindowCursor::resolve`] consults the completed row. Of a
+/// string that asks for the cursor only the place of the glyph is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TextWindowCursorSlots {
     Unresolved {
+        output: DisplaySlotId,
+        char_width: f32,
+    },
+    GlyphAtX {
         output: DisplaySlotId,
         char_width: f32,
     },
@@ -931,9 +936,10 @@ impl TextWindowCursorSlots {
                 output: slot,
                 char_width,
             },
-            CursorSlotResolutionState::Resolved => {
-                Self::Resolved(ResolvedCursorCoordinatePair::same(slot))
-            }
+            CursorSlotResolutionState::Resolved => Self::GlyphAtX {
+                output: slot,
+                char_width,
+            },
         }
     }
 
@@ -1005,6 +1011,17 @@ impl TextWindowCursor {
         let mut display_x = self.x;
         let coordinates = match self.slots {
             TextWindowCursorSlots::Resolved(coordinates) => coordinates,
+            TextWindowCursorSlots::GlyphAtX { output, char_width } => output_builder
+                .cursor_coordinates_at_x(
+                    CursorVisualColumnResolutionRequest::new(
+                        self.window_id,
+                        output.row as usize,
+                        self.charpos,
+                    ),
+                    self.x,
+                    char_width,
+                )
+                .unwrap_or_else(|| ResolvedCursorCoordinatePair::same(output)),
             TextWindowCursorSlots::Unresolved { output, char_width } => {
                 let request = CursorVisualColumnResolutionRequest::new(
                     self.window_id,
