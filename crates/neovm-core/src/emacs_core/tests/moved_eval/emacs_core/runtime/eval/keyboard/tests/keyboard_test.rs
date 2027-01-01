@@ -5612,16 +5612,24 @@ fn top_level_command_loop_resets_inhibit_quit_after_user_error_and_keyboard_quit
              (global-set-key [f6] #'test-1271-user-error)
              (global-set-key [f7] #'test-1271-check-after-error)
              (global-set-key [f8] #'test-1271-quit)
-             (global-set-key [f9] #'test-1271-check-after-quit))"#,
+             (global-set-key [f9] #'test-1271-check-after-quit)
+             (setq test-1271-next-keys '((f7 f8) (f9))
+                   ring-bell-function
+                   (lambda ()
+                     (setq unread-command-events (pop test-1271-next-keys)))))"#,
     )
     .expect("setup 1271 commands");
 
-    // `cmd_error` drops typed keys, but not the events of this queue.
-    for key in ["f6", "f7", "f8", "f9"] {
-        eval.command_loop_mut().unread_event(Value::symbol(key));
-    }
-    // Closed input ends the loop: the outermost one has no catch for `exit`.
-    drop(HostInputPublisher::install(&mut eval));
+    // A failing command discards what was typed ahead (GNU
+    // `Fcommand_error_default_function`), so the keys after it arrive with
+    // the bell, which rings after that.
+    let tx = HostInputPublisher::install(&mut eval);
+    tx.send(InputEvent::KeyPress {
+        key: KeyEvent::named(NamedKey::F(6)),
+        emacs_frame_id: 0,
+    })
+    .expect("queue test key");
+    drop(tx);
     // Run one recursive-edit command loop (calls `command_loop_2` directly).
     eval.recursive_edit_inner()
         .expect("recursive-edit exits cleanly");

@@ -418,6 +418,11 @@ pub enum FrameHostRequest {
         frame: u64,
         visible: bool,
     },
+    /// Ring the bell for a top-level frame.
+    RingBell {
+        frame: u64,
+        style: neomacs_display_protocol::bell::BellStyle,
+    },
     Fullscreen {
         frame: u64,
         fullscreen: FrameFullscreenMode,
@@ -559,6 +564,7 @@ impl FrameHostRequest {
             | Self::Appearance { frame, .. }
             | Self::TransparentTitlebar { frame, .. }
             | Self::PointerVisible { frame, .. }
+            | Self::RingBell { frame, .. }
             | Self::Fullscreen { frame, .. }
             | Self::Visibility { frame, .. }
             | Self::ShowChild { frame }
@@ -1176,6 +1182,34 @@ pub enum NsPanelKindRepr {
     CharacterPalette,
 }
 
+/// How insistently the Dock icon bounces, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NsAttentionUrgencyRepr {
+    Informational,
+    Critical,
+}
+
+/// One change to the macOS Dock icon, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NsDockRequestRepr {
+    Badge(Option<String>),
+    Attention(Option<NsAttentionUrgencyRepr>),
+    /// The bits of the `f64` fraction, which keeps the request `Eq`.
+    Progress(Option<u64>),
+}
+
+/// Result of `ns-do-applescript`, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NsAppleScriptValueRepr {
+    Nothing,
+    Text(String),
+    Number(i32),
+    Other,
+}
+
 /// A platform resource or macOS AppKit query/action from a Green worker
 /// (S3b.1 class 6): plain owned data; the host runs the single platform method
 /// and nothing else.
@@ -1219,6 +1253,23 @@ pub enum PlatformHostRequest {
     /// `x-server-version` AppKit release number (`NSAppKitVersionNumber`, GNU `src/nsfns.m:1970-1982`).
     #[cfg(target_os = "macos")]
     NsAppKitVersion,
+    /// `ns-badge` / `ns-request-user-attention` / `ns-progress-indicator`.
+    #[cfg(target_os = "macos")]
+    NsDock(NsDockRequestRepr),
+    /// `ns-do-applescript`.
+    #[cfg(target_os = "macos")]
+    NsRunAppleScript { source: String },
+    /// Top-level frames in stacking order (`frame-list-z-order`,
+    /// `ns-frame-list-z-order`, `x-frame-list-z-order`, `w32-frame-list-z-order`).
+    FrameStackingOrder,
+    /// Move `frame`'s window directly above or below `sibling`'s
+    /// (`frame-restack`, `ns-frame-restack`, `x-frame-restack`,
+    /// `w32-frame-restack`).
+    RestackFrame {
+        frame: u64,
+        sibling: u64,
+        above: bool,
+    },
 }
 
 /// One macOS `NSColorList` row carried on the host-service hop.
@@ -1252,16 +1303,20 @@ pub enum PlatformHostReply {
     #[cfg(target_os = "macos")]
     FileName(Option<String>),
     /// The host command completed.
-    #[cfg(target_os = "macos")]
     Done,
     /// The host refused; the caller signals `(error MESSAGE)` exactly as the
     /// direct body does.
-    #[cfg(target_os = "macos")]
     HostError(String),
     /// macOS AppKit release number (`NSAppKitVersionNumber`), or `None` when
     /// no Cocoa display host is attached.
     #[cfg(target_os = "macos")]
     AppKitVersion(Option<i64>),
+    /// Result of `ns-do-applescript`.
+    #[cfg(target_os = "macos")]
+    AppleScript(NsAppleScriptValueRepr),
+    /// Top-level frame ids, topmost first, or `None` when the active platform
+    /// backend does not expose global top-level Z-order (e.g. Wayland).
+    FrameStackingOrder(Option<Vec<u64>>),
 }
 
 /// An image host query or cache invalidation from a Green worker (S3b.1 class 4):

@@ -742,14 +742,8 @@ fn libxml_parse_html_region_preserves_whitespace_like_libxml2() {
         Value::NIL,
         Value::string("x"),
     ])])]);
-    assert_eq!(
-        parse_html_region(br#"   <p>x</p>"#, false),
-        expected
-    );
-    assert_eq!(
-        parse_html_region(br#"<p>x</p>   "#, false),
-        expected
-    );
+    assert_eq!(parse_html_region(br#"   <p>x</p>"#, false), expected);
+    assert_eq!(parse_html_region(br#"<p>x</p>   "#, false), expected);
     assert_eq!(parse_html_region(br#"   "#, false), Value::NIL);
 
     // Whitespace around dropped DOCTYPEs stays one text run.
@@ -846,8 +840,7 @@ fn libxml_parse_html_region_routes_head_tags_after_body_to_body() {
         parse_html_region(
             br#"<head><title>T</title></head><p>x</p><head><meta></head>"#,
             false
-        )
-        ,
+        ),
         expected
     );
 }
@@ -936,8 +929,7 @@ fn libxml_parse_html_region_drops_whitespace_in_head_context() {
         parse_html_region(
             b"<html>\n<head><title>T</title></head>\n<body>x</body>\n</html>",
             false
-        )
-        ,
+        ),
         Value::list(vec![
             Value::symbol("html"),
             Value::NIL,
@@ -1191,10 +1183,7 @@ fn libxml_parse_html_region_wraps_fragments_around_toplevel_comments() {
     assert_eq!(parse_html_region(html_root, true), root);
 
     // Comments without a root element produce nil.
-    assert_eq!(
-        parse_html_region(br#"<!-- c -->"#, false),
-        Value::NIL
-    );
+    assert_eq!(parse_html_region(br#"<!-- c -->"#, false), Value::NIL);
     assert_eq!(parse_html_region(br#"<?xml?>"#, false), Value::NIL);
 }
 

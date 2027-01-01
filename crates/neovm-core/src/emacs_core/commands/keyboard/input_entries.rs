@@ -204,13 +204,13 @@ pub(crate) fn builtin_input_pending_p(
 
 /// `(discard-input)`
 ///
-/// Drop what was typed ahead and end the keyboard macro being defined.
+/// Discard pending input and end the keyboard macro being defined.
 pub(crate) fn builtin_discard_input(
     ctx: &mut crate::emacs_core::eval::Context,
     args: &[Value],
 ) -> EvalResult {
     expect_args("discard-input", &args, 0)?;
-    ctx.discard_input()?;
+    ctx.discard_input();
     Ok(Value::NIL)
 }
 

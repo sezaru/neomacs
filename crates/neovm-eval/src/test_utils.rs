@@ -367,7 +367,6 @@ mod unit_runtime {
 
     use crate::emacs_core::eval::Context;
     use crate::emacs_core::eval::buffer_kill::BufferKillHooks;
-    use crate::emacs_core::eval::call_interactively::CallInteractivelyHooks;
     use crate::emacs_core::eval::case_tables::CaseTableHooks;
     use crate::emacs_core::eval::display_query_hooks::DisplayQueryHooks;
     use crate::emacs_core::eval::hooks_proof::{
@@ -748,6 +747,7 @@ mod unit_runtime {
             s::terminal_frame_terminal,
             s::terminal_suspend_emacs,
             s::terminal_print_handle,
+            |_, _| {},
             s::terminal_configure_window_system_runtime,
             s::terminal_park_carrier_tls,
             Some(s::terminal_carrier_tls_fingerprint),
@@ -990,9 +990,6 @@ mod unit_runtime {
         unit_terminate_with_abort,
     );
 
-    static CALL_INTERACTIVELY: CallInteractivelyHooks =
-        CallInteractivelyHooks::new(s::call_interactively_resolve);
-
     static CASE_TABLES: CaseTableHooks = CaseTableHooks::new(
         crate::emacs_core::eval::case_table_adapter::current_case_canon_table,
         crate::emacs_core::eval::case_table_adapter::current_case_upcase_table,
@@ -1223,7 +1220,6 @@ mod unit_runtime {
         &LIFECYCLE,
         &PROCESS,
         &INPUT,
-        &CALL_INTERACTIVELY,
         &CASE_TABLES,
         &BUFFER_KILL,
         &AUTO_SAVE,
@@ -4263,6 +4259,8 @@ mod plan_consistency {
                     "system",
                     "windows"
                 ),
+                ("w32-frame-list-z-order", 0, Some(1), "display", "windows"),
+                ("w32-frame-restack", 2, Some(3), "display", "windows"),
                 (
                     "w32-use-virtual-terminal-p",
                     0,

@@ -19,7 +19,8 @@ use super::protocol::{DisplayHost, GuiResourceQuery};
 use crate::host_effect::contracts::NsColorListEntry;
 #[cfg(target_os = "macos")]
 pub use crate::host_effect::platform_host::{
-    NsFilePanelKindRepr, NsFilePanelRequestRepr, NsHideActionRepr, NsPanelKindRepr,
+    NsAppleScriptValueRepr, NsAttentionUrgencyRepr, NsDockRequestRepr, NsFilePanelKindRepr,
+    NsFilePanelRequestRepr, NsHideActionRepr, NsPanelKindRepr,
 };
 pub use crate::host_effect::platform_host::{PlatformHostReply, PlatformHostRequest};
 use neovm_value::error::{Flow, signal};
@@ -94,6 +95,35 @@ pub(crate) fn perform_platform_host(
         #[cfg(target_os = "macos")]
         PlatformHostRequest::NsAppKitVersion => {
             PlatformHostReply::AppKitVersion(host.ns_app_kit_version())
+        }
+        #[cfg(target_os = "macos")]
+        PlatformHostRequest::NsDock(request) => {
+            host.ns_dock(ns_dock_request_from_repr(request));
+            PlatformHostReply::Done
+        }
+        #[cfg(target_os = "macos")]
+        PlatformHostRequest::NsRunAppleScript { source } => {
+            match host.ns_run_applescript(&source) {
+                Ok(value) => PlatformHostReply::AppleScript(ns_applescript_value_repr(value)),
+                Err(message) => PlatformHostReply::HostError(message),
+            }
+        }
+        PlatformHostRequest::FrameStackingOrder => match host.frame_stacking_order() {
+            Ok(frames) => PlatformHostReply::FrameStackingOrder(
+                frames.map(|ids| ids.into_iter().map(|frame| frame.0).collect()),
+            ),
+            Err(message) => PlatformHostReply::HostError(message),
+        },
+        PlatformHostRequest::RestackFrame {
+            frame,
+            sibling,
+            above,
+        } => {
+            use neovm_value::display_vocab::FrameId;
+            match host.restack_frame(FrameId(frame), FrameId(sibling), above) {
+                Ok(()) => PlatformHostReply::Done,
+                Err(message) => PlatformHostReply::HostError(message),
+            }
         }
     }
 }
@@ -205,6 +235,66 @@ fn ns_panel_kind_from_repr(panel: NsPanelKindRepr) -> neomacs_display_protocol::
     }
 }
 
+#[cfg(target_os = "macos")]
+fn ns_dock_request_repr(request: neomacs_display_protocol::NsDockRequest) -> NsDockRequestRepr {
+    use neomacs_display_protocol::{NsAttentionUrgency, NsDockRequest};
+    match request {
+        NsDockRequest::Badge(label) => NsDockRequestRepr::Badge(label),
+        NsDockRequest::Attention(urgency) => {
+            NsDockRequestRepr::Attention(urgency.map(|urgency| match urgency {
+                NsAttentionUrgency::Informational => NsAttentionUrgencyRepr::Informational,
+                NsAttentionUrgency::Critical => NsAttentionUrgencyRepr::Critical,
+            }))
+        }
+        NsDockRequest::Progress(fraction) => {
+            NsDockRequestRepr::Progress(fraction.map(f64::to_bits))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_dock_request_from_repr(
+    request: NsDockRequestRepr,
+) -> neomacs_display_protocol::NsDockRequest {
+    use neomacs_display_protocol::{NsAttentionUrgency, NsDockRequest};
+    match request {
+        NsDockRequestRepr::Badge(label) => NsDockRequest::Badge(label),
+        NsDockRequestRepr::Attention(urgency) => {
+            NsDockRequest::Attention(urgency.map(|urgency| match urgency {
+                NsAttentionUrgencyRepr::Informational => NsAttentionUrgency::Informational,
+                NsAttentionUrgencyRepr::Critical => NsAttentionUrgency::Critical,
+            }))
+        }
+        NsDockRequestRepr::Progress(bits) => NsDockRequest::Progress(bits.map(f64::from_bits)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_applescript_value_repr(
+    value: neomacs_display_protocol::NsAppleScriptValue,
+) -> NsAppleScriptValueRepr {
+    use neomacs_display_protocol::NsAppleScriptValue;
+    match value {
+        NsAppleScriptValue::Nothing => NsAppleScriptValueRepr::Nothing,
+        NsAppleScriptValue::Text(text) => NsAppleScriptValueRepr::Text(text),
+        NsAppleScriptValue::Number(number) => NsAppleScriptValueRepr::Number(number),
+        NsAppleScriptValue::Other => NsAppleScriptValueRepr::Other,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_applescript_value_from_repr(
+    value: NsAppleScriptValueRepr,
+) -> neomacs_display_protocol::NsAppleScriptValue {
+    use neomacs_display_protocol::NsAppleScriptValue;
+    match value {
+        NsAppleScriptValueRepr::Nothing => NsAppleScriptValue::Nothing,
+        NsAppleScriptValueRepr::Text(text) => NsAppleScriptValue::Text(text),
+        NsAppleScriptValueRepr::Number(number) => NsAppleScriptValue::Number(number),
+        NsAppleScriptValueRepr::Other => NsAppleScriptValue::Other,
+    }
+}
+
 /// Where a platform host call ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformHostOutcome {
@@ -234,7 +324,6 @@ impl Context {
             super::HostRouteTier::NoHost => return Ok(PlatformHostOutcome::NoHost),
         };
         match reply {
-            #[cfg(target_os = "macos")]
             PlatformHostReply::HostError(message) => {
                 Err(signal("error", vec![Value::string(message)]))
             }
@@ -446,6 +535,96 @@ impl Context {
                 "error",
                 vec![Value::string(
                     "platform host reply did not match ns_app_kit_version request",
+                )],
+            )),
+        }
+    }
+    /// Change the application's Dock icon. Does nothing without a display host.
+    #[cfg(target_os = "macos")]
+    pub fn platform_ns_dock(
+        &mut self,
+        request: neomacs_display_protocol::NsDockRequest,
+    ) -> Result<(), Flow> {
+        match self.platform_host(PlatformHostRequest::NsDock(ns_dock_request_repr(request)))? {
+            PlatformHostOutcome::Ran(PlatformHostReply::Done) | PlatformHostOutcome::NoHost => {
+                Ok(())
+            }
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match ns_dock request",
+                )],
+            )),
+        }
+    }
+
+    /// Run an AppleScript on the AppKit thread and wait for its result.
+    #[cfg(target_os = "macos")]
+    pub fn platform_ns_run_applescript(
+        &mut self,
+        source: String,
+    ) -> Result<neomacs_display_protocol::NsAppleScriptValue, Flow> {
+        match self.platform_host(PlatformHostRequest::NsRunAppleScript { source })? {
+            PlatformHostOutcome::Ran(PlatformHostReply::AppleScript(value)) => {
+                Ok(ns_applescript_value_from_repr(value))
+            }
+            PlatformHostOutcome::NoHost => Err(signal(
+                "error",
+                vec![Value::string(
+                    neomacs_display_protocol::NS_APPLESCRIPT_ERROR,
+                )],
+            )),
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match ns_run_applescript request",
+                )],
+            )),
+        }
+    }
+
+    /// Top-level frames in stacking order, topmost first, or `None` when the
+    /// active platform backend does not expose global top-level Z-order
+    /// (e.g. Wayland). Returns `Some(Vec::new())` without a display host.
+    pub fn platform_frame_stacking_order(
+        &mut self,
+    ) -> Result<Option<Vec<neovm_value::display_vocab::FrameId>>, Flow> {
+        match self.platform_host(PlatformHostRequest::FrameStackingOrder)? {
+            PlatformHostOutcome::Ran(PlatformHostReply::FrameStackingOrder(frames)) => Ok(frames
+                .map(|ids| {
+                    ids.into_iter()
+                        .map(neovm_value::display_vocab::FrameId)
+                        .collect()
+                })),
+            PlatformHostOutcome::NoHost => Ok(Some(Vec::new())),
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match frame_stacking_order request",
+                )],
+            )),
+        }
+    }
+
+    /// Put FRAME's window directly above or below SIBLING's.
+    pub fn platform_restack_frame(
+        &mut self,
+        frame: neovm_value::display_vocab::FrameId,
+        sibling: neovm_value::display_vocab::FrameId,
+        above: bool,
+    ) -> Result<(), Flow> {
+        match self.platform_host(PlatformHostRequest::RestackFrame {
+            frame: frame.0,
+            sibling: sibling.0,
+            above,
+        })? {
+            PlatformHostOutcome::Ran(PlatformHostReply::Done) | PlatformHostOutcome::NoHost => {
+                Ok(())
+            }
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match restack_frame request",
                 )],
             )),
         }

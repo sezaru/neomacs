@@ -1237,6 +1237,107 @@ const SPEC_X_OPEN_CONNECTION_NS_SHOW_CHARACTER_PALETTE: SubrSpec = neovm_eval::e
         crate::emacs_core::display::builtin_ns_show_character_palette(ctx, &[])
     },)
 );
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_BADGE: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "ns-badge",
+        |ctx, fixed_arg_0| crate::emacs_core::display::builtin_ns_badge(ctx, &[fixed_arg_0]),
+        FixedMin1::One,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_REQUEST_USER_ATTENTION: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "ns-request-user-attention",
+        |ctx, fixed_arg_0| crate::emacs_core::display::builtin_ns_request_user_attention(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::One,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_PROGRESS_INDICATOR: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "ns-progress-indicator",
+        |ctx, fixed_arg_0| crate::emacs_core::display::builtin_ns_progress_indicator(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::One,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_DO_APPLESCRIPT: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "ns-do-applescript",
+        |ctx, fixed_arg_0| crate::emacs_core::display::builtin_ns_do_applescript(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::One,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_FRAME_LIST_Z_ORDER: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "ns-frame-list-z-order",
+        |ctx, fixed_arg_0| crate::emacs_core::window_cmds::builtin_ns_frame_list_z_order(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::Zero,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_FRAME_RESTACK: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed3(
+        "ns-frame-restack",
+        |ctx, fixed_arg_0, fixed_arg_1, fixed_arg_2| {
+            crate::emacs_core::window_cmds::builtin_ns_frame_restack(
+                ctx,
+                &[fixed_arg_0, fixed_arg_1, fixed_arg_2],
+            )
+        },
+        FixedMin3::Two,
+    ));
+const SPEC_X_OPEN_CONNECTION_NEOMACS_FRAME_LIST_Z_ORDER: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "neomacs-frame-list-z-order",
+        |ctx, fixed_arg_0| crate::emacs_core::window_cmds::builtin_neomacs_frame_list_z_order(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::Zero,
+    ));
+const SPEC_X_OPEN_CONNECTION_NEOMACS_FRAME_RESTACK: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed3(
+        "neomacs-frame-restack",
+        |ctx, fixed_arg_0, fixed_arg_1, fixed_arg_2| {
+            crate::emacs_core::window_cmds::builtin_neomacs_frame_restack(
+                ctx,
+                &[fixed_arg_0, fixed_arg_1, fixed_arg_2],
+            )
+        },
+        FixedMin3::Two,
+    ));
+#[cfg(windows)]
+const SPEC_X_OPEN_CONNECTION_W32_FRAME_LIST_Z_ORDER: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "w32-frame-list-z-order",
+        |ctx, fixed_arg_0| crate::emacs_core::display::builtin_w32_frame_list_z_order(
+            ctx,
+            &[fixed_arg_0]
+        ),
+        FixedMin1::Zero,
+    ));
+#[cfg(windows)]
+const SPEC_X_OPEN_CONNECTION_W32_FRAME_RESTACK: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed3(
+        "w32-frame-restack",
+        |ctx, fixed_arg_0, fixed_arg_1, fixed_arg_2| {
+            crate::emacs_core::display::builtin_w32_frame_restack(
+                ctx,
+                &[fixed_arg_0, fixed_arg_1, fixed_arg_2],
+            )
+        },
+        FixedMin3::Two,
+    ));
 const SPEC_X_OPEN_CONNECTION_04: SubrSpec =
     neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed5(
         "x-list-fonts",
@@ -1351,6 +1452,24 @@ pub fn register_x_open_connection(ctx: &mut Context) {
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_POPUP_COLOR_PANEL);
     #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_SHOW_CHARACTER_PALETTE);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_BADGE);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_REQUEST_USER_ATTENTION);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_PROGRESS_INDICATOR);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_DO_APPLESCRIPT);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_FRAME_LIST_Z_ORDER);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_FRAME_RESTACK);
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NEOMACS_FRAME_LIST_Z_ORDER);
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NEOMACS_FRAME_RESTACK);
+    #[cfg(windows)]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_W32_FRAME_LIST_Z_ORDER);
+    #[cfg(windows)]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_W32_FRAME_RESTACK);
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_04);
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_05);
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_06);
@@ -1608,6 +1727,15 @@ const SPEC_FRAME_PARAMETER_SET_SCREEN_COLOR: SubrSpec =
         },
         FixedMin3::Two,
     ));
+#[cfg(windows)]
+const SPEC_FRAME_PARAMETER_SET_MESSAGE_BEEP: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
+        "set-message-beep",
+        |ctx, sound| {
+            crate::emacs_core::terminal::w32bell::builtin_set_message_beep(ctx, &[sound])
+        },
+        FixedMin1::One,
+    ));
 #[doc(hidden)]
 pub fn register_frame_parameter(ctx: &mut Context) {
     ctx.register_subr(SPEC_FRAME_PARAMETER_00);
@@ -1638,6 +1766,8 @@ pub fn register_frame_parameter(ctx: &mut Context) {
     ctx.register_subr(SPEC_FRAME_PARAMETER_GET_SCREEN_COLOR);
     #[cfg(windows)]
     ctx.register_subr(SPEC_FRAME_PARAMETER_SET_SCREEN_COLOR);
+    #[cfg(windows)]
+    ctx.register_subr(SPEC_FRAME_PARAMETER_SET_MESSAGE_BEEP);
 }
 
 /// Canonical display step `internal_lisp_face_p` (3 registrations).

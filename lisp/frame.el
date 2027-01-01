@@ -2522,6 +2522,7 @@ workarea attribute."
 ;; (declare-function pgtk-frame-list-z-order "pgtkfns.c" (&optional display))
 (declare-function haiku-frame-list-z-order "haikufns.c" (&optional display))
 (declare-function android-frame-list-z-order "androidfns.c" (&optional display))
+(declare-function neomacs-frame-list-z-order "neomacsfns.c" (&optional display))
 (declare-function tty-frame-list-z-order "term.c" (&optional display))
 
 (defun frame-list-z-order (&optional display)
@@ -2548,8 +2549,7 @@ Return nil if DISPLAY contains no Emacs frame."
       ;; (pgtk-frame-list-z-order display)
       nil)
      ((eq frame-type 'neo)
-      ;; Not yet supported on neomacs.
-      nil)
+      (neomacs-frame-list-z-order display))
      ((eq frame-type 'haiku)
       (haiku-frame-list-z-order display))
      ((eq frame-type 'android)
@@ -2563,6 +2563,8 @@ Return nil if DISPLAY contains no Emacs frame."
 (declare-function pgtk-frame-restack "pgtkfns.c" (frame1 frame2 &optional above))
 (declare-function haiku-frame-restack "haikufns.c" (frame1 frame2 &optional above))
 (declare-function android-frame-restack "androidfns.c" (frame1 frame2
+                                                               &optional above))
+(declare-function neomacs-frame-restack "neomacsfns.c" (frame1 frame2
                                                                &optional above))
 (declare-function tty-frame-restack "term.c" (frame1 frame2 &optional above))
 
@@ -2595,6 +2597,8 @@ Some window managers may refuse to restack windows."
           (w32-frame-restack frame1 frame2 above))
          ((eq frame-type 'ns)
           (ns-frame-restack frame1 frame2 above))
+         ((eq frame-type 'neo)
+          (neomacs-frame-restack frame1 frame2 above))
          ((eq frame-type 'haiku)
           (haiku-frame-restack frame1 frame2 above))
          ((eq frame-type 'pgtk)

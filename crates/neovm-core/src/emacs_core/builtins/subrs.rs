@@ -562,9 +562,8 @@ pub fn register_subrs(ctx: &mut crate::emacs_core::eval::Context) {
     crate::emacs_core::display_subrs::register_x_open_connection(ctx);
     ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed3(
         "call-interactively",
-        |ctx, a0, a1, a2| crate::emacs_core::interactive::builtin_call_interactively(
-            ctx,
-            &[a0, a1, a2]
+        |ctx, a0, a1, a2| crate::emacs_core::interactive::builtin_call_interactively_3(
+            ctx, a0, a1, a2
         ),
         FixedMin3::One
     )));
@@ -1689,9 +1688,14 @@ pub fn register_subrs(ctx: &mut crate::emacs_core::eval::Context) {
     );
     ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed1(
         "ding",
-        |ctx, a0| {
-            let args = &[a0][..];
-            crate::emacs_core::dispnew::pure::builtin_ding(ctx, args)
+        |ctx, arg| {
+            use crate::emacs_core::eval::bell::MacroOnBell;
+            ctx.ding(if arg.is_nil() {
+                MacroOnBell::Terminate
+            } else {
+                MacroOnBell::Continue
+            })?;
+            Ok(Value::NIL)
         },
         FixedMin1::Zero
     )));
@@ -1807,18 +1811,18 @@ pub fn register_subrs(ctx: &mut crate::emacs_core::eval::Context) {
     #[cfg(not(any(windows, target_os = "macos")))]
     ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed1(
         "x-frame-list-z-order",
-        |_ctx, a0| {
+        |ctx, a0| {
             let args = &[a0][..];
-            crate::emacs_core::display::builtin_x_frame_list_z_order(args)
+            crate::emacs_core::display::builtin_x_frame_list_z_order_eval(ctx, args)
         },
         FixedMin1::Zero
     )));
     #[cfg(not(any(windows, target_os = "macos")))]
     ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed3(
         "x-frame-restack",
-        |_ctx, a0, a1, a2| {
+        |ctx, a0, a1, a2| {
             let args = &[a0, a1, a2][..];
-            crate::emacs_core::display::builtin_x_frame_restack(args)
+            crate::emacs_core::display::builtin_x_frame_restack_eval(ctx, args)
         },
         FixedMin3::Two
     )));

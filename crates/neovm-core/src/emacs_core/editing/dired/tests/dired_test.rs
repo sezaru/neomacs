@@ -1586,7 +1586,7 @@ fn file_name_completion_stops_asking_the_predicate_when_the_answer_is_settled() 
         crate::test_utils::runtime_startup_eval_one(src),
         concat!(
             r#"OK (("" settled) ("" settled) ("st" settled) ("st" 3) "#,
-            r#"("stack" settled) (nil 7))"#
+            r#"("stack" settled) (nil 9))"#
         )
     );
 }

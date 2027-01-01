@@ -493,6 +493,22 @@ pub enum WindowIconCommand {
     WindowsStandard(neovm_core::emacs_core::WindowsStandardIcon),
 }
 
+/// A request about the stacking order of the native top-level windows.
+#[derive(Debug)]
+pub enum FrameStackingRequest {
+    /// List the top-level frames, topmost first, or `None` when the active
+    /// platform backend does not expose global top-level Z-order (e.g. Wayland).
+    Query {
+        reply: crossbeam_channel::Sender<Option<Vec<u64>>>,
+    },
+    /// Put `frame`'s window directly above or below `sibling`'s.
+    Restack {
+        frame: FrameRef,
+        sibling: FrameRef,
+        above: bool,
+    },
+}
+
 /// Window and chrome management commands.
 #[derive(Debug)]
 pub enum WindowCommand {
@@ -566,6 +582,21 @@ pub enum WindowCommand {
     NsShowPanel {
         panel: neomacs_display_protocol::NsPanelKind,
     },
+    /// Change the Dock icon (`ns-badge`, `ns-request-user-attention` and
+    /// `ns-progress-indicator`, GNU `src/nsfns.m:3779-3903`).
+    #[cfg(target_os = "macos")]
+    NsDock(neomacs_display_protocol::NsDockRequest),
+    /// Run an AppleScript (`ns-do-applescript`, GNU `src/nsfns.m:2454-2510`).
+    /// The reply is `None` when the script fails.
+    #[cfg(target_os = "macos")]
+    NsRunAppleScript {
+        source: String,
+        reply: crossbeam_channel::Sender<Option<neomacs_display_protocol::NsAppleScriptValue>>,
+    },
+    /// Query or change the stacking order of top-level windows
+    /// (`frame-list-z-order` / `frame-restack`, `ns-frame-*`, `x-frame-*`,
+    /// `w32-frame-*`).
+    FrameStacking(FrameStackingRequest),
     /// Query the live OS pointer position in Emacs display coordinates relative
     /// to `frame`'s display/screen (`(0, 0)` at top-left), matching GNU
     /// `x-mouse-absolute-pixel-position` (`src/xfns.c:7205-7228`),
@@ -650,6 +681,11 @@ pub enum WindowCommand {
     RemoveChildFrame { frame_id: u64 },
     /// Request window attention (urgency hint / taskbar flash)
     RequestAttention { urgent: bool },
+    /// Ring the bell for a frame (GNU `ring_bell_hook`).
+    RingBell {
+        frame: FrameRef,
+        style: neomacs_display_protocol::bell::BellStyle,
+    },
     /// Activate or retarget logical focus for a GUI frame (GNU `x-focus-frame`).
     FocusWindow {
         target: WindowFocusTarget,
@@ -995,11 +1031,6 @@ pub enum UiCommand {
     HidePopupMenu {
         token: neomacs_display_protocol::menu::MenuToken,
     },
-    /// Trigger visual bell flash
-    VisualBell {
-        /// Emacs frame_id of the flashing top-level frame
-        frame: FrameRef,
-    },
 }
 
 /// Config and styling commands.
@@ -1158,6 +1189,15 @@ pub enum HeldCommandClass {
     /// A cooperative main-thread task (e.g. a macOS AppKit/WebKit dynamic
     /// module call). It needs no GPU resources and the evaluator blocks on it.
     MainThreadTask(neomacs_display_protocol::MainThreadTask),
+    /// An AppleScript request (`ns-do-applescript`). It needs no GPU resources
+    /// and the evaluator blocks synchronously on its reply, so it must be
+    /// serviced during cooperative holds (e.g. `menu-bar-update-hook` or
+    /// nested main-thread module callbacks).
+    #[cfg(target_os = "macos")]
+    NsRunAppleScript {
+        source: String,
+        reply: crossbeam_channel::Sender<Option<neomacs_display_protocol::NsAppleScriptValue>>,
+    },
     /// A pump-wakeup sentinel for an active [`MainThreadPump`]; no-op outside a wait.
     WakePump,
     /// Held until the hold ends, payload intact. `RenderApp::process_commands`
@@ -1176,6 +1216,10 @@ impl RenderCommand {
             }
             Self::Lifecycle(LifecycleCommand::WakeMainThreadPump) => HeldCommandClass::WakePump,
             Self::Lifecycle(cmd) => HeldCommandClass::Deferred(Self::Lifecycle(cmd)),
+            #[cfg(target_os = "macos")]
+            Self::Window(WindowCommand::NsRunAppleScript { source, reply }) => {
+                HeldCommandClass::NsRunAppleScript { source, reply }
+            }
             Self::Window(cmd) => HeldCommandClass::Deferred(Self::Window(cmd)),
             Self::Asset(cmd) => HeldCommandClass::Deferred(Self::Asset(cmd)),
             #[cfg(feature = "neo-term")]

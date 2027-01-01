@@ -17,18 +17,19 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use neovm_edit::buffer::{
-    BufferId, CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange,
-    LispCharPos1, TextPositionAnchor, VisitedFileModtime,
+    BufferId, CharLen, CharPos0, EmacsByteLen, EmacsBytePos, EmacsByteRange, LispCharPos1,
+    TextPositionAnchor, VisitedFileModtime,
 };
 use neovm_value::heap_types::LispString;
 
+use crate::emacs_core::errno::Errno;
 use neovm_eval::emacs_core::eval::AutoSaveNativeWritePolicy;
 use neovm_eval::emacs_core::eval::Context;
 use neovm_eval::emacs_core::eval::ShutdownPhase;
 use neovm_value::error::{EvalResult, Flow, RetainedLispValue, signal};
 use neovm_value::intern::WellKnown;
-use neovm_value::intern::{intern, resolve_sym};
-use neovm_value::value::{Value, ValueKind, VecLikeType, eq_value, list_to_vec};
+use neovm_value::intern::intern;
+use neovm_value::value::{Value, ValueKind, VecLikeType, eq_value};
 
 // The pure file-name expansion and file-coding helpers moved to eval data
 // (stage-4 K2 oracleb batch 4); the names the remaining system callers use
@@ -42,8 +43,7 @@ pub(crate) use neovm_eval::emacs_core::eval::data::file_name_expand::expand_file
 pub(crate) use neovm_eval::emacs_core::eval::data::file_name_expand::home_directory_from_process_environment;
 #[doc(hidden)]
 pub use neovm_eval::emacs_core::eval::data::file_name_expand::{
-    default_directory_lisp_in_state, expand_file_name_lisp, resolve_filename_lisp_for_eval,
-    resolve_filename_lisp_in_state,
+    default_directory_lisp_in_state, expand_file_name_lisp, resolve_filename_lisp_in_state,
 };
 pub use neovm_eval::emacs_core::eval::data::file_name_expand::{
     expand_file_name, file_name_absolute_p,
@@ -58,13 +58,22 @@ pub(crate) mod directory_stream;
 mod expanded_name;
 #[cfg(unix)]
 pub mod interruptible;
+mod live_tail;
 mod local_copy;
 mod overwrite;
 mod sys;
+mod write_annotations;
+mod write_coding;
 
-use expanded_name::{ExpandedFileName, FileOperation, call_file_handler};
+use expanded_name::{
+    ExpandedFileName, FileOperation, NameExpansion, call_file_handler, operate_on_file,
+};
+use live_tail::LiveTail;
 use local_copy::{CopyOwnership, CopyPermissions, CopyTimestamps, LocalCopy};
+use neovm_text::encoding::CarriageReturn;
 use overwrite::{ExistingTarget, OverwriteConsent, TargetExistence, confirm_overwrite};
+use write_annotations::WriteAnnotations;
+use write_coding::{WriteCodingRequest, choose_write_coding_system};
 
 // ===========================================================================
 // Path operations (pure, no evaluator needed)
@@ -77,7 +86,6 @@ use overwrite::{ExistingTarget, OverwriteConsent, TargetExistence, confirm_overw
 pub use neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf;
 
 use neovm_edit::emacs_core::edit_host::EditHost;
-use neovm_edit::emacs_core::textprop::TextPropertyTable;
 #[cfg(any(test, feature = "test-support"))]
 pub use neovm_value::system_vocab::file_names::substitute_in_file_name;
 use neovm_value::system_vocab::file_names::{
@@ -403,35 +411,6 @@ pub fn decode_file_name_path(
     decode_file_name_lisp(eval, path_to_lisp_file_name(path).as_bytes())
 }
 
-fn file_modification_time(
-    path: &Path,
-    name: &neovm_value::heap_types::LispString,
-) -> Result<Option<std::time::SystemTime>, Flow> {
-    match fs::metadata(path).and_then(|meta| meta.modified()) {
-        Ok(time) => Ok(Some(time)),
-        Err(err) => file_attribute_error(err, name).map(|()| None),
-    }
-}
-
-/// GNU `file_attribute_errno` (src/fileio.c:337): a file that isn't there has
-/// no attributes, and every other failure is an error.
-fn file_attribute_error(
-    err: std::io::Error,
-    file: &neovm_value::heap_types::LispString,
-) -> Result<(), Flow> {
-    if matches!(
-        crate::emacs_core::errno::Errno::from_io(&err).get(),
-        0 | libc::ENOENT | libc::ENOTDIR
-    ) {
-        return Ok(());
-    }
-    Err(signal_file_action_error_value(
-        err,
-        "Getting attributes",
-        Value::heap_string(file.clone()),
-    ))
-}
-
 // ===========================================================================
 // File I/O operations
 // ===========================================================================
@@ -730,7 +709,7 @@ pub mod test_support {
     use neovm_eval::emacs_core::eval::Context;
     use neovm_value::error::Flow;
     use neovm_value::heap_types::LispString;
-    use neovm_value::intern::{intern, resolve_sym};
+    use neovm_value::intern::intern;
 
     /// Public mirror of the private `DecodedFileContents`.
     pub struct DecodedFileContentsForTest {
@@ -766,7 +745,7 @@ pub mod test_support {
                 ..
             } => DecodedFileContentsForTest {
                 text,
-                coding: resolve_sym(coding_system).to_owned(),
+                coding: neovm_value::intern::resolve_sym(coding_system).to_owned(),
             },
             neovm_text::encoding::DecodedFileBytes::AlreadyInserted { .. } => {
                 unreachable!("text-only test facade does not select a gap destination")
@@ -892,7 +871,6 @@ pub fn unlink_file_path(path: &Path) -> std::io::Result<()> {
 
 /// Rename file FROM to TO.
 #[cfg(any(test, feature = "test-support"))]
-
 pub fn rename_file(from: &str, to: &str) -> std::io::Result<()> {
     rename_path_with_cross_device_fallback(Path::new(from), Path::new(to), true, |from, to| {
         #[expect(
@@ -927,7 +905,6 @@ where
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
-
 fn rename_regular_file_by_copy_delete(
     from_path: &Path,
     to_path: &Path,
@@ -1313,13 +1290,6 @@ fn lisp_file_name_is_ascii_text(
     filename.as_bytes() == text
 }
 
-fn lisp_directory_name_p(filename: &neovm_value::heap_types::LispString) -> bool {
-    filename
-        .as_bytes()
-        .last()
-        .is_some_and(|&byte| file_name_directory_separator_byte(byte))
-}
-
 pub(crate) fn lisp_string_strip_ascii_prefix(
     value: &neovm_value::heap_types::LispString,
     prefix: &[u8],
@@ -1329,40 +1299,6 @@ pub(crate) fn lisp_string_strip_ascii_prefix(
         rest,
         value.is_multibyte(),
     ))
-}
-
-fn expand_and_dir_to_file_lisp_for_eval(
-    eval: &Context,
-    filename: &neovm_value::heap_types::LispString,
-) -> neovm_value::heap_types::LispString {
-    let absname = resolve_filename_lisp_for_eval(eval, filename);
-    if absname.sbytes() > 1 && lisp_directory_name_p(&absname) {
-        lisp_directory_file_name(&absname)
-    } else {
-        absname
-    }
-}
-
-fn expand_file_name_lisp_for_file_predicate(
-    eval: &mut Context,
-    filename: &neovm_value::heap_types::LispString,
-) -> Result<neovm_value::heap_types::LispString, Flow> {
-    let expanded =
-        builtin_expand_file_name(eval, &[Value::heap_string(filename.clone()), Value::NIL])?;
-    expect_lisp_filename_string_strict(&expanded)
-}
-
-fn expand_and_dir_to_file_lisp_for_file_predicate(
-    eval: &mut Context,
-    filename: &neovm_value::heap_types::LispString,
-) -> Result<neovm_value::heap_types::LispString, Flow> {
-    let absname = expand_file_name_lisp_for_file_predicate(eval, filename)?;
-    if absname.sbytes() > 1 && lisp_directory_name_p(&absname) {
-        let value = builtin_directory_file_name(eval, &[Value::heap_string(absname)])?;
-        expect_lisp_filename_string_strict(&value)
-    } else {
-        Ok(absname)
-    }
 }
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
@@ -2341,43 +2277,19 @@ pub(crate) fn signal_file_action_error_pair_values(
     get_file_errno_data(&err, action, vec![left, right])
 }
 
-fn maybe_dispatch_resolved_file_handler(
+/// GNU `check_file_access` and the predicates like it: t or nil for whether
+/// TEST holds for one file.
+fn test_file(
     eval: &mut Context,
-    operation_name: &str,
-    first_lookup: Option<&neovm_value::heap_types::LispString>,
-    second_lookup: Option<&neovm_value::heap_types::LispString>,
-    mut call_args: Vec<Value>,
-) -> Result<Option<Value>, Flow> {
-    let operation_sym = Value::from_sym_id(intern(operation_name));
-    if let Some(first) = first_lookup {
-        let handler = find_file_name_handler_lisp_for_eval(eval, first, operation_sym);
-        if !handler.is_nil() {
-            call_args.insert(0, operation_sym);
-            return Ok(Some(eval.funcall_general(handler, call_args)?));
-        }
-    }
-    if let Some(second) = second_lookup {
-        let handler = find_file_name_handler_lisp_for_eval(eval, second, operation_sym);
-        if !handler.is_nil() {
-            call_args.insert(0, operation_sym);
-            return Ok(Some(eval.funcall_general(handler, call_args)?));
-        }
-    }
-    Ok(None)
-}
-
-fn dispatch_expanded_file_handler(
-    eval: &mut Context,
-    operation_name: &str,
-    filename: &neovm_value::heap_types::LispString,
-) -> Result<Option<Value>, Flow> {
-    maybe_dispatch_resolved_file_handler(
-        eval,
-        operation_name,
-        Some(filename),
-        None,
-        vec![Value::heap_string(filename.clone())],
-    )
+    operation: FileOperation,
+    expansion: NameExpansion,
+    args: &[Value],
+    test: fn(&Path) -> bool,
+) -> EvalResult {
+    expect_args(operation.name(), args, 1)?;
+    operate_on_file(eval, operation, expansion, args[0], &[], |eval, name| {
+        Ok(Value::bool_val(test(&encode_file_path(eval, &name)?)))
+    })
 }
 
 fn file_exists_path(path: &Path) -> bool {
@@ -2416,6 +2328,7 @@ fn file_name_case_insensitive_path(path: &Path) -> bool {
     sys::file_name_case_insensitive(path)
 }
 
+/// The mode bits of a file, following a symbolic link unless NOFOLLOW.
 fn stat_file_modes(path: &Path, nofollow: bool) -> std::io::Result<u32> {
     let meta = if nofollow {
         fs::symlink_metadata(path)?
@@ -2469,58 +2382,43 @@ pub fn delete_file_compat(filename: &str) -> Result<(), Flow> {
     }
 }
 
-fn delete_file_compat_path(path: &Path, path_value: Value) -> Result<(), Flow> {
-    match unlink_file_path(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(signal_file_action_error_value(
-            err,
-            "Removing old name",
-            path_value,
-        )),
-    }
-}
-
 /// `(access-file FILENAME STRING)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_access_file(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("access-file", &args, 2)?;
-    expect_lisp_string_strict(&args[0])?;
-    let expanded = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let resolved = expect_lisp_filename_string_strict(&expanded)?;
+    expect_args("access-file", args, 2)?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    roots.root_value(args[1]);
+    let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?;
     // The STRING argument is a human-readable operation description (ASCII).
-    let operation = expect_lisp_string_strict(&args[1])?;
-    let operation = neovm_value::emacs_char::to_utf8_lossy(operation.as_bytes());
-    if let Some(result) = maybe_dispatch_resolved_file_handler(
-        eval,
-        "access-file",
-        Some(&resolved),
-        None,
-        vec![Value::heap_string(resolved.clone()), args[1]],
+    let action = expect_lisp_string_strict(&args[1])?;
+    if let Some(answer) = call_file_handler(
+        &mut roots,
+        FileOperation::AccessFile,
+        &[name],
+        &[name.value(), args[1]],
     )? {
-        return Ok(result);
+        return Ok(answer);
     }
-    let path = encode_file_path(eval, &resolved)?;
-    match access_file_path(&path) {
-        Ok(_) => Ok(Value::NIL),
-        Err(err) => Err(signal_file_action_error_value(err, &operation, args[0])),
-    }
+    access_file_path(&encode_file_path(roots.context(), &name.text())?).map_err(|err| {
+        let action = neovm_value::emacs_char::to_utf8_lossy(action.as_bytes());
+        signal_file_action_error_value(err, &action, args[0])
+    })?;
+    Ok(Value::NIL)
 }
 
 /// Context-aware variant of `file-exists-p` that resolves relative paths
 /// against dynamic/default `default-directory`.
 #[doc(hidden)]
 pub fn builtin_file_exists_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-exists-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-exists-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_exists_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+    test_file(
+        eval,
+        FileOperation::FileExistsP,
+        NameExpansion::Plain,
+        args,
+        file_exists_path,
+    )
 }
 
 /// `(file-readable-p FILENAME)` — resolves FILENAME against
@@ -2528,30 +2426,26 @@ pub fn builtin_file_exists_p(eval: &mut Context, args: &[Value]) -> EvalResult {
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_readable_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-readable-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-readable-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_readable_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+    test_file(
+        eval,
+        FileOperation::FileReadableP,
+        NameExpansion::Plain,
+        args,
+        file_readable_path,
+    )
 }
 
 /// `(file-writable-p FILENAME)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_writable_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-writable-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-writable-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_writable_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+    test_file(
+        eval,
+        FileOperation::FileWritableP,
+        NameExpansion::Plain,
+        args,
+        file_writable_path,
+    )
 }
 
 /// `(file-accessible-directory-p FILENAME)`
@@ -2561,32 +2455,26 @@ pub(crate) fn builtin_file_accessible_directory_p(
     eval: &mut Context,
     args: &[Value],
 ) -> EvalResult {
-    expect_args("file-accessible-directory-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) =
-        dispatch_expanded_file_handler(eval, "file-accessible-directory-p", &filename)?
-    {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_accessible_directory_path(
-        &encode_file_path(eval, &filename)?,
-    )))
+    test_file(
+        eval,
+        FileOperation::FileAccessibleDirectoryP,
+        NameExpansion::Plain,
+        args,
+        file_accessible_directory_path,
+    )
 }
 
 /// `(file-executable-p FILENAME)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_executable_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-executable-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-executable-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_executable_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+    test_file(
+        eval,
+        FileOperation::FileExecutableP,
+        NameExpansion::Plain,
+        args,
+        file_executable_path,
+    )
 }
 
 /// `(file-acl FILENAME)` — GNU `src/fileio.c:Ffile_acl`.
@@ -2599,17 +2487,21 @@ pub(crate) fn builtin_file_executable_p(eval: &mut Context, args: &[Value]) -> E
 /// its textual form.
 #[doc(hidden)]
 pub(crate) fn builtin_file_acl(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-acl", &args, 1)?;
+    expect_args("file-acl", args, 1)?;
     if !sys::HAS_NATIVE_ACL {
         return Ok(Value::NIL);
     }
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let absname = expand_and_dir_to_file_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-acl", &absname)? {
-        return Ok(result);
-    }
-    let path = encode_file_path(eval, &absname)?;
-    sys::native_file_acl(&absname, &path)
+    operate_on_file(
+        eval,
+        FileOperation::FileAcl,
+        NameExpansion::WithoutFinalSlash,
+        args[0],
+        &[],
+        |eval, name| {
+            let path = encode_file_path(eval, &name)?;
+            sys::native_file_acl(&name, &path)
+        },
+    )
 }
 
 /// `(set-file-acl FILENAME ACL-STRING)` — GNU `src/fileio.c:Fset_file_acl`.
@@ -2619,36 +2511,36 @@ pub(crate) fn builtin_file_acl(eval: &mut Context, args: &[Value]) -> EvalResult
 /// ACL-STRING to an ACL and applies it.
 #[doc(hidden)]
 pub(crate) fn builtin_set_file_acl(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("set-file-acl", &args, 2)?;
+    expect_args("set-file-acl", args, 2)?;
     if !sys::HAS_NATIVE_ACL {
         return Ok(Value::NIL);
     }
-    let filename = expect_lisp_string_strict(&args[0])?;
-    // GNU uses `Fexpand_file_name`, not `expand_and_dir_to_file`, here.
-    let absname = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "set-file-acl", &absname)? {
-        return Ok(result);
-    }
-    let path = encode_file_path(eval, &absname)?;
-    sys::native_set_file_acl(&absname, &path, &args[1])
+    operate_on_file(
+        eval,
+        FileOperation::SetFileAcl,
+        NameExpansion::InBufferDirectory,
+        args[0],
+        &[args[1]],
+        |eval, name| {
+            let path = encode_file_path(eval, &name)?;
+            sys::native_set_file_acl(&name, &path, &args[1])
+        },
+    )
 }
 
 /// `(file-selinux-context FILENAME)` — stub returning a four-element
 /// nil list, matching GNU's "no SELinux on this system" shape.
 #[doc(hidden)]
 pub(crate) fn builtin_file_selinux_context(eval: &mut Context, args: &[Value]) -> EvalResult {
-    if let Some(result) = dispatch_file_handler(eval, "file-selinux-context", &args)? {
-        return Ok(result);
-    }
-    expect_args("file-selinux-context", &args, 1)?;
-    let filename = expect_lisp_filename_string_strict(&args[0])?;
-    let _filename = resolve_filename_lisp_for_eval(eval, &filename);
-    Ok(Value::list(vec![
-        Value::NIL,
-        Value::NIL,
-        Value::NIL,
-        Value::NIL,
-    ]))
+    expect_args("file-selinux-context", args, 1)?;
+    operate_on_file(
+        eval,
+        FileOperation::FileSelinuxContext,
+        NameExpansion::WithoutFinalSlash,
+        args[0],
+        &[],
+        |_, _| Ok(Value::list(vec![Value::NIL; 4])),
+    )
 }
 
 /// `(set-file-selinux-context FILENAME CONTEXT)` — set a file SELinux context,
@@ -2660,58 +2552,64 @@ pub(crate) fn builtin_file_selinux_context(eval: &mut Context, args: &[Value]) -
 /// observe the expanded filename and original context argument.
 #[doc(hidden)]
 pub(crate) fn builtin_set_file_selinux_context(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("set-file-selinux-context", &args, 2)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let absname = builtin_expand_file_name(eval, &[Value::heap_string(filename), Value::NIL])?;
-    let absname = expect_lisp_filename_string_strict(&absname)?;
-    if let Some(result) = maybe_dispatch_resolved_file_handler(
+    expect_args("set-file-selinux-context", args, 2)?;
+    operate_on_file(
         eval,
-        "set-file-selinux-context",
-        Some(&absname),
-        None,
-        vec![Value::heap_string(absname.clone()), args[1]],
-    )? {
-        return Ok(result);
-    }
-    Ok(Value::NIL)
+        FileOperation::SetFileSelinuxContext,
+        NameExpansion::InBufferDirectory,
+        args[0],
+        &[args[1]],
+        |_, _| Ok(Value::NIL),
+    )
 }
 
 /// `(file-system-info FILENAME)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_system_info(eval: &mut Context, args: &[Value]) -> EvalResult {
-    if let Some(result) = dispatch_file_handler(eval, "file-system-info", &args)? {
-        return Ok(result);
+    expect_args("file-system-info", args, 1)?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?;
+    if let Some(answer) = call_file_handler(
+        &mut roots,
+        FileOperation::FileSystemInfo,
+        &[name],
+        &[name.value()],
+    )? {
+        return if answer.is_cons() || answer.is_nil() {
+            Ok(answer)
+        } else {
+            Err(invalid_file_name_handler_result())
+        };
     }
-    expect_args("file-system-info", &args, 1)?;
-    let filename = expect_lisp_filename_string_strict(&args[0])?;
-    let filename = resolve_filename_lisp_for_eval(eval, &filename);
-    let (total, free, avail) = match file_system_info_path(&encode_file_path(eval, &filename)?) {
-        Ok(info) => info,
-        Err(err) => return file_attribute_error(err, &filename).map(|()| Value::NIL),
-    };
-    Ok(Value::list(vec![
-        Value::fixnum(total),
-        Value::fixnum(free),
-        Value::fixnum(avail),
-    ]))
+    let name = name.text();
+    match file_system_info_path(&encode_file_path(roots.context(), &name)?) {
+        Ok((total, free, available)) => Ok(Value::list(vec![
+            Value::fixnum(total),
+            Value::fixnum(free),
+            Value::fixnum(available),
+        ])),
+        // This system cannot tell.
+        Err(error) if Errno::from_io(&error).get() == libc::ENOSYS => Ok(Value::NIL),
+        Err(error) => {
+            require_missing_file(&error, &name)?;
+            Ok(Value::NIL)
+        }
+    }
 }
 
 /// `(file-directory-p FILENAME)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_directory_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-directory-p", &args, 1)?;
-    let filename = expand_and_dir_to_file_lisp_for_file_predicate(
+    test_file(
         eval,
-        &expect_lisp_string_strict(&args[0])?,
-    )?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-directory-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_directory_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+        FileOperation::FileDirectoryP,
+        NameExpansion::WithoutFinalSlash,
+        args,
+        file_directory_path,
+    )
 }
 
 /// Context-aware variant of `file-regular-p` that resolves relative paths
@@ -2720,17 +2618,13 @@ pub(crate) fn builtin_file_directory_p(eval: &mut Context, args: &[Value]) -> Ev
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_regular_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-regular-p", &args, 1)?;
-    let filename = expand_and_dir_to_file_lisp_for_file_predicate(
+    test_file(
         eval,
-        &expect_lisp_string_strict(&args[0])?,
-    )?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-regular-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_regular_path(&encode_file_path(
-        eval, &filename,
-    )?)))
+        FileOperation::FileRegularP,
+        NameExpansion::WithoutFinalSlash,
+        args,
+        file_regular_path,
+    )
 }
 
 /// `(file-symlink-p FILENAME)`
@@ -2743,16 +2637,17 @@ pub(crate) fn builtin_file_regular_p(eval: &mut Context, args: &[Value]) -> Eval
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_symlink_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-symlink-p", &args, 1)?;
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let filename = expand_file_name_lisp_for_file_predicate(eval, &filename)?;
-    if let Some(result) = dispatch_expanded_file_handler(eval, "file-symlink-p", &filename)? {
-        return Ok(result);
-    }
-    Ok(match file_symlink_target_lisp(eval, &filename)? {
-        Some(target) => Value::heap_string(target),
-        None => Value::NIL,
-    })
+    expect_args("file-symlink-p", args, 1)?;
+    operate_on_file(
+        eval,
+        FileOperation::FileSymlinkP,
+        NameExpansion::Plain,
+        args[0],
+        &[],
+        |eval, name| {
+            Ok(file_symlink_target_lisp(eval, &name)?.map_or(Value::NIL, Value::heap_string))
+        },
+    )
 }
 
 /// `(file-name-case-insensitive-p FILENAME)`
@@ -2762,46 +2657,72 @@ pub(crate) fn builtin_file_name_case_insensitive_p(
     eval: &mut Context,
     args: &[Value],
 ) -> EvalResult {
-    expect_args("file-name-case-insensitive-p", &args, 1)?;
-    expect_lisp_string_strict(&args[0])?;
-    let expanded = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let filename = expect_lisp_filename_string_strict(&expanded)?;
-    if let Some(result) =
-        dispatch_expanded_file_handler(eval, "file-name-case-insensitive-p", &filename)?
-    {
-        return Ok(result);
-    }
-    Ok(Value::bool_val(file_name_case_insensitive_path(
-        &encode_file_path(eval, &filename)?,
-    )))
+    test_file(
+        eval,
+        FileOperation::FileNameCaseInsensitiveP,
+        NameExpansion::Plain,
+        args,
+        file_name_case_insensitive_path,
+    )
 }
 
 /// `(file-newer-than-file-p FILE1 FILE2)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_file_newer_than_file_p(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("file-newer-than-file-p", &args, 2)?;
-    let file1 =
-        expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_filename_string_strict(&args[0])?);
-    let file2 =
-        expand_and_dir_to_file_lisp_for_eval(eval, &expect_lisp_filename_string_strict(&args[1])?);
-    if let Some(result) = maybe_dispatch_resolved_file_handler(
-        eval,
-        "file-newer-than-file-p",
-        Some(&file1),
-        Some(&file2),
-        vec![
-            Value::heap_string(file1.clone()),
-            Value::heap_string(file2.clone()),
-        ],
+    expect_args("file-newer-than-file-p", args, 2)?;
+    expect_lisp_string_strict(&args[0])?;
+    expect_lisp_string_strict(&args[1])?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    roots.root_value(args[1]);
+    let file1 = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::WithoutFinalSlash)?;
+    let file2 = ExpandedFileName::expand_as(&mut roots, args[1], NameExpansion::WithoutFinalSlash)?;
+    if let Some(answer) = call_file_handler(
+        &mut roots,
+        FileOperation::FileNewerThanFileP,
+        &[file1, file2],
+        &[file1.value(), file2.value()],
     )? {
-        return Ok(result);
+        return Ok(answer);
     }
-    let Some(time1) = file_modification_time(&encode_file_path(eval, &file1)?, &file1)? else {
+    let eval = roots.context();
+    let Some(time1) = file_modification_time(eval, &file1.text())? else {
         return Ok(Value::NIL);
     };
-    let time2 = file_modification_time(&encode_file_path(eval, &file2)?, &file2)?;
-    Ok(Value::bool_val(time2.is_none_or(|time2| time2 < time1)))
+    let newer = match file_modification_time(eval, &file2.text())? {
+        Some(time2) => time1 > time2,
+        None => true,
+    };
+    Ok(Value::bool_val(newer))
+}
+
+/// When NAME was last modified, or `None` when there is no such file.
+fn file_modification_time(
+    eval: &mut Context,
+    name: &LispString,
+) -> Result<Option<std::time::SystemTime>, Flow> {
+    match fs::metadata(encode_file_path(eval, name)?).and_then(|status| status.modified()) {
+        Ok(time) => Ok(Some(time)),
+        Err(error) => {
+            require_missing_file(&error, name)?;
+            Ok(None)
+        }
+    }
+}
+
+/// GNU `file_attribute_errno` (`src/fileio.c:324-336`): return when ERROR
+/// says that NAME does not exist, and signal any other error.
+fn require_missing_file(error: &std::io::Error, name: &LispString) -> Result<(), Flow> {
+    let errno = Errno::from_io(error);
+    match errno.get() {
+        0 | libc::ENOENT | libc::ENOTDIR => Ok(()),
+        _ => Err(get_file_errno_data_from_errno(
+            errno,
+            "Getting attributes",
+            vec![Value::heap_string(name.clone())],
+        )),
+    }
 }
 
 /// `(file-modes FILENAME &optional FLAG)` — returns the file's
@@ -2819,19 +2740,21 @@ pub(crate) fn builtin_file_modes(eval: &mut Context, args: &[Value]) -> EvalResu
             ],
         ));
     }
-    let filename = expect_lisp_string_strict(&args[0])?;
-    let flag = args.get(1).copied().unwrap_or(Value::NIL);
-    let nofollow = !flag.is_nil();
-    let absname = expand_and_dir_to_file_lisp_for_file_predicate(eval, &filename)?;
-    let operation = Value::symbol("file-modes");
-    let handler = find_file_name_handler_lisp_for_eval(eval, &absname, operation);
-    if !handler.is_nil() {
-        return eval.funcall_general(handler, vec![operation, Value::heap_string(absname), flag]);
-    }
-    match stat_file_modes(&encode_file_path(eval, &absname)?, nofollow) {
-        Ok(mode) => Ok(Value::fixnum(i64::from(mode))),
-        Err(err) => file_attribute_error(err, &absname).map(|()| Value::NIL),
-    }
+    let flag = args.optional(1).unwrap_or(Value::NIL);
+    operate_on_file(
+        eval,
+        FileOperation::FileModes,
+        NameExpansion::WithoutFinalSlash,
+        args[0],
+        &[flag],
+        |eval, name| match stat_file_modes(&encode_file_path(eval, &name)?, flag.is_truthy()) {
+            Ok(modes) => Ok(Value::fixnum(i64::from(modes))),
+            Err(error) => {
+                require_missing_file(&error, &name)?;
+                Ok(Value::NIL)
+            }
+        },
+    )
 }
 
 /// `(set-file-modes FILENAME MODE &optional FLAG)`
@@ -2849,22 +2772,20 @@ pub(crate) fn builtin_set_file_modes(eval: &mut Context, args: &[Value]) -> Eval
         ));
     }
     let mode = expect_fixnum(&args[1])?;
-    let flag = args.get(2).copied().unwrap_or(Value::NIL);
-    let nofollow = !flag.is_nil();
-    let expanded = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let absname = expect_lisp_filename_string_strict(&expanded)?;
-    let operation = Value::symbol("set-file-modes");
-    let handler = find_file_name_handler_lisp_for_eval(eval, &absname, operation);
-    if !handler.is_nil() {
-        return eval.funcall_general(
-            handler,
-            vec![operation, Value::heap_string(absname), args[1], flag],
-        );
-    }
-    set_file_modes_path(&encode_file_path(eval, &absname)?, mode, nofollow).map_err(|err| {
-        signal_file_action_error_value(err, "Doing chmod", Value::heap_string(absname))
-    })?;
-    Ok(Value::NIL)
+    let flag = args.optional(2).unwrap_or(Value::NIL);
+    operate_on_file(
+        eval,
+        FileOperation::SetFileModes,
+        NameExpansion::InBufferDirectory,
+        args[0],
+        &[args[1], flag],
+        |eval, name| {
+            set_file_modes_path(&encode_file_path(eval, &name)?, mode, flag.is_truthy()).map_err(
+                |err| signal_file_action_error_value(err, "Doing chmod", Value::heap_string(name)),
+            )?;
+            Ok(Value::NIL)
+        },
+    )
 }
 
 /// `(set-file-times FILENAME &optional TIME FLAG)`
@@ -2889,28 +2810,25 @@ pub(crate) fn builtin_set_file_times(eval: &mut Context, args: &[Value]) -> Eval
     } else {
         None
     };
-    let filename = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let filename = expect_lisp_filename_string_strict(&filename)?;
-    let handler_args = vec![
-        Value::heap_string(filename.clone()),
-        timestamp_arg,
-        flag_arg,
-    ];
-    if let Some(result) = maybe_dispatch_resolved_file_handler(
+    operate_on_file(
         eval,
-        "set-file-times",
-        Some(&filename),
-        None,
-        handler_args,
-    )? {
-        return Ok(result);
-    }
-    set_file_times_path(&encode_file_path(eval, &filename)?, timestamp, symlinks).map_err(
-        |err| {
-            signal_file_action_error_value(err, "Setting file times", Value::heap_string(filename))
+        FileOperation::SetFileTimes,
+        NameExpansion::InBufferDirectory,
+        args[0],
+        &[timestamp_arg, flag_arg],
+        |eval, name| {
+            set_file_times_path(&encode_file_path(eval, &name)?, timestamp, symlinks).map_err(
+                |err| {
+                    signal_file_action_error_value(
+                        err,
+                        "Setting file times",
+                        Value::heap_string(name),
+                    )
+                },
+            )?;
+            Ok(Value::T)
         },
-    )?;
-    Ok(Value::T)
+    )
 }
 
 /// GNU `decode_buffer` (src/buffer.c): nil (or an omitted argument) means the
@@ -3148,15 +3066,20 @@ pub(crate) fn builtin_set_visited_file_modtime(eval: &mut Context, args: &[Value
     // two-second tolerance (lisp/net/tramp.el:5962) the buffer reports
     // "changed" and the first edit dies in
     // `ask-user-about-supersession-threat`.
-    let expanded =
-        builtin_expand_file_name(eval, &[Value::heap_string(file_name.clone()), Value::NIL])?;
-    let expanded = expect_lisp_filename_string_strict(&expanded)?;
-    let operation = Value::symbol("set-visited-file-modtime");
-    let handler = find_file_name_handler_lisp_for_eval(eval, &expanded, operation);
-    if !handler.is_nil() {
-        return eval.funcall_general(handler, vec![operation, Value::NIL]);
+    let file_name = Value::heap_string(file_name.clone());
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(file_name);
+    let expanded = ExpandedFileName::expand_as(&mut roots, file_name, NameExpansion::Plain)?;
+    if let Some(answer) = call_file_handler(
+        &mut roots,
+        FileOperation::SetVisitedFileModtime,
+        &[expanded],
+        &[Value::NIL],
+    )? {
+        return Ok(answer);
     }
-    let path = encode_file_path(eval, &expanded)?;
+    let eval = roots.context();
+    let path = encode_file_path(eval, &expanded.text())?;
     if let Ok(meta) = std::fs::metadata(&path) {
         let buf = eval
             .edit
@@ -3199,62 +3122,35 @@ pub(crate) fn builtin_default_file_modes(args: &[Value]) -> EvalResult {
     Ok(Value::fixnum((!mask) & 0o777))
 }
 
-/// Context-aware variant of `delete-file` that resolves relative paths
-/// against dynamic/default `default-directory`.
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-#[cfg_attr(feature = "test-support", visibility::make(pub))]
-pub(crate) fn builtin_delete_file(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_min_args("delete-file", &args, 1)?;
-    if args.len() > 2 {
-        return Err(signal(
-            LispCondition::WrongNumberOfArguments,
-            vec![
-                Value::symbol("delete-file"),
-                Value::fixnum(args.len() as i64),
-            ],
-        ));
-    }
-    expect_lisp_string_strict(&args[0])?;
-    let resolved = match expand_file_operation(eval, "delete-file", &args, 2)? {
-        ExpandedFileOperation::Handled(result) => return Ok(result),
-        ExpandedFileOperation::Local { expanded_filename } => {
-            expect_lisp_filename_string_strict(&expanded_filename)?
-        }
-    };
-    delete_file_compat_path(
-        &encode_file_path(eval, &resolved)?,
-        Value::heap_string(resolved),
-    )?;
-    Ok(Value::NIL)
-}
-
 /// `(delete-file-internal FILENAME)` — internal primitive used by
-/// the elisp `delete-file` wrapper.
+/// the elisp `delete-file` wrapper, which is what asks the handler for
+/// `delete-file`.  Only `expand-file-name` handlers run here.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_delete_file_internal(eval: &mut Context, args: &[Value]) -> EvalResult {
-    if let Some(result) = dispatch_file_handler(eval, "delete-file", &args)? {
-        return Ok(result);
+    expect_args("delete-file-internal", args, 1)?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?;
+    match unlink_file_path(&encode_file_path(roots.context(), &name.text())?) {
+        Err(error) if Errno::from_io(&error).get() != libc::ENOENT => Err(
+            signal_file_action_error_value(error, "Removing old name", name.value()),
+        ),
+        _ => Ok(Value::NIL),
     }
-    expect_args("delete-file-internal", &args, 1)?;
-    let filename = expect_lisp_filename_string_strict(&args[0])?;
-    let resolved = resolve_filename_lisp_for_eval(eval, &filename);
-    delete_file_compat_path(
-        &encode_file_path(eval, &resolved)?,
-        Value::heap_string(resolved),
-    )?;
-    Ok(Value::NIL)
 }
 
 /// `(delete-directory-internal DIRECTORY)`
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[doc(hidden)]
 pub(crate) fn builtin_delete_directory_internal(eval: &mut Context, args: &[Value]) -> EvalResult {
-    expect_args("delete-directory-internal", &args, 1)?;
-    let directory = expect_lisp_filename_string_strict(&args[0])?;
-    let resolved = lisp_directory_file_name(&resolve_filename_lisp_for_eval(eval, &directory));
-    fs::remove_dir(encode_file_path(eval, &resolved)?).map_err(|err| {
-        signal_file_action_error_value(err, "Removing directory", Value::heap_string(resolved))
+    expect_args("delete-directory-internal", args, 1)?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?
+        .directory_file_name(&mut roots)?;
+    fs::remove_dir(encode_file_path(roots.context(), &name.text())?).map_err(|error| {
+        signal_file_action_error_value(error, "Removing directory", name.value())
     })?;
     Ok(Value::NIL)
 }
@@ -3293,38 +3189,6 @@ pub(crate) fn builtin_system_move_file_to_trash(eval: &mut Context, args: &[Valu
             Ok(Value::NIL)
         }
     }
-}
-
-/// Context-aware variant of `delete-directory` that resolves relative paths
-/// against dynamic/default `default-directory`.
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-#[cfg_attr(feature = "test-support", visibility::make(pub))]
-pub(crate) fn builtin_delete_directory(eval: &mut Context, args: &[Value]) -> EvalResult {
-    if let Some(result) = dispatch_file_handler(eval, "delete-directory", &args)? {
-        return Ok(result);
-    }
-    expect_min_args("delete-directory", &args, 1)?;
-    if args.len() > 3 {
-        return Err(signal(
-            LispCondition::WrongNumberOfArguments,
-            vec![
-                Value::symbol("delete-directory"),
-                Value::fixnum(args.len() as i64),
-            ],
-        ));
-    }
-    let directory = expect_lisp_string_strict(&args[0])?;
-    let directory = lisp_directory_file_name(&resolve_filename_lisp_for_eval(eval, &directory));
-    let recursive = args.get(1).is_some_and(|value| value.is_truthy());
-    let result = if recursive {
-        fs::remove_dir_all(encode_file_path(eval, &directory)?)
-    } else {
-        fs::remove_dir(encode_file_path(eval, &directory)?)
-    };
-    result.map_err(|err| {
-        signal_file_action_error_value(err, "Removing directory", Value::heap_string(directory))
-    })?;
-    Ok(Value::NIL)
 }
 
 /// `(make-symbolic-link TARGET LINKNAME &optional OK-IF-EXISTS)`
@@ -3503,9 +3367,8 @@ fn rename_target(
         }
         newname = expanded.value();
     }
-    let source = builtin_directory_file_name(roots.context(), &[file.value()])?;
-    roots.root_value(source);
-    let target = ExpandedFileName::copy_target(roots, source, newname)?;
+    let source = file.directory_file_name(roots)?;
+    let target = ExpandedFileName::copy_target(roots, source.value(), newname)?;
     Ok((target, RenameKind::Move))
 }
 
@@ -3821,26 +3684,22 @@ pub(crate) fn builtin_add_name_to_file(eval: &mut Context, args: &[Value]) -> Ev
 }
 
 /// `(make-directory-internal DIRECTORY)` — internal primitive for the
-/// elisp `make-directory` wrapper. GNU dispatches the handler at the
-/// `make-directory` level via Qmake_directory; we mirror that so
-/// callers that go through the internal entry point still see the
-/// handler.
+/// elisp `make-directory` wrapper, which is what asks the handler for
+/// `make-directory`.  Only `expand-file-name` handlers run here.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn builtin_make_directory_internal(eval: &mut Context, args: &[Value]) -> EvalResult {
-    if let Some(result) = dispatch_file_handler(eval, "make-directory", &args)? {
-        return Ok(result);
-    }
-    expect_args("make-directory-internal", &args, 1)?;
-    let dir = expect_lisp_filename_string_strict(&args[0])?;
-    let resolved = resolve_filename_lisp_for_eval(eval, &dir);
-    let path = encode_file_path(eval, &resolved)?;
+    expect_args("make-directory-internal", args, 1)?;
+    let mut roots = NativeFileRoots::enter(eval);
+    roots.root_value(args[0]);
+    let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?;
+    let eval = roots.context();
+    let path = encode_file_path(eval, &name.text())?;
     // GNU passes `0777 & ~auto_saving_dir_umask` to mkdir; the umask is
     // the owner slab's `native_fileio_dir_umask`, zero outside the
     // list-file directory-creation window.
     let mode = 0o777 & !eval.auto_saving_dir_umask();
-    let created = sys::create_dir_with_mode(&path, mode);
-    created.map_err(|e| {
-        signal_file_action_error_value(e, "Creating directory", Value::heap_string(resolved))
+    sys::create_dir_with_mode(&path, mode).map_err(|error| {
+        signal_file_action_error_value(error, "Creating directory", name.value())
     })?;
     Ok(Value::NIL)
 }
@@ -5147,37 +5006,18 @@ fn run_after_insert_file_pipeline(
                 replace_requested,
                 inserted,
             )?;
-            let hook_sym = intern("after-insert-file-functions");
-            let hook_value = eval.visible_variable_value_or_nil("after-insert-file-functions");
-            if hook_value.is_cons() {
-                // Signals for a circular list, which has no end to collect.
-                neovm_eval::emacs_core::builtins::builtin_length_lt(&[
-                    hook_value,
-                    Value::fixnum(i64::from(i32::MAX)),
-                ])?;
-            }
-            let functions = neovm_eval::emacs_core::hook_runtime::collect_hook_functions_in_state(
-                eval, hook_sym, hook_value, true,
-            );
-            if !functions.is_empty() {
-                let roots = eval.save_specpdl_roots();
-                for function in &functions {
-                    eval.push_specpdl_root(*function);
-                }
-                let result = (|| -> Result<i64, Flow> {
-                    for function in &functions {
-                        inserted = call_file_conversion_callback(
-                            eval,
-                            FileConversionCallback::AfterInsert(*function),
-                            visit_value,
-                            replace_requested,
-                            inserted,
-                        )?;
-                    }
-                    Ok(inserted)
-                })();
-                eval.restore_specpdl_roots(roots);
-                inserted = result?;
+            let hook = eval.visible_variable_value_or_nil("after-insert-file-functions");
+            // GNU calls each element; it does not run the variable as a hook.
+            // `t' is an ordinary element here (fileio.c:5243-5285).
+            let mut functions = LiveTail::new(eval, hook);
+            while let Some(function) = functions.next(eval)? {
+                inserted = call_file_conversion_callback(
+                    eval,
+                    FileConversionCallback::AfterInsert(function),
+                    visit_value,
+                    replace_requested,
+                    inserted,
+                )?;
             }
             Ok(inserted)
         }));
@@ -5201,224 +5041,6 @@ fn run_after_insert_file_pipeline(
     finish_inserted_count_scope(eval, specpdl_count, pipeline_result)
 }
 
-/// A position in the character stream consumed by GNU's `a_write`.
-///
-/// Keeping this distinct from byte offsets prevents multibyte annotations from
-/// being placed using storage coordinates.  GNU annotation positions are
-/// 1-based buffer character positions, including the region end boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct WriteAnnotationPosition(LispCharPos1);
-
-/// The callback result that contributed an annotation.  GNU merges a newer
-/// callback's whole list before an older list when their positions tie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct WriteAnnotationBatch(usize);
-
-/// Stable order inside one callback result.  This is intentionally a distinct
-/// type from `WriteAnnotationBatch`: reversing batches must never reverse the
-/// annotations within a batch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct WriteAnnotationBatchIndex(usize);
-
-#[derive(Clone)]
-enum WriteAnnotationPayload {
-    Text(LispString),
-    /// GNU consumes a non-string annotation at its position but emits no text
-    /// (`a_write`, src/fileio.c:6013-6021).
-    NoText,
-}
-
-#[derive(Clone)]
-struct WriteAnnotation {
-    position: WriteAnnotationPosition,
-    payload: WriteAnnotationPayload,
-    batch: WriteAnnotationBatch,
-    batch_index: WriteAnnotationBatchIndex,
-    original_pair: Value,
-}
-
-#[derive(Default)]
-struct WriteAnnotationStream {
-    entries: Vec<WriteAnnotation>,
-    next_batch: usize,
-}
-
-impl WriteAnnotationStream {
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    fn as_lisp_list(&self) -> Value {
-        let pairs: Vec<Value> = self
-            .entries
-            .iter()
-            .map(|annotation| annotation.original_pair)
-            .collect();
-        Value::list(pairs)
-    }
-
-    fn merge_callback_result(&mut self, eval: &mut Context, result: Value) -> Result<(), Flow> {
-        let pairs = list_to_vec(&result).ok_or_else(|| {
-            signal(
-                LispCondition::WrongTypeArgument,
-                vec![Value::symbol("listp"), result],
-            )
-        })?;
-
-        let batch = WriteAnnotationBatch(self.next_batch);
-        self.next_batch += 1;
-        for (batch_index, pair) in pairs.into_iter().enumerate() {
-            if !pair.is_cons() {
-                return Err(signal(
-                    LispCondition::WrongTypeArgument,
-                    vec![Value::symbol("consp"), pair],
-                ));
-            }
-            let position_value = pair.cons_car();
-            let position = position_value.as_fixnum().ok_or_else(|| {
-                signal(
-                    LispCondition::WrongTypeArgument,
-                    vec![Value::symbol("integerp"), position_value],
-                )
-            })?;
-            let payload_value = pair.cons_cdr();
-            // Later callbacks can unlink this pair from the result list,
-            // replace its cdr, and collect. The native stream retains both
-            // the pair and its original text/property snapshot until the
-            // complete native write root checkpoint retires.
-            eval.push_specpdl_root(pair);
-            eval.push_specpdl_root(payload_value);
-            let payload = payload_value
-                .as_lisp_string()
-                .cloned()
-                .map(WriteAnnotationPayload::Text)
-                .unwrap_or(WriteAnnotationPayload::NoText);
-            if let WriteAnnotationPayload::Text(text) = &payload {
-                root_native_string_properties(eval, text);
-            }
-            self.entries.push(WriteAnnotation {
-                position: WriteAnnotationPosition(LispCharPos1::new(position)),
-                payload,
-                batch,
-                batch_index: WriteAnnotationBatchIndex(batch_index),
-                original_pair: pair,
-            });
-        }
-
-        self.entries.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| right.batch.cmp(&left.batch))
-                .then_with(|| left.batch_index.cmp(&right.batch_index))
-        });
-        Ok(())
-    }
-
-    fn intersperse(
-        &self,
-        source: LispString,
-        source_start: LispCharPos1,
-        source_end: LispCharPos1,
-    ) -> LispString {
-        let first = source_start.as_i64();
-        let inserted: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|annotation| {
-                (first..=source_end.as_i64()).contains(&annotation.position.0.as_i64())
-            })
-            .collect();
-        if inserted.is_empty() {
-            return source;
-        }
-        let texts = || {
-            inserted
-                .iter()
-                .filter_map(|annotation| match &annotation.payload {
-                    WriteAnnotationPayload::Text(text) => Some(text),
-                    WriteAnnotationPayload::NoText => None,
-                })
-        };
-        let mut mixture = TextMixture {
-            multibyte: source.is_multibyte() || texts().any(LispString::is_multibyte),
-            bytes: Vec::with_capacity(
-                source.sbytes() + texts().map(LispString::sbytes).sum::<usize>() + 1,
-            ),
-            chars: 0,
-            properties: TextPropertyTable::new(),
-        };
-        let mut chars = 0;
-        let mut bytes = 0;
-        for annotation in &inserted {
-            let char_end = usize::try_from(annotation.position.0.as_i64() - first)
-                .expect("an in-range annotation offset is nonnegative")
-                .min(source.schars());
-            let byte_end = if source.is_multibyte() {
-                bytes
-                    + neovm_value::emacs_char::char_to_byte_pos(
-                        &source.as_bytes()[bytes..],
-                        char_end - chars,
-                    )
-            } else {
-                char_end
-            };
-            mixture.push(&source, bytes..byte_end, chars..char_end);
-            (bytes, chars) = (byte_end, char_end);
-            if let WriteAnnotationPayload::Text(text) = &annotation.payload {
-                mixture.push(text, 0..text.sbytes(), 0..text.schars());
-            }
-        }
-        mixture.push(&source, bytes..source.sbytes(), chars..source.schars());
-        mixture.finish()
-    }
-}
-
-/// A string made of parts of others.
-struct TextMixture {
-    multibyte: bool,
-    bytes: Vec<u8>,
-    chars: usize,
-    properties: TextPropertyTable,
-}
-
-impl TextMixture {
-    fn push(
-        &mut self,
-        text: &LispString,
-        bytes: std::ops::Range<usize>,
-        chars: std::ops::Range<usize>,
-    ) {
-        let part = &text.as_bytes()[bytes];
-        if self.multibyte && !text.is_multibyte() {
-            self.bytes
-                .extend_from_slice(&neovm_value::emacs_char::str_to_multibyte(part));
-        } else {
-            self.bytes.extend_from_slice(part);
-        }
-        if let Some(properties) = text.intervals().as_table() {
-            self.properties.append_source_slice_at_char_offset(
-                properties,
-                CharRange::new(CharPos0::new(chars.start), CharPos0::new(chars.end)),
-                CharLen::new(self.chars),
-            );
-        }
-        self.chars += chars.len();
-    }
-
-    fn finish(self) -> LispString {
-        let text = if self.multibyte {
-            LispString::from_emacs_bytes_with_chars(self.bytes, self.chars)
-        } else {
-            LispString::from_unibyte(self.bytes)
-        };
-        if self.properties.is_empty() {
-            text
-        } else {
-            text.with_text_properties(self.properties)
-        }
-    }
-}
-
 /// The mutually exclusive sources accepted by `write-region`.
 ///
 /// GNU intentionally skips annotation callbacks when START is a string.  This
@@ -5427,7 +5049,6 @@ impl TextMixture {
 enum WriteRegionSource {
     Literal {
         content: LispString,
-        coding_buffer: BufferId,
     },
     BufferRegion {
         buffer: BufferId,
@@ -5488,32 +5109,26 @@ impl WriteRegionSource {
         }
     }
 
-    fn coding_buffer(&self) -> BufferId {
+    /// The bounds of the buffer text, or `None` when START was a string.
+    fn coding_bounds(&self) -> Option<(Value, Value)> {
         match self {
-            Self::Literal { coding_buffer, .. } => *coding_buffer,
-            Self::BufferRegion { buffer, .. } => *buffer,
-        }
-    }
-
-    fn coding_bounds(&self) -> (Value, Value) {
-        match self {
-            Self::Literal { content, .. } => (Value::heap_string(content.clone()), Value::NIL),
+            Self::Literal { .. } => None,
             Self::BufferRegion { start, end, .. } => {
-                (Value::fixnum(start.as_i64()), Value::fixnum(end.as_i64()))
+                Some((Value::fixnum(start.as_i64()), Value::fixnum(end.as_i64())))
             }
         }
     }
 
     fn apply_annotations(
         &self,
-        buffers: &neovm_edit::buffer::BufferManager,
-        annotations: &WriteAnnotationStream,
+        eval: &Context,
+        annotations: &WriteAnnotations,
     ) -> Result<LispString, Flow> {
-        let content = self.content(buffers)?;
+        let content = self.content(&eval.edit.buffers)?;
         match self {
             Self::Literal { .. } => Ok(content),
             Self::BufferRegion { start, end, .. } => {
-                Ok(annotations.intersperse(content, *start, *end))
+                Ok(annotations.intersperse(eval, content, *start, *end))
             }
         }
     }
@@ -5523,7 +5138,7 @@ struct PreparedWriteRegion {
     source: WriteRegionSource,
     /// Whether this writes a buffer from end to end.
     whole_buffer: bool,
-    annotations: WriteAnnotationStream,
+    annotations: WriteAnnotations,
     original_buffer: BufferId,
     annotation_buffers: Vec<BufferId>,
 }
@@ -5532,30 +5147,28 @@ impl PreparedWriteRegion {
     /// Take in what was typed or arrived while a question about the coding
     /// system or the lock was open: the buffer counts as saved afterwards.
     fn follow_edits(&mut self, buffers: &neovm_edit::buffer::BufferManager) -> Result<(), Flow> {
-        if self.whole_buffer {
-            self.source =
-                WriteRegionSource::whole_accessible_buffer(buffers, self.source.coding_buffer())?;
+        if self.whole_buffer
+            && let WriteRegionSource::BufferRegion { buffer, .. } = self.source
+        {
+            self.source = WriteRegionSource::whole_accessible_buffer(buffers, buffer)?;
         }
         Ok(())
     }
 
-    fn text(&self, buffers: &neovm_edit::buffer::BufferManager) -> Result<LispString, Flow> {
-        self.source.apply_annotations(buffers, &self.annotations)
+    fn text(&self, eval: &Context) -> Result<LispString, Flow> {
+        self.source.apply_annotations(eval, &self.annotations)
     }
 
     /// The part of a buffer that this writes with nothing in between, where no
     /// byte stands for a raw one.
-    fn unmixed_buffer_text(
-        &self,
-        buffers: &neovm_edit::buffer::BufferManager,
-    ) -> Option<(BufferId, EmacsByteRange)> {
+    fn unmixed_buffer_text(&self, eval: &Context) -> Option<(BufferId, EmacsByteRange)> {
         let WriteRegionSource::BufferRegion { buffer, start, end } = &self.source else {
             return None;
         };
-        if !self.annotations.entries.is_empty() {
+        if !self.annotations.is_empty(eval) {
             return None;
         }
-        let text = buffers.get(*buffer)?;
+        let text = eval.edit.buffers.get(*buffer)?;
         let range = EmacsByteRange::new(
             text.lisp_pos_to_accessible_emacs_byte_pos(*start),
             text.lisp_pos_to_accessible_emacs_byte_pos(*end),
@@ -5642,6 +5255,14 @@ fn root_native_string_properties(eval: &mut Context, text: &LispString) {
     });
 }
 
+/// Whether `build_annotations` has used the default value of
+/// `write-region-annotate-functions` (GNU `used_global`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobalHookValue {
+    Pending,
+    Spliced,
+}
+
 fn prepare_write_region(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     original_buffer: BufferId,
@@ -5651,12 +5272,9 @@ fn prepare_write_region(
     let mut annotation_buffers = vec![original_buffer];
     if let Some(content) = start.as_lisp_string().cloned() {
         return Ok(PreparedWriteRegion {
-            source: WriteRegionSource::Literal {
-                content,
-                coding_buffer: original_buffer,
-            },
+            source: WriteRegionSource::Literal { content },
             whole_buffer: false,
-            annotations: WriteAnnotationStream::default(),
+            annotations: WriteAnnotations::new(eval),
             original_buffer,
             annotation_buffers,
         });
@@ -5669,95 +5287,91 @@ fn prepare_write_region(
         WriteRegionSource::buffer_region(&eval.edit.buffers, original_buffer, start, end)?;
     let mut callback_start = start;
     let mut callback_end = end;
-    let hook_sym = intern("write-region-annotate-functions");
-    let hook_value = eval.visible_variable_value_or_nil("write-region-annotate-functions");
-    let functions = neovm_eval::emacs_core::hook_runtime::collect_hook_functions_in_state(
-        eval, hook_sym, hook_value, true,
-    );
-    eval.push_specpdl_root(Value::list(functions.clone()));
-    let mut annotations = WriteAnnotationStream::default();
+    let hook = eval.visible_variable_value_or_nil("write-region-annotate-functions");
+    let annotations = WriteAnnotations::new(eval);
 
-    let collection_result =
-        (|| -> Result<(), Flow> {
-            for function in functions {
-                eval.set_variable(
-                    "write-region-annotations-so-far",
-                    annotations.as_lisp_list(),
-                );
-                let buffer_before = current_buffer_id_or_error(&eval.edit.buffers)?;
-                let result = eval.apply(function, vec![callback_start, callback_end])?;
-                eval.push_specpdl_root(result);
-                let buffer_after = current_buffer_id_or_error(&eval.edit.buffers)?;
-                if buffer_after != buffer_before {
-                    annotation_buffers.push(buffer_after);
-                    let buf =
-                        eval.edit.buffers.get(buffer_after).ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    callback_start = Value::from_fixnum(buf.point_min_position().into());
-                    callback_end = Value::from_fixnum(buf.point_max_position().into());
-                    annotations.clear();
-                }
-                annotations.merge_callback_result(eval, result)?;
-            }
-            // GNU build_annotations (5933): callbacks above may recursively
-            // clear auto_saving, so choose the format from CURRENT owner policy.
-            let auto_format = eval.visible_variable_value_or_nil("buffer-auto-save-file-format");
-            let formats = if native_auto_save_active(eval) && !auto_format.is_t() {
-                auto_format
-            } else {
-                eval.visible_variable_value_or_nil("buffer-file-format")
-            };
-            eval.push_specpdl_root(formats);
-            let mut tail = formats;
-            let mut cycle = neovm_value::list_scan::GnuTailCycle::new(formats);
-            let mut count = 0;
-            while tail.is_cons() {
-                eval.push_specpdl_root(tail);
-                eval.push_specpdl_root(cycle.tortoise());
-                let format = tail.cons_car();
-                eval.set_variable(
-                    "write-region-annotations-so-far",
-                    annotations.as_lisp_list(),
-                );
-                let before = current_buffer_id_or_error(&eval.edit.buffers)?;
-                let result = eval.funcall_general(
-                    Value::symbol("format-annotate-function"),
-                    vec![
-                        format,
-                        callback_start,
-                        callback_end,
-                        Value::make_buffer(original_buffer),
-                        Value::fixnum(count),
-                    ],
+    let collection_result = (|| -> Result<(), Flow> {
+        let mut functions = LiveTail::new(eval, hook);
+        let mut global = GlobalHookValue::Pending;
+        while let Some(function) = functions.next(eval)? {
+            if function.is_t() && global == GlobalHookValue::Pending {
+                // GNU splices the default value in place of the first `t'
+                // and walks the new list. A later `t' is called.
+                global = GlobalHookValue::Spliced;
+                let default = neovm_eval::emacs_core::data::default_value(
+                    eval,
+                    vec![Value::symbol("write-region-annotate-functions")],
                 )?;
-                eval.push_specpdl_root(result);
-                let after = current_buffer_id_or_error(&eval.edit.buffers)?;
-                if after != before {
-                    // Unlike ordinary annotation hooks, GNU's format phase does
-                    // not enqueue the selected buffer for post-annotation hooks.
-                    let buffer =
-                        eval.edit.buffers.get(after).ok_or_else(|| {
-                            signal("error", vec![Value::string("No current buffer")])
-                        })?;
-                    callback_start = Value::from_fixnum(buffer.point_min_position().into());
-                    callback_end = Value::from_fixnum(buffer.point_max_position().into());
-                    annotations.clear();
-                }
-                // GNU merges only a cons result from format annotations; nil or
-                // another non-cons result means no additional annotation stream.
-                if result.is_cons() {
-                    annotations.merge_callback_result(eval, result)?;
-                }
-                count += 1;
-                tail = tail.cons_cdr();
-                if tail.is_cons() {
-                    cycle.check(tail)?;
-                }
-                eval.maybe_quit()?;
+                let rest = functions.rest(eval);
+                let spliced =
+                    neovm_eval::emacs_core::builtins::builtin_append_slice(eval, &[default, rest])?;
+                functions = LiveTail::new(eval, spliced);
+                continue;
             }
-            Ok(())
-        })();
+            annotations.publish(eval);
+            let buffer_before = current_buffer_id_or_error(&eval.edit.buffers)?;
+            let result = eval.apply(function, vec![callback_start, callback_end])?;
+            let buffer_after = current_buffer_id_or_error(&eval.edit.buffers)?;
+            if buffer_after != buffer_before {
+                annotation_buffers.push(buffer_after);
+                let buf = eval
+                    .edit
+                    .buffers
+                    .get(buffer_after)
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+                callback_start = Value::from_fixnum(buf.point_min_position().into());
+                callback_end = Value::from_fixnum(buf.point_max_position().into());
+                annotations.clear(eval);
+            }
+            // GNU's only check of the value: `Flength (res)'.
+            neovm_eval::emacs_core::builtins::builtin_length_1(eval, result)?;
+            annotations.merge(eval, result)?;
+        }
+        // GNU build_annotations (5933): callbacks above may recursively
+        // clear auto_saving, so choose the format from CURRENT owner policy.
+        let auto_format = eval.visible_variable_value_or_nil("buffer-auto-save-file-format");
+        let formats = if native_auto_save_active(eval) && !auto_format.is_t() {
+            auto_format
+        } else {
+            eval.visible_variable_value_or_nil("buffer-file-format")
+        };
+        let mut formats = LiveTail::new(eval, formats);
+        let mut count = 0;
+        while let Some(format) = formats.next(eval)? {
+            annotations.publish(eval);
+            let before = current_buffer_id_or_error(&eval.edit.buffers)?;
+            let result = eval.funcall_general(
+                Value::symbol("format-annotate-function"),
+                vec![
+                    format,
+                    callback_start,
+                    callback_end,
+                    Value::make_buffer(original_buffer),
+                    Value::fixnum(count),
+                ],
+            )?;
+            let after = current_buffer_id_or_error(&eval.edit.buffers)?;
+            if after != before {
+                // Unlike ordinary annotation hooks, GNU's format phase does
+                // not enqueue the selected buffer for post-annotation hooks.
+                let buffer = eval
+                    .edit
+                    .buffers
+                    .get(after)
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+                callback_start = Value::from_fixnum(buffer.point_min_position().into());
+                callback_end = Value::from_fixnum(buffer.point_max_position().into());
+                annotations.clear(eval);
+            }
+            // GNU merges only a cons result from format annotations; nil or
+            // another non-cons result means no additional annotation stream.
+            if result.is_cons() {
+                annotations.merge(eval, result)?;
+            }
+            count += 1;
+        }
+        Ok(())
+    })();
     if let Err(error) = collection_result {
         // GNU's only unwind here is `build_annotations_unwind`, which resets
         // `write-region-annotation-buffers` and does not select a buffer:
@@ -5791,21 +5405,15 @@ fn has_utf8_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xEF, 0xBB, 0xBF])
 }
 
-fn file_read_coding_variable(eval: &Context) -> Option<neovm_value::intern::SymId> {
+/// The checked value of `coding-system-for-read`.
+fn file_read_coding_variable(eval: &Context) -> Result<Option<neovm_value::intern::SymId>, Flow> {
     let value = eval.visible_variable_value_or_nil("coding-system-for-read");
-    match value.kind() {
-        ValueKind::Nil => None,
-        // No coding system has this name. `insert-file-contents` takes it for
-        // the coding system that auto-saving writes.
-        ValueKind::Symbol(id) if id == intern("auto-save-coding") => {
-            Some(intern("utf-8-emacs-unix"))
-        }
-        ValueKind::Symbol(id) => Some(id),
-        ValueKind::String => value
-            .as_lisp_string()
-            .map(|string| intern(&neovm_value::emacs_char::to_utf8_lossy(string.as_bytes()))),
-        _ => None,
+    // No coding system has this name. `insert-file-contents` takes it for the
+    // coding system that auto-saving writes.
+    if value == Value::symbol("auto-save-coding") {
+        return Ok(Some(intern("utf-8-emacs-unix")));
     }
+    checked_file_read_coding_system(eval, value)
 }
 
 fn normalize_file_read_coding(
@@ -5845,7 +5453,7 @@ fn decide_nonempty_file_read_coding(
     begin: i64,
     end: i64,
 ) -> Result<(ReadCodingDecision, FileReadPosition), Flow> {
-    if let Some(coding) = file_read_coding_variable(eval) {
+    if let Some(coding) = file_read_coding_variable(eval)? {
         return Ok((
             ReadCodingDecision::ForRead(coding),
             FileReadPosition::AtStart,
@@ -6170,35 +5778,7 @@ fn decide_auto_coding_from_probe(
         Ok(result) => result?,
         Err(panic) => std::panic::resume_unwind(panic),
     };
-    auto_coding_system_name(eval, value)
-}
-
-fn auto_coding_system_name(
-    eval: &neovm_eval::emacs_core::eval::Context,
-    value: Value,
-) -> Result<Option<neovm_value::intern::SymId>, Flow> {
-    let symbol_mode = eval.symbol_mode();
-    // `nil` is GNU's "I did not decide" answer (`NILP (coding_system)`,
-    // src/fileio.c:4411, :5057), not a coding-system name.  `nil` is a symbol
-    // here, so without this guard it would come back as the name "nil" and
-    // read as a decision.
-    if value.is_nil() {
-        return Ok(None);
-    }
-    let symbol = value.as_symbol_id(symbol_mode).or_else(|| {
-        value
-            .as_lisp_string()
-            .map(|string| intern(&neovm_value::emacs_char::to_utf8_lossy(string.as_bytes())))
-    });
-    let Some(symbol) = symbol else {
-        return Ok(None);
-    };
-    let coding = neovm_text::encoding::RuntimeCodingSystem::from_symbol(symbol);
-    if coding.is_registered(eval.coding_systems()) {
-        Ok(Some(symbol))
-    } else {
-        Ok(None)
-    }
+    checked_file_read_coding_system(eval, value)
 }
 
 struct EvalRawUnibyteProbeHost<'a>(&'a mut neovm_eval::emacs_core::eval::Context);
@@ -6409,7 +5989,7 @@ fn decide_auto_coding_for_empty_insert_file_contents<'a>(
                         Value::fixnum(bytes.len() as i64),
                     ],
                 )?;
-                auto_coding_system_name(eval, value)?
+                checked_file_read_coding_system(eval, value)?
             } else {
                 None
             };
@@ -6533,28 +6113,43 @@ pub(crate) fn builtin_insert_file_contents(
         }
     }
 
-    let coding_system_for_read = file_read_coding_variable(eval);
+    let coding_val = eval.visible_variable_value_or_nil("coding-system-for-read");
+    let coding_system_for_read = match coding_val.kind() {
+        ValueKind::Symbol(id) if id == intern("auto-save-coding") => {
+            Some(intern("utf-8-emacs-unix"))
+        }
+        ValueKind::Symbol(id) => Some(id),
+        ValueKind::String => coding_val
+            .as_lisp_string()
+            .map(|string| intern(&neovm_value::emacs_char::to_utf8_lossy(string.as_bytes()))),
+        _ => None,
+    };
     // GNU `Finsert_file_contents` runs `Fexpand_file_name` on the filename
     // first (dispatching the expand-file-name magic handler) before looking up
-    // the insert-file-contents handler. The name may be a URL here, which the
-    // handler's `expand-file-name` leaves as it is.
-    let expanded = builtin_expand_file_name(eval, &[args[0], Value::NIL])?;
-    let resolved = expect_lisp_string_strict(&expanded)?;
-    let mut handler_args = Vec::with_capacity(5);
-    handler_args.push(Value::heap_string(resolved.clone()));
-    handler_args.extend_from_slice(&args[1..]);
-    // GNU calls the handler with the operation's full arglist (optional args
-    // default to nil): insert-file-contents has arity 5.
-    while handler_args.len() < 5 {
-        handler_args.push(Value::NIL);
-    }
-    if let Some(result) = maybe_dispatch_resolved_file_handler(
-        eval,
-        "insert-file-contents",
-        Some(&resolved),
-        None,
-        handler_args,
-    )? {
+    // the insert-file-contents handler.
+    let (resolved, answer) = {
+        let mut roots = NativeFileRoots::enter(eval);
+        for arg in args {
+            roots.root_value(*arg);
+        }
+        let name = ExpandedFileName::expand_as(&mut roots, args[0], NameExpansion::Plain)?;
+        // GNU calls the handler with the operation's full arglist.
+        let argument = |index| args.optional(index).unwrap_or(Value::NIL);
+        let answer = call_file_handler(
+            &mut roots,
+            FileOperation::InsertFileContents,
+            &[name],
+            &[
+                name.value(),
+                argument(1),
+                argument(2),
+                argument(3),
+                argument(4),
+            ],
+        )?;
+        (name.text(), answer)
+    };
+    if let Some(result) = answer {
         return finish_handled_insert_file_contents(
             eval,
             &resolved,
@@ -6886,7 +6481,7 @@ pub(crate) fn builtin_insert_file_contents(
             );
             checked_file_read_coding_system(eval, *live.as_ref())?
         } else if ordinary_insert {
-            file_read_coding_variable(eval)
+            file_read_coding_variable(eval)?
         } else {
             coding_system_for_read
         } {
@@ -7097,403 +6692,6 @@ pub(crate) fn builtin_insert_file_contents(
     ]))
 }
 
-/// GNU's `coding-system-require-warning` for one write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteCodingWarning {
-    /// Use a bound `coding-system-for-write` as-is.
-    Silent,
-    /// Confirm it with `select-safe-coding-system-function`.
-    Confirm,
-}
-
-/// The installed `select-safe-coding-system-function`, if any.
-///
-/// Carrying the symbol in the `Present` variant makes "call the selector"
-/// unrepresentable without a callable target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteCodingSelector {
-    Absent,
-    Present(neovm_value::intern::SymId),
-}
-
-/// A coding-system value read from a buffer slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CodingValue {
-    /// Lisp nil.
-    Unset,
-    /// A coding-system symbol.
-    Coding(neovm_value::intern::SymId),
-}
-
-/// How `buffer-file-coding-system` is bound for this buffer.
-///
-/// GNU distinguishes a buffer-local binding from the inherited default with
-/// `Flocal_variable_p`; a local nil is still a local binding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferCodingSlot {
-    /// No buffer-local binding; the value is inherited from the default.
-    Inherited(CodingValue),
-    /// A buffer-local binding exists (its value may be nil).
-    Local(CodingValue),
-}
-
-impl BufferCodingSlot {
-    /// The coding GNU's `val` starts from, or `fallback` for nil (Neo's
-    /// platform default; GNU keeps nil and decides it in the selector).
-    fn chosen(self, fallback: neovm_value::intern::SymId) -> neovm_value::intern::SymId {
-        match self {
-            BufferCodingSlot::Inherited(CodingValue::Coding(coding))
-            | BufferCodingSlot::Local(CodingValue::Coding(coding)) => coding,
-            BufferCodingSlot::Inherited(CodingValue::Unset)
-            | BufferCodingSlot::Local(CodingValue::Unset) => fallback,
-        }
-    }
-}
-
-/// GNU `enable-multibyte-characters` for this buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferMultibyte {
-    Multibyte,
-    Unibyte,
-}
-
-/// Why GNU's `choose_write_coding_system` forces raw-text output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ForceRawTextReason {
-    /// src/fileio.c:5389-5393: `enable-multibyte-characters` is nil and
-    /// `buffer-file-coding-system` is nil or not buffer-local.
-    UnibyteBufferWithoutLocalCoding,
-    /// src/fileio.c:5416-5423: the selected coding's type is `raw_text`.
-    RawTextCodingType,
-}
-
-/// GNU's `!using_default_coding` end-of-line inheritance
-/// (src/fileio.c:5437-5443), applied before the raw-text conversion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferDefaultEol {
-    /// The chosen coding came from the buffer default itself
-    /// (`using_default_coding`), or that default is nil: no step.
-    Settled,
-    /// Inherit PARENT's concrete end-of-line type when the chosen coding has
-    /// none.
-    InheritFrom(neovm_value::intern::SymId),
-}
-
-/// What one `choose_write_coding_system` call must do next.
-///
-/// Computed once from [`WriteCodingInput`]; the write path then matches it
-/// exhaustively to run the selector and/or `raw_text_coding_system`
-/// (src/fileio.c:5450).  Variants that call the selector carry its symbol, so
-/// a selector call without a callable selector does not typecheck.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteCodingChoice {
-    /// `coding-system-for-write` is used as-is.
-    BoundDirect(neovm_value::intern::SymId),
-    /// `coding-system-for-write` is confirmed with `(t CODING)`.
-    BoundConfirmed {
-        coding: neovm_value::intern::SymId,
-        selector: neovm_value::intern::SymId,
-    },
-    /// The selector is skipped and CODING is converted with
-    /// `raw_text_coding_system`.
-    ForcedRawText {
-        reason: ForceRawTextReason,
-        coding: neovm_value::intern::SymId,
-        eol: BufferDefaultEol,
-    },
-    /// CODING is used directly.
-    Selected {
-        coding: neovm_value::intern::SymId,
-        eol: BufferDefaultEol,
-    },
-    /// The selector is asked with CODING as its default.
-    SelectWithDefault {
-        coding: neovm_value::intern::SymId,
-        selector: neovm_value::intern::SymId,
-        eol: BufferDefaultEol,
-    },
-}
-
-/// Where the buffer path's coding came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteCodingSource {
-    /// `coding-system-for-write` is bound.
-    Bound {
-        coding: neovm_value::intern::SymId,
-        warning: WriteCodingWarning,
-    },
-    /// The buffer's `buffer-file-coding-system` supplies CHOSEN.
-    Buffer {
-        chosen: neovm_value::intern::SymId,
-        class: neovm_text::emacs_core::coding::WriteCodingClass,
-    },
-}
-
-/// The evaluator-independent inputs of GNU's decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WriteCodingInput {
-    source: WriteCodingSource,
-    selector: WriteCodingSelector,
-    multibyte: BufferMultibyte,
-    slot: BufferCodingSlot,
-    /// GNU `BVAR (&buffer_defaults, buffer_file_coding_system)`.
-    buffer_default: CodingValue,
-}
-
-/// GNU `choose_write_coding_system`'s decision table as one exhaustive match
-/// (src/fileio.c:5383-5450).
-fn decide_write_coding(input: WriteCodingInput) -> WriteCodingChoice {
-    match input.source {
-        WriteCodingSource::Bound { coding, warning } => match (warning, input.selector) {
-            (WriteCodingWarning::Silent, _) => WriteCodingChoice::BoundDirect(coding),
-            (WriteCodingWarning::Confirm, WriteCodingSelector::Absent) => {
-                WriteCodingChoice::BoundDirect(coding)
-            }
-            (WriteCodingWarning::Confirm, WriteCodingSelector::Present(selector)) => {
-                WriteCodingChoice::BoundConfirmed { coding, selector }
-            }
-        },
-        WriteCodingSource::Buffer { chosen, class } => {
-            // GNU's `using_default_coding` is set only when a nil
-            // `buffer-file-coding-system` was replaced by the buffer default.
-            let using_default = match input.slot {
-                BufferCodingSlot::Inherited(_) | BufferCodingSlot::Local(CodingValue::Unset) => {
-                    true
-                }
-                BufferCodingSlot::Local(CodingValue::Coding(_)) => false,
-            };
-            let eol = match (using_default, input.buffer_default) {
-                (false, CodingValue::Coding(parent)) => BufferDefaultEol::InheritFrom(parent),
-                (true, _) | (false, CodingValue::Unset) => BufferDefaultEol::Settled,
-            };
-            // (a) unibyte with no usable local coding, then (b) a raw-text
-            // coding type on the chosen value.
-            let forced = match (input.multibyte, input.slot) {
-                (BufferMultibyte::Unibyte, BufferCodingSlot::Inherited(_))
-                | (BufferMultibyte::Unibyte, BufferCodingSlot::Local(CodingValue::Unset)) => {
-                    Some(ForceRawTextReason::UnibyteBufferWithoutLocalCoding)
-                }
-                (BufferMultibyte::Unibyte, BufferCodingSlot::Local(CodingValue::Coding(_)))
-                | (BufferMultibyte::Multibyte, BufferCodingSlot::Inherited(_))
-                | (BufferMultibyte::Multibyte, BufferCodingSlot::Local(_)) => None,
-            }
-            .or(match class {
-                neovm_text::emacs_core::coding::WriteCodingClass::RawText => {
-                    Some(ForceRawTextReason::RawTextCodingType)
-                }
-                neovm_text::emacs_core::coding::WriteCodingClass::Selectable => None,
-            });
-            match forced {
-                Some(reason) => WriteCodingChoice::ForcedRawText {
-                    reason,
-                    coding: chosen,
-                    eol,
-                },
-                None => match input.selector {
-                    WriteCodingSelector::Present(selector) => {
-                        WriteCodingChoice::SelectWithDefault {
-                            coding: chosen,
-                            selector,
-                            eol,
-                        }
-                    }
-                    WriteCodingSelector::Absent => WriteCodingChoice::Selected {
-                        coding: chosen,
-                        eol,
-                    },
-                },
-            }
-        }
-    }
-}
-
-/// GNU's `!using_default_coding` step: inherit the buffer default's concrete
-/// end-of-line type when the chosen coding does not fix one.
-fn inherit_buffer_default_eol(
-    mgr: &neovm_text::emacs_core::coding::CodingSystemManager,
-    coding: neovm_value::intern::SymId,
-    eol: BufferDefaultEol,
-) -> neovm_value::intern::SymId {
-    match eol {
-        BufferDefaultEol::Settled => coding,
-        BufferDefaultEol::InheritFrom(parent) => {
-            neovm_text::emacs_core::coding::coding_inherit_eol_type(
-                mgr,
-                coding,
-                neovm_text::emacs_core::coding::EolParent::Coding(parent),
-            )
-        }
-    }
-}
-
-// GNU DEFVAR `Vbuffer_file_coding_system`: every write-region coding decision
-// reads it; the spelling is a fixed DEFSYM id, not a per-read intern.
-static BUFFER_FILE_CODING_SYSTEM: WellKnown = WellKnown::BufferFileCodingSystem;
-
-fn select_write_region_coding_system(
-    eval: &mut neovm_eval::emacs_core::eval::Context,
-    buffer_id: neovm_edit::buffer::BufferId,
-    from: Value,
-    to: Value,
-    filename: Value,
-) -> Result<neovm_text::encoding::RuntimeCodingSystem, Flow> {
-    let symbol_mode = eval.symbol_mode();
-    if native_auto_save_active(eval) && !buffer_file_is_auto_save_file(eval, buffer_id) {
-        // GNU5355: do not invoke a selector or use coding-system-for-write.
-        return Ok(neovm_text::encoding::RuntimeCodingSystem::from_symbol(
-            intern("utf-8-emacs-unix"),
-        ));
-    }
-    let fallback = resolve_write_coding_system_symbol(eval, buffer_id, WriteCodingFallback::Utf8);
-    // GNU `choose_write_coding_system': a bound `coding-system-for-write' is
-    // used as is, and only confirmed with the selector -- restricted to it,
-    // `(t CODING)' -- when `coding-system-require-warning' asks for that.
-    // Asking the selector anyway scanned every character of the text for
-    // every candidate coding system on each write.
-    let for_write = coding_system_value_to_symbol(
-        &eval.visible_variable_value_or_nil("coding-system-for-write"),
-    );
-    let require_warning = eval
-        .visible_variable_value_or_nil("coding-system-require-warning")
-        .is_truthy();
-    // Every choice ends in GNU's `coding_inherit_eol_type (val, Qnil)': an
-    // alias resolves to its coding system and an undecided end-of-line type
-    // becomes the system's, which `last-coding-system-used' then reports
-    // (`utf-8' -> `utf-8-unix', `latin-1' -> `iso-latin-1-unix').
-    let finish = |eval: &neovm_eval::emacs_core::eval::Context,
-                  symbol: neovm_value::intern::SymId| {
-        let resolved = neovm_text::emacs_core::coding::coding_inherit_eol_type_unix(
-            &eval.coding_systems(),
-            Value::from_sym_id(symbol),
-            eval.symbol_mode(),
-        );
-        neovm_text::encoding::RuntimeCodingSystem::from_symbol(
-            resolved.as_symbol_id(symbol_mode).unwrap_or(symbol),
-        )
-    };
-    let selector = eval.visible_variable_value_or_nil("select-safe-coding-system-function");
-    let selector = match selector.as_symbol_id(symbol_mode) {
-        Some(id) if eval.obarray().fboundp_id(id) => WriteCodingSelector::Present(id),
-        _ => WriteCodingSelector::Absent,
-    };
-    let warning = match require_warning {
-        true => WriteCodingWarning::Confirm,
-        false => WriteCodingWarning::Silent,
-    };
-    // GNU reads the buffer slot with BVAR and asks Flocal_variable_p whether
-    // it is buffer-local; the inherited default alone does not count.
-    let slot_value = eval
-        .edit
-        .buffers
-        .get(buffer_id)
-        .and_then(|buf| buf.buffer_local_value("buffer-file-coding-system"))
-        .and_then(|value| coding_system_value_to_symbol(&value))
-        .map(CodingValue::Coding)
-        .unwrap_or(CodingValue::Unset);
-    let slot = match eval
-        .edit
-        .buffers
-        .get(buffer_id)
-        .is_some_and(|buf| buf.has_buffer_local_by_sym_id(BUFFER_FILE_CODING_SYSTEM.id()))
-    {
-        true => BufferCodingSlot::Local(slot_value),
-        false => BufferCodingSlot::Inherited(slot_value),
-    };
-    let multibyte = match eval
-        .edit
-        .buffers
-        .get(buffer_id)
-        .is_some_and(|buf| buf.get_multibyte())
-    {
-        true => BufferMultibyte::Multibyte,
-        false => BufferMultibyte::Unibyte,
-    };
-    let buffer_default = eval
-        .buffer_default_value_fixed(&BUFFER_FILE_CODING_SYSTEM)
-        .and_then(|value| coding_system_value_to_symbol(&value))
-        .map(CodingValue::Coding)
-        .unwrap_or(CodingValue::Unset);
-    let source = match for_write {
-        Some(bound) => WriteCodingSource::Bound {
-            coding: bound,
-            warning,
-        },
-        None => {
-            let chosen = slot.chosen(fallback);
-            WriteCodingSource::Buffer {
-                chosen,
-                class: neovm_text::emacs_core::coding::classify_write_coding_symbol(
-                    &eval.coding_systems(),
-                    chosen,
-                ),
-            }
-        }
-    };
-    let choice = decide_write_coding(WriteCodingInput {
-        source,
-        selector,
-        multibyte,
-        slot,
-        buffer_default,
-    });
-    // GNU `choose_write_coding_system` delegates a non-raw selection to
-    // `select-safe-coding-system-function`.  Among other safety checks, the
-    // Lisp selector calls `find-auto-coding` on the exact region, so a
-    // `coding:` declaration in generated Lisp takes precedence over the
-    // inherited platform default.  A bound coding is confirmed with the
-    // restricted `(t CODING)` default; a buffer-default selection passes
-    // CODING itself as the default.  A forced raw-text selection skips the
-    // selector and is converted by `raw_text_coding_system` (fileio.c:5450).
-    let (selected, selected_eol) = match choice {
-        WriteCodingChoice::BoundDirect(coding) => return Ok(finish(eval, coding)),
-        WriteCodingChoice::Selected { coding, eol } => {
-            let coding = inherit_buffer_default_eol(&eval.coding_systems(), coding, eol);
-            return Ok(finish(eval, coding));
-        }
-        WriteCodingChoice::ForcedRawText { coding, eol, .. } => {
-            let coding = inherit_buffer_default_eol(&eval.coding_systems(), coding, eol);
-            let raw = neovm_text::emacs_core::coding::raw_text_coding_system(
-                &eval.coding_systems(),
-                coding,
-            );
-            return Ok(finish(eval, raw));
-        }
-        WriteCodingChoice::BoundConfirmed { coding, selector } => (
-            eval.funcall_general(
-                Value::from_sym_id(selector),
-                vec![
-                    from,
-                    to,
-                    Value::list(vec![Value::T, Value::symbol(coding)]),
-                    Value::NIL,
-                    filename,
-                ],
-            )?,
-            BufferDefaultEol::Settled,
-        ),
-        WriteCodingChoice::SelectWithDefault {
-            coding,
-            selector,
-            eol,
-        } => (
-            eval.funcall_general(
-                Value::from_sym_id(selector),
-                vec![from, to, Value::symbol(coding), Value::NIL, filename],
-            )?,
-            eol,
-        ),
-    };
-    let selected_id = selected
-        .as_symbol_id(symbol_mode)
-        .ok_or_else(|| signal(LispCondition::CodingSystemError, vec![selected]))?;
-    let selected_name = resolve_sym(selected_id);
-    if !eval.coding_systems().is_known_or_derived(selected_name) {
-        return Err(signal(LispCondition::CodingSystemError, vec![selected]));
-    }
-    let selected_id = inherit_buffer_default_eol(&eval.coding_systems(), selected_id, selected_eol);
-    Ok(finish(eval, selected_id))
-}
-
 /// `(write-region START END FILENAME &optional APPEND VISIT LOCKNAME MUSTBENEW)`
 ///
 /// Write the region between START and END to FILENAME. If START is
@@ -7553,7 +6751,7 @@ fn prepare_write_region_call(eval: &mut Context, args: &[Value]) -> Result<Write
     let symbol_mode = eval.symbol_mode();
     let expanded = builtin_expand_file_name(eval, &[args[2], Value::NIL])?;
     eval.push_specpdl_root(expanded);
-    let resolved = resolve_filename_lisp_for_eval(eval, &expect_lisp_string_strict(&expanded)?);
+    let resolved = expect_lisp_string_strict(&expanded)?;
     root_native_string_properties(eval, &resolved);
     let mustbenew = args.get(6).copied().unwrap_or(Value::NIL);
     let mustbenew_is_excl = mustbenew
@@ -7650,7 +6848,6 @@ fn write_region_without_handler(
     lock_name: Value,
     mustbenew_is_excl: bool,
 ) -> EvalResult {
-    let symbol_mode = eval.symbol_mode();
     if let Some(current) = eval.edit.buffers.current_buffer_id() {
         let _ = eval.edit.buffers.clear_buffer_labeled_restrictions(current);
         if args[0].is_nil() {
@@ -7703,37 +6900,35 @@ fn write_region_without_handler(
         args.get(1).copied().unwrap_or(Value::NIL),
     )?;
 
-    // GNU `Fwrite_region` runs the chosen coding system through
-    // `Fcheck_coding_system`; an explicit but unknown `coding-system-for-write`
-    // (e.g. `utf-8-sig`) signals `coding-system-error` before anything is
-    // written.  Validate it here so we don't silently produce an empty file.
-    let coding_for_write = eval.visible_variable_value_or_nil("coding-system-for-write");
-    if !(native_auto_save_active(eval)
-        && !buffer_file_is_auto_save_file(eval, prepared.source.coding_buffer()))
-        && !coding_for_write.is_nil()
-        && let Some(symbol) = coding_for_write.as_symbol_id(symbol_mode)
-        && !neovm_text::encoding::RuntimeCodingSystem::from_symbol(symbol)
-            .is_registered(eval.coding_systems())
-    {
-        return Err(signal(
-            LispCondition::CodingSystemError,
-            vec![coding_for_write],
-        ));
-    }
-
-    let (coding_from, coding_to) = prepared.source.coding_bounds();
-
-    // --- Encode using GNU's complete write-coding selection protocol. ---
-    // The Lisp selector detects content declarations such as the
-    // `utf-8-emacs-unix` trailer emitted for generated Lisp files.
-    let coding_system = select_write_region_coding_system(
+    let argument = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
+    let (start, end) = prepared
+        .source
+        .coding_bounds()
+        .unwrap_or((args[0], argument(1)));
+    let coding_system = choose_write_coding_system(
         eval,
-        prepared.source.coding_buffer(),
-        coding_from,
-        coding_to,
-        filename,
+        &WriteCodingRequest {
+            start,
+            end,
+            filename,
+            append: argument(3),
+            visit: argument(4),
+            lockname: lock_name,
+        },
     )?;
-
+    // GNU looks at `selective-display` of the buffer that is current now.
+    let carriage_return = match prepared.source {
+        WriteRegionSource::BufferRegion { .. }
+            if eval
+                .visible_variable_value_or_nil("selective-display")
+                .is_t() =>
+        {
+            CarriageReturn::HiddenNewline
+        }
+        WriteRegionSource::BufferRegion { .. } | WriteRegionSource::Literal { .. } => {
+            CarriageReturn::Literal
+        }
+    };
     // GNU `write_region' locks LOCKNAME after coding-system selection and
     // keeps that lock scoped to the native open/write/close operation.  The
     // buffer may already own the lock from its first modification; re-locking
@@ -7752,22 +6947,27 @@ fn write_region_without_handler(
     let visiting = visit.visited_file().is_some();
     let write_result = (|| {
         prepared.follow_edits(&eval.edit.buffers)?;
-        let verbatim = if !writes_to_fifo(&resolved_path)
+        let verbatim = if carriage_return == CarriageReturn::Literal
+            && !writes_to_fifo(&resolved_path)
             && neovm_text::encoding::encoding_copies_internal_text(eval, coding_system)
         {
-            prepared.unmixed_buffer_text(&eval.edit.buffers)
+            prepared.unmixed_buffer_text(eval)
         } else {
             None
         };
         let (bytes, used_coding) = if verbatim.is_some() {
             (Vec::new(), coding_system.symbol())
         } else {
-            let text = prepared.text(&eval.edit.buffers)?;
+            let text = prepared.text(eval)?;
             let nothing_to_write = text.is_empty();
             let text = Value::heap_string(text);
             eval.push_specpdl_root(text);
-            let encoded =
-                neovm_text::encoding::encode_file_region_in_context(eval, text, coding_system)?;
+            let encoded = neovm_text::encoding::encode_file_region_in_context(
+                eval,
+                text,
+                coding_system,
+                carriage_return,
+            )?;
             let used = encoded.coding_system();
             // GNU encodes nothing for an empty text, so it has no byte order mark.
             let bytes = if nothing_to_write {
@@ -8006,40 +7206,14 @@ fn auto_save_creation_mode(
         Ok(modes) => Some(i64::from(modes)),
         // "Remote files don't cooperate with fstatat": GNU then asks
         // `file-modes`, and keeps 0666 unless the answer is a fixnum.
-        Err(_) => auto_save_file_modes(eval, visited_file)?,
+        Err(_) => {
+            let visited_file = Value::heap_string(visited_file.clone());
+            builtin_file_modes(eval, &[visited_file])?.as_fixnum()
+        }
     };
     Ok(modes.map_or(DEFAULT_FILE_CREATION_MODE, |modes| {
         ((modes | 0o600) & 0o777) as u32
     }))
-}
-
-/// GNU `Ffile_modes (filename, Qnil)` (src/fileio.c:3644-3664), as
-/// `auto_save_1` calls it: the file name handler's answer when there is one,
-/// otherwise a stat that follows symlinks.
-///
-/// A failed stat is nil only for ENOENT and ENOTDIR; any other errno (EACCES,
-/// ELOOP...) signals (`file_metadata_errno`, src/fileio.c:325-336), and
-/// `Fdo_auto_save` then writes nothing for that buffer.  This port's
-/// `file-modes` answers nil for every failed stat, so it cannot be called
-/// here: an unreadable private file would get a 0666 auto-save file.
-fn auto_save_file_modes(
-    eval: &mut Context,
-    visited_file: &LispString,
-) -> Result<Option<i64>, Flow> {
-    let absname = expand_and_dir_to_file_lisp_for_file_predicate(eval, visited_file)?;
-    let operation = Value::symbol("file-modes");
-    let handler = find_file_name_handler_lisp_for_eval(eval, &absname, operation);
-    if !handler.is_nil() {
-        let modes = eval.funcall_general(
-            handler,
-            vec![operation, Value::heap_string(absname), Value::NIL],
-        )?;
-        return Ok(modes.as_fixnum());
-    }
-    match stat_file_modes(&encode_file_path(eval, &absname)?, false) {
-        Ok(modes) => Ok(Some(i64::from(modes))),
-        Err(err) => file_attribute_error(err, &absname).map(|()| None),
-    }
 }
 
 /// GNU `auto_save_1` (src/fileio.c:6249-6273): compute native auto-save mode
@@ -8799,7 +7973,3 @@ mod trash_error_tests {
         assert_eq!(foundation.data[2].as_utf8_str(), Some("/tmp/sample"));
     }
 }
-
-#[cfg(test)]
-#[path = "tests/write_coding_choice_test.rs"]
-mod write_coding_choice_test;

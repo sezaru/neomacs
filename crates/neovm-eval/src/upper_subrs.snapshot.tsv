@@ -235,6 +235,16 @@ ns-hide-emacs	1	1	display	macos
 ns-read-file-name	1	5	display	macos
 ns-popup-color-panel	0	1	display	macos
 ns-show-character-palette	0	0	display	macos
+ns-badge	1	1	display	macos
+ns-request-user-attention	1	1	display	macos
+ns-progress-indicator	1	1	display	macos
+ns-do-applescript	1	1	display	macos
+ns-frame-list-z-order	0	1	display	macos
+ns-frame-restack	2	3	display	macos
+neomacs-frame-list-z-order	0	1	display	always
+neomacs-frame-restack	2	3	display	always
+w32-frame-list-z-order	0	1	display	windows
+w32-frame-restack	2	3	display	windows
 x-list-fonts	1	5	display	always
 window-system	0	1	display	always
 x-server-version	0	1	display	always
@@ -329,6 +339,7 @@ x-display-monitor-attributes-list	0	1	display	x11-only
 w32-use-virtual-terminal-p	0	0	display	windows
 get-screen-color	0	1	display	windows
 set-screen-color	2	3	display	windows
+set-message-beep	1	1	display	windows
 read-char	0	3	core	always
 minibuffer-innermost-command-loop-p	0	1	core	always
 recursive-edit	0	0	core	always

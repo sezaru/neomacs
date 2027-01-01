@@ -1302,7 +1302,11 @@ fn batched_line_composition_resolution_matches_per_target_find_composition_inter
     let frame_id = eval
         .frame_manager_mut()
         .create_frame("wave5-batch-parity", 640, 240, buf_id);
-    let _ = frame_id;
+    let window = eval
+        .frame_manager()
+        .get(frame_id)
+        .expect("frame")
+        .selected_window;
 
     // Line 1: 4 automatic compositions on one line.
     // Line 2: automatic composition + stored `composition` property + another automatic composition.
@@ -1363,7 +1367,7 @@ fn batched_line_composition_resolution_matches_per_target_find_composition_inter
     // composition font pass.
     let mut actual: Vec<(usize, Value)> = Vec::new();
     let _ = eval.with_current_buffer_scope(buf_id, |eval| {
-        let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
+        let mut pass = neovm_core::emacs_core::font::composition_font_pass(window);
         neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
             eval,
             &mut pass,
@@ -1420,7 +1424,7 @@ fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
     .expect("text");
     let mut resolved = Vec::new();
     let _ = eval.with_current_buffer_scope(buffer, |eval| {
-        let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
+        let mut pass = selected_window_font_pass(eval);
         neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
             eval,
             &mut pass,
@@ -1430,6 +1434,17 @@ fn a_raw_byte_before_a_combining_character_does_not_stop_the_resolution() {
         Ok(Value::NIL)
     });
     assert_eq!(resolved, [10]);
+}
+
+fn selected_window_font_pass(
+    eval: &neovm_core::emacs_core::eval::Context,
+) -> neovm_core::emacs_core::eval::display_query_hooks::CompositionFontPass {
+    let window = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame")
+        .selected_window;
+    neovm_core::emacs_core::font::composition_font_pass(window)
 }
 
 /// A graphical frame whose `auto-compose-chars` counts its calls in `calls` and
@@ -1466,7 +1481,7 @@ fn resolved_starts(
     targets: &[usize],
 ) -> Vec<(usize, usize)> {
     let mut resolved = Vec::new();
-    let mut pass = neovm_core::emacs_core::font::composition_font_pass(None);
+    let mut pass = selected_window_font_pass(eval);
     neovm_core::emacs_core::composite::resolve_automatic_composition_gstrings_in_buffer(
         eval,
         &mut pass,
@@ -1813,6 +1828,79 @@ fn text_measured_for_a_window_with_another_buffer_is_composed() {
     let shown = measure(&mut eval, own);
     let hidden = measure(&mut eval, foreign);
     assert_eq!(hidden, shown);
+}
+
+/// GNU's display code composes for the window it lays out (`it->w`), also when
+/// that window shows another buffer: `buffer-text-pixel-size`, and through it
+/// `string-pixel-width`, measures a hidden buffer.
+#[test]
+fn hidden_buffer_is_measured_with_its_compositions() {
+    let (mut eval, frame_id, window_id, _) =
+        setup_composition_query_fixture("composition-hidden-buf", 1, 0);
+    let hidden = eval.buffer_manager_mut().create_buffer("*hidden-comp*");
+    eval.buffer_manager_mut()
+        .get_mut(hidden)
+        .expect("hidden buffer")
+        .insert("e\u{0301}e\u{0301}e\u{0301}\n");
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    let mut width = |eval: &mut neovm_core::emacs_core::Context| {
+        engine
+            .query_window_layout(
+                eval,
+                frame_id,
+                window_id,
+                neovm_core::window::WindowLayoutQueryScope::TextExtent {
+                    buffer: hidden,
+                    start: neovm_core::buffer::LispCharPos1::new(1),
+                    end: neovm_core::buffer::LispCharPos1::new(7),
+                    width: None,
+                    height: None,
+                },
+            )
+            .expect("TextExtent query")
+            .geometry()
+            .expect("geometry")
+            .rows[0]
+            .end_x
+    };
+    // The fixture's composer gives every gstring a width of 10.
+    assert_eq!(width(&mut eval), 30, "hidden buffer");
+    eval.eval_str("(set-window-buffer nil \"*hidden-comp*\")")
+        .expect("display the buffer");
+    assert_eq!(width(&mut eval), 30, "displayed buffer");
+}
+
+/// The window laid out need not be on the selected frame either.
+#[test]
+fn compositions_resolve_in_a_window_of_an_unselected_frame() {
+    use crate::neovm_bridge::AutomaticCompositionResolution;
+
+    let (mut eval, _, _, _) = setup_composition_query_fixture("composition-selected", 1, 0);
+    let other_buffer = eval.buffer_manager_mut().create_buffer("*other-frame*");
+    eval.buffer_manager_mut()
+        .get_mut(other_buffer)
+        .expect("other buffer")
+        .insert("e\u{0301}\n");
+    let selected = eval.frame_manager().selected_frame().expect("selected").id;
+    let other =
+        eval.frame_manager_mut()
+            .create_frame("composition-unselected", 640, 240, other_buffer);
+    realize_test_gui_frame(&mut eval, other);
+    assert!(eval.frame_manager_mut().select_frame(selected));
+    let window = eval
+        .frame_manager()
+        .get(other)
+        .expect("other frame")
+        .selected_window;
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, other);
+    assert_eq!(
+        engine
+            .retained_composition_advances
+            .get(&DisplayWindowId::new(window.0 as i64))
+            .and_then(|retained| retained.advances.get(&(0, 2))),
+        Some(&AutomaticCompositionResolution::Accepted(10.0))
+    );
 }
 
 #[test]

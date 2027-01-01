@@ -1326,7 +1326,19 @@ fn encode_call_process_region_text(
         .is_none_or(|buffer| buffer.get_multibyte());
     let coding = call_process_write_coding(eval, "call-process-region", args, multibyte)?;
     let coding = neovm_text::encoding::RuntimeCodingSystem::from_symbol(coding);
-    let encoded = neovm_text::encoding::encode_file_region_in_context(eval, text, coding)?;
+    let hides_lines = args
+        .first()
+        .is_some_and(|start| start.as_lisp_string().is_none())
+        && eval
+            .visible_variable_value_or_nil("selective-display")
+            .is_t();
+    let carriage_return = if hides_lines {
+        neovm_text::encoding::CarriageReturn::HiddenNewline
+    } else {
+        neovm_text::encoding::CarriageReturn::Literal
+    };
+    let encoded =
+        neovm_text::encoding::encode_file_region_in_context(eval, text, coding, carriage_return)?;
     if text.as_lisp_string().is_none_or(LispString::is_empty) {
         return Ok(Vec::new());
     }

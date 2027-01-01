@@ -970,6 +970,8 @@ Primitive	neomacs-effect-names	World	World	None	None
 Primitive	neomacs-effect-schema	World	World	None	None
 Primitive	neomacs-frame-edges	World	World	None	None
 Primitive	neomacs-frame-geometry	World	World	None	None
+Primitive	neomacs-frame-list-z-order	World	World	None	None
+Primitive	neomacs-frame-restack	World	World	None	None
 Primitive	neomacs-frame-shader	World	World	None	None
 Primitive	neomacs-frame-shader-set-uniform	World	World	None	None
 Primitive	neomacs-image-extent	World	World	None	None
@@ -1030,12 +1032,18 @@ Primitive	next-window	World	World	None	None
 Primitive	ngettext	World	World	None	None
 Primitive	nlistp	World	Scalar	None	None
 Primitive	nreverse	World	World	None	None
+Primitive	ns-badge	World	World	None	None
 Primitive	ns-block-system-sleep	World	World	None	None
+Primitive	ns-do-applescript	World	World	None	None
+Primitive	ns-frame-list-z-order	World	World	None	None
+Primitive	ns-frame-restack	World	World	None	None
 Primitive	ns-get-resource	World	World	None	None
 Primitive	ns-hide-emacs	World	World	None	None
 Primitive	ns-hide-others	World	World	None	None
 Primitive	ns-popup-color-panel	World	World	None	None
+Primitive	ns-progress-indicator	World	World	None	None
 Primitive	ns-read-file-name	World	World	None	None
+Primitive	ns-request-user-attention	World	World	None	None
 Primitive	ns-set-resource	World	World	None	None
 Primitive	ns-show-character-palette	World	World	None	None
 Primitive	ns-unblock-system-sleep	World	World	None	None
@@ -1281,6 +1289,7 @@ Primitive	set-keymap-parent	World	World	None	None
 Primitive	set-marker	World	World	None	None
 Primitive	set-marker-insertion-type	World	World	None	None
 Primitive	set-match-data	World	World	None	None
+Primitive	set-message-beep	World	World	None	None
 Primitive	set-minibuffer-window	World	World	None	None
 Primitive	set-mouse-pixel-position	World	World	None	None
 Primitive	set-mouse-position	World	World	None	None
@@ -1577,6 +1586,8 @@ Primitive	vertical-motion	World	World	None	None
 Primitive	visible-frame-list	World	World	None	None
 Primitive	visited-file-modtime	World	World	None	None
 Primitive	w32--get-clipboard-data-media	World	World	None	None
+Primitive	w32-frame-list-z-order	World	World	None	None
+Primitive	w32-frame-restack	World	World	None	None
 Primitive	w32-get-clipboard-data	World	World	None	None
 Primitive	w32-get-codepage-charset	World	World	None	None
 Primitive	w32-get-console-codepage	World	World	None	None

@@ -209,6 +209,8 @@ struct CellAssertionPin {
 /// After adding the two `empty_display_string_row_prefix_oracle.rs` oracles and
 /// `default_face_reference_oracle.rs::reference_to_default_resets_the_faces_beneath_it_like_gnu`:
 /// `min_total = 1237, min_text_and_cells = 1007, text_and_face = 2, text_only = 228, blocked_chrome_divergence = 0`.
+/// After the `*Messages*` oracle of unhandled command errors
+/// (`command_error_log_oracle.rs`, `LispOracleOrProperty`): `text_only = 228`.
 const CELL_ASSERTION_PINS: &[(&str, CellAssertionPin)] = &[(
     "neomacs-tui-tests",
     CellAssertionPin {
@@ -1326,6 +1328,18 @@ const NON_CELL_ALLOWLIST: &[NonCellAllowance] = &[
         test: "send_string_to_terminal_reaches_the_pty_like_gnu",
         kind: NonCellAssertionKind::PtyStreamOrLifecycle,
         reason: "raw PTY byte-stream delivery of send-string-to-terminal",
+    },
+    NonCellAllowance {
+        file: "tests/command_error_log_oracle.rs",
+        test: "command_errors_log_the_function_that_signaled",
+        kind: NonCellAssertionKind::LispOracleOrProperty,
+        reason: "*Messages* contents, which are not on the screen",
+    },
+    NonCellAllowance {
+        file: "tests/terminal_bell_oracle.rs",
+        test: "terminal_bell_rings_for_ding_errors_and_quits",
+        kind: NonCellAssertionKind::PtyStreamOrLifecycle,
+        reason: "raw PTY bell bytes, which leave no cell on the screen",
     },
     NonCellAllowance {
         file: "tests/stalled_tls.rs",

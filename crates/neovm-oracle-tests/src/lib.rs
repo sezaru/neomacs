@@ -9,6 +9,7 @@ mod abs;
 mod accessible_keymaps_semantics;
 mod add;
 mod advice;
+mod after_command;
 mod alist;
 mod and;
 mod aot_battery;
@@ -44,6 +45,7 @@ mod button_semantics;
 mod byte_operations_comprehensive;
 mod bytecode_buffer_opcodes;
 mod bytecode_obsolete_opcodes;
+mod call_interactively;
 mod call_shell_region_semantics;
 #[cfg(test)]
 #[path = "tests/callback_redefinition.rs"]
@@ -261,6 +263,7 @@ mod length_semantics;
 mod r#let;
 mod letrec_semantics;
 mod lexical_binding_comprehensive;
+mod lexical_bindings_in_native_code;
 mod lexical_vs_dynamic_comprehensive;
 mod line;
 mod lisp_adv_constructs_via_binary_semantics;
@@ -278,11 +281,17 @@ mod looking_at_pos_strict_edge_semantics;
 mod lookup_key_advanced;
 mod lsh_semantics;
 #[cfg(all(test, target_os = "macos"))]
+mod macos_applescript;
+#[cfg(all(test, target_os = "macos"))]
 mod macos_background_daemon;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_daemon_windows;
 #[cfg(all(test, target_os = "macos"))]
+mod macos_dock;
+#[cfg(all(test, target_os = "macos"))]
 mod macos_file_name_encoding;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_frame_stacking;
 #[cfg(target_os = "macos")]
 mod macos_locale_environment;
 #[cfg(all(test, target_os = "macos"))]
@@ -422,6 +431,7 @@ mod safe_length_patterns;
 mod save;
 mod search;
 mod secure_hash_semantics;
+mod self_insert_command;
 mod seq;
 mod sequence;
 mod sequencep;
@@ -434,6 +444,7 @@ mod setq;
 mod shell;
 mod side_window_semantics;
 mod signal;
+mod signaling_function;
 mod single_key_description_advanced;
 mod skip;
 mod sleep_for_semantics;
@@ -514,6 +525,7 @@ mod window_tree_shape_semantics;
 mod window_unshow_buffer;
 mod windowp_framep_semantics;
 mod with;
+mod word_motion;
 mod wrapper_hook_semantics;
 mod x_popup_position_forms;
 mod xml_semantics;

@@ -3884,6 +3884,59 @@ pub struct DaemonState {
     pub(crate) notify: Option<DaemonNotifier>,
 }
 
+/// Host-installed process restart metadata used by `kill-emacs` pre-shutdown
+/// validation (GNU `src/emacs.c:2979-3003`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProcessRestartPreflight {
+    /// No host process attached (unit-test evaluators): skip executable
+    /// validation and let `ShutdownRequest { restart: true }` unwind cleanly.
+    #[default]
+    Unconfigured,
+    /// Platform defers re-exec resolution to the OS launcher at shutdown
+    /// (GNU `#ifdef WINDOWSNT` `w32_reexec_emacs`).
+    DeferredToOs,
+    /// Unix pre-shutdown validation (GNU `src/emacs.c:2979-3003`): require a
+    /// non-empty initial argv and an existing executable path before running
+    /// `kill-emacs-hook`.
+    UnixExecutable {
+        argv0: Option<String>,
+        executable: Option<std::path::PathBuf>,
+    },
+}
+
+/// Why `kill-emacs` with non-nil `RESTART` refused to begin shutdown
+/// (GNU `src/emacs.c:2993-3002`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestartPreflightError {
+    MissingArgv,
+    UnknownExecutable,
+    ExecutableNotFound { argv0: String },
+}
+
+impl ProcessRestartPreflight {
+    /// Validate that the host can re-execute the editor before running
+    /// `kill-emacs-hook` and tearing down the session.
+    pub fn validate(&self) -> Result<(), RestartPreflightError> {
+        match self {
+            Self::Unconfigured | Self::DeferredToOs => Ok(()),
+            Self::UnixExecutable { argv0, executable } => {
+                let Some(argv0) = argv0 else {
+                    return Err(RestartPreflightError::MissingArgv);
+                };
+                let Some(executable) = executable else {
+                    return Err(RestartPreflightError::UnknownExecutable);
+                };
+                if !executable.exists() {
+                    return Err(RestartPreflightError::ExecutableNotFound {
+                        argv0: argv0.clone(),
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 // GNU DEFVAR_LISP spellings probed by the input and echo-area paths on every
 // command. Their by-name reads re-interned each spelling per probe; the
 // handles are compile-time ids and cache no value.
@@ -4350,8 +4403,8 @@ pub struct Context {
     pub(crate) standard_category_table: Value,
     /// Current buffer-local keymap (set by `use-local-map`).
     pub(crate) current_local_map: Value,
-    /// Count of completed minibuffer reads observed by the evaluator.
-    pub(crate) interactive_minibuffer_read_count: WorldSlot<u64>,
+    /// GNU `num_input_events` (keyboard.c:231).
+    pub(crate) num_input_events: WorldSlot<u64>,
     /// Lisp-visible `quit_char` used by `current-input-mode` and low-level
     /// keyboard quit detection.
     pub(crate) quit_char: WorldSlot<i64>,
@@ -4772,6 +4825,11 @@ pub struct Context {
     /// Optional late graphical-connection establisher for unhosted daemons.
     /// Appended after the pinned layout so every earlier `Context` offset stays put.
     pub(crate) graphical_connection_establisher: protocol::GraphicalConnectionEstablisherSlot,
+    /// GNU `Vsignaling_function` (`src/eval.c:49`): the function that signaled
+    /// most recently, or nil. Every signal overwrites it, a handled one too,
+    /// and [`Context::report_command_error`] clears it. Appended after the
+    /// pinned layout.
+    pub(crate) signaling_function: Value,
 }
 
 /// Token identifying one active suspension entry in [`QuitSuspensionStack`].
@@ -6664,7 +6722,7 @@ impl Context {
                 self.record_input_event(event);
             }
             UnreadCommandEvent::AlreadyRecorded(_) => {
-                self.assign("last-input-event", event);
+                self.accept_input_event(event);
             }
         }
         Some(event)
@@ -7469,34 +7527,13 @@ impl Context {
         Ok(())
     }
 
-    /// Look up a symbol by its SymId without deciding that an unbound cell is
-    /// an error. Uses the SymId directly for lexenv lookup (preserving
-    /// uninterned symbol identity, like Emacs's EQ-based Fassq on
-    /// Vinternal_interpreter_environment).
-    #[doc(hidden)]
-    pub(crate) fn lookup_symbol_value_by_id(
-        &self,
-        sym_id: SymId,
-    ) -> Result<SymbolValueLookup, Flow> {
-        // GNU eval.c checks the lexenv for the ORIGINAL symbol BEFORE
-        // resolving variable aliases and does not rescan declared-special
-        // flags on ordinary reads. Declared-special affects how bindings are
-        // created, not whether an existing lexical cell is readable.
-        if self.lexical_binding()
-            && let Some(value) = self.lexenv_lookup_cached_in(self.lexenv, sym_id)
-        {
-            return Ok(SymbolValueLookup::Bound(value));
-        }
-        self.find_symbol_value_by_id(sym_id)
-    }
-
     /// GNU `find_symbol_value`: the dynamic value alone, no lexenv consult.
-    /// Internal state reads (search options, change hooks) call this — a
-    /// DEFVAR'd special can never have a lexical cell, so the probe
-    /// `lookup_symbol_value_by_id` runs first is pure per-read cost there.
+    /// Internal state reads (search options, change hooks) call this. A
+    /// DEFVAR'd special can have a lexical cell, because a lambda argument is
+    /// always lexical, but GNU's C code never sees that cell.
     /// Value of a variable known to be special (a `defvar`/`DEFVAR_*`
     /// symbol): GNU reads these through `find_symbol_value`, never through a
-    /// lexical environment, so the `eval_symbol_by_id` lexenv scan is skipped.
+    /// lexical environment, so no lexical binding is consulted.
     /// `None` when void.
     #[doc(hidden)]
     pub fn special_variable_value_by_id(&self, sym_id: SymId) -> Option<Value> {
@@ -7665,10 +7702,12 @@ impl Context {
         Ok(SymbolValueLookup::Unbound)
     }
 
-    /// Lisp-visible variable evaluation: unlike optional internal state reads,
-    /// an unbound cell constructs a pinned `void-variable` error.
+    /// Native read of a Lisp variable, as GNU's C code reads the C variable
+    /// behind a `DEFVAR`: the dynamic value, never a lexical binding. Lisp code
+    /// is evaluated through `eval_symbol_with_quit`. Unlike optional internal
+    /// state reads, an unbound cell constructs a pinned `void-variable` error.
     ///
-    /// NO_GC/NO_LISP/NO_PARK: lookup, including lexical/BLV cache misses,
+    /// NO_GC/NO_LISP/NO_PARK: lookup, including BLV cache misses,
     /// aliases, typed forwarder loads and owner projections, neither collects
     /// nor runs Lisp nor enters an owner safepoint/parking transition. A BLV
     /// miss may allocate a buffer handle through `Value::make_buffer`, whose
@@ -7681,7 +7720,7 @@ impl Context {
     /// that publication boundary; a shared Context borrow alone is no proof.
     #[doc(hidden)]
     pub fn eval_symbol_by_id(&self, sym_id: SymId) -> EvalResult {
-        match self.lookup_symbol_value_by_id(sym_id)? {
+        match self.find_symbol_value_by_id(sym_id)? {
             SymbolValueLookup::Bound(value) => Ok(value),
             SymbolValueLookup::Unbound => Err(signal(
                 LispCondition::VoidVariable,
@@ -8932,19 +8971,21 @@ impl Context {
         }
     }
 
+    /// The value native code sees where GNU's C code reads a `DEFVAR` global:
+    /// the dynamic value in the current buffer, or nil when it is void.
+    ///
+    /// A lexical binding of the same name is not visible here. Only the
+    /// evaluation of a symbol in Lisp code looks at the lexical environment.
     pub fn visible_variable_value_or_nil(&self, name: &str) -> Value {
         self.visible_variable_value_or_nil_by_id(intern(name))
     }
 
     #[doc(hidden)]
     pub fn visible_variable_value_or_nil_by_id(&self, sym_id: SymId) -> Value {
-        if let Some(value) = self.lexenv_lookup_cached_in(self.lexenv, sym_id) {
-            return value;
-        }
-        if let Ok(Some(value)) = self.visible_runtime_variable_value_by_id(sym_id) {
-            return value;
-        }
-        Value::NIL
+        self.visible_runtime_variable_value_by_id(sym_id)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::NIL)
     }
 
     /// Read one of the variables `truncate_undo_list' consults, the way GNU's
@@ -9297,12 +9338,12 @@ fn value_list_to_values(list: &Value) -> LispArgVec {
 // ---------------------------------------------------------------------------
 #[cfg(any(test, feature = "test-support"))]
 mod absent_layer;
+pub mod bell;
 pub(crate) mod boot_vars;
 #[cfg(feature = "test-support")]
 pub use boot_vars::xdisp::register_bootstrap_vars as register_xdisp_bootstrap_vars_for_test;
 pub mod auto_save_hooks;
 pub mod buffer_kill;
-pub mod call_interactively;
 pub mod case_table_adapter;
 pub mod case_tables;
 pub(crate) mod display_event_host;

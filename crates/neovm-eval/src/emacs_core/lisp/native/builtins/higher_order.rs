@@ -543,7 +543,7 @@ pub fn show_due_delayed_messages(eval: &mut super::eval::Context) {
     for (_, entry) in due {
         let pending = entry.cons_cdr();
         pending.set_car(Value::make_float(f64::INFINITY));
-        let _ = super::misc_pure::display_message(eval, pending.cons_cdr());
+        let _ = eval.message3(pending.cons_cdr());
     }
 }
 

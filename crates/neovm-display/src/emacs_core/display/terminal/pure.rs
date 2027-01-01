@@ -10,6 +10,7 @@ pub(crate) use neovm_eval::emacs_core::eval::data::terminal_state::collect_termi
 pub(crate) use neovm_eval::emacs_core::eval::data::terminal_state::{
     TerminalLispRegistry, TerminalRegistryHandle,
 };
+use neovm_eval::emacs_core::eval::frame_host::FrameHostRequest;
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_args_range, expect_max_args};
@@ -695,6 +696,40 @@ fn terminal_window_system_kind(id: u64) -> Option<neovm_value::display_vocab::Wi
     })
 }
 
+/// True if any live graphical terminal exists in the terminal manager, even
+/// before a frame has been created on it (e.g. right after `(x-open-connection)`
+/// on a daemon).
+#[cfg(windows)]
+pub(crate) fn has_live_graphical_terminal() -> bool {
+    with_terminal_manager(|slot| {
+        slot.borrow()
+            .terminals
+            .iter()
+            .any(|terminal| terminal.is_live() && terminal.window_system.is_some())
+    })
+}
+
+/// Look up an already-open live graphical terminal matching `display_name`
+/// (GNU `x_display_info_for_name` / `w32_display_info_for_name` existing-display
+/// scan, `src/xfns.c:7614-7616`, `src/w32fns.c:7137-7139`).
+pub(crate) fn live_graphical_terminal_id_by_name(display_name: &str) -> Option<u64> {
+    with_terminal_manager(|slot| {
+        slot.borrow()
+            .terminals
+            .iter()
+            .find(|terminal| {
+                terminal.is_live()
+                    && terminal.window_system.is_some()
+                    && (terminal.name == display_name
+                        || terminal
+                            .display_identity
+                            .as_ref()
+                            .is_some_and(|identity| identity.terminal_name() == display_name))
+            })
+            .map(|terminal| terminal.id)
+    })
+}
+
 /// Allocate the next strictly monotonic terminal ID on main inside the TTY
 /// open path (GNU `create_terminal` in `src/terminal.c`, S3b.3 R1 / N-a).
 pub(crate) fn allocate_terminal_id() -> u64 {
@@ -1233,6 +1268,48 @@ pub(crate) fn write_bytes_to_terminal(terminal_id: u64, bytes: &[u8]) -> Result<
             }
             with_terminal_host_for_id(terminal_id, |host| host.write_bytes(bytes))
         }
+    }
+}
+
+/// GNU `FRAME_TERMINAL (selected_frame)->ring_bell_hook`
+/// (`src/terminal.c:76-78`).
+///
+/// The initial terminal has no such hook. Like GNU's `OUTPUT`, a failed write
+/// is not an error for Lisp, and a suspended terminal stays silent.
+#[doc(hidden)]
+pub fn ring_selected_terminal_bell(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    style: neomacs_display_protocol::bell::BellStyle,
+) {
+    let Some(terminal_id) = decode_terminal_id_eval(eval, &Value::NIL) else {
+        return;
+    };
+    match terminal_output_method_for_id(terminal_id) {
+        Some(TerminalOutputMethod::Termcap) => {
+            if with_terminal_runtime(terminal_id, |runtime| runtime.suspended) {
+                return;
+            }
+            if with_terminal_host_for_id(terminal_id, |host| host.ring_bell(style)).is_err() {
+                tracing::debug!(terminal_id, ?style, "terminal bell could not be written");
+            }
+        }
+        Some(TerminalOutputMethod::WindowSystem) => {
+            // The window of a child frame is its root frame's.
+            let frames = eval.frame_manager();
+            let Some(root) = frames
+                .selected_frame()
+                .and_then(|frame| frames.root_frame_id(frame.id))
+            else {
+                return;
+            };
+            if let Err(error) = eval.frame_host(FrameHostRequest::RingBell {
+                frame: root.0,
+                style,
+            }) {
+                tracing::debug!(frame = root.0, ?error, ?style, "the bell did not ring");
+            }
+        }
+        Some(TerminalOutputMethod::Initial) | None => {}
     }
 }
 

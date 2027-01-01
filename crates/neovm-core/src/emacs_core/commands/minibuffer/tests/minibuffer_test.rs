@@ -265,6 +265,9 @@ fn normalize_buffer_reader_default_converts_only_a_buffer() {
     );
 }
 
+/// GNU `Fread_command` and `Fread_variable` (src/minibuf.c:1451-1509) are
+/// `completing-read` over the obarray: only a symbol DEFAULT is replaced, by
+/// its name, and the answer is interned.
 #[test]
 fn readers_of_names_complete_and_require_a_match() {
     crate::test_utils::init_test_tracing();
@@ -293,6 +296,40 @@ fn readers_of_names_complete_and_require_a_match() {
             r#"(t "C: " commandp t nil nil nil nil) "#,
             r#"(t "V: " custom-variable-p t nil custom-variable-history nil nil) "#,
             r#"(t "for nil: " commandp t nil nil nil nil)) utf-8 2)"#,
+        )
+    );
+}
+
+#[test]
+fn read_command_and_read_variable_complete_over_the_obarray() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    let result = eval
+        .eval_str(
+            r#"(let* ((calls nil)
+                      (completing-read-function
+                       #'(lambda (&rest args)
+                           (setq calls
+                                 (cons (cons (eq (car (cdr args)) obarray)
+                                             (cons (car args) (cdr (cdr args))))
+                                       calls))
+                           "tab-width")))
+                 (list (read-command "C: " 'forward-char)
+                       (read-command "C: " '("a" "b"))
+                       (read-variable "V: " 'fill-column)
+                       (read-variable "V: ")
+                       (nreverse calls)))"#,
+        )
+        .map(|value| crate::emacs_core::print::print_value(&value))
+        .expect("the symbol readers should run");
+    assert_eq!(
+        result,
+        concat!(
+            "(tab-width tab-width tab-width tab-width (",
+            "(t \"C: \" commandp t nil nil \"forward-char\" nil) ",
+            "(t \"C: \" commandp t nil nil (\"a\" \"b\") nil) ",
+            "(t \"V: \" custom-variable-p t nil custom-variable-history \"fill-column\" nil) ",
+            "(t \"V: \" custom-variable-p t nil custom-variable-history nil nil)))"
         )
     );
 }

@@ -68,6 +68,10 @@ macro_rules! global_state {
             /// toolbar state adds zero bytes to `Context`.
             pub(crate) native_tool_bar_dispatch:
                 crate::emacs_core::eval::keyboard::NativeToolBarDispatchTable,
+            /// Host process restart preflight policy (GNU `src/emacs.c:2979-3003`).
+            /// Accessor-owned on World `GlobalState` so host restart metadata adds
+            /// zero bytes to `Context` and preserves all JIT/Context layout pins.
+            pub(crate) restart_preflight: super::ProcessRestartPreflight,
             /// print.c print state, one per World: the `print_buffer`
             /// accumulator every buffer/marker print shares, plus the
             /// `print_number_index` counter (design rev 2 A2/A3). PRIVATE to
@@ -129,8 +133,8 @@ global_state! {
     interactive: InteractiveRegistry,
     /// minibuf.c `minibuf_level`, `Vminibuffer_list`.
     minibuffers: MinibufferManager,
-    /// minibuf.c reads (global with `minibuf_level`).
-    interactive_minibuffer_read_count: u64,
+    /// keyboard.c `num_input_events`.
+    num_input_events: u64,
     /// xdisp.c echo area message.
     current_message: Option<neovm_value::heap_types::LispString>,
     /// xdisp.c `echo_area_buffer[]`.
@@ -292,7 +296,7 @@ impl GlobalState {
             rectangle: RectangleState::new(),
             interactive: InteractiveRegistry::new(),
             minibuffers: MinibufferManager::new(),
-            interactive_minibuffer_read_count: 0,
+            num_input_events: 0,
             current_message: None,
             echo_area_buffers: EchoAreaBuffers::default(),
             minibuffer_selected_window: None,
@@ -319,6 +323,7 @@ impl GlobalState {
             native_menu_bar_refresh_fn: None,
             native_tool_bar_dispatch:
                 crate::emacs_core::eval::keyboard::NativeToolBarDispatchTable::default(),
+            restart_preflight: super::ProcessRestartPreflight::default(),
             print_state: super::print_buffer::WorldPrintState::new(),
             preloaded_lisp_surface: super::PreloadedLispSurface::BarePrimitivesOnly,
             message_log_need_newline: false,
@@ -391,7 +396,7 @@ impl GlobalState {
             native_menu_bar_dispatch,
             native_tool_bar_dispatch,
             // Non-`Value` scalar / Rust-only fields (no GC roots):
-            interactive_minibuffer_read_count: _,
+            num_input_events: _,
             echo_area_buffers: _,
             minibuffer_selected_window: _,
             active_minibuffer_window: _,
@@ -413,6 +418,7 @@ impl GlobalState {
             gc_symbol_census: _,
             visual_config: _,
             native_menu_bar_refresh_fn: _,
+            restart_preflight: _,
             print_state: _,
             preloaded_lisp_surface: _,
         } = self;

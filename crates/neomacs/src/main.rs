@@ -123,6 +123,7 @@ mod input_bridge;
 mod jit_hooks;
 mod platform_host;
 mod platform_startup;
+mod process_restart;
 mod render_loop_host;
 mod video_host;
 #[cfg(windows)]
@@ -196,9 +197,10 @@ use neomacs_display_runtime::shader_surface::{
 };
 use neomacs_display_runtime::thread_comm::{
     AssetCommand, ClipboardCommand, ConfigCommand, EmacsComms, FrameRef, FrameShaderAvailability,
-    FrameShaderExecution, FrameShaderRequestId, InputEvent as DisplayInputEvent, LifecycleCommand,
-    RenderCommand, RenderComms, SharedRenderCapabilities, SurfaceSource, ThreadComms, UiCommand,
-    WindowCommand, WindowFullscreenMode, WindowIconCommand,
+    FrameShaderExecution, FrameShaderRequestId, FrameStackingRequest,
+    InputEvent as DisplayInputEvent, LifecycleCommand, RenderCommand, RenderComms,
+    SharedRenderCapabilities, SurfaceSource, ThreadComms, UiCommand, WindowCommand,
+    WindowFullscreenMode, WindowIconCommand,
 };
 #[cfg(feature = "neo-term")]
 use neomacs_display_runtime::{terminal::SharedTerminals, thread_comm::TerminalCommand};
@@ -2650,6 +2652,82 @@ impl DisplayHost for PrimaryWindowDisplayHost {
     }
 
     #[cfg(target_os = "macos")]
+    fn ns_dock(&mut self, request: neomacs_display_protocol::NsDockRequest) {
+        if let Err(err) = self.send_render_command(
+            RenderCommand::Window(WindowCommand::NsDock(request)),
+            "failed to change the Dock icon",
+        ) {
+            tracing::warn!("{err}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ns_run_applescript(
+        &mut self,
+        source: &str,
+    ) -> Result<neomacs_display_protocol::NsAppleScriptValue, String> {
+        let (reply, result) = crossbeam_channel::bounded(1);
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::NsRunAppleScript {
+                source: source.to_owned(),
+                reply,
+            }),
+            "failed to run AppleScript",
+        )?;
+        result
+            .recv()
+            .map_err(|err| format!("failed to receive the AppleScript result: {err}"))?
+            .ok_or_else(|| neomacs_display_protocol::NS_APPLESCRIPT_ERROR.to_owned())
+    }
+
+    fn frame_stacking_order(&mut self) -> Result<Option<Vec<FrameId>>, String> {
+        if self.display_identity.as_ref().is_some_and(|identity| {
+            identity.backend() == neomacs_display_protocol::GraphicalBackend::Wayland
+        }) {
+            return Ok(None);
+        }
+        // The render thread answers only after it has made the first window,
+        // which waits for Lisp.
+        if self
+            .gui_startup
+            .as_ref()
+            .is_some_and(|startup| startup.publisher.is_waiting())
+        {
+            return Ok(Some(Vec::new()));
+        }
+        /// Creating the windows queued ahead of the query is the slow part.
+        const STACKING_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+        let (reply, order) = crossbeam_channel::bounded(1);
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::FrameStacking(FrameStackingRequest::Query {
+                reply,
+            })),
+            "failed to query the frame stacking order",
+        )?;
+        let order = order
+            .recv_timeout(STACKING_REPLY_TIMEOUT)
+            .map_err(|err| format!("No reply to the frame stacking query: {err}"))?;
+        Ok(order.map(|ids| ids.into_iter().map(FrameId).collect()))
+    }
+
+    fn restack_frame(
+        &mut self,
+        frame: FrameId,
+        sibling: FrameId,
+        above: bool,
+    ) -> Result<(), String> {
+        let request = FrameStackingRequest::Restack {
+            frame: self.frame_ref_for_gui_frame(frame),
+            sibling: self.frame_ref_for_gui_frame(sibling),
+            above,
+        };
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::FrameStacking(request)),
+            "failed to restack frames",
+        )
+    }
+
+    #[cfg(target_os = "macos")]
     fn ns_app_kit_version(&self) -> Option<i64> {
         Some(self.resources.ns_app_kit_version())
     }
@@ -3415,6 +3493,25 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         )
     }
 
+    fn ring_gui_bell(
+        &mut self,
+        frame_id: neovm_core::window::FrameId,
+        style: neomacs_display_protocol::bell::BellStyle,
+    ) -> Result<(), String> {
+        // `Beep` returns when the sound ends. As in GNU, Lisp waits for it.
+        #[cfg(windows)]
+        if style == neomacs_display_protocol::bell::BellStyle::Audible {
+            return tty_output::ring_bell(style)
+                .map_err(|error| format!("failed to ring the bell: {error}"));
+        }
+        let frame = self.frame_ref_for_gui_frame(frame_id);
+        self.send_render_command_with_policy(
+            RenderCommand::Window(WindowCommand::RingBell { frame, style }),
+            "failed to ring the bell",
+            DisconnectedRenderPolicy::Ignore,
+        )
+    }
+
     fn set_gui_frame_title(
         &mut self,
         frame_id: neovm_core::window::FrameId,
@@ -3986,12 +4083,16 @@ impl DisplayHost for PrimaryWindowDisplayHost {
                 .open_platform_entity_metrics(&matched, query_opening.render.get(), fallback_weight)
             {
                 let file = matched.file_path().map(LispString::from_utf8);
-                let capability = match &matched.asset {
-                    neomacs_display_protocol::font::FontOutlineAsset::File(file) => self
-                        .font_otf_capability(file.path(), file.face_index())
-                        .ok()
-                        .flatten(),
-                    asset => font_otf_capability_for_asset(asset),
+                let capability = if matched.identity.backend.has_otf_capability() {
+                    match &matched.asset {
+                        neomacs_display_protocol::font::FontOutlineAsset::File(file) => self
+                            .font_otf_capability(file.path(), file.face_index())
+                            .ok()
+                            .flatten(),
+                        asset => font_otf_capability_for_asset(asset),
+                    }
+                } else {
+                    None
                 };
                 return Ok(Some(ResolvedFontEntityMetrics {
                     driver_pixel_size: query_opening.reported_for_strike(metrics.pixel_size),
@@ -4041,12 +4142,16 @@ impl DisplayHost for PrimaryWindowDisplayHost {
                 .open_font_entity(&query, query_opening.render.get())
         {
             let file = opened.entity.matched.file_path().map(LispString::from_utf8);
-            let capability = match &opened.entity.matched.asset {
-                neomacs_display_protocol::font::FontOutlineAsset::File(file) => self
-                    .font_otf_capability(file.path(), file.face_index())
-                    .ok()
-                    .flatten(),
-                asset => font_otf_capability_for_asset(asset),
+            let capability = if opened.entity.matched.identity.backend.has_otf_capability() {
+                match &opened.entity.matched.asset {
+                    neomacs_display_protocol::font::FontOutlineAsset::File(file) => self
+                        .font_otf_capability(file.path(), file.face_index())
+                        .ok()
+                        .flatten(),
+                    asset => font_otf_capability_for_asset(asset),
+                }
+            } else {
+                None
             };
             return Ok(Some(ResolvedFontEntityMetrics {
                 driver_pixel_size: query_opening.reported_for_strike(opened.metrics.pixel_size),
@@ -5564,11 +5669,14 @@ fn run_gui_main_thread(
     startup_execution_speed: Option<
         neomacs_display_runtime::startup_execution_speed::StartupExecutionSpeed,
     >,
+    restart_plan: process_restart::ProcessRestartPlan,
 ) {
-    let daemon_args = startup
-        .daemon
-        .as_ref()
-        .map(|_| std::env::args_os().collect::<Vec<_>>());
+    let gui_restart_session = if startup.daemon.is_some() {
+        process_restart::RestartSessionKind::Daemon
+    } else {
+        process_restart::RestartSessionKind::Gui
+    };
+    let restart_preflight = restart_plan.preflight();
     let discover_font_catalog_ahead = should_discover_font_catalog_ahead(mode, &startup);
     let Some(gui) = build_gui_runtime(&event_loop, &bootstrap_display, &font_observer) else {
         return;
@@ -5589,6 +5697,7 @@ fn run_gui_main_thread(
         mode,
         startup,
         daemon_notifier,
+        restart_preflight,
         startup_reply,
         bootstrap_display,
         font_observer,
@@ -5660,10 +5769,7 @@ fn run_gui_main_thread(
     };
 
     if evaluator_exit.restart {
-        if let Some(args) = &daemon_args {
-            daemon::restart(args);
-        }
-        tracing::warn!("restart requested via kill-emacs, but restart is not implemented yet");
+        restart_plan.execute_or_log_failure(gui_restart_session, exit_disposition);
     }
     let exit_code = if evaluator_exit.exit_code != 0 {
         evaluator_exit.exit_code
@@ -5681,6 +5787,7 @@ fn spawn_gui_evaluator_worker(
     mode: RuntimeMode,
     startup: StartupOptions,
     daemon_notifier: Option<neovm_core::emacs_core::eval::DaemonNotifier>,
+    restart_preflight: neovm_core::emacs_core::eval::ProcessRestartPreflight,
     startup_reply: neomacs_display_runtime::render_thread::InitialWindowReply,
     bootstrap_display: BootstrapDisplayConfig,
     font_observer: neomacs_display_runtime::font_defaults::FontDefaultsObserver,
@@ -5707,6 +5814,7 @@ fn spawn_gui_evaluator_worker(
                     mode,
                     startup,
                     daemon_notifier,
+                    restart_preflight,
                     startup_reply,
                     bootstrap_display,
                     font_observer,
@@ -6844,6 +6952,7 @@ fn run_gui_evaluator_worker(
     mode: RuntimeMode,
     startup: StartupOptions,
     daemon_notifier: Option<neovm_core::emacs_core::eval::DaemonNotifier>,
+    restart_preflight: neovm_core::emacs_core::eval::ProcessRestartPreflight,
     startup_reply: neomacs_display_runtime::render_thread::InitialWindowReply,
     bootstrap_display: BootstrapDisplayConfig,
     mut font_observer: neomacs_display_runtime::font_defaults::FontDefaultsObserver,
@@ -6859,6 +6968,7 @@ fn run_gui_evaluator_worker(
     if let Some(options) = &startup.daemon {
         evaluator.configure_daemon(options.name.clone(), daemon_notifier);
     }
+    evaluator.configure_restart_preflight(restart_preflight);
     // The native event loop publishes connection metadata before it creates
     // any window. Install it synchronously so init.el can query the display
     // even before the command loop starts draining native input events.
@@ -7352,6 +7462,8 @@ pub unsafe fn run(mode: RuntimeMode) {
     // `parse_startup_options` emits no tracing events, so delaying init
     // past it costs no diagnostics.
     let launch_directory = platform_startup::LaunchDirectory::capture();
+    let restart_plan =
+        process_restart::ProcessRestartPlan::capture(&process_args, &launch_directory);
     let invocation = daemon::Invocation::new(&process_args, &launch_directory);
     let mut startup = parse_startup_options_with_launch_dir(
         args::process_args(),
@@ -7569,6 +7681,7 @@ pub unsafe fn run(mode: RuntimeMode) {
             setup.display,
             setup.font_observer,
             startup_execution_speed,
+            restart_plan,
         );
         log_clean_process_exit(process_started_at, &process_args);
         return;
@@ -7580,8 +7693,14 @@ pub unsafe fn run(mode: RuntimeMode) {
 
     if startup.noninteractive && startup.daemon.is_none() {
         let evaluator = create_startup_evaluator_for_mode(mode, &startup);
-        let exit_code =
-            run_tty_batch_evaluator(evaluator, mode, &startup, process_started_at, &process_args);
+        let exit_code = run_tty_batch_evaluator(
+            evaluator,
+            mode,
+            &startup,
+            process_started_at,
+            &process_args,
+            restart_plan,
+        );
         if exit_code != 0 {
             std::process::exit(exit_code);
         }
@@ -7595,21 +7714,33 @@ pub unsafe fn run(mode: RuntimeMode) {
         daemon_gui_plan,
         process_started_at,
         process_args,
+        restart_plan,
     };
-    let (exit_code, exit_disposition) = if session.startup.daemon.is_some() {
+    let terminal_exit = if session.startup.daemon.is_some() {
         RenderLoopHost::run_session(move |host| {
-            let (exit_code, exit_disposition) = run_terminal_session(session, Some(host));
+            let exit = run_terminal_session(session, Some(host));
             // A stalled render loop may hold the process's first thread, which
-            // could then never see the session end. Leave from here instead.
-            if exit_disposition == ProcessExitDisposition::BypassForeignFinalizers {
-                exit_cancelled_gui_startup(exit_code);
+            // could then never see the session end. Execute any pending
+            // restart (or leave immediately) from here instead.
+            if exit.exit_disposition == ProcessExitDisposition::BypassForeignFinalizers {
+                if let Some(restart) = exit.restart {
+                    restart
+                        .plan
+                        .execute_or_log_failure(restart.session, exit.exit_disposition);
+                }
+                exit_cancelled_gui_startup(exit.exit_code);
             }
-            (exit_code, exit_disposition)
+            exit
         })
     } else {
         run_terminal_session(session, None)
     };
-    finish_process_exit(exit_code, exit_disposition);
+    if let Some(restart) = terminal_exit.restart {
+        restart
+            .plan
+            .execute_or_log_failure(restart.session, terminal_exit.exit_disposition);
+    }
+    finish_process_exit(terminal_exit.exit_code, terminal_exit.exit_disposition);
 }
 
 /// A session without a graphical connection of its own: a terminal, or a
@@ -7621,6 +7752,18 @@ struct TerminalSession {
     daemon_gui_plan: neomacs_display_runtime::display_identity::DaemonGuiHostingPlan,
     process_started_at: Instant,
     process_args: Vec<std::ffi::OsString>,
+    restart_plan: process_restart::ProcessRestartPlan,
+}
+
+struct PendingProcessRestart {
+    plan: process_restart::ProcessRestartPlan,
+    session: process_restart::RestartSessionKind,
+}
+
+struct TerminalSessionExit {
+    exit_code: i32,
+    exit_disposition: ProcessExitDisposition,
+    restart: Option<PendingProcessRestart>,
 }
 
 /// Run Lisp on the calling thread until the session ends, and return how
@@ -7628,7 +7771,7 @@ struct TerminalSession {
 fn run_terminal_session(
     session: TerminalSession,
     render_loop_host: Option<RenderLoopHost>,
-) -> (i32, ProcessExitDisposition) {
+) -> TerminalSessionExit {
     let TerminalSession {
         mode,
         startup,
@@ -7636,6 +7779,7 @@ fn run_terminal_session(
         daemon_gui_plan,
         process_started_at,
         process_args,
+        restart_plan,
     } = session;
     #[cfg(target_os = "macos")]
     let _finalizer_guard = match &render_loop_host {
@@ -7665,6 +7809,7 @@ fn run_terminal_session(
     if let Some(options) = &startup.daemon {
         evaluator.configure_daemon(options.name.clone(), daemon_notifier);
     }
+    evaluator.configure_restart_preflight(restart_plan.preflight());
     if tty_init::should_enable_live_tty_io(&startup) {
         reset_terminal_host();
         configure_terminal_runtime(tty_init::detect_tty_runtime(&startup));
@@ -8009,21 +8154,31 @@ fn run_terminal_session(
     }
 
     let mut exit_code = 0;
+    let mut pending_restart = None;
     if let Some(request) = evaluator.shutdown_request() {
         if startup.daemon.is_some() {
             daemon_tty_cleanup.close_all();
         }
         if request.restart {
-            if startup.daemon.is_some() {
-                daemon::restart(&process_args);
-            }
-            tracing::warn!("restart requested via kill-emacs, but restart is not implemented yet");
+            let session = if startup.daemon.is_some() {
+                process_restart::RestartSessionKind::Daemon
+            } else {
+                process_restart::RestartSessionKind::InteractiveTty
+            };
+            pending_restart = Some(PendingProcessRestart {
+                plan: restart_plan,
+                session,
+            });
         }
         exit_code = request.exit_code;
     }
 
     leak_evaluator_for_process_exit(evaluator);
-    (exit_code, late_gui_exit)
+    TerminalSessionExit {
+        exit_code,
+        exit_disposition: late_gui_exit,
+        restart: pending_restart,
+    }
 }
 
 fn parse_write_doc_file_args(
@@ -8244,6 +8399,7 @@ fn run_tty_batch_evaluator(
     startup: &StartupOptions,
     process_started_at: Instant,
     process_args: &[OsString],
+    restart_plan: process_restart::ProcessRestartPlan,
 ) -> i32 {
     run_tty_batch_evaluator_inner(
         evaluator,
@@ -8251,6 +8407,7 @@ fn run_tty_batch_evaluator(
         startup,
         process_started_at,
         process_args,
+        restart_plan,
         false,
     )
 }
@@ -8264,12 +8421,14 @@ pub(crate) fn run_tty_batch_evaluator_bootstrapped(
     process_started_at: Instant,
     process_args: &[OsString],
 ) -> i32 {
+    let restart_plan = process_restart::ProcessRestartPlan::capture_for_args(process_args, None);
     run_tty_batch_evaluator_inner(
         evaluator,
         mode,
         startup,
         process_started_at,
         process_args,
+        restart_plan,
         true,
     )
 }
@@ -8280,6 +8439,7 @@ fn run_tty_batch_evaluator_inner(
     startup: &StartupOptions,
     process_started_at: Instant,
     process_args: &[OsString],
+    restart_plan: process_restart::ProcessRestartPlan,
     already_bootstrapped: bool,
 ) -> i32 {
     if !startup.noninteractive || startup.daemon.is_some() {
@@ -8301,6 +8461,7 @@ fn run_tty_batch_evaluator_inner(
         .expect("No selected frame after bootstrap")
         .id;
     configure_gnu_startup_state(&mut evaluator, frame_id, startup);
+    evaluator.configure_restart_preflight(restart_plan.preflight());
     maybe_install_startup_phase_trace(&mut evaluator);
 
     tracing::info!("TTY batch mode — skipping terminal init");
@@ -8365,7 +8526,10 @@ fn run_tty_batch_evaluator_inner(
     let mut exit_code = 0;
     if let Some(request) = evaluator.shutdown_request() {
         if request.restart {
-            tracing::warn!("restart requested via kill-emacs, but restart is not implemented yet");
+            restart_plan.execute_or_log_failure(
+                process_restart::RestartSessionKind::Batch,
+                ProcessExitDisposition::Normal,
+            );
         }
         exit_code = request.exit_code;
     }
@@ -8573,9 +8737,15 @@ fn core_opened_font_from_selection(
 ) -> ResolvedOpenedFont {
     let identity = &font.resolved.identity;
     let capability = identity
-        .file_path
-        .as_deref()
-        .and_then(|file| capability_for_file(file, identity.file_face_index()));
+        .backend
+        .has_otf_capability()
+        .then(|| {
+            identity
+                .file_path
+                .as_deref()
+                .and_then(|file| capability_for_file(file, identity.file_face_index()))
+        })
+        .flatten();
     ResolvedOpenedFont {
         resolved: font.resolved,
         foundry: font.foundry.as_deref().map(LispString::from_utf8),

@@ -290,7 +290,11 @@ mod redisplay_swallow_events_oracle;
 #[path = "issue_963_overlay_string_posn_tui_oracle.rs"]
 mod issue_963_overlay_string_posn_tui_oracle;
 
+#[path = "command_error_log_oracle.rs"]
+mod command_error_log_oracle;
 #[path = "default_face_reference_oracle.rs"]
 mod default_face_reference_oracle;
 #[path = "empty_display_string_row_prefix_oracle.rs"]
 mod empty_display_string_row_prefix_oracle;
+#[path = "terminal_bell_oracle.rs"]
+mod terminal_bell_oracle;

@@ -17,15 +17,11 @@
 //! Win32 `i32` physical screen pixels, and Emacs top-left display pixels) cannot be
 //! confused at compile time.
 
-#[cfg(any(target_os = "macos", test))]
-pub(crate) mod macos;
-#[cfg(any(target_os = "windows", test))]
-pub(crate) mod windows;
-#[cfg(any(target_os = "linux", test))]
-pub(crate) mod x11;
-
-use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+#[cfg(test)]
+use raw_window_handle::RawDisplayHandle;
 use winit::window::Window;
+
+use crate::render_thread::lifecycle::PlatformMonitorTracker;
 
 /// A point in Emacs display-global absolute pixel coordinates: origin `(0, 0)` at
 /// the top-left corner of the selected frame's display, +Y downward, in the same
@@ -57,69 +53,37 @@ impl PointerWarpOutcome {
     }
 }
 
-/// Active native pointer backend classified from the window's `RawDisplayHandle`.
-///
-/// Encoding Wayland separately from X11 prevents a Wayland window running in an
-/// environment with `$DISPLAY` set (XWayland) from ever touching X11.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlatformPointerBackend {
-    MacOsAppKit,
-    LinuxX11 { screen: Option<usize> },
-    LinuxWayland,
-    WindowsWin32,
-    Unavailable,
-}
-
-/// Classify a winit `RawDisplayHandle` into its pointer backend.
-pub(crate) fn classify_display_handle(handle: Option<RawDisplayHandle>) -> PlatformPointerBackend {
-    match handle {
-        Some(RawDisplayHandle::AppKit(_)) => PlatformPointerBackend::MacOsAppKit,
-        Some(RawDisplayHandle::Xlib(xlib)) => PlatformPointerBackend::LinuxX11 {
-            screen: usize::try_from(xlib.screen).ok(),
-        },
-        Some(RawDisplayHandle::Xcb(xcb)) => PlatformPointerBackend::LinuxX11 {
-            screen: usize::try_from(xcb.screen).ok(),
-        },
-        Some(RawDisplayHandle::Wayland(_)) => PlatformPointerBackend::LinuxWayland,
-        Some(RawDisplayHandle::Windows(_)) => PlatformPointerBackend::WindowsWin32,
-        _ => PlatformPointerBackend::Unavailable,
-    }
-}
-
-fn backend_for_window(window: Option<&dyn Window>) -> PlatformPointerBackend {
-    let raw = window
-        .and_then(|win| win.display_handle().ok())
-        .map(|handle| handle.as_raw());
-    classify_display_handle(raw)
-}
+#[cfg(test)]
+use super::classify_display_handle;
+use super::{PlatformWindowBackend, backend_for_window};
 
 /// Query the live OS pointer position in Emacs display-global coordinates.
 ///
 /// Returns `None` when the active backend has no live global pointer query
 /// (Wayland, headless, or unavailable display) so the caller falls back to the
 /// frame-local snapshot.
-pub(in crate::render_thread) fn query_mouse_absolute_pixel_position(
+pub(crate) fn query_mouse_absolute_pixel_position(
     window: Option<&dyn Window>,
-    monitor_tracker: &mut super::lifecycle::PlatformMonitorTracker,
+    monitor_tracker: &mut PlatformMonitorTracker,
 ) -> Option<AbsolutePointerPoint> {
     #[cfg(not(target_os = "linux"))]
     let _ = monitor_tracker;
     let backend = backend_for_window(window);
     match backend {
-        PlatformPointerBackend::MacOsAppKit => {
+        PlatformWindowBackend::MacOsAppKit => {
             #[cfg(target_os = "macos")]
             {
-                macos::query_pointer(window)
+                super::macos::pointer::query_pointer(window)
             }
             #[cfg(not(target_os = "macos"))]
             {
                 None
             }
         }
-        PlatformPointerBackend::LinuxX11 { screen } => {
+        PlatformWindowBackend::LinuxX11 { screen } => {
             #[cfg(target_os = "linux")]
             {
-                x11::query_pointer(monitor_tracker, screen)
+                super::linux::x11_pointer::query_pointer(monitor_tracker, screen)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -127,33 +91,33 @@ pub(in crate::render_thread) fn query_mouse_absolute_pixel_position(
                 None
             }
         }
-        PlatformPointerBackend::LinuxWayland => None,
-        PlatformPointerBackend::WindowsWin32 => {
+        PlatformWindowBackend::LinuxWayland => None,
+        PlatformWindowBackend::WindowsWin32 => {
             #[cfg(target_os = "windows")]
             {
-                windows::query_pointer(window)
+                super::windows::pointer::query_pointer(window)
             }
             #[cfg(not(target_os = "windows"))]
             {
                 None
             }
         }
-        PlatformPointerBackend::Unavailable => {
+        PlatformWindowBackend::Unavailable => {
             #[cfg(target_os = "macos")]
             {
                 // AppKit can still query `[NSEvent mouseLocation]` against
                 // `NSScreen::mainScreen` when a frame window handle is not yet available.
-                macos::query_pointer(window)
+                super::macos::pointer::query_pointer(window)
             }
             #[cfg(target_os = "linux")]
             {
                 // Only reuse an already-established X11 tracker; never speculatively
                 // connect to `$DISPLAY` when Wayland might be active.
-                x11::query_pointer_if_connected(monitor_tracker)
+                super::linux::x11_pointer::query_pointer_if_connected(monitor_tracker)
             }
             #[cfg(target_os = "windows")]
             {
-                windows::query_pointer(window)
+                super::windows::pointer::query_pointer(window)
             }
             #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
@@ -164,19 +128,19 @@ pub(in crate::render_thread) fn query_mouse_absolute_pixel_position(
 }
 
 /// Warp the live OS pointer to `pos` in Emacs display-global coordinates.
-pub(in crate::render_thread) fn set_mouse_absolute_pixel_position(
+pub(crate) fn set_mouse_absolute_pixel_position(
     window: Option<&dyn Window>,
     pos: AbsolutePointerPoint,
-    monitor_tracker: &mut super::lifecycle::PlatformMonitorTracker,
+    monitor_tracker: &mut PlatformMonitorTracker,
 ) -> PointerWarpOutcome {
     #[cfg(not(target_os = "linux"))]
     let _ = monitor_tracker;
     let backend = backend_for_window(window);
     match backend {
-        PlatformPointerBackend::MacOsAppKit => {
+        PlatformWindowBackend::MacOsAppKit => {
             #[cfg(target_os = "macos")]
             {
-                macos::warp_pointer(window, pos)
+                super::macos::pointer::warp_pointer(window, pos)
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -184,10 +148,10 @@ pub(in crate::render_thread) fn set_mouse_absolute_pixel_position(
                 PointerWarpOutcome::Unsupported
             }
         }
-        PlatformPointerBackend::LinuxX11 { screen } => {
+        PlatformWindowBackend::LinuxX11 { screen } => {
             #[cfg(target_os = "linux")]
             {
-                x11::warp_pointer(monitor_tracker, screen, pos)
+                super::linux::x11_pointer::warp_pointer(monitor_tracker, screen, pos)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -195,11 +159,11 @@ pub(in crate::render_thread) fn set_mouse_absolute_pixel_position(
                 PointerWarpOutcome::Unsupported
             }
         }
-        PlatformPointerBackend::LinuxWayland => PointerWarpOutcome::Unsupported,
-        PlatformPointerBackend::WindowsWin32 => {
+        PlatformWindowBackend::LinuxWayland => PointerWarpOutcome::Unsupported,
+        PlatformWindowBackend::WindowsWin32 => {
             #[cfg(target_os = "windows")]
             {
-                windows::warp_pointer(window, pos)
+                super::windows::pointer::warp_pointer(window, pos)
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -207,18 +171,18 @@ pub(in crate::render_thread) fn set_mouse_absolute_pixel_position(
                 PointerWarpOutcome::Unsupported
             }
         }
-        PlatformPointerBackend::Unavailable => {
+        PlatformWindowBackend::Unavailable => {
             #[cfg(target_os = "macos")]
             {
-                macos::warp_pointer(window, pos)
+                super::macos::pointer::warp_pointer(window, pos)
             }
             #[cfg(target_os = "linux")]
             {
-                x11::warp_pointer_if_connected(monitor_tracker, pos)
+                super::linux::x11_pointer::warp_pointer_if_connected(monitor_tracker, pos)
             }
             #[cfg(target_os = "windows")]
             {
-                windows::warp_pointer(window, pos)
+                super::windows::pointer::warp_pointer(window, pos)
             }
             #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
@@ -242,37 +206,37 @@ mod tests {
     fn classify_display_handle_distinguishes_all_gui_backends() {
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::AppKit(AppKitDisplayHandle::new()))),
-            PlatformPointerBackend::MacOsAppKit
+            PlatformWindowBackend::MacOsAppKit
         );
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::Xlib(XlibDisplayHandle::new(
                 None, 0
             )))),
-            PlatformPointerBackend::LinuxX11 { screen: Some(0) }
+            PlatformWindowBackend::LinuxX11 { screen: Some(0) }
         );
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::Xlib(XlibDisplayHandle::new(
                 None, -1
             )))),
-            PlatformPointerBackend::LinuxX11 { screen: None }
+            PlatformWindowBackend::LinuxX11 { screen: None }
         );
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::Xcb(XcbDisplayHandle::new(None, 2)))),
-            PlatformPointerBackend::LinuxX11 { screen: Some(2) }
+            PlatformWindowBackend::LinuxX11 { screen: Some(2) }
         );
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
                 NonNull::dangling()
             )))),
-            PlatformPointerBackend::LinuxWayland
+            PlatformWindowBackend::LinuxWayland
         );
         assert_eq!(
             classify_display_handle(Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new()))),
-            PlatformPointerBackend::WindowsWin32
+            PlatformWindowBackend::WindowsWin32
         );
         assert_eq!(
             classify_display_handle(None),
-            PlatformPointerBackend::Unavailable
+            PlatformWindowBackend::Unavailable
         );
     }
 

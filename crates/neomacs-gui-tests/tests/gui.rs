@@ -148,12 +148,18 @@ mod frame_minibuffer_parameter_gui_oracle;
 mod gui_synchronous_bar_resize_oracle;
 #[path = "gui_window_resize_remainder_oracle.rs"]
 mod gui_window_resize_remainder_oracle;
+#[path = "macos_applescript_oracle.rs"]
+mod macos_applescript_oracle;
 #[path = "macos_daemon_gui_oracle.rs"]
 mod macos_daemon_gui_oracle;
 #[path = "macos_delete_keys_oracle.rs"]
 mod macos_delete_keys_oracle;
+#[path = "macos_dock_oracle.rs"]
+mod macos_dock_oracle;
 #[path = "macos_frame_geometry_oracle.rs"]
 mod macos_frame_geometry_oracle;
+#[path = "macos_frame_stacking_oracle.rs"]
+mod macos_frame_stacking_oracle;
 #[path = "macos_move_frame_functions_oracle.rs"]
 mod macos_move_frame_functions_oracle;
 #[path = "macos_ns_appearance_titlebar.rs"]
@@ -162,6 +168,10 @@ mod macos_ns_appearance_titlebar;
 mod monitor_workarea_x11_gui_oracle;
 #[path = "scroll_paging_914_gui_oracle.rs"]
 mod scroll_paging_914_gui_oracle;
+#[path = "windows_frame_stacking_gui_oracle.rs"]
+mod windows_frame_stacking_gui_oracle;
+#[path = "x11_frame_stacking_gui_oracle.rs"]
+mod x11_frame_stacking_gui_oracle;
 
 #[path = "vertical_motion_pixel_goal_985.rs"]
 mod vertical_motion_pixel_goal_985;

@@ -32,7 +32,7 @@ fn physical_sizes_from_x11_meta(meta: X11MonitorMetadata) -> PhysicalMonitorSize
 /// throwaway Wayland/X11 connections on every `about_to_wait` wakeup and
 /// prevents repeatedly retrying an unavailable backend.
 #[derive(Default)]
-pub(in crate::render_thread) enum PlatformMonitorTracker {
+pub(crate) enum PlatformMonitorTracker {
     #[default]
     Uninitialized,
     Wayland(WaylandMonitorTracker),
@@ -67,9 +67,7 @@ impl PlatformMonitorTracker {
 
     /// Return the persistent X11 tracker when the caller has verified that the
     /// live winit window is on X11 (never called for Wayland windows).
-    pub(in crate::render_thread) fn x11_tracker_for_x11_window(
-        &mut self,
-    ) -> Option<&X11MonitorTracker> {
+    pub(crate) fn x11_tracker_for_x11_window(&mut self) -> Option<&X11MonitorTracker> {
         if matches!(self, Self::Uninitialized) {
             *self = X11MonitorTracker::connect(None)
                 .map_or(Self::Unavailable, |t| Self::X11(Box::new(t)));
@@ -81,15 +79,39 @@ impl PlatformMonitorTracker {
     }
 
     /// Return the persistent X11 tracker only if an X11 session is already active.
-    pub(in crate::render_thread) fn existing_x11_tracker(&self) -> Option<&X11MonitorTracker> {
+    pub(crate) fn existing_x11_tracker(&self) -> Option<&X11MonitorTracker> {
         match self {
             Self::X11(tracker) => Some(tracker),
             Self::Wayland(_) | Self::Uninitialized | Self::Unavailable => None,
         }
     }
 
+    /// Ring the bell of the display server that shows `window`.
+    pub(crate) fn ring_system_bell(&mut self, window: Option<&dyn winit::window::Window>) {
+        use crate::platform::{PlatformWindowBackend, backend_for_window};
+
+        match backend_for_window(window) {
+            PlatformWindowBackend::LinuxX11 { .. } => {
+                let window = window
+                    .and_then(crate::native_window_id::x11_window_ids)
+                    .and_then(|(window, _)| u32::try_from(window).ok());
+                if let (Some(window), Some(x11)) = (window, self.x11_tracker_for_x11_window()) {
+                    x11.ring_bell(window);
+                }
+            }
+            PlatformWindowBackend::LinuxWayland => {
+                if let Self::Wayland(tracker) = self {
+                    tracker.ring_bell();
+                }
+            }
+            PlatformWindowBackend::MacOsAppKit
+            | PlatformWindowBackend::WindowsWin32
+            | PlatformWindowBackend::Unavailable => {}
+        }
+    }
+
     #[cfg(test)]
-    pub(in crate::render_thread) fn from_x11(tracker: X11MonitorTracker) -> Self {
+    pub(crate) fn from_x11(tracker: X11MonitorTracker) -> Self {
         Self::X11(Box::new(tracker))
     }
 }

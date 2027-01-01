@@ -5,7 +5,6 @@
 //! - `CompletionTable` — what can be completed against (list, function, file names, etc.)
 //! - `CompletionStyle` — matching strategy (prefix, substring, flex, basic)
 //! - Builtin functions for Elisp: `read-from-minibuffer`, `completing-read`, `y-or-n-p`, etc.
-use neovm_value::intern::intern;
 
 use crate::emacs_core::error::LispCondition;
 use crate::emacs_core::error::{expect_args, expect_args_range, expect_max_args, expect_min_args};
@@ -16,9 +15,10 @@ use crate::emacs_core::eval::data::minibuffer_entry::{
 #[cfg(test)]
 pub(crate) use crate::emacs_core::eval::data::minibuffer_entry::{
     builtin_all_completions, builtin_test_completion, builtin_try_completion,
+    completion_regexp_lisp_list,
 };
 pub(crate) use crate::emacs_core::eval::data::minibuffer_entry::{
-    completion_ignore_case, completion_regexp_lisp_list, lisp_string_matches_completion_regexps,
+    completion_ignore_case, lisp_string_matches_completion_regexps,
 };
 use crate::emacs_core::keyboard::CommandLoopHost;
 
@@ -36,7 +36,7 @@ pub use window_state::set_initial_minibuffer_mode;
 pub(crate) use window_state::*;
 
 use super::error::{EvalResult, Flow, signal};
-use super::intern::resolve_sym;
+use super::intern::{intern, resolve_sym};
 use super::reader::KeyboardInputRuntime;
 use super::textprop::{StickinessProperty, merged_face_segments};
 use super::value::{Value, ValueKind, VecLikeType};
@@ -323,15 +323,6 @@ fn execute_read_buffer_plan(
     eval.unbind_to_with_result(specpdl_count, result)
 }
 
-pub(crate) fn finish_read_buffer_in_vm_runtime(
-    eval: &mut super::eval::Context,
-    args: &[Value],
-) -> EvalResult {
-    execute_read_buffer_plan(eval, args, |eval, completing_args| {
-        finish_completing_read_in_vm_runtime(eval, completing_args)
-    })
-}
-
 pub(crate) fn builtin_read_buffer_in_runtime(
     runtime: &impl KeyboardInputRuntime,
     args: &[Value],
@@ -383,66 +374,63 @@ pub(crate) fn read_buffer_completing_args(
     ])
 }
 
-/// `(read-command PROMPT &optional DEFAULT)`
-///
-/// Read the name of a command with completion.
-pub(crate) fn builtin_read_command(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    expect_min_args("read-command", args, 1)?;
-    expect_max_args("read-command", args, 2)?;
-    let default = args.get(1).copied().unwrap_or(Value::NIL);
-    let name = read_symbol_name(eval, args[0], "commandp", Value::NIL, default)?;
-    Ok(intern_symbol_reader_result(name))
+/// Which symbols a symbol reader completes over, and the history it uses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SymbolReader {
+    /// GNU `Fread_command` (src/minibuf.c:1451-1472).
+    Command,
+    /// GNU `Fread_variable` (src/minibuf.c:1485-1509).
+    Variable,
 }
 
-/// Read the name of a symbol that satisfies PREDICATE, with completion.
-pub(crate) fn read_symbol_name(
-    eval: &mut super::eval::Context,
-    prompt: Value,
-    predicate: &'static str,
-    history: Value,
-    default: Value,
-) -> EvalResult {
-    let _prompt = expect_lisp_string(&prompt)?;
-    let default = match default.kind() {
-        ValueKind::Symbol(id) => Value::string(resolve_sym(id)),
-        _ => default,
-    };
-    let obarray = eval.visible_variable_value_or_nil("obarray");
-    builtin_completing_read(
-        eval,
-        &[
-            prompt,
-            obarray,
-            Value::symbol(predicate),
-            Value::T,
-            Value::NIL,
-            history,
-            default,
-        ],
-    )
-}
-
-pub(crate) fn intern_symbol_reader_result(result: Value) -> Value {
-    if let Some(name) = result.as_lisp_string() {
-        // read-symbol results are interned symbol names (ASCII / decoded text);
-        // decode lossily and reuse Value::symbol's nil/t/keyword canonicalization.
-        return Value::from_sym_id(intern(
-            (crate::emacs_core::emacs_char::to_utf8_lossy(name.as_bytes())).as_ref(),
-        ));
+impl SymbolReader {
+    /// `(completing-read PROMPT obarray PREDICATE t nil HISTORY DEFAULT nil)`,
+    /// interned.  A symbol DEFAULT stands for its name; any other DEFAULT,
+    /// a list included, is `completing-read`'s own.
+    fn read(self, eval: &mut super::eval::Context, prompt: Value, default: Value) -> EvalResult {
+        let (predicate, history) = match self {
+            Self::Command => ("commandp", Value::NIL),
+            Self::Variable => (
+                "custom-variable-p",
+                Value::symbol("custom-variable-history"),
+            ),
+        };
+        let default = if !default.is_nil() && default.is_symbol(eval.symbol_mode()) {
+            neovm_eval::emacs_core::builtins::misc_pure::builtin_symbol_name_1(eval, default)?
+        } else {
+            default
+        };
+        let obarray = eval.visible_variable_value_or_nil("obarray");
+        let name = builtin_completing_read(
+            eval,
+            &[
+                prompt,
+                obarray,
+                Value::symbol(predicate),
+                Value::T,
+                Value::NIL,
+                history,
+                default,
+                Value::NIL,
+            ],
+        )?;
+        if name.is_nil() {
+            return Ok(name);
+        }
+        neovm_eval::emacs_core::builtins::symbols::builtin_intern_slice(eval, &[name])
     }
-    result
+}
+
+/// `(read-command PROMPT &optional DEFAULT)`
+pub(crate) fn builtin_read_command(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
+    expect_args_range("read-command", args, 1, 2)?;
+    SymbolReader::Command.read(eval, args[0], args.get(1).copied().unwrap_or(Value::NIL))
 }
 
 /// `(read-variable PROMPT &optional DEFAULT)`
-///
-/// Read the name of a user option with completion.
 pub(crate) fn builtin_read_variable(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    expect_min_args("read-variable", args, 1)?;
-    expect_max_args("read-variable", args, 2)?;
-    let default = args.get(1).copied().unwrap_or(Value::NIL);
-    let history = Value::symbol("custom-variable-history");
-    let name = read_symbol_name(eval, args[0], "custom-variable-p", history, default)?;
-    Ok(intern_symbol_reader_result(name))
+    expect_args_range("read-variable", args, 1, 2)?;
+    SymbolReader::Variable.read(eval, args[0], args.get(1).copied().unwrap_or(Value::NIL))
 }
 
 /// `(minibuffer-prompt)` — returns the current minibuffer prompt or nil.

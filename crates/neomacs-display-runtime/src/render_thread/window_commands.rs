@@ -258,6 +258,13 @@ impl RenderApp {
             WindowCommand::NsShowPanel { panel } => {
                 apply_ns_show_panel(panel);
             }
+            #[cfg(target_os = "macos")]
+            WindowCommand::NsDock(request) => self.macos_dock.apply(request),
+            #[cfg(target_os = "macos")]
+            WindowCommand::NsRunAppleScript { source, reply } => {
+                crate::platform::macos::applescript::serve(&source, &reply);
+            }
+            WindowCommand::FrameStacking(request) => self.frame_stacking.push(request),
             WindowCommand::QueryMouseAbsolutePixelPosition { frame, reply } => {
                 let window = self
                     .frame_windows
@@ -265,7 +272,7 @@ impl RenderApp {
                     .or_else(|| self.frame_windows.primary_window())
                     .and_then(|ws| ws.window())
                     .map(|w| w.as_ref());
-                let pos = super::platform_pointer::query_mouse_absolute_pixel_position(
+                let pos = crate::platform::pointer::query_mouse_absolute_pixel_position(
                     window,
                     &mut self.monitor_tracker,
                 )
@@ -279,9 +286,9 @@ impl RenderApp {
                     .or_else(|| self.frame_windows.primary_window())
                     .and_then(|ws| ws.window())
                     .map(|w| w.as_ref());
-                let outcome = super::platform_pointer::set_mouse_absolute_pixel_position(
+                let outcome = crate::platform::pointer::set_mouse_absolute_pixel_position(
                     window,
-                    super::platform_pointer::AbsolutePointerPoint { x, y },
+                    crate::platform::pointer::AbsolutePointerPoint { x, y },
                     &mut self.monitor_tracker,
                 );
                 let _ = reply.send(outcome.succeeded());
@@ -429,6 +436,27 @@ impl RenderApp {
                     window.request_user_attention(attention);
                 }
             }
+            WindowCommand::RingBell { frame, style } => {
+                let window = self
+                    .frame_windows
+                    .get(frame.raw_id())
+                    .or_else(|| self.frame_windows.primary_window())
+                    .and_then(|state| state.window())
+                    .map(|window| window.as_ref());
+                let flash = self.bell.ring(style, window, &mut self.monitor_tracker);
+                let window_state = if self.frame_windows.get(frame.raw_id()).is_some() {
+                    self.frame_windows.get_mut(frame.raw_id())
+                } else {
+                    self.frame_windows.primary_window_mut()
+                };
+                if let Some(window_state) = window_state {
+                    window_state.render.show_bell(
+                        flash,
+                        &self.effects,
+                        neomacs_display_protocol::frame_time::observe_platform_now(),
+                    );
+                }
+            }
             WindowCommand::FocusWindow { target, activation } => {
                 match self.frame_windows.focus(target, activation) {
                     super::frame_windows::FocusWindowOutcome::Unknown => {
@@ -509,10 +537,25 @@ impl RenderApp {
                         .send_input(InputEvent::PresentationRetired { presentation });
                 }
                 if self.frame_windows.is_primary_frame_id(emacs_frame_id) {
-                    self.frame_windows.take_primary_window();
-                    self.frame_windows.clear_primary_mapping();
-                    #[cfg(target_os = "macos")]
-                    self.frame_windows.hide_application_without_windows();
+                    if self.frame_stacking.references_frame(emacs_frame_id) {
+                        // A queued restack names this primary frame (possibly
+                        // against a secondary window whose creation is still
+                        // pending). Defer removal to `process_destroys`, which
+                        // runs after `process_creates` and `frame_stacking.drain`.
+                        self.frame_windows.request_destroy(emacs_frame_id);
+                    } else {
+                        self.frame_windows.take_primary_window();
+                        self.frame_windows.clear_primary_mapping();
+                        #[cfg(target_os = "macos")]
+                        self.frame_windows.hide_application_without_windows();
+                    }
+                } else if self.frame_stacking.references_frame(emacs_frame_id) {
+                    // An earlier restack in the same batch references this
+                    // frame; keep its pending creation so `process_creates`
+                    // materializes it before `frame_stacking.drain` runs and
+                    // `process_destroys` tears it down.
+                    self.frame_windows
+                        .request_destroy_preserving_create(emacs_frame_id);
                 } else {
                     self.frame_windows.request_destroy(emacs_frame_id);
                 }

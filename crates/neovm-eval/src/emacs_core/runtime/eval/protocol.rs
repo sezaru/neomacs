@@ -693,6 +693,36 @@ pub trait DisplayHost {
         None
     }
 
+    /// Change the application's Dock icon.
+    #[cfg(target_os = "macos")]
+    fn ns_dock(&mut self, _request: neomacs_display_protocol::NsDockRequest) {}
+
+    /// Run an AppleScript and wait for its result.
+    #[cfg(target_os = "macos")]
+    fn ns_run_applescript(
+        &mut self,
+        _source: &str,
+    ) -> Result<neomacs_display_protocol::NsAppleScriptValue, String> {
+        Err(neomacs_display_protocol::NS_APPLESCRIPT_ERROR.to_owned())
+    }
+
+    /// Top-level frames in stacking order, topmost first. Frames whose
+    /// windows are not on screen come last. Returns `Ok(None)` when the active
+    /// platform backend does not expose global top-level Z-order (e.g.
+    /// Wayland).
+    fn frame_stacking_order(&mut self) -> Result<Option<Vec<FrameId>>, String> {
+        Ok(Some(Vec::new()))
+    }
+
+    /// Put FRAME's window directly above or below SIBLING's.
+    fn restack_frame(
+        &mut self,
+        _frame: FrameId,
+        _sibling: FrameId,
+        _above: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     /// Query the live OS pointer position in Emacs display coordinates relative
     /// to `frame_id`'s display/screen (`(0, 0)` at top-left), matching GNU
     /// `ns-mouse-absolute-pixel-position` (`src/nsfns.m:3726-3743`).
@@ -958,6 +988,14 @@ pub trait DisplayHost {
         &mut self,
         _frame_id: FrameId,
         _visible: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Ring the bell for the top-level frame `FRAME` (GNU `ring_bell_hook`).
+    fn ring_gui_bell(
+        &mut self,
+        _frame_id: FrameId,
+        _style: neomacs_display_protocol::bell::BellStyle,
     ) -> Result<(), String> {
         Ok(())
     }

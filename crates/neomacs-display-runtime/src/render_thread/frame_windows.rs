@@ -1332,7 +1332,7 @@ pub(crate) struct ChromeState {
 
 /// Transient overlay state for a frame window.
 pub(crate) struct OverlayState {
-    pub visual_bell_start: Option<neomacs_display_protocol::frame_time::EventTime>,
+    pub bell_flash: super::bell_flash::BellFlashState,
     pub(super) fps: FpsCounter,
     pub(super) typing_speed: TypingSpeedState,
     pub(super) idle_dim: IdleDimState,
@@ -1470,7 +1470,7 @@ pub(super) struct CreatedFrameWindow {
 pub(crate) struct GuiFrameWindowState {
     pub(super) lifecycle: FrameLifecycle,
     /// Logical mapping intent survives native-surface suspension/recreation.
-    pub(super) visibility: NativeWindowVisibility,
+    pub(crate) visibility: NativeWindowVisibility,
     /// A scale notification is not yet a size observation. Keep it out of
     /// committed render geometry until the corresponding native size is known.
     pub(super) pending_scale_factor: Option<f64>,
@@ -1671,7 +1671,7 @@ impl GuiFrameRenderState {
             pointer_damage_appearance_lookups: 0,
             deferred_pointer_retirements: Vec::new(),
             overlays: OverlayState {
-                visual_bell_start: None,
+                bell_flash: super::bell_flash::BellFlashState::default(),
                 fps: FpsCounter {
                     enabled: fps_enabled,
                     ..FpsCounter::default()
@@ -4779,6 +4779,16 @@ impl GuiFrameWindowManager {
         self.pending_destroys.push(emacs_frame_id);
     }
 
+    /// Schedule a window for destruction without canceling its queued creation.
+    ///
+    /// Used when an earlier operation in the same command batch (such as a
+    /// macOS `ns-frame-restack` naming this frame) must observe the window
+    /// between `process_creates` and `process_destroys`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn request_destroy_preserving_create(&mut self, emacs_frame_id: u64) {
+        self.pending_destroys.push(emacs_frame_id);
+    }
+
     pub fn destroy_pending(&self, emacs_frame_id: u64) -> bool {
         self.pending_destroys.contains(&emacs_frame_id)
     }
@@ -4803,7 +4813,9 @@ impl GuiFrameWindowManager {
         let refresh_views = !pending.is_empty();
         #[cfg(target_os = "macos")]
         if refresh_views {
-            super::macos_app_presence::apply(super::macos_app_presence::AppPresence::Visible);
+            crate::platform::macos::app_presence::apply(
+                crate::platform::macos::app_presence::AppPresence::Visible,
+            );
         }
         for req in pending {
             if self
@@ -5108,7 +5120,20 @@ impl GuiFrameWindowManager {
         let requested = !pending.is_empty();
         let mut destroyed = Vec::new();
         for frame_id in pending {
-            if let Some(state) = self.windows.remove(&FrameKey::Adopted(frame_id)) {
+            // If `process_creates` did not run this pass (for instance, while
+            // GPU device-loss recovery is pending), drop any preserved pending
+            // creation for this frame so a later recovery cannot materialize a
+            // window for an already-deleted frame.
+            self.pending_creates
+                .retain(|pending| pending.emacs_frame_id != frame_id);
+            if self.is_primary_frame_id(frame_id) {
+                let had_primary = self.take_primary_window().is_some();
+                self.clear_primary_mapping();
+                if had_primary {
+                    destroyed.push(frame_id);
+                    tracing::info!("Destroyed primary window for frame {}", frame_id);
+                }
+            } else if let Some(state) = self.windows.remove(&FrameKey::Adopted(frame_id)) {
                 if let Some(native) = state.lifecycle.native() {
                     self.winit_to_emacs.remove(&native.window.id());
                 }
@@ -5133,7 +5158,9 @@ impl GuiFrameWindowManager {
     pub(super) fn hide_application_without_windows(&self) {
         let has_window = self.windows.values().any(|state| state.window().is_some());
         if !has_window && self.pending_creates.is_empty() {
-            super::macos_app_presence::apply(super::macos_app_presence::AppPresence::Hidden);
+            crate::platform::macos::app_presence::apply(
+                crate::platform::macos::app_presence::AppPresence::Hidden,
+            );
         }
     }
 
@@ -5259,7 +5286,7 @@ impl GuiFrameWindowManager {
             .and_then(move |id| self.windows.get_mut(&FrameKey::Adopted(id)))
     }
 
-    pub(super) fn for_each_top_level_window(&self, mut f: impl FnMut(&GuiFrameWindowState)) {
+    pub(crate) fn for_each_top_level_window(&self, mut f: impl FnMut(&GuiFrameWindowState)) {
         for window_state in self.windows.values() {
             f(window_state);
         }

@@ -3176,13 +3176,6 @@ impl BufferDisplayReplacementStringSource<LispStringSourceCursor> {
         self.source.has_remaining_text()
     }
 
-    /// The text of the string itself.
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> Option<EmacsTextSlice<'_>> {
-        let frame = self.source.stack.frames.first()?;
-        Some(EmacsTextSlice::new(&frame.text, frame.storage))
-    }
-
     /// The properties of the string itself, before its text is consumed.
     pub(crate) fn string_properties(&self) -> Option<&StringPropertySnapshot> {
         self.source.stack.frames.first().map(|frame| &frame.props)

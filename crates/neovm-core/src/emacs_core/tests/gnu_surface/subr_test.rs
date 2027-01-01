@@ -346,6 +346,14 @@ const DECLARED_HERE_AND_NOT_BY_THE_REFERENCE_GNU: &[DeclaredHere] = &[
         why: WhyThisBuildDeclaresIt::PortOwnPrimitiveInThePortsOwnNamespace,
     },
     DeclaredHere {
+        name: "neomacs-frame-list-z-order",
+        why: WhyThisBuildDeclaresIt::PortOwnPrimitiveInThePortsOwnNamespace,
+    },
+    DeclaredHere {
+        name: "neomacs-frame-restack",
+        why: WhyThisBuildDeclaresIt::PortOwnPrimitiveInThePortsOwnNamespace,
+    },
+    DeclaredHere {
         name: "neomacs-frame-shader",
         why: WhyThisBuildDeclaresIt::PortOwnPrimitiveInThePortsOwnNamespace,
     },
@@ -851,15 +859,106 @@ const NEXTSTEP_DECLARED_HERE: &[DeclaredHere] = &[
                               a GNU/Linux build, where with_ns=no)",
         },
     },
+    DeclaredHere {
+        name: "ns-badge",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:3779",
+            gnu_defsubr: "src/nsfns.m:4275",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
+    DeclaredHere {
+        name: "ns-request-user-attention",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:3802",
+            gnu_defsubr: "src/nsfns.m:4276",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
+    DeclaredHere {
+        name: "ns-progress-indicator",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:3832",
+            gnu_defsubr: "src/nsfns.m:4277",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
+    DeclaredHere {
+        name: "ns-do-applescript",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:2454",
+            gnu_defsubr: "src/nsfns.m:4257",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
+    DeclaredHere {
+        name: "ns-frame-list-z-order",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:1626",
+            gnu_defsubr: "src/nsfns.m:4269",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
+    DeclaredHere {
+        name: "ns-frame-restack",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnObjectiveCBranch {
+            gnu_defun: "src/nsfns.m:1657",
+            gnu_defsubr: "src/nsfns.m:4270",
+            gnu_build_guard: "src/Makefile.in:480 puts nsfns.o in ns_OBJ, built only when \
+                              HAVE_NS (configure.ac:2773-2911 --with-ns; the reference GNU is \
+                              a GNU/Linux build, where with_ns=no)",
+        },
+    },
 ];
 #[cfg(not(target_os = "macos"))]
 const NEXTSTEP_DECLARED_HERE: &[DeclaredHere] = &[];
+
+#[cfg(windows)]
+const WINDOWS_DECLARED_HERE: &[DeclaredHere] = &[
+    DeclaredHere {
+        name: "set-message-beep",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnBranch {
+            gnu_defsubr: "src/w32fns.c:11968",
+            gnu_build_guard: "src/Makefile.in builds w32fns.o only under HAVE_NTGUI / WINDOWSNT; \
+                              the reference GNU is a GNU/Linux build",
+        },
+    },
+    DeclaredHere {
+        name: "w32-frame-list-z-order",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnBranch {
+            gnu_defsubr: "src/w32fns.c:11936",
+            gnu_build_guard: "src/Makefile.in builds w32fns.o only under HAVE_NTGUI / WINDOWSNT; \
+                              the reference GNU is a GNU/Linux build",
+        },
+    },
+    DeclaredHere {
+        name: "w32-frame-restack",
+        why: WhyThisBuildDeclaresIt::GnuDeclaresItInThisBuildsOwnBranch {
+            gnu_defsubr: "src/w32fns.c:11937",
+            gnu_build_guard: "src/Makefile.in builds w32fns.o only under HAVE_NTGUI / WINDOWSNT; \
+                              the reference GNU is a GNU/Linux build",
+        },
+    },
+];
+#[cfg(not(windows))]
+const WINDOWS_DECLARED_HERE: &[DeclaredHere] = &[];
 
 /// Every ledger row that applies to this build's platform.
 fn declared_here_rows() -> impl Iterator<Item = &'static DeclaredHere> {
     DECLARED_HERE_AND_NOT_BY_THE_REFERENCE_GNU
         .iter()
         .chain(NEXTSTEP_DECLARED_HERE)
+        .chain(WINDOWS_DECLARED_HERE)
 }
 
 /// Every name this port declares in its own namespace really is in its own

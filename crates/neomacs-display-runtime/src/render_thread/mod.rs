@@ -6,6 +6,7 @@ mod app_handler;
 #[cfg(any(target_os = "macos", test))]
 mod application_quit;
 mod asset_commands;
+mod bell_flash;
 mod bootstrap;
 mod callback_panics;
 pub(crate) mod child_frames;
@@ -27,9 +28,7 @@ mod input;
 #[cfg(test)]
 #[path = "tests/input_backpressure_test.rs"]
 mod input_backpressure_test;
-mod lifecycle;
-#[cfg(target_os = "macos")]
-mod macos_app_presence;
+pub(crate) mod lifecycle;
 #[cfg(target_os = "macos")]
 pub mod macos_main_thread;
 #[cfg(target_os = "macos")]
@@ -49,15 +48,16 @@ mod modifier_policy_cooking_test;
 mod modifier_sides;
 mod monitor_tracker;
 mod native_size_move;
-mod native_visibility;
+pub(crate) mod native_visibility;
 mod pinch_input;
-mod platform_pointer;
 mod pointer_events;
 pub(in crate::render_thread) mod render_pass;
 mod render_quality;
 mod scroll_input;
 mod startup;
 mod state;
+#[cfg(target_os = "windows")]
+pub(crate) use state::effective_window_scale_factor;
 mod surface_readback;
 mod terminal_commands;
 #[cfg(feature = "neo-term")]

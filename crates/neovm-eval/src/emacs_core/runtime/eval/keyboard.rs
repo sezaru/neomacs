@@ -4447,7 +4447,7 @@ impl crate::emacs_core::eval::Context {
             // record_menu_key (keyboard.c:3432-3447): record each tail
             // event now; the reread below does not record it again.
             self.record_input_event_history(event);
-            self.assign_by_id(LAST_INPUT_EVENT.id(), event);
+            self.accept_input_event(event);
             unread_events.push(if event.is_symbol(mode) || event.is_fixnum() {
                 Value::cons(event, Value::symbol("disabled"))
             } else {
@@ -7258,7 +7258,7 @@ impl crate::emacs_core::eval::Context {
                             KeySequenceKeyPublication::Publish,
                         );
                         self.record_input_event_history(selection);
-                        self.assign_by_id(LAST_INPUT_EVENT.id(), selection);
+                        self.accept_input_event(selection);
                         menu_event_in_sequence = true;
                         replay_current_sequence = true;
                     }
@@ -8809,29 +8809,6 @@ impl crate::emacs_core::eval::Context {
         }
     }
 
-    /// GNU `Fdiscard_input` (`src/keyboard.c`): the keys and buttons typed
-    /// ahead are dropped, and the keyboard macro being defined ends without
-    /// its last command.  Resizes, closed frames and selection requests stay
-    /// queued.
-    #[doc(hidden)]
-    pub fn discard_input(&mut self) -> Result<(), neovm_value::error::Flow> {
-        if self.defining_kbd_macro() {
-            self.cancel_kbd_macro_runtime_events();
-            self.end_kbd_macro_runtime()?;
-        }
-        self.set_runtime_binding_by_sym_id(WellKnown::UnreadCommandEvents.id(), Value::NIL)?;
-        self.stage_ready_host_input_events_nonblocking();
-        let typed = self
-            .command_loop
-            .keyboard
-            .pending_input_events
-            .extract_matching(|event| event.lockable_input().is_some());
-        for event in typed {
-            self.settle_input_delivery(event);
-        }
-        Ok(())
-    }
-
     /// Move any immediately ready transport events from the host channel into
     /// `pending_input_events` without servicing leading internal events or
     /// tearing down the terminal on EOF (EOF is handled only once
@@ -8841,6 +8818,30 @@ impl crate::emacs_core::eval::Context {
             while let Ok(event) = rx.try_recv() {
                 self.push_staged_host_input_event(event);
             }
+        }
+    }
+
+    /// GNU `Fdiscard_input` (`src/keyboard.c`): end the keyboard macro that is
+    /// being defined, without its last command, and forget pending input.
+    #[doc(hidden)]
+    pub fn discard_input(&mut self) {
+        if self.defining_kbd_macro() {
+            self.cancel_kbd_macro_runtime_events();
+            // It fails only when no macro is being defined.
+            let _ = self.end_kbd_macro_runtime();
+        }
+        self.assign_by_id(
+            neovm_value::intern::WellKnown::UnreadCommandEvents.id(),
+            Value::NIL,
+        );
+        self.stage_ready_host_input_events_nonblocking();
+        let typed = self
+            .command_loop
+            .keyboard
+            .pending_input_events
+            .discard_user_input();
+        for event in typed {
+            self.settle_input_delivery(event);
         }
     }
 
@@ -9576,7 +9577,7 @@ impl crate::emacs_core::eval::Context {
                     this.record_input_event(read_event.event);
                 }
                 InputHistoryRecording::AlreadyRecorded => {
-                    this.assign_by_id(LAST_INPUT_EVENT.id(), read_event.event);
+                    this.accept_input_event(read_event.event);
                 }
             }
             this.restore_vm_roots(roots);
@@ -9599,7 +9600,7 @@ impl crate::emacs_core::eval::Context {
         match input_history {
             InputHistoryRecording::AfterInputMethod => self.record_input_event(event),
             InputHistoryRecording::BeforeInputMethod | InputHistoryRecording::AlreadyRecorded => {
-                self.assign_by_id(LAST_INPUT_EVENT.id(), event);
+                self.accept_input_event(event);
             }
         }
     }
@@ -11511,9 +11512,16 @@ impl crate::emacs_core::eval::Context {
         self.command_loop.idle_clock.resume();
     }
 
+    /// GNU `read_char`'s last step for every event it accepts:
+    /// `last_input_event = c; num_input_events++` (src/keyboard.c:3385-3386).
+    pub(crate) fn accept_input_event(&mut self, event: Value) {
+        self.assign_by_id(LAST_INPUT_EVENT.id(), event);
+        *self.num_input_events += 1;
+    }
+
     #[doc(hidden)]
     pub fn record_input_event(&mut self, event: Value) {
-        self.assign_by_id(LAST_INPUT_EVENT.id(), event);
+        self.accept_input_event(event);
         self.record_input_event_history(event);
     }
 

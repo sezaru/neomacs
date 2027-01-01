@@ -3310,9 +3310,14 @@ fn composition_font_pass_answers_like_the_unmemoized_lookup_across_invalidation(
         ..Default::default()
     }));
 
+    let window = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame")
+        .selected_window;
     let unmemoized = composition_font_or_frame_at(&mut eval, 4, Value::NIL, None)
         .expect("GUI frame must resolve a font object");
-    let mut pass = composition_font_pass(None);
+    let mut pass = composition_font_pass(window);
     for _ in 0..4 {
         assert_eq!(
             eval.composition_font_or_frame_at(Some(&mut pass), 4, Value::NIL, None),
@@ -3328,7 +3333,7 @@ fn composition_font_pass_answers_like_the_unmemoized_lookup_across_invalidation(
         Some(unmemoized),
         "an invalidated pass must rebuild and answer like the unmemoized lookup"
     );
-    let mut other = composition_font_pass(None);
+    let mut other = composition_font_pass(window);
     assert_eq!(
         eval.composition_font_or_frame_at(Some(&mut other), 4, Value::NIL, None),
         Some(unmemoized),
@@ -5136,6 +5141,321 @@ fn font_get_combining_capability_matches_gnu_driver_contract() {
         Value::NIL,
         "font-specs must not synthesize :combining-capability"
     );
+}
+
+#[test]
+fn coretext_opened_fonts_omit_otf_capability_like_gnu_mac_ct() {
+    use neomacs_display_protocol::font::{FontBackendKind, ResolvedFontIdentity};
+    use neovm_value::tagged::header::{FontObjectData, FontObjectMetrics};
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+
+    crate::test_utils::init_test_tracing();
+    let capability = arab_capability();
+    let make_opened = |backend: FontBackendKind| {
+        let fields = vec![
+            Value::keyword("font-object"),
+            Value::keyword("family"),
+            Value::symbol("TestFamily"),
+            Value::keyword("name"),
+            Value::string("-Test-TestFamily-regular-normal-normal-*-14-*-*-*-p-0-iso10646-1"),
+            Value::keyword("full-name"),
+            Value::string("TestFamily:pixelsize=14"),
+            Value::keyword("file"),
+            Value::string("/tmp/test-otf-capability.ttf"),
+            Value::keyword("size"),
+            Value::fixnum(14),
+        ];
+        let identity = ResolvedFontIdentity::from_platform_file_with_variations(
+            backend,
+            "/tmp/test-otf-capability.ttf",
+            0,
+            None,
+            Vec::new(),
+        );
+        Value::make_font(FontObjectData::new(
+            fields.into(),
+            FontObjectMetrics {
+                pixel_size: 14,
+                height: 16,
+                max_width: 8,
+                ascent: 12,
+                descent: 4,
+                space_width: 8,
+                average_width: 8,
+            },
+            NonZeroU32::new(14).unwrap(),
+            Some(Arc::new(capability.clone())),
+            identity,
+        ))
+    };
+
+    // GNU `src/macfont.m:1773-1790` + `src/font.c:2528, 4258-4264, 5330, 5688`:
+    // `macfont_driver.otf_capability == NULL`, so macOS (`CoreText`) opened
+    // fonts return `(nil . nil)` for `(font-get font :otf)`, `nil` for
+    // `font-info` slot 13 and `query-font` slot 8, and `nil` for `font-match-p`
+    // on `:otf` specs.
+    let coretext_font = make_opened(FontBackendKind::CoreText);
+    assert_eq!(
+        font_get(&[coretext_font, Value::keyword("otf")]).unwrap(),
+        Value::cons(Value::NIL, Value::NIL),
+        "macOS CoreText opened font must return (nil . nil) for (font-get font :otf)"
+    );
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    let _fid = ensure_selected_gui_frame(&mut eval);
+    let ct_info = font_info(&mut eval, &[coretext_font]).unwrap();
+    let ct_info_vec = ct_info.as_vector_data().expect("font-info vector");
+    assert_eq!(
+        ct_info_vec.at(13),
+        Value::NIL,
+        "macOS CoreText font-info slot 13 must be nil"
+    );
+    let ct_query = query_font(&mut eval, &[coretext_font]).unwrap();
+    let ct_query_vec = ct_query.as_vector_data().expect("query-font vector");
+    assert_eq!(
+        ct_query_vec.at(8),
+        Value::NIL,
+        "macOS CoreText query-font slot 8 must be nil"
+    );
+    let arab_spec = font_spec(&[
+        Value::keyword("otf"),
+        Value::list(vec![
+            Value::symbol("arab"),
+            Value::NIL,
+            Value::list(vec![Value::symbol("init")]),
+        ]),
+    ])
+    .unwrap();
+    assert_eq!(
+        font_match_p(&mut eval, &[arab_spec, coretext_font]).unwrap(),
+        Value::NIL,
+        "macOS CoreText opened font must return nil for (font-match-p :otf font)"
+    );
+
+    // Linux (`Fontconfig`) and Windows (`DirectWrite`) continue to expose OTF.
+    for backend in [FontBackendKind::Fontconfig, FontBackendKind::DirectWrite] {
+        let font = make_opened(backend);
+        let expected_pair = otf_capability_to_lisp(&capability).cons_cdr();
+        assert_eq!(
+            font_get(&[font, Value::keyword("otf")]).unwrap(),
+            expected_pair,
+            "{backend:?} must expose (font-get font :otf)"
+        );
+        assert_eq!(
+            font_match_p(&mut eval, &[arab_spec, font]).unwrap(),
+            Value::T,
+            "{backend:?} must match satisfied :otf spec"
+        );
+    }
+}
+
+#[test]
+fn font_put_allows_extra_properties_on_font_object_and_entity() {
+    use neomacs_display_protocol::font::{FontBackendKind, ResolvedFontIdentity};
+    use neovm_value::tagged::header::{FontObjectData, FontObjectMetrics};
+    use std::num::NonZeroU32;
+
+    crate::test_utils::init_test_tracing();
+    let fields = vec![
+        Value::keyword("font-object"),
+        Value::keyword("family"),
+        Value::symbol("TestFamily"),
+        Value::keyword("name"),
+        Value::string("-Test-TestFamily-regular-normal-normal-*-14-*-*-*-p-0-iso10646-1"),
+        Value::keyword("full-name"),
+        Value::string("TestFamily:pixelsize=14"),
+        Value::keyword("file"),
+        Value::string("/tmp/test-extra.ttf"),
+        Value::keyword("size"),
+        Value::fixnum(14),
+    ];
+    let identity = ResolvedFontIdentity::from_platform_file_with_variations(
+        FontBackendKind::Fontconfig,
+        "/tmp/test-extra.ttf",
+        0,
+        None,
+        Vec::new(),
+    );
+    let font_obj = Value::make_font(FontObjectData::new(
+        fields.into(),
+        FontObjectMetrics {
+            pixel_size: 14,
+            height: 16,
+            max_width: 8,
+            ascent: 12,
+            descent: 4,
+            space_width: 8,
+            average_width: 8,
+        },
+        NonZeroU32::new(14).unwrap(),
+        None,
+        identity,
+    ));
+
+    // GNU `src/font.c:4358-4392` + `lisp/language/hebrew.el:138`:
+    // non-spec properties (such as `'hebrew-precomposed`, `:my-custom`,
+    // `:file`, `:combining-capability`) may be stored on font-objects and
+    // font-entities via `font-put` and read back via `font-get`.
+    let precomposed = Value::cons(Value::T, Value::cons(Value::fixnum(1), Value::fixnum(2)));
+    assert_eq!(
+        font_put(&[font_obj, Value::symbol("hebrew-precomposed"), precomposed]).unwrap(),
+        precomposed,
+        "font-put on font-object must store and return custom extra property"
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::symbol("hebrew-precomposed")]).unwrap(),
+        precomposed,
+        "font-get on font-object must return custom extra property stored by font-put"
+    );
+    assert_eq!(
+        font_put(&[
+            font_obj,
+            Value::symbol("hebrew-precomposed"),
+            Value::symbol("updated")
+        ])
+        .unwrap(),
+        Value::symbol("updated"),
+        "font-put must overwrite existing custom extra property in place"
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::symbol("hebrew-precomposed")]).unwrap(),
+        Value::symbol("updated")
+    );
+    assert_eq!(
+        font_put(&[font_obj, Value::keyword("my-custom"), Value::fixnum(42)]).unwrap(),
+        Value::fixnum(42)
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::keyword("my-custom")]).unwrap(),
+        Value::fixnum(42)
+    );
+
+    // GNU `Ffont_get` (`src/font.c:4253-4254`) consults `FONT_EXTRA_INDEX`
+    // before falling back to object-only slots or dynamic driver hooks,
+    // including when the stored value is `nil`.
+    assert_eq!(
+        font_get(&[font_obj, Value::keyword("file")]).unwrap(),
+        Value::NIL
+    );
+    assert_eq!(
+        font_put(&[
+            font_obj,
+            Value::keyword("file"),
+            Value::string("custom-file")
+        ])
+        .unwrap(),
+        Value::string("custom-file")
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::keyword("file")]).unwrap(),
+        Value::string("custom-file")
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::keyword("combining-capability")]).unwrap(),
+        Value::T
+    );
+    assert_eq!(
+        font_put(&[font_obj, Value::keyword("combining-capability"), Value::NIL]).unwrap(),
+        Value::NIL
+    );
+    assert_eq!(
+        font_get(&[font_obj, Value::keyword("combining-capability")]).unwrap(),
+        Value::NIL,
+        "explicit nil stored in extra alist must shadow dynamic driver hook"
+    );
+
+    // Built-in font-spec properties must still signal wrong-type-argument font-spec
+    // on font-objects and font-entities (GNU `src/font.c:4374-4386`).
+    let entity = Value::vector(vec![
+        Value::keyword(FONT_ENTITY_TAG),
+        Value::keyword("family"),
+        Value::symbol("TestFamily"),
+    ]);
+    assert_eq!(
+        font_put(&[entity, Value::symbol("my-prop"), Value::fixnum(99)]).unwrap(),
+        Value::fixnum(99),
+        "font-put on font-entity must allow custom extra properties"
+    );
+    assert_eq!(
+        font_get(&[entity, Value::symbol("my-prop")]).unwrap(),
+        Value::fixnum(99)
+    );
+    assert_eq!(
+        font_get(&[entity, Value::keyword("my-prop")]).unwrap(),
+        Value::NIL,
+        "plain symbol extra 'my-prop must not alias keyword :my-prop"
+    );
+    assert_eq!(
+        font_put(&[entity, Value::symbol("family"), Value::fixnum(7)]).unwrap(),
+        Value::fixnum(7),
+        "plain symbol 'family is not :family and must store verbatim without spec validation"
+    );
+    assert_eq!(
+        font_get(&[entity, Value::symbol("family")]).unwrap(),
+        Value::fixnum(7)
+    );
+    assert_eq!(
+        font_get(&[entity, Value::keyword("family")]).unwrap(),
+        Value::symbol("TestFamily"),
+        "plain symbol 'family on font-entity must not alias :family"
+    );
+
+    // Plain-symbol extra `'family` on an empty font-spec must stay distinct
+    // from built-in keyword `:family` in both directions.
+    let empty_spec = font_spec(&[]).unwrap();
+    assert_eq!(
+        font_put(&[empty_spec, Value::symbol("family"), Value::fixnum(7)]).unwrap(),
+        Value::fixnum(7)
+    );
+    assert_eq!(
+        font_get(&[empty_spec, Value::symbol("family")]).unwrap(),
+        Value::fixnum(7)
+    );
+    assert_eq!(
+        font_get(&[empty_spec, Value::keyword("family")]).unwrap(),
+        Value::NIL,
+        "plain symbol 'family on font-spec must not leak into (font-get spec :family)"
+    );
+
+    for reserved in [
+        "type", "foundry", "family", "adstyle", "registry", "weight", "slant", "width", "size",
+        "dpi", "spacing", "avgwidth", "name", "script", "lang", "otf",
+    ] {
+        for target in [font_obj, entity] {
+            let err = font_put(&[target, Value::keyword(reserved), Value::NIL])
+                .expect_err("reserved font-spec property must reject non-font-spec targets");
+            let neovm_value::error::FlowRef::Signal(sig) = err.kind() else {
+                panic!("expected wrong-type-argument font-spec, got {err:?}");
+            };
+            assert_eq!(sig.symbol, intern("wrong-type-argument"));
+            assert_eq!(sig.data.first(), Some(&Value::symbol("font-spec")));
+        }
+    }
+
+    // Non-font targets check property kind first: reserved -> font-spec, custom -> font.
+    let err_custom = font_put(&[
+        Value::symbol("not-a-font"),
+        Value::symbol("my-prop"),
+        Value::fixnum(1),
+    ])
+    .expect_err("non-font must fail with wrong-type-argument font for custom prop");
+    let neovm_value::error::FlowRef::Signal(sig) = err_custom.kind() else {
+        panic!("expected wrong-type-argument font, got {err_custom:?}");
+    };
+    assert_eq!(sig.symbol, intern("wrong-type-argument"));
+    assert_eq!(sig.data.first(), Some(&Value::symbol("font")));
+
+    let err_reserved = font_put(&[
+        Value::symbol("not-a-font"),
+        Value::keyword("family"),
+        Value::symbol("foo"),
+    ])
+    .expect_err("non-font must fail with wrong-type-argument font-spec for reserved prop");
+    let neovm_value::error::FlowRef::Signal(sig) = err_reserved.kind() else {
+        panic!("expected wrong-type-argument font-spec, got {err_reserved:?}");
+    };
+    assert_eq!(sig.symbol, intern("wrong-type-argument"));
+    assert_eq!(sig.data.first(), Some(&Value::symbol("font-spec")));
 }
 
 #[test]

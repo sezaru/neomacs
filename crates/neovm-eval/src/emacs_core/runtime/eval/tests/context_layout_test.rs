@@ -211,6 +211,8 @@ fn every_context_offset_is_mains() {
     // layout (`GraphicalConnectionEstablisherSlot` = 24 bytes): only the
     // Context total grows.
     const GRAPHICAL_ESTABLISHER_EXTRA: usize = 24;
+    // `signaling_function: Value` is appended after the pinned layout.
+    const SIGNALING_FUNCTION_EXTRA: usize = 8;
     assert_eq!(
         size_of::<super::protocol::GraphicalConnectionEstablisherSlot>(),
         GRAPHICAL_ESTABLISHER_EXTRA,
@@ -271,6 +273,7 @@ fn every_context_offset_is_mains() {
             + RECLAIM_PARTICIPANT_EXTRA
             + KEY_READER_SCOPES_EXTRA
             + GRAPHICAL_ESTABLISHER_EXTRA
+            + SIGNALING_FUNCTION_EXTRA
             - FORM_HEAD_CACHE_REDUCTION
             - STRING_FIELDS.len() * STRING_CAPACITY_WORD,
         "Context size (debug with test instrumentation)"
@@ -286,6 +289,7 @@ fn every_context_offset_is_mains() {
             + RECLAIM_PARTICIPANT_EXTRA
             + KEY_READER_SCOPES_EXTRA
             + GRAPHICAL_ESTABLISHER_EXTRA
+            + SIGNALING_FUNCTION_EXTRA
             - FORM_HEAD_CACHE_REDUCTION
             - STRING_FIELDS.len() * STRING_CAPACITY_WORD,
         "Context size (release with test instrumentation)"
@@ -628,8 +632,8 @@ fn every_context_offset_is_mains() {
         ),
         (
             6200,
-            offset_of!(Context, interactive_minibuffer_read_count),
-            "interactive_minibuffer_read_count",
+            offset_of!(Context, num_input_events),
+            "num_input_events",
         ),
         (6208, offset_of!(Context, quit_char), "quit_char"),
         (6216, offset_of!(Context, redisplay_fn), "redisplay_fn"),

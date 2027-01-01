@@ -51,6 +51,8 @@ pub(crate) enum GnuForwardedVariable {
     CommentEndCanBeEscaped,
     /// `DEFVAR_INT` + `Fmake_variable_buffer_local` src/syntax.c:3773/3777.
     SyntaxPropertizeDone,
+    /// `DEFVAR_LISP` src/syntax.c:3793.
+    FindWordBoundaryFunctionTable,
     /// `DEFVAR_LISP` src/character.c:1138.
     CharScriptTable,
     /// `DEFVAR_LISP` src/category.c:442.
@@ -68,6 +70,7 @@ impl GnuForwardedVariable {
             Self::ParseSexpLookupProperties => "parse-sexp-lookup-properties",
             Self::CommentEndCanBeEscaped => "comment-end-can-be-escaped",
             Self::SyntaxPropertizeDone => "syntax-propertize--done",
+            Self::FindWordBoundaryFunctionTable => "find-word-boundary-function-table",
             Self::CharScriptTable => "char-script-table",
             Self::WordCombiningCategories => "word-combining-categories",
             Self::WordSeparatingCategories => "word-separating-categories",
@@ -85,6 +88,7 @@ impl GnuForwardedVariable {
         static PARSE_SEXP_LOOKUP_PROPERTIES: OnceLock<SymId> = OnceLock::new();
         static COMMENT_END_CAN_BE_ESCAPED: OnceLock<SymId> = OnceLock::new();
         static SYNTAX_PROPERITIZE_DONE: OnceLock<SymId> = OnceLock::new();
+        static FIND_WORD_BOUNDARY_FUNCTION_TABLE: OnceLock<SymId> = OnceLock::new();
         static CHAR_SCRIPT_TABLE: OnceLock<SymId> = OnceLock::new();
         static WORD_COMBINING_CATEGORIES: OnceLock<SymId> = OnceLock::new();
         static WORD_SEPARATING_CATEGORIES: OnceLock<SymId> = OnceLock::new();
@@ -108,6 +112,9 @@ impl GnuForwardedVariable {
             }
             Self::SyntaxPropertizeDone => {
                 *SYNTAX_PROPERITIZE_DONE.get_or_init(|| neovm_value::intern::intern(name))
+            }
+            Self::FindWordBoundaryFunctionTable => {
+                *FIND_WORD_BOUNDARY_FUNCTION_TABLE.get_or_init(|| neovm_value::intern::intern(name))
             }
             Self::CharScriptTable => {
                 *CHAR_SCRIPT_TABLE.get_or_init(|| neovm_value::intern::intern(name))

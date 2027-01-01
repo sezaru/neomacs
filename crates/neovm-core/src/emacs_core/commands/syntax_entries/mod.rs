@@ -7,20 +7,18 @@
 //! TextHost-generic helpers.  The registered subrs are unchanged: the
 //! world_subr! declarations stay in `subrs/mod.rs`.
 
-use crate::buffer::{CharPos0, TextPositionAnchor};
+use crate::buffer::CharPos0;
 use crate::emacs_core::eval::VariableView;
 use crate::emacs_core::syntax::{
-    BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties, SyntaxTable,
-    WordEscapes, buffer_char_to_emacs_byte_pos, builtin_backward_prefix_chars_in_buffers,
-    expect_forward_comment_count, forward_comment_backward_step, forward_comment_in_buffers,
-    forward_comment_scan_in_buffer, forward_word_with_options, maybe_syntax_propertize_for_scan,
-    next_propertize_target, parse_sexp_lookup_properties_enabled,
-    resolve_backward_comment_lossage_from_start, syntax_propertize_frontier_for_scan,
-    word_boundary_table_active, word_motion_with_table,
+    BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties, WordScan,
+    builtin_backward_prefix_chars_in_buffers, expect_forward_comment_count,
+    forward_comment_backward_step, forward_comment_in_buffers, forward_comment_scan_in_buffer,
+    maybe_syntax_propertize_for_scan, next_propertize_target, parse_sexp_lookup_properties_enabled,
+    resolve_backward_comment_lossage_from_start, scan_words, syntax_propertize_frontier_for_scan,
 };
 use neovm_value::error::{EvalResult, Flow, LispCondition, signal};
 use neovm_value::intern::intern;
-use neovm_value::value::{Value, ValueKind};
+use neovm_value::value::Value;
 
 /// `(forward-comment COUNT)` — move point over COUNT comment/whitespace
 /// constructs. Returns `t` if all COUNT were successfully skipped, `nil`
@@ -164,65 +162,6 @@ fn propertize_before_point(eval: &mut super::eval::Context) -> EvalResult {
         return Ok(Value::NIL);
     }
     maybe_syntax_propertize_for_scan(eval, point.get().saturating_add(1))
-}
-
-/// The plain syntax scan of `forward-word`, with the properties it reads put on
-/// first. The scan starts over after each call to Lisp.
-fn scan_words_lazily(
-    eval: &mut super::eval::Context,
-    count: i64,
-    honor: bool,
-) -> Result<(TextPositionAnchor, bool), Flow> {
-    let no_buffer = || {
-        signal(
-            LispCondition::Error,
-            vec![Value::string("No current buffer")],
-        )
-    };
-    let (from, end_char) = {
-        let buf = eval.edit.buffers.current_buffer().ok_or_else(no_buffer)?;
-        (
-            buf.point_char_pos().get(),
-            buf.accessible_char_region().end().get(),
-        )
-    };
-    if honor && count <= 0 {
-        propertize_before_point(eval)?;
-    }
-    let ask_ahead = honor && count > 0;
-    let mut target = from.saturating_add(2);
-    let mut last_window_end = 0usize;
-    loop {
-        let mut window_end = end_char;
-        if ask_ahead {
-            maybe_syntax_propertize_for_scan(eval, target)?;
-            window_end = syntax_propertize_frontier_for_scan(eval, from, end_char);
-            if window_end <= last_window_end {
-                window_end = end_char;
-            }
-            last_window_end = window_end;
-        }
-        let props = SyntaxProperties::for_scan_with_symbols(
-            honor,
-            eval.variables(),
-            &eval.edit.buffers,
-            eval.symbol_mode(),
-        );
-        let buf = eval.edit.buffers.current_buffer().ok_or_else(no_buffer)?;
-        let table = SyntaxTable::for_buffer(buf);
-        let (to, completed) = forward_word_with_options(
-            buf,
-            &table,
-            count,
-            props,
-            super::builtins::search::current_word_boundary_lookup(eval),
-            WordEscapes::for_context(eval),
-        );
-        if window_end >= end_char || (completed && to.char_pos().get() < window_end) {
-            return Ok((to, completed));
-        }
-        target = next_propertize_target(from, window_end);
-    }
 }
 
 /// Extract `(nth n list)` for GNU `Fnth (make_fixnum (8), ppss)` in
@@ -389,117 +328,69 @@ pub(crate) fn builtin_backward_prefix_chars(
     builtin_backward_prefix_chars_in_buffers(buffers.reborrow(), args, props)
 }
 
-/// GNU `find-word-boundary-function-table`'s symbol (DEFVAR_LISP,
-/// src/syntax.c:3793), interned once.
-fn find_word_boundary_function_table_sym() -> neovm_value::intern::SymId {
-    static SYMBOL: std::sync::OnceLock<neovm_value::intern::SymId> = std::sync::OnceLock::new();
-    *SYMBOL.get_or_init(|| neovm_value::intern::intern("find-word-boundary-function-table"))
-}
-
-/// Where `forward-word` over COUNT words lands, and whether there were as many.
-/// Moves point when `find-word-boundary-function-table` has functions to ask.
-pub(crate) fn scan_words(
-    eval: &mut super::eval::Context,
-    count: i64,
-    honor: bool,
-) -> Result<(TextPositionAnchor, bool), Flow> {
-    // When `find-word-boundary-function-table` is active (subword/superword),
-    // GNU's scan_words consults it per word; otherwise the plain syntax scan is
-    // used unchanged. GNU reads Vfind_word_boundary_function_table
-    // (DEFVAR_LISP, src/syntax.c:3793) through do_symval_forwarding, so a
-    // buffer-local or `let` binding must win over the default: read the
-    // visible value, never the buffer-blind default.
-    let wbtable = eval
-        .builtin_var_value(find_word_boundary_function_table_sym())
-        .unwrap_or(Value::NIL);
-    if word_boundary_table_active(&wbtable, eval.symbol_mode()) {
-        if honor {
-            scan_words_lazily(eval, count, honor)?;
-        }
-        word_motion_with_table(eval, count, honor, wbtable)
-    } else {
-        scan_words_lazily(eval, count, honor)
-    }
-}
-
-/// `(forward-word &optional COUNT)` — move point forward COUNT words.
+/// `(forward-word &optional COUNT)`, GNU `Fforward_word` (src/syntax.c).
 pub(crate) fn builtin_forward_word(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    let count = if args.is_empty() || args[0].is_nil() {
-        1
-    } else {
-        match args[0].kind() {
-            ValueKind::Fixnum(n) => n,
-            _ => {
-                return Err(signal(
-                    LispCondition::WrongTypeArgument,
-                    vec![Value::symbol("integerp"), args[0]],
-                ));
-            }
-        }
-    };
+    fn current(eval: &super::eval::Context) -> Result<&crate::buffer::Buffer, Flow> {
+        eval.edit
+            .buffers
+            .current_buffer()
+            .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))
+    }
 
-    let honor = parse_sexp_lookup_properties_enabled(eval);
-    let orig_char = {
-        let buf = eval.edit.buffers.current_buffer().ok_or_else(|| {
+    let count = match args.first() {
+        None => 1,
+        Some(count) if count.is_nil() => 1,
+        Some(count) => count.as_fixnum().ok_or_else(|| {
             signal(
-                LispCondition::Error,
-                vec![Value::string("No current buffer")],
+                LispCondition::WrongTypeArgument,
+                vec![Value::symbol("fixnump"), *count],
             )
-        })?;
-        buf.point_lisp_char_pos().as_i64()
+        })?,
     };
-    let (raw, completed) = scan_words(eval, count, honor)?;
-    let raw_char = raw.char_pos().to_lisp().as_i64();
 
-    // GNU `Fforward_word` (syntax.c:1561) constrains the destination via
-    // `Fconstrain_to_field` so that motion does not cross input-field
-    // boundaries (e.g. the minibuffer prompt). The full call is
-    // (constrain-to-field VAL PT nil nil nil).
+    let point = current(eval)?.point_char_pos();
+    let scan = scan_words(eval, point, count)?;
+    // A boundary function may have moved point or edited the buffer.
+    let (point, target) = {
+        let buf = current(eval)?;
+        let region = buf.accessible_char_region();
+        let target = match scan {
+            WordScan::Reached(position) => position,
+            WordScan::HitLimit if count > 0 => region.end(),
+            WordScan::HitLimit => region.start(),
+        };
+        (buf.point_char_pos(), target.to_lisp().as_i64())
+    };
+
+    // Avoid jumping out of an input field.
     let constrained = neovm_edit::emacs_core::buffer::builtin_constrain_to_field_5(
         eval,
         &[
-            Value::fixnum(raw_char),
-            Value::fixnum(orig_char),
+            Value::fixnum(target),
+            Value::fixnum(point.to_lisp().as_i64()),
             Value::NIL,
             Value::NIL,
             Value::NIL,
         ],
-    )?;
-    let constrained_char = match constrained.kind() {
-        ValueKind::Fixnum(n) => n,
-        _ => raw_char,
-    };
+    )?
+    .as_fixnum()
+    .unwrap_or(target);
 
-    let end = if constrained_char == raw_char {
-        raw
-    } else {
-        let buf = eval.edit.buffers.current_buffer().ok_or_else(|| {
-            signal(
-                LispCondition::Error,
-                vec![Value::string("No current buffer")],
-            )
-        })?;
-        let accessible = buf.accessible_char_region();
-        let char_pos = CharPos0::new((constrained_char - 1).max(0) as usize)
-            .clamp(accessible.start(), accessible.end());
-        TextPositionAnchor::new(char_pos, buffer_char_to_emacs_byte_pos(buf, char_pos))
-    };
-
-    let current_id = eval.edit.buffers.current_buffer_id().ok_or_else(|| {
-        signal(
-            LispCondition::Error,
-            vec![Value::string("No current buffer")],
+    let (current_id, destination) = {
+        let buf = current(eval)?;
+        let zero_based = usize::try_from(constrained - 1).unwrap_or(0);
+        (
+            buf.id(),
+            buf.char_pos_to_emacs_byte_pos_clamped(CharPos0::new(zero_based)),
         )
-    })?;
-    eval.edit
+    };
+    let _ = eval
+        .edit
         .buffers
-        .move_buffer_point_to_scanned(current_id, end);
+        .goto_buffer_emacs_byte_pos(current_id, destination);
 
-    // GNU returns t when the requested motion fully succeeded, nil when it
-    // stopped early at a buffer edge or a field boundary.
-    Ok(if completed && constrained_char == raw_char {
-        Value::T
-    } else {
-        Value::NIL
+    Ok(match scan {
+        WordScan::Reached(_) if constrained == target => Value::T,
+        WordScan::Reached(_) | WordScan::HitLimit => Value::NIL,
     })
 }

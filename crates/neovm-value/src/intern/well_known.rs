@@ -794,6 +794,14 @@ well_known_table! {
     Cons = "cons",
     Vector = "vector",
     HashTable = "hash-table",
+
+    ActivateMarkHook = "activate-mark-hook",
+    GuiSetSelection = "gui-set-selection",
+    PostSelectRegionHook = "post-select-region-hook",
+    Primary = "PRIMARY",
+    SavedRegionSelection = "saved-region-selection",
+    TtySelectActiveRegions = "tty-select-active-regions",
+    XtermSetSelection = "xterm--set-selection",
 }
 
 #[cfg(test)]
@@ -1034,8 +1042,20 @@ mod image_keyword_tests {
             );
         }
         assert_eq!(WellKnown::Null.id().0, WellKnown::KeyAndValue.id().0 + 1);
+        let after_command_syms = [
+            WellKnown::ActivateMarkHook,
+            WellKnown::GuiSetSelection,
+            WellKnown::PostSelectRegionHook,
+            WellKnown::Primary,
+            WellKnown::SavedRegionSelection,
+            WellKnown::TtySelectActiveRegions,
+            WellKnown::XtermSetSelection,
+        ];
+        for (offset, sym) in after_command_syms.into_iter().enumerate() {
+            assert_eq!(sym.id().0, WellKnown::HashTable.id().0 + 1 + offset as u32);
+        }
         assert_eq!(
-            WellKnown::HashTable.id().0,
+            WellKnown::XtermSetSelection.id().0,
             FIRST_ID + WellKnown::COUNT as u32 - 1,
         );
     }

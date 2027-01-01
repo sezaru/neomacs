@@ -1643,21 +1643,30 @@ fn char_composable_p(ch: char) -> bool {
     char_composable_code_p(ch as u32)
 }
 
-/// The shared gates of GNU `find_automatic_composition` as reached from
-/// `Ffind_composition_internal` (src/composite.c): multibyte text,
-/// `auto-composition-mode` enabled, and the current buffer displayed in some
-/// window (`Fget_buffer_window (Fcurrent_buffer (), Qnil)`).
+/// The shared gates of GNU automatic composition (src/composite.c):
+/// multibyte text, `auto-composition-mode` enabled, and a window to compose
+/// for.
+///
+/// GNU has two sources for that window. The display code composes for the
+/// window it lays out (`it->w`, passed to `autocmp_chars`), whether or not
+/// that window shows the buffer: `buffer-text-pixel-size` measures a hidden
+/// buffer. Such a caller runs a PASS, which owns its window.
+/// `Ffind_composition_internal` has no window, so `find_automatic_composition`
+/// takes the one displaying the current buffer
+/// (`Fget_buffer_window (Fcurrent_buffer (), Qnil)`) and finds nothing when
+/// there is none.
 ///
 /// GNU's `inhibit_auto_composition` (src/composite.c:1008-1022) also disables
 /// composition when `auto-composition-mode` is a string equal to the selected
 /// terminal's `tty-type`; that check runs in
 /// `TextHost::composition_font_or_frame_at` where terminal state lives.
-///
-/// Text that is laid out for a window counts as displayed there, also when
-/// the window shows another buffer (`buffer-text-pixel-size`).
-fn automatic_composition_enabled<H: TextHost>(ctx: &H, multibyte: bool, laid_out: bool) -> bool {
+fn automatic_composition_enabled<H: TextHost>(
+    ctx: &H,
+    pass: Option<&H::CompositionFontPass>,
+    multibyte: bool,
+) -> bool {
     multibyte
-        && (laid_out || ctx.current_buffer_is_displayed())
+        && (pass.is_some() || ctx.current_buffer_is_displayed())
         && !ctx
             .visible_variable_value_or_nil(neovm_value::intern::intern("auto-composition-mode"))
             .is_nil()
@@ -1842,7 +1851,7 @@ fn find_automatic_composition_in_string<H: TextHost>(
     pos: usize,
     limit: i64,
 ) -> Option<(i64, i64, Value)> {
-    if !automatic_composition_enabled(ctx, multibyte, false) {
+    if !automatic_composition_enabled(ctx, None, multibyte) {
         return None;
     }
     let table = ctx
@@ -1883,7 +1892,7 @@ pub fn automatic_compositions_of_string<H: TextHost>(
     if !text.is_multibyte()
         || (text.sbytes() == text.schars()
             && ascii_has_no_composition_rules_with_symbols(table, mode))
-        || !automatic_composition_enabled(ctx, true, false)
+        || !automatic_composition_enabled(ctx, None, true)
     {
         return found;
     }
@@ -2002,7 +2011,7 @@ fn find_automatic_composition_in_buffer<H: TextHost>(
             buf.get_multibyte(),
         )
     };
-    if !automatic_composition_enabled(ctx, multibyte, pass.is_some()) || pos < begv || pos >= zv {
+    if !automatic_composition_enabled(ctx, pass.as_deref(), multibyte) || pos < begv || pos >= zv {
         return None;
     }
     let table = ctx
@@ -2059,7 +2068,7 @@ pub fn composition_adjust_point<H: TextHost>(ctx: &mut H, last_pt: i64, new_pt: 
             };
         }
     }
-    if !automatic_composition_enabled(ctx, buf_is_multibyte(ctx), false)
+    if !automatic_composition_enabled(ctx, None, buf_is_multibyte(ctx))
         || line_has_no_composition_trigger(ctx, new_pt)
     {
         return new_pt;
@@ -2537,7 +2546,7 @@ pub fn resolve_automatic_composition_gstrings_in_buffer<H: TextHost>(
             };
             (SearchedText::of(buf), buf.get_multibyte())
         };
-        if !automatic_composition_enabled(ctx, multibyte, true) {
+        if !automatic_composition_enabled(ctx, Some(&*pass), multibyte) {
             return;
         }
         let SearchedText { begv, zv, .. } = searched;
