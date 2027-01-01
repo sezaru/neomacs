@@ -2451,7 +2451,8 @@ fn buffer_mouse_face_is_derived_only_from_the_final_authoritative_row() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     };
     let mut stale = external_text_row(
         GlyphRowRole::Text,
@@ -2500,7 +2501,8 @@ fn retained_buffer_mouse_face_uses_replayed_row_geometry() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     };
     let mut retained = external_text_row(
         GlyphRowRole::Text,
@@ -2549,7 +2551,8 @@ fn long_buffer_mouse_face_publishes_one_region_and_one_source_span() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     };
     let mut row = GlyphRow::new(GlyphRowRole::Text);
     let token = row
@@ -2630,7 +2633,8 @@ fn buffer_mouse_face_uses_canonical_margin_pen_and_column() {
             property_owner: 0,
             occurrence: GlyphPointerOccurrenceIdentity::Source,
         },
-        face_id: FaceId::new(9),
+        face_id: Some(FaceId::new(9)),
+        shape: None,
     };
     let mut row = GlyphRow::new(GlyphRowRole::Text);
     row.glyphs[GlyphArea::LeftMargin.index()]
@@ -2692,7 +2696,8 @@ fn one_logical_mouse_face_keeps_multiple_face_paint_batches() {
         let token = row
             .intern_pointer_appearance(GlyphPointerAppearance {
                 source,
-                face_id: FaceId::new(face_id),
+                face_id: Some(FaceId::new(face_id)),
+                shape: None,
             })
             .expect("pointer token");
         row.glyphs[GlyphArea::Text.index()].push(Glyph {

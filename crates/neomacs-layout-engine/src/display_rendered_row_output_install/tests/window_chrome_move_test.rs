@@ -71,7 +71,8 @@ fn rich_rendered(role: GlyphRowRole, faces: Vec<RealizedFrameFace>) -> RenderedD
                     anchor: 7,
                 },
             },
-            face_id: face,
+            face_id: Some(face),
+            shape: None,
         })
         .expect("pointer appearance");
     let margins = row

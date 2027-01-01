@@ -828,7 +828,9 @@ impl GlyphImageMarginsId {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GlyphPointerAppearance {
     pub source: GlyphPointerSourceIdentity,
-    pub face_id: FaceId,
+    /// Face of the text while the pointer is over it (`mouse-face`).
+    pub face_id: Option<FaceId>,
+    pub shape: Option<crate::PointerShape>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1863,7 +1865,7 @@ impl GlyphRow {
             .chain(
                 self.pointer_appearances
                     .iter()
-                    .map(|appearance| appearance.face_id),
+                    .filter_map(|appearance| appearance.face_id),
             )
             .chain(
                 [
@@ -1883,7 +1885,7 @@ impl GlyphRow {
             glyph.face_id = map(glyph.face_id);
         }
         for appearance in &mut self.pointer_appearances {
-            appearance.face_id = map(appearance.face_id);
+            appearance.face_id = appearance.face_id.map(&map);
         }
         for bitmap in [
             &mut self.left_fringe_bitmap,

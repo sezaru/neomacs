@@ -28,7 +28,8 @@ fn direct_gather_keeps_zero_row_boundary_pointer_and_fringe_dependencies() {
                 property_owner: 1,
                 occurrence: GlyphPointerOccurrenceIdentity::Source,
             },
-            face_id: FaceId::new(id),
+            face_id: Some(FaceId::new(id)),
+            shape: None,
         })
         .unwrap();
     }

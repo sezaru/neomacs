@@ -17,9 +17,10 @@ use neomacs_display_protocol::types::Rect;
 use neomacs_display_protocol::{
     DisplayWindowId, Face, FaceId, FrameRect, ImageId, PointerAppearanceId,
     PointerAppearancePhase as ProtocolPointerAppearancePhase, PointerDrawMode, PointerImageRelief,
-    PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins, PresentedHitIndex,
-    PresentedHitRegion, PresentedPaintSpan, PresentedPointerAppearance, PresentedPointerRegion,
-    PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind, PresentedTextPosition,
+    PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins, PointerShape,
+    PresentedHitIndex, PresentedHitRegion, PresentedPaintSpan, PresentedPointerAppearance,
+    PresentedPointerRegion, PresentedPrimitiveKind, PresentedRegionId, PresentedRegionKind,
+    PresentedTextPosition,
 };
 use neovm_core::window::DisplayFrameManagerExt;
 use winit::keyboard::{Key, NamedKey, NativeKey, SmolStr};
@@ -61,6 +62,11 @@ fn presented_window_resize_cursor_intent_maps_both_axes_and_has_typed_precedence
         (PointerOver::Nothing, CursorIcon::Default),
         (PointerOver::Text, CursorIcon::Text),
         (PointerOver::Clickable, CursorIcon::Pointer),
+        (PointerOver::Shaped(PointerShape::Hand), CursorIcon::Pointer),
+        (
+            PointerOver::Shaped(PointerShape::Arrow),
+            CursorIcon::Default,
+        ),
     ] {
         assert_eq!(PointerCursorIntent::resolve(None, over).icon(), icon);
     }
@@ -2004,6 +2010,13 @@ fn the_pointer_has_the_shape_of_what_is_under_it() {
                         Some(PointerAppearanceId::try_from(index).unwrap()),
                     )
                 })
+                .chain([PresentedPointerRegion::new_owned(
+                    PresentedRegionId::new(id(1), PresentedRegionKind::TextBody),
+                    rect(40.0, 0.0, 10.0, 10.0),
+                    None,
+                    None,
+                )
+                .with_shape(Some(PointerShape::Hand))])
                 .collect(),
             lit.iter()
                 .enumerate()
@@ -2070,6 +2083,7 @@ fn the_pointer_has_the_shape_of_what_is_under_it() {
     let between = PointerOver::WindowEdge(neomacs_display_protocol::PresentedResizeAxis::Vertical);
     for (place, over) in [
         ((20.0, 5.0), PointerOver::Text),
+        ((45.0, 5.0), PointerOver::Shaped(PointerShape::Hand)),
         ((120.0, 5.0), PointerOver::Nothing),
         ((20.0, 25.0), PointerOver::Clickable),
         ((10.0, 55.0), PointerOver::Clickable),

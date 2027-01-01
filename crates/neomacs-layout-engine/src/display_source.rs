@@ -10,7 +10,7 @@ use crate::display_item::{
     DisplayPointerSourceRange, DisplayRowBreak, DisplaySourceId, DisplaySourceMappedFaceRun,
     DisplaySourceMappedText, DisplaySourcePosition, DisplayStretch, DisplayStretchWidth,
     DisplayStringBoxBoundaries, DisplayTextComposition, DisplayTextRun, GlyphlessJoinerPolicy,
-    GlyphlessMethod, RenderFaceRef, SourceSpan, glyphless_method_for_char,
+    GlyphlessMethod, RenderFaceRef, SourceSpan, glyphless_method_for_char, pointer_shape,
 };
 use crate::display_origin::{DisplayOrigin, DisplayPropertySource, OverlayStringKind};
 use crate::display_property::{
@@ -53,6 +53,7 @@ use crate::fixed_symbols::{
     FACE as FACE_PROPERTY, FONT_LOCK_FACE as FONT_LOCK_FACE_PROPERTY,
     INVISIBLE as INVISIBLE_PROPERTY, LINE_HEIGHT as LINE_HEIGHT_PROPERTY,
     LINE_SPACING as LINE_SPACING_PROPERTY, MOUSE_FACE as MOUSE_FACE_PROPERTY,
+    POINTER as POINTER_PROPERTY,
 };
 
 pub(crate) struct DisplaySourceContext<'a> {
@@ -4726,10 +4727,30 @@ impl LispStringSourceFrame {
     ) -> Option<DisplayPointerAppearance> {
         let property = Value::symbol(&MOUSE_FACE_PROPERTY);
         let char_pos = CharPos0::new(char_index);
-        let value = context
+        let shape = pointer_shape(context.resolve_string_text_property(
+            self.props.as_ref(),
+            char_pos,
+            Value::symbol(&POINTER_PROPERTY),
+        ));
+        let Some((value, pointer_face)) = context
             .resolve_string_text_property(self.props.as_ref(), char_pos, property)
-            .filter(|value| !value.is_nil())?;
-        let pointer_face = context.resolve_pointer_face_ref(face, value)?;
+            .filter(|value| !value.is_nil())
+            .and_then(|value| {
+                context
+                    .resolve_pointer_face_ref(face, value)
+                    .map(|face| (value, face))
+            })
+        else {
+            let shape = shape?;
+            let source = DisplayPointerSourceRange::effective(
+                DisplaySourcePosition::lisp_string(self.source_id, 0, 0),
+                char_index,
+                property_end.min(self.char_count()),
+                None,
+            )
+            .in_occurrence(self.pointer_occurrence);
+            return Some(DisplayPointerAppearance::shape_only(source, shape));
+        };
         let char_count = self.char_count();
         let (range_start, range_end) = match self.props.as_ref() {
             None => (0, char_count),
@@ -4767,7 +4788,7 @@ impl LispStringSourceFrame {
             None,
         )
         .in_occurrence(self.pointer_occurrence);
-        Some(DisplayPointerAppearance::new(source, pointer_face))
+        Some(DisplayPointerAppearance::new(source, pointer_face).with_shape(shape))
     }
 }
 

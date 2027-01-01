@@ -469,6 +469,7 @@ well_known_table! {
     PixelScrollPrecisionScrollUp = "pixel-scroll-precision-scroll-up",
     PixelScrollPrecisionScrollUpPage = "pixel-scroll-precision-scroll-up-page",
     PixelScrollPrecisionUseMomentum = "pixel-scroll-precision-use-momentum",
+    Pointer = "pointer",
     PosVisibleInWindowP = "pos-visible-in-window-p",
     Position = "position",
     PosnAtPoint = "posn-at-point",

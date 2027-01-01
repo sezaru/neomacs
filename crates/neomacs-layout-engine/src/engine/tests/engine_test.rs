@@ -36644,6 +36644,69 @@ fn cursor_only_reused_mouse_face_is_registered_in_frame_faces() {
     let _ = state.materialize();
 }
 
+/// GNU `note_mouse_highlight`: a `pointer` property of an overlay, of the text
+/// or of a string shown in its place names the shape over that text alone.
+#[test]
+fn pointer_property_reaches_the_presented_regions() {
+    use neomacs_display_protocol::PointerShape;
+
+    for (put, expected, lights_up) in [
+        (
+            "(put-text-property 7 12 'pointer 'hand)",
+            PointerShape::Hand,
+            0,
+        ),
+        (
+            "(overlay-put (make-overlay 7 12) 'pointer 'hand)",
+            PointerShape::Hand,
+            0,
+        ),
+        (
+            "(progn (put-text-property 7 12 'pointer 'hand)
+                    (overlay-put (make-overlay 7 12) 'pointer 'arrow))",
+            PointerShape::Arrow,
+            0,
+        ),
+        (
+            "(add-text-properties 7 12 '(pointer hand mouse-face highlight))",
+            PointerShape::Hand,
+            1,
+        ),
+        (
+            "(put-text-property 7 12 'display (propertize \"there\" 'pointer 'hand))",
+            PointerShape::Hand,
+            0,
+        ),
+    ] {
+        let (mut eval, frame_id, _buf, _win) = incr_editing_frame("click here please\n", 800, 600);
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame_id);
+        eval.eval_str(put).expect(put);
+        engine.layout_frame_rust(&mut eval, frame_id);
+        let state = engine.last_frame_display_state.as_ref().expect("state");
+        let shaped: Vec<_> = state
+            .presented_pointer_source
+            .regions()
+            .iter()
+            .filter_map(|region| Some((region.shape()?, region.bounds())))
+            .collect();
+        assert_eq!(shaped.len(), 1, "{put}: {shaped:?}");
+        let (shape, bounds) = shaped[0];
+        assert_eq!(shape, expected, "{put}");
+        let char_width = bounds.width() / 5.0;
+        assert!(
+            (bounds.x() / char_width).round() >= 6.0,
+            "{put}: {bounds:?}"
+        );
+        assert_eq!(
+            state.presented_pointer_source.appearances().len(),
+            lights_up,
+            "{put}"
+        );
+        let _ = state.materialize();
+    }
+}
+
 #[test]
 fn fido_vertical_minibuffer_has_no_trailing_blank_display_row() {
     let mut eval =

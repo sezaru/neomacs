@@ -347,7 +347,8 @@ fn decorate(row: &mut GlyphRow) {
                 property_owner: 23,
                 occurrence: GlyphPointerOccurrenceIdentity::Source,
             },
-            face_id: FaceId::new(99),
+            face_id: Some(FaceId::new(99)),
+            shape: None,
         })
         .expect("small native pointer side table");
     let string = row

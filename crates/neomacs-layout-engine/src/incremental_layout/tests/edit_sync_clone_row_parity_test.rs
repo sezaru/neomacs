@@ -41,7 +41,8 @@ fn row_after_optional_shift(shifted: bool, cursor: bool) -> GlyphRow {
                     anchor: (12 + delta) as u64,
                 },
             },
-            face_id: FaceId::new(31),
+            face_id: Some(FaceId::new(31)),
+            shape: None,
         })
         .unwrap();
     let mut before = Glyph::char('a', FaceId::new(31), 3);

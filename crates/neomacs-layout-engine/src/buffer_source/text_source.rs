@@ -9,6 +9,7 @@ use crate::display_item::{
     DisplayItemKind, DisplayItemLayout, DisplayLineHeightPolicy, DisplayLineSpacingPolicy,
     DisplayPointerAppearance, DisplayPointerSourceRange, DisplaySourceMappedText,
     DisplaySourcePosition, DisplayStringBoxBoundaries, DisplayTextRun, RenderFaceRef, SourceSpan,
+    pointer_shape,
 };
 use crate::display_property::DisplayPropertyClassification;
 use crate::display_source::{
@@ -230,6 +231,7 @@ pub(crate) struct BufferTextSourceCursor<'a, B: LayoutBufferView + ?Sized> {
     tty_glyphless_char_display: crate::neovm_bridge::TtyGlyphlessCharDisplay,
     replacement_strings: LispStringSourceStack,
     mouse_faces: MouseFaceRuns<'a, B>,
+    pointer_property: LayoutCharPropertyLookup,
     /// Stop position within this immutable view. Valid only for queries in
     /// [start, end): wrap rewinds and replacement lookahead may query elsewhere.
     property_boundary_run: Cell<Option<(CharPos0, CharPos0)>>,
@@ -327,6 +329,10 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
                 buffer,
                 EmacsByteRange::new(start_byte, end_byte),
                 window_id,
+            ),
+            pointer_property: LayoutCharPropertyLookup::new(
+                buffer,
+                Value::symbol(crate::fixed_symbols::POINTER),
             ),
             property_boundary_run: Cell::new(None),
             overlay_boundary_run: Cell::new(None),
@@ -987,8 +993,39 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
         face: RenderFaceRef,
         context: &mut DisplaySourceContext<'_>,
     ) -> Option<DisplayPointerAppearance> {
-        let mouse_face = self.mouse_face_at(start, property_end)?;
-        let pointer_face = context.resolve_pointer_face_ref(face, mouse_face.value())?;
+        let start_byte = self.byte_pos(start);
+        let shape = self
+            .pointer_property
+            .may_exist_at(self.buffer, start_byte)
+            .then(|| {
+                pointer_shape(self.pointer_property.overlay_or_text_value_at(
+                    self.buffer,
+                    start_byte,
+                    self.window_id,
+                ))
+            })
+            .flatten();
+        let Some((mouse_face, pointer_face)) =
+            self.mouse_face_at(start, property_end)
+                .and_then(|mouse_face| {
+                    context
+                        .resolve_pointer_face_ref(face, mouse_face.value())
+                        .map(|pointer_face| (mouse_face, pointer_face))
+                })
+        else {
+            let shape = shape?;
+            let source = DisplayPointerSourceRange::effective(
+                DisplaySourcePosition::buffer(
+                    self.buffer_id,
+                    CharPos0::ZERO,
+                    self.byte_pos(CharPos0::ZERO),
+                ),
+                start.get(),
+                property_end.get(),
+                None,
+            );
+            return Some(DisplayPointerAppearance::shape_only(source, shape));
+        };
         let source = DisplayPointerSourceRange::effective(
             DisplaySourcePosition::buffer(
                 self.buffer_id,
@@ -1003,7 +1040,7 @@ impl<'a, B: LayoutBufferView + ?Sized> BufferTextSourceCursor<'a, B> {
                 .get(),
             mouse_face.overlay_owner(),
         );
-        Some(DisplayPointerAppearance::new(source, pointer_face))
+        Some(DisplayPointerAppearance::new(source, pointer_face).with_shape(shape))
     }
 
     fn next_text_run_end(&self, start: CharPos0, limit: CharPos0) -> NonEmptyRunEnd {

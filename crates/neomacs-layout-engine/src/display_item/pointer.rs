@@ -8,11 +8,19 @@
 #[cfg(test)]
 use super::DisplaySourceId;
 use super::{DisplaySourcePosition, RenderFaceRef};
+use neomacs_display_protocol::PointerShape;
 use neomacs_display_protocol::glyph_matrix::{
     GlyphPointerOccurrenceIdentity, GlyphPointerSourceIdentity, GlyphPointerSourceKind,
 };
 use neovm_core::buffer::{BufferId, CharPos0};
 use neovm_core::emacs_core::Value;
+
+/// What a non-nil `pointer` property asks for.
+pub(crate) fn pointer_shape(value: Option<Value>) -> Option<PointerShape> {
+    value
+        .filter(|value| !value.is_nil())
+        .map(|value| PointerShape::from_symbol_name(value.as_bare_symbol_name().unwrap_or("")))
+}
 
 /// Semantic source range whose rendered primitives share one transient
 /// `mouse-face` appearance.  The end position (together with the source
@@ -123,12 +131,30 @@ impl DisplayPointerSourceRange {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DisplayPointerAppearance {
     source: DisplayPointerSourceRange,
-    face: RenderFaceRef,
+    face: Option<RenderFaceRef>,
+    shape: Option<PointerShape>,
 }
 
 impl DisplayPointerAppearance {
     pub(crate) const fn new(source: DisplayPointerSourceRange, face: RenderFaceRef) -> Self {
-        Self { source, face }
+        Self {
+            source,
+            face: Some(face),
+            shape: None,
+        }
+    }
+
+    pub(crate) const fn shape_only(source: DisplayPointerSourceRange, shape: PointerShape) -> Self {
+        Self {
+            source,
+            face: None,
+            shape: Some(shape),
+        }
+    }
+
+    pub(crate) const fn with_shape(mut self, shape: Option<PointerShape>) -> Self {
+        self.shape = shape;
+        self
     }
 
     #[cfg(test)]
@@ -138,19 +164,24 @@ impl DisplayPointerAppearance {
 
     #[cfg(test)]
     pub(crate) const fn face(&self) -> RenderFaceRef {
-        self.face
+        self.face.expect("appearance with a face")
     }
 
     pub(crate) fn glyph_metadata(
         &self,
     ) -> Option<neomacs_display_protocol::glyph_matrix::GlyphPointerAppearance> {
-        let RenderFaceRef::FaceId(face_id) = self.face else {
-            return None;
+        let face_id = match self.face {
+            Some(RenderFaceRef::FaceId(face_id)) => Some(face_id),
+            _ => None,
         };
+        if face_id.is_none() && self.shape.is_none() {
+            return None;
+        }
         Some(
             neomacs_display_protocol::glyph_matrix::GlyphPointerAppearance {
                 source: self.source.protocol_identity(),
                 face_id,
+                shape: self.shape,
             },
         )
     }
