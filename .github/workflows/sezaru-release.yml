@@ -1,0 +1,134 @@
+name: sezaru release
+
+# A `sezaru-*` tag publishes a GitHub release with one tarball per Linux
+# architecture. Pushing to a `release-test*` branch runs the same build without publishing.
+on:
+  push:
+    tags:
+      - 'sezaru-*'
+    branches:
+      - 'release-test*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sezaru-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            swap: 12G
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            swap: 20G
+            rustflags: -Ctarget-cpu=apple-m2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash # with pipefail, which the default shell lacks
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      TMPDIR: ${{ github.workspace }}/tmp
+      # jemalloc takes the build machine's page size otherwise and aborts on
+      # kernels with larger pages; Apple Silicon has 16 KiB ones.
+      JEMALLOC_SYS_WITH_LG_PAGE: ${{ startsWith(matrix.target, 'aarch64') && '14' || '12' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # package-release.sh reads the version from git tags
+
+      # Optimizing the whole program at once takes 10 GB on x86_64 and 28 GB on ARM.
+      - name: Add swap
+        run: |
+          sudo fallocate -l ${{ matrix.swap }} /swapfile-release
+          sudo chmod 600 /swapfile-release
+          sudo mkswap /swapfile-release
+          sudo swapon /swapfile-release
+          echo "::notice::$(free -m | tr '\n' ';') $(df -m / | tail -1)"
+
+      - name: Prepare workspace temp directory
+        run: mkdir -p "$TMPDIR"
+
+      - name: Configure fast APT mirror
+        uses: ./.github/actions/configure-apt-mirror
+
+      - name: Install system dependencies
+        run: scripts/ci/setup-linux.sh build
+
+      - name: Set up Rust tooling
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+          cache-key: sezaru-release
+          target: ${{ matrix.target }}
+
+      - name: Build with profile-guided optimization
+        env:
+          TARGET_RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          # Even an empty RUSTFLAGS replaces the flags in .cargo/config.toml.
+          if [[ -n "$TARGET_RUSTFLAGS" ]]; then
+            # GNU ld, still Rust's default on ARM, can't link the profiling build.
+            # Use the lld that comes with Rust, as x86_64 does.
+            lld=$(rustc --print target-libdir)/../bin/gcc-ld
+            export RUSTFLAGS="$TARGET_RUSTFLAGS -Clink-arg=-fuse-ld=lld -Clink-arg=-B$lld"
+          fi
+          cargo xtask fresh-build --profile release-pgo --bootstrap-clean \
+            --features video,webview,neomacs-layout-engine/freetype-bundled 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Report the end of a failed build
+        if: failure()
+        run: |
+          {
+            free -m; df -m /
+            sudo journalctl -b --no-pager | grep -iE 'out of memory|oom-kill|killed process' | tail -5 | cut -c1-300
+            tail -8 "$RUNNER_TEMP/build.log" | cut -c1-300
+            find target/pgo -name '*.err' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2 \
+              | xargs -r grep -vE '(Compiling|Running|Fresh|Dirty) ' | tail -40 | tail -c 20000
+          } > "$RUNNER_TEMP/report.txt" 2>&1 || true
+          echo "::error::$(sed 's/%/%25/g' "$RUNNER_TEMP/report.txt" | sed ':a;N;$!ba;s/\n/%0A/g')"
+
+      - name: Package and smoke-test the tarball
+        env:
+          NEOMACS_RELEASE_DIR: ${{ github.workspace }}/target/release-pgo
+        run: scripts/package-release.sh --target "${{ matrix.target }}" --skip-build
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish the release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/*.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$TAG" --notes "Built from $GITHUB_SHA."

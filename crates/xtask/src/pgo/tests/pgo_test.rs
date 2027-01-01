@@ -414,12 +414,12 @@ fn merge_requires_both_exact_pass_inventories_and_excludes_preparation() {
 }
 
 #[test]
-fn product_publication_keeps_native_outputs_and_includes_the_shipped_client() {
+fn product_publication_keeps_native_outputs_and_includes_the_shipped_helpers() {
     let directory = tempfile::tempdir().unwrap();
     let native = directory.path().join("target/host/release-pgo");
     let public = directory.path().join("target/release-pgo");
     fs::create_dir_all(&native).unwrap();
-    for name in ["neomacs", "neomacsclient"] {
+    for name in ["neomacs", "neomacsclient", "hexl"] {
         fs::write(
             native.join(
                 ::neomacs_test_env::RelativeTestPath::new(crate::executable_name(name))
@@ -429,8 +429,8 @@ fn product_publication_keeps_native_outputs_and_includes_the_shipped_client() {
         )
         .unwrap();
     }
-    copy_products(&native, &public, Products::EditorAndClient).unwrap();
-    for name in ["neomacs", "neomacsclient"] {
+    copy_products(&native, &public, Products::EditorAndHelpers).unwrap();
+    for name in ["neomacs", "neomacsclient", "hexl"] {
         assert_eq!(
             fs::read(native.join(crate::executable_name(name))).unwrap(),
             fs::read(public.join(crate::executable_name(name))).unwrap()
@@ -452,7 +452,7 @@ fn generation_and_consumer_publish_from_their_own_native_targets() {
         let stage = role.stage(&options, directory.path(), &paths);
         let native = stage.native_bin_dir(HOST);
         fs::create_dir_all(&native).unwrap();
-        for name in ["neomacs", "neomacsclient"] {
+        for name in ["neomacs", "neomacsclient", "hexl"] {
             fs::write(native.join(crate::executable_name(name)), role.name()).unwrap();
         }
         copy_products(&native, &stage.options.bin_dir, stage.products).unwrap();

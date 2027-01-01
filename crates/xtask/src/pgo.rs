@@ -26,7 +26,11 @@ use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 use strum::IntoEnumIterator;
 
-const HOST: &str = "x86_64-unknown-linux-gnu";
+const HOST: &str = if cfg!(target_arch = "aarch64") {
+    "aarch64-unknown-linux-gnu"
+} else {
+    "x86_64-unknown-linux-gnu"
+};
 const ENCODED_FLAGS: &str = "CARGO_ENCODED_RUSTFLAGS";
 
 #[derive(Clone, Copy, Debug, Serialize, strum::EnumIter, strum::IntoStaticStr)]
@@ -111,7 +115,7 @@ impl BuildRole {
             Self::Consumer => (
                 target.to_owned(),
                 consumer.clone(),
-                Products::EditorAndClient,
+                Products::EditorAndHelpers,
             ),
         };
         BuildStage {
@@ -295,7 +299,10 @@ impl RustFlags {
         }
         let encoded = value(ENCODED_FLAGS)?;
         let plain = value("RUSTFLAGS")?;
-        let target = value("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS")?;
+        let target = value(&format!(
+            "CARGO_TARGET_{}_RUSTFLAGS",
+            HOST.replace('-', "_").to_uppercase()
+        ))?;
         Self::parse(encoded.as_deref(), plain.as_deref(), target.as_deref())
     }
     fn with_treatment(&self, flag: &str, path: &Path) -> String {
@@ -980,14 +987,14 @@ impl NativeBuildStep {
 #[derive(Clone, Copy, Debug)]
 enum Products {
     Editor,
-    EditorAndClient,
+    EditorAndHelpers,
 }
 
 fn copy_products(native: &Path, stage: &Path, products: Products) -> Result<()> {
     fs::create_dir_all(stage)?;
     let names: &[&str] = match products {
         Products::Editor => &["neomacs"],
-        Products::EditorAndClient => &["neomacs", "neomacsclient"],
+        Products::EditorAndHelpers => &["neomacs", "neomacsclient", "hexl"],
     };
     for name in names {
         let from = native.join(executable_name(name));
@@ -1243,6 +1250,8 @@ pub(super) fn run(options: &FreshBuildOptions) -> Result<()> {
                     toolchain.host.clone().into(),
                     OsString::from("--bin"),
                     OsString::from("neomacsclient"),
+                    OsString::from("--bin"),
+                    OsString::from("hexl"),
                 ]);
                 let row = recorded(
                     &phase,
