@@ -2062,6 +2062,7 @@ fn test_window_params() -> WindowParams {
         scroll_minibuffer_conservatively: true,
         make_cursor_line_fully_visible: true,
         scroll_margin: neovm_core::window::ScrollMargin::default(),
+        visible_point_keeps_margin: true,
         default_fg: 0xFFFFFF,
         frame_foreground: 0xFFFFFF,
         frame_background: 0x000000,
@@ -42925,6 +42926,9 @@ mod overlay_string_word_wrap_progress_test;
 
 #[path = "divider_corner_review_test.rs"]
 mod divider_corner_review_test;
+
+#[path = "vscrolled_scroll_margin_test.rs"]
+mod vscrolled_scroll_margin_test;
 
 #[path = "wrapped_line_recenter_test.rs"]
 mod wrapped_line_recenter_test;

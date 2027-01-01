@@ -259,6 +259,7 @@ pub(crate) struct BufferWindowSourceRequest {
     kind: WindowKind,
     scroll_policy: ScrollPolicy,
     scroll_margin: ScrollMargin,
+    visible_point_keeps_margin: bool,
     wrap_mode: crate::types::LineWrapMode,
 }
 
@@ -364,6 +365,7 @@ impl BufferWindowSourceRequest {
             ScrollPolicy::from_window_params(params),
             params.scroll_margin,
         );
+        request.visible_point_keeps_margin = params.visible_point_keeps_margin;
         request.wrap_mode = params.wrap_mode;
         request.whole_rows = params.whole_text_rows().min(max_rows);
         request.measurement_end = params
@@ -423,6 +425,7 @@ impl BufferWindowSourceRequest {
             kind,
             scroll_policy,
             scroll_margin,
+            visible_point_keeps_margin: true,
             wrap_mode: crate::types::LineWrapMode::Truncate,
         }
     }
@@ -670,6 +673,7 @@ impl BufferWindowSourceRequest {
         }
 
         if margin <= 0
+            || !self.visible_point_keeps_margin
             || window_start <= self.accessible_start
             || window_start >= self.accessible_end
         {
@@ -1082,7 +1086,10 @@ impl BufferWindowSourceRequest {
         if self.point_charpos < window_start {
             return true;
         }
-        if window_start <= self.accessible_start || window_start >= self.accessible_end {
+        if !self.visible_point_keeps_margin
+            || window_start <= self.accessible_start
+            || window_start >= self.accessible_end
+        {
             return false;
         }
         // The margin ends at the end of the buffer at the latest, and `PT <`
@@ -1210,6 +1217,11 @@ impl BufferWindowSourceRequest {
         // already visible, which is GNU's `if (dy > 0) scroll_down_p = true`.
         let dy = point_row - bottom_row;
         if dy <= 0 {
+            return None;
+        }
+        // Scrolled by part of a line, the window may show one row more, and the
+        // rows that are laid out tell whether it does.
+        if !self.visible_point_keeps_margin && bounded && point_row <= self.whole_rows as i64 {
             return None;
         }
 

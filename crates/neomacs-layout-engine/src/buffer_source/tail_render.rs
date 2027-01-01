@@ -276,6 +276,7 @@ impl<'a> BufferSourceTailRequestContext<'a> {
             self.forward_viewport_measurement.as_ref(),
             buf_access,
         )
+        .with_visible_point_keeping_margin(self.params.visible_point_keeps_margin)
         .with_wrap_mode(self.params.wrap_mode)
         .with_text_columns(self.params.text_columns())
         .with_recentered_start(self.tall_point_row_scroll_mode.start_recentered)
