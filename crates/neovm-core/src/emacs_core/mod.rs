@@ -62,6 +62,7 @@ pub(crate) mod system_entries;
 pub use crate::emacs_core::eval::data::textprop_entries;
 
 // Display model, redisplay, and graphical/terminal surfaces.
+pub use neovm_display::emacs_core::bidi_paragraph;
 pub use neovm_display::emacs_core::chrome_dirty;
 pub use neovm_display::emacs_core::display;
 pub use neovm_display::emacs_core::display_host;
@@ -377,7 +378,8 @@ pub use edit_host::EditHost;
 pub use error::EvalError;
 pub use eval::{
     Context, GuiFrameFocusActivation, GuiFrameFocusTarget, GuiFrameHostRequest,
-    InitialFrameBackground, MenuBarRebuildGeneration, PopupMenuEntry, PopupMenuRequest,
+    InitialFrameBackground, MenuBarRebuildGeneration, MenuPresentation, PopupMenuEntry,
+    PopupMenuRequest, ToolkitMenu,
 };
 pub use intern::SymId;
 pub use print::{

@@ -46,22 +46,21 @@ use crate::display_row::text_output::{TextOutputSpan, TextRowOutput};
 use crate::display_row::walk_state::DisplayRowSourceStart;
 use crate::display_text_output_install::{
     DisplayOutputRowStoredMetrics, DisplayOutputTextRowMetricsInstallRequest,
-    DisplayOutputTextWindowBeginInstallRequest, TextWindowRowDecorationRequest,
-    install_output_resolved_face,
+    DisplayOutputTextWindowBeginInstallRequest, install_output_resolved_face,
 };
 use crate::output::builder::DisplayOutputBuilder;
 use crate::output::install_request::{
     OutputCursorInstallRequest, OutputFrameArtifactInstallRequest, OutputFrameStateInstallRequest,
     OutputRetryCheckpointRestoreRequest, OutputTextWindowDisplayRangeInstallRequest,
 };
-use crate::output::row_request::{OutputCurrentRowDecorationRequest, OutputRowLifecycleRequest};
+use crate::output::row_request::OutputRowLifecycleRequest;
 use crate::output::window_request::OutputWindowLifecycleRequest;
 use crate::types::LayoutCharPos0;
 use crate::window_layout::WindowChromeMetrics;
 use neomacs_display_protocol::effect_config::EffectsConfig;
 use neomacs_display_protocol::frame_glyphs::{CursorStyle, DisplaySlotId, PhysCursor};
 use neomacs_display_protocol::glyph_matrix::{
-    CursorAnchor, CursorItemRole, Glyph, GlyphArea, GlyphRow, GlyphType,
+    CursorAnchor, CursorItemRole, Glyph, GlyphArea, GlyphRow, GlyphType, TextGeometryUnits,
 };
 use neomacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use neovm_core::buffer::{CharPos0, EmacsBytePos, LispCharPos1, TextPositionAnchor};
@@ -253,7 +252,8 @@ pub(crate) struct TextWindowBegin {
     pub(crate) bidi_paragraph_directions: crate::bidi::ParagraphDirections,
     /// Whether this window's advances are terminal cells or graphical pixels
     /// (cursor geometry inside an RTL run differs between them).
-    pub(crate) text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
+    pub(crate) text_geometry_units: TextGeometryUnits,
+    pub(crate) terminal_border: crate::output::window_request::TerminalBorderColumn,
     /// Output detail level (`FullPresentation` vs monospace TTY geometry-only).
     pub(crate) content_kind: neovm_core::window::SnapshotContentKind,
 }
@@ -272,7 +272,8 @@ pub(crate) struct TextWindowOutputBegin {
     /// `it->paragraph_embedding`, `src/xdisp.c:3600-3611`).
     pub(crate) bidi_paragraph_directions: crate::bidi::ParagraphDirections,
     /// Whether this window's advances are terminal cells or graphical pixels.
-    pub(crate) text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
+    pub(crate) text_geometry_units: TextGeometryUnits,
+    pub(crate) terminal_border: crate::output::window_request::TerminalBorderColumn,
     /// Output detail level (`FullPresentation` vs monospace TTY geometry-only).
     pub(crate) content_kind: neovm_core::window::SnapshotContentKind,
 }
@@ -290,6 +291,7 @@ impl From<TextWindowBegin> for TextWindowOutputBegin {
             row_capacity: request.row_capacity,
             bidi_paragraph_directions: request.bidi_paragraph_directions,
             text_geometry_units: request.text_geometry_units,
+            terminal_border: request.terminal_border,
             content_kind: request.content_kind,
         }
     }
@@ -310,6 +312,7 @@ impl TextWindowOutputBegin {
         .with_content_kind(self.content_kind)
         .with_bidi_paragraph_directions(self.bidi_paragraph_directions)
         .with_text_geometry_units(self.text_geometry_units)
+        .with_terminal_border(self.terminal_border)
     }
 }
 
@@ -422,28 +425,6 @@ fn record_text_window_redisplay_positions(
     record_text_window_display_range(output, positions.display_range(window_id));
 }
 
-fn install_text_window_row_decoration(
-    output_builder: &mut DisplayOutputBuilder,
-    request: TextWindowRowDecorationRequest,
-) {
-    match request {
-        TextWindowRowDecorationRequest::MarkCurrentTruncatedLeft => {
-            output_builder.install_output_row_lifecycle(
-                OutputRowLifecycleRequest::current_decoration(
-                    OutputCurrentRowDecorationRequest::MarkTruncatedLeft,
-                ),
-            );
-        }
-    }
-}
-
-pub(crate) fn install_text_window_row_decoration_request(
-    mut output: TextWindowOutputTarget<'_>,
-    request: TextWindowRowDecorationRequest,
-) {
-    install_text_window_row_decoration(output.builder(), request);
-}
-
 fn begin_display_text_row(
     output_builder: &mut DisplayOutputBuilder,
     begin: DisplayTextRowBegin,
@@ -486,6 +467,17 @@ pub(crate) fn begin_text_window_row(
     begin: DisplayTextRowBegin,
 ) -> usize {
     let display_row_index = begin_display_text_row(output.builder(), begin);
+    if let Some(directions) = &mut output_emitter.row_directions {
+        let direction = directions.of_row(
+            evaluator,
+            neovm_core::buffer::CharPos0::new(
+                usize::try_from(begin.start_charpos.get()).unwrap_or(0),
+            ),
+        );
+        output
+            .builder()
+            .set_current_row_paragraph_direction(direction);
+    }
     output_emitter.begin_display_text_row_with_walk_start(
         evaluator,
         begin.display_row_index,
@@ -506,7 +498,6 @@ pub(crate) fn finish_text_window_row(
 ) -> DisplayTextRowFinish {
     let display_row_index = output_emitter.current_display_text_row_index();
     let finish = finish_display_text_row(output.builder(), display_row_index, metrics);
-    output_emitter.crop_canonical_graphical_hscroll(output.builder());
     output_emitter.push_text_row(metrics);
     finish
 }
@@ -515,12 +506,13 @@ pub(crate) fn finish_and_end_text_window_row(
     mut output: TextWindowOutputTarget<'_>,
     output_emitter: &mut WindowOutputEmitter,
     metrics: DisplayTextRowMetrics,
+    walk_end: RowWalkEnd,
 ) -> DisplayTextRowFinish {
     let display_row_index = output_emitter.current_display_text_row_index();
     let request = display_text_row_metrics_request(display_row_index, metrics);
     let output_builder = output.builder();
     let matrix_metrics = request.install(output_builder);
-    output_emitter.crop_canonical_graphical_hscroll(output_builder);
+    output_emitter.crop_canonical_graphical_hscroll(output_builder, walk_end);
     output_builder.install_output_row_lifecycle(OutputRowLifecycleRequest::finalize(
         request.display_row_index(),
     ));
@@ -537,7 +529,12 @@ pub(crate) fn transition_text_window_row(
     evaluator: &mut Context,
     transition: DisplayTextRowGeometryTransition,
 ) -> DisplayTextRowTransition {
-    finish_and_end_text_window_row(output.reborrow(), output_emitter, transition.finished_row);
+    finish_and_end_text_window_row(
+        output.reborrow(),
+        output_emitter,
+        transition.finished_row,
+        RowWalkEnd::NextRow(transition.begin_row.start_charpos),
+    );
     begin_text_window_row(
         output.reborrow(),
         output_emitter,
@@ -620,7 +617,12 @@ pub(crate) fn transition_text_window_row_with_limit(
         if stop_after_reached {
             output_emitter.mark_measurement_stop_reached();
         }
-        finish_and_end_text_window_row(output.reborrow(), output_emitter, transition.finished_row);
+        finish_and_end_text_window_row(
+            output.reborrow(),
+            output_emitter,
+            transition.finished_row,
+            RowWalkEnd::NextRow(transition.begin_row.start_charpos),
+        );
         return DisplayTextRowTransition::ExhaustedRows;
     }
     transition_text_window_row(output.reborrow(), output_emitter, evaluator, transition)
@@ -658,6 +660,12 @@ pub(crate) fn finish_pending_text_window_row(
         output.current_row_output().mark_text_row_ends_at_zv();
     }
 
+    let charpos = LayoutCharPos0::new(request.charpos);
+    let walk_end = if request.source_exhausted {
+        RowWalkEnd::AccessibleEnd(charpos)
+    } else {
+        RowWalkEnd::NextRow(charpos)
+    };
     let has_pending_row_output = output_emitter.current_row_has_output();
     let within_row_limit = request.row_geometry.is_within_row_limit(request.row_limit);
     let should_finish = request
@@ -675,6 +683,15 @@ pub(crate) fn finish_pending_text_window_row(
                     output_emitter.current_display_text_row_index(),
                 ),
             );
+        } else if within_row_limit {
+            // The row stays on the screen without a finished source row: crop
+            // it and put it into display order here, before a cursor is placed
+            // on it.
+            output_emitter.crop_canonical_graphical_hscroll(output.builder(), walk_end);
+            finalize_display_text_row(
+                output.builder(),
+                output_emitter.current_display_text_row_index(),
+            );
         }
         return false;
     }
@@ -689,6 +706,7 @@ pub(crate) fn finish_pending_text_window_row(
         output,
         output_emitter,
         row_cursor.finish_open_row_with_line_spacing(request.extra_line_spacing),
+        walk_end,
     );
     true
 }
@@ -1930,13 +1948,35 @@ struct CanonicalGraphicalHscroll {
     marker: Option<Glyph>,
     left_fringe_width: f32,
     right_fringe_width: f32,
+    units: TextGeometryUnits,
     projection: CanonicalHscrollProjection,
     glyphless_advances: Vec<DisplayRowGlyphlessAdvance>,
     cropped: bool,
 }
 
+/// Where the walk over the buffer stood when it finished a row, GNU's
+/// `IT_CHARPOS (*it)` at the end of `display_line`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowWalkEnd {
+    /// The text goes on from here in the next row.
+    NextRow(LayoutCharPos0),
+    /// The accessible text ended in the row.
+    AccessibleEnd(LayoutCharPos0),
+}
+
+impl RowWalkEnd {
+    fn charpos(self) -> LayoutCharPos0 {
+        match self {
+            Self::NextRow(charpos) | Self::AccessibleEnd(charpos) => charpos,
+        }
+    }
+}
+
 struct CropCanonicalGraphicalHscroll<'a> {
     clip: &'a mut CanonicalGraphicalHscroll,
+    /// Whether the walk moved on in the buffer from the row's start.
+    walk_moved: bool,
+    walk_end: RowWalkEnd,
 }
 
 impl crate::output::row_request::DisplayCurrentRowMutation for CropCanonicalGraphicalHscroll<'_> {
@@ -1950,6 +1990,7 @@ impl crate::output::row_request::DisplayCurrentRowMutation for CropCanonicalGrap
             clip.char_width,
         )
         .apply(row, &clip.glyphless_advances);
+        row.hidden_line_end = crop.hidden_line_end;
         let text = &mut row.glyphs[GlyphArea::Text.index()];
         if clip.projection.partial_tab_px > 0.0 {
             if let Some(first) = text.get_mut(clip.protected_text_glyphs) {
@@ -1972,11 +2013,49 @@ impl crate::output::row_request::DisplayCurrentRowMutation for CropCanonicalGrap
                 }
             }
         }
-        row.truncated_left = crop.fully_hidden_text_range.start < crop.fully_hidden_text_range.end
-            || crop.first_retained_hidden_px > 0.0;
+        // `IT_CHARPOS (*it) != CHARPOS (row->start.pos)` (src/xdisp.c:26718):
+        // a newline alone moves the walk, a string from Lisp does not.
+        row.truncated_left = self.walk_moved;
+        if matches!(self.walk_end, RowWalkEnd::AccessibleEnd(_))
+            && row.glyphs[GlyphArea::Text.index()].len() <= clip.protected_text_glyphs
+        {
+            // The iterator is at the end of the text when it comes to the
+            // line number, which leaves blanks there
+            // (`maybe_produce_line_number`).
+            for glyph in &mut row.glyphs[GlyphArea::Text.index()] {
+                if let GlyphType::Char { ch } = &mut glyph.glyph_type {
+                    *ch = ' ';
+                }
+            }
+        }
         row.hash = 0;
         clip.cropped = true;
     }
+}
+
+/// GNU `insert_left_trunc_glyphs` on a terminal, where a glyph is one cell:
+/// the marker takes the first cell, and all cells of a wide character.
+///
+/// Whatever it covers stays where it is. GNU's matrix has all cells of a wide
+/// character or a `space` that starts left of the window, while its iterator
+/// counts from the true start, which is the row's `pixel_x`.
+fn overlay_marker_on_cells(text: &mut Vec<Glyph>, marker: Glyph) {
+    if let Some(first) = text.first_mut()
+        && let GlyphType::Stretch { width_cols } = &mut first.glyph_type
+        && *width_cols > 1
+    {
+        first.pixel_width -= first.pixel_width / f32::from(*width_cols);
+        *width_cols -= 1;
+        text.insert(0, marker);
+        return;
+    }
+    let padding = text
+        .iter()
+        .skip(1)
+        .take_while(|glyph| glyph.padding)
+        .count();
+    let covered = text.len().min(1 + padding);
+    text.splice(0..covered, std::iter::repeat_n(marker, covered.max(1)));
 }
 
 struct InstallCanonicalGraphicalHscrollMarker<'a> {
@@ -1991,15 +2070,17 @@ impl crate::output::row_request::DisplayCurrentRowMutation
     fn apply(self, row: &mut GlyphRow) {
         let clip = self.clip;
         let text = &mut row.glyphs[GlyphArea::Text.index()];
-        if let Some(mut marker) = clip.marker.take() {
+        if let Some(mut marker) = clip.marker.take().filter(|_| row.truncated_left) {
             if clip.protected_text_glyphs > 0 {
                 if let Some(first) = text.first_mut() {
                     marker.provenance = first.provenance;
                     *first = marker;
                 }
-            } else if text
+            } else if clip.units == TextGeometryUnits::TerminalCells {
+                overlay_marker_on_cells(text, marker);
+            } else if !text
                 .first()
-                .is_some_and(|glyph| !matches!(glyph.glyph_type, GlyphType::Image { .. }))
+                .is_some_and(|glyph| matches!(glyph.glyph_type, GlyphType::Image { .. }))
             {
                 // GNU display_line keeps an image at the actual first TEXT
                 // glyph instead of overwriting it with a truncation marker
@@ -2044,6 +2125,9 @@ pub(crate) struct WindowOutputEmitter {
     publish_live: bool,
     frame_id: neovm_core::window::FrameId,
     window_id: neovm_core::window::WindowId,
+    /// The base directions of this window's text rows. `None` for a producer
+    /// of chrome rows, which have no paragraphs.
+    row_directions: Option<crate::row_directions::RowDirections>,
     geometry: WindowRowGeometry,
     eob_overlay_motion: neovm_core::window::EobOverlayMotionCoverage,
     current_automatic_mini_row_end: AutomaticMiniRowEnd,
@@ -2102,6 +2186,7 @@ impl WindowOutputEmitter {
         marker: Option<Glyph>,
         left_fringe_width: f32,
         right_fringe_width: f32,
+        units: TextGeometryUnits,
     ) {
         if self
             .canonical_graphical_hscroll
@@ -2128,6 +2213,7 @@ impl WindowOutputEmitter {
             marker,
             left_fringe_width,
             right_fringe_width,
+            units,
             projection: CanonicalHscrollProjection::default(),
             glyphless_advances: Vec::new(),
             cropped: false,
@@ -2369,13 +2455,23 @@ impl WindowOutputEmitter {
         )
     }
 
-    fn crop_canonical_graphical_hscroll(&mut self, builder: &mut DisplayOutputBuilder) {
+    fn crop_canonical_graphical_hscroll(
+        &mut self,
+        builder: &mut DisplayOutputBuilder,
+        walk_end: RowWalkEnd,
+    ) {
+        let walk_moved = self.geometry.current_row_walk_start()
+            != Some(LispCharPos1::new(walk_end.charpos().get() + 1));
         if let Some(clip) = self
             .canonical_graphical_hscroll
             .as_mut()
             .filter(|clip| !clip.cropped)
         {
-            builder.apply_current_output_row_mutation(CropCanonicalGraphicalHscroll { clip });
+            builder.apply_current_output_row_mutation(CropCanonicalGraphicalHscroll {
+                clip,
+                walk_moved,
+                walk_end,
+            });
             // Use the retained logical source context, as the old skipper did.
             // Freeze its direction before a neutral marker can replace a strong
             // source glyph; finalization consumes this same decision once.
@@ -2499,6 +2595,7 @@ impl WindowOutputEmitter {
             query_restart_rows: Vec::new(),
             frame_id,
             window_id,
+            row_directions: None,
             geometry: WindowRowGeometry::new(text_row_base, text_x, window_top),
             eob_overlay_motion: neovm_core::window::EobOverlayMotionCoverage::NotObserved,
             current_automatic_mini_row_end: AutomaticMiniRowEnd::Ordinary,
@@ -2510,6 +2607,10 @@ impl WindowOutputEmitter {
             active_display_string_index: None,
             pending_display_string_row_end: None,
         }
+    }
+
+    pub(crate) fn set_row_directions(&mut self, directions: crate::row_directions::RowDirections) {
+        self.row_directions = Some(directions);
     }
 
     pub(crate) fn set_query_target(&mut self, target: Option<LayoutCharPos0>) {
@@ -2977,39 +3078,6 @@ impl WindowOutputEmitter {
             .push_text_display_point(buffer_pos, glyph_x, glyph_y, width, height, row, col)
     }
 
-    /// Publish a position the hscroll hides, at its x left of the text area
-    /// (GNU `pos_visible_p` on an hscrolled line).  Unlike a drawn glyph it
-    /// is not the row's first or last display position: the row still starts
-    /// at its line start and ends at its last drawn glyph.
-    #[allow(clippy::too_many_arguments)]
-    ///
-    /// `line_x` is relative to the text area's left edge, not to the content
-    /// origin: GNU's iterator has not produced a line number while it skips
-    /// the hscrolled columns, so the reported x carries no gutter (GNU 31.1:
-    /// -24 with or without `display-line-numbers' for a position three
-    /// columns left of the hscroll).
-    pub(crate) fn push_text_hidden_display_point(
-        &mut self,
-        buffer_pos: LispCharPos1,
-        line_x: f32,
-        glyph_y: f32,
-        width: f32,
-        height: f32,
-        row: usize,
-        col: i64,
-    ) {
-        self.geometry.push_text_hidden_display_point(
-            buffer_pos,
-            line_x,
-            glyph_y,
-            width,
-            height,
-            row,
-            col,
-            neovm_core::window::DisplayPointRole::Glyph,
-        );
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push_text_overlaid_marker_point(
         &mut self,
@@ -3125,10 +3193,28 @@ impl WindowOutputEmitter {
                         col: start.col(),
                     })
         });
+        // On a terminal the mark covers the first shown cell of an element that
+        // starts left of the window. A click on the mark is one on the element.
+        let edge = hidden
+            .filter(|clip| {
+                clip.units == TextGeometryUnits::TerminalCells && clip.protected_text_glyphs == 0
+            })
+            .map(|clip| (clip.body_x, clip.char_width));
         let point_idx = hidden
             .and_then(|clip| clip.projection.hidden_query_point)
             .unwrap_or_else(|| self.geometry.display_point_len());
         if hidden.is_some() {
+            if let Some((x, width)) = edge {
+                self.geometry.push_text_overlaid_marker_point(
+                    span.buffer_pos(),
+                    x,
+                    span.glyph_y(),
+                    width,
+                    span.height(),
+                    span.row(),
+                    0,
+                );
+            }
             self.move_projected_text_output_to(
                 evaluator,
                 span.row(),
@@ -3501,6 +3587,7 @@ impl WindowOutputEmitter {
                 evaluator.frame_manager().posn_object_extent_mode(frame_id),
             ),
             posn_matrix: None,
+            shown_rows: None,
             window_id,
             content_kind,
             cell_origin,

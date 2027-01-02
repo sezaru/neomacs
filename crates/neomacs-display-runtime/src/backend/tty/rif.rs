@@ -9,7 +9,6 @@
 
 use neomacs_display_protocol::FrameFaceMap;
 use neomacs_display_protocol::TerminalColor;
-use neomacs_display_protocol::face::FaceAttributes;
 use neomacs_display_protocol::face::UnderlineStyle;
 use neomacs_display_protocol::frame_chrome::FrameChromeContent;
 use neomacs_display_protocol::frame_glyphs::{CursorStyle, GlyphRowRole};
@@ -28,39 +27,16 @@ pub mod painter;
 #[path = "damage.rs"]
 pub mod damage;
 
+#[path = "layers.rs"]
+pub mod layers;
+
+pub use layers::{TerminalCursorState, TtyOverlayLayer, TtyOverlayPlane, TtyOverlayRow};
+
 // ---------------------------------------------------------------------------
 // Cell attributes
 // ---------------------------------------------------------------------------
 
-/// Attributes for a single terminal cell (maps to ANSI SGR sequences).
-///
-/// The colours are [`TerminalColor`]s, not RGB: GNU's `turn_on_face`
-/// (src/term.c:2093-2117) writes the number the realized face already carries
-/// and never looks at a colour, because the palette that number came from is
-/// `tty-color-alist` -- per-terminal Lisp data that `tty-color-define` can
-/// change, which nothing here can re-derive.  `None` is GNU's
-/// `FACE_TTY_DEFAULT_FG_COLOR`/`..._BG_COLOR`: a slot
-/// `face_tty_specified_color` (src/dispextern.h:1933-1936) rejects, so no
-/// colour SGR is emitted for it at all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct CellAttrs {
-    pub fg: Option<TerminalColor>,
-    pub bg: Option<TerminalColor>,
-    pub bold: bool,
-    pub italic: bool,
-    /// GNU's `enum face_underline_type` (src/dispextern.h:1760-1765):
-    /// 0=none, 1=single, 2=double-line, 3=wave, 4=dots, 5=dashes.
-    pub underline: u8,
-    /// The realized underline colour, GNU's `face->underline_color`
-    /// (src/dispextern.h:1811), emitted through `TF_set_underline_color`
-    /// (src/term.c:2119-2126).
-    ///
-    /// `None` is GNU's 0, which `turn_on_face` emits nothing for: an underline
-    /// with no `:color` of its own, or `(:color foreground-color)`.
-    pub underline_color: Option<TerminalColor>,
-    pub strikethrough: bool,
-    pub inverse: bool,
-}
+pub use neomacs_display_protocol::terminal_attributes::CellAttrs;
 
 // ---------------------------------------------------------------------------
 // TtyCell
@@ -498,14 +474,8 @@ pub struct TtyRif {
     desired: TtyGrid,
     /// Buffered output bytes (ANSI sequences).
     output: Vec<u8>,
-    /// Cursor row to set after rendering.
-    cursor_row: u16,
-    /// Cursor column to set after rendering.
-    cursor_col: u16,
-    /// Whether the cursor should be visible.
-    cursor_visible: bool,
-    /// Visible terminal cursor shape when the hardware cursor is shown.
-    cursor_shape: TerminalCursorShape,
+    /// Hardware cursor state after compositing the frame and active overlays.
+    cursor: TerminalCursorState,
     /// Lisp `visible-cursor' as of this frame: GNU `tty_show_cursor` follows
     /// the entry's `ve` with its `vs` only when it is non-nil
     /// (src/term.c:362-372).  Its C default is 1.
@@ -539,6 +509,9 @@ pub struct TtyRif {
     pending_physical_clear: PendingPhysicalClear,
     /// P3.5 stage-B knobs and what they remember between frames.
     damage: damage::DamageState,
+    /// Layered transient overlays (tooltips, popup menus) composited over the
+    /// base frame matrix before the single terminal writer runs.
+    overlays: layers::TtyOverlayStack,
 }
 
 /// Physical terminal obligation owned by one RIF and observed by its output
@@ -979,10 +952,7 @@ impl TtyRif {
             current: TtyGrid::new(width, height),
             desired: TtyGrid::new(width, height),
             output: Vec::with_capacity(4096),
-            cursor_row: 0,
-            cursor_col: 0,
-            cursor_visible: false,
-            cursor_shape: TerminalCursorShape::Block,
+            cursor: TerminalCursorState::Hidden,
             very_visible_cursor: true,
             terminal_cursor_shape: TerminalCursorShapeMemory::default(),
             faces: rustc_hash::FxHashMap::default(),
@@ -994,6 +964,7 @@ impl TtyRif {
             force_full_render: true,
             pending_physical_clear: PendingPhysicalClear::None,
             damage: damage::DamageState::from_knobs(),
+            overlays: layers::TtyOverlayStack::default(),
         }
     }
 
@@ -1030,6 +1001,7 @@ impl TtyRif {
         }
         self.current = TtyGrid::new(width, height);
         self.desired = TtyGrid::new(width, height);
+        self.overlays.clear_base();
         self.force_full_render = true;
         self.damage.forget_terminal();
         self.damage.forget_painters();
@@ -1076,18 +1048,17 @@ impl TtyRif {
 
     fn install_state_faces(&mut self, state: &FrameDisplayState) {
         self.install_face_map(state);
-        let default_face = self.faces.get(&FaceId::new(0));
+        let default_attrs = self
+            .faces
+            .get(&FaceId::new(0))
+            .map(neomacs_display_protocol::face::Face::resolved_terminal_attrs);
         // Both come from the DEFAULT FACE's realized terminal colours, not from
         // the frame's pixels: the number the writer emits has to be the one
         // `tty-color-desc` answered for that very colour. A face that specifies
         // none, or whose colour the palette could not resolve, leaves `None` --
         // GNU's `FACE_TTY_DEFAULT_*_COLOR`, emitted as no colour at all.
-        self.default_bg = default_face
-            .filter(|face| !face.use_default_background)
-            .and_then(|face| face.terminal_background);
-        self.default_fg = default_face
-            .filter(|face| !face.use_default_foreground)
-            .and_then(|face| face.terminal_foreground);
+        self.default_bg = default_attrs.and_then(|attrs| attrs.bg);
+        self.default_fg = default_attrs.and_then(|attrs| attrs.fg);
     }
 
     /// Rasterize a `FrameDisplayState` into the desired grid.
@@ -1146,21 +1117,27 @@ impl TtyRif {
         self.note_frame_children(!children.is_empty());
         self.install_state_faces(root);
         self.desired.clear(self.default_bg);
-        self.cursor_visible = false;
-        self.cursor_shape = TerminalCursorShape::Block;
+        self.cursor = TerminalCursorState::Hidden;
 
         self.rasterize_state_at(root, 0, 0, false);
+        self.composite_child_frames(&children);
+        self.overlays
+            .sync_after_base_rasterize(&mut self.desired, &mut self.cursor);
 
+        if diagnostic_knobs::dump_tty_glyphs_enabled() {
+            self.dump_tty_glyphs_to_log();
+        }
+    }
+
+    /// Composite the [`TtyOverlayLayer::ChildFrame`] layer in bottom-to-top
+    /// z-order over the rasterized root frame.
+    pub(super) fn composite_child_frames(&mut self, children: &[&FrameDisplayState]) {
         for child in children {
             let outer = child.frame_placement.outer_in_parent();
             let origin_col = outer.x().round() as i64;
             let origin_row = outer.y().round() as i64;
             self.draw_child_border(child, origin_col, origin_row);
             self.rasterize_state_at(child, origin_col, origin_row, true);
-        }
-
-        if diagnostic_knobs::dump_tty_glyphs_enabled() {
-            self.dump_tty_glyphs_to_log();
         }
     }
 
@@ -1297,16 +1274,21 @@ impl TtyRif {
                 terminal_cursor_cell(cursor.x, cursor.y, state.char_width, state.char_height);
             let cursor_row = origin_row.saturating_add(i64::from(cursor_row));
             let cursor_col = origin_col.saturating_add(i64::from(cursor_col));
-            self.cursor_visible = visible_cell(cursor_row, self.desired.height).is_some()
+            let visible = visible_cell(cursor_row, self.desired.height).is_some()
                 && visible_cell(cursor_col, self.desired.width).is_some();
-            if self.cursor_visible {
-                self.cursor_row = u16::try_from(cursor_row).unwrap_or(u16::MAX);
-                self.cursor_col = u16::try_from(cursor_col).unwrap_or(u16::MAX);
-            }
-            self.cursor_shape = match cursor.style {
-                CursorStyle::FilledBox | CursorStyle::Hollow => TerminalCursorShape::Block,
-                CursorStyle::Bar(_) => TerminalCursorShape::Bar,
-                CursorStyle::Hbar(_) => TerminalCursorShape::Underline,
+            self.cursor = if visible {
+                let shape = match cursor.style {
+                    CursorStyle::FilledBox | CursorStyle::Hollow => TerminalCursorShape::Block,
+                    CursorStyle::Bar(_) => TerminalCursorShape::Bar,
+                    CursorStyle::Hbar(_) => TerminalCursorShape::Underline,
+                };
+                TerminalCursorState::Visible {
+                    row: u16::try_from(cursor_row).unwrap_or(u16::MAX),
+                    col: u16::try_from(cursor_col).unwrap_or(u16::MAX),
+                    shape,
+                }
+            } else {
+                TerminalCursorState::Hidden
             };
         }
     }
@@ -1427,18 +1409,7 @@ impl TtyRif {
         // Without a published terminal style there is no realized terminal
         // colour for the band, and the GUI pixels it does carry are not one --
         // GNU would emit no colour there either.
-        let attrs = menu
-            .terminal_style()
-            .map_or_else(CellAttrs::default, |style| CellAttrs {
-                fg: style.fg,
-                bg: style.bg,
-                bold: style.bold,
-                italic: false,
-                underline: 0,
-                underline_color: None,
-                strikethrough: false,
-                inverse: style.inverse,
-            });
+        let attrs = menu.terminal_style().unwrap_or_default();
         let visible_rows = visible_cell_range(origin_row, lines, self.desired.height);
         let visible_cols = visible_cell_range(origin_col, frame_cols, self.desired.width);
         if visible_rows.is_empty() || visible_cols.is_empty() {
@@ -1475,20 +1446,7 @@ impl TtyRif {
     /// Resolve face_id into terminal cell attributes.
     fn resolve_attrs(&self, face_id: FaceId) -> CellAttrs {
         if let Some(face) = self.faces.get(&face_id) {
-            CellAttrs {
-                fg: (!face.use_default_foreground)
-                    .then_some(face.terminal_foreground)
-                    .flatten(),
-                bg: (!face.use_default_background)
-                    .then_some(face.terminal_background)
-                    .flatten(),
-                bold: face.is_bold(),
-                italic: face.is_italic(),
-                underline: face.underline_style.gnu_code(),
-                underline_color: face.terminal_underline_color,
-                strikethrough: face.attributes.contains(FaceAttributes::STRIKE_THROUGH),
-                inverse: face.attributes.contains(FaceAttributes::INVERSE),
-            }
+            face.resolved_terminal_attrs()
         } else {
             CellAttrs {
                 fg: self.default_fg,
@@ -1687,22 +1645,29 @@ impl TtyRif {
         // the same defect one level up -- a reset this port spelled itself
         // where GNU emits the entry's `me` and `op`, or nothing (ledger 188).
 
-        // Position cursor and show it if visible.
-        if self.cursor_visible {
-            write_cursor_goto(&mut self.output, self.cursor_row + 1, self.cursor_col + 1);
-            // GNU writes no cursor shape on a terminal; see
-            // `TerminalCursorShapeMemory`.  The non-silent framing re-sends a
-            // non-default shape every frame, as it always did.
-            if let Some(ps) = self
-                .terminal_cursor_shape
-                .control_for(self.cursor_shape, !self.damage.silent)
-            {
-                write_cursor_shape_control(&mut self.output, ps);
-                self.terminal_cursor_shape.note_written(self.cursor_shape);
+        // Position cursor and show it if visible (or park it hidden on an
+        // overlay target such as an active TTY menu item).
+        match self.cursor {
+            TerminalCursorState::Hidden => {}
+            TerminalCursorState::HiddenAt { row, col } => {
+                write_cursor_goto(&mut self.output, row + 1, col + 1);
             }
-            // GNU `tty_update_end` -> `tty_show_cursor` (src/term.c:258):
-            // the entry's `ve`, then `vs` for a very visible cursor.
-            write_show_cursor(&mut self.output, self.very_visible_cursor);
+            TerminalCursorState::Visible { row, col, shape } => {
+                write_cursor_goto(&mut self.output, row + 1, col + 1);
+                // GNU writes no cursor shape on a terminal; see
+                // `TerminalCursorShapeMemory`.  The non-silent framing re-sends a
+                // non-default shape every frame, as it always did.
+                if let Some(ps) = self
+                    .terminal_cursor_shape
+                    .control_for(shape, !self.damage.silent)
+                {
+                    write_cursor_shape_control(&mut self.output, ps);
+                    self.terminal_cursor_shape.note_written(shape);
+                }
+                // GNU `tty_update_end` -> `tty_show_cursor` (src/term.c:258):
+                // the entry's `ve`, then `vs` for a very visible cursor.
+                write_show_cursor(&mut self.output, self.very_visible_cursor);
+            }
         }
         self.note_framed_cursor();
 
@@ -1761,6 +1726,8 @@ impl TtyRif {
         let seed = self.scroll_seed.take();
         if let Some(method) = self.caps.scroll_region
             && !self.force_full_render
+            // A region scroll would take an active overlay (tooltip/menu) with it.
+            && !self.overlays.has_transient_overlays()
             && let Some(scroll) = {
                 let signatures = (self.damage.mode != damage::TtyDamageMode::Off)
                     .then_some(&mut self.damage.signatures);
@@ -2514,8 +2481,22 @@ impl TtyRif {
                     // GUI derives from `reversed_p` and fill the lead cells
                     // below.
                     if glyph_row.reversed_p {
-                        let area_cells =
-                            (geometry.bounds().width / char_width).round().max(0.0) as i64;
+                        // The border of a window beside another one takes the
+                        // last cell of its text area.
+                        let text_right = match area_layout.placement(GlyphArea::RightMargin) {
+                            GlyphAreaPlacement::Structural(margin)
+                                if !glyph_row.glyphs[GlyphArea::RightMargin.index()].is_empty() =>
+                            {
+                                geometry.bounds().right().min(margin.bounds().x)
+                            }
+                            GlyphAreaPlacement::Structural(_)
+                            | GlyphAreaPlacement::FollowingPreviousArea => {
+                                geometry.bounds().right()
+                            }
+                        };
+                        let area_cells = ((text_right - geometry.bounds().x) / char_width)
+                            .round()
+                            .max(0.0) as i64;
                         let used_cells = text_area_terminal_cells(area_glyphs) as i64;
                         col = col.saturating_add((area_cells - used_cells).max(0));
                     }
@@ -3930,11 +3911,8 @@ impl TtyRif {
     fn dump_tty_glyphs_to_log(&self) {
         tracing::info!(
             target: "neomacs_display_protocol::tty_rif",
-            "tty glyph dump: cursor_visible={} cursor_row={} cursor_col={} cursor_shape={:?} default_bg={:?} default_face={:?} blank_tail={:?}",
-            self.cursor_visible,
-            self.cursor_row,
-            self.cursor_col,
-            self.cursor_shape,
+            "tty glyph dump: cursor={:?} default_bg={:?} default_face={:?} blank_tail={:?}",
+            self.cursor,
             self.default_bg,
             self.faces.get(&FaceId::new(0)).map(|face| (
                 face.use_default_foreground,

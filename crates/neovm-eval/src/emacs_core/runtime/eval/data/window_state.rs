@@ -3,6 +3,7 @@
 use super::frame_alpha;
 use super::frame_backdrop_blur;
 use super::layout_input::WindowDisplaySnapshotFreshness;
+use super::shown_rows::ShownRows;
 use neomacs_display_protocol::PresentedWindowChromeArea;
 use neomacs_display_protocol::TransitionDirection;
 use neomacs_display_protocol::frame_glyphs::PresentedWindowRegions;
@@ -1894,6 +1895,30 @@ pub struct PresentedWindowChromeString {
     pub(crate) area: PresentedWindowChromeArea,
     pub(crate) string_id: neomacs_display_protocol::glyph_matrix::GlyphStringId,
     pub(crate) object: neovm_value::tagged::transport::SharedRoot,
+    /// Where the row shows the string, from left to right.
+    pub(crate) glyphs: Arc<[ChromeStringGlyph]>,
+}
+
+/// One glyph that a chrome row draws for a string: the part of GNU's `struct
+/// glyph` that `mode_line_string` (src/dispnew.c) reads.
+///
+/// A glyph belongs to its [`PresentedWindowChromeString`], so it cannot name a
+/// string the snapshot does not hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChromeStringGlyph {
+    /// Index of the glyph in the row.
+    pub col: i64,
+    /// Left edge relative to the window, in pixels.
+    pub x: i64,
+    pub width: i64,
+    /// Index of the glyph's character in the string.
+    pub charpos: u32,
+}
+
+impl ChromeStringGlyph {
+    const fn contains(self, x: i64) -> bool {
+        self.x <= x && x < self.x + self.width
+    }
 }
 
 /// Immutable rooted chrome sources shared across redisplay snapshots.
@@ -2508,9 +2533,8 @@ pub enum WindowCoordinate {
 /// window whose `mode-line-format` was set to nil without a redisplay still
 /// reports a mode line here.
 ///
-/// Scroll bars and window dividers are zero on a terminal frame. The mouse on a
-/// window-system frame is answered from the published presentation regions;
-/// `posn-at-x-y` asks this classifier there too.
+/// Scroll bars, window dividers and fringes exist on window-system frames only;
+/// [`WindowTrim`] keeps their extents together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowPartGeometry {
     /// `WINDOW_LEFT_EDGE_X` / `WINDOW_RIGHT_EDGE_X`.
@@ -2534,15 +2558,92 @@ pub struct WindowPartGeometry {
     /// `FRAME_COLUMN_WIDTH`, the width of the draggable strip GNU calls
     /// `grabbable_width`.
     pub column_width: i64,
-    /// `WINDOW_RIGHTMOST_P`: a window that is not rightmost owns a vertical
-    /// border in its last column when it has neither divider nor scroll bar.
+    /// Which sides of the window touch the edge of the frame's windows.
+    pub sides: WindowSides,
+    /// What the frame's kind lets a window put around its text.
+    pub trim: WindowTrim,
+}
+
+/// `WINDOW_LEFTMOST_P` and `WINDOW_RIGHTMOST_P`: a side that touches the edge
+/// has no neighbour to share a border or a divider with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSides {
+    pub leftmost: bool,
     pub rightmost: bool,
-    /// `WINDOW_RIGHT_DIVIDER_WIDTH` / `WINDOW_BOTTOM_DIVIDER_WIDTH`.
-    pub right_divider_width: i64,
-    pub bottom_divider_width: i64,
-    /// `WINDOW_LEFT_SCROLL_BAR_AREA_WIDTH` / `WINDOW_RIGHT_SCROLL_BAR_AREA_WIDTH`.
-    pub left_scroll_bar_width: i64,
-    pub right_scroll_bar_width: i64,
+}
+
+/// The parts of a window that depend on the kind of its frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowTrim {
+    /// A terminal draws no scroll bar, divider or fringe.
+    #[default]
+    Terminal,
+    Graphical(GraphicalWindowTrim),
+}
+
+/// Extents of a graphical window's scroll bars, dividers and fringes, in
+/// pixels; zero for one it does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GraphicalWindowTrim {
+    pub left_scroll_bar: i64,
+    pub right_scroll_bar: i64,
+    pub horizontal_scroll_bar: i64,
+    pub right_divider: i64,
+    pub bottom_divider: i64,
+    pub fringes: FringePlacement,
+}
+
+/// Which side of the display margins the fringes are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FringePlacement {
+    /// Between the margins and the text.
+    #[default]
+    InsideMargins,
+    /// `WINDOW_HAS_FRINGES_OUTSIDE_MARGINS`, with the widths of the fringes.
+    OutsideMargins { left: i64, right: i64 },
+}
+
+impl GraphicalWindowTrim {
+    pub fn of_regions(regions: &PresentedWindowRegions) -> Self {
+        let width = |rect: Option<TransportRect>| rect.map_or(0, |rect| rect.width.round() as i64);
+        let height =
+            |rect: Option<TransportRect>| rect.map_or(0, |rect| rect.height.round() as i64);
+        Self {
+            left_scroll_bar: width(regions.left_scroll_bar),
+            right_scroll_bar: width(regions.right_scroll_bar),
+            horizontal_scroll_bar: height(regions.horizontal_scroll_bar),
+            right_divider: width(regions.right_divider),
+            bottom_divider: height(regions.bottom_divider),
+            fringes: FringePlacement::of_regions(regions),
+        }
+    }
+
+    const fn has_vertical_scroll_bar(self) -> bool {
+        self.left_scroll_bar > 0 || self.right_scroll_bar > 0
+    }
+}
+
+impl FringePlacement {
+    pub fn of_regions(regions: &PresentedWindowRegions) -> Self {
+        let left_outside = regions
+            .left_fringe
+            .zip(regions.left_margin)
+            .is_some_and(|(fringe, margin)| fringe.x < margin.x);
+        let right_outside = regions
+            .right_fringe
+            .zip(regions.right_margin)
+            .is_some_and(|(fringe, margin)| fringe.x > margin.x);
+        if left_outside || right_outside {
+            let width =
+                |rect: Option<TransportRect>| rect.map_or(0, |rect| rect.width.round() as i64);
+            Self::OutsideMargins {
+                left: width(regions.left_fringe),
+                right: width(regions.right_fringe),
+            }
+        } else {
+            Self::InsideMargins
+        }
+    }
 }
 
 /// Immutable process policy, safely published by OnceLock. Independent
@@ -4188,6 +4289,10 @@ pub struct WindowDisplaySnapshot {
     /// publication authority. Immutable Arc data is safe for concurrent readers.
     pub posn_matrix:
         Option<std::sync::Arc<neomacs_display_protocol::posn_object_extent::PosnMatrixSnapshot>>,
+    /// The glyph rows, which say where a position is shown and, in a
+    /// window-system window, what a coordinate means. `None` for a
+    /// measurement that drew nothing.
+    pub shown_rows: Option<ShownRows>,
     /// Test-only numeric policy captured by the snapshot's exclusive producer.
     /// Published snapshots retain immutable copies; independent mutators share
     /// no selector, Lisp value, or TLS state. Absent from shipping layouts.
@@ -4893,6 +4998,25 @@ impl IntoIterator for FrameParamAlist {
     }
 }
 
+/// State owned exclusively by a live top-level native OS window.
+///
+/// Attached to [`Frame`] as `Option<NativeWindowState>` only while the frame
+/// owns a live top-level native OS window; absent (`None`) on non-GUI frames,
+/// detached frames, and child frames drawn inside a parent window, making
+/// stale native-window decorations on child frames unrepresentable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeWindowState {
+    insets: neovm_value::display_vocab::NativeFrameInsets,
+}
+
+impl NativeWindowState {
+    /// Native OS window-manager decoration insets in logical Emacs pixels
+    /// between the outer native window and the frame's content rectangle.
+    pub const fn insets(self) -> neovm_value::display_vocab::NativeFrameInsets {
+        self.insets
+    }
+}
+
 /// Host-side reparenting progress for a GUI frame whose `parent-frame`
 /// parameter changed.
 ///
@@ -5020,10 +5144,13 @@ pub struct Frame {
     /// parent for child frames.
     pub left_pos: i64,
     pub top_pos: i64,
-    /// Native OS window-manager decoration insets in logical Emacs pixels
-    /// between the outer native window (`left_pos`, `top_pos`) and the
-    /// frame's content rectangle (`width`, `height`).
-    pub native_frame_insets: neovm_value::display_vocab::NativeFrameInsets,
+    /// State owned exclusively by this frame's live top-level native OS window.
+    ///
+    /// Private: managed through [`Frame::apply_host_native_frame_insets`],
+    /// [`Frame::clear_native_window_insets`], [`Frame::finish_host_parent_teardown`],
+    /// and [`Frame::set_window_system`] so child and detached frames cannot
+    /// retain stale native-window state.
+    native_window: Option<NativeWindowState>,
     /// The frame's output method: the internal kind the backend installed,
     /// never the mutable Lisp-visible `window-system` frame parameter.
     ///
@@ -5086,10 +5213,10 @@ pub struct Frame {
     pub toolkit_tool_bar: ToolkitToolBar,
     /// Native input focus for a window-system frame. See [`FrameDisplayFocus`].
     pub display_focus: FrameDisplayFocus,
-    /// The glyph rectangle the last `mouse-movement` reported on this frame
-    /// (GNU `dpyinfo->last_mouse_glyph` while `last_mouse_glyph_frame` is
-    /// this frame). See [`crate::emacs_core::eval::data::command_loop::LastMouseMotionGlyph`].
-    pub last_mouse_glyph: Option<crate::emacs_core::eval::data::command_loop::LastMouseMotionGlyph>,
+    /// The glyph rectangle the pointer was last seen on (GNU
+    /// `dpyinfo->last_mouse_glyph` while `last_mouse_glyph_frame` is this
+    /// frame) and GNU's `f->mouse_moved`.
+    pub mouse_motion: crate::emacs_core::eval::data::command_loop::FrameMouseMotion,
     /// GNU `f->n_tool_bar_items` survives `free_frame_tool_bar`
     /// (`gtkutil.c:6168-6206`). A later positive line count calls
     /// `update_frame_tool_bar` immediately (`xfns.c:1902-1908`), and that
@@ -5576,6 +5703,16 @@ impl PresentedWindowChromeString {
             area,
             string_id,
             object,
+            glyphs: Arc::default(),
+        }
+    }
+
+    /// The same string, shown by GLYPHS.
+    #[must_use]
+    pub fn with_glyphs(self, glyphs: Vec<ChromeStringGlyph>) -> Self {
+        Self {
+            glyphs: glyphs.into(),
+            ..self
         }
     }
 
@@ -5590,6 +5727,11 @@ impl PresentedWindowChromeString {
     /// The rooted string object; the evaluator materializes it.
     pub fn object(&self) -> &neovm_value::tagged::transport::SharedRoot {
         &self.object
+    }
+
+    /// Where the row shows the string, from left to right.
+    pub fn glyphs(&self) -> &[ChromeStringGlyph] {
+        &self.glyphs
     }
 
     /// Share one private vector lease across all areas of a window snapshot.
@@ -5626,6 +5768,7 @@ impl PartialEq for PresentedWindowChromeString {
     fn eq(&self, other: &Self) -> bool {
         self.area == other.area
             && self.string_id == other.string_id
+            && self.glyphs == other.glyphs
             && (self.object.is_same_object(&other.object)
                 || self
                     .object
@@ -6248,6 +6391,7 @@ impl WindowDisplaySnapshot {
             invisible_entry_starts: Vec::new(),
             full_points_from_row: None,
             posn_matrix: None,
+            shown_rows: None,
             #[cfg(any(test, feature = "redisplay-test-policy"))]
             test_posn_object_extent_mode: None,
             window_end_record: None,
@@ -6296,6 +6440,7 @@ impl WindowDisplaySnapshot {
             invisible_entry_starts,
             full_points_from_row: _,
             posn_matrix: _,
+            shown_rows,
             #[cfg(any(test, feature = "redisplay-test-policy"))]
             test_posn_object_extent_mode,
             window_end_record,
@@ -6466,6 +6611,9 @@ impl WindowDisplaySnapshot {
             invisible_entry_starts: translated_invisible,
             full_points_from_row: None,
             posn_matrix: None,
+            shown_rows: shown_rows
+                .as_ref()
+                .and_then(|shown| shown.translated(plan.row_delta)),
             #[cfg(any(test, feature = "redisplay-test-policy"))]
             test_posn_object_extent_mode: *test_posn_object_extent_mode,
             window_end_record: next_window_end_record,
@@ -7122,11 +7270,8 @@ impl WindowDisplaySnapshot {
         window_x: i64,
         window_y: i64,
         window_height: i64,
-        line_height: i64,
-        column_width: i64,
-    ) -> ChromeLineHit {
-        let line_height = line_height.max(1);
-        let column_width = column_width.max(1);
+        units: ChromeLineUnits,
+    ) -> ChromeLineHit<'_> {
         // `*y = row - MATRIX_FIRST_TEXT_ROW (w->current_matrix)`
         // (src/dispnew.c:6460): the chrome row's own index in the matrix, minus
         // the number of rows the matrix reserves above the text. Both come from
@@ -7136,7 +7281,7 @@ impl WindowDisplaySnapshot {
         let row_index = match line {
             WindowChromeLine::TabLine => 0,
             WindowChromeLine::HeaderLine => i64::from(self.tab_line_height > 0),
-            WindowChromeLine::ModeLine => (window_height / line_height) - 1,
+            WindowChromeLine::ModeLine => (window_height / units.line_height) - 1,
         };
         let row = row_index - self.top_chrome_rows();
         let Some(published) = self.chrome_row(line, window_height) else {
@@ -7147,25 +7292,37 @@ impl WindowDisplaySnapshot {
                 dy: window_y,
                 width: 0,
                 height: 0,
+                string: None,
             };
+        };
+        let row_height = published.height.max(1);
+        let glyph_height = match units.glyph_height {
+            ChromeGlyphHeight::None => 0,
+            ChromeGlyphHeight::Row => row_height,
         };
         // "Find the glyph under X" (src/dispnew.c:6465-6470), then "Add extra
         // (default width) columns if clicked after EOL" (src/dispnew.c:6496).
-        // Every glyph a terminal chrome row draws is one column wide, so the
-        // walk over the row's glyphs and the division by the column width
-        // agree; a chrome glyph wider than one column would separate them, and
-        // this port's chrome rows publish their extent rather than their
-        // individual glyphs.
-        let (col, dx, width) = if window_x < published.end_x {
+        // The row's other glyphs are the fill after its strings, which has the
+        // default width.
+        let string = self.chrome_string_at(line.area(), window_x);
+        let (col, dx, width, height) = if let Some(ChromeStringHit { glyph, .. }) = string {
+            (glyph.col, window_x - glyph.x, glyph.width, glyph_height)
+        } else if window_x < published.end_x {
             let offset = (window_x - published.start_x).max(0);
             (
-                published.start_col + offset / column_width,
-                offset % column_width,
-                column_width,
+                published.start_col + offset / units.column_width,
+                offset % units.column_width,
+                units.column_width,
+                glyph_height,
             )
         } else {
             let offset = window_x - published.end_x;
-            (published.end_col + offset / column_width, offset, 0)
+            (
+                published.end_col + offset / units.column_width,
+                offset,
+                0,
+                row_height,
+            )
         };
         ChromeLineHit {
             col,
@@ -7173,8 +7330,27 @@ impl WindowDisplaySnapshot {
             dx,
             dy: window_y - published.y,
             width,
-            height: published.height.max(1),
+            height,
+            string,
         }
+    }
+
+    /// The string glyph of the chrome line AREA that is drawn at X.
+    fn chrome_string_at(
+        &self,
+        area: PresentedWindowChromeArea,
+        x: i64,
+    ) -> Option<ChromeStringHit<'_>> {
+        self.chrome_strings
+            .iter()
+            .filter(|string| string.area == area)
+            .find_map(|string| {
+                let glyph = string.glyphs.iter().find(|glyph| glyph.contains(x))?;
+                Some(ChromeStringHit {
+                    string,
+                    glyph: *glyph,
+                })
+            })
     }
 }
 
@@ -7210,6 +7386,8 @@ impl PartialEq for WindowDisplaySnapshot {
             && self.window_end_record == other.window_end_record
             && self.content_kind == other.content_kind
             && self.posn_matrix == other.posn_matrix
+            // `shown_rows` shares the rows of the presentation; the points and
+            // row records above are what two layouts have in common.
             && self.iter_points().eq(other.iter_points())
     }
 }
@@ -7247,6 +7425,7 @@ impl Default for WindowDisplaySnapshot {
             invisible_entry_starts: Vec::new(),
             full_points_from_row: None,
             posn_matrix: None,
+            shown_rows: None,
             #[cfg(any(test, feature = "redisplay-test-policy"))]
             test_posn_object_extent_mode: None,
             window_end_record: None,
@@ -7864,7 +8043,7 @@ pub enum WindowSnapshotRowAtY<'a> {
 /// There is no buffer position among these: GNU sets `textpos = -1` for the
 /// chrome branch (src/keyboard.c:5900) and the posn's `posn-point` is nil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChromeLineHit {
+pub struct ChromeLineHit<'a> {
     /// The index of the glyph under X, extended past the row's last glyph by
     /// whole columns.
     pub col: i64,
@@ -7875,6 +8054,58 @@ pub struct ChromeLineHit {
     pub dy: i64,
     pub width: i64,
     pub height: i64,
+    /// GNU's return value: the string whose glyph is under X.
+    pub string: Option<ChromeStringHit<'a>>,
+}
+
+/// A string of a chrome line and the one of its glyphs that was hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChromeStringHit<'a> {
+    string: &'a PresentedWindowChromeString,
+    glyph: ChromeStringGlyph,
+}
+
+impl ChromeStringHit<'_> {
+    /// `(STRING . CHARPOS)`, the object of a mouse position. EVALUATOR must
+    /// be the one that displayed the string.
+    pub fn posn_object(self, evaluator: &crate::emacs_core::Context) -> Option<Value> {
+        let object = evaluator.materialize(&self.string.object).ok()?.value();
+        Some(Value::cons(
+            object,
+            Value::fixnum(i64::from(self.glyph.charpos)),
+        ))
+    }
+}
+
+/// The cell size and the glyph height of a frame's chrome lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChromeLineUnits {
+    line_height: i64,
+    column_width: i64,
+    glyph_height: ChromeGlyphHeight,
+}
+
+/// GNU reports `glyph->ascent + glyph->descent` as a glyph's height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChromeGlyphHeight {
+    /// `append_glyph` (src/term.c) leaves both zero on a terminal.
+    None,
+    /// The glyph's own height is not kept; its row's height stands for it.
+    Row,
+}
+
+impl ChromeLineUnits {
+    pub fn of_frame(frame: &Frame) -> Self {
+        Self {
+            line_height: frame.char_height.max(1.0).round() as i64,
+            column_width: frame.char_width.max(1.0).round() as i64,
+            glyph_height: if frame.effective_window_system().is_none() {
+                ChromeGlyphHeight::None
+            } else {
+                ChromeGlyphHeight::Row
+            },
+        }
+    }
 }
 
 // --- E5-FM-6b2 part/geometry record impls (stage-4 W2/E5) ---
@@ -8170,6 +8401,15 @@ impl CellOrigin {
 }
 
 impl WindowChromeLine {
+    /// The name redisplay publishes this line's strings under.
+    pub const fn area(self) -> PresentedWindowChromeArea {
+        match self {
+            Self::TabLine => PresentedWindowChromeArea::TabLine,
+            Self::HeaderLine => PresentedWindowChromeArea::HeaderLine,
+            Self::ModeLine => PresentedWindowChromeArea::ModeLine,
+        }
+    }
+
     pub const fn part(self) -> WindowPart {
         match self {
             Self::TabLine => WindowPart::TabLine,
@@ -8222,6 +8462,38 @@ impl WindowPart {
         }
     }
 
+    /// Where the buffer walk looks for a click on this part: GNU's `x2` and
+    /// `y2` (src/keyboard.c:5985-5992).
+    ///
+    /// `x2` is relative to the text area for the text and for what lies to the
+    /// right of it, and zero for the rest, which carries no column of its own.
+    /// `y2` is `wy` in every case.
+    pub const fn walk_coordinate(
+        self,
+        window_x: i64,
+        window_y: i64,
+        text_area_left_offset: i64,
+        top_chrome_height: i64,
+    ) -> TextAreaCoordinate {
+        let from_text = window_x - text_area_left_offset;
+        let text_area_x = match self {
+            Self::Text | Self::RightFringe | Self::RightMargin => from_text,
+            // A scroll bar on the left counts as the left.
+            Self::VerticalScrollBar if from_text > 0 => from_text,
+            Self::VerticalScrollBar
+            | Self::ModeLine
+            | Self::VerticalBorder
+            | Self::HeaderLine
+            | Self::TabLine
+            | Self::LeftFringe
+            | Self::LeftMargin
+            | Self::HorizontalScrollBar
+            | Self::RightDivider
+            | Self::BottomDivider => 0,
+        };
+        TextAreaCoordinate::new(text_area_x, window_y, top_chrome_height)
+    }
+
     /// The text-area coordinate of a window-relative click on this part, for a
     /// caller whose region was resolved by something other than
     /// [`WindowPartGeometry::classify`].
@@ -8246,33 +8518,6 @@ impl WindowPart {
             )),
             _ => None,
         }
-    }
-
-    /// The text-area coordinate whose buffer position a click on this part
-    /// reports, or `None` for the lines that show no buffer text.
-    ///
-    /// GNU's `x2` (`src/keyboard.c`, `make_lispy_position`): the X relative to
-    /// the text area for that area and for what lies to the right of it, and
-    /// zero elsewhere, where a click carries no column of its own.
-    pub(crate) const fn nearest_text_coordinate(
-        self,
-        text_area_x: i64,
-        window_y: i64,
-        top_chrome_height: i64,
-    ) -> Option<TextAreaCoordinate> {
-        let x = match self {
-            Self::ModeLine | Self::HeaderLine | Self::TabLine => return None,
-            Self::Text | Self::RightFringe | Self::RightMargin | Self::VerticalScrollBar => {
-                text_area_x
-            }
-            Self::VerticalBorder
-            | Self::LeftFringe
-            | Self::LeftMargin
-            | Self::HorizontalScrollBar
-            | Self::RightDivider
-            | Self::BottomDivider => 0,
-        };
-        Some(TextAreaCoordinate::new(x, window_y, top_chrome_height))
     }
 
     /// The symbol `make_lispy_position` puts in the posn's AREA slot for this
@@ -8371,7 +8616,7 @@ impl WindowPartGeometry {
         left_margin_width: i64,
         right_margin_width: i64,
         column_width: i64,
-        rightmost: bool,
+        sides: WindowSides,
     ) -> Self {
         let left_x = bounds.x.round() as i64;
         let top_y = bounds.y.round() as i64;
@@ -8388,12 +8633,14 @@ impl WindowPartGeometry {
             left_margin_width: left_margin_width.max(0),
             right_margin_width: right_margin_width.max(0),
             column_width: column_width.max(1),
-            rightmost,
-            right_divider_width: 0,
-            bottom_divider_width: 0,
-            left_scroll_bar_width: 0,
-            right_scroll_bar_width: 0,
+            sides,
+            trim: WindowTrim::Terminal,
         }
+    }
+
+    #[must_use]
+    pub const fn with_trim(self, trim: WindowTrim) -> Self {
+        Self { trim, ..self }
     }
 
     /// Height of the tab and header lines together -- the offset between a
@@ -8429,31 +8676,61 @@ impl WindowPartGeometry {
         if y < self.top_y || y >= self.bottom_y || x < self.left_x || x >= self.right_x {
             return None;
         }
+        // On a terminal every extent below is zero.
+        let trim = match self.trim {
+            WindowTrim::Terminal => GraphicalWindowTrim::default(),
+            WindowTrim::Graphical(trim) => trim,
+        };
 
-        // The bottom divider prevails over the right one.
-        let chrome_bottom = self.bottom_y - self.bottom_divider_width;
-        if self.bottom_divider_width > 0 && y >= chrome_bottom {
+        // The dividers and the horizontal scroll bar, src/window.c:1364-1388.
+        let mode_line_bottom = self.bottom_y - trim.bottom_divider;
+        let mode_line_top = mode_line_bottom - self.mode_line_height;
+        if y >= mode_line_bottom {
             return Some(WindowPart::BottomDivider);
         }
-        let divided_right = self.right_x - self.right_divider_width;
-        if !self.rightmost && self.right_divider_width > 0 && x >= divided_right {
+        if !self.sides.rightmost && trim.right_divider > 0 && x >= self.right_x - trim.right_divider
+        {
             return Some(WindowPart::RightDivider);
+        }
+        // GNU includes the first pixel row below the bar.
+        if trim.horizontal_scroll_bar > 0
+            && y >= mode_line_top - trim.horizontal_scroll_bar
+            && y <= mode_line_top
+        {
+            return Some(WindowPart::HorizontalScrollBar);
         }
 
         // The mode/tab/header line test, src/window.c:1389-1421. GNU's own
         // `||` chain: whichever matches first wins, and the mode line is first.
-        if self.mode_line_height > 0 && y >= chrome_bottom - self.mode_line_height {
-            return Some(WindowPart::ModeLine);
-        }
-        if self.tab_line_height > 0 && y < self.top_y + self.tab_line_height {
-            return Some(WindowPart::TabLine);
-        }
-        if self.header_line_height > 0 && y < self.top_y + self.top_chrome_height() {
-            return Some(WindowPart::HeaderLine);
+        let chrome_line = if self.mode_line_height > 0 && y >= mode_line_top {
+            Some(WindowPart::ModeLine)
+        } else if self.tab_line_height > 0 && y < self.top_y + self.tab_line_height {
+            Some(WindowPart::TabLine)
+        } else if self.header_line_height > 0 && y < self.top_y + self.top_chrome_height() {
+            Some(WindowPart::HeaderLine)
+        } else {
+            None
+        };
+        if let Some(line) = chrome_line {
+            // "If it's under/over the scroll bar portion of the mode/header
+            // line, say it's on the vertical line."  No terminal X is within
+            // less than one column of `right_x`.
+            let on_border = trim.right_divider == 0
+                && if trim.left_scroll_bar > 0 {
+                    !self.sides.leftmost && x - self.left_x < self.column_width
+                } else {
+                    !self.sides.rightmost && self.right_x - x < self.column_width
+                };
+            return Some(if on_border {
+                WindowPart::VerticalBorder
+            } else {
+                line
+            });
         }
 
-        let box_left = self.left_x + self.left_scroll_bar_width;
-        let box_right = divided_right - self.right_scroll_bar_width - 1;
+        // `WINDOW_BOX_LEFT_EDGE_X` and `WINDOW_BOX_RIGHT_EDGE_X`.
+        let box_left = self.left_x + trim.left_scroll_bar;
+        let box_right = self.right_x - trim.right_divider - trim.right_scroll_bar - 1;
         if x < box_left || x > box_right {
             return Some(WindowPart::VerticalScrollBar);
         }
@@ -8461,10 +8738,9 @@ impl WindowPartGeometry {
         // "Need to say x > right_x rather than >=, since on character
         // terminals, the vertical line's x coordinate is right_x."
         // (src/window.c:1455-1462)
-        if !self.rightmost
-            && self.right_divider_width == 0
-            && self.left_scroll_bar_width == 0
-            && self.right_scroll_bar_width == 0
+        if !self.sides.rightmost
+            && trim.right_divider == 0
+            && !trim.has_vertical_scroll_bar()
             && x > box_right - self.column_width
         {
             return Some(WindowPart::VerticalBorder);
@@ -8473,16 +8749,26 @@ impl WindowPartGeometry {
         let text_left = self.left_x + self.text_area_left_offset;
         let text_right = text_left + self.text_area_width;
         if x < text_left {
-            if self.left_margin_width > 0 && x < box_left + self.left_margin_width {
-                return Some(WindowPart::LeftMargin);
-            }
-            return Some(WindowPart::LeftFringe);
+            let in_margin = match trim.fringes {
+                FringePlacement::InsideMargins => x < box_left + self.left_margin_width,
+                FringePlacement::OutsideMargins { left, .. } => x >= box_left + left,
+            };
+            return Some(if self.left_margin_width > 0 && in_margin {
+                WindowPart::LeftMargin
+            } else {
+                WindowPart::LeftFringe
+            });
         }
         if x >= text_right {
-            if self.right_margin_width > 0 && x >= box_right - self.right_margin_width {
-                return Some(WindowPart::RightMargin);
-            }
-            return Some(WindowPart::RightFringe);
+            let in_margin = match trim.fringes {
+                FringePlacement::InsideMargins => x >= box_right - self.right_margin_width,
+                FringePlacement::OutsideMargins { right, .. } => x < box_right - right,
+            };
+            return Some(if self.right_margin_width > 0 && in_margin {
+                WindowPart::RightMargin
+            } else {
+                WindowPart::RightFringe
+            });
         }
 
         // "Everything special ruled out - must be on text area"
@@ -8502,16 +8788,16 @@ impl WindowPartGeometry {
                 window_y,
             });
         }
-        let at = part.nearest_text_coordinate(
-            window_x - self.text_area_left_offset,
-            window_y,
-            self.top_chrome_height(),
-        )?;
         Some(WindowCoordinate::Buffer {
             part,
             window_x,
             window_y,
-            at,
+            at: part.walk_coordinate(
+                window_x,
+                window_y,
+                self.text_area_left_offset,
+                self.top_chrome_height(),
+            ),
         })
     }
 }
@@ -9203,8 +9489,14 @@ impl Frame {
         match window_system {
             Some(value) => {
                 self.set_parameter(FrameQueryParam::WindowSystem.symbol(), value);
+                if self.owns_live_native_window() {
+                    self.native_window.get_or_insert_default();
+                } else {
+                    self.native_window = None;
+                }
             }
             None => {
+                self.native_window = None;
                 self.remove_parameter(FrameQueryParam::WindowSystem.symbol());
             }
         }
@@ -9277,6 +9569,18 @@ impl Frame {
     /// The root of this frame's window tree.
     pub fn root_window(&self) -> &Window {
         self.tree.root()
+    }
+
+    /// Which sides of a window with these bounds have no neighbour.
+    ///
+    /// GNU compares with the root window. The frame is wider by its internal
+    /// borders.
+    pub fn sides_of(&self, bounds: &Rect) -> WindowSides {
+        let root = self.root_window().bounds();
+        WindowSides {
+            leftmost: bounds.x < root.x + 1.0,
+            rightmost: bounds.right() > root.right() - 1.0,
+        }
     }
 
     /// This frame's window tree.
@@ -10441,7 +10745,7 @@ impl Frame {
             height,
             left_pos: 0,
             top_pos: 0,
-            native_frame_insets: neovm_value::display_vocab::NativeFrameInsets::ZERO,
+            native_window: None,
             window_system: None,
             display_identity: FrameDisplayIdentity::default(),
             // GNU terminal frames expose the terminal's default colors as
@@ -10489,7 +10793,7 @@ impl Frame {
                 explicit_size_omitted: false,
             },
             display_focus: FrameDisplayFocus::Unfocused,
-            last_mouse_glyph: None,
+            mouse_motion: Default::default(),
             tool_bar_items_packed: false,
             garbaged: false,
             redisplay_requested: false,
@@ -10548,6 +10852,16 @@ impl Frame {
             )
     }
 
+    /// Current native-window state, if this frame owns a live top-level native
+    /// OS window.
+    pub fn native_window(&self) -> Option<NativeWindowState> {
+        if self.owns_live_native_window() {
+            self.native_window
+        } else {
+            None
+        }
+    }
+
     /// Native OS window insets effective for geometry queries on this frame.
     ///
     /// Child frames are drawn inside their root frame's window and never own
@@ -10556,7 +10870,10 @@ impl Frame {
         if self.parent_frame.as_frame_id().is_some() {
             neovm_value::display_vocab::NativeFrameInsets::ZERO
         } else {
-            self.native_frame_insets
+            self.native_window.map_or(
+                neovm_value::display_vocab::NativeFrameInsets::ZERO,
+                NativeWindowState::insets,
+            )
         }
     }
 
@@ -10568,17 +10885,18 @@ impl Frame {
         insets: neovm_value::display_vocab::NativeFrameInsets,
     ) -> bool {
         if self.owns_live_native_window() {
-            self.native_frame_insets = insets;
+            self.native_window.get_or_insert_default().insets = insets;
             true
         } else {
+            self.native_window = None;
             false
         }
     }
 
-    /// Drop stored native window insets when this frame's native window is
-    /// destroyed.
+    /// Drop stored native-window state when this frame's native window is
+    /// destroyed or detached.
     pub fn clear_native_window_insets(&mut self) {
-        self.native_frame_insets = neovm_value::display_vocab::NativeFrameInsets::ZERO;
+        self.native_window = None;
     }
 
     /// Complete a `NeedsTeardown` host hop if `epoch` still owns this frame's
@@ -10995,31 +11313,32 @@ impl Frame {
             snapshot.map_or(0, |snapshot| snapshot.regions.right_margin_columns),
             snapshot.and_then(|snapshot| snapshot.regions.right_margin),
         );
-        let regions = snapshot.map(|snapshot| &snapshot.regions);
-        let width_of = |rect: Option<neomacs_display_protocol::Rect>| {
-            rect.map_or(0, |rect| rect.width.round().max(0.0) as i64)
+        let trim = if terminal {
+            WindowTrim::Terminal
+        } else {
+            WindowTrim::Graphical(
+                snapshot
+                    .filter(|snapshot| snapshot.has_materialized_regions())
+                    .map_or_else(GraphicalWindowTrim::default, |snapshot| {
+                        GraphicalWindowTrim::of_regions(&snapshot.regions)
+                    }),
+            )
         };
-        let mut geometry = WindowPartGeometry::new(
-            bounds,
-            tab_line_height,
-            header_line_height,
-            mode_line_height,
-            text_area_left_offset,
-            text_area_width,
-            left_margin,
-            right_margin,
-            self.char_width.max(1.0).round() as i64,
-            bounds.right().round() as i64 >= self.width as i64,
-        );
-        if let Some(regions) = regions {
-            geometry.right_divider_width = width_of(regions.right_divider);
-            geometry.bottom_divider_width = regions
-                .bottom_divider
-                .map_or(0, |rect| rect.height.round().max(0.0) as i64);
-            geometry.left_scroll_bar_width = width_of(regions.left_scroll_bar);
-            geometry.right_scroll_bar_width = width_of(regions.right_scroll_bar);
-        }
-        Some(geometry)
+        Some(
+            WindowPartGeometry::new(
+                bounds,
+                tab_line_height,
+                header_line_height,
+                mode_line_height,
+                text_area_left_offset,
+                text_area_width,
+                left_margin,
+                right_margin,
+                self.char_width.max(1.0).round() as i64,
+                self.sides_of(window.bounds()),
+            )
+            .with_trim(trim),
+        )
     }
 }
 

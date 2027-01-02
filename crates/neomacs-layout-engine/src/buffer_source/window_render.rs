@@ -227,7 +227,6 @@ where
     layout_box: &'a WindowLayoutBox,
     buffer_id: BufferId,
     buffer: &'a B,
-    buffer_name: &'a str,
     reserve_right_border_col: bool,
     position_publication: WindowPositionPublication,
     /// Evaluate and measure chrome on this attempt. Set for a Position query's
@@ -252,7 +251,6 @@ where
         layout_box: &'a WindowLayoutBox,
         buffer_id: BufferId,
         buffer: &'a B,
-        buffer_name: &'a str,
         reserve_right_border_col: bool,
         resolved_window_start: ResolvedWindowStart,
     ) -> Self {
@@ -264,7 +262,6 @@ where
             layout_box,
             buffer_id,
             buffer,
-            buffer_name,
             reserve_right_border_col,
             position_publication: WindowPositionPublication::Redisplay,
             remeasure_chrome: false,
@@ -377,7 +374,6 @@ where
                     layout_box: self.layout_box,
                     buffer_id: self.buffer_id,
                     buffer: self.buffer,
-                    buffer_name: self.buffer_name,
                     reserve_right_border_col: self.reserve_right_border_col,
                     position_publication: self.position_publication,
                     remeasure_chrome: self.remeasure_chrome,
@@ -440,7 +436,6 @@ where
             layout_box: self.layout_box,
             buffer_id: self.buffer_id,
             buffer: self.buffer,
-            buffer_name: self.buffer_name,
             reserve_right_border_col: self.reserve_right_border_col,
             position_publication: self.position_publication,
             remeasure_chrome: self.remeasure_chrome,
@@ -580,7 +575,6 @@ where
             layout_box,
             buffer_id,
             buffer,
-            buffer_name,
             reserve_right_border_col,
             position_publication,
             remeasure_chrome,
@@ -884,6 +878,9 @@ where
             &geometry,
             layout_box,
             walk_rows,
+            crate::output::window_request::TerminalBorderColumn::for_window(
+                reserve_right_border_col,
+            ),
             &walk_setup,
         )
         .with_position_publication(position_publication)
@@ -902,7 +899,6 @@ where
                     geometry.allocated_mode_line_row(),
                     reserve_right_border_col,
                     window_metrics,
-                    buffer_name,
                 ),
                 params,
                 pass_records,
@@ -918,7 +914,6 @@ where
                 geometry.allocated_mode_line_row(),
                 reserve_right_border_col,
                 window_metrics,
-                buffer_name,
             ),
             pass_records,
             remaining_visibility_retries,

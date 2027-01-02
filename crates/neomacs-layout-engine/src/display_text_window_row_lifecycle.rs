@@ -277,7 +277,11 @@ pub(crate) struct TextWindowBeginRequest {
     source_extent: crate::types::WindowSourceExtent,
     growing_row_capacity: bool,
     bidi_paragraph_directions: crate::bidi::ParagraphDirections,
+    /// Where the directions of the text rows are read from. `None` lets each
+    /// row decide by its own text; only tests without a buffer do that.
+    text_origin: Option<crate::row_directions::WindowTextOrigin>,
     text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
+    terminal_border: crate::output::window_request::TerminalBorderColumn,
     content_kind: neovm_core::window::SnapshotContentKind,
 }
 
@@ -628,10 +632,20 @@ impl TextWindowBeginRequest {
             source_extent: crate::types::WindowSourceExtent::Viewport,
             growing_row_capacity: false,
             bidi_paragraph_directions: crate::bidi::ParagraphDirections::default(),
+            text_origin: None,
             text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits::default(
             ),
+            terminal_border: crate::output::window_request::TerminalBorderColumn::Absent,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
         }
+    }
+
+    pub(crate) fn with_text_origin(
+        mut self,
+        origin: crate::row_directions::WindowTextOrigin,
+    ) -> Self {
+        self.text_origin = Some(origin);
+        self
     }
 
     pub(crate) fn with_bidi_paragraph_directions(
@@ -647,6 +661,14 @@ impl TextWindowBeginRequest {
         units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
     ) -> Self {
         self.text_geometry_units = units;
+        self
+    }
+
+    pub(crate) fn with_terminal_border(
+        mut self,
+        border: crate::output::window_request::TerminalBorderColumn,
+    ) -> Self {
+        self.terminal_border = border;
         self
     }
 
@@ -688,6 +710,11 @@ impl TextWindowBeginRequest {
         );
         output_emitter.set_source_extent(self.source_extent);
         output_emitter.set_content_kind(self.content_kind);
+        if let Some(origin) = self.text_origin {
+            output_emitter.set_row_directions(crate::row_directions::RowDirections::begin(
+                evaluator, origin,
+            ));
+        }
         output_emitter.begin_update(evaluator);
         begin_text_window_output_and_row(
             output,
@@ -704,6 +731,7 @@ impl TextWindowBeginRequest {
                 first_row: self.first_row,
                 bidi_paragraph_directions: self.bidi_paragraph_directions,
                 text_geometry_units: self.text_geometry_units,
+                terminal_border: self.terminal_border,
                 content_kind: self.content_kind,
                 row_capacity: if self.growing_row_capacity
                     || self.source_extent == crate::types::WindowSourceExtent::AccessibleEnd
@@ -852,9 +880,9 @@ impl<'a> TextWindowTailFinalizeRequest<'a> {
                     },
                 );
 
+                // The last row is in display order by now, as every row above
+                // it, so the cursor finds its place the same way on all rows.
                 let mut cursor_publish_status = initial_cursor_publish_status;
-                // After the last row is finalized: a cursor that is not on a
-                // glyph of its own is resolved from the glyphs of its row.
                 if cursor_requested {
                     if let Some(cursor) = cursor_info.captured() {
                         let cursor_row_metrics = output_emitter.row_metrics().to_vec();

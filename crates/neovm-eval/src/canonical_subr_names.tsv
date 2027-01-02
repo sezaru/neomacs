@@ -1100,10 +1100,13 @@ ns-hide-emacs	1	1	display	macos
 ns-read-file-name	1	5	display	macos
 ns-popup-color-panel	0	1	display	macos
 ns-show-character-palette	0	0	display	macos
+x-select-font	0	2	display	macos
 ns-badge	1	1	display	macos
 ns-request-user-attention	1	1	display	macos
 ns-progress-indicator	1	1	display	macos
 ns-do-applescript	1	1	display	macos
+ns-list-services	0	0	display	macos
+ns-perform-service	2	2	display	macos
 ns-frame-list-z-order	0	1	display	macos
 ns-frame-restack	2	3	display	macos
 neomacs-frame-list-z-order	0	1	display	always

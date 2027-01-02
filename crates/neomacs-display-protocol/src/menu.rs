@@ -3,8 +3,13 @@
 use neovm_display_identity::FrameId;
 
 mod item;
+mod terminal;
 mod text;
 pub use item::{MenuAvailability, MenuItemKind};
+pub use terminal::{
+    TerminalMenuCell, TerminalMenuFaces, TerminalMenuGlyph, TerminalMenuHighlight,
+    TerminalMenuPicture, TerminalMenuRow,
+};
 pub use text::{MeasuredMenu, MenuItemText, MenuPanelRole, MenuTextLayout, MenuTextRun};
 
 /// Correlates a native heading intent with the evaluator's menu response.
@@ -93,41 +98,6 @@ pub struct PopupMenuItem {
     pub shortcut: String,
     /// Nesting depth (0 = top-level, 1 = first submenu, etc.)
     pub depth: u32,
-}
-
-/// The columns of a menu that is drawn in character cells.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CellMenuColumns {
-    /// Every name in front of a key description is padded to this width.
-    pub name: usize,
-    /// The widest row, without the blank on each side of it.
-    pub row: usize,
-}
-
-impl CellMenuColumns {
-    /// GNU `tty_menu_show` pads the item names to the widest name of the pane
-    /// and appends the key description, which starts with two blanks
-    /// (src/keyboard.c:9093-9100, src/term.c:3995-4020).
-    #[must_use]
-    pub fn of(items: &[PopupMenuItem]) -> Self {
-        let name = items
-            .iter()
-            .map(|item| item.label.chars().count())
-            .max()
-            .unwrap_or(0);
-        let row = items
-            .iter()
-            .map(|item| {
-                if item.shortcut.is_empty() {
-                    item.label.chars().count()
-                } else {
-                    name + 2 + item.shortcut.chars().count()
-                }
-            })
-            .max()
-            .unwrap_or(0);
-        Self { name, row }
-    }
 }
 
 #[derive(Clone, Debug)]

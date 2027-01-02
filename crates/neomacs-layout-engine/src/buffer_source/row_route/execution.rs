@@ -273,7 +273,7 @@ impl<'rows, 'emit, 'surface, FS: crate::neovm_bridge::FaceServices>
         };
         let policy = RowRouteWindowPolicy {
             point_charpos: loop_context.point_charpos(),
-            hscroll_active: params.hscroll != 0 || self.row_carryover.hscroll_skip.should_skip(),
+            hscroll_active: params.hscroll != 0 || self.row_carryover.hscroll.pending().is_some(),
             selective_display: loop_context.selective_display(),
             word_wrap: if self.surface.append_surface.line_wrap().is_word_wrap() {
                 RowRouteWordWrap::On {

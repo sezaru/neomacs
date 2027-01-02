@@ -4353,6 +4353,15 @@ impl DescriptorLog {
         }
         self.unvalidatable_from = Some(self.unvalidatable_from.map_or(pos, |at| at.min(pos)));
     }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        for (pos, value) in other.entries {
+            self.note(pos, value);
+        }
+        if let Some(at) = other.unvalidatable_from {
+            self.unvalidatable_from = Some(self.unvalidatable_from.map_or(at, |cur| cur.min(at)));
+        }
+    }
 }
 
 impl<'a> SyntaxPropRange<'a> {
@@ -6748,6 +6757,7 @@ fn scan_lists_lazily<H: TextHost>(
         outcome.map_err(|err| signal(LispCondition::ScanError, err.signal_data()))
     };
 
+    eval.maybe_quit()?;
     if !honor {
         return finish(run(eval, None)?);
     }
@@ -6759,6 +6769,7 @@ fn scan_lists_lazily<H: TextHost>(
 
     let mut last_window_end = 0usize;
     loop {
+        eval.maybe_quit()?;
         maybe_syntax_propertize_for_scan(eval, target)?;
         let mut window_end = syntax_propertize_frontier_for_scan(eval, from, end_char);
         if window_end <= last_window_end {
@@ -7824,6 +7835,9 @@ pub fn builtin_parse_partial_sexp_6<H: TextHost>(
     let initial_state = PartialParseState::try_from_oldstate(oldstate)?;
     let from_oldstate = oldstate.is_some();
     let commentstop = parse_commentstop_mode(args.get(5));
+    // GNU `scan_sexps_forward` (`src/syntax.c:3218`) polls `maybe_quit ()`
+    // before scanning.
+    eval.maybe_quit()?;
     let honor = parse_sexp_lookup_properties_enabled(eval);
     // GNU runs `syntax-propertize` from inside the scan when it enters text
     // `syntax-propertize--done` does not cover (U0.7): only possible when
@@ -7881,72 +7895,134 @@ pub fn builtin_parse_partial_sexp_6<H: TextHost>(
             let _ = writeln!(f, "FAR-PARSE BACKTRACE:\n{}", eval.lisp_backtrace(40));
         }
     }
-    // Re-acquire the buffer after the diagnostic block: that block takes the
-    // host mutably (`lisp_backtrace`) and cannot run while a `&Buffer`
-    // borrowed from `eval.buffers()` is live.
-    let buf = eval
-        .buffers()
-        .current_buffer()
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    let props = SyntaxProperties::for_scan_with_symbols(
-        honor,
-        eval.variables(),
-        eval.buffers(),
-        eval.symbol_mode(),
-    );
-    // On this scan, proven-absent keys resolve exactly like Ignore. The
-    // cache key then separates this answer from scans that read interval
-    // properties after a Lisp mutation makes either key present.
-    let props = match props {
-        SyntaxProperties::Honor(resolver)
-            if resolver.supports_presence_coalescing()
-                && buf.can_ignore_syntax_properties_with_exposed_plists() =>
-        {
-            SyntaxProperties::Ignore
-        }
-        _ => props,
-    };
-    let escape_policy = CommentEndEscapePolicy::for_context(eval);
     let cache_mode = parse_cache::parse_cache_mode();
-    // Short misses use the same plain entry point as cache-off queries. Decide
-    // before entering the general cache machinery, whose recording and
-    // verification state is unnecessary when no run can share FROM. Bounds
-    // were validated above, so these are absolute character positions.
-    let short_miss = cache_mode != parse_cache::ParseCacheMode::Off
-        && parse_cache::short_query_without_run(
-            buf,
-            LispCharPos1::new(from).to_char_pos().get(),
-            LispCharPos1::new(to).to_char_pos().get(),
-        );
-    let (state, stop_pos) = if cache_mode == parse_cache::ParseCacheMode::Off || short_miss {
-        let (from_char, to_char) = clamped_parse_range(buf, from, to);
-        let (state, stopped_at) = match run_parse_loop(
-            buf,
-            &table,
-            Entry::Fresh {
-                from_char,
-                state: initial_state,
+    let short_miss = {
+        let buf = eval
+            .buffers()
+            .current_buffer()
+            .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        cache_mode != parse_cache::ParseCacheMode::Off
+            && parse_cache::short_query_without_run(
+                buf,
+                LispCharPos1::new(from).to_char_pos().get(),
+                LispCharPos1::new(to).to_char_pos().get(),
+            )
+    };
+    let (state, stop_pos) = if cache_mode == parse_cache::ParseCacheMode::Off {
+        if (to - from) as usize >= pps_propertize::QUIT_POLL_INTERVAL {
+            let (state, stopped_at) = pps_propertize::parse_partial_sexp_with_quit_polling(
+                eval,
+                from,
+                to,
+                target_depth,
+                stop_before,
+                initial_state,
                 from_oldstate,
-            },
-            to_char,
-            target_depth,
-            stop_before,
-            commentstop,
-            props,
-            escape_policy,
-            &mut Plain,
-        ) {
-            ScanEnd::Finished(finish) => (finish.state, finish.stop),
-            ScanEnd::Paused(_) => unreachable!("a plain scan never pauses"),
-        };
-        if short_miss {
-            parse_cache::note_short_query();
+                commentstop,
+            )?;
+            (state.into_value(), stopped_at)
+        } else {
+            let escape_policy = CommentEndEscapePolicy::for_context(eval);
+            let buf = eval
+                .buffers()
+                .current_buffer()
+                .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+            let props = SyntaxProperties::for_scan_with_symbols(
+                honor,
+                eval.variables(),
+                eval.buffers(),
+                eval.symbol_mode(),
+            );
+            let props = match props {
+                SyntaxProperties::Honor(resolver)
+                    if resolver.supports_presence_coalescing()
+                        && buf.can_ignore_syntax_properties_with_exposed_plists() =>
+                {
+                    SyntaxProperties::Ignore
+                }
+                _ => props,
+            };
+            let (from_char, to_char) = clamped_parse_range(buf, from, to);
+            let (state, stopped_at) = match run_parse_loop(
+                buf,
+                &table,
+                Entry::Fresh {
+                    from_char,
+                    state: initial_state,
+                    from_oldstate,
+                },
+                to_char,
+                target_depth,
+                stop_before,
+                commentstop,
+                props,
+                escape_policy,
+                &mut Plain,
+            ) {
+                ScanEnd::Finished(finish) => (finish.state, finish.stop),
+                ScanEnd::Paused(_) => unreachable!("a plain scan never pauses"),
+            };
+            (state.into_value(), stopped_at)
         }
+    } else if short_miss {
+        let (state, stopped_at) = if (to - from) as usize >= pps_propertize::QUIT_POLL_INTERVAL {
+            pps_propertize::parse_partial_sexp_with_quit_polling(
+                eval,
+                from,
+                to,
+                target_depth,
+                stop_before,
+                initial_state,
+                from_oldstate,
+                commentstop,
+            )?
+        } else {
+            let escape_policy = CommentEndEscapePolicy::for_context(eval);
+            let buf = eval
+                .buffers()
+                .current_buffer()
+                .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+            let props = SyntaxProperties::for_scan_with_symbols(
+                honor,
+                eval.variables(),
+                eval.buffers(),
+                eval.symbol_mode(),
+            );
+            let props = match props {
+                SyntaxProperties::Honor(resolver)
+                    if resolver.supports_presence_coalescing()
+                        && buf.can_ignore_syntax_properties_with_exposed_plists() =>
+                {
+                    SyntaxProperties::Ignore
+                }
+                _ => props,
+            };
+            let (from_char, to_char) = clamped_parse_range(buf, from, to);
+            match run_parse_loop(
+                buf,
+                &table,
+                Entry::Fresh {
+                    from_char,
+                    state: initial_state,
+                    from_oldstate,
+                },
+                to_char,
+                target_depth,
+                stop_before,
+                commentstop,
+                props,
+                escape_policy,
+                &mut Plain,
+            ) {
+                ScanEnd::Finished(finish) => (finish.state, finish.stop),
+                ScanEnd::Paused(_) => unreachable!("a plain scan never pauses"),
+            }
+        };
+        parse_cache::note_short_query();
         (state.into_value(), stopped_at)
     } else {
-        let (state, stop) = parse_cache::parse_partial_sexp_cached_with_start(
-            buf,
-            &table,
+        let (state, stop) = parse_cache::parse_partial_sexp_cached_in_host(
+            eval,
             from,
             to,
             target_depth,
@@ -7954,14 +8030,18 @@ pub fn builtin_parse_partial_sexp_6<H: TextHost>(
             initial_state,
             from_oldstate,
             commentstop,
-            props,
-            escape_policy,
+            honor,
             cache_mode,
-        );
+        )?;
         (state.into_value(), stop)
     };
-    let current_id = buf.id();
-    let stop_byte = lisp_pos_to_byte(buf, LispCharPos1::new(stop_pos));
+    let (current_id, stop_byte) = {
+        let buf = eval
+            .buffers()
+            .current_buffer()
+            .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        (buf.id(), lisp_pos_to_byte(buf, LispCharPos1::new(stop_pos)))
+    };
     let _ = eval
         .buffers_view_mut()
         .goto_buffer_emacs_byte_pos(current_id, stop_byte);

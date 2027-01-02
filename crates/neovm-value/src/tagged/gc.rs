@@ -2019,12 +2019,16 @@ impl TaggedHeap {
                         }
                         VecLikeType::Record
                         | VecLikeType::WindowConfiguration
+                        | VecLikeType::TsParser
                         | VecLikeType::TsNode
                         | VecLikeType::TsCompiledQuery
                         | VecLikeType::FontSpec => {
                             Self::record_object_bytes(&*(ptr as *const RecordObj))
                         }
                         VecLikeType::Font => Self::font_object_bytes(&*(ptr as *const FontObj)),
+                        VecLikeType::FontEntity => {
+                            Self::font_entity_object_bytes(&*(ptr as *const FontEntityObj))
+                        }
                         VecLikeType::Overlay => size_of::<OverlayObj>(),
                         VecLikeType::Marker => size_of::<MarkerObj>(),
                         VecLikeType::Buffer => size_of::<BufferObj>(),
@@ -2217,6 +2221,7 @@ impl TaggedHeap {
                     VecLikeType::Obarray => "obarray",
                     VecLikeType::Terminal => "terminal",
                     VecLikeType::WindowConfiguration => "window-configuration",
+                    VecLikeType::TsParser => "treesit-parser",
                     VecLikeType::TsNode => "treesit-node",
                     VecLikeType::TsCompiledQuery => "treesit-compiled-query",
                     VecLikeType::Subr => "subr",
@@ -2233,6 +2238,7 @@ impl TaggedHeap {
                     VecLikeType::Record => "record",
                     VecLikeType::Font => "font",
                     VecLikeType::FontSpec => "font-spec",
+                    VecLikeType::FontEntity => "font-entity",
                     VecLikeType::Macro => "macro",
                     VecLikeType::ByteCode => "bytecode",
                     VecLikeType::Timer => "timer",

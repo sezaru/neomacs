@@ -32,10 +32,11 @@ use crate::tagged::gc::{
     HeapWriteKind, MEMORY_USE_COUNT_LEN, MemoryUseCountSlot, note_heap_write, with_tagged_heap,
 };
 use crate::tagged::header::{
-    BoolVectorObj, BufferObj, ByteCodeObj, CHAR_TABLE_TOP_SLOTS, CharTableObj, ConsCell, FontObj,
-    FontObjectData, FrameObj, HashTableObj, LambdaObj, LispValueSlice, MacroObj, MarkerObj,
-    ObarrayObj, OverlayObj, ProcessObj, RecordObj, SubCharTableObj, SurfaceObj, TimerObj,
-    VectorObj, VideoObj, WindowObj, XwidgetObj, XwidgetViewObj,
+    BoolVectorObj, BufferObj, ByteCodeObj, CHAR_TABLE_TOP_SLOTS, CharTableObj, ConsCell,
+    FontEntityData, FontEntityObj, FontObj, FontObjectData, FrameObj, HashTableObj, LambdaObj,
+    LispValueSlice, MacroObj, MarkerObj, ObarrayObj, OverlayObj, ProcessObj, RecordObj,
+    SubCharTableObj, SurfaceObj, TimerObj, VectorObj, VideoObj, WindowObj, XwidgetObj,
+    XwidgetViewObj,
 };
 use crate::tagged::mutate;
 use crate::tagged::value::{TAG_BITS, TAG_MASK, TaggedValue};
@@ -3674,6 +3675,16 @@ impl TaggedValue {
         unsafe { with_tagged_heap(|h| h.alloc_record(values)) }
     }
 
+    /// Allocate a native tree-sitter parser with private, GC-traced slots.
+    /// Ordinary Lisp records cannot acquire this pseudovector type.
+    #[doc(hidden)]
+    pub fn make_treesit_parser(values: Vec<Value>) -> Self {
+        // SAFETY: pure arena allocation (`alloc_treesit_parser`); never
+        // collects, sweeps, re-enters `with_tagged_heap`, mints capability
+        // tokens, or mutates existing payloads.
+        unsafe { with_tagged_heap(|h| h.alloc_treesit_parser(values)) }
+    }
+
     /// Allocate a native tree-sitter node with private, GC-traced slots.
     /// Ordinary Lisp records cannot acquire this pseudovector type.
     #[doc(hidden)]
@@ -3716,6 +3727,23 @@ impl TaggedValue {
     #[doc(hidden)]
     pub fn make_empty_font_spec() -> Self {
         Self::make_font_spec([Value::NIL; crate::display_vocab::FontSpecSlot::COUNT])
+    }
+
+    /// Allocate an opaque `font-entity` pseudovector (`PVEC_FONT`, 14 fixed
+    /// slots plus typed host identity metadata).
+    #[doc(hidden)]
+    pub fn make_font_entity(data: FontEntityData) -> Self {
+        // SAFETY: pure allocation (`alloc_font_entity`); never collects,
+        // sweeps, re-enters `with_tagged_heap`, mints capability tokens, or
+        // mutates existing payloads.
+        unsafe { with_tagged_heap(|h| h.alloc_font_entity(data)) }
+    }
+
+    /// Allocate an empty opaque `font-entity` pseudovector (14 `nil` slots,
+    /// empty host metadata).
+    #[doc(hidden)]
+    pub fn make_empty_font_entity() -> Self {
+        Self::make_font_entity(FontEntityData::empty())
     }
 
     /// Allocate a window-configuration pseudovector (distinct type tag, same
@@ -4106,6 +4134,7 @@ impl TaggedValue {
                 | VecLikeType::Obarray
                 | VecLikeType::Terminal
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::Subr
@@ -4119,6 +4148,7 @@ impl TaggedValue {
                 | VecLikeType::Record
                 | VecLikeType::Font
                 | VecLikeType::FontSpec
+                | VecLikeType::FontEntity
                 | VecLikeType::Macro
                 | VecLikeType::ByteCode
                 | VecLikeType::Timer
@@ -4182,6 +4212,7 @@ impl TaggedValue {
                 | VecLikeType::Obarray
                 | VecLikeType::Terminal
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::Subr
@@ -4195,6 +4226,7 @@ impl TaggedValue {
                 | VecLikeType::Record
                 | VecLikeType::Font
                 | VecLikeType::FontSpec
+                | VecLikeType::FontEntity
                 | VecLikeType::Macro
                 | VecLikeType::ByteCode
                 | VecLikeType::Timer
@@ -4888,6 +4920,23 @@ impl TaggedValue {
     ///
     /// Tied to this `Value` place. A later collection does not conflict with
     /// this borrow.
+    /// Borrow the private GC-traced slots of a native tree-sitter parser.
+    ///
+    /// Tied to this `Value` place. A later collection does not conflict with
+    /// this borrow.
+    #[doc(hidden)]
+    pub fn as_treesit_parser_data(&self) -> Option<&LispValueSlice> {
+        let header = self.as_veclike_ptr()?;
+        if unsafe { (*header).type_tag } == VecLikeType::TsParser {
+            // SAFETY: TsParser allocations share the RecordObj storage layout,
+            // selected here only after checking their intrinsic header tag.
+            let ptr = header as *const RecordObj;
+            Some(unsafe { (*ptr).data.as_value_slice() })
+        } else {
+            None
+        }
+    }
+
     #[doc(hidden)]
     pub fn as_treesit_node_data(&self) -> Option<&LispValueSlice> {
         let header = self.as_veclike_ptr()?;
@@ -4937,6 +4986,35 @@ impl TaggedValue {
     #[inline]
     pub fn font_spec_slot(&self, slot: crate::display_vocab::FontSpecSlot) -> Option<Value> {
         let slots = self.as_font_spec_data()?;
+        let index = slot.index();
+        (index < slots.len()).then(|| slots.at(index))
+    }
+
+    /// Borrow the typed payload of an opaque `font-entity` pseudovector
+    /// (`VecLikeType::FontEntity`).
+    #[doc(hidden)]
+    pub fn as_font_entity_data(&self) -> Option<&FontEntityData> {
+        let header = self.as_veclike_ptr()?;
+        if unsafe { (*header).type_tag } == VecLikeType::FontEntity {
+            // SAFETY: header tag verified as `VecLikeType::FontEntity`.
+            let ptr = header as *const FontEntityObj;
+            Some(unsafe { &(*ptr).data })
+        } else {
+            None
+        }
+    }
+
+    /// Borrow the 14 fixed GC-traced slots of an opaque `font-entity`
+    /// pseudovector (`VecLikeType::FontEntity`).
+    #[doc(hidden)]
+    pub fn as_font_entity_slots(&self) -> Option<&LispValueSlice> {
+        Some(self.as_font_entity_data()?.slots.as_value_slice())
+    }
+
+    /// Read one fixed slot of an opaque `font-entity` pseudovector.
+    #[inline]
+    pub fn font_entity_slot(&self, slot: crate::display_vocab::FontEntitySlot) -> Option<Value> {
+        let slots = self.as_font_entity_slots()?;
         let index = slot.index();
         (index < slots.len()).then(|| slots.at(index))
     }
@@ -4992,6 +5070,13 @@ impl TaggedValue {
         mutate::set_record_slot(self, index, value)
     }
 
+    /// Update a private slot of a native tree-sitter parser
+    /// (`VecLikeType::TsParser`) through the GC write barrier.
+    #[doc(hidden)]
+    pub fn set_treesit_parser_slot(self, index: usize, value: Value) -> bool {
+        mutate::set_treesit_parser_slot(self, index, value)
+    }
+
     /// Update a private slot of a compiled tree-sitter query
     /// (`VecLikeType::TsCompiledQuery`), used during pdump load and lazy
     /// post-load query registration.
@@ -5017,6 +5102,25 @@ impl TaggedValue {
     #[doc(hidden)]
     pub fn set_font_spec_slot_index(self, index: usize, value: Value) -> bool {
         mutate::set_font_spec_slot(self, index, value)
+    }
+
+    /// Update a slot of an opaque `font-entity` pseudovector
+    /// (`VecLikeType::FontEntity`) through the GC write barrier.
+    #[doc(hidden)]
+    pub fn set_font_entity_slot(
+        self,
+        slot: crate::display_vocab::FontEntitySlot,
+        value: Value,
+    ) -> bool {
+        mutate::set_font_entity_slot(self, slot.index(), value)
+    }
+
+    /// Update a raw slot index of an opaque `font-entity` pseudovector
+    /// (`VecLikeType::FontEntity`) through the GC write barrier (used during
+    /// pdump load).
+    #[doc(hidden)]
+    pub fn set_font_entity_slot_index(self, index: usize, value: Value) -> bool {
+        mutate::set_font_entity_slot(self, index, value)
     }
 
     /// Get hash table reference.
@@ -5850,6 +5954,7 @@ impl TaggedValue {
                         | VecLikeType::Record
                         | VecLikeType::TsNode
                         | VecLikeType::FontSpec
+                        | VecLikeType::FontEntity
                         | VecLikeType::CharTable
                         | VecLikeType::SubCharTable
                 ) =>
@@ -6136,9 +6241,10 @@ pub(crate) enum StructuralPseudovectorView<'a> {
     /// The last slot tells two wrappers of one syntax node apart, so it has no
     /// part in equality and hashing.
     TsNode(&'a LispValueSlice),
-    // GNU `PVEC_FONT` compares all 13 `font-spec` slots structurally
-    // (`src/fns.c:2989`).
+    // GNU `PVEC_FONT` compares all 13 `font-spec` slots and all 14
+    // `font-entity` slots structurally (`src/fns.c:2989`).
     FontSpec(&'a LispValueSlice),
+    FontEntity(&'a LispValueSlice),
     CharTable(&'a CharTableObj),
     SubCharTable(&'a SubCharTableObj),
 }
@@ -6150,6 +6256,7 @@ impl<'a> StructuralPseudovectorView<'a> {
             VecLikeType::Record => value.as_record_data().map(Self::Record),
             VecLikeType::TsNode => value.as_treesit_node_data().map(Self::TsNode),
             VecLikeType::FontSpec => value.as_font_spec_data().map(Self::FontSpec),
+            VecLikeType::FontEntity => value.as_font_entity_slots().map(Self::FontEntity),
             VecLikeType::CharTable => value.as_char_table_obj().map(Self::CharTable),
             VecLikeType::SubCharTable => value.as_sub_char_table_obj().map(Self::SubCharTable),
             _ => None,
@@ -6161,7 +6268,8 @@ impl<'a> StructuralPseudovectorView<'a> {
             (Self::Vector(left), Self::Vector(right))
             | (Self::Record(left), Self::Record(right))
             | (Self::TsNode(left), Self::TsNode(right))
-            | (Self::FontSpec(left), Self::FontSpec(right)) => left.len() == right.len(),
+            | (Self::FontSpec(left), Self::FontSpec(right))
+            | (Self::FontEntity(left), Self::FontEntity(right)) => left.len() == right.len(),
             (Self::CharTable(left), Self::CharTable(right)) => {
                 left.extras.len() == right.extras.len()
             }
@@ -6176,7 +6284,10 @@ impl<'a> StructuralPseudovectorView<'a> {
 
     pub(crate) fn len(self) -> usize {
         match self {
-            Self::Vector(slots) | Self::Record(slots) | Self::FontSpec(slots) => slots.len(),
+            Self::Vector(slots)
+            | Self::Record(slots)
+            | Self::FontSpec(slots)
+            | Self::FontEntity(slots) => slots.len(),
             Self::TsNode(slots) => slots.len().saturating_sub(1),
             Self::CharTable(table) => 4 + CHAR_TABLE_TOP_SLOTS + table.extras.len(),
             Self::SubCharTable(table) => table.contents.len(),
@@ -6188,7 +6299,8 @@ impl<'a> StructuralPseudovectorView<'a> {
             Self::Vector(slots)
             | Self::Record(slots)
             | Self::TsNode(slots)
-            | Self::FontSpec(slots) => slots.at(index),
+            | Self::FontSpec(slots)
+            | Self::FontEntity(slots) => slots.at(index),
             Self::CharTable(table) => match index {
                 0 => table.defalt.get(),
                 1 => table.parent.get(),
@@ -6210,6 +6322,7 @@ impl<'a> StructuralPseudovectorView<'a> {
             Self::Record(_) => "#<record>",
             Self::TsNode(_) => "#<treesit-node>",
             Self::FontSpec(_) => "#<font-spec>",
+            Self::FontEntity(_) => "#<font-entity>",
             Self::CharTable(_) => "#<char-table>",
             Self::SubCharTable(_) => "#<sub-char-table>",
         }
@@ -6388,6 +6501,7 @@ pub fn equal_value_inner(
         | VecLikeType::Record
         | VecLikeType::TsNode
         | VecLikeType::FontSpec
+        | VecLikeType::FontEntity
         | VecLikeType::CharTable
         | VecLikeType::SubCharTable => {
             let (Some(left_view), Some(right_view)) = (
@@ -6750,6 +6864,7 @@ pub fn try_equal_value_inner(
         | VecLikeType::Record
         | VecLikeType::TsNode
         | VecLikeType::FontSpec
+        | VecLikeType::FontEntity
         | VecLikeType::CharTable
         | VecLikeType::SubCharTable => {
             let (Some(left_view), Some(right_view)) = (

@@ -3,12 +3,12 @@
 //! Shift scrolls by a page.
 
 use super::Context;
-use super::data::command_loop::MouseEventPayload;
+use super::data::mouse_clicks::{ButtonGesture, ClickCount, event_timestamp};
 use super::data::posn_object_extent::window_part_of_region;
 use super::data::window_state::WindowPart;
-use super::keyboard::{Modifiers, PresentedCoordMatch, PresentedHitLookup, mouse_button_slot};
-use super::mouse_click::PointerPlace;
+use super::keyboard::{Modifiers, PresentedCoordMatch, PresentedHitLookup};
 use neomacs_display_protocol::FrameRect;
+use neomacs_display_protocol::frame_time::EventTime;
 use neovm_edit::emacs_core::display_metrics::WindowId;
 use neovm_value::keyboard_pure::MouseButton;
 use neovm_value::value::Value;
@@ -105,30 +105,30 @@ impl Context {
     }
 
     fn scroll_bar_grab(&self) -> Option<&ScrollBarGrab> {
-        self.command_loop
-            .keyboard
-            .kboard
-            .pointer_history
-            .scroll_bar
-            .as_ref()
+        self.command_loop.keyboard.kboard.mouse.scroll_bar.as_ref()
     }
 
     pub(super) fn press_scroll_bar(
         &mut self,
         button: MouseButton,
         modifiers: &Modifiers,
-        at: PointerPlace,
+        at: (f32, f32),
+        frame_id: u64,
+        time: EventTime,
     ) -> ScrollBarPress {
-        if mouse_button_slot(button) > 2 {
+        if !matches!(
+            button,
+            MouseButton::Left | MouseButton::Middle | MouseButton::Right
+        ) {
             return ScrollBarPress::Elsewhere;
         }
         if self.scroll_bar_is_held() {
             return ScrollBarPress::Taken(None);
         }
-        let Some((window, bounds, metrics)) = self.vertical_scroll_bar_at(at) else {
+        let Some((window, bounds, metrics)) = self.vertical_scroll_bar_at(at, frame_id) else {
             return ScrollBarPress::Elsewhere;
         };
-        let from_thumb = at.y - bounds.y() - metrics.thumb_start;
+        let from_thumb = at.1 - bounds.y() - metrics.thumb_start;
         let on_thumb = (0.0..metrics.thumb_size).contains(&from_thumb);
         let page = button == MouseButton::Middle || modifiers.shift;
         let shown = (metrics.portion as f64 / metrics.whole as f64 * RANGE as f64) as i64;
@@ -149,9 +149,9 @@ impl Context {
         };
         let mut event = None;
         if on_thumb || button == MouseButton::Right {
-            grab.last = grab.position(at.y).unwrap_or(0);
+            grab.last = grab.position(at.1).unwrap_or(0);
         } else {
-            let (part, position, whole) = match grab.position(at.y) {
+            let (part, position, whole) = match grab.position(at.1) {
                 Some(position) => ("handle", position, grab.whole),
                 None if from_thumb < 0.0 => ("above-handle", 0, 0),
                 None => ("below-handle", 0, 0),
@@ -160,21 +160,19 @@ impl Context {
             grab.scrolled = true;
             event = Some((part, position, whole));
         }
-        self.command_loop.keyboard.kboard.pointer_history.scroll_bar = Some(grab);
-        ScrollBarPress::Taken(
-            event.map(|(part, position, whole)| {
-                self.scroll_bar_event(window, (position, whole), part)
-            }),
-        )
+        self.command_loop.keyboard.kboard.mouse.scroll_bar = Some(grab);
+        ScrollBarPress::Taken(event.map(|(part, position, whole)| {
+            self.scroll_bar_event(window, (position, whole), part, time)
+        }))
     }
 
     /// The pointer moved while a scroll bar is held. `None`: nothing to scroll.
-    pub(super) fn drag_scroll_bar(&mut self, y: f32) -> Option<Value> {
+    pub(super) fn drag_scroll_bar(&mut self, y: f32, time: EventTime) -> Option<Value> {
         let grab = self
             .command_loop
             .keyboard
             .kboard
-            .pointer_history
+            .mouse
             .scroll_bar
             .as_mut()?;
         let position = grab.position(y)?;
@@ -187,28 +185,33 @@ impl Context {
         self.frames
             .find_window_frame_id(window)
             .is_some()
-            .then(|| self.scroll_bar_event(window, (position, whole), "handle"))
+            .then(|| self.scroll_bar_event(window, (position, whole), "handle", time))
     }
 
     /// Let go of the scroll bar that `button` holds.
-    pub(super) fn release_scroll_bar(&mut self, button: MouseButton) -> ScrollBarPress {
-        let held = &mut self.command_loop.keyboard.kboard.pointer_history.scroll_bar;
+    pub(super) fn release_scroll_bar(
+        &mut self,
+        button: MouseButton,
+        time: EventTime,
+    ) -> ScrollBarPress {
+        let held = &mut self.command_loop.keyboard.kboard.mouse.scroll_bar;
         let Some(grab) = held.take_if(|grab| grab.button == button) else {
             return ScrollBarPress::Elsewhere;
         };
         let live = self.frames.find_window_frame_id(grab.window).is_some();
         ScrollBarPress::Taken(
             (grab.scrolled && live)
-                .then(|| self.scroll_bar_event(grab.window, (0, 0), "end-scroll")),
+                .then(|| self.scroll_bar_event(grab.window, (0, 0), "end-scroll", time)),
         )
     }
 
     fn vertical_scroll_bar_at(
         &self,
-        at: PointerPlace,
+        (x, y): (f32, f32),
+        frame_id: u64,
     ) -> Option<(WindowId, FrameRect, VerticalScrollBarMetrics)> {
-        let frame = self.frames.get(self.event_frame_id(at.frame_id)?)?;
-        let coordinates = PresentedCoordMatch::ExactF32(at.x, at.y);
+        let frame = self.frames.get(self.event_frame_id(frame_id)?)?;
+        let coordinates = PresentedCoordMatch::ExactF32(x, y);
         let PresentedHitLookup::LiveWindow { hit, window_id, .. } =
             Self::lookup_presented_hit(frame, coordinates, self)
         else {
@@ -237,20 +240,20 @@ impl Context {
         window: WindowId,
         (position, whole): (i64, i64),
         part: &'static str,
+        time: EventTime,
     ) -> Value {
         let position = Value::list(vec![
             Value::make_window(window.0),
             Value::symbol("vertical-scroll-bar"),
             Value::cons(Value::fixnum(position), Value::fixnum(whole)),
-            Value::fixnum(0),
+            event_timestamp(time),
             Value::symbol(part),
         ]);
-        Self::make_mouse_event(
-            self,
-            &MouseButton::Left,
+        self.make_mouse_event(
+            MouseButton::Left,
             &Modifiers::none(),
-            "mouse",
-            MouseEventPayload::Position(position),
+            ButtonGesture::Click(position),
+            ClickCount::SINGLE,
         )
     }
 }

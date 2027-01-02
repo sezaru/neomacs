@@ -102,7 +102,8 @@ pub(crate) fn load_path_lisp_string(path: &Path) -> LispString {
 }
 
 pub(crate) fn load_path_buf(value: &LispString) -> PathBuf {
-    neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf(value)
+    crate::emacs_core::eval::data::file_coding::EncodedOsPath::from_gnu_raw_ssdata(value)
+        .into_path_buf()
 }
 
 fn load_found_effective(found: &LispString) -> LispString {
@@ -1001,7 +1002,7 @@ fn pick_suffixed_in_context(
         }
         let resolved = ResolvedLoadFile {
             found: candidate,
-            os_path,
+            os_path: os_path.into_path_buf(),
         };
         if !prefer_newer {
             return Ok(Some(resolved));
@@ -1030,7 +1031,7 @@ fn find_for_base_in_context(
         if is_loadable(&os_path, failure) {
             return Ok(Some(ResolvedLoadFile {
                 found: base.clone(),
-                os_path,
+                os_path: os_path.into_path_buf(),
             }));
         }
         return Ok(None);
@@ -7042,7 +7043,7 @@ pub fn leave_subdirectories_to_startup(eval: &mut super::eval::Context) {
             continue;
         }
         supplied.clear();
-        if neovm_edit::emacs_core::file_name::lisp_file_name_to_path_buf(name)
+        if neovm_edit::emacs_core::file_name::os_path_from_encoded_bytes(name.as_bytes())
             .join("subdirs.el")
             .is_file()
         {

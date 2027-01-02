@@ -30,6 +30,7 @@ mod fontset_family_only;
 mod frame_bar_parameters;
 mod frame_focus;
 mod hosted_parallel_opt_in;
+mod hscroll_left_mark_oracle;
 mod idle_timer_output;
 mod kill_emacs_shutdown;
 #[path = "messages_during_a_command.rs"]
@@ -37,6 +38,8 @@ mod messages_during_a_command;
 #[path = "minibuffer_quit_cleanup.rs"]
 mod minibuffer_quit_cleanup;
 mod pixel_measurement;
+#[path = "posn_grid_tui_oracle.rs"]
+mod posn_grid_tui_oracle;
 mod process_plist_isolation;
 mod process_send_encoding;
 mod stalled_tls;
@@ -166,6 +169,8 @@ mod mode_line_gc_lifetime_oracle;
 mod mode_line_numeric_padding_oracle;
 mod mode_line_percent_input_oracle;
 mod mode_line_point_oracle;
+#[path = "mode_line_string_oracle.rs"]
+mod mode_line_string_oracle;
 #[path = "modes.rs"]
 mod modes;
 #[path = "mx_suggestion.rs"]
@@ -214,6 +219,7 @@ mod shell_compile;
 #[path = "source_navigation.rs"]
 mod source_navigation;
 mod spacemacs_boot;
+mod split_window_fill_oracle;
 #[path = "startup_terminal_initialization.rs"]
 mod startup_terminal_initialization;
 #[path = "strict_cluster_invisible.rs"]
@@ -226,6 +232,10 @@ mod tty_color_index;
 mod tty_input;
 #[path = "tty_menu_grid_oracle.rs"]
 mod tty_menu_grid_oracle;
+mod tty_menu_look_oracle;
+mod tty_menu_mouse_oracle;
+#[path = "tty_menu_panes_oracle.rs"]
+mod tty_menu_panes_oracle;
 #[path = "tty_mode_strings.rs"]
 mod tty_mode_strings;
 
@@ -300,3 +310,5 @@ mod empty_display_string_row_prefix_oracle;
 mod prefix_echo_oracle;
 #[path = "terminal_bell_oracle.rs"]
 mod terminal_bell_oracle;
+#[path = "tty_face_attrs_oracle.rs"]
+mod tty_face_attrs_oracle;

@@ -1255,7 +1255,7 @@ pub(crate) struct TrimmedTextRow {
     pub(crate) text_cols: DisplayRowColumnCount,
 }
 
-/// Pop trailing `TEXT_AREA` glyphs until `TEXT_AREA` fits `target` columns.
+/// Cut `TEXT_AREA` at its end until it fits `target` columns.
 ///
 /// Measures `GlyphArea::Text` strictly (never `LeftMargin` or `RightMargin`),
 /// matching GNU's TTY truncation path (`src/xdisp.c:26608-26650`), which
@@ -1281,12 +1281,11 @@ pub(crate) fn trim_display_row_text_to_columns(
             break;
         };
         text_cols = text_cols.saturating_sub(glyph_column_width(&glyph, char_width_px));
-        if text_cols < target && matches!(glyph.glyph_type, GlyphType::Stretch { .. }) {
-            text_area.push(shortened_stretch(glyph, target - text_cols, char_width_px));
-            text_cols = target;
-            break;
-        }
         popped_wide |= glyph.wide || glyph.padding;
+        if let Some(kept) = leading_columns_of_blank(glyph, target.saturating_sub(text_cols)) {
+            text_area.push(kept);
+            text_cols = target;
+        }
     }
     TrimmedTextRow {
         popped_wide,
@@ -1294,27 +1293,27 @@ pub(crate) fn trim_display_row_text_to_columns(
     }
 }
 
-/// The first COLUMNS columns of a stretch.
-fn shortened_stretch(mut glyph: Glyph, columns: usize, char_width_px: f32) -> Glyph {
-    if glyph.pixel_width > 0.0 {
-        glyph.pixel_width = glyph
-            .pixel_width
-            .min(columns as f32 * char_width_px.max(1.0));
-    }
-    if let GlyphType::Stretch { width_cols } = &mut glyph.glyph_type {
-        *width_cols = (*width_cols).min(u16::try_from(columns).unwrap_or(u16::MAX));
-    }
-    glyph
+/// The first `cols` columns of a tab, a `space` or a face's fill. Each of them
+/// is a glyph of its own on a GNU terminal, so a cut leaves those before it.
+fn leading_columns_of_blank(mut glyph: Glyph, cols: usize) -> Option<Glyph> {
+    let GlyphType::Stretch { width_cols } = &mut glyph.glyph_type else {
+        return None;
+    };
+    let kept = u16::try_from(cols)
+        .ok()
+        .filter(|kept| (1..*width_cols).contains(kept))?;
+    glyph.pixel_width *= f32::from(kept) / f32::from(*width_cols);
+    *width_cols = kept;
+    Some(glyph)
 }
 
-pub(crate) fn pop_display_row_trailing_text_char(row: &mut GlyphRow, ch: char) -> Option<Glyph> {
-    if row.glyphs[GlyphArea::Text.index()].last().is_some_and(
-        |glyph| matches!(glyph.glyph_type, GlyphType::Char { ch: glyph_ch } if glyph_ch == ch),
-    ) {
-        row.glyphs[GlyphArea::Text.index()].pop()
-    } else {
-        None
-    }
+/// Take the `$` of a truncated row off its end. A `$` of the text itself is
+/// not that mark.
+pub(crate) fn pop_display_row_truncation_mark(row: &mut GlyphRow) -> Option<Glyph> {
+    row.glyphs[GlyphArea::Text.index()].pop_if(|glyph| {
+        matches!(glyph.provenance, GlyphProvenance::Mark)
+            && matches!(glyph.glyph_type, GlyphType::Char { ch: '$' })
+    })
 }
 
 pub(crate) fn apply_display_row_source_slot_bounds(

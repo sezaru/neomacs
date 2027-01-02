@@ -1664,6 +1664,7 @@ impl TaggedHeap {
                 }
                 VecLikeType::Record
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::FontSpec => {
@@ -1673,6 +1674,10 @@ impl TaggedHeap {
                     let font = &(*(ptr as *const FontObj)).data;
                     sink.children(font.fields.iter().copied());
                     sink.children([font.extra.get()]);
+                }
+                VecLikeType::FontEntity => {
+                    let entity = &(*(ptr as *const FontEntityObj)).data;
+                    sink.children(entity.slots.iter().copied());
                 }
                 VecLikeType::CharTable => {
                     let o = &*(ptr as *const CharTableObj);

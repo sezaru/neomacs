@@ -4144,7 +4144,13 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
                   ("Other Item" . (nested value))))"#,
         )
         .expect("menu literal");
-    let resolved = crate::emacs_core::menu::resolve_popup(&mut eval, menu, false, true).unwrap();
+    let resolved = crate::emacs_core::menu::resolve_popup(
+        &mut eval,
+        menu,
+        crate::emacs_core::menu::MenuSurface::Toolkit,
+    )
+    .unwrap()
+    .into_toolkit_rows(crate::emacs_core::menu::KeymapNames::Shown);
     let rows: Vec<_> = resolved
         .entries()
         .iter()
@@ -4154,16 +4160,23 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
     assert_eq!(rows[0].0, "Repro Title");
     assert!(matches!(
         rows[0].1,
-        neomacs_display_protocol::menu::MenuItemKind::Label
+        neomacs_display_protocol::menu::MenuItemKind::Label {
+            availability: neomacs_display_protocol::menu::MenuAvailability::Disabled,
+        }
     ));
+    assert_eq!(rows[1].0, "Pane");
     assert!(matches!(
         rows[1].1,
-        neomacs_display_protocol::menu::MenuItemKind::Separator
+        neomacs_display_protocol::menu::MenuItemKind::Label {
+            availability: neomacs_display_protocol::menu::MenuAvailability::Disabled,
+        }
     ));
     assert_eq!(rows[2].0, "plain line");
     assert!(matches!(
         rows[2].1,
-        neomacs_display_protocol::menu::MenuItemKind::Label
+        neomacs_display_protocol::menu::MenuItemKind::Label {
+            availability: neomacs_display_protocol::menu::MenuAvailability::Disabled,
+        }
     ));
     assert_eq!(rows[3].0, "Choose Item");
     assert!(matches!(
@@ -4172,7 +4185,9 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
     ));
     assert!(matches!(
         rows[4].1,
-        neomacs_display_protocol::menu::MenuItemKind::Separator
+        neomacs_display_protocol::menu::MenuItemKind::Separator {
+            availability: neomacs_display_protocol::menu::MenuAvailability::Enabled,
+        }
     ));
     assert_eq!(rows[5].0, "Other Item");
     let print = neovm_eval::emacs_core::print::print_value;
@@ -4186,8 +4201,7 @@ fn x_popup_menu_old_fashioned_list_decodes_panes_and_values() {
 
 /// GNU's list-of-keymaps branch (src/menu.c:1322-1350): every element is
 /// resolved with the erroring `get_keymap`, the first prompt becomes the
-/// menu title, and every keymap makes one pane, which shows no name of its own
-/// on a window system.
+/// menu title AND the first pane's name, and every keymap makes one pane.
 #[test]
 fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
     crate::test_utils::init_test_tracing();
@@ -4208,7 +4222,13 @@ fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
                  (list context other))"#,
         )
         .expect("keymap list");
-    let resolved = crate::emacs_core::menu::resolve_popup(&mut eval, menu, false, true).unwrap();
+    let resolved = crate::emacs_core::menu::resolve_popup(
+        &mut eval,
+        menu,
+        crate::emacs_core::menu::MenuSurface::Toolkit,
+    )
+    .unwrap()
+    .into_toolkit_rows(crate::emacs_core::menu::KeymapNames::Shown);
     let labels: Vec<_> = resolved
         .entries()
         .iter()
@@ -4218,22 +4238,27 @@ fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
         labels,
         [
             "Context",
-            "",
             "Repro Choose",
             "Context Action",
+            "Other",
             "Other Choose",
             "Other Action"
         ]
     );
     let print = neovm_eval::emacs_core::print::print_value;
-    assert_eq!(print(&resolved.events()[2]), "(choose)");
-    assert_eq!(print(&resolved.events()[3]), "(choose action)");
+    assert_eq!(print(&resolved.events()[1]), "(choose)");
+    assert_eq!(print(&resolved.events()[2]), "(choose action)");
     assert_eq!(print(&resolved.events()[4]), "(other)");
     assert_eq!(print(&resolved.events()[5]), "(other action)");
 
     // `get_keymap (XCAR (tem), 1, 0)` signals on a non-keymap element.
     let bad = eval.eval_str("(list (make-sparse-keymap) 42)").unwrap();
-    let error = crate::emacs_core::menu::resolve_popup(&mut eval, bad, false, true).kinded();
+    let error = crate::emacs_core::menu::resolve_popup(
+        &mut eval,
+        bad,
+        crate::emacs_core::menu::MenuSurface::Toolkit,
+    )
+    .kinded();
     match error {
         Err(FlowKind::Signal(signal)) => {
             assert_eq!(signal.symbol_name(), "wrong-type-argument");
@@ -4245,47 +4270,6 @@ fn x_popup_menu_keymap_list_decodes_one_pane_per_keymap() {
         Err(other) => panic!("expected keymapp signal, got {other:?}"),
         Ok(_) => panic!("expected keymapp signal, got a resolved menu"),
     }
-}
-
-/// What a menu of the GTK build shows: no title for a prompt with a `hide`
-/// property, no name for the only pane, and a submenu for each of several.
-#[test]
-fn x_popup_menu_on_a_window_system_shows_titles_and_panes_like_gtk() {
-    crate::test_utils::init_test_tracing();
-    let mut eval = Context::new(crate::test_utils::unit_runtime());
-    let mut rows = |form: &str| -> Vec<(String, u32)> {
-        let menu = eval.eval_str(form).expect("menu literal");
-        crate::emacs_core::menu::resolve_popup(&mut eval, menu, false, true)
-            .unwrap()
-            .entries()
-            .iter()
-            .map(|entry| (entry.label.clone(), entry.depth))
-            .collect()
-    };
-    let row = |label: &str, depth| (label.to_owned(), depth);
-    assert_eq!(
-        rows(
-            r#"(let ((map (make-sparse-keymap #("Context Menu" 0 12 (hide t)))))
-                 (define-key map [choose] '(menu-item "Choose"))
-                 map)"#
-        ),
-        [row("Choose", 0)]
-    );
-    assert_eq!(
-        rows(r#"'("Title" ("Pane" ("One" . 1) ("Two" . 2)))"#),
-        [row("Title", 0), row("", 0), row("One", 0), row("Two", 0)]
-    );
-    assert_eq!(
-        rows(r#"'("Title" ("First" ("One" . 1)) ("Second" ("Two" . 2)))"#),
-        [
-            row("Title", 0),
-            row("", 0),
-            row("First", 0),
-            row("One", 1),
-            row("Second", 0),
-            row("Two", 1)
-        ]
-    );
 }
 
 /// POSITION `t` is GNU's `get_current_pos_p`: x-popup-menu uses the mouse's
@@ -4311,13 +4295,11 @@ fn x_popup_menu_t_position_uses_the_recorded_mouse_position() {
     assert_eq!(origin, neomacs_display_protocol::Point::ZERO);
 }
 
-/// A keymap pane's synthesized name is a title row only for a true popup.
-/// GNU's TTY Help menu starts directly with its first item (the active
-/// heading is marked in the menu-bar row), and a toolkit menu-bar dropdown
-/// has no in-menu title either; the GUI `x-popup-menu` popup does render
-/// the pane name.
+/// A toolkit's popup shows a keymap's name as a row. A menu that drops down
+/// from the menu bar does not.
 #[test]
-fn x_popup_menu_keymap_pane_title_is_suppressed_for_tty_and_menu_bar() {
+fn a_keymaps_name_is_a_row_of_a_toolkit_popup_only() {
+    use crate::emacs_core::menu::{KeymapNames, MenuSurface, resolve_popup};
     crate::test_utils::init_test_tracing();
     let mut eval = Context::new(crate::test_utils::unit_runtime());
     let menu = eval
@@ -4327,19 +4309,79 @@ fn x_popup_menu_keymap_pane_title_is_suppressed_for_tty_and_menu_bar() {
                  map)"#,
         )
         .expect("keymap");
-    let with_title = crate::emacs_core::menu::resolve_popup(&mut eval, menu, true, true).unwrap();
-    assert_eq!(with_title.entries()[0].label, "Context");
-    assert_eq!(with_title.entries()[1].label, "Choose");
+    let mut labels = |names| {
+        let rows = resolve_popup(&mut eval, menu, MenuSurface::Toolkit)
+            .unwrap()
+            .into_toolkit_rows(names);
+        assert_eq!(rows.entries().len(), rows.events().len());
+        let labels = rows.entries().iter().map(|entry| entry.label.clone());
+        labels.collect::<Vec<_>>()
+    };
+    assert_eq!(labels(KeymapNames::Shown), ["Context", "Choose"]);
+    assert_eq!(labels(KeymapNames::Hidden), ["Choose"]);
+}
 
-    let without_title =
-        crate::emacs_core::menu::resolve_popup(&mut eval, menu, true, false).unwrap();
-    assert_eq!(without_title.entries().len(), 1);
-    assert_eq!(without_title.entries()[0].label, "Choose");
+/// GNU `single_menu_item` and `single_keymap_panes` (src/menu.c): an enabled
+/// submenu whose name starts with `@` is a pane after its keymap's own, the
+/// last one first.
+#[test]
+fn submenus_named_with_an_at_sign_are_panes() {
+    use crate::emacs_core::menu::{KeymapNames, MenuSurface, resolve_popup};
+    crate::test_utils::init_test_tracing();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    let menu = eval
+        .eval_str(
+            r#"'(keymap "Root"
+                 (a menu-item "Item a" (keymap (x menu-item "X" (keymap))))
+                 (p menu-item "@Pane p"
+                    (keymap (b menu-item "Item b" (keymap))
+                            (q menu-item "@Pane q" (keymap (c menu-item "Item c" (keymap))))))
+                 (n menu-item "@Never" (keymap (y menu-item "Y" (keymap))) :enable nil)
+                 (r menu-item "@Pane r" (keymap (d menu-item "Item d" (keymap)))))"#,
+        )
+        .expect("keymap");
+    let print = neovm_eval::emacs_core::print::print_value;
+    let resolved = resolve_popup(&mut eval, menu, MenuSurface::Terminal).unwrap();
+    let panes: Vec<_> = resolved
+        .panes()
+        .iter()
+        .map(|pane| {
+            assert_eq!(pane.entries().len(), 1);
+            let event = print(&pane.events()[0]);
+            (pane.name(), pane.entries()[0].label.as_str(), event)
+        })
+        .collect();
+    let row = |name, label, event: &str| (name, label, event.to_owned());
     assert_eq!(
-        without_title.events(),
-        &with_title.events()[1..],
-        "suppressing the title must not change the item events"
+        panes,
+        [
+            row("Root", "Item a >", "(a)"),
+            row("Pane r", "Item d >", "(r d)"),
+            row("Pane p", "Item b >", "(p b)"),
+            row("Pane q", "Item c >", "(q c)"),
+        ]
     );
+
+    let rows = resolve_popup(&mut eval, menu, MenuSurface::Toolkit)
+        .unwrap()
+        .into_toolkit_rows(KeymapNames::Shown);
+    let labels: Vec<_> = rows
+        .entries()
+        .iter()
+        .map(|e| (e.label.as_str(), e.depth))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("Root", 0),
+            ("Item a", 0),
+            ("X", 1),
+            ("Item d", 0),
+            ("Item b", 0),
+            ("Item c", 0),
+        ]
+    );
+    assert_eq!(print(&rows.events()[5]), "(q c)");
 }
 
 #[test]
@@ -7002,8 +7044,13 @@ fn old_style_menu_help_keeps_the_real_submenu_definition() {
         definition,
         neovm_value::tagged::SymbolMode::Bare,
     );
-    let resolved = crate::emacs_core::menu::resolve_popup(&mut eval, menu, true, true).unwrap();
-    let entry = &resolved.entries()[0];
+    let resolved = crate::emacs_core::menu::resolve_popup(
+        &mut eval,
+        menu,
+        crate::emacs_core::menu::MenuSurface::Terminal,
+    )
+    .unwrap();
+    let entry = &resolved.panes()[0].entries()[0];
 
     assert_eq!(entry.help.as_deref(), Some("Open child choices"));
     assert!(
@@ -8040,20 +8087,4 @@ fn posn_payload_rounds_the_composed_difference_once() {
     assert_eq!(payload.xy(), (38, 30));
     let (x, y) = payload.in_frame(integral);
     assert_eq!((x.get(), y.get()), (72, 104));
-}
-
-#[test]
-fn steps_in_a_menu_longer_than_the_terminal_scroll_it_and_wrap() {
-    let steps = |first, selected, down: &[bool]| {
-        down.iter()
-            .fold((first, selected), |(first, selected), &down| {
-                super::tty_menu_step(60, 38, first, selected, down)
-            })
-    };
-    assert_eq!(steps(0, 0, &[false]), (22, 59));
-    assert_eq!(steps(0, 0, &[false; 2]), (22, 58));
-    assert_eq!(steps(22, 58, &[true; 2]), (0, 0));
-    assert_eq!(steps(0, 0, &[true; 40]), (3, 40));
-    assert_eq!(steps(3, 12, &[true]), (3, 13));
-    assert_eq!(steps(3, 3, &[false]), (2, 2));
 }

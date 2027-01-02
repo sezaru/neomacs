@@ -422,9 +422,12 @@ pub enum FrameHostRequest {
         frame: u64,
         style: neomacs_display_protocol::bell::BellStyle,
     },
+    /// The NS window variables, stamped with a monotonic publication revision.
+    SetNsSettings(neomacs_display_protocol::NsSettingsSnapshot),
     Fullscreen {
         frame: u64,
         fullscreen: FrameFullscreenMode,
+        style: neomacs_display_protocol::NsFullscreenStyle,
     },
     Visibility {
         frame: u64,
@@ -591,6 +594,7 @@ impl FrameHostRequest {
             | Self::SetScrollIndicators(_)
             | Self::SetExtraSpacing { .. }
             | Self::SetModifierPolicy(_)
+            | Self::SetNsSettings(_)
             | Self::CreateShaderSurface(_)
             | Self::SetShaderSurfaceUniform { .. }
             | Self::DestroyShaderSurface(_) => None,
@@ -681,6 +685,7 @@ pub struct GuiFrameResize {
     /// Only meaningful for creation (`Realize`/`FinishGuiFrameCreation`).
     pub override_redirect: bool,
     pub fullscreen: Option<FrameFullscreenMode>,
+    pub fullscreen_style: neomacs_display_protocol::NsFullscreenStyle,
     /// Optional initial sRGB RGBA background carried on realization requests.
     pub background: Option<[u8; 4]>,
     /// Opening-frame claim token proving this creator won the host's single
@@ -1188,6 +1193,32 @@ pub enum NsPanelKindRepr {
     CharacterPalette,
 }
 
+/// The font `x-select-font` shows first, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NsFontRequestRepr {
+    pub family: String,
+    pub size_bits: u64,
+    pub weight: neomacs_display_protocol::NsFontWeight,
+    pub slant: neomacs_display_protocol::NsFontSlant,
+    pub width: neomacs_display_protocol::NsFontWidth,
+}
+
+/// The font selected for `x-select-font`, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NsFontChoiceRepr {
+    pub family: Option<String>,
+    pub size_bits: u64,
+    pub bold: bool,
+    pub italic: bool,
+    pub condensed: bool,
+    pub expanded: bool,
+    pub weight_bits: Option<u32>,
+    pub slant_bits: Option<u32>,
+    pub width_bits: Option<u32>,
+}
+
 /// How insistently the Dock icon bounces, mirrored as plain data.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1204,6 +1235,15 @@ pub enum NsDockRequestRepr {
     Attention(Option<NsAttentionUrgencyRepr>),
     /// The bits of the `f64` fraction, which keeps the request `Eq`.
     Progress(Option<u64>),
+}
+
+/// Result of `ns-perform-service`, mirrored as plain data.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NsServiceResultRepr {
+    Unavailable,
+    Text(String),
+    NoText,
 }
 
 /// Result of `ns-do-applescript`, mirrored as plain data.
@@ -1259,12 +1299,21 @@ pub enum PlatformHostRequest {
     /// `x-server-version` AppKit release number (`NSAppKitVersionNumber`, GNU `src/nsfns.m:1970-1982`).
     #[cfg(target_os = "macos")]
     NsAppKitVersion,
+    /// `x-select-font`.
+    #[cfg(target_os = "macos")]
+    NsSelectFont(NsFontRequestRepr),
     /// `ns-badge` / `ns-request-user-attention` / `ns-progress-indicator`.
     #[cfg(target_os = "macos")]
     NsDock(NsDockRequestRepr),
     /// `ns-do-applescript`.
     #[cfg(target_os = "macos")]
     NsRunAppleScript { source: String },
+    /// `ns-perform-service`.
+    #[cfg(target_os = "macos")]
+    NsPerformService {
+        service: String,
+        text: Option<String>,
+    },
     /// Top-level frames in stacking order (`frame-list-z-order`,
     /// `ns-frame-list-z-order`, `x-frame-list-z-order`, `w32-frame-list-z-order`).
     FrameStackingOrder,
@@ -1318,6 +1367,9 @@ pub enum PlatformHostReply {
     /// The host refused; the caller signals `(error MESSAGE)` exactly as the
     /// direct body does.
     HostError(String),
+    /// Result of `x-select-font`.
+    #[cfg(target_os = "macos")]
+    SelectedFont(Option<NsFontChoiceRepr>),
     /// macOS AppKit release number (`NSAppKitVersionNumber`), or `None` when
     /// no Cocoa display host is attached.
     #[cfg(target_os = "macos")]
@@ -1325,6 +1377,9 @@ pub enum PlatformHostReply {
     /// Result of `ns-do-applescript`.
     #[cfg(target_os = "macos")]
     AppleScript(NsAppleScriptValueRepr),
+    /// Result of `ns-perform-service`.
+    #[cfg(target_os = "macos")]
+    Service(NsServiceResultRepr),
     /// Top-level frame ids, topmost first, or `None` when the active platform
     /// backend does not expose global top-level Z-order (e.g. Wayland).
     FrameStackingOrder(Option<Vec<u64>>),

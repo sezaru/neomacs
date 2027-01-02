@@ -1238,6 +1238,16 @@ const SPEC_X_OPEN_CONNECTION_NS_SHOW_CHARACTER_PALETTE: SubrSpec = neovm_eval::e
     },)
 );
 #[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_X_SELECT_FONT: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed2(
+        "x-select-font",
+        |ctx, fixed_arg_0, fixed_arg_1| crate::emacs_core::display::builtin_x_select_font(
+            ctx,
+            &[fixed_arg_0, fixed_arg_1]
+        ),
+        FixedMin2::Zero,
+    ));
+#[cfg(target_os = "macos")]
 const SPEC_X_OPEN_CONNECTION_NS_BADGE: SubrSpec =
     neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed1(
         "ns-badge",
@@ -1337,6 +1347,21 @@ const SPEC_X_OPEN_CONNECTION_W32_FRAME_RESTACK: SubrSpec =
             )
         },
         FixedMin3::Two,
+    ));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_LIST_SERVICES: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed0("ns-list-services", |_ctx| {
+        crate::emacs_core::display::builtin_ns_list_services(&[])
+    }));
+#[cfg(target_os = "macos")]
+const SPEC_X_OPEN_CONNECTION_NS_PERFORM_SERVICE: SubrSpec =
+    neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed2(
+        "ns-perform-service",
+        |ctx, fixed_arg_0, fixed_arg_1| crate::emacs_core::display::builtin_ns_perform_service(
+            ctx,
+            &[fixed_arg_0, fixed_arg_1]
+        ),
+        FixedMin2::Two,
     ));
 const SPEC_X_OPEN_CONNECTION_04: SubrSpec =
     neovm_eval::emacs_core::subr::world_subr!(SubrSpec::fixed5(
@@ -1453,6 +1478,8 @@ pub fn register_x_open_connection(ctx: &mut Context) {
     #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_SHOW_CHARACTER_PALETTE);
     #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_X_SELECT_FONT);
+    #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_BADGE);
     #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_REQUEST_USER_ATTENTION);
@@ -1460,6 +1487,10 @@ pub fn register_x_open_connection(ctx: &mut Context) {
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_PROGRESS_INDICATOR);
     #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_DO_APPLESCRIPT);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_LIST_SERVICES);
+    #[cfg(target_os = "macos")]
+    ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_PERFORM_SERVICE);
     #[cfg(target_os = "macos")]
     ctx.register_subr(SPEC_X_OPEN_CONNECTION_NS_FRAME_LIST_Z_ORDER);
     #[cfg(target_os = "macos")]

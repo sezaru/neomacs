@@ -22,7 +22,6 @@
 //! | `NEOMACS_FONTIFICATION_RAW_BOUNDARY` | `on` | `off`; `on`/`1`/`true`/`yes` | Reuse exact bounded raw fontified scans only when existing category/alias/default absence proofs hold |
 //! | `NEOMACS_POSN_BOUNDED_TEXT` | `on` | `off`; `on`/`1`/`true`/`yes` | Bound text copied by approximate window-position fallbacks |
 //! | `NEOMACS_MODE_LINE_PROP_BORROW` | `off` | `off`; `on`/`1`/`true`/`yes` | Borrow source string intervals during synchronous mode-line property reads |
-//! | `NEOMACS_MODE_LINE_NUMERIC_PADDING` | `on` | `off`; `on`/`1`/`true`/`yes` | Keep numeric-wrapper padding independent of inherited mode-line properties |
 
 mod eval_display_queries;
 mod mode_line_append;
@@ -31,8 +30,10 @@ use crate::window::DisplayFrameExt;
 use crate::window::DisplayFrameManagerExt;
 use crate::window::geometry::DisplayGeometryExt;
 use mode_line_coding::CodingAccess;
+mod mode_line_display;
 #[path = "mode_line_flow.rs"]
 pub(crate) mod mode_line_flow_policy;
+mod mode_line_min_width;
 mod mode_line_output;
 mod mode_line_point;
 pub(crate) mod mode_line_string;
@@ -41,15 +42,12 @@ pub mod mode_line_target;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod mode_line_target;
 pub(crate) mod mode_line_walk;
-use mode_line_append::{
-    AppendAdmission, DecimalDigit, PercentAppendDriver, PercentWidth, TrailingPercent,
-    ZeroTerminator,
-};
+use mode_line_append::{AppendAdmission, DecimalDigit, PercentAppendDriver, PercentWidth};
 use mode_line_output::{
     ElementAttribution, ModeLineDisplayScope, ModeLineOutputScope, ModeLineStringTarget,
 };
 use mode_line_target::{
-    DisplayTarget, PointFieldPolicy, PropertyApplication, StoredTarget, TargetPolicy,
+    ConstructProperties, DisplayTarget, PointFieldPolicy, StoredTarget, TargetPolicy,
 };
 use neovm_edit::emacs_core::display_metrics::{InvisibleRunContext, LineWrap};
 use neovm_value::emacs_char::EmacsChar;
@@ -59,6 +57,7 @@ use neovm_value::value::text_props::BorrowedIntervalPlist;
 pub fn mode_line_flow_enabled() -> bool {
     mode_line_flow_policy::enabled()
 }
+mod display_iterator;
 mod measure_fontification;
 mod text_measurement;
 use measure_fontification::{AnchoredPositions, MeasureFontification, StopVisit};
@@ -68,9 +67,6 @@ mod fontification_boundary;
 #[cfg(any(test, feature = "test-support"))]
 pub use fontification_boundary::admit;
 pub(crate) mod mode_line_gc;
-mod mode_line_numeric_padding;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use mode_line_numeric_padding::force_for_test;
 mod mode_line_symbols;
 use fontification_boundary::{FontificationBoundaryAdmission, FontificationBoundaryMode};
 pub(crate) mod motion;
@@ -106,6 +102,7 @@ pub(crate) fn next_unfontified_position_for_test(
     next_unfontified_position(ctx, pos, end, mode)
 }
 
+use super::bidi_paragraph;
 pub(crate) use super::invisibility::{Invisibility, text_prop_means_invisible};
 use crate::window::display::WindowDisplayContextExt;
 use crate::window::{
@@ -125,7 +122,7 @@ use neovm_eval::emacs_core::eval::data::xdisp_column_spec::note_column_spec_cons
 pub use neovm_eval::emacs_core::eval::data::xdisp_column_spec::{
     column_spec_consumed, reset_column_spec_consumed,
 };
-use neovm_eval::emacs_core::eval::mouse_posn;
+use neovm_eval::emacs_core::eval::mouse_image;
 use neovm_eval::emacs_core::eval::redisplay_hooks::{
     BufferContext, NamedHookCall, named_hook_value, safe_named_hook, window_buffer_id_in_state,
 };
@@ -1150,6 +1147,20 @@ fn extract_display_min_width(
 /// row's own left edge.  Both conventions live here because the scanner has to
 /// know where the prefix is while it is walking; a caller that passed only
 /// FROM could not tell it.
+/// Whether an offscreen display walk should rewind `line_start` from `from`
+/// to the beginning of `from`'s visible display line (GNU
+/// `back_to_previous_visible_line_start`, `src/xdisp.c:7808-7878`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LineStartRewind {
+    /// Start directly at `line_start` without rewinding past preceding
+    /// invisible, composed, or `display`-replaced newlines.
+    #[default]
+    None,
+    /// Rewind from `from` to the start of its visible display line after
+    /// initial `start_display` fontification.
+    VisibleDisplayLine,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MeasuredRange {
     /// First byte of FROM's display line: where the walk starts, and what the
@@ -1163,6 +1174,9 @@ pub(crate) struct MeasuredRange {
     pub(crate) from: EmacsBytePos,
     /// GNU's TO, exclusive.
     pub(crate) to: EmacsBytePos,
+    /// Whether the walker should resolve `line_start` through
+    /// `visible_display_line_start_byte` after initial fontification.
+    pub(crate) rewind: LineStartRewind,
 }
 
 impl MeasuredRange {
@@ -1174,6 +1188,7 @@ impl MeasuredRange {
             line_start: from,
             from,
             to,
+            rewind: LineStartRewind::None,
         }
     }
 }
@@ -1365,6 +1380,15 @@ impl MeasurePropEnv {
 
     /// True when an overlay-free buffer cannot produce `display` or active
     /// `invisible` anywhere under `textget`.
+    fn buffer_has_no_display(&self, buf: &Buffer) -> bool {
+        use neovm_value::value::text_props::PropertyNamePresence::DefinitelyAbsent;
+        if !buf.overlays().is_empty() || self.has_default_display || self.has_display_alias {
+            return false;
+        }
+        buf.text_props_property_name_presence(self.display_sym) == DefinitelyAbsent
+            && buf.text_props_property_name_presence(self.category_sym) == DefinitelyAbsent
+    }
+
     fn buffer_has_no_display_or_invis(&self, buf: &Buffer) -> bool {
         use neovm_value::value::text_props::PropertyNamePresence::DefinitelyAbsent;
         if !buf.overlays().is_empty() {
@@ -1541,567 +1565,21 @@ pub(crate) fn region_text_metrics_with_display(
     explicit_x_limit: bool,
     y_limit: Option<f32>,
 ) -> Result<RegionTextMetrics, Flow> {
-    use crate::emacs_core::display_when::DisplayWhenContextExt;
-
-    if eval.edit.buffers.get(buffer_id).is_none() {
-        return Ok(RegionTextMetrics::EMPTY);
-    }
-
-    eval.with_display_buffer_current(buffer_id, |eval| -> Result<RegionTextMetrics, Flow> {
-        let Some(buf) = eval.edit.buffers.get(buffer_id) else {
-            return Ok(RegionTextMetrics::EMPTY);
-        };
-        // The GNU `TO == t` semantics measure through the line ending the last
-        // non-empty line, not through trailing blank lines.  We reuse the existing
-        // byte-level trimmer to find the trimmed end, then scan with display props.
-        // GNU computes it before `start_display`, so before any hook runs.
-        let scan_end = if apply_trim {
-            let mut bytes = Vec::new();
-            buf.copy_emacs_byte_range_to(EmacsByteRange::new(range.from, range.to), &mut bytes);
-            let trimmed_len = trim_window_text_to_non_empty_line_end(&bytes).len();
-            EmacsBytePos::new(range.from.get() + trimmed_len)
-        } else {
-            range.to
-        };
-
-        let (Some(starts), Some(to)) = (
-            AnchoredPositions::capture(eval, buffer_id, [range.line_start, range.from]),
-            AnchoredPositions::capture(eval, buffer_id, [scan_end.max(range.from)]),
-        ) else {
-            return Ok(RegionTextMetrics::EMPTY);
-        };
-        let (mut fontification, visit) =
-            MeasureFontification::begin(eval, window, buffer_id, range.from)?;
-        let range = match visit {
-            StopVisit::Quiet => range,
-            StopVisit::RanLisp => {
-                let (Some([line_start, from]), Some([to])) =
-                    (starts.resolve(eval), to.resolve(eval))
-                else {
-                    return Ok(RegionTextMetrics::EMPTY);
-                };
-                MeasuredRange {
-                    line_start,
-                    from,
-                    to,
-                }
-            }
-        };
-        let scan_end = match visit {
-            StopVisit::Quiet => scan_end,
-            StopVisit::RanLisp => range.to,
-        };
-        let Some(buf) = eval.edit.buffers.get(buffer_id) else {
-            return Ok(RegionTextMetrics::EMPTY);
-        };
-
-        // GNU's `FETCH_BYTE (start_bpos) == '\n'`: a newline at FROM takes no place
-        // on display, so the walk pretends to start at the next line's origin.
-        let origin_is_newline = buf.emacs_byte_at_pos(range.from) == Some(b'\n');
-        // GNU `window_text_pixel_size` (`src/xdisp.c:11867-11912`) rewinds via
-        // `move_it_vertically_backward (&it, 0)` + `move_it_by_lines (&it, nlines)`
-        // (`src/xdisp.c:11268-11347, 11511-11528`).  When `FROM` is at `BEGV` or
-        // mid-line (not immediately after a buffer `\n`), newline-bearing
-        // overlay strings and display strings at `FROM` are consumed in that
-        // rewound prefix and `it.current_x` is reset to 0 (`src/xdisp.c:11868`);
-        // after a buffer `\n`, `move_it_by_lines` lands at `FROM` before entering
-        // them.
-        let accessible_start = buf.accessible_emacs_byte_region().start();
-        let origin_not_after_buffer_newline = range.from <= accessible_start
-            || buf.emacs_byte_at_pos(EmacsBytePos::new(range.from.get() - 1)) != Some(b'\n');
-        let mut prop_env = MeasurePropEnv::read(eval, buffer_id);
-        let spacing_base = cell.height.max(1.0);
-        let spacing_value = eval
-            .edit
-            .buffers
-            .get(buffer_id)
-            .and_then(|buf| buf.buffer_local_value("line-spacing"))
-            .unwrap_or(Value::NIL);
-        let display_table = active_window_display_table(eval, window, buffer_id);
-        // Mirror GNU `init_iterator` (`src/xdisp.c`): `it->dp` is resolved once
-        // from `window_display_table(w)` at iterator setup and never re-queried
-        // mid-scan when `display` `when` forms run (though in-place `aset`
-        // mutations to the active table remain visible).  Root the captured
-        // char-table on `specpdl` so a `when` form that clears
-        // `buffer-display-table` and triggers GC cannot collect it under us.
-        let display_table_root_scope = display_table.map(|dt| {
-            let scope = eval.save_specpdl_roots();
-            let val = dt.value();
-            if val.is_heap_object() {
-                eval.push_specpdl_root(val);
-            }
-            scope
-        });
-        let scan_outcome = (|| -> Result<RegionTextMetrics, Flow> {
-            let mut state = ScanState::new(
-                cell,
-                display_table,
-                edge,
-                rewind_edge,
-                explicit_x_limit,
-                y_limit,
-                range.from,
-                origin_is_newline,
-                extra_line_spacing_px(&spacing_value, spacing_base),
-            );
-
-            // GNU rewinds to the beginning of FROM's display line and walks forward to
-            // FROM, so the prefix is walked even when the measured range is empty:
-            // FROM == TO still reports the row FROM sits on.
-            let mut scan = range.line_start.get().min(range.from.get());
-            let mut end = scan_end.get().max(range.from.get());
-            // Byte horizon up to which an overlay-free buffer has no `display` /
-            // `invisible` (nor `category` / alias / default fallback), turning
-            // plain or font-lock-only spans into O(1) / O(intervals) scans instead
-            // of per-character property lookups.
-            let mut next_prop_check_byte = eval
-                .edit
-                .buffers
-                .get(buffer_id)
-                .filter(|buf| prop_env.buffer_has_no_display_or_invis(buf))
-                .map_or(0usize, |_| end);
-            let mut from_rewind = FromRewindState::None;
-            // Set when a non-string replacing display spec followed by a TTY fringe
-            // (`((space ...) (left-fringe ...))`) already processed overlay strings
-            // anchored at `run_end` before delivering its stretch, so the loop's
-            // next iteration at `run_end` (or trailing `end`) skips re-processing
-            // those same overlay strings.
-            let mut skip_overlay_strings_at_byte: Option<usize> = None;
-            while scan < end {
-                if from_rewind == FromRewindState::None && state.y_limit_reached() {
-                    break;
-                }
-
-                // GNU handles `fontified` first at a stop, so the properties
-                // read below are the ones the hook left.
-                if fontification.is_due(EmacsBytePos::new(scan)) {
-                    let here = EmacsBytePos::new(scan);
-                    let Some(anchor) = AnchoredPositions::capture(eval, buffer_id, [here]) else {
-                        break;
-                    };
-                    match fontification.visit(eval, here)? {
-                        StopVisit::Quiet => {}
-                        StopVisit::RanLisp => {
-                            let (Some([moved]), Some([moved_end])) =
-                                (anchor.resolve(eval), to.resolve(eval))
-                            else {
-                                break;
-                            };
-                            scan = moved.get();
-                            end = moved_end.get();
-                            prop_env.refresh(eval, buffer_id);
-                            next_prop_check_byte = 0;
-                            if scan >= end {
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if scan > range.from.get() {
-                    if from_rewind != FromRewindState::None {
-                        state.reset_after_from_rewind(true);
-                        from_rewind = FromRewindState::None;
-                    } else if state.before_origin() {
-                        state.reach_origin();
-                    }
-                }
-
-                // Fast path when `scan` lies inside a verified propertyless /
-                // non-display / non-invisible interval of an overlay-free buffer.
-                if from_rewind == FromRewindState::None && scan < next_prop_check_byte {
-                    if state.before_origin() && scan >= range.from.get() {
-                        state.reach_origin();
-                    }
-                    if state.has_active_min_width() {
-                        state.flush_min_width(eval, frame);
-                    }
-                    let Some(buf) = eval.edit.buffers.get(buffer_id) else {
-                        break;
-                    };
-                    let scan_pos = EmacsBytePos::new(scan);
-                    let multibyte = buf.get_multibyte();
-                    let Some(code) = buf.char_code_after_emacs_byte_pos(scan_pos) else {
-                        break;
-                    };
-                    let char_len = buf
-                        .char_after_emacs_byte_len(scan_pos)
-                        .map(|len| len.get().max(1))
-                        .unwrap_or(1);
-                    state.push_char(code, multibyte);
-                    scan += char_len;
-                    continue;
-                }
-
-                // Advance `next_prop_check_byte` across the whole buffer or current
-                // interval when the buffer is overlay-free and `textget` is proven
-                // plain for `display` and active `invisible`.
-                if from_rewind == FromRewindState::None
-                    && let Some(buf) = eval.edit.buffers.get(buffer_id)
-                    && buf.overlays().is_empty()
-                {
-                    let run_end_byte = if prop_env.buffer_has_no_display_or_invis(buf) {
-                        end
-                    } else {
-                        let charpos0 =
-                            buf.emacs_byte_pos_to_char_pos_clamped(EmacsBytePos::new(scan));
-                        let plain_end =
-                            buf.with_interval_plist_run_at_char_pos(charpos0, |plist, _, end| {
-                                prop_env.plist_has_no_display_or_invis(plist).then_some(end)
-                            });
-                        if let Some(end) = plain_end {
-                            buf.char_pos_to_emacs_byte_pos_clamped(end).get()
-                        } else {
-                            0
-                        }
-                    };
-                    if run_end_byte > scan {
-                        next_prop_check_byte = run_end_byte;
-                        if state.before_origin() && scan >= range.from.get() {
-                            state.reach_origin();
-                        }
-                        if state.has_active_min_width() {
-                            state.flush_min_width(eval, frame);
-                        }
-                        let Some(buf) = eval.edit.buffers.get(buffer_id) else {
-                            break;
-                        };
-                        let scan_pos = EmacsBytePos::new(scan);
-                        let multibyte = buf.get_multibyte();
-                        let Some(code) = buf.char_code_after_emacs_byte_pos(scan_pos) else {
-                            break;
-                        };
-                        let char_len = buf
-                            .char_after_emacs_byte_len(scan_pos)
-                            .map(|len| len.get().max(1))
-                            .unwrap_or(1);
-                        state.push_char(code, multibyte);
-                        scan += char_len;
-                        continue;
-                    }
-                }
-
-                let at_origin_rewind = scan == range.from.get() && origin_not_after_buffer_newline;
-                let midline_prefix = range.from > range.line_start;
-
-                // When `FROM` is at `line_start` (or immediately after a buffer `\n`),
-                // `origin_x` is 0 so single-line overlay strings and `:align-to` specs
-                // at `FROM` see their real column from 0.  When `FROM > line_start`
-                // (mid-line), keep `before_origin` active across single-line overlay
-                // strings at `FROM` so GNU's `move_it_to(&it, start)` folds them into
-                // `start_x`.
-                if state.before_origin()
-                    && scan == range.from.get()
-                    && (!at_origin_rewind || !midline_prefix)
-                {
-                    state.reach_origin();
-                }
-
-                // GNU `handle_stop` (`src/xdisp.c:4250-4293`) runs `it_props[]`
-                // (`handle_display_prop` BEFORE `handle_invisible_prop`) before
-                // loading overlay strings (`get_overlay_strings_1`):
-                // - A TTY `(left-fringe ...)` / `(right-fringe ...)` spec advances
-                //   `*position` directly to `run_end` without `push_it`
-                //   (`src/xdisp.c:6387-6402`), so overlay strings anchored at
-                //   `scan` are skipped.  If an earlier non-string spec in the same
-                //   list/vector (such as `(space ...)` or `((margin ...) (space ...))`)
-                //   already pushed a stretch, `get_overlay_strings_1` loads overlay
-                //   strings at `run_end` before the stretch is delivered.
-                // - Any other replacing `display` spec pushes its element and
-                //   resets `*position = scan`, so overlay strings at `scan` still
-                //   run first; if those overlay strings evaluate Lisp `when`, GNU
-                //   recomputes `it_props[]` (`HANDLED_RECOMPUTE_PROPS`,
-                //   `src/xdisp.c:4291`).
-                // - A non-replacing or `(when nil ...)` spec falls through to
-                //   `invisible` at the same position (observing any
-                //   `default-text-properties` / `buffer-invisibility-spec`
-                //   mutations made by its `when` form).
-                let (mut display_run, display_ran_lisp) =
-                    display_element_run(eval, frame, buffer_id, scan, &mut prop_env, end)?;
-                if display_ran_lisp {
-                    next_prop_check_byte = 0;
-                }
-
-                if let DisplayRunResolution::Replaced(resolved, run_end) = display_run
-                    && run_end > scan
-                    && resolved.tty_fringe_direct_advance
-                {
-                    state.flush_min_width(eval, frame);
-                    let run_end = run_end.min(end);
-                    if resolved.element == DisplayElement::Consumed {
-                        state.last_code = None;
-                        scan = run_end;
-                        continue;
-                    }
-                    if state.before_origin() && scan >= range.from.get() {
-                        state.reach_origin();
-                    }
-                    if skip_overlay_strings_at_byte != Some(run_end) {
-                        if process_overlay_strings_at(
-                            eval,
-                            frame,
-                            buffer_id,
-                            run_end,
-                            &mut prop_env,
-                            at_origin_rewind,
-                            &mut from_rewind,
-                            &mut state,
-                        )? {
-                            next_prop_check_byte = 0;
-                        }
-                        skip_overlay_strings_at_byte = Some(run_end);
-                        if from_rewind == FromRewindState::None && state.y_limit_reached() {
-                            break;
-                        }
-                    }
-                    state.push_display_element(eval, frame, buffer_id, resolved.element, &prop_env);
-                    scan = run_end;
-                    continue;
-                }
-
-                // GNU's display iterator processes overlay strings anchored at a
-                // position *before* the buffer character (or pushed display
-                // element) there (see `load_overlay_strings`/`get_overlay_strings`
-                // in xdisp.c).  Root any resolved `DisplayElement::Text` across the
-                // overlay walk in case an overlay string evaluates Lisp.
-                let ov_ran_lisp = if skip_overlay_strings_at_byte == Some(scan) {
-                    false
-                } else {
-                    let text_root_scope = if let DisplayRunResolution::Replaced(
-                        ResolvedDisplay {
-                            element: DisplayElement::Text(text_val),
-                            ..
-                        },
-                        _,
-                    ) = display_run
-                        && text_val.is_heap_object()
-                        && eval
-                            .edit
-                            .buffers
-                            .get(buffer_id)
-                            .is_some_and(|b| !b.overlays().is_empty())
-                    {
-                        let scope = eval.save_specpdl_roots();
-                        eval.push_specpdl_root(text_val);
-                        Some(scope)
-                    } else {
-                        None
-                    };
-                    let ov_res = process_overlay_strings_at(
-                        eval,
-                        frame,
-                        buffer_id,
-                        scan,
-                        &mut prop_env,
-                        at_origin_rewind,
-                        &mut from_rewind,
-                        &mut state,
-                    );
-                    if let Some(scope) = text_root_scope {
-                        eval.restore_specpdl_roots(scope);
-                    }
-                    ov_res?
-                };
-                if ov_ran_lisp {
-                    next_prop_check_byte = 0;
-                }
-                if from_rewind == FromRewindState::None && state.y_limit_reached() {
-                    break;
-                }
-
-                if state.before_origin()
-                    && scan == range.from.get()
-                    && from_rewind == FromRewindState::None
-                {
-                    state.reach_origin();
-                }
-
-                // Mirror GNU `HANDLED_RECOMPUTE_PROPS` (`src/xdisp.c:4291`): if an
-                // overlay string at `scan` evaluated Lisp, re-resolve `display` at
-                // `scan` in case the overlay's `when` mutated buffer properties.
-                if ov_ran_lisp {
-                    let (recomputed, recomputed_ran_lisp) =
-                        display_element_run(eval, frame, buffer_id, scan, &mut prop_env, end)?;
-                    if recomputed_ran_lisp {
-                        next_prop_check_byte = 0;
-                    }
-                    display_run = recomputed;
-                }
-
-                let incoming_min_width = match display_run {
-                    DisplayRunResolution::Replaced(resolved, run_end) if run_end > scan => {
-                        state.flush_min_width(eval, frame);
-                        if at_origin_rewind {
-                            let is_text = matches!(resolved.element, DisplayElement::Text(_));
-                            if is_text {
-                                state.start_rewind_probe();
-                            }
-                            let breaks_before = state.rewind_break_count();
-                            state.push_display_element(
-                                eval,
-                                frame,
-                                buffer_id,
-                                resolved.element,
-                                &prop_env,
-                            );
-                            let broke = is_text && state.rewind_break_count() > breaks_before;
-                            let glyphs_after = state.rewind_glyphs_after_last_break();
-                            state.stop_rewind_probe();
-                            if broke {
-                                if !glyphs_after {
-                                    state.reset_after_from_rewind(false);
-                                    from_rewind = FromRewindState::None;
-                                } else {
-                                    from_rewind = FromRewindState::MidDisplayString;
-                                }
-                            }
-                        } else {
-                            state.push_display_element(
-                                eval,
-                                frame,
-                                buffer_id,
-                                resolved.element,
-                                &prop_env,
-                            );
-                        }
-                        scan = run_end.min(end);
-                        continue;
-                    }
-                    DisplayRunResolution::MinWidth(spec) => Some(spec),
-                    DisplayRunResolution::None | DisplayRunResolution::Replaced(..) => None,
-                };
-
-                // GNU's display iterator elides an `invisible` run
-                // (`handle_invisible_prop`, xdisp.c): the covered characters take no
-                // columns, and a spec element `(PROP . t)` shows one ellipsis glyph
-                // instead.  `org-string-width` depends on this -- a bracketed link's
-                // destination is hidden, so a clocktable cell measures the visible
-                // description rather than the raw markup -- and so do outlines and
-                // folded blocks.
-                let invisible_run = if !prop_env.invis_active() {
-                    None
-                } else {
-                    eval.edit.buffers.get(buffer_id).and_then(|buf| {
-                        invisible_measure_run(
-                            eval,
-                            buf,
-                            scan,
-                            &prop_env.invisible_sym,
-                            prop_env.invis_spec,
-                            end,
-                        )
-                    })
-                };
-                if let Some((invisibility, run_end)) = invisible_run
-                    && run_end > scan
-                {
-                    if from_rewind == FromRewindState::None {
-                        if state.before_origin() && scan >= range.from.get() {
-                            state.reach_origin();
-                        }
-                        if invisibility.shows_ellipsis() {
-                            state.push_ellipsis();
-                        }
-                    }
-                    state.last_code = None;
-                    scan = run_end;
-                    continue;
-                }
-
-                if from_rewind == FromRewindState::MidOverlayString {
-                    // GNU `move_it_by_lines` -> `move_it_to(FROM + 0)` exits
-                    // overlay strings and stops at `GET_FROM_BUFFER` at `FROM`,
-                    // resetting `it.current_x = 0` (`src/xdisp.c:11526, 11868`).
-                    state.reset_after_from_rewind(true);
-                    from_rewind = FromRewindState::None;
-                }
-
-                state.transition_min_width(eval, frame, incoming_min_width);
-                let Some(buf) = eval.edit.buffers.get(buffer_id) else {
-                    break;
-                };
-                let scan_pos = EmacsBytePos::new(scan);
-                let multibyte = buf.get_multibyte();
-                let Some(code) = buf.char_code_after_emacs_byte_pos(scan_pos) else {
-                    break;
-                };
-                let char_len = buf
-                    .char_after_emacs_byte_len(scan_pos)
-                    .map(|len| len.get().max(1))
-                    .unwrap_or(1);
-
-                state.push_char(code, multibyte);
-                scan += char_len;
-            }
-
-            // The overlay strings anchored at the scan end (`point-max`) are appended
-            // after the last buffer char: the *before-string* of an overlay STARTING at
-            // `end` (e.g. the zero-length `vertico--candidates-ov` whose before-string
-            // holds the whole candidate list — see vertico.el
-            // `(make-overlay (point-max) (point-max) ...)` + `'before-string`), and the
-            // *after-string* of an overlay ENDING at `end`.  GNU's display iterator
-            // reaches `point-max` and runs `handle_stop` -> `get_overlay_strings` there,
-            // laying out both kinds before stopping, so we must too.  The main loop only
-            // visits positions `scan < end`, so `end` itself is processed exactly once
-            // here with the same full `before = true` collection used in the loop body.
-            if !state.y_limit_reached() && fontification.is_due(EmacsBytePos::new(end)) {
-                // The iterator loads the element at TO before it stops there.
-                if fontification.visit(eval, EmacsBytePos::new(end))? == StopVisit::RanLisp {
-                    let Some([moved]) = to.resolve(eval) else {
-                        return Ok(RegionTextMetrics::EMPTY);
-                    };
-                    end = moved.get();
-                    prop_env.refresh(eval, buffer_id);
-                }
-            }
-            if !state.y_limit_reached() && skip_overlay_strings_at_byte != Some(end) {
-                let at_end_origin_rewind =
-                    end == range.from.get() && origin_not_after_buffer_newline;
-                if at_end_origin_rewind && state.before_origin() && range.from == range.line_start {
-                    state.reach_origin();
-                }
-                process_overlay_strings_at(
-                    eval,
-                    frame,
-                    buffer_id,
-                    end,
-                    &mut prop_env,
-                    at_end_origin_rewind,
-                    &mut from_rewind,
-                    &mut state,
-                )?;
-            }
-
-            // A range that ends where it starts never entered the loop, and one whose
-            // last byte is the origin's own character left the origin unreached; both
-            // still measure FROM's display line, one of GNU's rewound positions.
-            if from_rewind != FromRewindState::None {
-                state.reset_after_from_rewind(true);
-            } else if state.before_origin() {
-                state.reach_origin();
-                // GNU `move_it_to` (`src/xdisp.c:11936`) on a non-truncating window
-                // wraps past `last_visible_x` before stopping at `end == start`,
-                // clearing `start_x = 0` (`(4 . 1)` on `"abcdefghij" FROM=5..6 TO=FROM X-LIMIT=4`),
-                // while `truncate-lines = t` stays on row 0 (`(0 . 1)` / `(-1 . 1)`).
-                if !origin_is_newline
-                    && state
-                        .wrapping_edge()
-                        .is_some_and(|edge| state.line_width() >= edge)
-                {
-                    state.crossed_display_line = true;
-                }
-            }
-
-            if to.last_is_past_buffer_end(eval) {
-                state.walk_end = WalkEnd::BufferEnd;
-            }
-            Ok(state.finish())
-        })();
-        if let Some(scope) = display_table_root_scope {
-            eval.restore_specpdl_roots(scope);
-        }
-        scan_outcome
-    })?
+    display_iterator::walk_display_region(
+        eval,
+        display_iterator::DisplayWalkRequest {
+            frame,
+            window,
+            buffer_id,
+            range,
+            mode: display_iterator::DisplayStopMode::WindowTextMeasure { apply_trim },
+            cell,
+            edge,
+            rewind_edge,
+            explicit_x_limit,
+            y_limit,
+        },
+    )
 }
 
 /// Lightweight lockstep tracker for GNU's `FROM`-rewind line-break check
@@ -5101,7 +4579,10 @@ fn render_mode_line_target<T: mode_line_walk::WalkPolicy>(
             mode_line_string::Risk::Trusted,
             selection,
         )
-        .map(|()| rendered.into_display_output(request.face))
+        .map(|()| {
+            request.target.finish_output(&mut rendered);
+            rendered.into_display_output(request.face)
+        })
     })
 }
 
@@ -5148,6 +4629,26 @@ pub(crate) fn swap_in_window_point(
     let target = buffer.char_pos_to_emacs_byte_pos_clamped(window_point.to_char_pos());
     buffer.goto_emacs_byte_pos(target);
     Some((buffer_id, saved))
+}
+
+/// How the frame of WINDOW draws a stretch.
+fn mode_line_stretch_glyphs(
+    eval: &neovm_eval::emacs_core::eval::Context,
+    window: Value,
+) -> mode_line_min_width::StretchGlyphs {
+    let frames = eval.frame_manager();
+    let frame = match window.as_window_id() {
+        Some(window) => frames.find_window_frame_id(WindowId(window)),
+        None => frames.selected_frame().map(|frame| frame.id),
+    };
+    if frame
+        .and_then(|frame| frames.get(frame))
+        .is_some_and(|frame| frame.effective_window_system().is_some())
+    {
+        mode_line_min_width::StretchGlyphs::One
+    } else {
+        mode_line_min_width::StretchGlyphs::PerColumn
+    }
 }
 
 #[inline(always)]
@@ -5245,7 +4746,7 @@ fn try_format_mode_line_display_with_policy(
             ModeLineDisplayDestination::Rows { columns } => render_mode_line_target(
                 eval,
                 ModeLineRenderRequest {
-                    target: DisplayTarget::new(columns),
+                    target: DisplayTarget::new(columns, mode_line_stretch_glyphs(eval, window)),
                     window: args.get(2),
                     point_selection: mode_line_point::PointSelection::CurrentBuffer,
                     format: &format_val,
@@ -5840,15 +5341,28 @@ pub struct ModeLineDisplaySourceSpan {
     output_end: usize,
     source: Value,
     source_start: usize,
-    boundary: ModeLineStringBoundary,
+    mapping: ModeLineSourceMapping,
 }
 
-/// Property-stop provenance owned by one formatter accumulator. Mutators keep
-/// independent accumulators; this metadata is immutable in published output.
+/// Which character of the source string each character of a span comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ModeLineStringBoundary {
-    Literal,
-    DecodedPercent,
+pub enum ModeLineSourceMapping {
+    /// The source's own characters, one after another.
+    Consecutive,
+    /// One source position behind every character: the expansion of a `%`
+    /// construct, which GNU's `display_mode_element` (src/xdisp.c) names by
+    /// the position after the `%`, or the stretch of a `min-width` run.
+    Fixed,
+}
+
+impl ModeLineSourceMapping {
+    /// The source character behind the span's character OFFSET.
+    pub const fn source_position(self, source_start: usize, offset: usize) -> usize {
+        match self {
+            Self::Consecutive => source_start.saturating_add(offset),
+            Self::Fixed => source_start,
+        }
+    }
 }
 
 impl ModeLineDisplaySourceSpan {
@@ -5858,7 +5372,7 @@ impl ModeLineDisplaySourceSpan {
             output_end,
             source,
             source_start,
-            boundary: ModeLineStringBoundary::Literal,
+            mapping: ModeLineSourceMapping::Consecutive,
         }
     }
 
@@ -5878,13 +5392,17 @@ impl ModeLineDisplaySourceSpan {
         self.source_start
     }
 
+    pub const fn mapping(self) -> ModeLineSourceMapping {
+        self.mapping
+    }
+
     pub const fn source_position(self, output_position: usize) -> Option<usize> {
         if output_position < self.output_start || output_position >= self.output_end {
             return None;
         }
         Some(
-            self.source_start
-                .saturating_add(output_position - self.output_start),
+            self.mapping
+                .source_position(self.source_start, output_position - self.output_start),
         )
     }
 
@@ -5986,24 +5504,6 @@ fn with_mode_line_string_properties<R>(
     }
 }
 
-/// A copy of a string that has only the properties that `fill` puts there.
-fn copy_of_mode_line_string(
-    string: Value,
-    fill: impl FnOnce(&mut TextPropertyTable),
-) -> Option<Value> {
-    let source = string.as_lisp_string()?;
-    let copy = Value::heap_string(mode_line_lisp_string_from_codes(
-        &mode_line_string_char_codes(source),
-        source.is_multibyte(),
-    ));
-    let mut props = TextPropertyTable::default();
-    fill(&mut props);
-    if !props.is_empty() {
-        set_string_text_properties_table_for_value(copy, props);
-    }
-    Some(copy)
-}
-
 /// The product always grafts directly. Unit tests retain the former two-step
 /// operation as an explicit reference, absent from production code.
 #[cfg(any(test, feature = "test-support"))]
@@ -6095,74 +5595,17 @@ struct ModeLineRendered {
     multibyte: bool,
     text_props: TextPropertyTable,
     source_spans: Vec<ModeLineDisplaySourceSpan>,
-    min_width_transitions: Vec<ModeLineMinWidthTransition>,
+    min_width_calls: Vec<mode_line_min_width::MinWidthCall>,
     /// The enclosing walk owns the scratch-root scope. Mutations publish new
     /// Lisp values there before any later element can evaluate Lisp.
     gc_roots: Option<mode_line_gc::AccumulatorRoots>,
-    numeric_padding: mode_line_numeric_padding::PaddingRanges,
-    /// What a `:propertize` made: the properties of an outer one do not reach
-    /// it.
-    propertized: mode_line_numeric_padding::PaddingRanges,
 }
 
-/// One `display (min-width WIDTH-SPEC)` run in GNU's direct mode-line
-/// display stream.  `WIDTH-SPEC` identity is deliberately retained: GNU
-/// partitions adjacent runs with `EQ`, not structural equality.
-#[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-struct ModeLineMinWidthRun {
-    width_spec: Value,
-    columns: usize,
-    /// Source interval plist in insertion order (GNU's observable order).
-    padding_properties: Vec<(Value, Value)>,
-}
-
-#[derive(Clone, Debug)]
-#[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-struct ModeLineMinWidthTransition {
+/// Where the output of a `%` construct that is being decoded begins.
+#[must_use]
+struct ModeLinePercentConstruct {
     output_start: usize,
-    run: ModeLineMinWidthRun,
-}
-
-impl ModeLineMinWidthRun {
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn width_spec(&self) -> Value {
-        self.width_spec
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn columns(&self) -> usize {
-        self.columns
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn padding_properties(&self) -> &[(Value, Value)] {
-        &self.padding_properties
-    }
-}
-
-impl ModeLineMinWidthTransition {
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn output_start(&self) -> usize {
-        self.output_start
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn run(&self) -> &ModeLineMinWidthRun {
-        &self.run
-    }
-}
-
-/// Temporary iterator events owned by the current formatter call, not a cache
-/// of Lisp state shared by mutators. Source values retain the existing roots.
-enum ModeLineMinWidthEvent {
-    Run(ModeLineMinWidthRun),
-    StringBoundary(ModeLineDisplaySourceSpan),
+    first_span: usize,
 }
 
 /// Decode a `LispString` into its sequence of Emacs character codes. Multibyte
@@ -6277,21 +5720,13 @@ impl ModeLineRendered {
     fn append_rendered(&mut self, other: &Self) {
         let char_offset = self.char_len();
         self.multibyte |= other.multibyte;
-        self.numeric_padding
-            .append_shifted(&other.numeric_padding, char_offset);
-        self.propertized
-            .append_shifted(&other.propertized, char_offset);
         self.text.extend_from_slice(&other.text);
         self.append_properties(&other.text_props, CharLen::new(char_offset));
         for span in &other.source_spans {
             self.pin_value(span.source());
         }
-        for transition in &other.min_width_transitions {
-            self.pin_value(transition.run.width_spec);
-            for &(name, value) in &transition.run.padding_properties {
-                self.pin_value(name);
-                self.pin_value(value);
-            }
+        for call in &other.min_width_calls {
+            call.visit_roots(|value| self.pin_value(value));
         }
         self.source_spans.extend(
             other
@@ -6300,17 +5735,12 @@ impl ModeLineRendered {
                 .copied()
                 .map(|span| span.shifted_output(char_offset)),
         );
-        self.min_width_transitions
-            .extend(
-                other
-                    .min_width_transitions
-                    .iter()
-                    .cloned()
-                    .map(|transition| ModeLineMinWidthTransition {
-                        output_start: transition.output_start.saturating_add(char_offset),
-                        ..transition
-                    }),
-            );
+        self.min_width_calls.extend(
+            other
+                .min_width_calls
+                .iter()
+                .map(|call| call.shifted(char_offset)),
+        );
     }
 
     fn record_source_span(
@@ -6324,8 +5754,8 @@ impl ModeLineRendered {
             return;
         }
         if let Some(previous) = self.source_spans.last_mut()
-            && previous.source == source
-            && previous.boundary == ModeLineStringBoundary::Literal
+            && eq_value(&previous.source, &source)
+            && previous.mapping == ModeLineSourceMapping::Consecutive
             && previous.output_end == output_start
             && previous
                 .source_start
@@ -6342,31 +5772,6 @@ impl ModeLineRendered {
             source,
             source_start,
         ));
-    }
-
-    /// GNU gives the glyphs of a propertized string a copy of it that has the
-    /// properties they are shown with.
-    fn propertize_sources(&mut self) {
-        let mut spans = std::mem::take(&mut self.source_spans);
-        for span in &mut spans {
-            if self.propertized.contains(span.output_start) {
-                continue;
-            }
-            let Some(copy) = copy_of_mode_line_string(span.source, |props| {
-                props.append_source_slice_at_char_offset(
-                    &self.text_props,
-                    display_char_range(span.output_start, span.output_end),
-                    CharLen::new(span.source_start),
-                );
-            }) else {
-                continue;
-            };
-            self.pin_value(copy);
-            span.source = copy;
-        }
-        self.source_spans = spans;
-        self.propertized = Default::default();
-        self.propertized.mark(0..self.char_len());
     }
 
     fn append_lisp_string_text(&mut self, string: &neovm_value::heap_types::LispString) {
@@ -6405,14 +5810,34 @@ impl ModeLineRendered {
         }
     }
 
-    fn append_decoded_string_or_char_value_preserving_props(&mut self, value: &Value) {
-        let first_span = self.source_spans.len();
-        self.append_string_or_char_value_preserving_props(value);
-        // GNU display_string bypasses property stops for a decoded Lisp string
-        // (%m). Decoded C strings (%F/%Z) also do not reseat a Lisp-string stop;
-        // retain their source identity without inventing such a boundary.
-        for span in &mut self.source_spans[first_span..] {
-            span.boundary = ModeLineStringBoundary::DecodedPercent;
+    /// Name FORMAT as the source of everything appended since CONSTRUCT began.
+    /// The strings the construct was decoded from are not sources: GNU
+    /// overwrites the object of their glyphs.
+    fn finish_percent_construct(
+        &mut self,
+        construct: ModeLinePercentConstruct,
+        format: Value,
+        position: CharPos0,
+    ) {
+        self.source_spans.truncate(construct.first_span);
+        let output_end = self.char_len();
+        if construct.output_start >= output_end || !format.is_string() {
+            return;
+        }
+        self.pin_value(format);
+        self.source_spans.push(ModeLineDisplaySourceSpan {
+            output_start: construct.output_start,
+            output_end,
+            source: format,
+            source_start: position.get(),
+            mapping: ModeLineSourceMapping::Fixed,
+        });
+    }
+
+    fn begin_percent_construct(&self) -> ModeLinePercentConstruct {
+        ModeLinePercentConstruct {
+            output_start: self.char_len(),
+            first_span: self.source_spans.len(),
         }
     }
 
@@ -6498,20 +5923,12 @@ impl ModeLineRendered {
         &self.source_spans
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(any(test, feature = "test-support"), visibility::make(pub))]
-    fn min_width_transitions(&self) -> &[ModeLineMinWidthTransition] {
-        &self.min_width_transitions
-    }
-
     fn slice_chars(&self, precision: usize) -> Self {
         Self {
             gc_roots: None,
             // A truncation, not a re-derivation: keep the source identity,
             // like GNU `substring'.
             multibyte: self.multibyte,
-            numeric_padding: self.numeric_padding.clipped(precision),
-            propertized: self.propertized.clipped(precision),
             text: self.text.iter().take(precision).copied().collect(),
             text_props: self
                 .text_props
@@ -6526,11 +5943,11 @@ impl ModeLineRendered {
                     ..span
                 })
                 .collect(),
-            min_width_transitions: self
-                .min_width_transitions
+            min_width_calls: self
+                .min_width_calls
                 .iter()
-                .filter(|transition| transition.output_start < precision)
-                .cloned()
+                .copied()
+                .filter(|call| call.before(precision))
                 .collect(),
         }
     }
@@ -6543,260 +5960,17 @@ impl ModeLineRendered {
             .extend(std::iter::repeat_n(' ' as u32, padding_chars));
     }
 
-    fn materialize_display_min_width(&mut self, props: Value) {
-        let Some(min_width) = mode_line_display_min_width(props) else {
-            return;
-        };
-        let current_width = self.char_len();
-        if current_width < min_width.columns {
-            self.pad_plain_spaces(min_width.columns - current_width);
+    /// The split-state seam has no evaluator to copy a propertized string
+    /// with, so it widens and marks the finished text instead.
+    #[cfg(any(test, feature = "test-support"))]
+    fn apply_propertize_properties(&mut self, props: Value) {
+        if let Some(columns) = mode_line_display_min_width(props) {
+            self.pad_plain_spaces((columns.ceil() as usize).saturating_sub(self.char_len()));
         }
+        self.overlay_properties(props);
     }
 
-    pub(crate) fn note_display_min_width_transition(&mut self, props: Value) {
-        let Some(mut run) = mode_line_display_min_width(props) else {
-            return;
-        };
-        if self.text.is_empty() {
-            return;
-        }
-
-        if mode_line_numeric_padding::enabled() {
-            self.min_width_transitions.clear();
-            let text_props = &self.text_props;
-            let transitions = &mut self.min_width_transitions;
-            let roots = &mut self.gc_roots;
-            self.numeric_padding
-                .for_each_unmarked_range(self.text.len(), |range| {
-                    let mut next_run = run.clone();
-                    next_run.padding_properties =
-                        text_props.get_properties_ordered_at_char_pos(CharPos0::new(range.start));
-                    if let Some(roots) = roots.as_mut() {
-                        mode_line_gc::pin_accumulator_value(roots, next_run.width_spec);
-                        for &(name, value) in &next_run.padding_properties {
-                            mode_line_gc::pin_accumulator_value(roots, name);
-                            mode_line_gc::pin_accumulator_value(roots, value);
-                        }
-                    }
-                    transitions.push(ModeLineMinWidthTransition {
-                        output_start: range.start,
-                        run: next_run,
-                    });
-                });
-            return;
-        }
-
-        // The outer :propertize owns the resulting display property over this
-        // entire subtree, so any nested min-width markers it overwrote are no
-        // longer observable by GNU's iterator.
-        self.min_width_transitions.clear();
-        run.padding_properties = self
-            .text_props
-            .get_properties_ordered_at_char_pos(CharPos0::ZERO);
-        self.pin_value(run.width_spec);
-        for &(name, value) in &run.padding_properties {
-            self.pin_value(name);
-            self.pin_value(value);
-        }
-        self.min_width_transitions.push(ModeLineMinWidthTransition {
-            output_start: 0,
-            run,
-        });
-    }
-
-    fn apply_propertize_properties<T: TargetPolicy>(&mut self, props: Value, _target: &T) {
-        match T::PROPERTY_APPLICATION {
-            PropertyApplication::MaterializeThenOverlay => {
-                self.materialize_display_min_width(props);
-                self.overlay_properties(props);
-            }
-            PropertyApplication::OverlayThenDisplayWidths => {
-                self.overlay_properties(props);
-                self.note_display_min_width_transition(props);
-            }
-        }
-    }
-
-    /// Reproduce GNU `display_min_width`: changing min-width identity closes
-    /// an active run. With numeric provenance enabled, ordinary Lisp-string
-    /// stops follow the source-position/EQ closing rule; decoded percent text,
-    /// synthetic numeric padding and end of stream do not invent a stop.
-    fn realize_display_min_width_transitions(&mut self) {
-        let transitions = std::mem::take(&mut self.min_width_transitions);
-        let Some(first) = transitions.first().cloned() else {
-            return;
-        };
-
-        if mode_line_numeric_padding::enabled() {
-            self.realize_display_min_width_string_boundaries(transitions);
-            return;
-        }
-
-        let mut active = first;
-        let mut inserted = 0usize;
-        for next in transitions.into_iter().skip(1) {
-            if next.run.width_spec.bits() == active.run.width_spec.bits() {
-                continue;
-            }
-
-            let mut next_start = next.output_start.saturating_add(inserted);
-            let run_width = next_start.saturating_sub(active.output_start);
-            if run_width < active.run.columns {
-                let padding = active.run.columns - run_width;
-                self.insert_min_width_padding(next_start, padding, &active.run.padding_properties);
-                inserted = inserted.saturating_add(padding);
-                next_start = next_start.saturating_add(padding);
-            }
-            active = ModeLineMinWidthTransition {
-                output_start: next_start,
-                run: next.run,
-            };
-        }
-    }
-
-    fn realize_display_min_width_string_boundaries(
-        &mut self,
-        transitions: Vec<ModeLineMinWidthTransition>,
-    ) {
-        // Source spans identify actual display_string Lisp-string boundaries.
-        // Numeric field-width spaces have no source span, so they must keep an
-        // inherited min-width run active until the next string is encountered.
-        let mut events: Vec<(usize, ModeLineMinWidthEvent)> = transitions
-            .into_iter()
-            .map(|transition| {
-                (
-                    transition.output_start,
-                    ModeLineMinWidthEvent::Run(transition.run),
-                )
-            })
-            .collect();
-        for span in &self.source_spans {
-            if span.boundary == ModeLineStringBoundary::DecodedPercent {
-                continue;
-            }
-            let has_min_width = self
-                .text_props
-                .get_property_at_char_pos(
-                    CharPos0::new(span.output_start),
-                    Value::symbol("display"),
-                )
-                .and_then(mode_line_display_spec_min_width)
-                .is_some();
-            if !has_min_width {
-                events.push((
-                    span.output_start,
-                    ModeLineMinWidthEvent::StringBoundary(*span),
-                ));
-            }
-        }
-        events.sort_by_key(|(start, _)| *start);
-
-        let mut active: Option<ModeLineMinWidthTransition> = None;
-        let mut inserted = 0usize;
-        for (start, event) in events {
-            let run = match event {
-                ModeLineMinWidthEvent::Run(run) => Some(run),
-                ModeLineMinWidthEvent::StringBoundary(span) => {
-                    if span.source_start > 0 {
-                        let predecessor = with_mode_line_string_properties(span.source, |props| {
-                            props.get_property_at_char_pos(
-                                CharPos0::new(span.source_start - 1),
-                                Value::symbol("display"),
-                            )
-                        })
-                        .flatten()
-                        .and_then(mode_line_display_spec_min_width);
-                        if !matches!((&active, predecessor), (Some(previous), Some(width))
-                            if previous.run.width_spec.bits() == width.width_spec.bits())
-                        {
-                            continue;
-                        }
-                    }
-                    None
-                }
-            };
-            if let (Some(previous), Some(next)) = (&active, &run)
-                && previous.run.width_spec.bits() == next.width_spec.bits()
-            {
-                continue;
-            }
-            let mut next_start = start.saturating_add(inserted);
-            if let Some(previous) = active.take() {
-                let run_width = next_start.saturating_sub(previous.output_start);
-                if run_width < previous.run.columns {
-                    let padding = previous.run.columns - run_width;
-                    self.insert_min_width_padding(
-                        next_start,
-                        padding,
-                        &previous.run.padding_properties,
-                    );
-                    inserted = inserted.saturating_add(padding);
-                    next_start = next_start.saturating_add(padding);
-                }
-            }
-            active = run.map(|run| ModeLineMinWidthTransition {
-                output_start: next_start,
-                run,
-            });
-        }
-    }
-
-    fn insert_min_width_padding(
-        &mut self,
-        at: usize,
-        columns: usize,
-        properties: &[(Value, Value)],
-    ) {
-        if columns == 0 {
-            return;
-        }
-        let at = at.min(self.text.len());
-        self.numeric_padding.insert_unmarked(at, columns);
-        self.propertized.insert_unmarked(at, columns);
-        self.text
-            .splice(at..at, std::iter::repeat_n(' ' as u32, columns));
-        self.text_props
-            .adjust_for_insert_at_char_pos(CharPos0::new(at), CharLen::new(columns));
-        // `put_property_in_char_range` prepends, so reversed source order
-        // leaves the synthetic stretch in the source's own order.
-        for &(name, value) in properties.iter().rev() {
-            // The synthetic stretch inherits appearance, but it is not itself
-            // another min-width source run.
-            if !name.is_bare_symbol_named("display") {
-                self.text_props.put_property_in_char_range(
-                    display_char_range(at, at.saturating_add(columns)),
-                    name,
-                    value,
-                );
-            }
-        }
-
-        let mut shifted = Vec::with_capacity(self.source_spans.len().saturating_add(1));
-        for span in std::mem::take(&mut self.source_spans) {
-            if span.output_end <= at {
-                shifted.push(span);
-            } else if span.output_start >= at {
-                shifted.push(span.shifted_output(columns));
-            } else {
-                // Keep the inserted padding synthetic even in the unlikely
-                // event that a source span crosses a transition boundary.
-                shifted.push(ModeLineDisplaySourceSpan {
-                    output_end: at,
-                    ..span
-                });
-                shifted.push(ModeLineDisplaySourceSpan {
-                    output_start: at.saturating_add(columns),
-                    output_end: span.output_end.saturating_add(columns),
-                    source_start: span
-                        .source_start
-                        .saturating_add(at.saturating_sub(span.output_start)),
-                    ..span
-                });
-            }
-        }
-        self.source_spans = shifted;
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     fn overlay_properties(&mut self, props: Value) {
         if self.text.is_empty() {
             return;
@@ -6808,20 +5982,11 @@ impl ModeLineRendered {
             if chunk.len() != 2 {
                 continue;
             }
-            let end = self.char_len();
-            self.numeric_padding.for_each_unmarked_range(end, |range| {
-                self.propertized.for_each_unmarked_range(end, |outer| {
-                    let start = range.start.max(outer.start);
-                    let end = range.end.min(outer.end);
-                    if start < end {
-                        self.text_props.put_property_in_char_range(
-                            display_char_range(start, end),
-                            chunk[0],
-                            chunk[1],
-                        );
-                    }
-                });
-            });
+            self.text_props.put_property_in_char_range(
+                display_char_range(0, self.text.len()),
+                chunk[0],
+                chunk[1],
+            );
         }
         self.pin_properties();
     }
@@ -6903,7 +6068,6 @@ impl ModeLineRendered {
     }
 
     fn into_display_output(mut self, face_spec: ModeLineFaceSpec) -> ModeLineDisplayOutput {
-        self.realize_display_min_width_transitions();
         // GNU string identity follows the format INPUTS (the `concat' rule:
         // multibyte iff any argument is multibyte), never the content.  The
         // old content heuristic (`any(code > 0xFF)`) re-encoded every
@@ -6944,39 +6108,28 @@ impl ModeLineRendered {
     }
 }
 
-fn mode_line_display_min_width(props: Value) -> Option<ModeLineMinWidthRun> {
+#[cfg(any(test, feature = "test-support"))]
+fn mode_line_display_min_width(props: Value) -> Option<f64> {
     let items = list_to_vec(&props)?;
-    for chunk in items.chunks(2) {
-        if chunk.len() != 2 || !chunk[0].is_bare_symbol_named("display") {
-            continue;
-        }
-        if let Some(run) = mode_line_display_spec_min_width(chunk[1]) {
-            return Some(run);
-        }
-    }
-    None
+    items
+        .chunks_exact(2)
+        .filter(|pair| pair[0].is_bare_symbol_named("display"))
+        .find_map(|pair| {
+            let spec =
+                neovm_eval::emacs_core::eval::data::display_spec::display_min_width_spec(pair[1])?;
+            mode_line_display_width_chars(spec.width_spec())
+        })
 }
 
-fn mode_line_display_spec_min_width(value: Value) -> Option<ModeLineMinWidthRun> {
-    let spec = neovm_eval::emacs_core::eval::data::display_spec::display_min_width_spec(value)?;
-    Some(ModeLineMinWidthRun {
-        width_spec: spec.width_spec(),
-        columns: mode_line_display_width_chars(spec.width_spec())?,
-        padding_properties: Vec::new(),
-    })
-}
-
-fn mode_line_display_width_chars(value: Value) -> Option<usize> {
-    if let Some(width) = value.as_fixnum().filter(|width| *width > 0) {
-        return Some(width as usize);
-    }
-    if let Some(width) = value.as_float().filter(|width| *width > 0.0) {
-        return Some(width.ceil() as usize);
-    }
+fn mode_line_display_width_chars(value: Value) -> Option<f64> {
     if value.is_cons() {
         return mode_line_display_width_chars(value.cons_car());
     }
-    None
+    let width = value
+        .as_fixnum()
+        .map(|width| width as f64)
+        .or_else(|| value.as_float())?;
+    (width > 0.0).then_some(width)
 }
 
 /// GNU's `no_props` test: an integer FACE means the value string carries no
@@ -7039,32 +6192,6 @@ fn mode_line_window_is_selected(
     frames
         .selected_frame()
         .is_some_and(|frame| frame.selected_window == window.id())
-}
-
-/// GNU xdisp.c display_mode_element's final field-width padding has no
-/// inherited :propertize properties. Percent fields still use the original
-/// helper because their store_mode_line_string padding inherits source props.
-fn append_mode_line_numeric_segment(
-    result: &mut ModeLineRendered,
-    rendered: &ModeLineRendered,
-    field_width: i64,
-    precision: i64,
-) {
-    if !mode_line_numeric_padding::enabled() {
-        append_mode_line_rendered_segment(result, rendered, field_width, precision);
-        return;
-    }
-    let mut segment = if precision > 0 {
-        rendered.slice_chars(precision as usize)
-    } else {
-        rendered.clone()
-    };
-    let start = segment.char_len();
-    if field_width > 0 && (start as i64) < field_width {
-        segment.pad_plain_spaces((field_width - start as i64) as usize);
-        segment.numeric_padding.mark(start..segment.char_len());
-    }
-    result.append_rendered(&segment);
 }
 
 fn append_mode_line_rendered_segment(
@@ -7193,7 +6320,7 @@ fn append_mode_line_percent_lisp_text_spec(
     field_width: i64,
 ) {
     let mut segment = ModeLineRendered::default();
-    segment.append_decoded_string_or_char_value_preserving_props(value);
+    segment.append_string_or_char_value_preserving_props(value);
     append_mode_line_percent_segment(result, segment, props_at_percent, field_width);
 }
 
@@ -7317,39 +6444,7 @@ impl ModeLineNativeFieldLimit for NoModeLineNativeFieldLimit {
     }
 }
 
-fn append_mode_line_string_in_eval_with_field_limit<T: TargetPolicy>(
-    eval: &mut neovm_eval::emacs_core::eval::Context,
-    pctx: &ModeLinePercentContext<T>,
-    result: &mut ModeLineRendered,
-    value: &Value,
-    literal: ModeLineLiteral,
-    limit: impl ModeLineNativeFieldLimit,
-) {
-    if literal == ModeLineLiteral::Expand
-        && let PointFieldPolicy::Live = pctx.target.point_fields()
-    {
-        pctx.point.measure_column(eval, value);
-    }
-    let command_loop_depth = eval.recursive_command_loop_depth();
-    let (obarray, owner, frames, buffers, processes, coding_systems) = eval.mode_line_inputs_mut();
-    let vars = VariableView::new(obarray, owner);
-    let mut access = mode_line_point::Access::Live(frames);
-    append_mode_line_string_with_point_access(
-        vars,
-        CodingAccess::Registry(coding_systems),
-        &[],
-        buffers,
-        processes,
-        command_loop_depth,
-        pctx,
-        result,
-        value,
-        literal,
-        limit,
-        &mut access,
-    );
-}
-
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn append_mode_line_string_with_point_access<T: TargetPolicy>(
     vars: VariableView<'_>,
@@ -7556,7 +6651,7 @@ pub(crate) fn format_mode_line_recursive_in_state(
                         depth + 1,
                         risky,
                     );
-                    nested.apply_propertize_properties(cdr.cons_cdr(), &pctx.target);
+                    nested.apply_propertize_properties(cdr.cons_cdr());
                     result.append_rendered(&nested);
                     return needs_eval;
                 }
@@ -7576,7 +6671,7 @@ pub(crate) fn format_mode_line_recursive_in_state(
                     depth + 1,
                     risky,
                 );
-                append_mode_line_numeric_segment(
+                append_mode_line_rendered_segment(
                     result,
                     &nested,
                     if lim > 0 { lim } else { 0 },
@@ -7763,7 +6858,7 @@ pub(crate) fn format_mode_line_recursive_in_state_with_eval_rooted(
                         eval_form,
                         roots,
                     )?;
-                    nested.apply_propertize_properties(cdr.cons_cdr(), &pctx.target);
+                    nested.apply_propertize_properties(cdr.cons_cdr());
                     result.append_rendered(&nested);
                 }
                 return Ok(());
@@ -7784,7 +6879,7 @@ pub(crate) fn format_mode_line_recursive_in_state_with_eval_rooted(
                     eval_form,
                     roots,
                 )?;
-                append_mode_line_numeric_segment(
+                append_mode_line_rendered_segment(
                     result,
                     &nested,
                     if lim > 0 { lim } else { 0 },
@@ -7882,31 +6977,11 @@ struct NativeSpecCache {
     column_memo: Option<DisplayColumn>,
 }
 
-enum GlobalModeRequest<R> {
-    Literal,
-    Recursive(R),
-}
-trait NativeGlobalPolicy {
-    type Request;
-    fn request() -> GlobalModeRequest<Self::Request>;
-}
-struct LiteralGlobal;
-impl NativeGlobalPolicy for LiteralGlobal {
-    type Request = std::convert::Infallible;
-    fn request() -> GlobalModeRequest<Self::Request> {
-        GlobalModeRequest::Literal
-    }
-}
-struct RecursiveGlobal;
-impl NativeGlobalPolicy for RecursiveGlobal {
-    type Request = ();
-    fn request() -> GlobalModeRequest<Self::Request> {
-        GlobalModeRequest::Recursive(())
-    }
-}
-enum NativeSpecAction<R> {
+/// What is left to do for a `%` construct.
+enum NativeSpecAction {
     Emitted,
-    RecurseGlobal(R),
+    /// `%M`: display `global-mode-string` as an element of its own.
+    RecurseGlobal,
 }
 
 fn append_unknown_mode_line_percent_spec(
@@ -7942,12 +7017,12 @@ struct NativePercentField<'source> {
 // ONE percent-spec dispatch. Stored callbacks occur only after its native
 // input borrow span has ended and its non-borrowing action is consumed.
 #[inline(always)]
-fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
+fn decode_one_native_spec<T: TargetPolicy>(
     inputs: NativeSpecInputs<'_, '_, T>,
     field: NativePercentField<'_>,
     result: &mut ModeLineRendered,
     limit: &impl ModeLineNativeFieldLimit,
-) -> NativeSpecAction<G::Request> {
+) -> NativeSpecAction {
     let NativeSpecInputs {
         vars,
         coding,
@@ -8000,27 +7075,29 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
     let field_width = i64::from(stored_width);
     // Stored %M returns through the match without materializing this map.
     let properties = std::cell::OnceCell::new();
+    // GNU's `percent_position` is the position after the `%`.
+    let source_position = percent_position.add_len(CharLen::new(1));
     let props_at_percent = || {
         properties.get_or_init(|| {
-            if value.is_string() {
-                with_mode_line_string_properties(*value, |table| {
-                    table.get_properties_ordered_at_char_pos(percent_position)
-                })
-                .unwrap_or_default()
-            } else {
-                Default::default()
+            if !value.is_string() {
+                return Vec::new();
             }
+            let mut properties = with_mode_line_string_properties(*value, |table| {
+                table.get_properties_ordered_at_char_pos(source_position)
+            })
+            .unwrap_or_default();
+            match T::CONSTRUCT_PROPERTIES {
+                ConstructProperties::All => {}
+                ConstructProperties::WithoutDisplay => {
+                    properties.retain(|(name, _)| !name.is_bare_symbol_named("display"));
+                }
+            }
+            properties
         })
     };
+    let construct = result.begin_percent_construct();
     match spec {
-        Some('M') => match G::request() {
-            GlobalModeRequest::Recursive(request) => {
-                return NativeSpecAction::RecurseGlobal(request);
-            }
-            GlobalModeRequest::Literal => {
-                append_unknown_mode_line_percent_spec(result, 'M', props_at_percent(), stored_width)
-            }
-        },
+        Some('M') => return NativeSpecAction::RecurseGlobal,
         Some('b') => {
             append_mode_line_percent_string_spec(
                 result,
@@ -8421,9 +7498,11 @@ fn decode_one_native_spec<T: TargetPolicy, G: NativeGlobalPolicy>(
         }
         None => append_mode_line_percent_string_spec(result, "%", props_at_percent(), field_width),
     }
+    result.finish_percent_construct(construct, *value, source_position);
     NativeSpecAction::Emitted
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct NativeAppendDriver<'input, 'point, T: TargetPolicy, L> {
     vars: VariableView<'input>,
     coding: CodingAccess<'input>,
@@ -8440,20 +7519,19 @@ struct NativeAppendDriver<'input, 'point, T: TargetPolicy, L> {
 }
 
 impl PercentWidth for ModeLineNativeFieldWidth {
-    type Error = std::convert::Infallible;
+    type Error = Flow;
     const ZERO: Self = Self::ZERO;
     fn decimal_digit(self, digit: DecimalDigit) -> Result<Self, Self::Error> {
         Ok(self.append_decimal_digit(digit))
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
     for NativeAppendDriver<'_, '_, T, L>
 {
-    type Error = std::convert::Infallible;
+    type Error = Flow;
     type Width = ModeLineNativeFieldWidth;
-    const ZERO: ZeroTerminator = ZeroTerminator::Literal;
-    const TRAILING: TrailingPercent = TrailingPercent::Emit;
 
     fn code_at(&self, position: CharPos0) -> Option<EmacsChar> {
         self.chars
@@ -8478,7 +7556,7 @@ impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
         spec: Option<EmacsChar>,
         width: Self::Width,
     ) -> Result<(), Self::Error> {
-        match decode_one_native_spec::<T, LiteralGlobal>(
+        match decode_one_native_spec(
             NativeSpecInputs {
                 vars: self.vars,
                 coding: self.coding,
@@ -8499,12 +7577,16 @@ impl<T: TargetPolicy, L: ModeLineNativeFieldLimit> PercentAppendDriver
             &self.limit,
         ) {
             NativeSpecAction::Emitted => {}
-            NativeSpecAction::RecurseGlobal(never) => match never {},
+            // This seam cannot run the Lisp that the element may contain.
+            NativeSpecAction::RecurseGlobal => {
+                append_unknown_mode_line_percent_spec(self.result, 'M', &[], width);
+            }
         }
         Ok(())
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn expand_mode_line_percent_in_state<T: TargetPolicy>(
     vars: VariableView<'_>,
@@ -8540,11 +7622,7 @@ fn expand_mode_line_percent_in_state<T: TargetPolicy>(
         chars: fmt_storage.chars().collect(),
         cache: NativeSpecCache::default(),
     };
-    let result = mode_line_append::append_percent_stops(&mut driver);
-    match result {
-        Ok(()) => {}
-        Err(never) => match never {},
-    }
+    mode_line_append::append_percent_stops(&mut driver).expect("the split-state seam runs no Lisp");
 }
 
 /// Whether this invisibility state elides the source in `context`.
@@ -8573,31 +7651,54 @@ fn invisibility_elides_source_for(
 /// matching GNU's own `single_display_spec_string_p` shortcut (the text was
 /// already displayed, so the condition was non-nil).
 pub(crate) fn display_prop_replacing_p(spec: Value, frame_window_p: bool) -> bool {
-    let mut replacing = false;
+    display_prop_replacement(spec, frame_window_p).is_some()
+}
+
+/// What a replacing `display` value puts in the place of the text it covers.
+/// GNU `handle_single_display_spec` answers 1 or 2 for the two cases.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TextReplacement {
+    /// A string, an image, a fringe bitmap, or anything in a margin.
+    Object,
+    /// `(space ...)` in the text area.
+    Stretch,
+}
+
+/// [`display_prop_replacing_p`] with the kind of the replacement.
+pub(crate) fn display_prop_replacement(
+    spec: Value,
+    frame_window_p: bool,
+) -> Option<TextReplacement> {
+    let mut replacement = None;
     // The shape decode (single spec / list of specs / vector of specs, minus a
     // `(disable-eval …)` wrapper) lives in ONE place -- see `display_spec`.
     let specs = display_spec::DisplayPropertySpecs::of(spec);
     specs.for_each(|single| {
-        if display_single_spec_replacing_p(single, specs.eval, frame_window_p) {
-            replacing = true;
-            return ControlFlow::Break(());
+        replacement = display_single_spec_replacement(single, specs.eval, frame_window_p);
+        match replacement {
+            Some(_) => ControlFlow::Break(()),
+            None => ControlFlow::Continue(()),
         }
-        ControlFlow::Continue(())
     });
-    replacing
+    replacement
 }
 
 /// Replacing-determination for a *single* `display` spec, mirroring the
 /// `it == NULL` paths of GNU `xdisp.c:handle_single_display_spec`. The head
 /// taxonomy comes from [`display_spec::display_spec_kind`], so this reads as the
 /// decision alone. `eval` is the policy of the `display` value SPEC belongs to.
-fn display_single_spec_replacing_p(
+fn display_single_spec_replacement(
     spec: Value,
     eval: display_spec::DisplayEval,
     frame_window_p: bool,
-) -> bool {
-    match display_spec::display_spec_kind(spec, eval).replaces_text(frame_window_p) {
-        Some(replacing) => replacing,
+) -> Option<TextReplacement> {
+    let kind = display_spec::display_spec_kind(spec, eval);
+    match kind.replaces_text(frame_window_p) {
+        Some(true) if kind == display_spec::DisplaySpecKind::Space => {
+            Some(TextReplacement::Stretch)
+        }
+        Some(true) => Some(TextReplacement::Object),
+        Some(false) => None,
         // `(when FORM . VALUE)`: a nil FORM disables the spec; otherwise the
         // decision is VALUE's. Resolved structurally rather than evaluated -- see
         // the note on `display_prop_replacing_p`. Under `disable-eval` GNU takes
@@ -8612,12 +7713,18 @@ fn display_single_spec_replacing_p(
                     display_spec::DisplayEval::Enabled => !form.is_nil(),
                     display_spec::DisplayEval::Disabled => form.is_t(),
                 };
-                holds && display_single_spec_replacing_p(value, eval, frame_window_p)
+                if holds {
+                    display_single_spec_replacement(value, eval, frame_window_p)
+                } else {
+                    None
+                }
             }
             // `((margin AREA) VALUE)`: replacing iff VALUE is itself replacing
-            // (typically a string). An AREA GNU rejects displays nothing.
+            // (typically a string). An AREA GNU rejects displays nothing. The
+            // text leaves nothing behind in the text area, not even a stretch.
             None => display_spec::display_spec_margin_value(spec)
-                .is_some_and(|value| display_single_spec_replacing_p(value, eval, frame_window_p)),
+                .and_then(|value| display_single_spec_replacement(value, eval, frame_window_p))
+                .map(|_| TextReplacement::Object),
         },
     }
 }
@@ -8949,7 +8056,12 @@ fn selected_line_pixel_height(
         return Ok(None);
     };
     if frame.effective_window_system().is_none() {
-        return Ok(None);
+        let Some(buffer_id) = frame.find_window(wid).and_then(|window| window.buffer_id()) else {
+            return Ok(None);
+        };
+        return Ok(Some(display_iterator::walk_non_gui_line_pixel_height(
+            eval, fid, wid, buffer_id,
+        )?));
     }
     let line_height = crate::window::frame_line_height(frame);
     let Some(buffer_id) = frame.find_window(wid).and_then(|window| window.buffer_id()) else {
@@ -9537,15 +8649,19 @@ pub fn builtin_window_text_pixel_size_ctx(
         let Some(buf) = eval.edit.buffers.get(buf_id) else {
             return Ok(Value::cons(Value::fixnum(0), Value::fixnum(0)));
         };
-        let line_start = if y_offset.is_some() {
-            from_pos
+        let (line_start, rewind) = if y_offset.is_some() {
+            (from_pos, LineStartRewind::None)
         } else {
-            display_line_start_byte(buf, from_pos)
+            (
+                display_line_start_byte(buf, from_pos),
+                LineStartRewind::VisibleDisplayLine,
+            )
         };
         MeasuredRange {
             line_start,
             from: from_pos,
             to: to_pos,
+            rewind,
         }
     };
 
@@ -10340,258 +9456,13 @@ pub fn builtin_lookup_image_map(args: &[Value]) -> EvalResult {
     let (Some(x), Some(y)) = (args[1].as_fixnum(), args[2].as_fixnum()) else {
         return Ok(Value::NIL);
     };
-    Ok(mouse_posn::find_hot_spot(args[0], x, y))
-}
-
-/// The lines GNU walks back for the start of a paragraph before it takes the
-/// start of the buffer instead (`MAX_PARAGRAPH_SEARCH`).
-const BIDI_MAX_PARAGRAPH_LINES: usize = 7500;
-
-/// The characters GNU reads for one that has a direction
-/// (`MAX_STRONG_CHAR_SEARCH`).
-const BIDI_MAX_STRONG_CHAR_SEARCH: usize = 100_000;
-
-/// What rules P2 and P3 of UAX#9 tell apart.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum BaseDirectionClass {
-    LeftToRight,
-    RightToLeft,
-    Separator,
-    IsolateStart,
-    IsolateEnd,
-    Other,
-}
-
-impl BaseDirectionClass {
-    fn of_ascii(byte: u8) -> Self {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' => Self::LeftToRight,
-            b'\n' | b'\r' | 0x1c..=0x1e => Self::Separator,
-            _ => Self::Other,
-        }
-    }
-
-    fn of_property(name: Option<&str>) -> Self {
-        match name {
-            Some("L") => Self::LeftToRight,
-            Some("R" | "AL") => Self::RightToLeft,
-            Some("B") => Self::Separator,
-            Some("LRI" | "RLI" | "FSI") => Self::IsolateStart,
-            Some("PDI") => Self::IsolateEnd,
-            _ => Self::Other,
-        }
-    }
-}
-
-/// GNU `bidi_paragraph_init` as `current-bidi-paragraph-direction` uses it: the
-/// direction of the paragraph at a position, or of the last one before it that
-/// has a character with a direction.
-struct BidiParagraphScan<'a> {
-    ctx: &'a mut neovm_eval::emacs_core::eval::Context,
-    buffer: BufferId,
-    begv: EmacsBytePos,
-    zv: EmacsBytePos,
-    /// The table of `bidi-class`, once a character needs it.
-    classes: Option<Value>,
-}
-
-impl BidiParagraphScan<'_> {
-    fn buf(&self) -> &Buffer {
-        self.ctx
-            .edit
-            .buffers
-            .get(self.buffer)
-            .expect("the buffer whose paragraph is examined is live")
-    }
-
-    fn byte_at(&self, pos: EmacsBytePos) -> Option<u8> {
-        if pos >= self.zv {
-            return None;
-        }
-        self.buf().emacs_byte_at_pos(pos)
-    }
-
-    fn char_before(&self, pos: EmacsBytePos) -> EmacsBytePos {
-        let mut before = pos.get() - 1;
-        while before > self.begv.get()
-            && matches!(
-                self.buf().emacs_byte_at_pos(EmacsBytePos::new(before)),
-                Some(0x80..=0xbf)
-            )
-        {
-            before -= 1;
-        }
-        EmacsBytePos::new(before)
-    }
-
-    /// The length of the blanks from `pos` to the end of its line and whether
-    /// a form feed is among them, or `None` when the line has something else.
-    fn blanks_to_end_of_line(&self, pos: EmacsBytePos) -> Option<(usize, bool)> {
-        let mut form_feed = false;
-        for at in pos.get().. {
-            match self.byte_at(EmacsBytePos::new(at)) {
-                Some(b' ' | b'\t') => {}
-                Some(0x0c) => form_feed = true,
-                Some(b'\n') | None => return Some((at - pos.get(), form_feed)),
-                Some(_) => return None,
-            }
-        }
-        None
-    }
-
-    fn at_line_start(&self, pos: EmacsBytePos) -> bool {
-        pos == self.begv || self.byte_at(EmacsBytePos::new(pos.get() - 1)) == Some(b'\n')
-    }
-
-    /// `^[ \t\f]*$`
-    fn at_separator(&self, pos: EmacsBytePos) -> bool {
-        self.at_line_start(pos) && self.blanks_to_end_of_line(pos).is_some()
-    }
-
-    /// `^\(\f\|[ \t]*\)$`
-    fn at_paragraph_start(&self, pos: EmacsBytePos) -> bool {
-        self.at_line_start(pos)
-            && self
-                .blanks_to_end_of_line(pos)
-                .is_some_and(|(length, form_feed)| !form_feed || length == 1)
-    }
-
-    fn paragraph_start(&self, mut pos: EmacsBytePos) -> EmacsBytePos {
-        for _ in 0..BIDI_MAX_PARAGRAPH_LINES {
-            if pos <= self.begv || self.at_paragraph_start(pos) {
-                return pos;
-            }
-            pos = self
-                .buf()
-                .prev_newline_emacs_byte(EmacsBytePos::new(pos.get() - 1), self.begv)
-                .map_or(self.begv, |newline| EmacsBytePos::new(newline.get() + 1));
-        }
-        self.begv
-    }
-
-    /// The class of the character at `pos` and the position behind it.
-    fn class_at(
-        &mut self,
-        pos: EmacsBytePos,
-    ) -> Result<Option<(BaseDirectionClass, EmacsBytePos)>, Flow> {
-        let Some(byte) = self.byte_at(pos) else {
-            return Ok(None);
-        };
-        if byte.is_ascii() {
-            let next = EmacsBytePos::new(pos.get() + 1);
-            return Ok(Some((BaseDirectionClass::of_ascii(byte), next)));
-        }
-        let buf = self.buf();
-        let (Some(code), Some(length)) = (
-            buf.char_code_after_emacs_byte_pos(pos),
-            buf.char_after_emacs_byte_len(pos),
-        ) else {
-            return Ok(None);
-        };
-        let classes = match self.classes {
-            Some(classes) => classes,
-            None => {
-                let classes = self.ctx.funcall_general(
-                    Value::symbol("unicode-property-table-internal"),
-                    vec![Value::symbol("bidi-class")],
-                )?;
-                self.classes = Some(classes);
-                classes
-            }
-        };
-        let class = if classes.is_nil() {
-            BaseDirectionClass::Other
-        } else {
-            let class =
-                neovm_text::emacs_core::chartable::builtin_get_unicode_property_internal_in_state(
-                    self.ctx,
-                    &[classes, Value::fixnum(i64::from(code))],
-                )?;
-            BaseDirectionClass::of_property(class.as_symbol_name(self.ctx.symbol_mode()))
-        };
-        let next = EmacsBytePos::new(pos.get() + length.get().max(1));
-        Ok(Some((class, next)))
-    }
-
-    /// Whether the first character with a direction from `pos` on goes right to
-    /// left, or `None` when the paragraph has none. Isolates do not count.
-    fn first_strong_is_right_to_left(
-        &mut self,
-        mut pos: EmacsBytePos,
-    ) -> Result<Option<bool>, Flow> {
-        let mut isolates = 0_usize;
-        let mut searched = 0;
-        while let Some((class, next)) = self.class_at(pos)? {
-            pos = next;
-            searched += 1;
-            match class {
-                BaseDirectionClass::LeftToRight if isolates == 0 => return Ok(Some(false)),
-                BaseDirectionClass::RightToLeft if isolates == 0 => return Ok(Some(true)),
-                BaseDirectionClass::IsolateStart => isolates += 1,
-                BaseDirectionClass::IsolateEnd => isolates = isolates.saturating_sub(1),
-                BaseDirectionClass::Separator => {
-                    isolates = 0;
-                    if self.at_separator(pos) {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            if isolates == 0 && searched >= BIDI_MAX_STRONG_CHAR_SEARCH {
-                break;
-            }
-        }
-        Ok(None)
-    }
-
-    fn is_right_to_left(&mut self, point: EmacsBytePos) -> Result<bool, Flow> {
-        let mut pos = point;
-        if pos >= self.zv && pos > self.begv {
-            pos = self.char_before(pos);
-        }
-        // Blank lines belong to the paragraph before them.
-        if self
-            .blanks_to_end_of_line(pos)
-            .is_some_and(|(length, _)| pos.get() + length < self.zv.get())
-        {
-            while pos > self.begv && matches!(self.byte_at(pos), Some(b'\n' | b' ' | b'\t' | 0x0c))
-            {
-                pos = self.char_before(pos);
-            }
-        }
-        let mut start = self.paragraph_start(pos);
-        loop {
-            if let Some(right_to_left) = self.first_strong_is_right_to_left(start)? {
-                return Ok(right_to_left);
-            }
-            if start <= self.begv {
-                return Ok(false);
-            }
-            start = self.paragraph_start(self.char_before(start));
-        }
-    }
-}
-
-fn bidi_buffer_var(
-    ctx: &neovm_eval::emacs_core::eval::Context,
-    buf_id: BufferId,
-    name: &str,
-) -> Value {
-    // `bidi-display-reordering` / `bidi-paragraph-direction` are per-buffer slot
-    // variables (BUFFER_OBJFWD), so read the slot directly (like indent.rs),
-    // falling back to a buffer-local binding then the global value.
-    if let Some(buf) = ctx.edit.buffers.get(buf_id) {
-        if let Some(info) = neovm_edit::buffer::buffer::lookup_buffer_slot(name) {
-            return buf.slots()[info.offset.index()];
-        }
-        if let Some(value) = buf.get_buffer_local(name) {
-            return value;
-        }
-    }
-    ctx.builtin_var_value_by_name(name).unwrap_or(Value::NIL)
+    Ok(mouse_image::find_hot_spot(args[0], x, y))
 }
 
 /// `(current-bidi-paragraph-direction &optional BUFFER)`
+///
+/// GNU `Fcurrent_bidi_paragraph_direction` (`src/xdisp.c`): the direction of the
+/// paragraph around BUFFER's point.
 #[doc(hidden)]
 pub fn builtin_current_bidi_paragraph_direction(
     ctx: &mut neovm_eval::emacs_core::eval::Context,
@@ -10625,32 +9496,24 @@ pub fn builtin_current_bidi_paragraph_direction(
         .get(buf_id)
         .map(|b| b.get_multibyte())
         .unwrap_or(false);
-    if bidi_buffer_var(ctx, buf_id, "bidi-display-reordering").is_nil() || !multibyte {
+    if bidi_paragraph::buffer_variable(ctx, buf_id, "bidi-display-reordering").is_nil()
+        || !multibyte
+    {
         return Ok(ltr);
     }
     // An explicit `bidi-paragraph-direction` wins.
-    let para_dir = bidi_buffer_var(ctx, buf_id, "bidi-paragraph-direction");
+    let para_dir = bidi_paragraph::buffer_variable(ctx, buf_id, "bidi-paragraph-direction");
     if !para_dir.is_nil() {
         return Ok(para_dir);
     }
 
-    let Some(buf) = ctx.edit.buffers.get(buf_id) else {
-        return Ok(ltr);
-    };
-    let accessible = buf.accessible_emacs_byte_region();
-    let point = buf.point_emacs_byte_pos();
-    let mut scan = BidiParagraphScan {
-        ctx,
-        buffer: buf_id,
-        begv: accessible.start(),
-        zv: accessible.end(),
-        classes: None,
-    };
-    Ok(if scan.is_right_to_left(point)? {
-        rtl
-    } else {
-        ltr
-    })
+    let target = bidi_paragraph::DisplayTarget::of_selected_frame(ctx);
+    Ok(
+        match bidi_paragraph::paragraph_direction_at_point(ctx, buf_id, target) {
+            bidi_paragraph::BaseDirection::LeftToRight => ltr,
+            bidi_paragraph::BaseDirection::RightToLeft => rtl,
+        },
+    )
 }
 
 /// `(bidi-resolved-levels &optional PARAGRAPH-DIRECTION)` -> nil
@@ -12253,9 +11116,10 @@ fn live_position_visibility_with_snapshot(
             };
             let (body_row, last_body_y) = snapshot.text_body_position(last_row.row, last_row.y);
             let hscroll_px = window_hscroll.saturating_mul(column_width);
+            let line_start_x = snapshot.visual_x(last_row.row, None, -hscroll_px);
             if beg == end {
                 return Ok(PositionVisibility::Fully {
-                    x: -hscroll_px,
+                    x: line_start_x,
                     y: top_chrome + last_body_y.max(0),
                 });
             }
@@ -12271,7 +11135,7 @@ fn live_position_visibility_with_snapshot(
                     0
                 };
                 return Ok(PositionVisibility::Fully {
-                    x: -hscroll_px,
+                    x: line_start_x,
                     y: top_chrome + last_body_y - ascent,
                 });
             }
@@ -12282,9 +11146,9 @@ fn live_position_visibility_with_snapshot(
                 && let Some(eob_point) = snapshot.point_for_buffer_pos(end)
                 && eob_point.row == last_row.row
             {
-                eob_point.x
+                snapshot.visual_x(last_row.row, Some(end), eob_point.x)
             } else {
-                -hscroll_px
+                line_start_x
             };
             let top = (-last_body_y).max(0);
             let bottom = (last_body_y + last_row.height - body_height).max(0);
@@ -12353,6 +11217,7 @@ fn live_position_visibility_with_snapshot(
                     },
                 )
             });
+            let x = snapshot.visual_x(point.row, target_pos, x);
             let x = ellipsis_start
                 .filter(|start| point.buffer_pos > *start)
                 .and_then(|start| {
@@ -12508,6 +11373,27 @@ struct ExactVisibleMetrics {
 }
 
 impl ExactVisibleMetrics {
+    /// A posn of a graphical window, at the click `(x, y)` it reports.
+    fn of_window_posn(
+        eval: &neovm_eval::emacs_core::eval::Context,
+        posn: &crate::window::WindowPosn<'_>,
+        (x, y): (i64, i64),
+    ) -> Self {
+        Self {
+            object_extent: None,
+            point: posn.point,
+            x,
+            y,
+            dx: posn.dx,
+            dy: posn.dy,
+            width: posn.width,
+            height: posn.height,
+            row: posn.row,
+            col: posn.col,
+            posn_string: eval.window_posn_string(posn).unwrap_or(Value::NIL),
+        }
+    }
+
     fn object_dimensions(&self) -> (i64, i64) {
         self.object_extent.map_or(
             (self.width, self.height),
@@ -13294,17 +12180,13 @@ fn call_fontification_functions_at<O: FontificationDemandObserver>(
     window_bounds: Option<neovm_eval::emacs_core::eval::long_line::LongLineNarrowingBounds>,
     observer: &mut O,
 ) -> Result<(), Flow> {
-    let hook_sym = FONTIFICATION_FUNCTIONS.id();
-    let functions = hook_runtime::collect_hook_functions_in_state(ctx, hook_sym, hook_value, true);
-    if functions.is_empty() {
+    if hook_value.is_nil() {
         return Ok(());
     }
 
+    let hook_sym = FONTIFICATION_FUNCTIONS.id();
     let roots = ctx.save_specpdl_roots();
     ctx.push_specpdl_root(hook_value);
-    for function in functions.iter().copied() {
-        ctx.push_specpdl_root(function);
-    }
     let arg = Value::fixnum(pos);
     ctx.push_specpdl_root(arg);
 
@@ -13323,10 +12205,12 @@ fn call_fontification_functions_at<O: FontificationDemandObserver>(
         "long-line-optimizations-in-fontification-functions",
     );
 
-    // GNU `handle_fontified_prop` (`src/xdisp.c:4723,4747,4751`) calls each
-    // function with `dsafe_call1`, which binds `inhibit-redisplay`, mutes
-    // ordinary signals so later hooks still run, and propagates non-local exits
-    // (including `throw` and `top-level` after a nested redisplay) immediately.
+    // GNU `handle_fontified_prop` (`src/xdisp.c:4722-4753`) walks the live
+    // cons list (expanding `t` lazily via `Fdefault_value` and skipping `t`
+    // inside the global list) and calls each function with `dsafe_call1`,
+    // which binds `inhibit-redisplay`, mutes ordinary signals so later hooks
+    // still run, and propagates non-local exits (including `throw` and
+    // `top-level` after a nested redisplay) immediately.
     //
     // Pause any enclosing `CollectionReadScope` while running arbitrary
     // `fontification-functions` Lisp (issue #1167): transient cons cells,
@@ -13338,10 +12222,47 @@ fn call_fontification_functions_at<O: FontificationDemandObserver>(
     // enclosing captures and retained certificates.
     let call_result: EvalResult =
         neovm_value::tagged::collection_reads::with_paused_capture_observations(|| {
-            for function in functions {
+            if !hook_value.is_cons()
+                || neovm_eval::emacs_core::builtins::value_is_function(ctx, hook_value)
+            {
                 observer.callback();
-                if let Err(flow) = ctx.dsafe_call(false, function, vec![arg]) {
-                    return Err(flow);
+                ctx.dsafe_call(false, hook_value, vec![arg])?;
+                return Ok(Value::NIL);
+            }
+
+            let current_fn_slot = ctx.push_specpdl_root_slot(Value::NIL);
+            let mut outer = neovm_eval::emacs_core::eval::LiveTail::raw_cons(ctx, hook_value);
+            let mut inner: Option<neovm_eval::emacs_core::eval::LiveTail> = None;
+
+            while let Some(function) = outer.next(ctx)? {
+                if function.is_t() {
+                    let global_vals = neovm_eval::emacs_core::data::default_value_1(
+                        ctx,
+                        Value::from_sym_id(hook_sym),
+                    )?;
+                    let global_tail = match inner.as_mut() {
+                        Some(existing) => {
+                            existing.reset(ctx, global_vals);
+                            existing
+                        }
+                        None => inner.insert(neovm_eval::emacs_core::eval::LiveTail::raw_cons(
+                            ctx,
+                            global_vals,
+                        )),
+                    };
+                    while let Some(global_fn) = global_tail.next(ctx)? {
+                        if global_fn.is_t() {
+                            ctx.maybe_quit()?;
+                            continue;
+                        }
+                        ctx.set_specpdl_root_slot(&current_fn_slot, global_fn);
+                        observer.callback();
+                        ctx.dsafe_call(false, global_fn, vec![arg])?;
+                    }
+                } else {
+                    ctx.set_specpdl_root_slot(&current_fn_slot, function);
+                    observer.callback();
+                    ctx.dsafe_call(false, function, vec![arg])?;
                 }
             }
             Ok(Value::NIL)
@@ -14356,21 +13277,21 @@ fn clicked_image(
     eval: &neovm_eval::emacs_core::eval::Context,
     window: WindowId,
     metrics: &ExactVisibleMetrics,
-) -> Option<mouse_posn::ClickedImage> {
+) -> Option<mouse_image::ClickedImage> {
     let (width, height) = metrics.object_dimensions();
-    let place = mouse_posn::GlyphPlace {
+    let place = mouse_image::GlyphPlace {
         dx: metrics.dx,
         dy: metrics.dy,
         width,
         height,
     };
     let owner = if metrics.posn_string.is_cons() {
-        mouse_posn::ImageOwner::String {
+        mouse_image::ImageOwner::String {
             string: metrics.posn_string.cons_car(),
             index: metrics.posn_string.cons_cdr().as_fixnum()?,
         }
     } else {
-        mouse_posn::ImageOwner::Buffer {
+        mouse_image::ImageOwner::Buffer {
             window,
             position: metrics.point.as_i64(),
         }
@@ -14426,11 +13347,12 @@ fn make_window_part_position(
 /// the WINDOW-relative click, not the text-area-relative one the text branch
 /// reports.
 fn make_chrome_line_position(
+    eval: &neovm_eval::emacs_core::eval::Context,
     window_id: WindowId,
     line: crate::window::WindowChromeLine,
     window_x: i64,
     window_y: i64,
-    hit: crate::window::ChromeLineHit,
+    hit: crate::window::ChromeLineHit<'_>,
 ) -> Value {
     Value::list(vec![
         Value::make_window(window_id.0),
@@ -14441,11 +13363,9 @@ fn make_chrome_line_position(
         ),
         Value::cons(Value::fixnum(window_x), Value::fixnum(window_y)),
         Value::fixnum(0),
-        // GNU fills this with `(STRING . CHARPOS)` when the glyph under the
-        // click carries a displayed string object; this port's chrome rows
-        // publish their extent rather than their individual glyphs, so the
-        // slot is nil. Named in ledger 209's residuals.
-        Value::NIL,
+        hit.string
+            .and_then(|string| string.posn_object(eval))
+            .unwrap_or(Value::NIL),
         Value::NIL,
         Value::cons(Value::fixnum(hit.col), Value::fixnum(hit.row)),
         Value::NIL,
@@ -14497,7 +13417,6 @@ fn posn_at_x_y_impl(
     };
 
     let column_width = frame.char_width.max(1.0).round() as i64;
-    let line_height = frame.char_height.max(1.0).round() as i64;
 
     if computed.is_none() && frame.effective_window_system().is_some() {
         let publication = match source {
@@ -14556,14 +13475,15 @@ fn posn_at_x_y_impl(
                     window_x,
                     window_y,
                     window_height,
-                    line_height,
-                    column_width,
+                    crate::window::ChromeLineUnits::of_frame(frame),
                 );
                 Ok(make_chrome_line_position(
-                    hit.window, line, window_x, window_y, chrome,
+                    eval, hit.window, line, window_x, window_y, chrome,
                 ))
             }
-            crate::window::WindowCoordinate::Buffer { part, at, .. } => {
+            crate::window::WindowCoordinate::Buffer {
+                part, at, window_x, ..
+            } => {
                 // Single posn-space table shared with `make_mouse_position`,
                 // `make_presented_mouse_position`, and `x-popup-menu`.
                 let (report_x, report_y) = part
@@ -14572,6 +13492,22 @@ fn posn_at_x_y_impl(
                         hit.geometry.posn_origins(),
                     )
                     .xy();
+                let shown = match source {
+                    PositionGeometrySource::Redisplay => frame.redisplay_snapshot(hit.window),
+                    PositionGeometrySource::Presented => frame
+                        .active_window_presentation(hit.window)
+                        .map(|presented| presented.display_snapshot()),
+                };
+                if let Some(posn) = shown.and_then(|snapshot| {
+                    snapshot.window_posn(part, window_x, at, eval.mouse_glyph_choice())
+                }) {
+                    let metrics =
+                        ExactVisibleMetrics::of_window_posn(eval, &posn, (report_x, report_y));
+                    let string = metrics.posn_string.is_cons().then_some(metrics.posn_string);
+                    let image = eval.image_of_posn(hit.window, part, &posn, string);
+                    let position = make_window_part_position(hit.window, part, metrics);
+                    return Ok(image.map_or(position, |image| image.object_of(position)));
+                }
                 let query = crate::window::geometry::WindowCoordinateQuery::in_text_body(
                     publication.presentation(),
                     hit.window,
@@ -14584,14 +13520,7 @@ fn posn_at_x_y_impl(
                         let mut metrics =
                             click.apply_presented(exact_metrics_from_point(point), point);
                         if part == crate::window::WindowPart::Text
-                            && let Some(snapshot) = match source {
-                                PositionGeometrySource::Redisplay => {
-                                    frame.redisplay_snapshot(hit.window)
-                                }
-                                PositionGeometrySource::Presented => frame
-                                    .active_window_presentation(hit.window)
-                                    .map(|presented| presented.display_snapshot()),
-                            }
+                            && let Some(snapshot) = shown
                         {
                             let output_row = snapshot
                                 .body_rows
@@ -14709,14 +13638,15 @@ fn posn_at_x_y_impl(
                 window_x,
                 window_y,
                 window_height,
-                line_height,
-                column_width,
+                crate::window::ChromeLineUnits::of_frame(frame),
             );
             Ok(make_chrome_line_position(
-                hit.window, line, window_x, window_y, chrome,
+                eval, hit.window, line, window_x, window_y, chrome,
             ))
         }
-        crate::window::WindowCoordinate::Buffer { part, at, .. } => {
+        crate::window::WindowCoordinate::Buffer {
+            part, at, window_x, ..
+        } => {
             // Single posn-space table shared with `make_mouse_position`,
             // `make_presented_mouse_position`, and `x-popup-menu`.
             let (report_x, report_y) = part
@@ -14731,6 +13661,21 @@ fn posn_at_x_y_impl(
                 frame.redisplay_snapshot(hit.window)
             };
             if let Some(snapshot) = snapshot {
+                if let Some(posn) =
+                    snapshot.window_posn(part, window_x, at, eval.mouse_glyph_choice())
+                {
+                    let mut metrics =
+                        ExactVisibleMetrics::of_window_posn(eval, &posn, (report_x, report_y));
+                    if part == crate::window::WindowPart::Text
+                        && frame.effective_window_system().is_none()
+                        && frame.posn_object_extent_mode().enabled()
+                    {
+                        let (row, column) = posn.matrix_entry;
+                        metrics.object_extent =
+                            Some(frame.retained_tty_posn_extent(hit.window, row, column));
+                    }
+                    return Ok(make_window_part_position(hit.window, part, metrics));
+                }
                 let click = TextAreaClick::new(report_x, report_y, column_width);
                 if let Some(point) = snapshot.point_at_coords(at) {
                     let tty_cell_grid =

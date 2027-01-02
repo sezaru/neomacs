@@ -1,6 +1,7 @@
 #![expect(clippy::disallowed_methods, reason = "test scratch under tempdir")]
 
 use crate::emacs_core::eval::*;
+use neomacs_display_protocol::frame_time::observe_platform_now;
 mod moved_eval_prelude {
     #![allow(unused_imports, ambiguous_glob_reexports)]
     pub use crate::emacs_core::advice::VariableWatcherList;
@@ -3244,6 +3245,363 @@ fn recursive_edit_runs_top_level_before_outer_command_loop_reads_input() {
 }
 
 #[test]
+fn ime_preedit_input_event_dispatches_gnu_preedit_text_special_event() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let buf = ev.edit.buffers.create_buffer("*ime-preedit-dispatch*");
+    ev.edit.buffers.set_current(buf);
+    let frame = ev.frame_manager_mut().create_frame("F1", 80, 24, buf);
+    assert!(ev.frame_manager_mut().select_frame(frame));
+    ev.eval_str_each(
+        r#"(progn
+             (insert "ab")
+             (goto-char 2)
+             (setq test-preedit-overlay nil)
+             (setq test-preedit-events nil)
+             (defalias 'command-execute
+               (lambda (cmd &optional _record keys _special)
+                 (funcall cmd (aref keys 0))))
+             (defalias 'test-preedit-handler
+               (lambda (event)
+                 (interactive "e")
+                 (setq test-preedit-events (cons event test-preedit-events))
+                 (if test-preedit-overlay
+                     (progn
+                       (delete-overlay test-preedit-overlay)
+                       (setq test-preedit-overlay nil)))
+                 (if (nth 1 event)
+                     (let ((string (copy-sequence (nth 1 event))))
+                       (put-text-property 0 (length string) 'face '(:underline t) string)
+                       (setq test-preedit-overlay (make-overlay (point) (point)))
+                       (overlay-put test-preedit-overlay 'window (selected-window))
+                       (overlay-put test-preedit-overlay 'before-string string)))))
+             (setq special-event-map (make-sparse-keymap))
+             (define-key special-event-map [preedit-text] #'test-preedit-handler))"#,
+    );
+
+    // 1. Bound [preedit-text] consumes the event in `read-event`, installs the
+    // window-local before-string overlay with `:underline t` and `'cursor t` at
+    // the caret char (GNU `src/gtkutil.c:6425-6430`), and delivers the next key.
+    let tx = neovm_system::emacs_core::host_input::HostInputPublisher::install(&mut ev);
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("ben".to_string()),
+        cursor_range: Some((3, 3)),
+        emacs_frame_id: 0,
+    })
+    .expect("queue active preedit");
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::key_press(
+        crate::emacs_core::eval::keyboard::KeyEvent::char('z'),
+    ))
+    .expect("queue follow-up key");
+    let got = ev.eval_str("(read-event)").expect("read-event");
+    assert_eq!(got, Value::fixnum(i64::from('z' as u32)));
+
+    let before_str = ev
+        .eval_str("(overlay-get test-preedit-overlay 'before-string)")
+        .expect("before-string");
+    assert_eq!(before_str.as_utf8_str(), Some("ben"));
+    assert_eq!(
+        ev.eval_str(
+            "(get-text-property 0 'face (overlay-get test-preedit-overlay 'before-string))"
+        )
+        .expect("underline face"),
+        ev.eval_str("'(:underline t)").unwrap()
+    );
+    assert_eq!(
+        ev.eval_str("(list (get-text-property 0 'cursor (overlay-get test-preedit-overlay 'before-string)) (get-text-property 2 'cursor (overlay-get test-preedit-overlay 'before-string)))")
+            .expect("cursor property"),
+        ev.eval_str("'(nil t)").unwrap()
+    );
+    assert_eq!(
+        ev.eval_str("(eq (overlay-get test-preedit-overlay 'window) (selected-window))")
+            .expect("window-local overlay"),
+        Value::T
+    );
+
+    // 2. Clearing preedit sends `(preedit-text nil)` which deletes the overlay.
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: None,
+        cursor_range: None,
+        emacs_frame_id: 0,
+    })
+    .expect("queue clear preedit");
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::key_press(
+        crate::emacs_core::eval::keyboard::KeyEvent::char('q'),
+    ))
+    .expect("queue key after clear");
+    let got2 = ev.eval_str("(read-event)").expect("read-event 2");
+    assert_eq!(got2, Value::fixnum(i64::from('q' as u32)));
+    assert_eq!(
+        ev.eval_str("test-preedit-overlay")
+            .expect("cleared overlay"),
+        Value::NIL
+    );
+
+    // 3. When `[preedit-text]` is unbound, GNU `PREEDIT_TEXT_EVENT` surfaces as
+    // `(preedit-text TEXT)` with `'cursor t` on the multibyte caret char.
+    ev.eval_str("(define-key special-event-map [preedit-text] nil)")
+        .expect("unbind preedit-text");
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("你好".to_string()),
+        cursor_range: Some((3, 3)),
+        emacs_frame_id: 0,
+    })
+    .expect("queue multibyte preedit");
+    drop(tx);
+    let raw = ev.eval_str("(read-event)").expect("raw preedit event");
+    ev.set_variable("test-raw-preedit", raw);
+    assert_eq!(
+        ev.eval_str("(list (car test-raw-preedit) (substring-no-properties (nth 1 test-raw-preedit)) (get-text-property 0 'cursor (nth 1 test-raw-preedit)) (get-text-property 1 'cursor (nth 1 test-raw-preedit)))")
+            .expect("inspect raw preedit"),
+        ev.eval_str("'(preedit-text \"你好\" nil t)").unwrap()
+    );
+}
+
+#[test]
+fn ime_preedit_routes_to_source_frame_before_running_handler() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let buf1 = ev.edit.buffers.create_buffer("*ime-frame-1*");
+    let buf2 = ev.edit.buffers.create_buffer("*ime-frame-2*");
+    ev.edit.buffers.set_current(buf1);
+    let f1 = ev.frame_manager_mut().create_frame("F1", 80, 24, buf1);
+    let f2 = ev.frame_manager_mut().create_frame("F2", 80, 24, buf2);
+    // F1 is selected, while IME composition arrives from focused frame F2.
+    assert!(ev.frame_manager_mut().select_frame(f1));
+    ev.eval_str_each(
+        r#"(progn
+             (setq test-preedit-target-buffer nil)
+             (defalias 'command-execute
+               (lambda (cmd &optional _record keys _special)
+                 (funcall cmd (aref keys 0))))
+             (defalias 'test-switch-frame
+               (lambda (event)
+                 (interactive "e")
+                 (select-frame (nth 1 event))))
+             (defalias 'test-preedit-record-buffer
+               (lambda (_event)
+                 (interactive "e")
+                 (setq test-preedit-target-buffer
+                       (buffer-name (window-buffer (selected-window))))))
+             (setq special-event-map (make-sparse-keymap))
+             (define-key special-event-map [switch-frame] #'test-switch-frame)
+             (define-key special-event-map [preedit-text] #'test-preedit-record-buffer))"#,
+    );
+
+    let tx = neovm_system::emacs_core::host_input::HostInputPublisher::install(&mut ev);
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("ben".to_string()),
+        cursor_range: Some((3, 3)),
+        emacs_frame_id: f2.0,
+    })
+    .expect("queue F2 preedit");
+    tx.send(
+        crate::emacs_core::eval::keyboard::InputEvent::key_press_in_frame(
+            crate::emacs_core::eval::keyboard::KeyEvent::char('z'),
+            f2.0,
+        ),
+    )
+    .expect("queue F2 key");
+    drop(tx);
+
+    let switch_ev = ev.eval_str("(read-event)").expect("first read-event");
+    ev.set_variable("test-switch-ev", switch_ev);
+    assert_eq!(
+        ev.eval_str("(car test-switch-ev)")
+            .expect("check switch-frame before preedit"),
+        Value::symbol("switch-frame"),
+        "source frame mismatch must deliver `switch-frame` before running `preedit-text`"
+    );
+    assert_eq!(
+        ev.eval_str("test-preedit-target-buffer")
+            .expect("preedit must not have run on F1"),
+        Value::NIL
+    );
+    ev.eval_str("(select-frame (nth 1 test-switch-ev))")
+        .expect("apply handle-switch-frame");
+
+    let got = ev.eval_str("(read-event)").expect("second read-event");
+    assert_eq!(got, Value::fixnum(i64::from('z' as u32)));
+    assert_eq!(
+        ev.eval_str("test-preedit-target-buffer")
+            .expect("target buffer")
+            .as_utf8_str(),
+        Some("*ime-frame-2*"),
+        "preedit handler must target the source frame's window/buffer, not the previously selected frame"
+    );
+}
+
+#[test]
+fn ime_preedit_during_pending_prefix_runs_in_source_frame_and_restores_selection() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = crate::test_utils::new_context();
+    let buf1 = ev.edit.buffers.create_buffer("*ime-prefix-f1*");
+    let buf2 = ev.edit.buffers.create_buffer("*ime-prefix-f2*");
+    ev.edit.buffers.set_current(buf1);
+    let f1 = ev.frame_manager_mut().create_frame("F1", 80, 24, buf1);
+    let f2 = ev.frame_manager_mut().create_frame("F2", 80, 24, buf2);
+    assert!(ev.frame_manager_mut().select_frame(f1));
+
+    ev.eval_str_each(
+        r#"(progn
+             (setq test-prefix-preedit-calls nil)
+             (defalias 'command-execute
+               (lambda (cmd &optional _record keys _special)
+                 (funcall cmd (aref keys 0))))
+             (defalias 'test-prefix-preedit-handler
+               (lambda (_event)
+                 (interactive "e")
+                 (setq test-prefix-preedit-calls
+                       (cons (list (buffer-name (current-buffer))
+                                   (buffer-name (window-buffer (selected-window))))
+                             test-prefix-preedit-calls))))
+             (setq special-event-map (make-sparse-keymap))
+             (define-key special-event-map [preedit-text] #'test-prefix-preedit-handler)
+             (let ((gm (make-sparse-keymap))
+                   (pm (make-sparse-keymap)))
+               (define-key pm "a" 'ignore)
+               (define-key gm "\C-x" pm)
+               (use-global-map gm)))"#,
+    );
+
+    // Send prefix `C-x` on F1, then TWO IME preedit updates from F2 mid-prefix,
+    // then `a` on F2. Both handler calls must observe F2 (both the replayed
+    // first update and the fresh second update).
+    let tx = neovm_system::emacs_core::host_input::HostInputPublisher::install(&mut ev);
+    tx.send(
+        crate::emacs_core::eval::keyboard::InputEvent::key_press_in_frame(
+            crate::emacs_core::eval::keyboard::KeyEvent::char_with_mods(
+                'x',
+                crate::emacs_core::eval::keyboard::Modifiers::ctrl(),
+            ),
+            f1.0,
+        ),
+    )
+    .expect("queue C-x on F1");
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("b".to_string()),
+        cursor_range: Some((1, 1)),
+        emacs_frame_id: f2.0,
+    })
+    .expect("queue first F2 preedit mid-prefix");
+    tx.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("ben".to_string()),
+        cursor_range: Some((3, 3)),
+        emacs_frame_id: f2.0,
+    })
+    .expect("queue second F2 preedit mid-prefix");
+    tx.send(
+        crate::emacs_core::eval::keyboard::InputEvent::key_press_in_frame(
+            crate::emacs_core::eval::keyboard::KeyEvent::char('a'),
+            f2.0,
+        ),
+    )
+    .expect("queue completion key");
+    drop(tx);
+
+    let seq = ev
+        .eval_str("(read-key-sequence nil)")
+        .expect("read-key-sequence");
+    assert_eq!(seq.as_utf8_str(), Some("\u{18}a"));
+    // Both preedit dispatches must have run against F2's buffer & window...
+    assert_eq!(
+        ev.eval_str("test-prefix-preedit-calls")
+            .expect("preedit handler calls"),
+        ev.eval_str(
+            "'((\"*ime-prefix-f2*\" \"*ime-prefix-f2*\") (\"*ime-prefix-f2*\" \"*ime-prefix-f2*\"))"
+        )
+        .unwrap()
+    );
+    // ...while restoring F1 as the selected frame/buffer until the deferred
+    // `switch-frame` is read at the end of the key sequence!
+    assert_eq!(
+        ev.frame_manager().selected_frame().map(|f| f.id),
+        Some(f1),
+        "prior selected frame F1 must be restored after deferred preedit"
+    );
+    assert_eq!(
+        ev.eval_str("(buffer-name (current-buffer))")
+            .expect("current buffer")
+            .as_utf8_str(),
+        Some("*ime-prefix-f1*")
+    );
+    let deferred_switch = ev
+        .eval_str("(car (read-event))")
+        .expect("deferred switch-frame");
+    assert_eq!(deferred_switch, Value::symbol("switch-frame"));
+
+    // Also verify two frames showing the SAME buffer at DIFFERENT window points:
+    // deferred preedit from F2 must see F2's window point and restore F1's point.
+    let shared = ev.edit.buffers.create_buffer("*ime-shared-buf*");
+    ev.edit.buffers.set_current(shared);
+    ev.eval_str("(insert \"abcdef\")").expect("insert shared");
+    let sf1 = ev.frame_manager_mut().create_frame("SF1", 80, 24, shared);
+    let sf2 = ev.frame_manager_mut().create_frame("SF2", 80, 24, shared);
+    assert!(ev.frame_manager_mut().select_frame(sf1));
+    ev.eval_str("(goto-char 2)").expect("F1 point = 2");
+    if let Some(f2_win) = ev
+        .frame_manager_mut()
+        .get_mut(sf2)
+        .and_then(|f| f.selected_window_mut())
+        && let crate::window::Window::Leaf { point, .. } = f2_win
+    {
+        *point = crate::buffer::LispCharPos1::new(5);
+    }
+    ev.eval_str_each(
+        r#"(progn
+             (setq test-shared-preedit-point nil)
+             (defalias 'test-prefix-preedit-handler
+               (lambda (_event)
+                 (interactive "e")
+                 (setq test-shared-preedit-point (point))
+                 (save-excursion
+                   (goto-char 1)
+                   (insert "X")))))"#,
+    );
+    let tx2 = neovm_system::emacs_core::host_input::HostInputPublisher::install(&mut ev);
+    tx2.send(
+        crate::emacs_core::eval::keyboard::InputEvent::key_press_in_frame(
+            crate::emacs_core::eval::keyboard::KeyEvent::char_with_mods(
+                'x',
+                crate::emacs_core::eval::keyboard::Modifiers::ctrl(),
+            ),
+            sf1.0,
+        ),
+    )
+    .expect("queue C-x on SF1");
+    tx2.send(crate::emacs_core::eval::keyboard::InputEvent::ImePreedit {
+        text: Some("ben".to_string()),
+        cursor_range: Some((3, 3)),
+        emacs_frame_id: sf2.0,
+    })
+    .expect("queue SF2 preedit mid-prefix");
+    tx2.send(
+        crate::emacs_core::eval::keyboard::InputEvent::key_press_in_frame(
+            crate::emacs_core::eval::keyboard::KeyEvent::char('a'),
+            sf2.0,
+        ),
+    )
+    .expect("queue completion key");
+    drop(tx2);
+
+    let seq2 = ev
+        .eval_str("(read-key-sequence nil)")
+        .expect("read-key-sequence shared");
+    assert_eq!(seq2.as_utf8_str(), Some("\u{18}a"));
+    assert_eq!(
+        ev.eval_str("test-shared-preedit-point")
+            .expect("shared preedit point"),
+        Value::fixnum(5),
+        "deferred preedit must observe SF2's window point (5)"
+    );
+    assert_eq!(
+        ev.eval_str("(point)").expect("restored SF1 point"),
+        Value::fixnum(3),
+        "SF1's restored point must track the edit before position 2 (2 -> 3)"
+    );
+}
+
+#[test]
 fn nested_recursive_edit_propagates_top_level_and_runs_unwind_cleanup() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();
@@ -5680,6 +6038,7 @@ fn read_char_mouse_press_uses_clicked_window_geometry() {
         vec![neovm_display::window::WindowDisplaySnapshot {
             logical_cursor_dimensions: None,
             posn_matrix: None,
+            shown_rows: None,
             point_rows: None,
             content_kind: Default::default(),
             window_id: w2,
@@ -5746,6 +6105,7 @@ fn read_char_mouse_press_uses_clicked_window_geometry() {
             y: click_y,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
 
     let event = ev.read_char().expect("read mouse press");
@@ -5830,6 +6190,7 @@ fn read_key_sequence_uses_clicked_window_local_map_for_mouse_event() {
         ev.frame_manager_mut().get_mut(fid).expect("mutable frame"),
         vec![neovm_display::window::WindowDisplaySnapshot {
             posn_matrix: None,
+            shown_rows: None,
             point_rows: None,
             content_kind: Default::default(),
             window_id: w2,
@@ -5899,6 +6260,7 @@ fn read_key_sequence_uses_clicked_window_local_map_for_mouse_event() {
             y: click_y,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
     ev.command_loop_mut()
         .keyboard
@@ -5908,8 +6270,9 @@ fn read_key_sequence_uses_clicked_window_local_map_for_mouse_event() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
-                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
+                modifiers: crate::keyboard::Modifiers::none(),
+                time: observe_platform_now(),
             },
         );
 
@@ -5981,6 +6344,7 @@ fn read_key_sequence_drops_unbound_down_mouse_before_bound_click() {
         ev.frame_manager_mut().get_mut(fid).expect("mutable frame"),
         vec![neovm_display::window::WindowDisplaySnapshot {
             posn_matrix: None,
+            shown_rows: None,
             point_rows: None,
             content_kind: Default::default(),
             window_id: w2,
@@ -6048,6 +6412,7 @@ fn read_key_sequence_drops_unbound_down_mouse_before_bound_click() {
             y: click_y,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
     ev.command_loop_mut()
         .keyboard
@@ -6057,8 +6422,9 @@ fn read_key_sequence_drops_unbound_down_mouse_before_bound_click() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
-                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
+                modifiers: crate::keyboard::Modifiers::none(),
+                time: observe_platform_now(),
             },
         );
 
@@ -6116,6 +6482,7 @@ fn read_key_sequence_drops_unbound_menu_bar_down_mouse_before_bound_click() {
             y: 14.0,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
     ev.command_loop_mut()
         .keyboard
@@ -6125,8 +6492,9 @@ fn read_key_sequence_drops_unbound_menu_bar_down_mouse_before_bound_click() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: 24.0,
                 y: 14.0,
-                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
+                modifiers: crate::keyboard::Modifiers::none(),
+                time: observe_platform_now(),
             },
         );
 
@@ -6206,7 +6574,9 @@ fn read_key_sequence_dispatches_gui_tool_bar_click_by_item_key() {
     assert_eq!(binding, Value::symbol("neomacs-tool-bar-click-command"));
     assert_eq!(keys[0], Value::symbol("tool-bar"));
     assert_eq!(event[0], Value::symbol("open-file"));
-    assert_eq!(position[1], Value::symbol("tool-bar"));
+    // GNU makes the area a list once the event has its key
+    // (src/keyboard.c:11483-11492).
+    assert_eq!(position[1], Value::list(vec![Value::symbol("tool-bar")]));
 }
 
 /// A tool-bar `:filter` that returns another command is the command the click
@@ -6361,7 +6731,9 @@ fn read_key_sequence_dispatches_gui_tool_bar_click_from_owning_frame() {
     // from when the owning-frame lookup failed in this harness; commit
     // 49bb9c04c made the lookup succeed, exposing the stale assertion.
     assert_eq!(position[0], Value::make_frame(secondary.0));
-    assert_eq!(position[1], Value::symbol("tool-bar"));
+    // GNU makes the area a list once the event has its key
+    // (src/keyboard.c:11483-11492).
+    assert_eq!(position[1], Value::list(vec![Value::symbol("tool-bar")]));
 }
 
 #[test]
@@ -6488,6 +6860,7 @@ fn read_key_sequence_dispatches_gui_menu_bar_click_with_frame_id() {
                 anchor_width: 64.0,
                 anchor_height: 24.0,
                 emacs_frame_id: secondary.0,
+                time: observe_platform_now(),
             },
         );
 
@@ -6696,6 +7069,7 @@ fn read_key_sequence_uses_clicked_window_buffer_local_minor_mode_maps() {
         vec![neovm_display::window::WindowDisplaySnapshot {
             logical_cursor_dimensions: None,
             posn_matrix: None,
+            shown_rows: None,
             point_rows: None,
             content_kind: Default::default(),
             window_id: w2,
@@ -6764,6 +7138,7 @@ fn read_key_sequence_uses_clicked_window_buffer_local_minor_mode_maps() {
             y: click_y,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
     ev.command_loop_mut()
         .keyboard
@@ -6773,8 +7148,9 @@ fn read_key_sequence_uses_clicked_window_buffer_local_minor_mode_maps() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
-                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
+                modifiers: crate::keyboard::Modifiers::none(),
+                time: observe_platform_now(),
             },
         );
 
@@ -6842,6 +7218,7 @@ fn read_key_sequence_prefixes_mode_line_mouse_click_for_lookup() {
         ev.frame_manager_mut().get_mut(fid).expect("mutable frame"),
         vec![neovm_display::window::WindowDisplaySnapshot {
             posn_matrix: None,
+            shown_rows: None,
             point_rows: None,
             content_kind: Default::default(),
             window_id: w2,
@@ -6887,6 +7264,7 @@ fn read_key_sequence_prefixes_mode_line_mouse_click_for_lookup() {
             y: click_y,
             modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         });
     ev.command_loop_mut()
         .keyboard
@@ -6896,8 +7274,9 @@ fn read_key_sequence_prefixes_mode_line_mouse_click_for_lookup() {
                 button: neovm_value::keyboard_pure::MouseButton::Left,
                 x: click_x,
                 y: click_y,
-                modifiers: crate::emacs_core::eval::keyboard::Modifiers::none(),
                 target_frame_id: fid.0,
+                modifiers: crate::keyboard::Modifiers::none(),
+                time: observe_platform_now(),
             },
         );
 
@@ -27167,6 +27546,9 @@ fn command_loop_idle_timeout_triggers_auto_save_hook() {
              ;; test observes the hook boundary, not filesystem mechanics.
              (rename-buffer " command-loop-idle-auto-save")
              (setq neo-idle-auto-save-hook-count 0)
+             ;; GNU's `read_char` saves on idle only when INTERACTIVE
+             ;; (src/keyboard.c:2932), never in batch.
+             (setq noninteractive nil)
              (setq auto-save-interval 0)
              (setq auto-save-timeout 1)
              (setq auto-save-hook
@@ -31662,7 +32044,7 @@ fn a_queued_wheel_burst_runs_one_command_and_completes_every_event() {
         .create_frame("wheel", 800, 600, buffer);
     assert!(ev.frame_manager_mut().select_frame(frame));
     ev.eval_str(
-        "(progn (setq neo-wheel-log nil mwheel-coalesce-scroll-events nil)
+        "(progn (setq neo-wheel-log nil)
                 (fset 'neo-wheel-probe
                       '(lambda () (interactive)
                          (setq neo-wheel-log
@@ -31700,6 +32082,7 @@ fn a_queued_wheel_burst_runs_one_command_and_completes_every_event() {
                 y: 8.0,
                 modifiers: Modifiers::none(),
                 target_frame_id: frame.0,
+                time: neomacs_display_protocol::frame_time::observe_platform_now(),
             }),
         })
         .unwrap();
@@ -32552,6 +32935,7 @@ fn file_drop_opens_regular_file_with_special_chars_via_neo_win_and_dnd() {
             x: 10.0,
             y: 10.0,
             target_frame_id: frame_id,
+            time: observe_platform_now(),
         });
     eval.command_loop_mut()
         .keyboard
@@ -32618,6 +33002,7 @@ fn file_drop_opens_directory_in_dired_mode_via_neo_win_and_dnd() {
             x: 10.0,
             y: 10.0,
             target_frame_id: frame_id,
+            time: observe_platform_now(),
         });
     eval.command_loop_mut()
         .keyboard
@@ -32667,6 +33052,7 @@ fn file_drop_emits_gnu_shaped_drag_n_drop_event_when_unbound() {
             x: 24.0,
             y: 36.0,
             target_frame_id: frame_id,
+            time: observe_platform_now(),
         });
 
     let (keys, _) = eval
@@ -32692,6 +33078,53 @@ fn file_drop_emits_gnu_shaped_drag_n_drop_event_when_unbound() {
     assert_eq!(urls.len(), 2);
     assert_eq!(urls[0].as_utf8_str(), Some("file:///tmp/a%20b%25%23.txt"));
     assert_eq!(urls[1].as_utf8_str(), Some("file:///tmp/second.txt"));
+}
+
+/// GNU `ns-drag-n-drop` (`lisp/term/ns-win.el:526`) moves point to the drop
+/// and inserts the text there, or saves it when the buffer is read-only.
+#[test]
+fn text_drop_inserts_the_text_where_it_was_dropped() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = boot_neo_win_context_for_file_drop();
+    let frame_id = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame")
+        .id
+        .0;
+    let mut drop_text = |setup: &str| {
+        eval.eval_str(&format!(
+            "(progn (switch-to-buffer (get-buffer-create \"text-drop\"))
+                    (let ((inhibit-read-only t)) (erase-buffer) (insert \"start end\"))
+                    (setq kill-ring nil) {setup})"
+        ))
+        .expect("prepare buffer");
+        let pending = &mut eval.command_loop_mut().keyboard.pending_input_events;
+        pending.push_back(crate::emacs_core::eval::keyboard::InputEvent::TextDrop {
+            text: "two\nlines, caf\u{e9} ".to_string(),
+            x: 1.0,
+            y: 1.0,
+            target_frame_id: frame_id,
+            time: observe_platform_now(),
+        });
+        pending.push_back(crate::emacs_core::eval::keyboard::InputEvent::key_press(
+            crate::emacs_core::eval::keyboard::KeyEvent::char('a'),
+        ));
+        let (keys, _) = eval.read_key_sequence().expect("the drop is handled");
+        assert_eq!(keys, vec![Value::fixnum('a' as i64)]);
+        let state = eval
+            .eval_str("(prin1-to-string (list (buffer-string) (car kill-ring)))")
+            .expect("inspect buffer");
+        state.as_utf8_str().expect("string").to_owned()
+    };
+    assert_eq!(
+        drop_text("(setq buffer-read-only nil)"),
+        "(\"two\nlines, caf\u{e9} start end\" nil)"
+    );
+    assert_eq!(
+        drop_text("(setq buffer-read-only t)"),
+        "(\"start end\" \"two\nlines, caf\u{e9} \")"
+    );
 }
 
 #[test]
@@ -32737,6 +33170,7 @@ fn file_drop_targets_dropped_split_window_and_on_deleted_frame_is_ignored() {
             x: rx,
             y: ry,
             target_frame_id: frame_id,
+            time: observe_platform_now(),
         });
     eval.command_loop_mut()
         .keyboard
@@ -32777,6 +33211,7 @@ fn file_drop_targets_dropped_split_window_and_on_deleted_frame_is_ignored() {
             x: 10.0,
             y: 10.0,
             target_frame_id: dead_frame_id.0,
+            time: observe_platform_now(),
         });
     eval.command_loop_mut()
         .keyboard
@@ -32828,57 +33263,6 @@ fn neomacs_drag_n_drop_handles_frame_posn_target_without_error() {
     let parts = neovm_value::value::list_to_vec(&result).expect("list");
     assert_eq!(parts[0].as_utf8_str(), Some(expected_truename.as_str()));
     assert_eq!(parts[1], Value::T);
-}
-
-/// The results are from text dropped by another program on GNU Emacs 31.2.
-#[test]
-fn dropped_text_is_inserted_where_it_was_dropped() {
-    crate::test_utils::init_test_tracing();
-    let mut eval = boot_neo_win_context_for_file_drop();
-    let result = eval
-        .eval_str(
-            r#"(let ((drop (lambda (window position)
-                            (neomacs-drag-n-drop
-                             (list 'drag-n-drop
-                                   (list window (or position 'mode-line) '(0 . 0) 0
-                                         nil position)
-                                   "héllo"))
-                            (list (buffer-string) (point) (car kill-ring))))
-                     (window (selected-window)))
-                 (switch-to-buffer (get-buffer-create "dropped"))
-                 (insert "one two")
-                 (goto-char 1)
-                 (list (funcall drop window 5)
-                       (progn (goto-char 1) (funcall drop window nil))
-                       (progn (setq buffer-read-only t) (funcall drop window 9))
-                       (progn (setq buffer-read-only nil)
-                              (funcall drop (minibuffer-window) 1))))"#,
-        )
-        .expect("drop text");
-    assert_eq!(
-        crate::emacs_core::print::print_value(&result),
-        r#"(("one héllotwo" 10 nil) ("hélloone héllotwo" 6 nil) ("hélloone héllotwo" 9 "héllo") ("hélloonehéllo héllotwo" 14 "héllo"))"#
-    );
-}
-
-#[test]
-fn a_text_drop_is_an_event_with_a_string() {
-    crate::test_utils::init_test_tracing();
-    let mut eval = crate::test_utils::runtime_startup_context();
-    let frame = eval.frame_manager().selected_frame().unwrap().id.0;
-    eval.command_loop_mut()
-        .keyboard
-        .pending_input_events
-        .push_back(crate::emacs_core::eval::keyboard::InputEvent::TextDrop {
-            text: "two\nlines".to_string(),
-            x: 24.0,
-            y: 36.0,
-            target_frame_id: frame,
-        });
-    let (keys, _) = eval.read_key_sequence().unwrap();
-    let event = neovm_value::value::list_to_vec(&keys[0]).unwrap();
-    assert_eq!(event[0], Value::symbol("drag-n-drop"));
-    assert_eq!(event[2].as_utf8_str(), Some("two\nlines"));
 }
 
 #[test]

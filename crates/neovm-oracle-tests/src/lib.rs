@@ -70,6 +70,7 @@ mod clear_string_semantics;
 mod closure;
 mod coding;
 mod combine_and_quote_strings_semantics;
+mod command_key_records;
 mod command_loop_keyboard_semantics;
 mod command_modes;
 mod commandp_functionp_advanced;
@@ -300,6 +301,10 @@ mod macos_locale_environment;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_process_attributes;
 #[cfg(target_os = "macos")]
+mod macos_select_font;
+#[cfg(target_os = "macos")]
+mod macos_services;
+#[cfg(target_os = "macos")]
 mod macos_startup_surface;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_system_sleep;
@@ -340,6 +345,7 @@ mod misc_core_strict_edge_semantics;
 mod misc_fill_strict_edge_semantics;
 mod missing_subrs_batch_semantics;
 mod modify_syntax_entry;
+mod mouse_area_keys;
 mod move_to_column_advanced;
 mod move_to_column_patterns;
 mod multibyte_string_comprehensive;
@@ -516,6 +522,7 @@ mod warning_macro_semantics;
 mod when;
 mod when_unless_comprehensive;
 mod where_is_nil_parity;
+mod where_is_order;
 mod r#while;
 mod window_calls_into_lisp;
 mod window_live_geometry;

@@ -28,7 +28,6 @@ use neomacs_display_protocol::types::FaceId;
 use neomacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use neomacs_display_protocol::{ContentTransitionIntent, TransitionDirection};
 use neovm_core::emacs_core::eval::DisplayHost;
-use neovm_core::emacs_core::eval::mouse_scroll_bar::VerticalScrollBarMetrics;
 use neovm_core::window::PresentedWindowRegions;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -37,6 +36,43 @@ pub(crate) struct WindowFrameMetadata {
     pub(crate) buffer_name: String,
     pub(crate) buffer_file_name: String,
     pub(crate) modified: bool,
+}
+
+/// Where the windows of a frame's main window tree end.
+///
+/// Which window has no neighbour is a question about this area
+/// (`WINDOW_RIGHTMOST_P`, `WINDOW_BOTTOMMOST_P` in GNU's src/window.h), not
+/// about the frame: an internal border lies between the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MainAreaEdges {
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+impl MainAreaEdges {
+    pub(crate) fn of(bounds: &neovm_core::window::Rect) -> Self {
+        Self {
+            right: bounds.x + bounds.width,
+            bottom: bounds.y + bounds.height,
+        }
+    }
+
+    /// The edges of the area that `windows` tile.
+    pub(crate) fn covering<'a>(windows: impl IntoIterator<Item = &'a WindowParams>) -> Self {
+        windows
+            .into_iter()
+            .filter(|window| !window.is_minibuffer())
+            .fold(
+                Self {
+                    right: 0.0,
+                    bottom: 0.0,
+                },
+                |edges, window| Self {
+                    right: edges.right.max(window.bounds.x + window.bounds.width),
+                    bottom: edges.bottom.max(window.bounds.y + window.bounds.height),
+                },
+            )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +99,7 @@ impl WindowFrameGeometry {
 pub(crate) struct WindowFrameGeometryRequest<'a> {
     params: &'a WindowParams,
     frame_params: &'a FrameParams,
-    main_area_bottom: f32,
+    main_area: MainAreaEdges,
     divider_corner: DividerCornerPolicy,
 }
 
@@ -245,6 +281,14 @@ impl FrameOutputOwner {
     ) -> Option<f32> {
         self.builder
             .mini_measurement_height_px(window_id, fallback_row_height)
+    }
+
+    /// The rows built so far for one window, by output row.
+    pub(crate) fn window_rows(
+        &self,
+        window_id: i64,
+    ) -> Option<&[neomacs_display_protocol::glyph_matrix::MatrixRow]> {
+        self.builder.window_rows(window_id)
     }
 
     pub(crate) fn latest_window_info(&self, window_id: i64) -> Option<WindowInfo> {
@@ -577,13 +621,13 @@ impl<'a> WindowFrameGeometryRequest<'a> {
     pub(crate) fn new(
         params: &'a WindowParams,
         frame_params: &'a FrameParams,
-        main_area_bottom: f32,
+        main_area: MainAreaEdges,
         divider_corner: DividerCornerPolicy,
     ) -> Self {
         Self {
             params,
             frame_params,
-            main_area_bottom,
+            main_area,
             divider_corner,
         }
     }
@@ -591,10 +635,9 @@ impl<'a> WindowFrameGeometryRequest<'a> {
     pub(crate) fn resolve(self) -> WindowFrameGeometry {
         let right_edge = self.params.bounds.x + self.params.bounds.width;
         let bottom_edge = self.params.bounds.y + self.params.bounds.height;
-        let is_rightmost =
-            right_edge >= self.frame_params.width - self.frame_params.internal_border_width - 1.0;
+        let is_rightmost = right_edge >= self.main_area.right - 1.0;
         let is_bottommost =
-            self.params.is_minibuffer() || bottom_edge >= self.main_area_bottom - 1.0;
+            self.params.is_minibuffer() || bottom_edge >= self.main_area.bottom - 1.0;
         let reserve_terminal_right_border_col = !self.frame_params.window_system
             && self.frame_params.right_divider_width == 0
             && !is_rightmost
@@ -1105,6 +1148,15 @@ impl<'a> WindowDividerRectsRenderRequest<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowScrollBarMetrics {
+    pub(crate) position: i64,
+    pub(crate) portion: i64,
+    pub(crate) whole: i64,
+    pub(crate) thumb_start: f32,
+    pub(crate) thumb_size: f32,
+}
+
 pub(crate) struct WindowScrollBarsRenderRequest<'a> {
     params: &'a WindowParams,
     info: &'a WindowInfo,
@@ -1136,7 +1188,7 @@ impl<'a> WindowScrollBarsRenderRequest<'a> {
             if let Some(track) = track {
                 let accessible_start = self.params.accessible_start_charpos().get();
                 let accessible_end = self.params.accessible_end_charpos().get();
-                let metrics = VerticalScrollBarMetrics::new(
+                let metrics = WindowScrollBarMetrics::vertical(
                     self.info.window_start,
                     self.info.window_end,
                     accessible_start,
@@ -1201,6 +1253,44 @@ impl<'a> WindowScrollBarsRenderRequest<'a> {
                 track_color,
                 thumb_color,
             });
+        }
+    }
+}
+
+impl WindowScrollBarMetrics {
+    /// Mirrors GNU `set_vertical_scroll_bar` (xdisp.c): whole = ZV - BEGV,
+    /// start = window_start - BEGV, end = Z - window_end_pos - BEGV.
+    pub(crate) fn vertical(
+        window_start: i64,
+        window_end: i64,
+        buffer_begv: i64,
+        buffer_size: i64,
+        track_height: f32,
+    ) -> Self {
+        let whole = (buffer_size - buffer_begv).max(1);
+        let position = (window_start - 1 - buffer_begv).max(0);
+        let end = if window_end > 0 {
+            (window_end - 1 - buffer_begv).max(position)
+        } else {
+            position
+        };
+        let portion = (end - position).max(1);
+        let effective_whole = whole.max(portion);
+
+        let thumb_start = (position as f32 / effective_whole as f32) * track_height;
+        let thumb_size = (portion as f32 / effective_whole as f32) * track_height;
+        let min_thumb = 20.0f32.min(track_height * 0.2);
+        let thumb_size = thumb_size.max(min_thumb).min(track_height);
+        let thumb_start = thumb_start
+            .max(0.0)
+            .min((track_height - thumb_size).max(0.0));
+
+        Self {
+            position,
+            portion,
+            whole: effective_whole,
+            thumb_start,
+            thumb_size,
         }
     }
 }

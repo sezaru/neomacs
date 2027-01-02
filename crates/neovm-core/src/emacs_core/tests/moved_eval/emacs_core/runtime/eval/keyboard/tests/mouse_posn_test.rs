@@ -10,6 +10,7 @@ use crate::window::{
     DisplayFrameManagerExt, DisplayPointRole, DisplayPointSnapshot, FrameId,
     PresentedBodyRowSnapshot, PresentedWindowRegions, WindowDisplaySnapshot,
 };
+use neomacs_display_protocol::frame_time::observe_platform_now;
 use neomacs_display_protocol::{
     DisplayWindowId, FrameRect, PresentationId, PresentedHitIndex, PresentedHitQuery,
     PresentedHitRegion, PresentedRegionKind, PresentedTextPosition, Rect,
@@ -144,7 +145,8 @@ impl Shown {
     /// `POS-OR-AREA (X . Y) OBJECT POS IMAGE-TYPE (DX . DY) (WIDTH . HEIGHT)`.
     fn click(&mut self, at: (i64, i64)) -> String {
         let (x, y) = self.point_at(at);
-        let position = Context::make_mouse_position(x, y, self.frame.0, &self.eval);
+        let position =
+            Context::make_mouse_position(x, y, self.frame.0, observe_platform_now(), &self.eval);
         let mut parts = list_to_vec(&position).unwrap();
         if parts[7].is_cons() {
             parts[7] = parts[7].cons_car();
@@ -302,6 +304,7 @@ fn a_motion_beside_the_text_is_reported_for_each_column() {
                     y,
                     modifiers: Modifiers::none(),
                     target_frame_id: shown.frame.0,
+                    time: observe_platform_now(),
                 };
                 shown
                     .eval

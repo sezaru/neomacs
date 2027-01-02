@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use neovm_value::tagged::SymbolMode;
 use neovm_value::value::{Value, borrow_string_text_properties_table_for_value};
 
-use super::{Buffer, BufferManager, CharPos0, CharRange};
+use super::{Buffer, CharPos0, CharRange};
 
 /// A half-open character range selected by GNU's automatic-composition rule
 /// table.
@@ -159,6 +159,41 @@ impl StringCompositionWalk {
 /// The functions are installed once by `emacs_core::composite`; they read the
 /// live Lisp rule table and stay above the substrate.  Plain fn pointers keep
 /// the call sites static and one indirection deep.
+/// How control characters (`0x00..=0x1f` excluding TAB/LF, and `0x7f`)
+/// contribute display columns inside GNU `CHARACTER_WIDTH` (`src/buffer.h:1715`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlCharWidth {
+    /// `ctl-arrow` is non-nil (`^A`, 2 columns).
+    Caret,
+    /// `ctl-arrow` is nil (`\001`, 4 columns).
+    Octal,
+}
+
+impl ControlCharWidth {
+    #[inline]
+    pub const fn columns(self) -> i64 {
+        match self {
+            Self::Caret => 2,
+            Self::Octal => 4,
+        }
+    }
+}
+
+/// Live character-width settings read by GNU `CHARACTER_WIDTH`
+/// (`src/buffer.h:1708-1716`) when registering a composition.
+#[derive(Clone, Copy, Debug)]
+pub struct CompositionWidthEnv {
+    pub char_width_table: Option<Value>,
+    pub control_char_width: ControlCharWidth,
+}
+
+/// Measured column width and covered character count of a composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompositionMetrics {
+    pub width: i64,
+    pub char_len: i64,
+}
+
 #[doc(hidden)]
 pub struct CompositionSeams {
     pub(crate) spans: fn(&Buffer, Value, &str, usize, SymbolMode) -> Vec<AutomaticCompositionSpan>,
@@ -168,8 +203,8 @@ pub struct CompositionSeams {
     /// Width and character length of the composition whose property value is
     /// PROP at 1-based position CHARPOS1 (GNU `get_composition_id`); the
     /// caller resolves the property itself.
-    pub(crate) width: fn(Value, &BufferManager, i64) -> Option<(i64, i64)>,
     pub(crate) string_compositions: fn(Value, usize, usize) -> Vec<StringComposition>,
+    pub(crate) width: fn(Value, &Buffer, i64, CompositionWidthEnv) -> Option<CompositionMetrics>,
 }
 
 impl CompositionSeams {
@@ -206,10 +241,11 @@ impl CompositionSeams {
     pub(crate) fn width_of(
         &self,
         prop: Value,
-        buffers: &BufferManager,
+        buffer: &Buffer,
         charpos1: i64,
-    ) -> Option<(i64, i64)> {
-        (self.width)(prop, buffers, charpos1)
+        env: CompositionWidthEnv,
+    ) -> Option<CompositionMetrics> {
+        (self.width)(prop, buffer, charpos1, env)
     }
 }
 
@@ -232,7 +268,7 @@ impl CompositionSeams {
         spans: fn(&Buffer, Value, &str, usize, SymbolMode) -> Vec<AutomaticCompositionSpan>,
         ascii_no_rules: fn(Value, SymbolMode) -> bool,
         composition_symbol: fn() -> Value,
-        width: fn(Value, &BufferManager, i64) -> Option<(i64, i64)>,
+        width: fn(Value, &Buffer, i64, CompositionWidthEnv) -> Option<CompositionMetrics>,
         string_compositions: fn(Value, usize, usize) -> Vec<StringComposition>,
     ) -> Self {
         Self {

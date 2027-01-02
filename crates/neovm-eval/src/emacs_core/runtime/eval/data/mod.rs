@@ -20,6 +20,7 @@ pub mod frame_backdrop_blur;
 pub mod layout_input;
 pub mod minibuffer;
 pub mod minibuffer_entry;
+pub mod mouse_clicks;
 pub mod point_rows;
 pub mod posn_object_extent;
 pub mod process_spawn;
@@ -27,6 +28,7 @@ pub mod process_state;
 pub mod process_tls;
 pub mod redisplay;
 pub mod register;
+pub mod shown_rows;
 pub mod terminal_state;
 pub mod textprop_entries;
 #[cfg(not(feature = "test-support"))]

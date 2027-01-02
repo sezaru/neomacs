@@ -300,6 +300,7 @@ fn emacs_sxhash_obj(value: &Value, depth: usize, symbol_mode: SymbolMode) -> Opt
             | VecLikeType::Record
             | VecLikeType::TsNode
             | VecLikeType::FontSpec
+            | VecLikeType::FontEntity
             | VecLikeType::CharTable
             | VecLikeType::SubCharTable => {
                 emacs_sxhash_structural_pseudovector(value, depth, symbol_mode)
@@ -325,6 +326,7 @@ fn emacs_sxhash_obj(value: &Value, depth: usize, symbol_mode: SymbolMode) -> Opt
             | VecLikeType::Obarray
             | VecLikeType::Terminal
             | VecLikeType::WindowConfiguration
+            | VecLikeType::TsParser
             | VecLikeType::TsCompiledQuery
             | VecLikeType::Subr
             | VecLikeType::Xwidget
@@ -521,15 +523,19 @@ fn hash_value_for_equal(
         }
         ValueKind::Veclike(VecLikeType::Vector)
         | ValueKind::Veclike(VecLikeType::Record)
-        | ValueKind::Veclike(VecLikeType::FontSpec) => {
+        | ValueKind::Veclike(VecLikeType::FontSpec)
+        | ValueKind::Veclike(VecLikeType::FontEntity) => {
             8_u8.hash(hasher);
             // Records aren't `is_vector()`, so as_vector_data() returns None for
             // them -- fall back to as_record_data() (mirrors GNU sxhash hashing a
             // record's slots like a vector). Previously this unwrap() panicked on
-            // any record / cl-defstruct, aborting the whole process.
+            // any record / cl-defstruct, aborting the whole process. Opaque
+            // font-specs and font-entities hash by their private slots.
             let items = value
                 .as_vector_data()
                 .or_else(|| value.as_record_data())
+                .or_else(|| value.as_font_spec_data())
+                .or_else(|| value.as_font_entity_slots())
                 .unwrap()
                 .clone();
             items.len().hash(hasher);

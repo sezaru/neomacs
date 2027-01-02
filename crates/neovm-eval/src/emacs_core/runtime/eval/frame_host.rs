@@ -138,9 +138,12 @@ pub(crate) fn perform_frame_host(
             host.set_gui_frame_pointer_visible(FrameId(frame), visible)
         }
         FrameHostRequest::RingBell { frame, style } => host.ring_gui_bell(FrameId(frame), style),
-        FrameHostRequest::Fullscreen { frame, fullscreen } => {
-            host.set_gui_frame_fullscreen(FrameId(frame), fullscreen_from_mode(fullscreen))
-        }
+        FrameHostRequest::SetNsSettings(snapshot) => host.set_ns_settings(snapshot),
+        FrameHostRequest::Fullscreen {
+            frame,
+            fullscreen,
+            style,
+        } => host.set_gui_frame_fullscreen(FrameId(frame), fullscreen_from_mode(fullscreen), style),
         FrameHostRequest::Visibility { frame, visibility } => {
             host.set_gui_frame_visibility(FrameId(frame), visibility_from_mode(visibility))
         }
@@ -202,7 +205,11 @@ pub(crate) fn perform_frame_host(
             } else {
                 neovm_value::heap_types::LispString::from_unibyte(title)
             };
-            host.set_gui_frame_title(FrameId(frame), title)
+            host.set_gui_frame_title(
+                FrameId(frame),
+                title,
+                crate::emacs_core::eval::TitleBarFile::Unchanged,
+            )
         }
         FrameHostRequest::SetIcon { frame, icon } => host.set_gui_frame_icon(FrameId(frame), icon),
         FrameHostRequest::Realize(resize) => {
@@ -553,6 +560,7 @@ fn gui_frame_resize_with_claim(
         decorated: request.decorated,
         override_redirect: request.override_redirect,
         fullscreen: request.fullscreen.map(fullscreen_mode),
+        fullscreen_style: request.fullscreen_style,
         background: request
             .background
             .map(super::InitialFrameBackground::to_rgba_bytes),
@@ -593,6 +601,7 @@ fn gui_frame_request(resize: GuiFrameResize) -> super::GuiFrameHostRequest {
         decorated: resize.decorated,
         override_redirect: resize.override_redirect,
         fullscreen: resize.fullscreen.map(fullscreen_from_mode),
+        fullscreen_style: resize.fullscreen_style,
         background: resize
             .background
             .map(super::InitialFrameBackground::from_rgba_bytes),
@@ -622,6 +631,18 @@ pub enum FrameHostOutcome {
 }
 
 impl Context {
+    /// Send the current NS window variables with a monotonic publication
+    /// revision (`src/nsterm.m:8958`).
+    pub fn publish_ns_settings(&mut self) -> Result<(), Flow> {
+        use crate::platform_surface::{PlatformSurface, platform_surface};
+        if platform_surface() == PlatformSurface::Ns {
+            let snapshot =
+                neomacs_display_protocol::NsSettingsSnapshot::capture(self.ns_settings());
+            self.frame_host(FrameHostRequest::SetNsSettings(snapshot))?;
+        }
+        Ok(())
+    }
+
     /// Classify how this owner reaches the session's `DisplayHost` without
     /// borrowing `self` (`PARALLEL-IN-HOSTED-r6` §2.3).
     #[doc(hidden)]
@@ -1256,6 +1277,7 @@ mod tests {
             visibility: FrameVisibility::Visible,
             decorated: true,
             fullscreen: None,
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::InPlace,
             override_redirect: true,
             background: Some(super::super::InitialFrameBackground {
                 r: 0x28,

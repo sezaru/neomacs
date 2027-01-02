@@ -198,6 +198,17 @@ pub enum NsDockRequest {
 /// reason AppleScript gives (`src/nsfns.m:2435-2439, 2508`).
 pub const NS_APPLESCRIPT_ERROR: &str = "AppleScript error 1";
 
+/// Result of `ns-perform-service` (GNU `src/nsfns.m:2356-2380`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NsServiceResult {
+    /// No such service, or it does not take this text.
+    Unavailable,
+    /// The text the service sent back; empty when it sent back nothing.
+    Text(String),
+    /// The service sent back something other than text.
+    NoText,
+}
+
 /// Result of a script run by `ns-do-applescript` (GNU `src/nsfns.m:2384-2441`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NsAppleScriptValue {
@@ -208,4 +219,120 @@ pub enum NsAppleScriptValue {
     Number(i32),
     /// A result with no text form.
     Other,
+}
+
+/// Emacs face weight carried to the macOS font panel (`x-select-font`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NsFontWeight {
+    Thin,
+    UltraLight,
+    Light,
+    SemiLight,
+    #[default]
+    Normal,
+    Medium,
+    SemiBold,
+    Bold,
+    ExtraBold,
+    Black,
+    UltraHeavy,
+}
+
+impl NsFontWeight {
+    /// Weight on AppKit `NSFontManager`'s 0..=15 scale (`5` = regular, `9` = bold).
+    #[must_use]
+    pub const fn appkit_manager_weight(self) -> isize {
+        match self {
+            Self::Thin => 1,
+            Self::UltraLight => 2,
+            Self::Light => 3,
+            Self::SemiLight => 4,
+            Self::Normal => 5,
+            Self::Medium => 6,
+            Self::SemiBold => 8,
+            Self::Bold => 9,
+            Self::ExtraBold => 10,
+            Self::Black => 11,
+            Self::UltraHeavy => 12,
+        }
+    }
+}
+
+/// Emacs face slant carried to the macOS font panel (`x-select-font`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NsFontSlant {
+    #[default]
+    Normal,
+    Italic,
+    Oblique,
+    ReverseItalic,
+    ReverseOblique,
+}
+
+impl NsFontSlant {
+    #[must_use]
+    pub const fn is_slanted(self) -> bool {
+        !matches!(self, Self::Normal)
+    }
+}
+
+/// Emacs face width carried to the macOS font panel (`x-select-font`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NsFontWidth {
+    UltraCondensed,
+    ExtraCondensed,
+    Condensed,
+    SemiCondensed,
+    #[default]
+    Normal,
+    SemiExpanded,
+    Expanded,
+    ExtraExpanded,
+    UltraExpanded,
+}
+
+impl NsFontWidth {
+    #[must_use]
+    pub const fn is_condensed(self) -> bool {
+        matches!(
+            self,
+            Self::UltraCondensed | Self::ExtraCondensed | Self::Condensed | Self::SemiCondensed
+        )
+    }
+
+    #[must_use]
+    pub const fn is_expanded(self) -> bool {
+        matches!(
+            self,
+            Self::SemiExpanded | Self::Expanded | Self::ExtraExpanded | Self::UltraExpanded
+        )
+    }
+}
+
+/// The font that `x-select-font` shows first, preserving full weight, slant,
+/// and width so confirming the panel without changes keeps the frame's style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NsFontRequest {
+    pub family: String,
+    /// Size in points.
+    pub size: f64,
+    pub weight: NsFontWeight,
+    pub slant: NsFontSlant,
+    pub width: NsFontWidth,
+}
+
+/// A font selected in the macOS font panel, as AppKit describes it. The traits
+/// with a number run from -1 to 1, with 0 for a regular font.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NsFontChoice {
+    pub family: Option<String>,
+    /// Size in points.
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub condensed: bool,
+    pub expanded: bool,
+    pub weight: Option<f32>,
+    pub slant: Option<f32>,
+    pub width: Option<f32>,
 }

@@ -1180,6 +1180,7 @@ fn unreadable_object(value: Value) -> bool {
             | VecLikeType::Obarray
             | VecLikeType::Terminal
             | VecLikeType::WindowConfiguration
+            | VecLikeType::TsParser
             | VecLikeType::TsNode
             | VecLikeType::TsCompiledQuery
             | VecLikeType::Subr
@@ -1192,6 +1193,7 @@ fn unreadable_object(value: Value) -> bool {
             | VecLikeType::Sqlite
             | VecLikeType::Font
             | VecLikeType::FontSpec
+            | VecLikeType::FontEntity
             | VecLikeType::Timer
             | VecLikeType::SurfaceHandle
             | VecLikeType::VideoHandle => true,
@@ -1532,6 +1534,7 @@ fn is_print_circle_candidate(value: &Value, print_gensym: bool) -> bool {
         // repeated obarray is never labelled; font objects are candidates.
         ValueKind::Veclike(VecLikeType::Font) => true,
         ValueKind::Veclike(VecLikeType::FontSpec) => true,
+        ValueKind::Veclike(VecLikeType::FontEntity) => true,
         ValueKind::Veclike(VecLikeType::CharTable) => true,
         ValueKind::Veclike(VecLikeType::SubCharTable) => true,
         ValueKind::Veclike(VecLikeType::Lambda) => true,
@@ -1574,7 +1577,8 @@ fn object_identity_key(value: &Value) -> Option<u64> {
         | ValueKind::Veclike(VecLikeType::Macro)
         | ValueKind::Veclike(VecLikeType::ByteCode)
         | ValueKind::Veclike(VecLikeType::Font)
-        | ValueKind::Veclike(VecLikeType::FontSpec) => Some(value.bits() as u64),
+        | ValueKind::Veclike(VecLikeType::FontSpec)
+        | ValueKind::Veclike(VecLikeType::FontEntity) => Some(value.bits() as u64),
         ValueKind::Symbol(id) => {
             // Use a distinct namespace to avoid collisions with heap pointer keys.
             // Set the high bit to separate from pointer keys.
@@ -1808,6 +1812,12 @@ fn print_preprocess(
                     stack.push(*item);
                 }
             }
+            ValueKind::Veclike(VecLikeType::FontEntity) => {
+                let items = obj.as_font_entity_slots().unwrap().clone();
+                for item in items.iter().rev() {
+                    stack.push(*item);
+                }
+            }
             ValueKind::Veclike(VecLikeType::CharTable) => {
                 if let Some(slots) = char_table_external_slots(&obj) {
                     stack.extend(slots.into_iter().rev());
@@ -1945,6 +1955,12 @@ fn print_preprocess_external_with_t_removal(
             }
             ValueKind::Veclike(VecLikeType::FontSpec) => {
                 let items = obj.as_font_spec_data().unwrap().clone();
+                for item in items.iter().rev() {
+                    stack.push(*item);
+                }
+            }
+            ValueKind::Veclike(VecLikeType::FontEntity) => {
+                let items = obj.as_font_entity_slots().unwrap().clone();
                 for item in items.iter().rev() {
                     stack.push(*item);
                 }
@@ -2270,7 +2286,8 @@ pub(crate) fn default_cycle_candidate_key(value: &Value) -> Option<u64> {
             | VecLikeType::Macro
             | VecLikeType::ByteCode
             | VecLikeType::Font
-            | VecLikeType::FontSpec,
+            | VecLikeType::FontSpec
+            | VecLikeType::FontEntity,
         ) => Some(value.bits() as u64),
         ValueKind::Veclike(VecLikeType::Vector) => value
             .as_vector_data()
@@ -2937,6 +2954,23 @@ fn write_value_stateful_inner(
             let wid = value.as_window_id().unwrap();
             write!(out, "#<window {}>", wid).unwrap();
         }
+        ValueKind::Veclike(VecLikeType::TsParser) => {
+            // GNU `print_vectorlike_unreadable` (`src/print.c:2053-2061`):
+            // `#<treesit-parser for LANG>`.
+            out.push_str("#<treesit-parser for ");
+            if let Some(lang) = value
+                .as_treesit_parser_data()
+                .and_then(|slots| slots.get(neovm_text::emacs_core::treesit::PARSER_SLOT_LANGUAGE))
+                .and_then(|sym| sym.as_bare_symbol_id())
+            {
+                let visible_name = neovm_value::intern::resolve_lisp_visible_symbol_name(lang);
+                out.extend_from_slice(&princ_string_bytes(
+                    visible_name.text(),
+                    state.options.princ_string_output(),
+                ));
+            }
+            out.push('>');
+        }
         ValueKind::Veclike(VecLikeType::TsNode) => match &state.context {
             PrinterContext::Evaluator(ctx) => {
                 out.push_str(&super::builtins::printed_node(ctx, *value));
@@ -3085,6 +3119,29 @@ fn write_value_stateful_inner(
                 let count = value.as_font_spec_data().map_or(0, |s| s.len());
                 for idx in 0..count {
                     let item = value.as_font_spec_data().unwrap().at(idx);
+                    out.push(' ');
+                    write_value_stateful(&item, out, state);
+                    if state.failure.is_some() {
+                        break;
+                    }
+                }
+                out.push('>');
+            });
+        }
+        ValueKind::Veclike(VecLikeType::FontEntity) => {
+            // GNU `print_vectorlike_unreadable` (`src/print.c:1940-1958`):
+            // `#<font-entity slot0 ... slot11>`, deliberately omitting
+            // `FONT_EXTRA_INDEX` (12) and `FONT_OBJLIST_INDEX` (13).
+            with_default_cycle_guard(value, out, state, |out, state| {
+                let mut depth_guard = PrintDepthGuard::enter(state);
+                let state = depth_guard.state();
+                out.push_str("#<font-entity");
+                let count = value.as_font_entity_slots().map_or(0, |s| {
+                    s.len()
+                        .min(neovm_value::display_vocab::FontEntitySlot::PRINT_COUNT)
+                });
+                for idx in 0..count {
+                    let item = value.as_font_entity_slots().unwrap().at(idx);
                     out.push(' ');
                     write_value_stateful(&item, out, state);
                     if state.failure.is_some() {
@@ -3375,6 +3432,7 @@ impl<'value> LiteralSlots<'value> {
                 | VecLikeType::Obarray
                 | VecLikeType::Terminal
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::Subr
@@ -3387,6 +3445,7 @@ impl<'value> LiteralSlots<'value> {
                 | VecLikeType::Sqlite
                 | VecLikeType::Font
                 | VecLikeType::FontSpec
+                | VecLikeType::FontEntity
                 | VecLikeType::Timer
                 | VecLikeType::SurfaceHandle
                 | VecLikeType::VideoHandle => return None,

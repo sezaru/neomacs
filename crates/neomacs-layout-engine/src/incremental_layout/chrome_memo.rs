@@ -56,7 +56,7 @@ use neovm_core::emacs_core::display_spec::{
 };
 use neovm_core::emacs_core::image_catalog::ImageScaleEnvironment;
 use neovm_core::emacs_core::value::{Value, ValueKind, VecLikeType, eq_value};
-use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
+use neovm_core::emacs_core::xdisp::{ModeLineDisplayOutput, ModeLineSourceMapping};
 use neovm_core::window::DisplayRowSnapshot;
 
 use crate::display_row::builder::DisplayTabPolicy;
@@ -236,6 +236,7 @@ struct ChromeSpanShape {
     output_start: usize,
     output_end: usize,
     source_start: usize,
+    mapping: ModeLineSourceMapping,
     source_index: u32,
 }
 
@@ -272,35 +273,31 @@ impl ChromeRowFingerprint {
                 )
             }
             ChromeSourceProjectionMode::Off => {
-                let keys = MemoKeyScope::for_formatted(formatted);
-                let mut sources: Vec<CapturedMemoKey<'_>> = Vec::new();
+                let mut sources: Vec<Value> = Vec::new();
                 let spans = formatted
                     .source_spans()
                     .iter()
                     .map(|span| {
-                        let source = keys.capture(span.source());
-                        let source_index = match sources
-                            .iter()
-                            .position(|seen| eq_value(&seen.original(), &source.original()))
-                        {
-                            Some(index) => index,
-                            None => {
-                                sources.push(source);
-                                sources.len() - 1
-                            }
-                        };
+                        let source = span.source();
+                        let source_index =
+                            match sources.iter().position(|seen| eq_value(seen, &source)) {
+                                Some(index) => index,
+                                None => {
+                                    sources.push(source);
+                                    sources.len() - 1
+                                }
+                            };
                         ChromeSpanShape {
                             output_start: span.output_start(),
                             output_end: span.output_end(),
                             source_start: span.source_start(),
+                            mapping: span.mapping(),
                             source_index: u32::try_from(source_index).unwrap_or(u32::MAX),
                         }
                     })
                     .collect();
                 // Whether a span's source IS the root string decides its string id.
-                let root_index = sources
-                    .iter()
-                    .position(|source| eq_value(&source.original(), &root));
+                let root_index = sources.iter().position(|source| eq_value(source, &root));
                 (spans, root_index, None)
             }
         };

@@ -408,3 +408,291 @@ fn pinch_gesture_preserves_state_across_pointer_leave_and_resets_on_focus_loss()
     assert_eq!(pinches[2].0, 0.0);
     assert!((pinches[2].1 - 1.20).abs() < 1e-12);
 }
+
+/// GNU's ButtonPress and ButtonRelease handlers never call
+/// `note_mouse_movement`: a click sends a press and a release, and only the
+/// pointer's own motion sends a movement.  A movement made up between the two
+/// is read by whatever tracks the mouse from the press on, and evil takes any
+/// such movement for a drag (issue 1625).
+#[test]
+fn a_click_sends_its_press_and_release_and_no_pointer_motion() {
+    use crate::thread_comm::{InputEvent, PointerAction, ThreadComms};
+    use std::sync::{Arc, Mutex};
+    use winit::{
+        dpi::PhysicalPosition,
+        event::{ElementState, MouseButton, PointerSource, WindowEvent},
+        window::WindowId,
+    };
+
+    #[derive(Debug, PartialEq)]
+    enum Sent {
+        Motion(f32, f32),
+        Button { pressed: bool, x: f32, y: f32 },
+    }
+
+    let comms = ThreadComms::new();
+    let (emacs, render) = comms.split();
+    let mut app = RenderApp::new(
+        render,
+        800,
+        600,
+        "test".to_string(),
+        Arc::new(crate::render_thread::ImageRenderState::default()),
+        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
+        true,
+        #[cfg(feature = "neo-term")]
+        crate::terminal::new_shared_terminals(),
+    );
+    let window_id = WindowId::from_raw(11);
+    app.frame_windows.primary_winit_id = Some(window_id);
+
+    app.dispatch_pointer_window_event(
+        window_id,
+        WindowEvent::PointerMoved {
+            device_id: None,
+            position: PhysicalPosition::new(200.0, 240.0),
+            primary: true,
+            source: PointerSource::Mouse,
+            timestamp: None,
+        },
+    )
+    .expect("PointerMoved is handled");
+    // The press lands two pixels from the last motion, as when the window
+    // system merged the motion into the button event.
+    for state in [ElementState::Pressed, ElementState::Released] {
+        app.dispatch_pointer_window_event(
+            window_id,
+            WindowEvent::PointerButton {
+                device_id: None,
+                state,
+                position: PhysicalPosition::new(202.0, 240.0),
+                primary: true,
+                button: MouseButton::Left.into(),
+                is_macos_activation_click: false,
+                timestamp: None,
+            },
+        )
+        .expect("PointerButton is handled");
+    }
+
+    let mut sent = Vec::new();
+    while let Ok(event) = emacs.input_rx.try_recv() {
+        let inner = match event {
+            InputEvent::Tracked { event, .. } => *event,
+            other => other,
+        };
+        let inner = match inner {
+            InputEvent::Observed { event, .. } => *event,
+            other => other,
+        };
+        if let InputEvent::PositionedPointer(pointer) = inner {
+            let (x, y) = (pointer.position.x, pointer.position.y);
+            match pointer.action {
+                PointerAction::Move { .. } => sent.push(Sent::Motion(x, y)),
+                PointerAction::Button { pressed, .. } => sent.push(Sent::Button { pressed, x, y }),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        sent,
+        [
+            Sent::Motion(200.0, 240.0),
+            Sent::Button {
+                pressed: true,
+                x: 202.0,
+                y: 240.0
+            },
+            Sent::Button {
+                pressed: false,
+                x: 202.0,
+                y: 240.0
+            },
+        ]
+    );
+}
+
+/// GNU's view answers `acceptsFirstMouse:` with `ns-click-through`
+/// (`src/nsterm.m:7183`): with nil, the click that brings a window forward
+/// reaches the frame neither as a press nor as a release, and the next click
+/// reaches it as usual.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_activating_click_reaches_the_frame_only_with_ns_click_through() {
+    use crate::thread_comm::{InputEvent, PointerAction, ThreadComms};
+    use std::sync::{Arc, Mutex};
+    use winit::{
+        dpi::PhysicalPosition,
+        event::{ElementState, MouseButton, WindowEvent},
+        window::WindowId,
+    };
+
+    for (click_through, expected) in [
+        (true, vec![true, false, true, false]),
+        (false, vec![true, false]),
+    ] {
+        let comms = ThreadComms::new();
+        let (emacs, render) = comms.split();
+        let mut app = RenderApp::new(
+            render,
+            800,
+            600,
+            "test".to_string(),
+            Arc::new(crate::render_thread::ImageRenderState::default()),
+            Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
+            true,
+            #[cfg(feature = "neo-term")]
+            crate::terminal::new_shared_terminals(),
+        );
+        let window_id = WindowId::from_raw(11);
+        app.frame_windows.primary_winit_id = Some(window_id);
+        app.ns_settings.click_through = click_through;
+
+        for activating in [true, false] {
+            for state in [ElementState::Pressed, ElementState::Released] {
+                let event = WindowEvent::PointerButton {
+                    device_id: None,
+                    state,
+                    position: PhysicalPosition::new(202.0, 240.0),
+                    primary: true,
+                    button: MouseButton::Left.into(),
+                    is_macos_activation_click: activating,
+                    timestamp: None,
+                };
+                if !app.handle_pre_lifecycle_window_event(window_id, &event) {
+                    app.dispatch_pointer_window_event(window_id, event)
+                        .expect("PointerButton is handled");
+                }
+            }
+        }
+
+        let mut presses = Vec::new();
+        while let Ok(event) = emacs.input_rx.try_recv() {
+            let inner = match event {
+                InputEvent::Tracked { event, .. } => *event,
+                other => other,
+            };
+            let inner = match inner {
+                InputEvent::Observed { event, .. } => *event,
+                other => other,
+            };
+            if let InputEvent::PositionedPointer(pointer) = inner
+                && let PointerAction::Button { pressed, .. } = pointer.action
+            {
+                presses.push(pressed);
+            }
+        }
+        assert_eq!(presses, expected, "ns-click-through {click_through}");
+    }
+
+    // Chorded click regression: holding an ignored activating left click,
+    // pressing and releasing the right button, then releasing the left button
+    // must deliver only the right click and still swallow the left release.
+    let comms = ThreadComms::new();
+    let (emacs, render) = comms.split();
+    let mut app = RenderApp::new(
+        render,
+        800,
+        600,
+        "test".to_string(),
+        Arc::new(crate::render_thread::ImageRenderState::default()),
+        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
+        true,
+        #[cfg(feature = "neo-term")]
+        crate::terminal::new_shared_terminals(),
+    );
+    let window_id = WindowId::from_raw(12);
+    app.frame_windows.primary_winit_id = Some(window_id);
+    app.ns_settings.click_through = false;
+
+    for (button, state, activating) in [
+        (MouseButton::Left, ElementState::Pressed, true),
+        (MouseButton::Right, ElementState::Pressed, false),
+        (MouseButton::Right, ElementState::Released, false),
+        (MouseButton::Left, ElementState::Released, false),
+    ] {
+        let event = WindowEvent::PointerButton {
+            device_id: None,
+            state,
+            position: PhysicalPosition::new(202.0, 240.0),
+            primary: true,
+            button: button.into(),
+            is_macos_activation_click: activating,
+            timestamp: None,
+        };
+        if !app.handle_pre_lifecycle_window_event(window_id, &event) {
+            app.dispatch_pointer_window_event(window_id, event)
+                .expect("PointerButton is handled");
+        }
+    }
+
+    let mut observed = Vec::new();
+    while let Ok(event) = emacs.input_rx.try_recv() {
+        let inner = match event {
+            InputEvent::Tracked { event, .. } => *event,
+            other => other,
+        };
+        let inner = match inner {
+            InputEvent::Observed { event, .. } => *event,
+            other => other,
+        };
+        if let InputEvent::PositionedPointer(pointer) = inner
+            && let PointerAction::Button {
+                button, pressed, ..
+            } = pointer.action
+        {
+            observed.push((button, pressed));
+        }
+    }
+    assert_eq!(observed, vec![(3, true), (3, false)]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn older_ns_settings_revision_cannot_overwrite_newer_settings() {
+    use crate::thread_comm::ThreadComms;
+    use neomacs_display_protocol::{NsSettings, NsSettingsRevision, NsSettingsSnapshot};
+    use std::sync::{Arc, Mutex};
+
+    let comms = ThreadComms::new();
+    let (_emacs, render) = comms.split();
+    let mut app = RenderApp::new(
+        render,
+        800,
+        600,
+        "test".to_string(),
+        Arc::new(crate::render_thread::ImageRenderState::default()),
+        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
+        true,
+        #[cfg(feature = "neo-term")]
+        crate::terminal::new_shared_terminals(),
+    );
+
+    let older = NsSettingsSnapshot::capture(NsSettings {
+        click_through: true,
+        antialias_text: true,
+        auto_hide_menu_bar: false,
+        native_fullscreen: true,
+    });
+    let newer = NsSettingsSnapshot::capture(NsSettings {
+        click_through: false,
+        antialias_text: false,
+        auto_hide_menu_bar: true,
+        native_fullscreen: false,
+    });
+    assert!(older.revision.is_older_than(newer.revision));
+
+    // Newer parent frame arrives first, then deferred child frame retries with
+    // its older snapshot: the newer settings must stay in force.
+    app.adopt_ns_settings(newer);
+    app.adopt_ns_settings(older);
+    assert_eq!(app.ns_settings, newer.settings);
+    assert_eq!(app.ns_settings_revision, newer.revision);
+
+    // An unordered synthetic snapshot also cannot clobber an ordered one.
+    app.adopt_ns_settings(NsSettingsSnapshot {
+        revision: NsSettingsRevision::UNORDERED,
+        settings: older.settings,
+    });
+    assert_eq!(app.ns_settings, newer.settings);
+}

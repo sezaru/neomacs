@@ -1739,14 +1739,12 @@ pub(crate) fn buffer_may_collapse_newlines<B: LayoutBufferView + ?Sized>(buffer:
     false
 }
 
-/// Resolved replacing `display` property at a buffer byte position, shared by
-/// truncation skip (`overflow.rs`) and hscroll skip (`row_lifecycle.rs`).
+/// Resolved replacing `display` property at a buffer byte position, for
+/// the truncation skip (`overflow.rs`).
 #[derive(Clone, Debug)]
 pub(crate) struct DisplayReplacementSpan {
     pub(crate) end_byte: EmacsBytePos,
     pub(crate) breaks_row: bool,
-    pub(crate) string_text: Option<String>,
-    pub(crate) is_stretch: bool,
 }
 
 /// Resolve whether an active replacing `display` property/overlay covers
@@ -1803,16 +1801,12 @@ pub(crate) fn display_replacement_span_at<B: LayoutBufferView + ?Sized>(
             Some(DisplayReplacementSpan {
                 end_byte,
                 breaks_row,
-                string_text: Some(text),
-                is_stretch: false,
             })
         }
         crate::display_property::DisplayReplacementProperty::Stretch(_) => {
             Some(DisplayReplacementSpan {
                 end_byte,
                 breaks_row: false,
-                string_text: None,
-                is_stretch: true,
             })
         }
         crate::display_property::DisplayReplacementProperty::Media(_)
@@ -1821,8 +1815,6 @@ pub(crate) fn display_replacement_span_at<B: LayoutBufferView + ?Sized>(
             Some(DisplayReplacementSpan {
                 end_byte,
                 breaks_row: false,
-                string_text: None,
-                is_stretch: false,
             })
         }
     }
@@ -6320,6 +6312,47 @@ impl ResolvedFace {
 
     pub fn is_italic(&self) -> bool {
         self.font_slant.is_italic()
+    }
+
+    /// Derive GNU `realize_tty_face` + `turn_on_face` terminal cell attributes
+    /// through the shared protocol conversion.
+    pub(crate) fn terminal_attrs(
+        &self,
+    ) -> neomacs_display_protocol::terminal_attributes::CellAttrs {
+        use neomacs_display_protocol::terminal_attributes::{CellAttrs, TerminalFaceInput};
+        let weight_gnu_numeric =
+            neovm_core::face::FontWeight::from_css_weight(self.font_weight).gnu_numeric();
+        let slant_gnu_numeric = self.font_slant.gnu_numeric();
+        match self.color_state {
+            face_colors::FaceColorState::Realized(attributes) => {
+                let (foreground, background, inverse_video) = attributes.terminal_pixels();
+                CellAttrs::from_terminal_face(TerminalFaceInput {
+                    foreground,
+                    background,
+                    inverse_video,
+                    weight_gnu_numeric,
+                    slant_gnu_numeric,
+                    underline: self.underline_style,
+                    underline_color: self.terminal_underline_color,
+                    strikethrough: self.strike_through,
+                    suppress_bold_inverse_default_colors: false,
+                })
+            }
+            face_colors::FaceColorState::Seed => CellAttrs {
+                fg: (!self.use_default_foreground)
+                    .then_some(self.terminal_fg)
+                    .flatten(),
+                bg: (!self.use_default_background)
+                    .then_some(self.terminal_bg)
+                    .flatten(),
+                bold: CellAttrs::bold_for_gnu_weight(weight_gnu_numeric),
+                italic: CellAttrs::italic_for_gnu_slant(slant_gnu_numeric),
+                underline: self.underline_style,
+                underline_color: self.terminal_underline_color,
+                strikethrough: self.strike_through,
+                inverse: self.terminal_inverse_video,
+            },
+        }
     }
 
     pub(crate) fn font_selection(&self) -> crate::font::metrics::RealizedFaceFontSelection<'_> {

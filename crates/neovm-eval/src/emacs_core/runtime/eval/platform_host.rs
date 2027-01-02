@@ -20,7 +20,8 @@ use crate::host_effect::contracts::NsColorListEntry;
 #[cfg(target_os = "macos")]
 pub use crate::host_effect::platform_host::{
     NsAppleScriptValueRepr, NsAttentionUrgencyRepr, NsDockRequestRepr, NsFilePanelKindRepr,
-    NsFilePanelRequestRepr, NsHideActionRepr, NsPanelKindRepr,
+    NsFilePanelRequestRepr, NsFontChoiceRepr, NsFontRequestRepr, NsHideActionRepr, NsPanelKindRepr,
+    NsServiceResultRepr,
 };
 pub use crate::host_effect::platform_host::{PlatformHostReply, PlatformHostRequest};
 use neovm_value::error::{Flow, signal};
@@ -97,6 +98,19 @@ pub(crate) fn perform_platform_host(
             PlatformHostReply::AppKitVersion(host.ns_app_kit_version())
         }
         #[cfg(target_os = "macos")]
+        PlatformHostRequest::NsSelectFont(font) => {
+            match host.ns_select_font(neomacs_display_protocol::NsFontRequest {
+                family: font.family,
+                size: f64::from_bits(font.size_bits),
+                weight: font.weight,
+                slant: font.slant,
+                width: font.width,
+            }) {
+                Ok(font) => PlatformHostReply::SelectedFont(font.map(ns_font_choice_repr)),
+                Err(message) => PlatformHostReply::HostError(message),
+            }
+        }
+        #[cfg(target_os = "macos")]
         PlatformHostRequest::NsDock(request) => {
             host.ns_dock(ns_dock_request_from_repr(request));
             PlatformHostReply::Done
@@ -105,6 +119,18 @@ pub(crate) fn perform_platform_host(
         PlatformHostRequest::NsRunAppleScript { source } => {
             match host.ns_run_applescript(&source) {
                 Ok(value) => PlatformHostReply::AppleScript(ns_applescript_value_repr(value)),
+                Err(message) => PlatformHostReply::HostError(message),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        PlatformHostRequest::NsPerformService { service, text } => {
+            use neomacs_display_protocol::NsServiceResult;
+            match host.ns_perform_service(&service, text.as_deref()) {
+                Ok(result) => PlatformHostReply::Service(match result {
+                    NsServiceResult::Unavailable => NsServiceResultRepr::Unavailable,
+                    NsServiceResult::Text(text) => NsServiceResultRepr::Text(text),
+                    NsServiceResult::NoText => NsServiceResultRepr::NoText,
+                }),
                 Err(message) => PlatformHostReply::HostError(message),
             }
         }
@@ -244,6 +270,36 @@ fn ns_panel_kind_from_repr(panel: NsPanelKindRepr) -> neomacs_display_protocol::
     match panel {
         NsPanelKindRepr::ColorPanel => NsPanelKind::ColorPanel,
         NsPanelKindRepr::CharacterPalette => NsPanelKind::CharacterPalette,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_font_choice_repr(font: neomacs_display_protocol::NsFontChoice) -> NsFontChoiceRepr {
+    NsFontChoiceRepr {
+        family: font.family,
+        size_bits: font.size.to_bits(),
+        bold: font.bold,
+        italic: font.italic,
+        condensed: font.condensed,
+        expanded: font.expanded,
+        weight_bits: font.weight.map(f32::to_bits),
+        slant_bits: font.slant.map(f32::to_bits),
+        width_bits: font.width.map(f32::to_bits),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_font_choice_from_repr(font: NsFontChoiceRepr) -> neomacs_display_protocol::NsFontChoice {
+    neomacs_display_protocol::NsFontChoice {
+        family: font.family,
+        size: f64::from_bits(font.size_bits),
+        bold: font.bold,
+        italic: font.italic,
+        condensed: font.condensed,
+        expanded: font.expanded,
+        weight: font.weight_bits.map(f32::from_bits),
+        slant: font.slant_bits.map(f32::from_bits),
+        width: font.width_bits.map(f32::from_bits),
     }
 }
 
@@ -538,6 +594,33 @@ impl Context {
         }
     }
 
+    /// Let the user select a font; `None` when they cancel.
+    #[cfg(target_os = "macos")]
+    pub fn platform_ns_select_font(
+        &mut self,
+        font: neomacs_display_protocol::NsFontRequest,
+    ) -> Result<Option<neomacs_display_protocol::NsFontChoice>, Flow> {
+        let request = PlatformHostRequest::NsSelectFont(NsFontRequestRepr {
+            family: font.family,
+            size_bits: font.size.to_bits(),
+            weight: font.weight,
+            slant: font.slant,
+            width: font.width,
+        });
+        match self.platform_host(request)? {
+            PlatformHostOutcome::Ran(PlatformHostReply::SelectedFont(font)) => {
+                Ok(font.map(ns_font_choice_from_repr))
+            }
+            PlatformHostOutcome::NoHost => Ok(None),
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match ns_select_font request",
+                )],
+            )),
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn platform_ns_app_kit_version(&mut self) -> Result<Option<i64>, Flow> {
         match self.platform_host(PlatformHostRequest::NsAppKitVersion)? {
@@ -565,6 +648,30 @@ impl Context {
                 "error",
                 vec![Value::string(
                     "platform host reply did not match ns_dock request",
+                )],
+            )),
+        }
+    }
+
+    /// Perform a service on the AppKit thread and wait for its result.
+    #[cfg(target_os = "macos")]
+    pub fn platform_ns_perform_service(
+        &mut self,
+        service: String,
+        text: Option<String>,
+    ) -> Result<neomacs_display_protocol::NsServiceResult, Flow> {
+        use neomacs_display_protocol::NsServiceResult;
+        match self.platform_host(PlatformHostRequest::NsPerformService { service, text })? {
+            PlatformHostOutcome::Ran(PlatformHostReply::Service(result)) => Ok(match result {
+                NsServiceResultRepr::Unavailable => NsServiceResult::Unavailable,
+                NsServiceResultRepr::Text(text) => NsServiceResult::Text(text),
+                NsServiceResultRepr::NoText => NsServiceResult::NoText,
+            }),
+            PlatformHostOutcome::NoHost => Ok(NsServiceResult::Unavailable),
+            PlatformHostOutcome::Ran(_) => Err(signal(
+                "error",
+                vec![Value::string(
+                    "platform host reply did not match ns_perform_service request",
                 )],
             )),
         }

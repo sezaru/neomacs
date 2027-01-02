@@ -224,7 +224,7 @@ impl LayoutEngine {
         let geometry = WindowFrameGeometryRequest::new(
             &inputs.window,
             &inputs.frame,
-            inputs.main_area_bottom,
+            inputs.main_area,
             inputs.divider_corner,
         )
         .resolve();

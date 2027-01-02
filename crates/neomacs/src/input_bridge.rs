@@ -352,6 +352,7 @@ pub(crate) fn convert_display_event(event: &DisplayEvent) -> EvaluatorInputBatch
                 x: position.x,
                 y: position.y,
                 target_frame_id: position.target_frame_id,
+                time: position.time,
             },
             *position,
             *target,
@@ -369,6 +370,7 @@ pub(crate) fn convert_display_event(event: &DisplayEvent) -> EvaluatorInputBatch
                 x: position.x,
                 y: position.y,
                 target_frame_id: position.target_frame_id,
+                time: position.time,
             },
             *position,
             *target,
@@ -431,6 +433,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                     y: position.y,
                     modifiers: keyboard::render_modifiers_to_modifiers(modifiers),
                     target_frame_id: position.target_frame_id,
+                    time: position.time,
                 }
             } else {
                 KbInputEvent::MouseRelease {
@@ -439,6 +442,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                     y: position.y,
                     modifiers: keyboard::render_modifiers_to_modifiers(modifiers),
                     target_frame_id: position.target_frame_id,
+                    time: position.time,
                 }
             }
         }
@@ -447,6 +451,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
             y: position.y,
             modifiers: keyboard::render_modifiers_to_modifiers(modifiers),
             target_frame_id: position.target_frame_id,
+            time: position.time,
         },
         PointerAction::Scroll {
             delta, modifiers, ..
@@ -460,6 +465,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                     y: position.y,
                     modifiers,
                     target_frame_id: position.target_frame_id,
+                    time: position.time,
                 },
                 ScrollDelta::Pixels { x, y } => KbInputEvent::PixelScroll {
                     delta_x: x,
@@ -469,6 +475,7 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
                     y: position.y,
                     modifiers,
                     target_frame_id: position.target_frame_id,
+                    time: position.time,
                 },
             }
         }
@@ -487,11 +494,13 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
             y: position.y,
             modifiers: keyboard::render_modifiers_to_modifiers(modifiers),
             target_frame_id: position.target_frame_id,
+            time: position.time,
         },
         PointerAction::TouchEnd => KbInputEvent::TouchEnd {
             x: position.x,
             y: position.y,
             target_frame_id: position.target_frame_id,
+            time: position.time,
         },
     };
     EvaluatorInputBatch::positioned(observation, action)
@@ -568,6 +577,7 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             x,
             y,
             emacs_frame_id,
+            time,
         } => Some(KbInputEvent::PresentedPointer {
             presentation: *presentation,
             interaction: *interaction,
@@ -576,6 +586,7 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             x: *x,
             y: *y,
             emacs_frame_id: *emacs_frame_id,
+            time: *time,
         }),
         DisplayEvent::PresentationActivated {
             presentation,
@@ -603,6 +614,7 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             menu_x,
             anchor,
             emacs_frame_id,
+            time,
         } => Some(KbInputEvent::MenuBarClick {
             request_id: *request_id,
             index: *index,
@@ -614,6 +626,7 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             anchor_width: anchor.width,
             anchor_height: anchor.height,
             emacs_frame_id: *emacs_frame_id,
+            time: *time,
         }),
         DisplayEvent::NativeMenuBarSelection {
             generation,
@@ -744,6 +757,15 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             emacs_frame_id: *emacs_frame_id,
         }),
         DisplayEvent::WindowClose { emacs_frame_id } => Some(KbInputEvent::WindowClose {
+            emacs_frame_id: *emacs_frame_id,
+        }),
+        DisplayEvent::ImePreedit {
+            text,
+            cursor_range,
+            emacs_frame_id,
+        } => Some(KbInputEvent::ImePreedit {
+            text: text.clone(),
+            cursor_range: *cursor_range,
             emacs_frame_id: *emacs_frame_id,
         }),
         DisplayEvent::DisplayDisconnected => Some(KbInputEvent::DisplayDisconnected),

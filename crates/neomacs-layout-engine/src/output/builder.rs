@@ -25,8 +25,6 @@ use crate::output::install_request::{
     OutputFrameIdentityInstallRequest, OutputFrameStateInstallRequest,
     OutputWindowMetadataInstallRequest,
 };
-#[cfg(test)]
-use crate::output::row_request::OutputCurrentRowDecorationRequest;
 use crate::output::row_request::{
     DisplayCurrentRowMutation, DisplayWindowRowMutation, DisplayWindowRowsMutation,
     OutputRowLifecycleRequest,
@@ -394,7 +392,8 @@ impl DisplayOutputBuilder {
     ) -> Option<ResolvedDecoratedCursorPlacement> {
         CursorVisualColumnResolutionRequest::from_cursor(cursor).resolve_after_row_decoration(
             self.cursor_visual_column_context(),
-            self.window_state.current_window_text_pixel_bounds(),
+            self.window_state
+                .current_window_line_pixel_bounds(char_width),
             char_width,
             self.window_state.current_text_geometry_units(),
         )
@@ -413,7 +412,8 @@ impl DisplayOutputBuilder {
         }
         request.resolve_after_row_decoration(
             self.cursor_visual_column_context(),
-            self.window_state.current_window_text_pixel_bounds(),
+            self.window_state
+                .current_window_line_pixel_bounds(char_width),
             char_width,
             self.window_state.current_text_geometry_units(),
         )
@@ -505,13 +505,6 @@ impl DisplayOutputBuilder {
         self.install_output_row_lifecycle(OutputRowLifecycleRequest::cursor(row, col, style));
     }
 
-    #[cfg(test)]
-    pub(crate) fn mark_current_output_row_truncated_left(&mut self) {
-        self.install_output_row_lifecycle(OutputRowLifecycleRequest::current_decoration(
-            OutputCurrentRowDecorationRequest::MarkTruncatedLeft,
-        ));
-    }
-
     pub(crate) fn apply_current_window_row_mutation<M>(
         &mut self,
         row_idx: usize,
@@ -555,6 +548,15 @@ impl DisplayOutputBuilder {
         f: impl FnOnce(&mut GlyphRow) -> R,
     ) -> Option<R> {
         self.apply_current_output_row_mutation(EditCurrentRowForTestMutation { f })
+    }
+
+    /// Give the row just begun the direction of its paragraph.
+    pub(crate) fn set_current_row_paragraph_direction(
+        &mut self,
+        direction: crate::glyph_row_writer::ResolvedRowParagraphDirection,
+    ) {
+        self.window_state
+            .set_current_row_paragraph_direction(direction);
     }
 
     pub(crate) fn resolve_current_row_paragraph_direction(
@@ -866,6 +868,13 @@ impl DisplayOutputBuilder {
     ) -> Option<f32> {
         self.window_state
             .mini_measurement_height_px(window_id, fallback_row_height)
+    }
+
+    pub(crate) fn window_rows(
+        &self,
+        window_id: i64,
+    ) -> Option<&[neomacs_display_protocol::glyph_matrix::MatrixRow]> {
+        self.window_state.window_rows(window_id)
     }
 
     #[cfg(test)]

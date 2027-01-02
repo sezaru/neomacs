@@ -150,6 +150,7 @@ use shown_gui_frames::ShownGuiFrames;
 #[cfg(all(test, feature = "video"))]
 use video_host::ResolvedVideoRegistry;
 use video_host::VideoHostState;
+mod primary_tty;
 mod secondary_tty;
 mod shown_gui_frames;
 mod startup_font;
@@ -232,6 +233,7 @@ use neovm_core::emacs_core::display_host::{
 use neovm_core::emacs_core::display_host::{
     TerminalCreateRequest, TerminalFloatPlacement, TerminalGridSize, TerminalId,
 };
+use neovm_core::emacs_core::eval::TitleBarFile;
 use neovm_core::emacs_core::eval::{
     FontEntityMetricsRequest, FontOtfCapability, FontSpecResolveRequest, FrameFontSelection,
     GuiFrameHostSize, ResolvedFontEntityMetrics, ResolvedFontMatch, ResolvedFontSpecMatch,
@@ -256,7 +258,7 @@ use neovm_core::emacs_core::terminal::pure::{
 use neovm_core::emacs_core::value::list_length;
 use neovm_core::emacs_core::{
     Context, DisplayHost, FrameIconRequest, GraphicalFaceAttribute, GuiFrameHostRequest,
-    PopupMenuRequest,
+    MenuPresentation, PopupMenuRequest,
 };
 use neovm_core::face::{FaceHeight, FontWeight, LFaceAttr};
 use neovm_core::heap_types::LispString;
@@ -1372,8 +1374,21 @@ fn font_entity_query(
     if let Some(driver) = request.driver {
         query = query.with_driver(driver);
     }
+    if let Some(foundry) = request.foundry.as_ref().and_then(LispString::as_utf8_str) {
+        query = query.with_foundry(foundry);
+    }
     if let Some(registry) = request.registry.as_ref().and_then(LispString::as_utf8_str) {
         query = query.with_registry(registry);
+    }
+    if let Some(file) = request.file.as_ref().and_then(LispString::as_utf8_str) {
+        query = query.with_file(file);
+    }
+    if let Some(postscript_name) = request
+        .postscript_name
+        .as_ref()
+        .and_then(LispString::as_utf8_str)
+    {
+        query = query.with_postscript_name(postscript_name);
     }
     if let Some(language) = request.lang.as_ref().and_then(LispString::as_utf8_str) {
         query = query.with_language(language);
@@ -1701,6 +1716,9 @@ struct GuiStartupParameters {
     /// with `pending_request` so an abandoned constructor does not leave an
     /// icon on the next frame.
     pending_icon: Option<WindowIconCommand>,
+    /// The file for the title bar, known before the opening window is
+    /// published.
+    pending_represented_file: Option<String>,
     /// `ns-appearance` requested before the opening window is published.
     pending_appearance: Option<neomacs_display_protocol::NativeWindowAppearance>,
     /// `ns-transparent-titlebar` requested before the opening window is published.
@@ -2131,7 +2149,8 @@ impl PrimaryWindowDisplayHost {
             };
             if !preparing {
                 self.send_render_command(
-                    RenderCommand::Window(WindowCommand::SetWindowTitle {
+                    RenderCommand::Window(WindowCommand::SetFrameWindowTitle {
+                        frame: FrameRef::Primary,
                         title: title_string.clone(),
                     }),
                     "failed to update primary window title",
@@ -2154,6 +2173,7 @@ impl PrimaryWindowDisplayHost {
                         RenderCommand::Window(WindowCommand::SetWindowFullscreen {
                             frame: FrameRef::Primary,
                             mode: render_fullscreen_mode(fullscreen),
+                            style: request.fullscreen_style,
                         }),
                         "failed to set primary GUI frame fullscreen mode",
                     )?;
@@ -2185,6 +2205,7 @@ impl PrimaryWindowDisplayHost {
                     RenderCommand::Window(WindowCommand::SetWindowFullscreen {
                         frame: fullscreen_frame,
                         mode: render_fullscreen_mode(fullscreen),
+                        style: request.fullscreen_style,
                     }),
                     "failed to set GUI frame fullscreen mode",
                 )?;
@@ -2509,6 +2530,10 @@ impl DisplayHost for PrimaryWindowDisplayHost {
             .gui_startup
             .as_mut()
             .and_then(|startup| startup.pending_icon.take());
+        let pending_represented_file = self
+            .gui_startup
+            .as_mut()
+            .and_then(|startup| startup.pending_represented_file.take());
         let Some(startup) = self.gui_startup.as_ref() else {
             return Ok(());
         };
@@ -2531,8 +2556,13 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         // Publish only the surviving logical frame's final native intent.
         // An abandoned raw constructor has not queued commands for a window
         // that a later constructor might otherwise inherit.
+        let fullscreen_style = startup
+            .pending_request
+            .as_ref()
+            .map_or(request.fullscreen_style, |pending| pending.fullscreen_style);
         for command in [
-            WindowCommand::SetWindowTitle {
+            WindowCommand::SetFrameWindowTitle {
+                frame: FrameRef::Primary,
                 title: request.title.as_utf8_str().unwrap_or("Neomacs").to_owned(),
             },
             WindowCommand::SetFrameGeometryHints {
@@ -2547,11 +2577,21 @@ impl DisplayHost for PrimaryWindowDisplayHost {
                 mode: render_fullscreen_mode(
                     request.fullscreen.unwrap_or(FrameFullscreen::Windowed),
                 ),
+                style: fullscreen_style,
             },
         ] {
             self.send_render_command(
                 RenderCommand::Window(command),
                 "failed to finalize initial GUI frame",
+            )?;
+        }
+        if let Some(file) = pending_represented_file {
+            self.send_render_command(
+                RenderCommand::Window(WindowCommand::SetFrameRepresentedFile {
+                    frame: FrameRef::Primary,
+                    file,
+                }),
+                "failed to finalize initial GUI frame title bar icon",
             )?;
         }
         if let Some(icon) = pending_icon {
@@ -2656,6 +2696,21 @@ impl DisplayHost for PrimaryWindowDisplayHost {
     }
 
     #[cfg(target_os = "macos")]
+    fn ns_select_font(
+        &mut self,
+        font: neomacs_display_protocol::NsFontRequest,
+    ) -> Result<Option<neomacs_display_protocol::NsFontChoice>, String> {
+        let (reply, result) = crossbeam_channel::bounded(1);
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::NsSelectFont { font, reply }),
+            "failed to open the font panel",
+        )?;
+        result
+            .recv()
+            .map_err(|err| format!("failed to receive the selected font: {err}"))
+    }
+
+    #[cfg(target_os = "macos")]
     fn ns_dock(&mut self, request: neomacs_display_protocol::NsDockRequest) {
         if let Err(err) = self.send_render_command(
             RenderCommand::Window(WindowCommand::NsDock(request)),
@@ -2663,6 +2718,26 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         ) {
             tracing::warn!("{err}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ns_perform_service(
+        &mut self,
+        service: &str,
+        text: Option<&str>,
+    ) -> Result<neomacs_display_protocol::NsServiceResult, String> {
+        let (reply, result) = crossbeam_channel::bounded(1);
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::NsPerformService {
+                service: service.to_owned(),
+                text: text.map(str::to_owned),
+                reply,
+            }),
+            "failed to perform the service",
+        )?;
+        result
+            .recv()
+            .map_err(|err| format!("failed to receive the service's result: {err}"))
     }
 
     #[cfg(target_os = "macos")]
@@ -3051,7 +3126,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         );
         self.send_render_command_with_policy(
             RenderCommand::Window(WindowCommand::RemoveChildFrame {
-                frame_id: frame_id.0,
+                frame: FrameRef::Frame(frame_id.0),
             }),
             "failed to remove GUI child frame",
             DisconnectedRenderPolicy::Ignore,
@@ -3068,7 +3143,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         );
         self.send_render_command(
             RenderCommand::Window(WindowCommand::ShowChildFrame {
-                frame_id: frame_id.0,
+                frame: FrameRef::Frame(frame_id.0),
             }),
             "failed to show GUI child frame",
         )
@@ -3096,6 +3171,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
                 startup.pending_request = None;
                 startup.pending_position = None;
                 startup.pending_icon = None;
+                startup.pending_represented_file = None;
                 startup.pending_appearance = None;
                 startup.pending_transparent_titlebar = None;
                 self.primary_frame = PrimaryFrame::Awaiting;
@@ -3119,16 +3195,18 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         } else {
             FrameRef::Frame(menu.frame_id.0)
         };
-        let items = menu.entries;
+        let MenuPresentation::Toolkit(toolkit) = menu.presentation else {
+            return Err("a window system cannot show a terminal's menu".to_owned());
+        };
         self.send_render_command(
             RenderCommand::Ui(UiCommand::ShowPopupMenu {
                 tooltips: menu.tooltips,
                 request_id: menu.request_id,
                 token: menu.token,
                 frame,
-                placement: menu.placement,
-                items,
-                title: menu.title,
+                placement: toolkit.placement,
+                items: toolkit.entries,
+                title: toolkit.title,
                 fg: None,
                 bg: None,
             }),
@@ -3191,12 +3269,18 @@ impl DisplayHost for PrimaryWindowDisplayHost {
             // Resize requests carry geometry; a staged fullscreen change
             // remains part of this constructor until Lisp finalizes it.
             let fullscreen = request.fullscreen.or(pending.fullscreen);
+            let fullscreen_style = if request.fullscreen.is_some() {
+                request.fullscreen_style
+            } else {
+                pending.fullscreen_style
+            };
             let background = request.background.or(pending.background);
             let hints = request.geometry_hints;
             let frame_id = request.frame_id;
             let override_redirect = pending.override_redirect;
             *pending = GuiFrameHostRequest {
                 fullscreen,
+                fullscreen_style,
                 override_redirect,
                 background,
                 ..request
@@ -3273,13 +3357,26 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    fn set_ns_settings(
+        &mut self,
+        snapshot: neomacs_display_protocol::NsSettingsSnapshot,
+    ) -> Result<(), String> {
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::SetNsSettings(snapshot)),
+            "failed to publish the NS window variables",
+        )
+    }
+
     fn set_gui_frame_fullscreen(
         &mut self,
         frame_id: neovm_core::window::FrameId,
         fullscreen: FrameFullscreen,
+        style: neomacs_display_protocol::NsFullscreenStyle,
     ) -> Result<(), String> {
         if let Some(request) = self.pending_primary_request_mut(frame_id) {
             request.fullscreen = Some(fullscreen);
+            request.fullscreen_style = style;
             return Ok(());
         }
         let frame = self.frame_ref_for_gui_frame(frame_id);
@@ -3287,6 +3384,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
             RenderCommand::Window(WindowCommand::SetWindowFullscreen {
                 frame,
                 mode: render_fullscreen_mode(fullscreen),
+                style,
             }),
             "failed to set GUI frame fullscreen mode",
         )?;
@@ -3547,6 +3645,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         &mut self,
         frame_id: neovm_core::window::FrameId,
         title: LispString,
+        file: TitleBarFile,
     ) -> Result<(), String> {
         let mut cached_titles = self
             .last_window_titles
@@ -3561,8 +3660,20 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         cached_titles.insert(frame_id, title.clone());
         drop(cached_titles);
 
+        let file = match file {
+            TitleBarFile::Unchanged => None,
+            TitleBarFile::Show(file) => Some(
+                file.as_ref()
+                    .and_then(|file| file.as_utf8_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+        };
         if let Some(request) = self.pending_primary_request_mut(frame_id) {
             request.title = title;
+            if let (Some(file), Some(startup)) = (file, self.gui_startup.as_mut()) {
+                startup.pending_represented_file = Some(file);
+            }
             return Ok(());
         }
         let title_string = title.as_utf8_str().unwrap_or("Neomacs").to_owned();
@@ -3578,6 +3689,12 @@ impl DisplayHost for PrimaryWindowDisplayHost {
             }),
             "failed to update GUI frame title",
         )?;
+        if let Some(file) = file {
+            self.send_render_command(
+                RenderCommand::Window(WindowCommand::SetFrameRepresentedFile { frame, file }),
+                "failed to update GUI frame title bar icon",
+            )?;
+        }
         Ok(())
     }
 
@@ -5135,6 +5252,7 @@ fn adopt_existing_primary_gui_frame(eval: &mut Context) -> Result<(), String> {
         eval.builtin_var_value_by_name("frame-alpha-lower-limit")
             .unwrap_or(Value::fixnum(20)),
     );
+    let fullscreen_style = eval.ns_settings().fullscreen_style();
     eval.with_local_display_host(|_ctx, host| {
         host.set_gui_frame_alpha(frame_id, alpha, limit)?;
         host.realize_gui_frame(GuiFrameHostRequest {
@@ -5147,6 +5265,7 @@ fn adopt_existing_primary_gui_frame(eval: &mut Context) -> Result<(), String> {
             visibility,
             decorated,
             fullscreen,
+            fullscreen_style,
             override_redirect: false,
             background,
         })
@@ -5165,9 +5284,37 @@ fn sync_gui_frame_title(eval: &mut Context, frame_id: FrameId) {
     if eval.has_mode_line_display_flow() {
         return;
     }
+    let file = title_bar_file(eval, frame_id);
     eval.with_local_display_host(|_ctx, host| {
-        let _ = host.set_gui_frame_title(frame_id, title);
+        let _ = host.set_gui_frame_title(frame_id, title, file);
     });
+}
+
+/// The file whose icon goes with a title computed from `frame-title-format`.
+/// GNU `ns_implicitly_set_name` (`src/nsfns.m:536`) takes it from the frame's
+/// selected window, and leaves the icon alone when the frame has a `name' or
+/// `title' of its own or `ns-use-proxy-icon' is nil.
+fn title_bar_file(eval: &Context, frame_id: FrameId) -> TitleBarFile {
+    // Only the NS surface binds the variable.
+    let enabled = eval
+        .builtin_var_value_by_name("ns-use-proxy-icon")
+        .is_some_and(|value| value.is_truthy());
+    let Some(frame) = eval
+        .frame_manager()
+        .get(frame_id)
+        .filter(|frame| enabled && !frame.explicit_name)
+        .filter(|frame| frame.title.as_lisp_string().is_none())
+    else {
+        return TitleBarFile::Unchanged;
+    };
+    let file = match frame.selected_window() {
+        Some(Window::Leaf { buffer_id, .. }) => eval
+            .buffer_manager()
+            .get(*buffer_id)
+            .and_then(|buffer| buffer.file_name_lisp_string().cloned()),
+        _ => None,
+    };
+    TitleBarFile::Show(file)
 }
 
 #[cfg(test)]
@@ -6643,6 +6790,7 @@ fn prepare_gui_host(
             pending_request: None,
             pending_position: None,
             pending_icon: None,
+            pending_represented_file: None,
             pending_appearance: None,
             pending_transparent_titlebar: None,
             window_identity: None,
@@ -7929,7 +8077,8 @@ fn run_terminal_session(
     let (emacs_comms, render_comms) = comms.split();
     let primary_window_size: SharedPrimaryWindowSize =
         Arc::new(Mutex::new(PrimaryWindowSize { width, height }));
-    let tty_popup_force_full_redraw = Arc::new(AtomicBool::new(false));
+    let tty_force_full_redraw = Arc::new(AtomicBool::new(false));
+    let primary_tty_screen = primary_tty::PrimaryTtyScreen::default();
     let tty_input_pause = tty_frontend::TtyInputPause::new();
     let secondary_ttys = secondary_tty::SecondaryTtyRegistry::default();
     if tty_init::should_enable_live_tty_io(&startup) {
@@ -7937,11 +8086,11 @@ fn run_terminal_session(
             tty_frontend::TtyTerminalHost::with_emergency_escape(
                 emacs_comms.cmd_tx.clone(),
                 tty_input_pause.clone(),
-                tty_popup_force_full_redraw.clone(),
+                tty_force_full_redraw.clone(),
             ),
         ));
         evaluator.set_display_host(Box::new(tty_frontend::TtyPopupDisplayHost::new(
-            tty_popup_force_full_redraw.clone(),
+            primary_tty_screen.clone(),
         )));
     }
 
@@ -8122,10 +8271,11 @@ fn run_terminal_session(
 
     // 8. Set up redisplay callback (layout engine + TTY RIF render).
     let daemon_tty_cleanup = secondary_ttys.clone();
-    frame_layout::install_tty_redisplay_callback_with_popup_redraw(
+    frame_layout::install_tty_redisplay_callback_with_screen(
         &mut evaluator,
         &startup,
-        Some(tty_popup_force_full_redraw),
+        Some(tty_force_full_redraw),
+        primary_tty_screen,
         Some(Rc::new(secondary_ttys)),
     );
 
@@ -8523,10 +8673,11 @@ fn run_tty_batch_evaluator_inner(
 
     // 8. Set up redisplay callback (deferred headless TTY RIF render).
     let daemon_tty_cleanup = secondary_ttys.clone();
-    frame_layout::install_tty_redisplay_callback_with_popup_redraw(
+    frame_layout::install_tty_redisplay_callback_with_screen(
         &mut evaluator,
         startup,
         None,
+        primary_tty::PrimaryTtyScreen::default(),
         Some(Rc::new(secondary_ttys)),
     );
 

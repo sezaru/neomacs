@@ -37,6 +37,7 @@ pub(crate) fn builtin_forward_comment(
     }
 
     let count = expect_forward_comment_count(&args)?;
+    eval.maybe_quit()?;
     let honor = parse_sexp_lookup_properties_enabled(eval);
 
     if honor && count > 0 {

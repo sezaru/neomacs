@@ -41,6 +41,7 @@ use rows_face_services::{BoundFaceServices, FaceServiceFactory};
 mod rows_fontification;
 mod rows_lifetime;
 mod rows_query_policy;
+mod shown_rows;
 pub use rows_query_policy::{RowsQueryAdmission, RowsQueryPolicy};
 mod auxiliary_coverage;
 pub use auxiliary_coverage::{
@@ -87,10 +88,10 @@ use crate::display_cursor::{CapturedCursorInfo, CapturedCursorPlacement, Capture
 use crate::display_cursor::{CursorSlotWidthRequest, VisualCursorGeometryContext};
 use crate::display_frame_output::{
     FrameContentTransitionHintRenderRequest, FrameOutputIdentity, FrameOutputOwner,
-    FrameOutputStateRenderRequest, InternalBorderRenderRequest, NavigationIntentObservation,
-    WindowContentTransitionMode, WindowFrameDecorationsRenderRequest, WindowFrameGeometry,
-    WindowFrameGeometryRequest, WindowFrameInfoEffectsRenderRequest, WindowFrameInfoRenderRequest,
-    WindowFrameMetadata,
+    FrameOutputStateRenderRequest, InternalBorderRenderRequest, MainAreaEdges,
+    NavigationIntentObservation, WindowContentTransitionMode, WindowFrameDecorationsRenderRequest,
+    WindowFrameGeometry, WindowFrameGeometryRequest, WindowFrameInfoEffectsRenderRequest,
+    WindowFrameInfoRenderRequest, WindowFrameMetadata,
 };
 use crate::display_mock_frame::layout_mock_frame_content;
 use crate::display_origin::DisplayOrigin;
@@ -111,10 +112,8 @@ use crate::display_row::walk_state::FaceScanCheckpoint;
 use crate::display_row::walk_state::WordWrapBreakCandidate;
 #[cfg(test)]
 use crate::display_row::walk_state::{
-    BoxFaceRowState, DisplayRowSourceStart, HorizontalScrollDisplayItem, HorizontalScrollSkipState,
-    HorizontalScrollTruncationTarget, HorizontalScrollVisibleRemainder,
-    HscrollConsumedTextDisposition, InvisibleTextScanCheckpoint, LineNumberRenderState,
-    TrailingWhitespaceRenderState, WordWrapRenderState,
+    BoxFaceRowState, DisplayRowSourceStart, InvisibleTextScanCheckpoint, LineHscroll,
+    LineNumberRenderState, TrailingWhitespaceRenderState, WordWrapRenderState,
 };
 use crate::display_status_line::{max_mini_window_lines, max_mini_window_lines_for_buffer};
 use crate::font::frame_fonts::{FontServiceSlot, SlotTransition};
@@ -133,6 +132,7 @@ use crate::incremental_layout::{
 };
 use crate::layout_effect::{LayoutEffect, WindowScrollHookSite};
 use crate::redisplay_fontification::VisibleFontificationCoverage;
+use crate::row_directions::{RowDirections, WindowTextOrigin};
 use crate::viewport_resolution::{
     ContinuationStartMeasurement, ContinuationStartOutcome, ContinuationStartTrigger,
     ForwardViewportMeasurement, ModifiedBeforeStartGate, ViewportDecision,
@@ -143,13 +143,13 @@ use crate::window_layout::{
 };
 use neomacs_display_protocol::frame_chrome::{
     ChromeBandRequest, FrameChromeContent, FrameChromeKind as ProtocolFrameChromeKind,
-    TerminalMenuBarStyle,
 };
 #[cfg(test)]
 use neomacs_display_protocol::frame_glyphs::CursorStyle;
 use neomacs_display_protocol::frame_glyphs::LineNumberFieldWidth;
 use neomacs_display_protocol::frame_glyphs::PhysCursor;
 use neomacs_display_protocol::frame_glyphs::WindowInfo;
+use neomacs_display_protocol::terminal_attributes::CellAttrs;
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::types::DisplayWindowId;
 use neomacs_display_protocol::types::Rect;
@@ -1455,7 +1455,7 @@ struct LiveWindowLayoutInputs {
     frame: FrameParams,
     window: WindowParams,
     source: WindowDisplaySource,
-    main_area_bottom: f32,
+    main_area: MainAreaEdges,
     divider_corner: super::neovm_bridge::DividerCornerPolicy,
 }
 
@@ -1600,7 +1600,7 @@ fn collect_live_window_layout_inputs(
     // repeating a full-frame bridge walk would cost O(windows) per leaf. The
     // root window's canonical bounds supply the same main-area bottom as the
     // maximum of its partitioned leaves.
-    let (frame, mut window, main_area_bottom, divider_corner) = {
+    let (frame, mut window, main_area, divider_corner) = {
         let (live_frame, live_window) = evaluator
             .frame_manager()
             .frame_and_window_at_path(frame_id, window_path)?;
@@ -1695,7 +1695,7 @@ fn collect_live_window_layout_inputs(
         (
             frame_params,
             window,
-            root_bounds.y + root_bounds.height,
+            MainAreaEdges::of(root_bounds),
             super::neovm_bridge::divider_corner_at_path(live_frame, window_path)?,
         )
     };
@@ -1735,7 +1735,7 @@ fn collect_live_window_layout_inputs(
         frame,
         window,
         source,
-        main_area_bottom,
+        main_area,
         divider_corner,
     })
 }
@@ -2145,7 +2145,7 @@ struct CachedGuiMenuBarKey {
     h_padding_bits: u32,
     fg_pixel: u32,
     bg_pixel: u32,
-    terminal_style: neomacs_display_protocol::frame_chrome::TerminalMenuBarStyle,
+    terminal_style: CellAttrs,
     window_system: bool,
     char_width_bits: u32,
     font_family: String,
@@ -5134,6 +5134,7 @@ impl LayoutEngine {
             mut carried_body_face_ids,
             window_body_content_ids,
             accepted_window_chrome_metrics,
+            accepted_window_params,
             mut frame_display_state,
             face_seal,
             accepted_window_navigation_intents,
@@ -5396,7 +5397,7 @@ impl LayoutEngine {
             let (
                 frame_params,
                 mut window_params_list,
-                query_main_area_bottom,
+                query_main_area_extent,
                 query_divider_corner,
             ) = if let Some(target) = query_window {
                 let target = neovm_core::window::WindowId(target.0);
@@ -5437,7 +5438,7 @@ impl LayoutEngine {
                 (
                     inputs.frame,
                     vec![inputs.window],
-                    Some(inputs.main_area_bottom),
+                    Some(inputs.main_area),
                     Some(inputs.divider_corner),
                 )
             } else {
@@ -5577,13 +5578,8 @@ impl LayoutEngine {
                     mini_params.force_start = false;
                 }
             }
-            let main_area_bottom = query_main_area_bottom.unwrap_or_else(|| {
-                window_params_list
-                    .iter()
-                    .filter(|params| !params.is_minibuffer())
-                    .map(|params| params.bounds.y + params.bounds.height)
-                    .fold(0.0_f32, f32::max)
-            });
+            let main_area = query_main_area_extent
+                .unwrap_or_else(|| MainAreaEdges::covering(&window_params_list));
 
             // --- Pre-fontification dirty-span snapshot ---
             // GNU's this_line/try_window_id decision reads BEG/END_UNCHANGED
@@ -5739,7 +5735,7 @@ impl LayoutEngine {
                         let geometry = WindowFrameGeometryRequest::new(
                             params,
                             &frame_params,
-                            main_area_bottom,
+                            main_area,
                             corner,
                         )
                         .resolve();
@@ -5997,6 +5993,7 @@ impl LayoutEngine {
                     WindowReuseChoice::CursorOnly(replay) => Some(replay),
                     WindowReuseChoice::Walk => None,
                 };
+                let body_is_unchanged = cursor_only.is_some();
                 let mut prepared_faces = None;
                 if cursor_only.is_none() {
                     if let Some((replay, faces, sources)) = self.prepared_viewports.replay(
@@ -6256,6 +6253,35 @@ impl LayoutEngine {
                         }
                     }
                 }
+                // An edit above a row, or another window start, can turn the
+                // paragraph of a row whose own text is the same.
+                if !body_is_unchanged {
+                    let origin = WindowTextOrigin::of_params(params);
+                    let page_holds = cursor_only.as_ref().is_none_or(|replay| {
+                        let start = usize::try_from(replay.window_start).unwrap_or(0);
+                        RowDirections::begin(
+                            evaluator,
+                            WindowTextOrigin {
+                                start: neovm_core::buffer::CharPos0::new(start),
+                                ..origin
+                            },
+                        )
+                        .hold_for(evaluator, replay.body_rows.iter().map(|(_, row)| &**row))
+                    });
+                    let scroll_holds = scroll.as_ref().is_none_or(|replay| {
+                        RowDirections::hold_for_scroll(evaluator, params, replay)
+                    });
+                    if !page_holds || !scroll_holds {
+                        cursor_only = None;
+                        scroll = None;
+                        is_edit = false;
+                        if prepared_faces.take().is_some() {
+                            lisp_ledger
+                                .replay_sources
+                                .remove(&DisplayWindowId::new(params.window_id));
+                        }
+                    }
+                }
                 // A cursor-only decline or edit can discover a new viewport
                 // while measuring. Admit all retained row faces in Phase A
                 // so a later scroll continuation can reuse any of those rows
@@ -6447,7 +6473,7 @@ impl LayoutEngine {
                     frame: frame_params.clone(),
                     window: planned_params.clone(),
                     source: window_sources[window_index],
-                    main_area_bottom,
+                    main_area,
                     divider_corner: window_layout_inputs[window_index].0.divider_corner,
                 };
                 if query_window.is_some() && plan.replays_rows() {
@@ -6539,7 +6565,7 @@ impl LayoutEngine {
                 let mut window_geometry = WindowFrameGeometryRequest::new(
                     &live_inputs.window,
                     &live_inputs.frame,
-                    live_inputs.main_area_bottom,
+                    live_inputs.main_area,
                     live_inputs.divider_corner,
                 )
                 .resolve();
@@ -6687,6 +6713,10 @@ impl LayoutEngine {
                                 } else {
                                     neomacs_display_protocol::glyph_matrix::TextGeometryUnits::TerminalCells
                                 },
+                                terminal_border:
+                                    crate::output::window_request::TerminalBorderColumn::for_window(
+                                        window_geometry.reserve_terminal_right_border_col,
+                                    ),
                                 content_kind: skip.display_snapshot.content_kind,
                             },
                         );
@@ -7146,6 +7176,13 @@ impl LayoutEngine {
                                         &retry_key,
                                         evaluator,
                                     )
+                                    .filter(|(replay, _)| {
+                                        RowDirections::hold_for_scroll(
+                                            evaluator,
+                                            &retry.params,
+                                            replay,
+                                        )
+                                    })
                                 }
                             {
                                 // Edit retries must stay within their Phase A
@@ -7255,7 +7292,7 @@ impl LayoutEngine {
                             window_geometry = WindowFrameGeometryRequest::new(
                                 &live_inputs.window,
                                 &live_inputs.frame,
-                                live_inputs.main_area_bottom,
+                                live_inputs.main_area,
                                 live_inputs.divider_corner,
                             )
                             .resolve();
@@ -7362,7 +7399,7 @@ impl LayoutEngine {
                                 window_geometry = WindowFrameGeometryRequest::new(
                                     &live_inputs.window,
                                     &live_inputs.frame,
-                                    live_inputs.main_area_bottom,
+                                    live_inputs.main_area,
                                     live_inputs.divider_corner,
                                 )
                                 .resolve();
@@ -7467,7 +7504,7 @@ impl LayoutEngine {
                             window_geometry = WindowFrameGeometryRequest::new(
                                 &live_inputs.window,
                                 &live_inputs.frame,
-                                live_inputs.main_area_bottom,
+                                live_inputs.main_area,
                                 live_inputs.divider_corner,
                             )
                             .resolve();
@@ -7551,7 +7588,7 @@ impl LayoutEngine {
                             window_geometry = WindowFrameGeometryRequest::new(
                                 &live_inputs.window,
                                 &live_inputs.frame,
-                                live_inputs.main_area_bottom,
+                                live_inputs.main_area,
                                 live_inputs.divider_corner,
                             )
                             .resolve();
@@ -7896,6 +7933,15 @@ impl LayoutEngine {
                         .drain(..)
                         .find(|snapshot| snapshot.window_id() == target)
                         .map(WindowPresentationSnapshot::into_display_snapshot);
+                    if let Some(snapshot) = &mut geometry {
+                        snapshot.shown_rows =
+                            self.frame_output.window_rows(target.0 as i64).map(|rows| {
+                                let params = window_params_list
+                                    .iter()
+                                    .find(|params| params.window_id == target.0 as i64);
+                                shown_rows::of_window(rows, &frame_params, params)
+                            });
+                    }
                     let end = geometry
                         .as_ref()
                         .and_then(|snapshot| snapshot.window_end_record)
@@ -8389,16 +8435,7 @@ impl LayoutEngine {
                         } else {
                             frame_params.char_width * 0.5
                         };
-                        let terminal_style = TerminalMenuBarStyle {
-                            fg: (!terminal_face.use_default_foreground)
-                                .then_some(terminal_face.terminal_fg)
-                                .flatten(),
-                            bg: (!terminal_face.use_default_background)
-                                .then_some(terminal_face.terminal_bg)
-                                .flatten(),
-                            bold: terminal_face.font_weight >= 600,
-                            inverse: terminal_face.terminal_inverse_video,
-                        };
+                        let terminal_style = terminal_face.terminal_attrs();
                         let cache_key = CachedGuiMenuBarKey {
                             items: menu_items.clone(),
                             width_bits: frame_params.width.to_bits(),
@@ -8578,6 +8615,7 @@ impl LayoutEngine {
                 carried_body_face_ids,
                 window_body_content_ids,
                 accepted_window_chrome_metrics,
+                window_params_list,
                 frame_display_state,
                 face_seal,
                 observed_window_navigation_intents,
@@ -8586,6 +8624,10 @@ impl LayoutEngine {
         };
 
         frame_display_state.scroll_input_policy = evaluator.scroll_input_policy();
+        let ns_snapshot =
+            neomacs_display_protocol::NsSettingsSnapshot::capture(evaluator.ns_settings());
+        frame_display_state.ns_settings = ns_snapshot.settings;
+        frame_display_state.ns_settings_revision = ns_snapshot.revision;
         let sealed_face_arena = match face_seal.seal(&frame_display_state.faces, frame_face_epoch) {
             Ok(arena) => arena,
             Err(error) => {
@@ -8628,6 +8670,12 @@ impl LayoutEngine {
                 &mut self.window_snapshots,
             );
         }
+        shown_rows::publish(
+            &frame_display_state,
+            &frame_params,
+            &accepted_window_params,
+            &mut self.window_snapshots,
+        );
 
         // NOTE: GlyphMatrix vs FrameGlyphBuffer character count validation removed.
         // FrameGlyphBuffer no longer receives glyph output; the DisplayOutputBuilder
@@ -12594,6 +12642,7 @@ impl LayoutEngine {
             && let Some((replay, edited)) = {
                 let curr_key = RetainedWindowKey::from_params(params, *layout_box, evaluator);
                 self.build_moved_start_replay(frame_id, params, &curr_key, evaluator)
+                    .filter(|(replay, _)| RowDirections::hold_for_scroll(evaluator, params, replay))
             }
             && Self::scroll_replay_faces_admitted(
                 &replay,
@@ -13348,9 +13397,6 @@ impl LayoutEngine {
             Some(params.window_id as u64),
         );
 
-        // Capture buffer name as owned String for use in mode-line fallback.
-        // This avoids holding a borrow on `evaluator` through eval calls.
-        let buffer_name = buffer.name().to_owned();
         let mut window_end_attempt =
             evaluator.begin_redisplay_window_end_attempt(frame_id, window_id, buf_id);
         // Pure attempt-local admission captured after conditional replay refusal.
@@ -13367,7 +13413,6 @@ impl LayoutEngine {
             layout_box,
             buf_id,
             buffer,
-            &buffer_name,
             reserve_right_border_col,
             resolved_window_start,
         )

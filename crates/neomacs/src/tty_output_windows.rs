@@ -5,7 +5,9 @@ use crossterm::Command;
 use crossterm_winapi::{Console, ConsoleMode, ScreenBuffer};
 use neomacs_display_protocol::tty_capabilities::TtyAttributeCapabilities;
 use neomacs_display_runtime::backend::tty::rif::painter::TtyPainter;
-use neomacs_display_runtime::backend::tty::rif::{CellAttrs, TerminalCursorShape, TtyCell, TtyRif};
+use neomacs_display_runtime::backend::tty::rif::{
+    CellAttrs, TerminalCursorShape, TerminalCursorState, TtyCell, TtyRif,
+};
 use neovm_core::emacs_core::terminal::w32bell::{MessageBeep, message_beep};
 use neovm_core::emacs_core::terminal::w32console::{
     W32VirtualTerminalMode, w32_console_legacy_char_attr,
@@ -133,6 +135,34 @@ impl Session {
         let restored =
             ConsoleMode::from(self.original.handle().clone()).set_mode(self.original_mode);
         output.and(restored)
+    }
+
+    /// Write cells to a console without escape sequences.
+    fn write_cells(&self, row: usize, col: usize, cells: &[TtyCell]) -> io::Result<()> {
+        self.move_to(row, col)?;
+        let console = self.console();
+        let default_attributes = w32_console_legacy_char_attr().unwrap_or(self.original_attributes);
+        let mut last = None;
+        let mut text = String::new();
+        for cell in cells.iter().filter(|cell| !cell.padding()) {
+            let attributes = legacy_attributes(&cell.attrs(), default_attributes);
+            if last != Some(attributes) {
+                if !text.is_empty() {
+                    console.write_char_buffer(text.as_bytes())?;
+                    text.clear();
+                }
+                console.set_text_attribute(attributes)?;
+                last = Some(attributes);
+            }
+            text.push(cell.ch());
+            if let Some(extenders) = cell.extenders() {
+                text.push_str(extenders);
+            }
+        }
+        if !text.is_empty() {
+            console.write_char_buffer(text.as_bytes())?;
+        }
+        Ok(())
     }
 
     fn move_to(&self, row: usize, col: usize) -> io::Result<()> {
@@ -266,47 +296,29 @@ impl TtyPainter for LegacyPainter<'_> {
         cursor_info::set(self.session.screen(), 99, false)
     }
     fn row(&mut self, row: usize, cells: &[TtyCell]) -> io::Result<()> {
-        self.session.move_to(row, 0)?;
-        let console = self.session.console();
-        let default_attributes =
-            w32_console_legacy_char_attr().unwrap_or(self.session.original_attributes);
-        let mut last = None;
-        let mut text = String::new();
-        for cell in cells.iter().filter(|cell| !cell.padding()) {
-            let attributes = legacy_attributes(&cell.attrs(), default_attributes);
-            if last != Some(attributes) {
-                if !text.is_empty() {
-                    console.write_char_buffer(text.as_bytes())?;
-                    text.clear();
-                }
-                console.set_text_attribute(attributes)?;
-                last = Some(attributes);
-            }
-            text.push(cell.ch());
-            if let Some(extenders) = cell.extenders() {
-                text.push_str(extenders);
-            }
-        }
-        if !text.is_empty() {
-            console.write_char_buffer(text.as_bytes())?;
-        }
-        Ok(())
+        self.session.write_cells(row, 0, cells)
     }
-    fn finish(&mut self, cursor: Option<(u16, u16, TerminalCursorShape)>) -> io::Result<()> {
+    fn finish(&mut self, cursor: TerminalCursorState) -> io::Result<()> {
         let default_attributes =
             w32_console_legacy_char_attr().unwrap_or(self.session.original_attributes);
         self.session
             .console()
             .set_text_attribute(default_attributes)?;
-        if let Some((row, col, shape)) = cursor {
-            self.session.move_to(usize::from(row), usize::from(col))?;
-            // Legacy consoles specify horizontal cursor height, not a vertical
-            // bar. Use GNU's nearly full-cell block for that fallback.
-            let size = match shape {
-                TerminalCursorShape::Underline => 25,
-                TerminalCursorShape::Block | TerminalCursorShape::Bar => 99,
-            };
-            cursor_info::set(self.session.screen(), size, true)?;
+        match cursor {
+            TerminalCursorState::Hidden => {}
+            TerminalCursorState::HiddenAt { row, col } => {
+                self.session.move_to(usize::from(row), usize::from(col))?;
+            }
+            TerminalCursorState::Visible { row, col, shape } => {
+                self.session.move_to(usize::from(row), usize::from(col))?;
+                // Legacy consoles specify horizontal cursor height, not a vertical
+                // bar. Use GNU's nearly full-cell block for that fallback.
+                let size = match shape {
+                    TerminalCursorShape::Underline => 25,
+                    TerminalCursorShape::Block | TerminalCursorShape::Bar => 99,
+                };
+                cursor_info::set(self.session.screen(), size, true)?;
+            }
         }
         Ok(())
     }
@@ -365,34 +377,6 @@ pub(crate) fn ring_bell() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-pub(crate) fn popup_line(row: usize, col: usize, text: &str, inverse: bool) -> io::Result<()> {
-    with_session(|session| {
-        if session.vt {
-            let highlight = if inverse { "\x1b[7m" } else { "" };
-            let reset = if inverse { "\x1b[0m" } else { "" };
-            session.console().write_char_buffer(
-                format!("\x1b[{};{}H{highlight}{text}{reset}", row + 1, col + 1).as_bytes(),
-            )?;
-        } else {
-            session.move_to(row, col)?;
-            let attrs = CellAttrs {
-                inverse,
-                ..CellAttrs::default()
-            };
-            let default_attributes =
-                w32_console_legacy_char_attr().unwrap_or(session.original_attributes);
-            session
-                .console()
-                .set_text_attribute(legacy_attributes(&attrs, default_attributes))?;
-            let result = session.console().write_char_buffer(text.as_bytes());
-            let restored = session.console().set_text_attribute(default_attributes);
-            result?;
-            restored?;
-        }
-        Ok(())
-    })
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ use crate::display_row::{
     DisplayRowGeometry, DisplayRowLispStringSourceRenderRequest, DisplayRowLispStringSourceRequest,
     DisplayRowRenderExecutor, DisplayRowSourceRenderRequest,
 };
-use crate::display_source::DisplayItemSource;
+use crate::display_source::{DisplayItemSource, PushedLispString};
 use crate::display_source_resolver::{
     CategorySymbolPropertyLookup, DisplaySourceFaceScope, RefCellCategoryLookup,
 };
@@ -62,7 +62,8 @@ use neomacs_display_protocol::frame_chrome::{
     BandRect, ChromeAction, ChromeHitRegion, InteractionId,
 };
 use neomacs_display_protocol::glyph_matrix::{
-    Glyph, GlyphArea, GlyphRow, GlyphStringId, GlyphType, MatrixRow,
+    Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphStringId, GlyphType, MatrixRow,
+    TerminalCharWidths, TextGeometryUnits, TextRowGeometry,
 };
 use neomacs_display_protocol::types::{Color, FaceId, Rect};
 use neomacs_display_protocol::{
@@ -80,8 +81,10 @@ use neovm_core::emacs_core::xdisp::ModeLineDisplayOutput;
 use neovm_core::keyboard::{PresentedBarHelp, PresentedMouseArea, PresentedMouseTarget};
 use neovm_core::window::DisplayFrameManagerExt;
 use neovm_core::window::DisplayRowSnapshot;
+use neovm_core::window::{
+    ChromeStringGlyph, PresentedWindowChromeArea, PresentedWindowChromeString,
+};
 use neovm_core::window::{FrameId, WindowId};
-use neovm_core::window::{PresentedWindowChromeArea, PresentedWindowChromeString};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use strum::{EnumString, IntoStaticStr};
@@ -200,6 +203,15 @@ pub(crate) struct ChromeRowRenderServices<'emit, 'face> {
 }
 
 impl<'emit, 'face> ChromeRowRenderServices<'emit, 'face> {
+    /// What the advances of this frame's rows count.
+    fn text_geometry_units(&self) -> TextGeometryUnits {
+        if self.face_resolver.has_tty_realization() {
+            TextGeometryUnits::TerminalCells
+        } else {
+            TextGeometryUnits::Pixels
+        }
+    }
+
     pub(crate) fn with_automatic_composition(
         mut self,
         rules: Option<neovm_core::emacs_core::composite::AutomaticCompositionRules>,
@@ -499,7 +511,6 @@ pub(crate) struct WindowChromeRowsRenderRequest<'face, 'params> {
     pub(crate) mode_line_display_row: usize,
     pub(crate) reserve_right_border_col: bool,
     pub(crate) metrics: DisplayRowFallbackMetrics,
-    pub(crate) buffer_name: &'params str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -597,7 +608,6 @@ impl WindowChromeRowsPlan {
         mode_line_display_row: usize,
         reserve_right_border_col: bool,
         metrics: DisplayRowFallbackMetrics,
-        buffer_name: &'params str,
     ) -> WindowChromeRowsRenderRequest<'face, 'params> {
         WindowChromeRowsRenderRequest {
             params,
@@ -611,7 +621,6 @@ impl WindowChromeRowsPlan {
             mode_line_display_row,
             reserve_right_border_col,
             metrics,
-            buffer_name,
         }
     }
 }
@@ -768,7 +777,6 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                     params.window_id,
                     params.buffer_id,
                     target_cols,
-                    || ModeLineDisplayOutput::from_root_string(Value::string("")),
                 );
                 if state.evaluator.has_mode_line_display_flow() {
                     return WindowChromeRowsRenderOutcome::SourceInvalidated;
@@ -831,7 +839,6 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                     params.window_id,
                     params.buffer_id,
                     target_cols,
-                    || ModeLineDisplayOutput::from_root_string(Value::string("")),
                 );
                 if state.evaluator.has_mode_line_display_flow() {
                     return WindowChromeRowsRenderOutcome::SourceInvalidated;
@@ -899,12 +906,6 @@ impl<'face, 'params> WindowChromeRowsRenderRequest<'face, 'params> {
                         params.window_id,
                         params.buffer_id,
                         target_cols,
-                        || {
-                            ModeLineDisplayOutput::from_root_string(Value::string(format!(
-                                " {} ",
-                                self.buffer_name
-                            )))
-                        },
                     );
                     tracing::debug!(
                         "mode-line eval result: {:?} (len={})",
@@ -1111,16 +1112,20 @@ struct WindowChromeDisplayRowRenderRequest<'face> {
     output: ChromeRowOutput,
     row: ChromeDisplayRowRenderRequest<'face>,
     chrome_strings: WindowChromeStringSources,
+    char_width: f32,
 }
 
 /// Joins formatter-owned Lisp sources to protocol-safe string ids for one
-/// chrome row. The root formatted string remains available for synthetic `%`
-/// expansions; direct leaf-string glyphs are remapped to their original
-/// objects, matching GNU's `glyph->object` contract.
+/// chrome row. Every glyph is remapped to the Lisp string that GNU's
+/// `glyph->object` has: the element of the format it comes from, or the string
+/// a `display` property showed instead.
 struct WindowChromeStringSources {
     area: PresentedWindowChromeArea,
     presented: Vec<PresentedWindowChromeString>,
     spans: Vec<ChromeSourceSpan>,
+    /// The row's number of a string that a `display` property showed, and the
+    /// number that string has in `presented`.
+    pushed: Vec<(GlyphStringId, GlyphStringId)>,
 }
 
 impl WindowChromeStringSources {
@@ -1137,6 +1142,7 @@ impl WindowChromeStringSources {
                     area,
                     presented,
                     spans,
+                    pushed: Vec::new(),
                 })
             }
             None => Self::new(area, formatted, evaluator),
@@ -1175,6 +1181,7 @@ impl WindowChromeStringSources {
                 span.output_start(),
                 span.output_end(),
                 span.source_start(),
+                span.mapping(),
                 string_id,
             ));
         }
@@ -1194,13 +1201,111 @@ impl WindowChromeStringSources {
             area,
             presented,
             spans,
+            pushed: Vec::new(),
         })
     }
 
-    fn source_position(&self, output_position: usize) -> Option<(GlyphStringId, usize)> {
-        self.spans
+    /// Add the strings the row showed for `display` properties.
+    ///
+    /// The row and the formatter number their strings independently, so each
+    /// gets the next free number here.
+    fn with_pushed_strings(
+        mut self,
+        pushed: &[PushedLispString],
+        evaluator: &Context,
+    ) -> Result<Self, neovm_core::tagged::transport::SharedRootError> {
+        if pushed.is_empty() {
+            return Ok(self);
+        }
+        let values: Vec<Value> = pushed.iter().map(|string| string.value).collect();
+        // SAFETY: each `PushedLispString` keeps its value rooted on the
+        // evaluator that rendered the row, and PUSHED is borrowed here.
+        let roots = unsafe { evaluator.share_values(&values) }?;
+        let last = self.presented.iter().map(|string| string.string_id().get());
+        let mut next = last.max().unwrap_or_default();
+        for (string, root) in pushed.iter().zip(roots) {
+            next += 1;
+            let id = GlyphStringId::new(next);
+            self.pushed.push((string.source_id, id));
+            self.presented
+                .push(PresentedWindowChromeString::new(self.area, id, root));
+        }
+        Ok(self)
+    }
+
+    /// The strings with the glyphs that the finished ROW shows them by.
+    ///
+    /// GNU's `mode_line_string` looks for the string in the row itself, so
+    /// this reads the installed row: its glyphs are in visual order and name
+    /// their own strings.
+    fn placed_on(
+        self,
+        row: &GlyphRow,
+        units: TextGeometryUnits,
+        char_width: f32,
+    ) -> Vec<PresentedWindowChromeString> {
+        let mut glyphs: rustc_hash::FxHashMap<GlyphStringId, Vec<ChromeStringGlyph>> =
+            rustc_hash::FxHashMap::default();
+        TextRowGeometry::new_with_units(
+            row,
+            Rect::ZERO,
+            char_width,
+            units,
+            TerminalCharWidths::new(neovm_core::encoding::char_width),
+        )
+        .for_each_glyph(|placed| {
+            let GlyphProvenance::Str { source, index } = placed.glyph.provenance else {
+                return;
+            };
+            let (Some(source), Ok(charpos), Ok(col)) = (
+                row.string_source(source),
+                u32::try_from(index),
+                i64::try_from(placed.index),
+            ) else {
+                return;
+            };
+            let x = placed.x.round() as i64;
+            glyphs
+                .entry(source.string())
+                .or_default()
+                .push(ChromeStringGlyph {
+                    col,
+                    x,
+                    width: (placed.x + placed.width).round() as i64 - x,
+                    charpos,
+                });
+        });
+        // The formatted string is the format's own output, which GNU never
+        // builds. Its glyphs without a source, such as padding, have no object.
+        let formatted = crate::display_row::root_lisp_string_id();
+        let is_source = self.spans.iter().any(|span| span.string_id() == formatted);
+        self.presented
+            .into_iter()
+            .filter(|string| is_source || string.string_id() != formatted)
+            .map(|string| match glyphs.remove(&string.string_id()) {
+                Some(glyphs) => string.with_glyphs(glyphs),
+                None => string,
+            })
+            .collect()
+    }
+
+    /// The string, and the character of it, behind character INDEX of the
+    /// row's own string STRING.
+    fn source_position(
+        &self,
+        string: GlyphStringId,
+        index: usize,
+    ) -> Option<(GlyphStringId, usize)> {
+        if string == crate::display_row::root_lisp_string_id() {
+            return self
+                .spans
+                .iter()
+                .find_map(|span| span.source_position(index));
+        }
+        self.pushed
             .iter()
-            .find_map(|span| span.source_position(output_position))
+            .find(|(source_id, _)| *source_id == string)
+            .map(|(_, id)| (*id, index))
     }
 }
 
@@ -1247,6 +1352,7 @@ impl<'face> WindowChromeDisplayRowRenderRequest<'face> {
     ) -> Option<f32> {
         let output = self.output;
         let chrome_strings = self.chrome_strings;
+        let char_width = self.char_width;
         let reserved_bounds = self.row.bounds;
         let mut rendered = {
             let resolver = state.render_services.face_resolver;
@@ -1281,13 +1387,17 @@ impl<'face> WindowChromeDisplayRowRenderRequest<'face> {
                 .with_automatic_composition(automatic_composition);
             self.row.render_row(&mut render_services, display_host)
         }?;
-        rendered.rendered.remap_root_string_provenance(
-            crate::display_row::root_lisp_string_id(),
-            |output_position| chrome_strings.source_position(output_position),
-        );
-        state
-            .output_emitter
-            .replace_chrome_area_strings(chrome_strings.area, chrome_strings.presented);
+        let pushed = rendered.rendered.take_pushed_strings();
+        let chrome_strings = match chrome_strings.with_pushed_strings(&pushed, state.evaluator) {
+            Ok(chrome_strings) => chrome_strings,
+            Err(error) => {
+                tracing::error!(?error, "failed to root chrome display strings");
+                return None;
+            }
+        };
+        rendered
+            .rendered
+            .remap_string_provenance(|string, index| chrome_strings.source_position(string, index));
         // Measure before owner-level width completion.  The fill is paint, not
         // content: letting its synthetic ascent/descent participate here can
         // combine maxima from different glyphs and spuriously grow a 16px row
@@ -1314,7 +1424,15 @@ impl<'face> WindowChromeDisplayRowRenderRequest<'face> {
             (y, measured_height)
         };
         let progress = measured.output_progress();
+        let row_index = measured.row_index() as usize;
         state.output.install_measured_window_display_row(measured);
+        let units = state.render_services.text_geometry_units();
+        if let Some(row) = state.output.builder().current_window_row(row_index) {
+            state.output_emitter.replace_chrome_area_strings(
+                chrome_strings.area,
+                chrome_strings.placed_on(row, units, char_width),
+            );
+        }
         state.output_emitter.emit_chrome_progress(
             state.evaluator,
             ChromeRowProgress::new(output.with_y(final_y), progress),
@@ -1458,6 +1576,7 @@ impl<'face> WindowChromeDisplayRowRequest<'face> {
                 output: self.output,
                 row,
                 chrome_strings,
+                char_width: self.metrics.char_width(),
             },
             formatted,
         ))
@@ -1620,7 +1739,6 @@ impl<'state, 'services, 'face> WindowChromeRowsRenderState<'state, 'services, 'f
         window_id: i64,
         buffer_id: u64,
         target_cols: usize,
-        fallback: impl FnOnce() -> ModeLineDisplayOutput,
     ) -> ModeLineDisplayOutput {
         let key = (
             neomacs_display_protocol::types::DisplayWindowId::new(window_id),
@@ -1642,8 +1760,7 @@ impl<'state, 'services, 'face> WindowChromeRowsRenderState<'state, 'services, 'f
                     window_id,
                     buffer_id,
                     target_cols,
-                )
-                .unwrap_or_else(fallback);
+                );
                 let queued_after = pending_sync_images.map(|queue| queue.len()).unwrap_or(0);
                 // Root the string only for an exhaustion count or a row that
                 // actually recorded a cold image. Image-free chrome stays
@@ -1674,8 +1791,7 @@ impl<'state, 'services, 'face> WindowChromeRowsRenderState<'state, 'services, 'f
                         window_id,
                         buffer_id,
                         target_cols,
-                    )
-                    .unwrap_or_else(fallback);
+                    );
                     if !self.evaluator.has_mode_line_display_flow() {
                         let retainer = self.evaluator.owned_root_retainer();
                         captured.record(key, output.clone(), &retainer);
@@ -1696,7 +1812,6 @@ impl<'state, 'services, 'face> WindowChromeRowsRenderState<'state, 'services, 'f
                         buffer_id,
                         target_cols,
                     )
-                    .unwrap_or_else(fallback)
                 }
             }
         }
@@ -2095,8 +2210,11 @@ impl<'state, 'services, 'face> WindowChromeRowsRenderState<'state, 'services, 'f
             self.evaluator,
             source_bindings,
         )?;
-        self.output_emitter
-            .replace_chrome_area_strings(chrome_strings.area, chrome_strings.presented);
+        let units = self.render_services.text_geometry_units();
+        self.output_emitter.replace_chrome_area_strings(
+            chrome_strings.area,
+            chrome_strings.placed_on(&row, units, request.metrics.char_width()),
+        );
         let height = row.height_px;
         self.output
             .builder()
@@ -2188,8 +2306,7 @@ pub(crate) fn eval_status_line_format(
     target_cols: usize,
 ) -> Option<String> {
     eval_status_line_format_value(evaluator, kind, window_id, buffer_id, target_cols)
-        .and_then(|val| val.as_runtime_string_owned())
-        .filter(|s| !s.is_empty())
+        .as_runtime_string_owned()
 }
 
 #[cfg(test)]
@@ -2199,7 +2316,7 @@ pub(crate) fn eval_status_line_format_value(
     window_id: i64,
     buffer_id: u64,
     target_cols: usize,
-) -> Option<Value> {
+) -> Value {
     let mut pass_records = crate::pass_records::PassRecords::default();
     eval_status_line_format_output(
         evaluator,
@@ -2209,7 +2326,7 @@ pub(crate) fn eval_status_line_format_value(
         buffer_id,
         target_cols,
     )
-    .map(ModeLineDisplayOutput::into_value)
+    .into_value()
 }
 
 fn resolve_status_line_format_value(
@@ -2257,7 +2374,7 @@ fn eval_status_line_format_output(
     window_id: i64,
     buffer_id: u64,
     target_cols: usize,
-) -> Option<ModeLineDisplayOutput> {
+) -> ModeLineDisplayOutput {
     let format_value = resolve_status_line_format_value(evaluator, kind, window_id, buffer_id);
     // GNU `display_mode_line` (xdisp.c:27911) runs the mode-line
     // walker in `MODE_LINE_DISPLAY` mode, which makes `%-` expand to
@@ -2290,15 +2407,7 @@ fn eval_status_line_format_output(
         window_id,
         neovm_core::emacs_core::xdisp::column_spec_consumed(),
     );
-    if rendered
-        .value()
-        .as_runtime_string_owned()
-        .is_some_and(|s| !s.is_empty())
-    {
-        Some(rendered)
-    } else {
-        None
-    }
+    rendered
 }
 
 fn eval_status_line_format_output_inhibit_lisp(
@@ -2308,7 +2417,7 @@ fn eval_status_line_format_output_inhibit_lisp(
     window_id: i64,
     buffer_id: u64,
     target_cols: usize,
-) -> Option<ModeLineDisplayOutput> {
+) -> ModeLineDisplayOutput {
     let format_value = resolve_status_line_format_value(evaluator, kind, window_id, buffer_id);
     neovm_core::emacs_core::xdisp::reset_column_spec_consumed();
     let rendered =
@@ -2323,15 +2432,7 @@ fn eval_status_line_format_output_inhibit_lisp(
         window_id,
         neovm_core::emacs_core::xdisp::column_spec_consumed(),
     );
-    if rendered
-        .value()
-        .as_runtime_string_owned()
-        .is_some_and(|s| !s.is_empty())
-    {
-        Some(rendered)
-    } else {
-        None
-    }
+    rendered
 }
 
 fn tab_bar_menu_item(

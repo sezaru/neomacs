@@ -23,6 +23,9 @@ mod chrome;
 pub use chrome::WindowChromePresence;
 pub mod display;
 pub(crate) use display::frame_line_height;
+pub use neovm_eval::emacs_core::eval::data::shown_rows::{
+    GlyphChoice, LineBreaks, ShownRows, WindowPosn,
+};
 pub use neovm_eval::emacs_core::eval::data::window_state::GUI_SCROLL_BAR_DEFAULT_WIDTH_PX;
 #[cfg(test)]
 pub(crate) use neovm_eval::emacs_core::eval::data::window_state::{
@@ -81,8 +84,8 @@ pub mod window_markers;
 
 use minimum_size::WindowMinimums;
 pub use part::{
-    PosnArea, TextAreaCoordinate, WindowChromeLine, WindowCoordinate, WindowPart,
-    WindowPartGeometry,
+    FringePlacement, GraphicalWindowTrim, PosnArea, TextAreaCoordinate, WindowChromeLine,
+    WindowCoordinate, WindowPart, WindowPartGeometry, WindowSides, WindowTrim,
 };
 use sibling_layout::{AxisStepPx, ChildExtent, sibling_bounds_with_step};
 pub(crate) use split::{CombinationLimit, DeleteOutcome, DeleteResize, SplitAttachment};
@@ -786,7 +789,9 @@ impl WindowLayoutAttemptFreshness {
     }
 }
 
-pub use neovm_eval::emacs_core::eval::data::window_state::ChromeLineHit;
+pub use neovm_eval::emacs_core::eval::data::window_state::{
+    ChromeLineHit, ChromeLineUnits, ChromeStringGlyph,
+};
 
 pub use neovm_eval::emacs_core::eval::data::window_state::{
     FrameWindowHookRecord, WindowHookSnapshot,
@@ -944,6 +949,8 @@ fn make_split_sibling(
         // owns these numeric IDs/stamps; no shared Lisp state is added.
         *old_buffer = None;
         *change_stamp = None;
+        // GNU gives the new window its buffer with `set_window_buffer`, which
+        // resets the scrolling of a window that had another buffer or none.
         *hscroll = 0;
         *min_hscroll = 0;
         *suspend_auto_hscroll = false;

@@ -591,6 +591,40 @@ impl RenderApp {
         Self::update_frame_window_ime_cursor_area_if_needed(window_state, &cursor_sync.target);
     }
 
+    /// Apply the NS window variables the evaluator published, ignoring any
+    /// snapshot older than the newest revision already adopted (for example a
+    /// deferred child frame retried after a newer parent frame).
+    #[cfg(target_os = "macos")]
+    pub(super) fn adopt_ns_settings(
+        &mut self,
+        snapshot: neomacs_display_protocol::NsSettingsSnapshot,
+    ) {
+        if snapshot.revision.is_older_than(self.ns_settings_revision) {
+            return;
+        }
+        self.ns_settings_revision = self.ns_settings_revision.max(snapshot.revision);
+        if self.ns_settings.antialias_text != snapshot.settings.antialias_text {
+            self.set_font_raster_options(crate::display_raster::DisplayRasterOptions::AppKit(
+                crate::display_raster::TextAntialias::from_enabled(
+                    snapshot.settings.antialias_text,
+                ),
+            ));
+        }
+        self.ns_settings = snapshot.settings;
+        self.update_menu_bar_visibility();
+    }
+
+    /// Hide or show the system menu bar as `ns-auto-hide-menu-bar` says. GNU
+    /// checks when it starts to draw a frame and when the application becomes
+    /// active (`src/nsterm.m:1085` and `applicationDidBecomeActive:`).
+    #[cfg(target_os = "macos")]
+    pub(super) fn update_menu_bar_visibility(&mut self) {
+        use crate::platform::macos::menu_bar_hiding::MenuBarVisibility;
+        let wanted = MenuBarVisibility::from_auto_hide(self.ns_settings.auto_hide_menu_bar);
+        self.macos_menu_bar_visibility
+            .update(wanted, &self.frame_windows);
+    }
+
     /// Get latest frame from Emacs (non-blocking).
     pub(super) fn poll_frame(&mut self) {
         self.frame_windows.tick_top_level_child_frames();
@@ -656,6 +690,11 @@ impl RenderApp {
                     reflow: reflow_imprints,
                     ..
                 } = display_state;
+                #[cfg(target_os = "macos")]
+                self.adopt_ns_settings(neomacs_display_protocol::NsSettingsSnapshot {
+                    revision: frame.ns_settings_revision,
+                    settings: frame.ns_settings,
+                });
 
                 // ── Observation point: inspect what will be rendered ──
                 // `NEOMACS_DUMP_FRAME_GLYPHS=1`   → counts + role/text + raw glyph Debug.

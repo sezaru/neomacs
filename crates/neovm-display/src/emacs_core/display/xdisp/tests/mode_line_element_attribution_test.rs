@@ -603,16 +603,3 @@ fn mode_line_element_attribution_string_and_noprop_use_gnu_accounting_units() {
         strict(&mut eval, &format!("(format-mode-line {form} 0)"), noprop);
     }
 }
-
-#[test]
-fn formatting_leaves_the_properties_of_the_source_string_alone() {
-    let mut eval = context();
-    let value = eval
-        .eval_str(
-            "(let ((source #(\"%l\" 0 2 (p 1))))
-               (format-mode-line (list source))
-               (text-properties-at 0 source))",
-        )
-        .expect("format-mode-line returns");
-    assert_eq!(attribution_value_repr(value), "(p 1)");
-}

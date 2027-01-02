@@ -6,8 +6,8 @@ use crate::display_item::{
     DisplayTextRun, RenderFaceRef, SourceSpan,
 };
 use crate::display_row::builder::{
-    DisplayRowColumnCount, DisplayRowPosition, glyph_column_width,
-    pop_display_row_trailing_text_char, trim_display_row_text_to_columns,
+    DisplayRowColumnCount, DisplayRowPosition, glyph_column_width, pop_display_row_truncation_mark,
+    trim_display_row_text_to_columns,
 };
 use crate::display_row::geometry::{DisplayRowFlagKind, DisplayRowFlags};
 use crate::display_row::source_state::DisplayRowSourceState;
@@ -17,7 +17,9 @@ use crate::display_text_output_install::install_output_resolved_face;
 use crate::neovm_bridge::ResolvedFace;
 use crate::output::builder::DisplayOutputBuilder;
 use crate::output::row_request::{DisplayWindowRowMutation, DisplayWindowRowsMutation};
-use neomacs_display_protocol::glyph_matrix::{Glyph, GlyphArea, GlyphRow, GlyphType};
+use neomacs_display_protocol::glyph_matrix::{
+    Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphType,
+};
 use neomacs_display_protocol::types::FaceId;
 
 const RIGHT_EDGE_MARKER_SOURCE_ID: u64 = 0x7265_6467;
@@ -546,11 +548,30 @@ mod graphical_marker_budget_tests {
     }
 }
 
+/// Why a row goes on past the edge of its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowEdgeMark {
+    Truncation,
+    Continuation,
+}
+
+impl RowEdgeMark {
+    /// The character that shows it (GNU `produce_special_glyphs`,
+    /// src/xdisp.c). A right-to-left row has the mirrored one.
+    pub(crate) const fn character(self, reversed: bool) -> char {
+        match (self, reversed) {
+            (Self::Truncation, _) => '$',
+            (Self::Continuation, false) => '\\',
+            (Self::Continuation, true) => '/',
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextWindowRightEdgeMarkerDecoration {
     pub(crate) display_row_index: usize,
     pub(crate) target_col: usize,
-    pub(crate) marker: char,
+    pub(crate) mark: RowEdgeMark,
     /// A double-width character was cut at this row's edge: its cells are
     /// overwritten with the marker, not blanks (GNU xdisp.c:26611-26641).
     pub(crate) marker_fill_padding: bool,
@@ -563,20 +584,20 @@ pub(crate) fn text_window_right_edge_marker_decorations(
     let mut decorations = Vec::new();
     for row_idx in 0..request.row_flags.len() {
         let display_row_index = request.display_text_row_base + row_idx;
-        let marker = if request
+        let mark = if request
             .row_flags
             .is_set(row_idx, DisplayRowFlagKind::Truncated)
         {
-            Some('$')
+            Some(RowEdgeMark::Truncation)
         } else if request
             .row_flags
             .is_set(row_idx, DisplayRowFlagKind::ContinuedMidElement)
         {
-            Some('\\')
+            Some(RowEdgeMark::Continuation)
         } else {
             None
         };
-        let Some(marker) = marker else {
+        let Some(mark) = mark else {
             continue;
         };
         let marker_fill_padding = request
@@ -585,7 +606,7 @@ pub(crate) fn text_window_right_edge_marker_decorations(
         decorations.push(TextWindowRightEdgeMarkerDecoration {
             display_row_index,
             target_col,
-            marker,
+            mark,
             marker_fill_padding,
         });
     }
@@ -607,6 +628,7 @@ impl DisplayWindowRowMutation for TextWindowRightEdgeMarkerMutation<'_, '_, '_, 
     type Output = ();
 
     fn apply(self, row: &mut GlyphRow, matrix_cols: usize) -> Self::Output {
+        let marker = self.decoration.mark.character(self.physical_left);
         if self.physical_left {
             mirror_text_glyph_units(row);
         }
@@ -614,7 +636,7 @@ impl DisplayWindowRowMutation for TextWindowRightEdgeMarkerMutation<'_, '_, '_, 
             install_graphical_right_edge_marker(
                 row,
                 lane_width,
-                self.decoration.marker,
+                marker,
                 self.face_id,
                 self.base_face,
                 self.char_width,
@@ -625,7 +647,7 @@ impl DisplayWindowRowMutation for TextWindowRightEdgeMarkerMutation<'_, '_, '_, 
             install_right_edge_marker_from_source_request(
                 row,
                 self.decoration.target_col,
-                self.decoration.marker,
+                marker,
                 self.face_id,
                 self.base_face,
                 self.char_width,
@@ -693,32 +715,17 @@ fn render_right_border_text(
     );
 }
 
-fn install_right_border_from_source_request(
+/// Put blanks after a left-to-right row's text, up to the border at
+/// TARGET_COL. Returns how many characters that took.
+fn pad_row_to_right_border(
     row: &mut GlyphRow,
     target_col: usize,
     request: TextWindowRightBorder,
-    border_face: &ResolvedFace,
     padding_face: &EffectiveWindowDefaultFace,
     matrix_cols: usize,
     render_services: &mut ChromeRowRenderServices<'_, '_>,
-) {
-    let Some(target_col) = prepare_special_glyph_row(row, matrix_cols, target_col) else {
-        return;
-    };
-    // A row reused by the cursor-only, scroll and edit fast paths already
-    // carries the border of the previous pass behind its margin.
-    let margin_cols = if row.role.is_chrome() {
-        0
-    } else {
-        request.margin_cols
-    };
-    let margin_used = trim_glyphs_to_columns(
-        &mut row.glyphs[GlyphArea::RightMargin.index()],
-        margin_cols,
-        request.char_width,
-    );
-    let prior_displays_text = row.displays_text;
-    let preserved_trailing = pop_display_row_trailing_text_char(row, '$');
+) -> usize {
+    let preserved_trailing = pop_display_row_truncation_mark(row);
     let preserved_cols = usize::from(preserved_trailing.is_some());
     let before_final_cols = target_col.saturating_sub(preserved_cols);
     let trimmed = trim_display_row_text_to_columns(row, before_final_cols, request.char_width);
@@ -742,6 +749,7 @@ fn install_right_border_from_source_request(
                 start_col: current_cols,
             },
         );
+        mark_blanks_before_border(row, leading_padding);
         current_cols = current_cols.saturating_add(leading_padding);
         source_offset = source_offset.saturating_add(leading_padding);
     }
@@ -781,9 +789,51 @@ fn install_right_border_from_source_request(
                 start_col: current_cols,
             },
         );
+        mark_blanks_before_border(row, trailing_padding);
         source_offset = source_offset.saturating_add(trailing_padding);
     }
+    source_offset
+}
 
+fn install_right_border_from_source_request(
+    row: &mut GlyphRow,
+    target_col: usize,
+    request: TextWindowRightBorder,
+    border_face: &ResolvedFace,
+    padding_face: &EffectiveWindowDefaultFace,
+    matrix_cols: usize,
+    render_services: &mut ChromeRowRenderServices<'_, '_>,
+) {
+    let Some(target_col) = prepare_special_glyph_row(row, matrix_cols, target_col) else {
+        return;
+    };
+    // A row reused by the cursor-only, scroll and edit fast paths already
+    // carries the border of the previous pass behind its margin.
+    let margin_cols = if row.role.is_chrome() {
+        0
+    } else {
+        request.margin_cols
+    };
+    let margin_used = trim_glyphs_to_columns(
+        &mut row.glyphs[GlyphArea::RightMargin.index()],
+        margin_cols,
+        request.char_width,
+    );
+    let prior_displays_text = row.displays_text;
+    // The text of a right-to-left row reaches the border by itself. Its blanks
+    // are left of the text, where the frame writer puts them.
+    let mut source_offset = if row.reversed_p {
+        0
+    } else {
+        pad_row_to_right_border(
+            row,
+            target_col,
+            request,
+            padding_face,
+            matrix_cols,
+            render_services,
+        )
+    };
     let mut border_col = target_col;
     let mut border_cols = matrix_cols;
     if margin_cols > 0 {
@@ -794,7 +844,7 @@ fn install_right_border_from_source_request(
             RightBorderTextRenderRequest {
                 text: " ".repeat(padding),
                 area: GlyphArea::RightMargin,
-                face_id: padding_face_id,
+                face_id: padding_face.face_id(),
                 base_face: padding_face.face(),
                 char_width: request.char_width,
                 matrix_cols: margin_cols,
@@ -821,6 +871,17 @@ fn install_right_border_from_source_request(
         },
     );
     row.displays_text = prior_displays_text;
+}
+
+/// The blanks up to the border are the fill of the line, not text: GNU's
+/// `extend_face_to_end_of_line` makes them. The cursor at the end of the line
+/// stands before them.
+fn mark_blanks_before_border(row: &mut GlyphRow, blanks: usize) {
+    let text = &mut row.glyphs[GlyphArea::Text.index()];
+    let first = text.len().saturating_sub(blanks);
+    for glyph in &mut text[first..] {
+        glyph.provenance = GlyphProvenance::LineEnd;
+    }
 }
 
 struct TextWindowRightBorderRowsMutation<'base, 'emit, 'face> {
@@ -867,15 +928,14 @@ pub(crate) fn install_text_window_right_edge_markers(
         let Some(row) = output_builder.current_window_row(decoration.display_row_index) else {
             continue;
         };
-        let physical_left = if let Some((left, right)) = request.graphical_fringe_widths {
+        if let Some((left, right)) = request.graphical_fringe_widths {
             let corresponding = if row.reversed_p { left } else { right };
             if corresponding > 0.0 {
                 continue;
             }
-            row.reversed_p
-        } else {
-            false
-        };
+        }
+        // A right-to-left row goes on past its left edge.
+        let physical_left = row.reversed_p;
         let _ = output_builder.apply_current_window_row_mutation(
             decoration.display_row_index,
             TextWindowRightEdgeMarkerMutation {

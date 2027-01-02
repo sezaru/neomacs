@@ -375,6 +375,9 @@ pub(crate) enum ResolvedCursorSlot {
     HorizontallyClipped(u16),
     FollowingVisibleGlyph(u16),
     RowEnd(u16),
+    /// Point is after the last character of a right-to-left row, whose end is
+    /// left of its text. No slot is there, so this names the one past the row.
+    ReversedRowEnd(u16),
 }
 
 /// One semantic cursor lookup expressed in both coordinate spaces consumed by
@@ -510,7 +513,8 @@ impl ResolvedCursorSlot {
             Self::BufferGlyph { col, .. } | Self::ReplacementString { col, .. } => col,
             Self::HorizontallyClipped(col)
             | Self::FollowingVisibleGlyph(col)
-            | Self::RowEnd(col) => col,
+            | Self::RowEnd(col)
+            | Self::ReversedRowEnd(col) => col,
         }
     }
 
@@ -535,7 +539,9 @@ impl ResolvedCursorSlot {
                     },
                 )
             }
-            Self::RowEnd(col) => Some(plan.boundary_anchor(VisualCol::new(col))),
+            Self::RowEnd(col) | Self::ReversedRowEnd(col) => {
+                Some(plan.boundary_anchor(VisualCol::new(col)))
+            }
         }
     }
 }
@@ -799,7 +805,7 @@ impl CursorVisualColumnResolutionRequest {
             ResolvedCursorSlot::ReplacementString { col, text_glyph }
         } else if let Some(after) = nearest_after {
             if row.truncated_left && !has_buffer_before_point {
-                ResolvedCursorSlot::HorizontallyClipped(text_start_col)
+                ResolvedCursorSlot::HorizontallyClipped(Self::clipped_cursor_col(plan, row))
             } else {
                 match after {
                     NearestAfterCandidate::Buffer { col, .. } => {
@@ -810,6 +816,11 @@ impl CursorVisualColumnResolutionRequest {
                     } => ResolvedCursorSlot::ReplacementString { col, text_glyph },
                 }
             }
+        } else if row.truncated_left
+            && !has_buffer_before_point
+            && Self::hidden_line_clips_point(row, point)
+        {
+            ResolvedCursorSlot::HorizontallyClipped(Self::clipped_cursor_col(plan, row))
         } else if row.ends_in_ellipsis && !row.ends_at_zv {
             // Resolve per-glyph spans once for these backward/forward scans
             // instead of rescanning the row plan from the start per glyph.
@@ -909,9 +920,50 @@ impl CursorVisualColumnResolutionRequest {
                 }
                 ResolvedCursorSlot::RowEnd(target_col)
             }
+        } else if row.reversed_p {
+            ResolvedCursorSlot::ReversedRowEnd(col_acc)
         } else {
             ResolvedCursorSlot::RowEnd(col_acc)
         })
+    }
+
+    /// Whether a row without text of its own left of the window's edge keeps
+    /// the cursor at that edge: `row->truncated_on_left_p && pt_old < bpos_min`
+    /// (src/xdisp.c, `set_cursor_from_row`).
+    ///
+    /// At the end of the accessible text the cursor follows the line number.
+    /// A row that shows nothing but the truncation mark displays no text for
+    /// GNU, which then leaves the cursor on the mark.
+    fn hidden_line_clips_point(row: &GlyphRow, point: usize) -> bool {
+        let mut shown = row.glyphs[GlyphArea::Text.index()]
+            .iter()
+            .filter(|glyph| !matches!(glyph.provenance, GlyphProvenance::LineEnd));
+        let only_mark =
+            shown.all(|glyph| glyph.padding || glyph.provenance == GlyphProvenance::LeftTruncation);
+        !row.ends_at_zv || point < row.end_charpos || only_mark
+    }
+
+    /// The cell of GNU's `glyph_before` when no text of the row precedes
+    /// point: the last of the special glyphs in front of the text, which are
+    /// the truncation mark and the line number.
+    fn clipped_cursor_col(plan: &RowSlotPlan<'_>, row: &GlyphRow) -> u16 {
+        let special = |cell: &neomacs_display_protocol::glyph_matrix::RowSlotCell<'_>| {
+            matches!(
+                cell.glyph().provenance,
+                GlyphProvenance::Mark | GlyphProvenance::LeftTruncation
+            )
+        };
+        let col = |cell: neomacs_display_protocol::glyph_matrix::RowSlotCell<'_>| {
+            cell.render_cell().col().get()
+        };
+        let front = if row.reversed_p {
+            let cells: Vec<_> = plan.text_cells().collect();
+            let edge = cells.last().copied();
+            cells.into_iter().rev().take_while(special).last().or(edge)
+        } else {
+            plan.text_cells().take_while(special).last()
+        };
+        front.map_or(plan.text_start_col().get(), col)
     }
 
     /// Return the exact covering point glyph selected for cursor placement.
@@ -1113,9 +1165,18 @@ impl CursorVisualColumnResolutionRequest {
         }
 
         let geometry = text_row_geometry(row, text_bounds, char_width, units);
-        let x = geometry.x_at_slot(neomacs_display_protocol::glyph_matrix::TextSlotColumn::new(
-            target_col - left_margin_cols,
-        ))?;
+        let x = match slot {
+            ResolvedCursorSlot::ReversedRowEnd(_) => geometry.x_at_reversed_row_end(),
+            ResolvedCursorSlot::BufferGlyph { .. }
+            | ResolvedCursorSlot::ReplacementString { .. }
+            | ResolvedCursorSlot::HorizontallyClipped(_)
+            | ResolvedCursorSlot::FollowingVisibleGlyph(_)
+            | ResolvedCursorSlot::RowEnd(_) => {
+                geometry.x_at_slot(neomacs_display_protocol::glyph_matrix::TextSlotColumn::new(
+                    target_col - left_margin_cols,
+                ))?
+            }
+        };
         Some(ResolvedDecoratedCursorPlacement {
             coordinates,
             x,
@@ -1176,14 +1237,6 @@ impl CapturedCursorVisualState {
             foreground: Color::from_pixel(active_face_state.resolved_face().fg),
             background: active_face_state.background(),
         }
-    }
-
-    fn line_break_from_active_face_state(
-        active_face_state: &DisplayRowActiveFaceState,
-        line_height: f32,
-    ) -> Self {
-        let metrics = active_face_state.metrics();
-        Self::display_box_from_active_face_state(active_face_state, line_height, metrics.ascent())
     }
 }
 
@@ -1296,20 +1349,6 @@ impl CapturedCursorInfo {
                 active_face_state,
                 face_height,
                 face_ascent,
-            ),
-            placement,
-        )
-    }
-
-    pub(crate) fn line_break_from_active_face_state(
-        active_face_state: &DisplayRowActiveFaceState,
-        placement: CapturedCursorPlacement,
-        line_height: f32,
-    ) -> Self {
-        Self::from_visual_state(
-            CapturedCursorVisualState::line_break_from_active_face_state(
-                active_face_state,
-                line_height,
             ),
             placement,
         )

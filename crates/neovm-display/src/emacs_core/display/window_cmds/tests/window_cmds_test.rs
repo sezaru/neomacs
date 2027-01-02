@@ -5030,7 +5030,7 @@ fn new_child_frame_drops_the_insets_of_its_old_window() {
         let id = ev.frame_manager_mut().create_frame(name, 800, 500, scratch);
         let frame = ev.frame_manager_mut().get_mut(id).expect("gui frame");
         frame.set_window_system(Some(Value::symbol("neo")));
-        frame.native_frame_insets = NativeFrameInsets::new(0, 32, 0, 0);
+        assert!(frame.apply_host_native_frame_insets(NativeFrameInsets::new(0, 32, 0, 0)));
         id
     });
     ev.frame_manager_mut().select_frame(root);
@@ -5050,9 +5050,16 @@ fn new_child_frame_drops_the_insets_of_its_old_window() {
         ev.frame_manager()
             .get(id)
             .expect("frame")
-            .native_frame_insets
+            .effective_native_frame_insets()
     };
     assert_eq!(insets(moved), NativeFrameInsets::ZERO);
+    assert!(
+        ev.frame_manager()
+            .get(moved)
+            .expect("moved")
+            .native_window()
+            .is_none()
+    );
     assert_eq!(insets(root), NativeFrameInsets::new(0, 32, 0, 0));
 }
 
@@ -5092,11 +5099,16 @@ fn superseded_teardown_and_late_host_insets_respect_window_ownership() {
         assert!(frame.apply_host_native_frame_insets(fresh_insets));
         assert!(!frame.finish_host_parent_teardown(1, None));
         assert_eq!(frame.host_parent_state, GuiFrameHostParentState::Synced);
-        assert_eq!(frame.native_frame_insets, fresh_insets);
+        assert_eq!(frame.effective_native_frame_insets(), fresh_insets);
+        assert_eq!(
+            frame.native_window().map(|w| w.insets()),
+            Some(fresh_insets)
+        );
     }
 
     // 2. Owned child teardown (`previous_parent == Some(root)`) does not clear
-    // insets unconditionally; owned native-window teardown (`None`) clears them.
+    // insets unconditionally; owned native-window teardown (`None`) drops
+    // native_window state completely.
     {
         let frame = ev.frame_manager_mut().get_mut(moved).expect("moved");
         frame.host_parent_epoch = 3;
@@ -5110,7 +5122,11 @@ fn superseded_teardown_and_late_host_insets_respect_window_ownership() {
                 previous_parent: None,
             }
         );
-        assert_eq!(frame.native_frame_insets, NativeFrameInsets::ZERO);
+        assert!(frame.native_window().is_none());
+        assert_eq!(
+            frame.effective_native_frame_insets(),
+            NativeFrameInsets::ZERO
+        );
     }
 
     // 3. Late queued WindowFrameInsetsChanged events are ignored while
@@ -5120,21 +5136,21 @@ fn superseded_teardown_and_late_host_insets_respect_window_ownership() {
         let frame = ev.frame_manager_mut().get_mut(moved).expect("moved");
         assert!(!frame.owns_live_native_window());
         assert!(!frame.apply_host_native_frame_insets(old_insets));
-        assert_eq!(frame.native_frame_insets, NativeFrameInsets::ZERO);
+        assert!(frame.native_window().is_none());
+        assert_eq!(
+            frame.effective_native_frame_insets(),
+            NativeFrameInsets::ZERO
+        );
 
         frame.parent_frame = Value::make_frame(root.0);
         frame.host_parent_state = GuiFrameHostParentState::Synced;
         assert!(!frame.owns_live_native_window());
         assert!(!frame.apply_host_native_frame_insets(old_insets));
-        assert_eq!(frame.native_frame_insets, NativeFrameInsets::ZERO);
-        // Even if a transient teardown failure left raw insets non-zero,
-        // effective_native_frame_insets() never exposes them on a child frame.
-        frame.native_frame_insets = old_insets;
+        assert!(frame.native_window().is_none());
         assert_eq!(
             frame.effective_native_frame_insets(),
             NativeFrameInsets::ZERO
         );
-        frame.clear_native_window_insets();
 
         // Child frame in NeedsFocusRedirectSync still owns no native window.
         frame.host_parent_state = GuiFrameHostParentState::NeedsFocusRedirectSync {
@@ -5142,7 +5158,11 @@ fn superseded_teardown_and_late_host_insets_respect_window_ownership() {
         };
         assert!(!frame.owns_live_native_window());
         assert!(!frame.apply_host_native_frame_insets(old_insets));
-        assert_eq!(frame.native_frame_insets, NativeFrameInsets::ZERO);
+        assert!(frame.native_window().is_none());
+        assert_eq!(
+            frame.effective_native_frame_insets(),
+            NativeFrameInsets::ZERO
+        );
 
         // Restoring top-level ownership allows fresh host insets again across
         // both NeedsTopLevelSync and NeedsFocusRedirectSync (e.g. if focus
@@ -6127,6 +6147,7 @@ fn locked_out_input_waits_until_the_lock_is_released() {
             y: 0.0,
             modifiers: Default::default(),
             target_frame_id: secondary.0,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         });
     assert!(
         ev.drain_ready_input_event_for_read_char(IdleTransitionPolicy::Preserve)
@@ -6677,6 +6698,88 @@ fn modify_frame_parameters_fullscreen_maximized_updates_live_gui_frame() {
         fullscreen_changes.borrow().as_slice(),
         &[(fid, FrameFullscreen::Maximized)]
     );
+}
+
+/// GNU reads `ns-use-native-fullscreen` while it changes the frame
+/// (`src/nsterm.m:8958`), so a `let` around the change decides, and a new
+/// frame uses the value that was current when Lisp created it.
+#[test]
+fn fullscreen_requests_carry_the_current_ns_use_native_fullscreen() {
+    crate::test_utils::init_test_tracing();
+    neovm_eval::test_support::authority::with_platform_surface_for_test("ns", &mut || {
+        let mut ev = Context::new(crate::test_utils::unit_runtime());
+        let host = RecordingDisplayHost::new();
+        let native = host.native_fullscreen_at_request.clone();
+        ev.set_display_host(Box::new(host));
+        let buf = ev.edit.buffers.create_buffer("*scratch*");
+        ev.edit.buffers.set_current(buf);
+        let fid = ev.frame_manager_mut().create_frame("F1", 800, 600, buf);
+        ev.frame_manager_mut()
+            .get_mut(fid)
+            .expect("frame")
+            .set_window_system(Some(Value::symbol("neo")));
+        ev.set_variable("terminal-frame", Value::make_frame(fid.0));
+
+        let out = ev.eval_str_each(
+            "(progn
+               (defvar ns-use-native-fullscreen t)
+               (let ((ns-use-native-fullscreen nil))
+                 (modify-frame-parameters nil '((fullscreen . fullboth))))
+               (modify-frame-parameters nil '((fullscreen . nil)))
+               (let ((ns-use-native-fullscreen nil))
+                 (x-create-frame '((fullscreen . fullboth))))
+               nil)",
+        );
+
+        assert!(out[0].is_ok(), "fullscreen requests failed: {:?}", out[0]);
+        assert_eq!(*native.borrow(), [false, true, false]);
+    });
+}
+
+#[test]
+fn x_create_frame_preserves_outer_ns_use_native_fullscreen_across_minibuffer_callback() {
+    crate::test_utils::init_test_tracing();
+    neovm_eval::test_support::authority::with_platform_surface_for_test("ns", &mut || {
+        let mut ev = Context::new(crate::test_utils::unit_runtime());
+        let host = RecordingDisplayHost::new();
+        let native = host.native_fullscreen_at_request.clone();
+        ev.set_display_host(Box::new(host));
+        let buf = ev.edit.buffers.create_buffer("*scratch*");
+        ev.edit.buffers.set_current(buf);
+        let fid = ev.frame_manager_mut().create_frame("F1", 800, 600, buf);
+        ev.frame_manager_mut()
+            .get_mut(fid)
+            .expect("frame")
+            .set_window_system(Some(Value::symbol("neo")));
+        ev.set_variable("terminal-frame", Value::make_frame(fid.0));
+
+        // If `make-initial-minibuffer-frame` creates a frame under the opposite
+        // `ns-use-native-fullscreen` binding, the outer `x-create-frame` must
+        // still carry its own `let`-bound `nil` preference.
+        let out = ev.eval_str_each(
+            "(progn
+               (defvar ns-use-native-fullscreen t)
+               (defvar default-minibuffer-frame nil)
+               (fset 'make-initial-minibuffer-frame
+                     (lambda (&optional _display)
+                       (let ((ns-use-native-fullscreen t))
+                         (x-create-frame '((minibuffer . only))))))
+               (let ((ns-use-native-fullscreen nil))
+                 (x-create-frame '((minibuffer . nil) (fullscreen . fullboth))))
+               nil)",
+        );
+
+        assert!(
+            out[0].is_ok(),
+            "nested minibuffer creation failed: {:?}",
+            out[0]
+        );
+        assert_eq!(
+            *native.borrow(),
+            [true, false],
+            "minibuffer frame sees inner t, outer frame still carries its own nil"
+        );
+    });
 }
 
 #[test]

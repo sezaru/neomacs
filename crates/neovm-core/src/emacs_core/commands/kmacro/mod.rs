@@ -80,11 +80,9 @@ fn execute_kbd_macro_events_with_runtime_state(
     count: i64,
     loopfunc: Value,
 ) -> EvalResult {
-    // GNU restores the invoking command's key sequence after running a macro,
-    // so the executed macro events do not leak into `this-command-keys'
-    // (`Fexecute_kbd_macro' saves/restores the command-loop key state). Snapshot
-    // it here and restore afterwards.
-    let saved_command_keys = eval.read_command_keys().to_vec();
+    // The command that runs the macro has no command keys afterwards: GNU
+    // `Fexecute_kbd_macro' saves none, and the nested command loop leaves
+    // none (src/keyboard.c:1329-1330, 1584-1585).
     let result = eval.with_executing_kbd_macro_runtime(macro_events.to_vec(), |eval| {
         let mut repeat = count;
         let mut success_count = 0usize;
@@ -118,7 +116,6 @@ fn execute_kbd_macro_events_with_runtime_state(
 
         Ok(Value::NIL)
     });
-    eval.set_read_command_keys(saved_command_keys);
     if result.is_ok() {
         eval.command_loop_mut()
             .keyboard

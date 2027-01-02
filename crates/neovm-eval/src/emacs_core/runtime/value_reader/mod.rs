@@ -1849,10 +1849,12 @@ impl SubstituteWalk {
             | VecLikeType::CondVar
             | VecLikeType::ModuleFunction
             | VecLikeType::TsNode
+            | VecLikeType::TsParser
             | VecLikeType::TsCompiledQuery
             | VecLikeType::Sqlite
             | VecLikeType::Font
             | VecLikeType::FontSpec
+            | VecLikeType::FontEntity
             | VecLikeType::Timer
             | VecLikeType::SurfaceHandle
             | VecLikeType::VideoHandle => return Err(not_a_sequence(subtree)),

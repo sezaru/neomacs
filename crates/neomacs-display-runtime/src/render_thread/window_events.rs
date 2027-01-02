@@ -1,5 +1,6 @@
 use super::RenderApp;
 use super::modifier_sides::{TrackedModifier, TrackedSide};
+use super::pointer_events::PointerReport;
 use super::state::effective_window_scale_factor;
 use crate::thread_comm::InputEvent;
 use neomacs_display_protocol::{ModifierEventKind, TransportModifierBits};
@@ -10,6 +11,45 @@ use winit::keyboard::PhysicalKey;
 use winit::window::WindowId;
 
 impl RenderApp {
+    /// Whether to drop EVENT as the press or release of the click that
+    /// activated its window. AppKit sends GNU's view neither one when
+    /// `acceptsFirstMouse:` answers nil `ns-click-through`
+    /// (`src/nsterm.m:7183`). Tracks `(window_id, button)` so a chorded press
+    /// of another button while the activating button is held cannot leak the
+    /// activating button's release.
+    #[cfg(target_os = "macos")]
+    fn ignores_activation_click_event(&mut self, window_id: WindowId, event: &WindowEvent) -> bool {
+        let WindowEvent::PointerButton {
+            state,
+            button,
+            is_macos_activation_click,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        match state {
+            ElementState::Pressed => {
+                if *is_macos_activation_click && !self.ns_settings.click_through {
+                    self.ignored_activation_click = Some((window_id, button.clone()));
+                    true
+                } else {
+                    false
+                }
+            }
+            ElementState::Released => {
+                if self.ignored_activation_click.as_ref().is_some_and(
+                    |(ignored_win, ignored_btn)| *ignored_win == window_id && ignored_btn == button,
+                ) {
+                    self.ignored_activation_click = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     /// Record the physical modifier keys' own press and release.
     ///
     /// winit's `ModifiersState` aggregates the sides away, and GNU's
@@ -37,10 +77,12 @@ impl RenderApp {
                 button,
                 position,
                 primary,
+                is_macos_activation_click,
                 ..
             } => {
+                let _ = is_macos_activation_click;
                 if primary {
-                    self.handle_cursor_at_button(window_id, position);
+                    self.handle_pointer_position(window_id, position, PointerReport::Location);
                     if let Some(button) = button.mouse_button() {
                         self.handle_mouse_input(window_id, state, button);
                     }
@@ -51,12 +93,12 @@ impl RenderApp {
                 position, primary, ..
             } => {
                 if primary {
-                    self.handle_cursor_moved(window_id, position);
+                    self.handle_pointer_position(window_id, position, PointerReport::Motion);
                 }
                 Ok(())
             }
             WindowEvent::PointerMoved { position, .. } => {
-                self.handle_cursor_moved(window_id, position);
+                self.handle_pointer_position(window_id, position, PointerReport::Motion);
                 Ok(())
             }
             WindowEvent::PointerLeft { .. } => {
@@ -288,6 +330,72 @@ impl RenderApp {
         }
     }
 
+    pub(super) fn handle_pre_lifecycle_window_event(
+        &mut self,
+        window_id: WindowId,
+        event: &WindowEvent,
+    ) -> bool {
+        if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer)
+            && self
+                .tooltips
+                .event(window_id, event, &gpu.device, &gpu.queue, renderer)
+        {
+            return true;
+        }
+        let live_owner = self.frame_windows.get_by_winit(window_id).is_some();
+        #[cfg(target_os = "macos")]
+        if (live_owner || self.frame_windows.is_primary_winit(window_id))
+            && self.ignores_activation_click_event(window_id, event)
+        {
+            return true;
+        }
+        let dismiss = match event {
+            WindowEvent::PointerButton {
+                state: ElementState::Pressed,
+                ..
+            }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::PinchGesture { .. } => live_owner,
+            WindowEvent::KeyboardInput { event, .. } => {
+                live_owner && event.state == ElementState::Pressed
+            }
+            WindowEvent::PointerLeft { .. } => {
+                self.tooltips.owns_parent(window_id)
+                    || (live_owner && self.tooltips.owner().is_none())
+            }
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.tooltips.owns_parent(window_id)
+            }
+            _ => false,
+        };
+        if dismiss {
+            self.comms.tooltip_context.invalidate();
+            self.tooltips.hide();
+        }
+        if self.handle_native_menu_bar_event(window_id, event)
+            || self.handle_native_menu_bar_key(window_id, event)
+        {
+            return true;
+        }
+        if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer)
+            && self
+                .menus
+                .event(window_id, event, &gpu.device, &gpu.queue, renderer)
+        {
+            // Reconcile native hierarchy changes after this event batch,
+            // never while winit is dispatching a borrowed update batch.
+            while let Some(index) = self.menus.take_result() {
+                self.comms.send_input(InputEvent::MenuSelection {
+                    index: index.index(),
+                    token: Some(index.token),
+                });
+            }
+            self.sync_menu_heading();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn handle_window_event(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -323,56 +431,7 @@ impl RenderApp {
         {
             window_state.render.note_input_for_bell();
         }
-        if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer)
-            && self
-                .tooltips
-                .event(window_id, &event, &gpu.device, &gpu.queue, renderer)
-        {
-            return;
-        }
-        let live_owner = self.frame_windows.get_by_winit(window_id).is_some();
-        let dismiss = match &event {
-            WindowEvent::PointerButton {
-                state: ElementState::Pressed,
-                ..
-            }
-            | WindowEvent::MouseWheel { .. }
-            | WindowEvent::PinchGesture { .. } => live_owner,
-            WindowEvent::KeyboardInput { event, .. } => {
-                live_owner && event.state == ElementState::Pressed
-            }
-            WindowEvent::PointerLeft { .. } => {
-                self.tooltips.owns_parent(window_id)
-                    || (live_owner && self.tooltips.owner().is_none())
-            }
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                self.tooltips.owns_parent(window_id)
-            }
-            _ => false,
-        };
-        if dismiss {
-            self.comms.tooltip_context.invalidate();
-            self.tooltips.hide();
-        }
-        if self.handle_native_menu_bar_event(window_id, &event)
-            || self.handle_native_menu_bar_key(window_id, &event)
-        {
-            return;
-        }
-        if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer)
-            && self
-                .menus
-                .event(window_id, &event, &gpu.device, &gpu.queue, renderer)
-        {
-            // Reconcile native hierarchy changes after this event batch,
-            // never while winit is dispatching a borrowed update batch.
-            while let Some(index) = self.menus.take_result() {
-                self.comms.send_input(InputEvent::MenuSelection {
-                    index: index.index(),
-                    token: Some(index.token),
-                });
-            }
-            self.sync_menu_heading();
+        if self.handle_pre_lifecycle_window_event(window_id, &event) {
             return;
         }
         // Ignore late events from destroyed native popups or frame windows.
@@ -477,6 +536,17 @@ impl RenderApp {
                         super::surface_resize::ScaleReconciliationTrigger::WindowFocused,
                     );
                 }
+                #[cfg(target_os = "macos")]
+                if focused {
+                    if let Some(window) = self
+                        .frame_windows
+                        .get_by_winit_mut(window_id)
+                        .and_then(|state| state.window())
+                    {
+                        self.macos_services.attach(window.as_ref());
+                    }
+                    self.update_menu_bar_visibility();
+                }
                 if focused {
                     self.retry_pending_platform_selections(event_loop);
                 }
@@ -498,8 +568,8 @@ impl RenderApp {
                     self.modifier_state = winit::keyboard::ModifiersState::empty();
                     self.modifiers = 0;
                 }
-                let retirements = if focused {
-                    Vec::new()
+                let (retirements, cleared_preedit) = if focused {
+                    (Vec::new(), false)
                 } else {
                     let menu_owns_focus = self.menus.owns_parent(window_id);
                     self.frame_windows
@@ -508,26 +578,35 @@ impl RenderApp {
                             let active = window.render.chrome.interaction.menu_bar_active;
                             let compact = window.render.chrome.interaction.compact_bar_menu_active;
                             let retirements = window.render.cancel_pointer_interaction().1;
-                            if menu_owns_focus {
+                            let cleared_preedit = if menu_owns_focus {
                                 // A native menu's keyboard grab must not erase
                                 // the heading used for hover/click switching.
                                 window.render.chrome.interaction.menu_bar_active = active;
                                 window.render.chrome.interaction.compact_bar_menu_active = compact;
+                                false
                             } else {
                                 // Focus left the window for another surface or
                                 // app; clear any active IME preedit so stale
                                 // composition state cannot suppress keyboard
-                                // input or disable RetainedStatic on return.
+                                // input or strand an inline preedit overlay.
                                 // Keep the cached IME cursor area intact so we
                                 // do not emit IMK Mach IPC during focus-loss
                                 // teardown or strand candidate boxes at (0, 0)
                                 // on focus return.
                                 let _ = window.render.clear_ime_preedit();
-                            }
-                            retirements
+                                window.render.clear_ime_preedit_for_evaluator()
+                            };
+                            (retirements, cleared_preedit)
                         })
                         .unwrap_or_default()
                 };
+                if cleared_preedit {
+                    self.comms.send_input(InputEvent::ImePreedit {
+                        text: None,
+                        cursor_range: None,
+                        emacs_frame_id: emacs_fid,
+                    });
+                }
                 // GNU whole-frame active/inactive alpha follows native focus,
                 // including a loss with no evaluator content change.
                 self.comms
@@ -954,15 +1033,41 @@ impl RenderApp {
                     tracing::info!("IME enabled");
                 }
                 winit::event::Ime::Disabled => {
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
+                    let emacs_frame_id = self.keyboard_frame_for_window_event(window_id);
+                    let cleared_evaluator_preedit = if let Some(window_state) =
+                        self.frame_windows.get_by_winit_mut(window_id)
+                    {
                         window_state.disable_ime();
+                        window_state.render.clear_ime_preedit_for_evaluator()
+                    } else {
+                        false
+                    };
+                    if cleared_evaluator_preedit {
+                        self.comms.send_input(InputEvent::ImePreedit {
+                            text: None,
+                            cursor_range: None,
+                            emacs_frame_id,
+                        });
                     }
                     tracing::info!("IME disabled");
                 }
                 winit::event::Ime::Commit(text) => {
                     tracing::debug!("IME Commit: '{}'", text);
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
+                    let emacs_frame_id = self.keyboard_frame_for_window_event(window_id);
+                    let cleared_evaluator_preedit = if let Some(window_state) =
+                        self.frame_windows.get_by_winit_mut(window_id)
+                    {
                         let _ = window_state.render.clear_ime_preedit();
+                        window_state.render.clear_ime_preedit_for_evaluator()
+                    } else {
+                        false
+                    };
+                    if cleared_evaluator_preedit {
+                        self.comms.send_input(InputEvent::ImePreedit {
+                            text: None,
+                            cursor_range: None,
+                            emacs_frame_id,
+                        });
                     }
                     for ch in text.chars() {
                         if ch != '\0' {
@@ -970,7 +1075,7 @@ impl RenderApp {
                                 key: FrontendKey::Character(ch),
                                 modifiers: 0,
                                 pressed: true,
-                                emacs_frame_id: self.keyboard_frame_for_window_event(window_id),
+                                emacs_frame_id,
                             });
                             self.record_idle_dim_activity(window_id);
                             self.record_typing_speed_keypress(window_id);
@@ -979,14 +1084,34 @@ impl RenderApp {
                 }
                 winit::event::Ime::Preedit(text, cursor_range) => {
                     tracing::debug!("IME Preedit: '{}' cursor: {:?}", text, cursor_range);
-                    if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                        let _ = window_state.render.set_ime_preedit(text, cursor_range);
+                    let emacs_frame_id = self.keyboard_frame_for_window_event(window_id);
+                    let notify_evaluator = if let Some(window_state) =
+                        self.frame_windows.get_by_winit_mut(window_id)
+                    {
+                        let _ = window_state
+                            .render
+                            .set_ime_preedit(text.clone(), cursor_range);
+                        let notify = window_state.render.update_ime_preedit_for_evaluator(
+                            emacs_frame_id,
+                            text.clone(),
+                            cursor_range,
+                        );
                         if let Some(target) = window_state.render.cursor.target_cloned() {
                             Self::update_frame_window_ime_cursor_area_if_needed(
                                 window_state,
                                 &target,
                             );
                         }
+                        notify
+                    } else {
+                        false
+                    };
+                    if notify_evaluator {
+                        self.comms.send_input(InputEvent::ImePreedit {
+                            text: (!text.is_empty()).then_some(text),
+                            cursor_range,
+                            emacs_frame_id,
+                        });
                     }
                 }
             },
@@ -995,12 +1120,11 @@ impl RenderApp {
                 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
                 use winit::event_loop::DndAction;
 
-                let wanted = event_loop
-                    .data_transfer(id)
-                    .ok()
-                    .and_then(|offer| super::file_drop::wanted_type(offer.as_ref()));
+                let kind = event_loop.data_transfer(id).ok().and_then(|data| {
+                    super::file_drop::DropKind::offered(|hint| data.has_type(hint))
+                });
                 let mut prefetch_serial = None;
-                if let Some(wanted) = wanted {
+                if let Some(kind) = kind {
                     let _ = event_loop.set_valid_dnd_actions(id, &[DndAction::Copy]);
                     // Preserve Wayland prefetch while the offer is live.
                     // The transfer can complete on either side of DragDropped.
@@ -1008,11 +1132,12 @@ impl RenderApp {
                         matches!(handle.as_raw(), RawDisplayHandle::Wayland(_))
                     });
                     if is_wayland {
-                        prefetch_serial = event_loop.fetch_data_transfer(id, &wanted).ok();
+                        prefetch_serial =
+                            event_loop.fetch_data_transfer(id, &kind.type_hint()).ok();
                     }
                 }
                 self.file_drops
-                    .on_drag_entered(id, window_id, position, prefetch_serial);
+                    .on_drag_entered(id, window_id, position, kind, prefetch_serial);
             }
             WindowEvent::DragPosition { id, position, .. } => {
                 self.file_drops.on_drag_position(id, window_id, position);
@@ -1033,21 +1158,16 @@ impl RenderApp {
                     }
                     super::file_drop::DropResolution::Ready(None)
                     | super::file_drop::DropResolution::WaitingOnPrefetch => {}
-                    super::file_drop::DropResolution::FetchNow => {
-                        let wanted = event_loop
-                            .data_transfer(id)
-                            .ok()
-                            .and_then(|offer| super::file_drop::wanted_type(offer.as_ref()))
-                            .unwrap_or(winit::data_transfer::TypeHint::UriList);
-                        if let Ok(serial) = event_loop.fetch_data_transfer(id, &wanted) {
+                    super::file_drop::DropResolution::FetchNow(kind) => {
+                        if let Ok(serial) = event_loop.fetch_data_transfer(id, &kind.type_hint()) {
                             self.file_drops.register_drop_fetch(serial, drop_target);
                         }
                     }
                 }
             }
             WindowEvent::DataTransferReceived { serial, value, .. } => {
-                let data = super::file_drop::extract_dropped_data(value.as_ref());
-                if let Some(event) = self.file_drops.on_data_transfer_received(serial, data) {
+                let payload = super::file_drop::extract_drop_payload(value.as_ref());
+                if let Some(event) = self.file_drops.on_data_transfer_received(serial, payload) {
                     self.comms.send_input(event);
                 }
             }
@@ -1091,6 +1211,7 @@ impl RenderApp {
             x,
             y,
             target_frame_id,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         };
         let target = match Self::positioned_pointer_target(&window_state.render, owner, position) {
             Ok(target) => target,

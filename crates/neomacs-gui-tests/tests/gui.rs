@@ -118,10 +118,14 @@ mod issue_941_n4_bidi_cursor_gui_oracle;
 #[path = "issue_964_fontset_reorder_gui_oracle.rs"]
 mod issue_964_fontset_reorder_gui_oracle;
 
+#[path = "bidi_lines_gui_oracle.rs"]
+mod bidi_lines_gui_oracle;
 #[path = "frame_font_parameter_gui_oracle.rs"]
 mod frame_font_parameter_gui_oracle;
 #[path = "posn_at_point_gui_oracle.rs"]
 mod posn_at_point_gui_oracle;
+#[path = "posn_grid_gui_oracle.rs"]
+mod posn_grid_gui_oracle;
 
 #[path = "header_line_recenter_gui_oracle.rs"]
 mod header_line_recenter_gui_oracle;
@@ -172,6 +176,8 @@ mod macos_ns_appearance_titlebar;
 mod macos_parent_frame_oracle;
 #[path = "macos_raise_frame_oracle.rs"]
 mod macos_raise_frame_oracle;
+#[path = "macos_services_oracle.rs"]
+mod macos_services_oracle;
 #[path = "macos_undecorated_oracle.rs"]
 mod macos_undecorated_oracle;
 #[path = "monitor_workarea_x11_gui_oracle.rs"]

@@ -291,6 +291,7 @@ pub(in crate::tagged::gc) fn supported_at(
                 | VecLikeType::Obarray
                 | VecLikeType::Terminal
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::Subr
@@ -302,6 +303,7 @@ pub(in crate::tagged::gc) fn supported_at(
                 | VecLikeType::Record
                 | VecLikeType::Font
                 | VecLikeType::FontSpec
+                | VecLikeType::FontEntity
                 | VecLikeType::Macro
                 | VecLikeType::ByteCode
                 | VecLikeType::Timer

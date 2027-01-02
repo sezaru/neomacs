@@ -322,6 +322,8 @@ pub(super) struct CachedPrefixMetrics {
     pub(super) rows: usize,
     pub(super) height: i64,
     pub(super) first_row_height: i64,
+    /// At least one hop reused a measurement across allocation-only drift.
+    pub(super) allocation_changed: bool,
 }
 
 /// Typed request for looking up cached backward-scroll prefix metrics spanning
@@ -488,6 +490,7 @@ impl QueryCache {
         let mut total_rows = 0usize;
         let mut total_height = 0i64;
         let mut first_row_height = None;
+        let mut allocation_changed = false;
 
         for _ in 0..MAX_PREFIX_HOPS {
             let (next_anchor, hop) = self.cached_prefix_hop(&hop_ctx, cursor)?;
@@ -497,6 +500,7 @@ impl QueryCache {
             if first_row_height.is_none() {
                 first_row_height = Some(hop.first_row_height);
             }
+            allocation_changed |= hop.allocation_changed;
             total_rows = total_rows.checked_add(hop.rows)?;
             total_height = total_height.checked_add(hop.height)?;
             cursor = next_anchor;
@@ -505,6 +509,7 @@ impl QueryCache {
                     rows: total_rows,
                     height: total_height,
                     first_row_height: first_row_height?,
+                    allocation_changed,
                 });
             }
             // Intermediate hop boundaries must sit right after an uncollapsed
@@ -657,6 +662,30 @@ impl QueryCache {
             }
             let mut aligned = current.clone();
             aligned.window.point = recorded.window.point;
+            // Backward pixel scrolling measures a source prefix before
+            // committing the new start/vscroll. A desired-matrix allocation
+            // adjustment between that measurement and the position query
+            // does not change these independently measured pixel rows.
+            // Line-number width does depend on allocated rows; do not relax
+            // that case, and keep the allocation scale and all remaining
+            // freshness, restart and collection proofs intact.
+            let old_matrix = recorded.window.glyph_matrix_row_scale;
+            let new_matrix = current.window.glyph_matrix_row_scale;
+            if matches!(entry.scope, WindowLayoutQueryScope::PixelsGeometry { .. })
+                && current.frame.has_window_system
+                && snapshot.line_number_cols == 0
+                && crate::neovm_bridge::resolve_single_layout_var(
+                    buffer,
+                    evaluator.variables(),
+                    crate::neovm_bridge::LayoutVar::DisplayLineNumbers,
+                )
+                .is_none_or(|value| value.is_nil())
+                && old_matrix.row_scale() == new_matrix.row_scale()
+                && old_matrix.allocated_rows().is_some()
+                && new_matrix.allocated_rows().is_some()
+            {
+                aligned.window.glyph_matrix_row_scale = old_matrix;
+            }
             let pinned = recorded.match_for_reuse(
                 &aligned,
                 SnapshotReuseScope::QueryRowContent,
@@ -738,6 +767,7 @@ impl QueryCache {
                                     rows: count,
                                     height: total_height,
                                     first_row_height: first_row.height,
+                                    allocation_changed: old_matrix != new_matrix,
                                 },
                             ));
                         }

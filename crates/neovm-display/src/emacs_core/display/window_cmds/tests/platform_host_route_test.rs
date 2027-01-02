@@ -35,6 +35,11 @@ struct PlatformState {
     ns_dock: RefCell<Vec<neomacs_display_protocol::NsDockRequest>>,
     #[cfg(target_os = "macos")]
     ns_scripts: RefCell<Vec<String>>,
+    #[cfg(target_os = "macos")]
+    ns_fonts: RefCell<Vec<neomacs_display_protocol::NsFontRequest>>,
+    /// Answers for `ns_select_font`, last first.
+    #[cfg(target_os = "macos")]
+    ns_font_choices: RefCell<Vec<neomacs_display_protocol::NsFontChoice>>,
     frame_restacks: RefCell<Vec<(u64, u64, bool)>>,
     frame_restack_error: RefCell<Option<String>>,
     /// `raise-frame` and `lower-frame` requests, in order.
@@ -65,6 +70,10 @@ impl PlatformState {
             ns_dock: RefCell::new(Vec::new()),
             #[cfg(target_os = "macos")]
             ns_scripts: RefCell::new(Vec::new()),
+            #[cfg(target_os = "macos")]
+            ns_fonts: RefCell::new(Vec::new()),
+            #[cfg(target_os = "macos")]
+            ns_font_choices: RefCell::new(Vec::new()),
             frame_restacks: RefCell::new(Vec::new()),
             frame_restack_error: RefCell::new(None),
             frame_moves: RefCell::new(Vec::new()),
@@ -151,8 +160,29 @@ impl DisplayHost for PlatformRecordingHost {
         self.state.ns_panels.borrow_mut().push(panel);
     }
     #[cfg(target_os = "macos")]
+    fn ns_select_font(
+        &mut self,
+        font: neomacs_display_protocol::NsFontRequest,
+    ) -> Result<Option<neomacs_display_protocol::NsFontChoice>, String> {
+        self.state.ns_fonts.borrow_mut().push(font);
+        Ok(self.state.ns_font_choices.borrow_mut().pop())
+    }
+    #[cfg(target_os = "macos")]
     fn ns_dock(&mut self, request: neomacs_display_protocol::NsDockRequest) {
         self.state.ns_dock.borrow_mut().push(request);
+    }
+    #[cfg(target_os = "macos")]
+    fn ns_perform_service(
+        &mut self,
+        service: &str,
+        text: Option<&str>,
+    ) -> Result<neomacs_display_protocol::NsServiceResult, String> {
+        use neomacs_display_protocol::NsServiceResult;
+        Ok(match service {
+            "echo" => NsServiceResult::Text(text.unwrap_or_default().to_owned()),
+            "picture" => NsServiceResult::NoText,
+            _ => NsServiceResult::Unavailable,
+        })
     }
     #[cfg(target_os = "macos")]
     fn ns_run_applescript(
@@ -580,6 +610,98 @@ fn a_workers_dock_calls_reach_the_host_like_main() {
     assert_eq!(*worker_state.ns_dock.borrow(), expected_dock);
 }
 
+/// `x-select-font` gives the selected font as a font spec, as GNU
+/// `ns_font_desc_to_font_spec` (`src/nsterm.m:6888`) writes it, and quits when
+/// the user cancels.
+#[cfg(target_os = "macos")]
+#[test]
+fn selecting_a_font_gives_its_spec_or_quits() {
+    use neomacs_display_protocol::NsFontChoice;
+    const FORM: &str = r#"(condition-case e
+      (let ((font (x-select-font)))
+        (mapcar (lambda (key) (font-get font key)) '(:family :size :weight :slant :width)))
+      (quit e))"#;
+    let choice = |weight, slant, width| NsFontChoice {
+        family: Some("Menlo".to_owned()),
+        size: 13.5,
+        weight: Some(weight),
+        slant: Some(slant),
+        width: Some(width),
+        ..NsFontChoice::default()
+    };
+    let (mut ev, state) = hosted();
+    for (font, expected) in [
+        (choice(0.0, 0.0, 0.0), "(Menlo 13.5 normal normal normal)"),
+        (choice(0.4, 0.07, 0.2), "(Menlo 13.5 bold italic expanded)"),
+        (
+            choice(0.24, -0.07, -0.2),
+            "(Menlo 13.5 medium reverse-italic condensed)",
+        ),
+        (
+            choice(-0.24, 0.0, 0.0),
+            "(Menlo 13.5 semi-light normal normal)",
+        ),
+        (choice(-0.4, 0.0, 0.0), "(Menlo 13.5 light normal normal)"),
+        (
+            NsFontChoice {
+                bold: true,
+                italic: true,
+                condensed: true,
+                size: 9.0,
+                ..NsFontChoice::default()
+            },
+            "(nil 9.0 bold italic condensed)",
+        ),
+    ] {
+        state.ns_font_choices.borrow_mut().push(font);
+        assert_eq!(eval_printed(&mut ev, FORM), expected);
+    }
+    assert_eq!(eval_printed(&mut ev, FORM), "(quit)");
+    assert!(state.ns_fonts.borrow().iter().all(|font| font.size > 0.0));
+
+    // Verify full weight, slant, and width survive into `NsFontRequest` (not
+    // collapsed to bold/italic booleans).
+    assert_eq!(
+        eval_printed(
+            &mut ev,
+            "(progn
+               (internal-set-lisp-face-attribute 'default :weight 'light (selected-frame))
+               (internal-set-lisp-face-attribute 'default :slant 'oblique (selected-frame))
+               (internal-set-lisp-face-attribute 'default :width 'condensed (selected-frame))
+               'ok)",
+        ),
+        "ok"
+    );
+    state.ns_fonts.borrow_mut().clear();
+    assert_eq!(eval_printed(&mut ev, FORM), "(quit)");
+    let recorded = state.ns_fonts.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].weight,
+        neomacs_display_protocol::NsFontWeight::Light
+    );
+    assert_eq!(
+        recorded[0].slant,
+        neomacs_display_protocol::NsFontSlant::Oblique
+    );
+    assert_eq!(
+        recorded[0].width,
+        neomacs_display_protocol::NsFontWidth::Condensed
+    );
+    drop(recorded);
+
+    drop(ev);
+    let (mut worker_ev, worker_state) = hosted();
+    worker_state
+        .ns_font_choices
+        .borrow_mut()
+        .push(choice(0.0, 0.0, 0.0));
+    assert_eq!(
+        eval_printed(&mut worker_ev, &on_worker(FORM)),
+        "(Menlo 13.5 normal normal normal)"
+    );
+}
+
 #[cfg(target_os = "macos")]
 const NS_APPLESCRIPT_FORM: &str = r#"(list
   (mapcar #'ns-do-applescript '("nothing" "text" "number" "other"))
@@ -607,6 +729,27 @@ fn a_workers_applescript_calls_reach_the_host_like_main() {
         *worker_state.ns_scripts.borrow(),
         *main_state.ns_scripts.borrow()
     );
+}
+
+/// `ns-perform-service` gives the service's text, nil for a result that is not
+/// text, and quits when the service is not available (`src/nsfns.m:2356`).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_workers_service_calls_reach_the_host_like_main() {
+    const FORM: &str = r#"(list
+      (ns-perform-service "echo" "caf\u00e9") (ns-perform-service "echo" nil)
+      (ns-perform-service "picture" "x")
+      (condition-case e (ns-perform-service "none" "x") (quit e))
+      (condition-case e (ns-perform-service "echo" 1) (error e)))"#;
+    let (mut main_ev, _) = hosted();
+    let on_main = eval_printed(&mut main_ev, FORM);
+    drop(main_ev);
+    assert_eq!(
+        on_main,
+        "(\"caf\u{e9}\" \"\" nil (quit \"service not available\") (wrong-type-argument stringp 1))"
+    );
+    let (mut worker_ev, _) = hosted();
+    assert_eq!(eval_printed(&mut worker_ev, &on_worker(FORM)), on_main);
 }
 
 /// The host orders top-level frames, and the frame manager their children.
@@ -1014,6 +1157,31 @@ fn raise_and_lower_frame_reach_the_window_or_reorder_children() {
         assert_eq!(
             *state.frame_moves.borrow(),
             [format!("raise {} focus={focus}", root.0)]
+        );
+    }
+
+    // On Windows, `w32-grab-focus-on-raise` suppresses activation when nil.
+    assert!(crate::emacs_core::window_cmds::top_level_raise_requests_focus(true, None));
+    assert!(crate::emacs_core::window_cmds::top_level_raise_requests_focus(true, Some(Value::T)));
+    assert!(
+        !crate::emacs_core::window_cmds::top_level_raise_requests_focus(true, Some(Value::NIL))
+    );
+    assert!(!crate::emacs_core::window_cmds::top_level_raise_requests_focus(false, Some(Value::T)));
+    #[cfg(target_os = "windows")]
+    {
+        state.frame_moves.borrow_mut().clear();
+        ev.set_variable("w32-grab-focus-on-raise", Value::NIL);
+        assert_eq!(eval_printed(&mut ev, "(raise-frame)"), "nil");
+        assert_eq!(
+            *state.frame_moves.borrow(),
+            [format!("raise {} focus=false", root.0)]
+        );
+        state.frame_moves.borrow_mut().clear();
+        ev.set_variable("w32-grab-focus-on-raise", Value::T);
+        assert_eq!(eval_printed(&mut ev, "(raise-frame)"), "nil");
+        assert_eq!(
+            *state.frame_moves.borrow(),
+            [format!("raise {} focus=true", root.0)]
         );
     }
 

@@ -69,6 +69,8 @@ pub struct PointerPosition {
     pub x: f32,
     pub y: f32,
     pub target_frame_id: u64,
+    /// When the window handler got the event. Lisp may read it much later.
+    pub time: neomacs_display_protocol::frame_time::EventTime,
 }
 
 /// How a pointer position relates to the immutable presentation on screen.
@@ -220,6 +222,17 @@ pub enum InputEvent {
         /// Emacs frame_id of the window being closed
         emacs_frame_id: u64,
     },
+    /// Native input-method preedit update (GNU `PREEDIT_TEXT_EVENT`,
+    /// `src/keyboard.c:4306, 7297-7298`, `src/gtkutil.c:6412-6447`).
+    ///
+    /// `text` is `Some(preedit)` while composing and `None` when composition
+    /// ends (`Commit`, empty `Preedit`, `Disabled`, or focus loss).
+    /// `cursor_range` is winit's UTF-8 byte range into `text`, if provided.
+    ImePreedit {
+        text: Option<String>,
+        cursor_range: Option<(usize, usize)>,
+        emacs_frame_id: u64,
+    },
     /// The native graphical display connection closed (render loop exited,
     /// e.g. Wayland/X11 compositor disconnect).
     ///
@@ -307,7 +320,7 @@ pub enum InputEvent {
         position: PointerPosition,
         target: PointerTarget,
     },
-    /// Text dropped onto a frame window.
+    /// Text dropped onto a GUI frame, positioned as [`Self::FileDrop`] is.
     TextDrop {
         text: String,
         position: PointerPosition,
@@ -327,6 +340,7 @@ pub enum InputEvent {
         x: f32,
         y: f32,
         emacs_frame_id: u64,
+        time: neomacs_display_protocol::frame_time::EventTime,
     },
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
@@ -355,6 +369,7 @@ pub enum InputEvent {
         menu_x: f32,
         anchor: PopupAnchorRect,
         emacs_frame_id: u64,
+        time: neomacs_display_protocol::frame_time::EventTime,
     },
     /// Selection of an item from macOS's native global `NSMenu` bar.
     NativeMenuBarSelection {
@@ -537,26 +552,36 @@ pub enum WindowCommand {
         bg_g: f32,
         bg_b: f32,
     },
-    /// Change the mouse pointer cursor shape (arrow, hand, ibeam, etc.)
-    SetMouseCursor { cursor_type: i32 },
-    /// Warp (move) the mouse pointer to given pixel position
-    WarpMouse { x: i32, y: i32 },
-    /// Set the window title
-    SetWindowTitle { title: String },
+    /// Change the mouse pointer cursor shape (arrow, hand, ibeam, etc.) for a
+    /// specific GUI frame window.
+    SetMouseCursor { frame: FrameRef, cursor_type: i32 },
+    /// Warp (move) the mouse pointer to given pixel position within a specific
+    /// GUI frame window.
+    WarpMouse { frame: FrameRef, x: i32, y: i32 },
     /// Set the title for a specific GUI frame window.
     /// `frame.raw_id() == 0` also targets the adopted primary window.
     SetFrameWindowTitle { frame: FrameRef, title: String },
+    /// Set the file whose icon the title bar shows; an empty name shows none.
+    /// `frame.raw_id() == 0` is the primary window. Only macOS has the icon.
+    SetFrameRepresentedFile { frame: FrameRef, file: String },
     /// Apply GNU `icon-type` to one top-level window.
     /// `frame.raw_id() == 0` is the primary window.
     SetFrameWindowIcon {
         frame: FrameRef,
         icon: WindowIconCommand,
     },
+    /// The NS window variables at a point in the command order, stamped with a
+    /// monotonic revision so stale frames cannot overwrite newer values.
+    #[cfg(target_os = "macos")]
+    SetNsSettings(neomacs_display_protocol::NsSettingsSnapshot),
     /// Set fullscreen/maximized state for a GUI frame window.
     /// `frame.raw_id() == 0` also targets the adopted primary window.
+    /// `style` carries the `ns-use-native-fullscreen` preference captured when
+    /// Lisp requested fullscreen so an older frame cannot race with it.
     SetWindowFullscreen {
         frame: FrameRef,
         mode: WindowFullscreenMode,
+        style: neomacs_display_protocol::NsFullscreenStyle,
     },
     /// Show or hide the window manager's title bar and border -- the
     /// `undecorated` frame parameter.
@@ -587,6 +612,13 @@ pub enum WindowCommand {
     NsShowPanel {
         panel: neomacs_display_protocol::NsPanelKind,
     },
+    /// Let the user select a font (`x-select-font`, GNU `src/nsfns.m:1688`).
+    /// The reply is `None` when the user cancels.
+    #[cfg(target_os = "macos")]
+    NsSelectFont {
+        font: neomacs_display_protocol::NsFontRequest,
+        reply: crossbeam_channel::Sender<Option<neomacs_display_protocol::NsFontChoice>>,
+    },
     /// Change the Dock icon (`ns-badge`, `ns-request-user-attention` and
     /// `ns-progress-indicator`, GNU `src/nsfns.m:3779-3903`).
     #[cfg(target_os = "macos")]
@@ -597,6 +629,14 @@ pub enum WindowCommand {
     NsRunAppleScript {
         source: String,
         reply: crossbeam_channel::Sender<Option<neomacs_display_protocol::NsAppleScriptValue>>,
+    },
+    /// Perform a macOS service (`ns-perform-service`, GNU
+    /// `src/nsfns.m:2356-2380`).
+    #[cfg(target_os = "macos")]
+    NsPerformService {
+        service: String,
+        text: Option<String>,
+        reply: crossbeam_channel::Sender<neomacs_display_protocol::NsServiceResult>,
     },
     /// Query or change the stacking order of top-level windows
     /// (`frame-list-z-order` / `frame-restack`, `ns-frame-*`, `x-frame-*`,
@@ -636,8 +676,6 @@ pub enum WindowCommand {
         frame: FrameRef,
         placement: neomacs_display_protocol::WindowPlacement,
     },
-    /// Request window inner size change
-    SetWindowSize { width: u32, height: u32 },
     /// Request resizing a specific GUI frame window.
     /// `frame.raw_id() == 0` also targets the adopted primary window.
     ResizeWindow {
@@ -653,8 +691,6 @@ pub enum WindowCommand {
         frame: FrameRef,
         geometry_hints: GuiFrameGeometryHints,
     },
-    /// Set window decorations (title bar, borders)
-    SetWindowDecorated { decorated: bool },
     /// Set the native window appearance (`ns-appearance` frame parameter).
     /// `frame.raw_id() == 0` also targets the adopted primary window.
     SetFrameAppearance {
@@ -686,11 +722,12 @@ pub enum WindowCommand {
     /// Destroy an OS window for a top-level Emacs frame
     DestroyWindow { frame: FrameRef },
     /// Mark a child frame visible again.
-    ShowChildFrame { frame_id: u64 },
+    ShowChildFrame { frame: FrameRef },
     /// Remove a child frame (sent when frame is deleted, unparented, or hidden)
-    RemoveChildFrame { frame_id: u64 },
-    /// Request window attention (urgency hint / taskbar flash)
-    RequestAttention { urgent: bool },
+    RemoveChildFrame { frame: FrameRef },
+    /// Request window attention (urgency hint / taskbar flash) for a specific
+    /// GUI frame window.
+    RequestAttention { frame: FrameRef, urgent: bool },
     /// Ring the bell for a frame (GNU `ring_bell_hook`).
     RingBell {
         frame: FrameRef,
@@ -1212,6 +1249,14 @@ pub enum HeldCommandClass {
         source: String,
         reply: crossbeam_channel::Sender<Option<neomacs_display_protocol::NsAppleScriptValue>>,
     },
+    /// A service request (`ns-perform-service`). The evaluator blocks on it as
+    /// on [`Self::NsRunAppleScript`].
+    #[cfg(target_os = "macos")]
+    NsPerformService {
+        service: String,
+        text: Option<String>,
+        reply: crossbeam_channel::Sender<neomacs_display_protocol::NsServiceResult>,
+    },
     /// A pump-wakeup sentinel for an active [`MainThreadPump`]; no-op outside a wait.
     WakePump,
     /// Held until the hold ends, payload intact. `RenderApp::process_commands`
@@ -1234,6 +1279,16 @@ impl RenderCommand {
             Self::Window(WindowCommand::NsRunAppleScript { source, reply }) => {
                 HeldCommandClass::NsRunAppleScript { source, reply }
             }
+            #[cfg(target_os = "macos")]
+            Self::Window(WindowCommand::NsPerformService {
+                service,
+                text,
+                reply,
+            }) => HeldCommandClass::NsPerformService {
+                service,
+                text,
+                reply,
+            },
             Self::Window(cmd) => HeldCommandClass::Deferred(Self::Window(cmd)),
             Self::Asset(cmd) => HeldCommandClass::Deferred(Self::Asset(cmd)),
             #[cfg(feature = "neo-term")]
@@ -1763,6 +1818,7 @@ impl RenderComms {
             InputEvent::WindowIconifyChanged { .. } => "window-iconify-changed",
             InputEvent::WindowFrameInsetsChanged { .. } => "window-frame-insets-changed",
             InputEvent::WindowClose { .. } => "window-close",
+            InputEvent::ImePreedit { .. } => "ime-preedit",
             InputEvent::DisplayDisconnected => "display-disconnected",
             InputEvent::WindowFocus { .. } => "window-focus",
             InputEvent::MonitorsChanged { .. } => "monitors-changed",

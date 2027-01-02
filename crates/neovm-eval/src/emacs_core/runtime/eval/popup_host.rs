@@ -16,7 +16,7 @@
 //! of it). A host refusal crosses back as the direct body's exact error string.
 
 use super::protocol::DisplayHost;
-use super::{Context, PopupMenuRequest};
+use super::{Context, MenuPresentation, PopupMenuRequest, ToolkitMenu};
 pub use crate::host_effect::popup_host::{
     PopupHostReply, PopupHostRequest, PopupMenuRequestPayload, ShowTooltipRequestPayload,
 };
@@ -25,7 +25,7 @@ use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::font::ResolvedFont;
 use neomacs_display_protocol::menu::{
     MenuAvailability, MenuBarRequestId, MenuCheckState, MenuIndicator, MenuItemKind, MenuToken,
-    PopupMenuItem,
+    PopupMenuItem, TerminalMenuPicture,
 };
 use neomacs_display_protocol::tooltip::{
     MenuTooltips, TooltipGeneration, TooltipLimits, TooltipRequest, TooltipTextRun,
@@ -200,8 +200,12 @@ enum MenuItemKindWire {
     Submenu {
         availability: MenuAvailabilityWire,
     },
-    Label,
-    Separator,
+    Label {
+        availability: MenuAvailabilityWire,
+    },
+    Separator {
+        availability: MenuAvailabilityWire,
+    },
 }
 
 impl MenuItemKindWire {
@@ -217,8 +221,12 @@ impl MenuItemKindWire {
             MenuItemKind::Submenu { availability } => Self::Submenu {
                 availability: MenuAvailabilityWire::from_value(availability),
             },
-            MenuItemKind::Label => Self::Label,
-            MenuItemKind::Separator => Self::Separator,
+            MenuItemKind::Label { availability } => Self::Label {
+                availability: MenuAvailabilityWire::from_value(availability),
+            },
+            MenuItemKind::Separator { availability } => Self::Separator {
+                availability: MenuAvailabilityWire::from_value(availability),
+            },
         }
     }
 
@@ -234,8 +242,12 @@ impl MenuItemKindWire {
             Self::Submenu { availability } => MenuItemKind::Submenu {
                 availability: availability.into_value(),
             },
-            Self::Label => MenuItemKind::Label,
-            Self::Separator => MenuItemKind::Separator,
+            Self::Label { availability } => MenuItemKind::Label {
+                availability: availability.into_value(),
+            },
+            Self::Separator { availability } => MenuItemKind::Separator {
+                availability: availability.into_value(),
+            },
         }
     }
 }
@@ -390,6 +402,56 @@ impl MenuTooltipsWire {
     }
 }
 
+/// `MenuPresentation` on the encoded wire.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+enum MenuPresentationWire {
+    Toolkit {
+        placement: PopupPlacement,
+        title: Option<String>,
+        entries: Vec<PopupMenuItemWire>,
+        selected: usize,
+    },
+    Terminal(TerminalMenuPicture),
+}
+
+impl MenuPresentationWire {
+    fn from_presentation(presentation: MenuPresentation) -> Self {
+        match presentation {
+            MenuPresentation::Toolkit(menu) => Self::Toolkit {
+                placement: menu.placement,
+                title: menu.title,
+                entries: menu
+                    .entries
+                    .into_iter()
+                    .map(PopupMenuItemWire::from_item)
+                    .collect(),
+                selected: menu.selected,
+            },
+            MenuPresentation::Terminal(picture) => Self::Terminal(picture),
+        }
+    }
+
+    fn into_presentation(self) -> MenuPresentation {
+        match self {
+            Self::Toolkit {
+                placement,
+                title,
+                entries,
+                selected,
+            } => MenuPresentation::Toolkit(ToolkitMenu {
+                placement,
+                title,
+                entries: entries
+                    .into_iter()
+                    .map(PopupMenuItemWire::into_item)
+                    .collect(),
+                selected,
+            }),
+            Self::Terminal(picture) => MenuPresentation::Terminal(picture),
+        }
+    }
+}
+
 /// `PopupMenuRequest` on the encoded wire (S3b.1 class 5).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PopupMenuRequestWire {
@@ -398,11 +460,7 @@ pub struct PopupMenuRequestWire {
     token_session: u64,
     token_revision: u64,
     frame_id: u64,
-    placement: PopupPlacement,
-    title: Option<String>,
-    entries: Vec<PopupMenuItemWire>,
-    first_entry: usize,
-    selected: usize,
+    presentation: MenuPresentationWire,
 }
 
 impl PopupMenuRequestWire {
@@ -413,15 +471,7 @@ impl PopupMenuRequestWire {
             token_session: menu.token.session,
             token_revision: menu.token.revision,
             frame_id: menu.frame_id.0,
-            placement: menu.placement,
-            title: menu.title,
-            entries: menu
-                .entries
-                .into_iter()
-                .map(PopupMenuItemWire::from_item)
-                .collect(),
-            first_entry: menu.first_entry,
-            selected: menu.selected,
+            presentation: MenuPresentationWire::from_presentation(menu.presentation),
         }
     }
 
@@ -438,15 +488,7 @@ impl PopupMenuRequestWire {
                 revision: self.token_revision,
             },
             frame_id: FrameId(self.frame_id),
-            placement: self.placement,
-            title: self.title,
-            entries: self
-                .entries
-                .into_iter()
-                .map(PopupMenuItemWire::into_item)
-                .collect(),
-            first_entry: self.first_entry,
-            selected: self.selected,
+            presentation: self.presentation.into_presentation(),
         })
     }
 }

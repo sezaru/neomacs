@@ -272,6 +272,7 @@ fn wheel_input_atomically_carries_its_presented_region() {
                     x: 50.0,
                     y: 40.0,
                     target_frame_id: 0x42,
+                    ..
                 },
                 target: crate::thread_comm::PointerTarget::Presented {
                     presentation: 91,
@@ -2098,28 +2099,6 @@ fn the_pointer_has_the_shape_of_what_is_under_it() {
             "{place:?}"
         );
     }
-}
-
-#[test]
-fn a_button_reports_a_motion_only_when_the_pointer_moved() {
-    let (mut app, emacs) = make_test_app_with_input(200, 100, 1.0);
-    let window_id = winit::window::WindowId::from_raw(1);
-    app.frame_windows.primary_winit_id = Some(window_id);
-    let mut moves = |button: bool, x: f64| {
-        let position = winit::dpi::PhysicalPosition::new(x, 40.0);
-        if button {
-            app.handle_cursor_at_button(window_id, position);
-        } else {
-            app.handle_cursor_moved(window_id, position);
-        }
-        emacs.input_rx.try_iter().count()
-    };
-    assert_eq!(moves(true, 50.0), 1);
-    assert_eq!(moves(true, 50.0), 0);
-    assert_eq!(moves(false, 50.0), 1);
-    assert_eq!(moves(false, 60.0), 1);
-    assert_eq!(moves(true, 60.0), 0);
-    assert_eq!(moves(true, 61.0), 1);
 }
 
 #[test]

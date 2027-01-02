@@ -136,15 +136,12 @@ impl MeasuredPositionChrome {
             evaluator.frame_manager().window_parameters_pairs(window),
             Some(window.0),
         );
-        let (plan, name) = {
+        let plan = {
             let source = evaluator
                 .buffer_manager()
                 .get(buffer)
                 .ok_or(MeasurementFailure::SourceChanged)?;
-            (
-                WindowChromeRowsPlan::new(params, source, resolver),
-                source.name_runtime_string_owned(),
-            )
+            WindowChromeRowsPlan::new(params, source, resolver)
         };
         builder.reset();
         let mut face_ids = match face_arena {
@@ -172,6 +169,7 @@ impl MeasuredPositionChrome {
                 } else {
                     neomacs_display_protocol::glyph_matrix::TextGeometryUnits::TerminalCells
                 },
+                terminal_border: crate::output::window_request::TerminalBorderColumn::Absent,
                 content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             },
         );
@@ -191,7 +189,6 @@ impl MeasuredPositionChrome {
             .unwrap_or(2),
             geometry.reserve_terminal_right_border_col,
             DisplayRowFallbackMetrics::from_window_defaults(params),
-            &name,
         );
         let services = ChromeRowRenderServices::new(
             font_metrics,
@@ -529,7 +526,7 @@ impl<'run> UnmeasuredQueryRun<'run> {
         let geometry = WindowFrameGeometryRequest::new(
             &inputs.window,
             &inputs.frame,
-            inputs.main_area_bottom,
+            inputs.main_area,
             inputs.divider_corner,
         )
         .resolve();
@@ -605,7 +602,7 @@ impl<'run> UnmeasuredQueryRun<'run> {
         let geometry = WindowFrameGeometryRequest::new(
             &inputs.window,
             &inputs.frame,
-            inputs.main_area_bottom,
+            inputs.main_area,
             inputs.divider_corner,
         )
         .resolve();

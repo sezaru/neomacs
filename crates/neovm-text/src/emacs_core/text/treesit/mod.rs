@@ -1911,7 +1911,7 @@ impl ParserTagFilter {
 
 #[doc(hidden)]
 pub fn make_parser_value(id: u64, language_symbol: Value, buffer: Value, tag: Value) -> Value {
-    Value::make_record(vec![
+    Value::make_treesit_parser(vec![
         Value::symbol(TREESIT_PARSER_TAG),
         Value::fixnum(id as i64),
         language_symbol,
@@ -2012,7 +2012,9 @@ pub fn set_query_id(value: Value, id: u64) -> bool {
 
 #[doc(hidden)]
 pub fn parser_id(value: Value) -> Option<u64> {
-    record_id_with_tag(value, TREESIT_PARSER_TAG, PARSER_SLOT_ID)
+    let items = value.as_treesit_parser_data()?;
+    let id = items.get(PARSER_SLOT_ID)?.as_fixnum()?;
+    (id >= 0).then_some(id as u64)
 }
 
 #[doc(hidden)]
@@ -2047,7 +2049,7 @@ pub fn printed_handle(value: Value) -> Option<String> {
 
 #[doc(hidden)]
 pub fn is_parser(value: Value) -> bool {
-    record_tag_is(value, TREESIT_PARSER_TAG)
+    value.veclike_type() == Some(VecLikeType::TsParser)
 }
 
 #[doc(hidden)]
@@ -2058,24 +2060,6 @@ pub fn is_node(value: Value) -> bool {
 #[doc(hidden)]
 pub fn is_compiled_query(value: Value) -> bool {
     value.veclike_type() == Some(VecLikeType::TsCompiledQuery)
-}
-
-fn record_id_with_tag(value: Value, expected_tag: &str, id_slot: usize) -> Option<u64> {
-    let items = value.as_record_data()?;
-    let tag = items.first()?.as_bare_symbol_name()?;
-    if tag != expected_tag {
-        return None;
-    }
-    let id = items.get(id_slot)?.as_fixnum()?;
-    (id >= 0).then_some(id as u64)
-}
-
-fn record_tag_is(value: Value, expected_tag: &str) -> bool {
-    value
-        .as_record_data()
-        .and_then(|items| items.first())
-        .and_then(|tag| tag.as_bare_symbol_name())
-        == Some(expected_tag)
 }
 
 #[doc(hidden)]

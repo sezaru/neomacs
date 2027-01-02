@@ -10,6 +10,7 @@ use crate::emacs_core::print_value;
 use crate::keyboard::*;
 use crate::test_utils::runtime_startup_eval_one;
 use crate::window::{DisplayFrameManagerExt, FrameId, WindowId};
+use neomacs_display_protocol::frame_time::observe_platform_now;
 use neovm_value::heap_types::LispString;
 use neovm_value::heap_types::byte_positions::EmacsBytePos;
 use neovm_value::system_vocab::input::TtyInputDecoding;
@@ -45,6 +46,7 @@ impl Pointer {
             y,
             modifiers: self.modifiers,
             target_frame_id: self.frame.0,
+            time: observe_platform_now(),
         })
     }
 
@@ -55,6 +57,7 @@ impl Pointer {
             y,
             modifiers: self.modifiers,
             target_frame_id: self.frame.0,
+            time: observe_platform_now(),
         })
     }
 
@@ -66,6 +69,7 @@ impl Pointer {
             y: 12.0,
             modifiers: self.modifiers,
             target_frame_id: self.frame.0,
+            time: observe_platform_now(),
         })
     }
 
@@ -195,10 +199,11 @@ fn double_click_time_and_fuzz_limit_a_double_click() {
 #[test]
 fn buttons_are_counted_and_stamped_by_the_time_they_were_pressed() {
     let mut pointer = Pointer::new();
-    let start = std::time::Instant::now();
+    let start = observe_platform_now();
     let mut used = |milliseconds: u64, pressed: bool| {
         let (button, x, y) = (MouseButton::Left, 22.0, 12.0);
         let (modifiers, target_frame_id) = (Modifiers::none(), pointer.frame.0);
+        let time = start.plus(std::time::Duration::from_millis(milliseconds));
         let event = if pressed {
             InputEvent::MousePress {
                 button,
@@ -206,6 +211,7 @@ fn buttons_are_counted_and_stamped_by_the_time_they_were_pressed() {
                 y,
                 modifiers,
                 target_frame_id,
+                time,
             }
         } else {
             InputEvent::MouseRelease {
@@ -214,14 +220,10 @@ fn buttons_are_counted_and_stamped_by_the_time_they_were_pressed() {
                 y,
                 modifiers,
                 target_frame_id,
+                time,
             }
         };
-        let event = pointer
-            .feed(InputEvent::Timed {
-                at: start + std::time::Duration::from_millis(milliseconds),
-                event: Box::new(event),
-            })
-            .unwrap();
+        let event = pointer.feed(event).unwrap();
         let parts = list_to_vec(&event).unwrap();
         (
             print_value(&parts[0]),
@@ -285,6 +287,7 @@ fn a_finger_scrolls_whole_lines_when_scroll_events_coalesce() {
             y: 12.0,
             modifiers: Modifiers::none(),
             target_frame_id: pointer.frame.0,
+            time: observe_platform_now(),
         })?;
         let parts = list_to_vec(&event).unwrap();
         Some(format!(
@@ -462,6 +465,7 @@ fn the_pointer_selects_a_window_that_it_enters() {
                 y: 100.0,
                 modifiers: Modifiers::none(),
                 target_frame_id: frame.0,
+                time: observe_platform_now(),
             },
             TtyInputDecoding::KeyboardCodingSystem,
         )
@@ -486,6 +490,7 @@ fn the_pointer_selects_a_window_that_it_enters() {
         y: 100.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame.0,
+        time: observe_platform_now(),
     });
     eval.service_wait_request_special_input_events().unwrap();
     assert_eq!(
@@ -507,6 +512,7 @@ fn an_event_that_was_read_knows_its_base_modifiers_and_kind() {
         y: 12.0,
         modifiers,
         target_frame_id: pointer.frame.0,
+        time: observe_platform_now(),
     };
     let control_shift = Modifiers {
         ctrl: true,
@@ -567,6 +573,7 @@ fn every_button_works_on_the_tab_bar_and_a_tab_can_be_dragged() {
             x,
             y: 8.0,
             emacs_frame_id: pointer.frame.0,
+            time: observe_platform_now(),
         };
         let mut parts = list_to_vec(&pointer.feed(event).unwrap()).unwrap();
         let head = print_value(&parts.remove(0));
@@ -703,6 +710,7 @@ fn a_scroll_bar_scrolls_like_that_of_gtk() {
                 y: 10.0 + y,
                 modifiers: Modifiers::none(),
                 target_frame_id: frame.0,
+                time: observe_platform_now(),
             };
             assert!(
                 !pointer

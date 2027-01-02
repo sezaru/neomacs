@@ -3,8 +3,8 @@
 //! (`src/keyboard.c:484-664`).
 
 use super::{
-    ECHO_KEYSTROKES, ECHO_KEYSTROKES_HELP, KeyEchoContinuation, KeyEchoState, LAST_NONMENU_EVENT,
-    ReadCommandBinding, ReadKeySequenceOptions, help_event_echo_suffix,
+    ECHO_KEYSTROKES, ECHO_KEYSTROKES_HELP, KeyEchoContinuation, KeyEchoState,
+    KeySequenceReadOutcome, LAST_NONMENU_EVENT, ReadKeySequenceOptions, help_event_echo_suffix,
 };
 use crate::emacs_core::builtins::keymaps::builtin_single_key_description;
 use crate::emacs_core::eval::Context;
@@ -95,23 +95,29 @@ impl Context {
     pub(super) fn read_echoed_key_sequence(
         &mut self,
         options: ReadKeySequenceOptions,
-    ) -> Result<(Vec<Value>, ReadCommandBinding), Flow> {
-        let (keys, binding) = self.read_key_sequence_inner(options)?;
-        if self.command_loop.keyboard.kboard.last_read_menu_rejected {
-            return Ok((keys, binding));
+    ) -> Result<KeySequenceReadOutcome, Flow> {
+        let outcome = self.read_key_sequence_inner(options)?;
+        match &outcome {
+            KeySequenceReadOutcome::MenuRejected => return Ok(outcome),
+            KeySequenceReadOutcome::Sequence { keys, binding } => {
+                let roots = self.save_vm_roots();
+                for value in keys
+                    .iter()
+                    .copied()
+                    .chain([binding.original(), binding.executed()])
+                {
+                    self.push_vm_frame_root(value);
+                }
+                let echoed = self.update_key_echo();
+                self.restore_vm_roots(roots);
+                echoed?;
+            }
+            KeySequenceReadOutcome::KeyboardMacroIterationEnd
+            | KeySequenceReadOutcome::InputEnd => {
+                self.update_key_echo()?;
+            }
         }
-        let roots = self.save_vm_roots();
-        for value in keys
-            .iter()
-            .copied()
-            .chain([binding.original(), binding.executed()])
-        {
-            self.push_vm_frame_root(value);
-        }
-        let echoed = self.update_key_echo();
-        self.restore_vm_roots(roots);
-        echoed?;
-        Ok((keys, binding))
+        Ok(outcome)
     }
 
     /// What `command_loop_1` does with the echo once a command is done
@@ -183,7 +189,7 @@ impl Context {
         {
             return Ok(false);
         }
-        Ok(!self.command_loop.read_command_keys().is_empty()
+        Ok(!self.command_loop.command_keys().all().is_empty()
             || self.prefix_command_echo()?.is_some())
     }
 
@@ -217,7 +223,7 @@ impl Context {
             (None, Some(prefix)) => prefix,
             (None, None) => empty(),
         };
-        for key in self.command_loop.read_command_keys().to_vec() {
+        for key in self.command_loop.command_keys().all().to_vec() {
             if !self.is_mouse_movement(key) {
                 text = self.key_echo_with_key(&text, key)?;
             }

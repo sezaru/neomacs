@@ -1,5 +1,6 @@
 use super::*;
 use crate::emacs_core::eval::keyboard::NativeNonKeyKind;
+use neomacs_display_protocol::frame_time::observe_platform_now;
 
 // Behavior expectations, independent of the production scheduling enum.
 #[derive(Debug, PartialEq, Eq)]
@@ -281,13 +282,15 @@ fn every_transport_variant_has_locked_down_semantics() {
             y: 0.0,
             modifiers: Modifiers::none(),
             target_frame_id: 0,
+            time: observe_platform_now(),
         },
         InputEvent::MouseRelease {
             button: MouseButton::Left,
             x: 0.0,
             y: 0.0,
-            modifiers: Modifiers::none(),
             target_frame_id: 0,
+            modifiers: Modifiers::none(),
+            time: observe_platform_now(),
         },
         InputEvent::MouseScroll {
             delta_x: 0.0,
@@ -296,6 +299,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             y: 0.0,
             modifiers: Modifiers::none(),
             target_frame_id: 0,
+            time: observe_platform_now(),
         },
         InputEvent::MenuSelection {
             index: 0,
@@ -313,6 +317,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             x: 0.0,
             y: 0.0,
             emacs_frame_id: 0,
+            time: observe_platform_now(),
         },
         InputEvent::MenuBarClick {
             request_id: None,
@@ -325,6 +330,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             anchor_width: 0.0,
             anchor_height: 0.0,
             emacs_frame_id: 0,
+            time: observe_platform_now(),
         },
         InputEvent::NativeMenuBarSelection {
             generation: neomacs_display_protocol::menu::MenuBarGeneration::ZERO,
@@ -363,6 +369,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             y: 0.0,
             modifiers: Modifiers::none(),
             target_frame_id: 0,
+            time: observe_platform_now(),
         },
         FrontendEventClass::LispSpecial,
         PendingPolicy::TrackMouse,
@@ -378,6 +385,7 @@ fn every_transport_variant_has_locked_down_semantics() {
             y: 0.0,
             modifiers: Modifiers::none(),
             target_frame_id: 0,
+            time: observe_platform_now(),
         },
         FrontendEventClass::Command,
         PendingPolicy::Always,
@@ -484,6 +492,17 @@ fn every_transport_variant_has_locked_down_semantics() {
         PendingPolicy::Always,
         true,
         true,
+    );
+    assert_policy(
+        InputEvent::ImePreedit {
+            text: Some("ben".to_string()),
+            cursor_range: Some((3, 3)),
+            emacs_frame_id: 0,
+        },
+        FrontendEventClass::LispSpecial,
+        PendingPolicy::Filterable("preedit-text"),
+        false,
+        false,
     );
     assert_policy(
         InputEvent::PresentedRegion {
@@ -635,6 +654,7 @@ fn consecutive_mouse_moves_with_presented_regions_coalesce_to_latest_before_rele
             y,
             modifiers: Modifiers::none(),
             target_frame_id: 42,
+            time: observe_platform_now(),
         });
     }
     queue.push_back(InputEvent::PresentedRegion {
@@ -648,8 +668,9 @@ fn consecutive_mouse_moves_with_presented_regions_coalesce_to_latest_before_rele
         button: crate::emacs_core::eval::keyboard::MouseButton::Left,
         x: 209.0,
         y: 219.0,
-        modifiers: Modifiers::none(),
         target_frame_id: 42,
+        modifiers: Modifiers::none(),
+        time: observe_platform_now(),
     });
 
     assert_eq!(
@@ -707,12 +728,14 @@ fn mouse_move_coalescing_respects_non_motion_barriers_and_frame_boundaries() {
         y: 2.0,
         modifiers: Modifiers::none(),
         target_frame_id: 1,
+        time: observe_platform_now(),
     });
     queue.push_back(InputEvent::MouseMove {
         x: 3.0,
         y: 4.0,
         modifiers: Modifiers::none(),
         target_frame_id: 1,
+        time: observe_platform_now(),
     });
     queue.push_back(InputEvent::key_press(
         crate::emacs_core::eval::keyboard::KeyEvent::char('a'),
@@ -722,12 +745,14 @@ fn mouse_move_coalescing_respects_non_motion_barriers_and_frame_boundaries() {
         y: 6.0,
         modifiers: Modifiers::none(),
         target_frame_id: 1,
+        time: observe_platform_now(),
     });
     queue.push_back(InputEvent::MouseMove {
         x: 7.0,
         y: 8.0,
         modifiers: Modifiers::none(),
         target_frame_id: 2,
+        time: observe_platform_now(),
     });
 
     assert_eq!(queue.len(), 4);
@@ -892,6 +917,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 20.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
 
     // 2. Two consecutive continuations on the same frame with identical
@@ -906,6 +932,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 22.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
     queue.push_back(InputEvent::Pinch {
         dx: 0.01,
@@ -916,6 +943,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 25.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
 
     // 3. Different modifiers act as a barrier and are not coalesced.
@@ -928,6 +956,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 25.0,
         modifiers: Modifiers::ctrl(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
 
     // 4. Different frame acts as a barrier and is not coalesced.
@@ -940,6 +969,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 25.0,
         modifiers: Modifiers::ctrl(),
         target_frame_id: frame_b,
+        time: observe_platform_now(),
     });
 
     // 5. New gesture start after continuation is never coalesced into prior continuation.
@@ -952,6 +982,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 25.0,
         modifiers: Modifiers::ctrl(),
         target_frame_id: frame_b,
+        time: observe_platform_now(),
     });
 
     let drained: Vec<InputEvent> = queue.iter().cloned().collect();
@@ -1028,6 +1059,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 20.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
     cancel_queue.push_back(InputEvent::Pinch {
         dx: 0.0,
@@ -1038,6 +1070,7 @@ fn frontend_event_queue_coalesces_consecutive_continuation_pinches_like_gnu() {
         y: 20.0,
         modifiers: Modifiers::none(),
         target_frame_id: frame_a,
+        time: observe_platform_now(),
     });
     assert_eq!(cancel_queue.len(), 2);
 }

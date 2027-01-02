@@ -58,8 +58,9 @@ use neovm_core::emacs_core::display_host::{
 };
 use neovm_core::emacs_core::error::EvalError;
 use neovm_core::emacs_core::eval::{
-    DisplayHost, PopupMenuEntry, PopupMenuRequest, ShaderSurfaceLanguage, ShaderSurfaceUniformInit,
-    VideoResolveRequest, VideoResolveSource, WebKitResolveRequest, WebKitResolveSource,
+    DisplayHost, MenuPresentation, PopupMenuEntry, PopupMenuRequest, ShaderSurfaceLanguage,
+    ShaderSurfaceUniformInit, ToolkitMenu, VideoResolveRequest, VideoResolveSource,
+    WebKitResolveRequest, WebKitResolveSource,
 };
 use neovm_core::emacs_core::image_catalog::{AxisSize, ImageRotation, ImageSizeSpec};
 use neovm_core::emacs_core::image_catalog::{
@@ -89,7 +90,6 @@ use neovm_core::window::{
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -4227,6 +4227,7 @@ fn opening_gui_frame_adoption_does_not_push_stale_window_size() {
                 height_inc: 16,
             },
             fullscreen: None,
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             override_redirect: false,
             background: None,
         },
@@ -4235,11 +4236,13 @@ fn opening_gui_frame_adoption_does_not_push_stale_window_size() {
 
     let commands: Vec<_> = cmd_rx.try_iter().collect();
     assert_eq!(commands.len(), 3);
-    assert!(
-        commands.iter().any(
-            |cmd| matches!(cmd, RenderCommand::Window(WindowCommand::SetWindowTitle { title }) if title == "Neomacs")
-        )
-    );
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        RenderCommand::Window(WindowCommand::SetFrameWindowTitle {
+            frame: FrameRef::Primary,
+            title,
+        }) if title == "Neomacs"
+    )));
     assert!(commands.iter().any(|cmd| matches!(
         cmd,
         RenderCommand::Window(WindowCommand::SetFrameGeometryHints {
@@ -4316,6 +4319,7 @@ fn opening_gui_frame_adoption_applies_fullscreen_mode() {
                 height_inc: 16,
             },
             fullscreen: Some(FrameFullscreen::Maximized),
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             override_redirect: false,
             background: None,
         },
@@ -4328,6 +4332,7 @@ fn opening_gui_frame_adoption_applies_fullscreen_mode() {
         RenderCommand::Window(WindowCommand::SetWindowFullscreen {
             frame: FrameRef::Primary,
             mode: WindowFullscreenMode::Maximized,
+            style: neomacs_display_protocol::NsFullscreenStyle::Native,
         })
     )));
 }
@@ -4441,13 +4446,14 @@ fn primary_display_host_popup_menu_routes_primary_and_secondary_frames() {
                 request_id: None,
                 token: neomacs_display_protocol::menu::MenuToken::fresh(),
                 frame_id,
-                placement: neomacs_display_protocol::PopupPlacement::at(
-                    neomacs_display_protocol::Point::new(10.0, 20.0),
-                ),
-                title: Some("File".to_string()),
-                entries: vec![entry.clone()],
-                first_entry: 0,
-                selected: 0,
+                presentation: MenuPresentation::Toolkit(ToolkitMenu {
+                    placement: neomacs_display_protocol::PopupPlacement::at(
+                        neomacs_display_protocol::Point::new(10.0, 20.0),
+                    ),
+                    title: Some("File".to_string()),
+                    entries: vec![entry.clone()],
+                    selected: 0,
+                }),
             },
         )
         .expect("show popup menu");
@@ -5617,7 +5623,10 @@ fn bootstrap_gui_frame_adoption_routes_future_resizes_to_primary_window() {
     assert!(
         commands.iter().any(|cmd| matches!(
             cmd,
-            RenderCommand::Window(WindowCommand::SetWindowTitle { .. })
+            RenderCommand::Window(WindowCommand::SetFrameWindowTitle {
+                frame: FrameRef::Primary,
+                ..
+            })
         )),
         "expected bootstrap adoption to set the primary window title, got {commands:?}"
     );
@@ -5703,6 +5712,7 @@ fn primary_window_resize_does_not_wait_for_host_acknowledgement() {
                 height_inc: 31,
             },
             fullscreen: None,
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             override_redirect: false,
             background: None,
         },
@@ -5925,7 +5935,7 @@ fn primary_window_display_host_round_trips_clipboard_requests_through_renderer()
 
 #[test]
 fn tty_display_host_reports_clipboard_as_unsupported() {
-    let mut host = TtyPopupDisplayHost::new(Arc::new(AtomicBool::new(false)));
+    let mut host = TtyPopupDisplayHost::new(Default::default());
 
     assert_eq!(
         neovm_core::emacs_core::DisplayHost::set_clipboard_text(&mut host, Some("copied")),
@@ -6074,6 +6084,84 @@ fn redisplay_title_sync_formats_frame_title_format_for_primary_window() {
     hidden.visibility = FrameVisibility::Invisible;
     sync_live_gui_frame_titles(&mut eval);
     assert_eq!(name(&mut eval), r#""alone""#);
+    // GNU `ns_implicitly_set_name` (`src/nsfns.m:536`): with
+    // `ns-use-proxy-icon' a new title brings the icon of the buffer's file.
+    // Setting an unbound variable here stands for the NS surface, which is the
+    // only one that binds it.
+    let mut files_after = |form: &str| -> Vec<String> {
+        eval.eval_str(form).expect("form evaluates");
+        sync_live_gui_frame_titles(&mut eval);
+        cmd_rx
+            .try_iter()
+            .filter_map(|command| match command {
+                RenderCommand::Window(WindowCommand::SetFrameRepresentedFile {
+                    frame: FrameRef::Primary,
+                    file,
+                }) => Some(file),
+                _ => None,
+            })
+            .collect()
+    };
+    let visit = r#"(progn (setq ns-use-proxy-icon t
+                                 buffer-file-name "/tmp/neo proxy.txt"
+                                 frame-title-format "with file"))"#;
+    assert_eq!(files_after(visit), ["/tmp/neo proxy.txt"]);
+    assert_eq!(
+        files_after("(setq buffer-file-name nil)"),
+        [""; 0],
+        "the icon follows the title, not the file name"
+    );
+    assert_eq!(files_after(r#"(setq frame-title-format "no file")"#), [""]);
+    assert_eq!(
+        files_after(r#"(setq ns-use-proxy-icon nil frame-title-format "off")"#),
+        [""; 0]
+    );
+    drop(files_after);
+    // Test `title_bar_file` directly before `modify-frame-parameters` caches
+    // the new title, proving the explicit-name and explicit-title guards hold
+    // independently of title-cache deduplication.
+    let frame_id = eval
+        .frame_manager()
+        .selected_frame()
+        .expect("selected frame")
+        .id;
+    eval.eval_str(
+        r#"(progn (setq ns-use-proxy-icon t
+                        buffer-file-name "/tmp/neo proxy.txt"))"#,
+    )
+    .expect("restore visited file");
+    assert!(matches!(
+        super::super::title_bar_file(&eval, frame_id),
+        super::super::TitleBarFile::Show(Some(path))
+            if path.as_utf8_str() == Some("/tmp/neo proxy.txt")
+    ));
+    eval.eval_str(r#"(modify-frame-parameters nil '((name . "mine")))"#)
+        .expect("set explicit frame name");
+    assert_eq!(
+        super::super::title_bar_file(&eval, frame_id),
+        super::super::TitleBarFile::Unchanged
+    );
+    eval.eval_str(r#"(modify-frame-parameters nil '((name . nil) (title . "explicit")))"#)
+        .expect("set explicit frame title");
+    assert_eq!(
+        super::super::title_bar_file(&eval, frame_id),
+        super::super::TitleBarFile::Unchanged
+    );
+    // Clear the explicit title and confirm `Show` returns before disabling
+    // `ns-use-proxy-icon` so the explicit-title guard cannot mask the option check.
+    eval.eval_str(r#"(modify-frame-parameters nil '((title . nil)))"#)
+        .expect("clear explicit frame title");
+    assert!(matches!(
+        super::super::title_bar_file(&eval, frame_id),
+        super::super::TitleBarFile::Show(Some(path))
+            if path.as_utf8_str() == Some("/tmp/neo proxy.txt")
+    ));
+    eval.eval_str(r#"(setq ns-use-proxy-icon nil)"#)
+        .expect("disable proxy icon");
+    assert_eq!(
+        super::super::title_bar_file(&eval, frame_id),
+        super::super::TitleBarFile::Unchanged
+    );
 }
 
 #[test]
@@ -12847,6 +12935,7 @@ fn set_gui_frame_geometry_hints_deduplicates_unchanged_hints_and_clears_on_destr
             decorated: true,
             geometry_hints: hints_a,
             fullscreen: None,
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             override_redirect: false,
             background: None,
         },
@@ -12903,6 +12992,7 @@ fn set_gui_frame_geometry_hints_deduplicates_unchanged_hints_and_clears_on_destr
             decorated: true,
             geometry_hints: hints_c,
             fullscreen: None,
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             override_redirect: false,
             background: None,
         },

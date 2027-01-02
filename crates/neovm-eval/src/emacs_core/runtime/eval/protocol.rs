@@ -644,6 +644,17 @@ pub enum GraphicalConnectionEstablisherSlot {
     Exhausted,
 }
 
+/// The file whose icon goes with a new title in the title bar
+/// (`ns-use-proxy-icon`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TitleBarFile {
+    /// Leave the icon as it is.
+    #[default]
+    Unchanged,
+    /// Show the icon of this file, or none for a buffer without one.
+    Show(Option<LispString>),
+}
+
 pub trait DisplayHost {
     /// Concrete host identity for the closed numeric Rows authority check.
     ///
@@ -696,9 +707,28 @@ pub trait DisplayHost {
         None
     }
 
+    /// Let the user select a font; `None` when they cancel.
+    #[cfg(target_os = "macos")]
+    fn ns_select_font(
+        &mut self,
+        _font: neomacs_display_protocol::NsFontRequest,
+    ) -> Result<Option<neomacs_display_protocol::NsFontChoice>, String> {
+        Ok(None)
+    }
+
     /// Change the application's Dock icon.
     #[cfg(target_os = "macos")]
     fn ns_dock(&mut self, _request: neomacs_display_protocol::NsDockRequest) {}
+
+    /// Perform a macOS service on TEXT and wait for its result.
+    #[cfg(target_os = "macos")]
+    fn ns_perform_service(
+        &mut self,
+        _service: &str,
+        _text: Option<&str>,
+    ) -> Result<neomacs_display_protocol::NsServiceResult, String> {
+        Ok(neomacs_display_protocol::NsServiceResult::Unavailable)
+    }
 
     /// Run an AppleScript and wait for its result.
     #[cfg(target_os = "macos")]
@@ -888,10 +918,18 @@ pub trait DisplayHost {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Publish the NS window variables with a monotonic publication revision.
+    fn set_ns_settings(
+        &mut self,
+        _snapshot: neomacs_display_protocol::NsSettingsSnapshot,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn set_gui_frame_fullscreen(
         &mut self,
         _frame_id: FrameId,
         _fullscreen: FrameFullscreen,
+        _style: neomacs_display_protocol::NsFullscreenStyle,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -921,6 +959,7 @@ pub trait DisplayHost {
         &mut self,
         _frame_id: FrameId,
         _title: LispString,
+        _file: TitleBarFile,
     ) -> Result<(), String> {
         Ok(())
     }

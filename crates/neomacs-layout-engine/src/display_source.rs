@@ -35,6 +35,7 @@ use crate::string_property_snapshot::{
 use crate::types::{NobreakDisplayMode, WindowParams};
 use crate::unicode::{EmacsTextSlice, EmacsTextStorage, decode_emacs_char};
 use neomacs_display_protocol::face::BoxVerticalEdges;
+use neomacs_display_protocol::glyph_matrix::GlyphStringId;
 use neomacs_display_protocol::types::FaceId;
 use neovm_core::buffer::{BufferId, CharLen, CharPos0, CharRange, EmacsBytePos};
 use neovm_core::emacs_core::Value;
@@ -3301,6 +3302,19 @@ impl LispStringSourceOrigin {
 }
 
 impl LispStringSourceCursor {
+    /// Remember every string that a `display` property pushes from now on.
+    pub(crate) fn keeping_pushed_strings(mut self) -> Self {
+        self.stack.pushed = PushedLispStrings::Kept(Vec::new());
+        self
+    }
+
+    pub(crate) fn take_pushed_strings(&mut self) -> Vec<PushedLispString> {
+        match &mut self.stack.pushed {
+            PushedLispStrings::Forgotten => Vec::new(),
+            PushedLispStrings::Kept(pushed) => std::mem::take(pushed),
+        }
+    }
+
     pub(crate) fn with_invisibility(mut self, invisibility: LispStringInvisibility) -> Self {
         self.stack = self.stack.with_invisibility(invisibility);
         self
@@ -3578,9 +3592,25 @@ enum LispStringRunExtent {
     Legacy(CharRange),
 }
 
+/// A string that a `display` property showed in place of its text.
+///
+/// Its glyphs carry `source_id`, numbered by the row that shows it.
+pub(crate) struct PushedLispString {
+    pub(crate) source_id: GlyphStringId,
+    pub(crate) value: Value,
+    _roots: StringPropertySnapshot,
+}
+
+/// Whether a source remembers the strings it pushes after it has shown them.
+enum PushedLispStrings {
+    Forgotten,
+    Kept(Vec<PushedLispString>),
+}
+
 pub(crate) struct LispStringSourceStack {
     scope: StringSourceRootScope,
     frames: Vec<LispStringSourceFrame>,
+    pushed: PushedLispStrings,
     next_source_id: u64,
     tty_glyphless_char_display: TtyGlyphlessCharDisplay,
     invisibility: LispStringInvisibility,
@@ -3690,6 +3720,7 @@ impl LispStringSourceStack {
         Self {
             scope,
             frames: Vec::new(),
+            pushed: PushedLispStrings::Forgotten,
             next_source_id,
             tty_glyphless_char_display: TtyGlyphlessCharDisplay::default(),
             invisibility: LispStringInvisibility::default(),
@@ -3722,6 +3753,7 @@ impl LispStringSourceStack {
         Some(Self {
             scope,
             frames: vec![frame],
+            pushed: PushedLispStrings::Forgotten,
             next_source_id: source_id.saturating_add(1),
             tty_glyphless_char_display: TtyGlyphlessCharDisplay::default(),
             invisibility: LispStringInvisibility::default(),
@@ -3750,6 +3782,7 @@ impl LispStringSourceStack {
         Some(Self {
             scope,
             frames: vec![frame],
+            pushed: PushedLispStrings::Forgotten,
             next_source_id: source_id.saturating_add(1),
             tty_glyphless_char_display: TtyGlyphlessCharDisplay::default(),
             invisibility: LispStringInvisibility::default(),
@@ -3791,6 +3824,13 @@ impl LispStringSourceStack {
             box_boundaries,
             self.scope.clone(),
         ) {
+            if let PushedLispStrings::Kept(pushed) = &mut self.pushed {
+                pushed.push(PushedLispString {
+                    source_id: GlyphStringId::new(source_id),
+                    value,
+                    _roots: frame.props.clone(),
+                });
+            }
             self.frames
                 .push(frame.with_display_when(self.display_when.clone()));
         }

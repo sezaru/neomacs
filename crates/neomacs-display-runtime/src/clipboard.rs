@@ -301,6 +301,12 @@ impl ClipboardService {
         self.inner.sender()
     }
 
+    /// The text of PRIMARY, for the Services menu.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn primary_text(&self) -> crate::render_thread::macos_services::PrimaryText {
+        self.inner.primary_text()
+    }
+
     /// The foreign-selection reader when Winit owns the devices.
     #[cfg(target_os = "linux")]
     pub(crate) fn wayland_reader(&self) -> Option<std::sync::Arc<WinitWaylandClient>> {
@@ -331,16 +337,31 @@ impl ClipboardService {
 }
 
 fn run_worker(mut backend: Box<dyn ClipboardBackend>, commands: Receiver<ServiceCommand>) {
+    let mut last_poll = std::time::Instant::now();
     loop {
         let command = match backend.poll_interval() {
-            Some(interval) => match commands.recv_timeout(interval) {
-                Ok(command) => Some(command),
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+            Some(interval) => {
+                let remaining = interval.saturating_sub(last_poll.elapsed());
+                if remaining.is_zero() {
                     backend.poll();
-                    continue;
+                    last_poll = std::time::Instant::now();
+                    match commands.try_recv() {
+                        Ok(command) => Some(command),
+                        Err(crossbeam_channel::TryRecvError::Empty) => continue,
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => None,
+                    }
+                } else {
+                    match commands.recv_timeout(remaining) {
+                        Ok(command) => Some(command),
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            backend.poll();
+                            last_poll = std::time::Instant::now();
+                            continue;
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => None,
+                    }
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => None,
-            },
+            }
             None => commands.recv().ok(),
         };
         let Some(command) = command else {
@@ -359,6 +380,12 @@ fn run_worker(mut backend: Box<dyn ClipboardBackend>, commands: Receiver<Service
                 let _ = acknowledged.send(());
                 return;
             }
+        }
+        if let Some(interval) = backend.poll_interval()
+            && last_poll.elapsed() >= interval
+        {
+            backend.poll();
+            last_poll = std::time::Instant::now();
         }
     }
 }

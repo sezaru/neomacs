@@ -218,17 +218,23 @@ fn every_context_offset_is_mains() {
         GRAPHICAL_ESTABLISHER_EXTRA,
         "GraphicalConnectionEstablisherSlot size"
     );
-    // `command_loop` (offset 464, stored inline) grows 1136 -> 1176 bytes:
-    // GNU `single_kboard` / `kboard_stack` (keyboard.c:112, 862-868) give
-    // `KeyboardRuntime` an `input_lock: KboardInputLock` and a
-    // `kboard_stack: Vec<StackedKboard>`, and #840 folds `CommandLoop`'s two
-    // `Option<Instant>` idle epochs into one `IdleClock`. Every field after
-    // `command_loop` and both totals move +40. JIT Context offsets come from
-    // `offset_of!`, so no baked offset moves with them. What a pointer event is
-    // compared with, the buttons of a wheel that turns sideways and an optional
-    // count of macro iterations add another 152 bytes; the boxed key echo
-    // takes 40 away.
-    const COMMAND_LOOP_GROWTH: usize = 1288 - 1136;
+    // `command_loop` (offset 464, stored inline):
+    // - GNU `single_kboard` / `kboard_stack` + #840 `IdleClock` moved
+    //   `CommandLoop` from 1136 -> 1176 (+40).
+    // - Boxing `KeyEchoState::Immediate(Box<ImmediateKeyEcho>)` shrinks
+    //   `KeyEchoState` from 48B (88B after #1589 added `text: LispString`)
+    //   to 8B (-40 from 1176, -80 from 1216), restoring `CommandLoop` to
+    //   1136 bytes.
+    // - Boxing `ReadKeySequenceState` buffers (`Option<Box<..>>`, 8B vs 48B
+    //   prior / 72B after #1639 added `expanded_mouse_events`) shrinks
+    //   `CommandLoop` from 1136 -> 1096 (-40).
+    // - #1648 splits `CommandKeys` (32B on `KBoard`, down from 48B) and global
+    //   `RawKeyBuffer` (24B on `CommandLoop`), growing `CommandLoop` from
+    //   1096 -> 1104 (+8; net -32 from 1136). JIT Context offsets come from
+    //   `offset_of!`, so no baked offset moves with them.
+    // - Boxing the mouse buttons of a `KBoard` (`Box<MouseButtons>`) shrinks
+    //   `CommandLoop` from 1104 -> 872 (-232).
+    const COMMAND_LOOP_REDUCTION: usize = 264;
     // A string header has no word for spare bytes. Five fields hold one string
     // each: `current_message`, `command_loop`, `last_redisplay_signature`,
     // `match_data` and `kmacro`.
@@ -240,8 +246,13 @@ fn every_context_offset_is_mains() {
         "KeyEchoState size (niche-optimized Box)"
     );
     assert_eq!(
+        size_of::<crate::emacs_core::eval::data::command_loop::ReadKeySequenceState>(),
+        8,
+        "ReadKeySequenceState size (niche-optimized Option<Box>)"
+    );
+    assert_eq!(
         size_of::<crate::emacs_core::eval::data::command_loop::CommandLoop>(),
-        1288 - STRING_CAPACITY_WORD,
+        1136 - COMMAND_LOOP_REDUCTION - STRING_CAPACITY_WORD,
         "CommandLoop size"
     );
     // #1211 replaces `automatic_retired_processes: Option<Vec<ProcessId>>`
@@ -271,7 +282,10 @@ fn every_context_offset_is_mains() {
     #[cfg(debug_assertions)]
     assert_eq!(
         size_of::<Context>(),
-        40328 + COMMAND_LOOP_GROWTH - AUTOMATIC_EPHEMERONS_REDUCTION - NAMED_CALL_CACHE_REDUCTION
+        40328
+            - COMMAND_LOOP_REDUCTION
+            - AUTOMATIC_EPHEMERONS_REDUCTION
+            - NAMED_CALL_CACHE_REDUCTION
             + TEST_EXTRA
             + NMJIT_ERA_CACHE_EXTRA
             + DISPLAY_VAR_MEMO_EXTRA
@@ -287,7 +301,10 @@ fn every_context_offset_is_mains() {
     #[cfg(not(debug_assertions))]
     assert_eq!(
         size_of::<Context>(),
-        40320 + COMMAND_LOOP_GROWTH - AUTOMATIC_EPHEMERONS_REDUCTION - NAMED_CALL_CACHE_REDUCTION
+        40320
+            - COMMAND_LOOP_REDUCTION
+            - AUTOMATIC_EPHEMERONS_REDUCTION
+            - NAMED_CALL_CACHE_REDUCTION
             + TEST_EXTRA
             + NMJIT_ERA_CACHE_EXTRA
             + DISPLAY_VAR_MEMO_EXTRA
@@ -959,7 +976,11 @@ fn every_context_offset_is_mains() {
             // `command_loop` sits at 464; every later pin moves with it.
             // `automatic_ephemerons` follows the last pinned field, so its
             // reduction shows only in the totals above.
-            + if pinned > 464 { COMMAND_LOOP_GROWTH } else { 0 }
+            - if pinned > 464 {
+                COMMAND_LOOP_REDUCTION
+            } else {
+                0
+            }
             + if pinned > 2800 { debug_extra } else { 0 }
             + if pinned > 3264 { INTERACTIVE_EXTRA } else { 0 }
             + if pinned > 3536 { MINIBUFFER_EXTRA } else { 0 }

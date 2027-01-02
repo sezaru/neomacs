@@ -564,7 +564,6 @@ fn semantics(event: &InputEvent) -> FrontendEventSemantics {
     match event {
         InputEvent::Observed { event, .. }
         | InputEvent::Tracked { event, .. }
-        | InputEvent::Timed { event, .. }
         | InputEvent::FrameSwitchDeferred(event) => semantics(event),
         InputEvent::RawTtyBytes { .. }
         | InputEvent::TtyByte { .. }
@@ -680,6 +679,9 @@ fn semantics(event: &InputEvent) -> FrontendEventSemantics {
             special_input(PendingInputPolicy::Filterable("select-window"), true, false)
         }
         InputEvent::WindowClose { .. } => special_input(PendingInputPolicy::Always, true, true),
+        InputEvent::ImePreedit { .. } => {
+            special_input(PendingInputPolicy::Filterable("preedit-text"), false, false)
+        }
     }
 }
 
@@ -689,9 +691,8 @@ pub(crate) fn is_internal(event: &InputEvent) -> bool {
 
 /// The event a chain of delivery receipts wraps.
 fn innermost(mut event: &InputEvent) -> &InputEvent {
-    while let InputEvent::Tracked { event: inner, .. }
-    | InputEvent::Observed { event: inner, .. }
-    | InputEvent::Timed { event: inner, .. } = event
+    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
+        event
     {
         event = inner;
     }
@@ -699,9 +700,8 @@ fn innermost(mut event: &InputEvent) -> &InputEvent {
 }
 
 fn innermost_mut(mut event: &mut InputEvent) -> &mut InputEvent {
-    while let InputEvent::Tracked { event: inner, .. }
-    | InputEvent::Observed { event: inner, .. }
-    | InputEvent::Timed { event: inner, .. } = event
+    while let InputEvent::Tracked { event: inner, .. } | InputEvent::Observed { event: inner, .. } =
+        event
     {
         event = inner;
     }
@@ -729,6 +729,7 @@ fn wheel_step(event: &InputEvent) -> Option<WheelStep> {
             y,
             modifiers,
             target_frame_id,
+            time,
         } if *modifiers == super::keyboard::Modifiers::none() => Some(WheelStep {
             delta_x: *delta_x,
             delta_y: *delta_y,

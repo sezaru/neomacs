@@ -740,9 +740,10 @@ pub(super) fn parse_network_address_spec(value: &Value) -> Result<NetworkAddress
     #[cfg(unix)]
     if matches!(value.kind(), ValueKind::String) {
         return Ok(NetworkAddressSpec::Local(
-            crate::emacs_core::fileio::lisp_file_name_to_path_buf(
+            crate::emacs_core::fileio::EncodedOsPath::from_gnu_raw_ssdata(
                 neovm_eval::emacs_core::builtins::expect_lisp_string(value)?,
-            ),
+            )
+            .into_path_buf(),
         ));
     }
 
@@ -1168,18 +1169,10 @@ pub(super) fn resolve_network_lookup_addresses(
 
     // Blocking DNS lookup must not hold Main's QSBR pin; collect raw `IpAddr`s
     // while unpinned and construct Lisp `Value` vectors only after re-pinning.
-    let ips = eval.with_reclaim_suspended_for_os_wait("resolve_network_lookup_addresses", |_| {
-        let Ok(addrs) = dns_lookup::getaddrinfo(Some(normalized_name), None, Some(hints)) else {
-            return Vec::new();
-        };
-        let mut ips = Vec::new();
-        for result in addrs {
-            if let Ok(info) = result {
-                ips.push(info.sockaddr.ip());
-            }
-        }
-        ips
-    });
+    let ips = eval
+        .with_reclaim_suspended_for_os_wait("resolve_network_lookup_addresses", |token| {
+            dns_lookup_addresses_suspended(token, normalized_name, hints)
+        });
 
     let mut out = Vec::new();
     for ip in ips {
@@ -1194,6 +1187,23 @@ pub(super) fn resolve_network_lookup_addresses(
     }
 
     out
+}
+
+fn dns_lookup_addresses_suspended(
+    _token: &neovm_eval::emacs_core::eval::ReclaimSuspendedToken,
+    normalized_name: &str,
+    hints: dns_lookup::AddrInfoHints,
+) -> Vec<IpAddr> {
+    let Ok(addrs) = dns_lookup::getaddrinfo(Some(normalized_name), None, Some(hints)) else {
+        return Vec::new();
+    };
+    let mut ips = Vec::new();
+    for result in addrs {
+        if let Ok(info) = result {
+            ips.push(info.sockaddr.ip());
+        }
+    }
+    ips
 }
 
 pub(super) fn format_ipv4_network_address(items: &[i64], omit_port: bool) -> Option<String> {

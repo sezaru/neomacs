@@ -3689,6 +3689,23 @@ fn composition_run_at<'a, Vars: EditVariableRead<'a>>(
     // itself comes from the substrate's host-free C7 table.
     let seams = crate::buffer::composition::seams();
     let prop_sym = seams.property_symbol();
+    let width_env = || {
+        static CHAR_WIDTH_TABLE_SYM: std::sync::OnceLock<neovm_value::intern::SymId> =
+            std::sync::OnceLock::new();
+        let cwt_sym =
+            *CHAR_WIDTH_TABLE_SYM.get_or_init(|| neovm_value::intern::intern("char-width-table"));
+        let char_width_table = vars
+            .value_in_buffer(Some(buf), cwt_sym)
+            .filter(|v| v.is_char_table());
+        let control_char_width = match control_rendering_in_state(buf) {
+            ControlRendering::Caret => crate::buffer::composition::ControlCharWidth::Caret,
+            ControlRendering::Octal => crate::buffer::composition::ControlCharWidth::Octal,
+        };
+        crate::buffer::composition::CompositionWidthEnv {
+            char_width_table,
+            control_char_width,
+        }
+    };
     // GNU `composition_compute_stop_pos` (`src/composite.c:1080-1084`) requires
     // `start >= charpos` (a scan starting mid-composition does not compose) and
     // `composition_valid_p (start, end, prop)` (`end - start == length`),
@@ -3699,27 +3716,31 @@ fn composition_run_at<'a, Vars: EditVariableRead<'a>>(
         if run_start != charpos0 {
             return None;
         }
-        let (width, length) = seams.width_of(prop, buffers, charpos1)?;
-        let len_usize = usize::try_from(length).ok()?;
+        let metrics = seams.width_of(prop, buf, charpos1, width_env())?;
+        let len_usize = usize::try_from(metrics.char_len).ok()?;
         if len_usize == 0 || run_end.get().saturating_sub(run_start.get()) != len_usize {
             return None;
         }
         let end_byte = buf.char_pos_to_emacs_byte_pos_clamped(run_end).get();
-        return Some((width.max(0) as usize, end_byte));
+        return Some((metrics.width.max(0) as usize, end_byte));
     }
     // Fallback for `category`-inherited composition properties (not stored as
     // a direct `composition` interval).
     let prop = super::textprop::builtin_get_text_property_in_state(
         vars,
         buffers,
-        &[Value::fixnum(charpos1), prop_sym],
+        &[
+            Value::fixnum(charpos1),
+            prop_sym,
+            Value::make_buffer(buffer_id),
+        ],
     )
     .ok()?;
     if prop.is_nil() {
         return None;
     }
-    let (width, length) = seams.width_of(prop, buffers, charpos1)?;
-    let len_usize = usize::try_from(length).ok()?;
+    let metrics = seams.width_of(prop, buf, charpos1, width_env())?;
+    let len_usize = usize::try_from(metrics.char_len).ok()?;
     if len_usize == 0 {
         return None;
     }
@@ -3727,7 +3748,7 @@ fn composition_run_at<'a, Vars: EditVariableRead<'a>>(
     let end_byte = buf
         .char_pos_to_emacs_byte_pos_clamped(CharPos0::new(end_charpos0))
         .get();
-    Some((width.max(0) as usize, end_byte))
+    Some((metrics.width.max(0) as usize, end_byte))
 }
 
 /// Total display columns of a Lisp string (sum of per-character display widths,

@@ -145,6 +145,10 @@ fn x_popup_dialog_interactive_returns_selected_value() {
     let frame_id = eval
         .frame_manager_mut()
         .create_frame("dialog-owner", 800, 600, scratch);
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
     eval.frame_manager_mut().select_frame(frame_id);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
@@ -173,16 +177,17 @@ fn x_popup_dialog_interactive_returns_selected_value() {
     let shown = shown.lock().unwrap();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].frame_id, frame_id);
+    let menu = shown[0].toolkit().expect("a toolkit dialog");
     assert_eq!(
-        shown[0].placement,
+        menu.placement,
         neomacs_display_protocol::PopupPlacement::at(neomacs_display_protocol::Point::new(
             400.0, 300.0
         ),)
     );
-    assert_eq!(shown[0].title.as_deref(), Some("Confirm?"));
-    assert_eq!(shown[0].entries.len(), 2);
-    assert_eq!(shown[0].entries[0].label, "Yes");
-    assert_eq!(shown[0].entries[1].label, "No");
+    assert_eq!(menu.title.as_deref(), Some("Confirm?"));
+    assert_eq!(menu.entries.len(), 2);
+    assert_eq!(menu.entries[0].label, "Yes");
+    assert_eq!(menu.entries[1].label, "No");
     assert_eq!(*hidden.lock().unwrap(), 1);
 }
 
@@ -219,15 +224,13 @@ fn x_popup_menu_interactive_cancel_returns_nil() {
 }
 
 #[test]
-fn x_popup_menu_interactive_ignores_tty_mouse_navigation() {
+fn a_window_system_popup_ignores_the_tty_menu_map() {
     let mut eval = crate::test_utils::new_context();
-    let scratch = eval.edit.buffers.create_buffer("*scratch*");
-    let frame_id = eval
-        .frame_manager_mut()
-        .create_frame("popup-owner", 800, 600, scratch);
-    let frame = eval.frame_manager_mut().get_mut(frame_id).unwrap();
-    frame.set_window_system(Some(Value::symbol("neo")));
-    eval.frame_manager_mut().select_frame(frame_id);
+    let frame = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .expect("selected frame")
+        .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
     eval.set_display_host(Box::new(RecordingPopupHost::default()));
@@ -256,6 +259,7 @@ fn x_popup_menu_interactive_ignores_tty_mouse_navigation() {
             y: 18.0,
             modifiers: neovm_eval::emacs_core::eval::keyboard::Modifiers::none(),
             target_frame_id: 0,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         },
     )
     .unwrap();
@@ -279,136 +283,11 @@ fn x_popup_menu_interactive_ignores_tty_mouse_navigation() {
     );
 }
 
-/// Open a menu of four entries with a press at X, Y of a terminal of 120
-/// columns and 40 lines.  The pointer is at the next element of POINTER each
-/// time an event of EVENTS arrives.  The result is what each drawing of the
-/// menu showed, as the column and row of its first entry and the selected
-/// entry, and the value of `x-popup-menu`.
-fn terminal_menu(x: i64, y: i64, pointer: &str, events: &str) -> (Vec<(f32, f32, usize)>, String) {
-    let mut eval = crate::test_utils::new_context();
-    let scratch = eval.edit.buffers.create_buffer("*scratch*");
-    let frame_id = eval
-        .frame_manager_mut()
-        .create_frame("terminal", 120, 40, scratch);
-    let frame = eval.frame_manager_mut().get_mut(frame_id).unwrap();
-    frame.char_width = 1.0;
-    frame.char_height = 1.0;
-    eval.frame_manager_mut().select_frame(frame_id);
-    let _tx = crate::host_input::HostInputPublisher::install(&mut eval);
-    let host = RecordingPopupHost::default();
-    let shown = Arc::clone(&host.shown);
-    eval.set_display_host(Box::new(host));
-    eval.eval_str(&format!(
-        r#"(progn
-             (fset 'substitute-command-keys (lambda (text &rest _) text))
-             (setq test-pointer '{pointer})
-             (setq mouse-position-function
-                   (lambda (_)
-                     (prog1 (cons (selected-frame) (car test-pointer))
-                       (setq test-pointer (cdr test-pointer)))))
-             (setq tty-menu-navigation-map
-                   '(keymap (mouse-movement . tty-menu-mouse-movement)
-                            (down-mouse-1 . tty-menu-ignore)
-                            (mouse-1 . tty-menu-select)
-                            (mouse-3 . tty-menu-select)))
-             (setq unread-command-events
-                   (mapcar (lambda (name)
-                             (list name (list (selected-window) 1 '(0 . 0) 0)))
-                           '{events})))"#
-    ))
-    .unwrap();
-    let position = eval
-        .eval_str(&format!(
-            "(list 'down-mouse-3 (list (selected-window) 1 '({x} . {y}) 0))"
-        ))
-        .unwrap();
-    let menu = eval
-        .eval_str(
-            r#"'(keymap (a menu-item "Entry 0" ignore :keys "C-x")
-                        (b menu-item "Entry 1" ignore :keys "C-x")
-                        (c menu-item "Entry 2" ignore :keys "C-x")
-                        (d menu-item "Entry 3" ignore :keys "C-x" :enable nil))"#,
-        )
-        .unwrap();
-    let result = super::builtin_x_popup_menu(&mut eval, &[position, menu]).unwrap();
-    let shown = shown
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|menu| {
-            let origin = menu
-                .placement
-                .preferred_origin(neomacs_display_protocol::Size::ZERO);
-            (origin.x, origin.y, menu.selected)
-        })
-        .collect();
-    (shown, neovm_eval::emacs_core::print::print_value(&result))
-}
-
-#[test]
-fn the_pointer_selects_and_a_click_chooses_in_a_menu_on_a_terminal() {
-    // The column is the one after the first cell of the menu.
-    let choose = |x: i64, y: i64, events: &str| {
-        terminal_menu(
-            50,
-            20,
-            &format!("(({x} . {y}) ({x} . {y}) ({x} . {y}))"),
-            events,
-        )
-    };
-    let moved = |selected| vec![(50.0, 20.0, 0), (50.0, 20.0, selected)];
-    assert_eq!(
-        choose(49, 22, "(mouse-movement mouse-1)"),
-        (moved(2), "(c)".into())
-    );
-    assert_eq!(
-        choose(62, 21, "(mouse-movement mouse-3)"),
-        (moved(1), "(b)".into())
-    );
-    // An entry that is not available, and places beside the menu.
-    assert_eq!(
-        choose(52, 23, "(mouse-movement mouse-1)"),
-        (moved(3), "nil".into())
-    );
-    for (x, y) in [(48, 21), (63, 21), (52, 19), (52, 24)] {
-        assert_eq!(
-            choose(x, y, "(mouse-movement mouse-1)"),
-            (moved(4), "nil".into()),
-            "{x} {y}"
-        );
-    }
-}
-
-#[test]
-fn the_release_of_the_button_that_opened_a_menu_on_a_terminal_chooses_nothing() {
-    let (shown, value) = terminal_menu(
-        50,
-        20,
-        "((51 . 21) (51 . 21))",
-        "(mouse-3 down-mouse-1 mouse-1)",
-    );
-    assert_eq!(value, "(b)");
-    assert_eq!(shown, [(50.0, 20.0, 0), (50.0, 20.0, 1)]);
-}
-
-#[test]
-fn a_menu_on_a_terminal_moves_away_from_the_edges() {
-    for ((x, y), expected) in [
-        ((50, 20), (50.0, 20.0)),
-        ((117, 20), (105.0, 20.0)),
-        ((50, 36), (50.0, 34.0)),
-        ((119, 37), (105.0, 34.0)),
-        ((0, 20), (1.0, 20.0)),
-        ((30, 0), (30.0, 1.0)),
-    ] {
-        let (shown, _) = terminal_menu(x, y, "((0 . 0) (0 . 0))", "(mouse-movement mouse-1)");
-        assert_eq!((shown[0].0, shown[0].1), expected, "{x} {y}");
-    }
-}
-
 #[test]
 fn x_popup_menu_interactive_keyboard_select_roots_selected_event() {
     let mut eval = crate::test_utils::new_context();
+    select_terminal_frame(&mut eval);
+    install_tty_menu_navigation_map(&mut eval);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
     eval.set_display_host(Box::new(RecordingPopupHost::default()));
@@ -520,76 +399,17 @@ fn x_popup_menu_interactive_keymap_collapses_submenu_on_tty() {
     assert_eq!(shown.len(), 1);
     // Only the collapsed submenu header is pushed — its children are NOT
     // inlined — and the label gains the GNU `" >"` suffix.
-    assert_eq!(shown[0].entries.len(), 1);
-    assert_eq!(shown[0].entries[0].label, "Line Wrapping in this Buffer >");
-    assert!(shown[0].entries[0].submenu());
-    assert_eq!(shown[0].entries[0].depth, 0);
-}
-
-/// The rows are those that GNU shows for the same menu in a terminal.
-#[test]
-fn a_menu_in_a_terminal_shows_the_state_of_its_buttons_as_text() {
-    let mut eval = crate::test_utils::new_context();
-    let scratch = eval.edit.buffers.create_buffer("*scratch*");
-    let frame_id = eval
-        .frame_manager_mut()
-        .create_frame("popup-owner", 800, 600, scratch);
-    eval.frame_manager_mut().select_frame(frame_id);
-    let tx = crate::host_input::HostInputPublisher::install(&mut eval);
-    let host = RecordingPopupHost::default();
-    let shown = Arc::clone(&host.shown);
-    eval.set_display_host(Box::new(host));
-
-    let menu = eval
-        .eval_str(
-            r#"'(keymap
-                 (plain menu-item "Plain" ignore)
-                 (on menu-item "On" ignore :button (:toggle . t))
-                 (off menu-item "Off" ignore :button (:toggle . nil))
-                 (line menu-item "--")
-                 (chosen menu-item "Chosen" ignore :button (:radio . t))
-                 (other menu-item "Other" ignore :button (:radio . nil))
-                 (sub menu-item "Sub" (keymap (x menu-item "X" ignore)))
-                 (last menu-item "Last" ignore))"#,
-        )
-        .unwrap();
-    tx.send(
-        neovm_eval::emacs_core::eval::keyboard::InputEvent::MenuSelection {
-            index: -1,
-            token: None,
-        },
-    )
-    .unwrap();
-    super::builtin_x_popup_menu(
-        &mut eval,
-        &[Value::list(vec![Value::NIL, Value::NIL]), menu],
-    )
-    .unwrap();
-
-    let shown = shown.lock().unwrap();
-    let rows: Vec<&str> = shown[0]
-        .entries
-        .iter()
-        .map(|entry| entry.label.as_str())
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            "    Plain",
-            "[X] On",
-            "[ ] Off",
-            "--",
-            "(*) Chosen",
-            "( ) Other",
-            "    Sub >",
-            "    Last",
-        ]
-    );
+    let [title, item] = &terminal_rows(&shown[0])[..] else {
+        panic!("a title and one item, not {:?}", shown[0]);
+    };
+    assert_eq!(title.2, "  > ");
+    assert_eq!(item.2, " Line Wrapping in this Buffer > ");
 }
 
 #[test]
 fn x_popup_menu_interactive_keymap_returns_selected_event() {
     let mut eval = crate::test_utils::new_context();
+    install_tty_menu_navigation_map(&mut eval);
     let scratch = eval.edit.buffers.create_buffer("*scratch*");
     let frame_id = eval
         .frame_manager_mut()
@@ -630,8 +450,10 @@ fn x_popup_menu_interactive_keymap_returns_selected_event() {
     let shown = shown.lock().unwrap();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].frame_id, frame_id);
-    assert_eq!(shown[0].entries.len(), 1);
-    assert_eq!(shown[0].entries[0].label, "Open");
+    assert_eq!(
+        terminal_rows(&shown[0]),
+        [(0, 0, "  > ".to_owned()), (1, 0, " Open ".to_owned())]
+    );
     assert_eq!(*hidden.lock().unwrap(), 1);
 }
 
@@ -642,9 +464,14 @@ fn x_popup_menu_interactive_menu_bar_position_anchors_below_menu_bar() {
     let frame_id = eval
         .frame_manager_mut()
         .create_frame("popup-owner", 800, 600, scratch);
-    let frame = eval.frame_manager_mut().get_mut(frame_id).expect("frame");
-    frame.set_window_system(Some(Value::symbol("neo")));
-    frame.menu_bar_height = 24;
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .menu_bar_height = 24;
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
     eval.frame_manager_mut().select_frame(frame_id);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
@@ -688,7 +515,7 @@ fn x_popup_menu_interactive_menu_bar_position_anchors_below_menu_bar() {
     let shown = shown.lock().unwrap();
     assert_eq!(shown.len(), 1);
     assert_eq!(
-        shown[0].placement,
+        shown[0].toolkit().expect("a toolkit menu").placement,
         neomacs_display_protocol::PopupPlacement::new(
             neomacs_display_protocol::Rect::new(96.0, 0.0, 64.0, 24.0),
             neomacs_display_protocol::PopupPreferredSide::Below,
@@ -705,9 +532,14 @@ fn x_popup_menu_interactive_menu_bar_position_uses_pending_native_anchor() {
     let frame_id = eval
         .frame_manager_mut()
         .create_frame("popup-owner", 800, 600, scratch);
-    let frame = eval.frame_manager_mut().get_mut(frame_id).expect("frame");
-    frame.set_window_system(Some(Value::symbol("neo")));
-    frame.menu_bar_height = 24;
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .menu_bar_height = 24;
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
     eval.frame_manager_mut().select_frame(frame_id);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
@@ -759,7 +591,7 @@ fn x_popup_menu_interactive_menu_bar_position_uses_pending_native_anchor() {
         Some(neomacs_display_protocol::menu::MenuBarRequestId(42))
     );
     assert_eq!(
-        shown[0].placement,
+        shown[0].toolkit().expect("a toolkit menu").placement,
         neomacs_display_protocol::PopupPlacement::new(
             neomacs_display_protocol::Rect::new(244.0, 0.0, 55.0, 18.0),
             neomacs_display_protocol::PopupPreferredSide::Below,
@@ -772,6 +604,8 @@ fn x_popup_menu_interactive_menu_bar_position_uses_pending_native_anchor() {
 #[test]
 fn x_popup_menu_interactive_menu_bar_right_returns_next_menu_position() {
     let mut eval = crate::test_utils::new_context();
+    select_terminal_frame(&mut eval);
+    install_tty_menu_navigation_map(&mut eval);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
     eval.set_display_host(Box::new(RecordingPopupHost::default()));
@@ -926,6 +760,7 @@ fn x_popup_menu_preserves_heading_click_queued_before_old_cancellation() {
             anchor_width: 144.0,
             anchor_height: 18.0,
             emacs_frame_id: frame.0,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         },
     )
     .unwrap();
@@ -965,6 +800,7 @@ fn x_popup_menu_preserves_heading_click_queued_before_old_cancellation() {
 #[test]
 fn x_popup_menu_publishes_selected_item_help_and_keeps_it_after_teardown() {
     let mut eval = crate::test_utils::new_context();
+    select_gui_frame(&mut eval);
     let tx = crate::host_input::HostInputPublisher::install(&mut eval);
 
     eval.set_display_host(Box::new(RecordingPopupHost::default()));
@@ -1042,5 +878,56 @@ fn x_popup_menu_publishes_selected_item_help_and_keeps_it_after_teardown() {
             .expect("read previous message observed by menu help"),
         Value::NIL,
         "GNU read_menu_command still clears the prior logical echo message"
+    );
+}
+
+/// The menu that a mouse event opens gives its whole event path to the key
+/// sequence at once, as GNU `record_menu_key` does. What the window system
+/// reported to the menu's own reader is recorded nowhere, and the raw keys
+/// that were read before the menu stay.
+#[test]
+fn a_mouse_menu_adds_only_the_chosen_path_to_the_command_keys() {
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let frame = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+    eval.frame_manager_mut()
+        .get_mut(frame)
+        .expect("selected frame")
+        .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
+    let tx = crate::host_input::HostInputPublisher::install(&mut eval);
+    eval.set_display_host(Box::new(RecordingPopupHost::default()));
+    eval.set_variable("noninteractive", Value::NIL);
+    // Row 0 is the submenu's heading and row 1 its item.
+    tx.send(
+        neovm_eval::emacs_core::eval::keyboard::InputEvent::MenuSelection {
+            index: 1,
+            token: None,
+        },
+    )
+    .unwrap();
+    let result = eval
+        .eval_str(
+            r#"(let ((menu (make-sparse-keymap)) (submenu (make-sparse-keymap))
+                     (map (make-sparse-keymap))
+                     (heads (lambda (keys)
+                              (mapcar (lambda (key) (if (consp key) (car key) key))
+                                      (append keys nil)))))
+                 (define-key submenu [item] '("Item" . ignore))
+                 (define-key menu [parent] (cons "Parent" submenu))
+                 (define-key map [down-mouse-3] menu)
+                 (use-local-map map)
+                 (setq menu-prompting t)
+                 (setq unread-command-events
+                       (list (list 'down-mouse-3
+                                   (list (selected-window) 1 (cons 0 0) 0))))
+                 (mapcar heads (list (read-key-sequence nil)
+                                     (this-command-keys-vector)
+                                     (this-single-command-keys)
+                                     (this-single-command-raw-keys))))"#,
+        )
+        .expect("the menu's key sequence");
+    let path = "(down-mouse-3 parent item)";
+    assert_eq!(
+        crate::emacs_core::print_value(&result),
+        format!("({path} {path} {path} {path})")
     );
 }

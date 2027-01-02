@@ -154,6 +154,7 @@ fn unpresented_pointer(x: f32, y: f32, target_frame_id: u64, action: PointerActi
             x,
             y,
             target_frame_id,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         },
         target: PointerTarget::Unpresented,
         action,
@@ -641,7 +642,8 @@ fn input_event_mouse_button_construction() {
                 PointerPosition {
                     x: 50.5,
                     y: 100.3,
-                    target_frame_id: 0
+                    target_frame_id: 0,
+                    time: position.time,
                 }
             );
             assert_eq!(button, 1);
@@ -872,6 +874,7 @@ fn a_file_drop_carries_dropped_paths_and_presentation_qualified_position() {
             x: 120.0,
             y: 45.0,
             target_frame_id: 7,
+            time: neomacs_display_protocol::frame_time::observe_platform_now(),
         },
         target: PointerTarget::Presented {
             presentation: 11,
@@ -893,6 +896,7 @@ fn a_file_drop_carries_dropped_paths_and_presentation_qualified_position() {
                     x: 120.0,
                     y: 45.0,
                     target_frame_id: 7,
+                    time: position.time,
                 }
             );
             assert_eq!(
@@ -1166,10 +1170,14 @@ fn webview_commands_and_events_cross_the_common_runtime_protocol() {
 
 #[test]
 fn render_command_set_mouse_cursor() {
-    let cmd = RenderCommand::Window(WindowCommand::SetMouseCursor { cursor_type: 2 });
+    let cmd = RenderCommand::Window(WindowCommand::SetMouseCursor {
+        frame: FrameRef::Primary,
+        cursor_type: 2,
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::SetMouseCursor { cursor_type }) => {
-            assert_eq!(cursor_type, 2)
+        RenderCommand::Window(WindowCommand::SetMouseCursor { frame, cursor_type }) => {
+            assert_eq!(frame, FrameRef::Primary);
+            assert_eq!(cursor_type, 2);
         }
         other => panic!("Expected SetMouseCursor, got {:?}", other),
     }
@@ -1177,9 +1185,14 @@ fn render_command_set_mouse_cursor() {
 
 #[test]
 fn render_command_warp_mouse() {
-    let cmd = RenderCommand::Window(WindowCommand::WarpMouse { x: 500, y: 300 });
+    let cmd = RenderCommand::Window(WindowCommand::WarpMouse {
+        frame: FrameRef::Frame(7),
+        x: 500,
+        y: 300,
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::WarpMouse { x, y }) => {
+        RenderCommand::Window(WindowCommand::WarpMouse { frame, x, y }) => {
+            assert_eq!(frame, FrameRef::Frame(7));
             assert_eq!(x, 500);
             assert_eq!(y, 300);
         }
@@ -1188,15 +1201,17 @@ fn render_command_warp_mouse() {
 }
 
 #[test]
-fn render_command_set_window_title() {
-    let cmd = RenderCommand::Window(WindowCommand::SetWindowTitle {
+fn render_command_set_frame_window_title() {
+    let cmd = RenderCommand::Window(WindowCommand::SetFrameWindowTitle {
+        frame: FrameRef::Primary,
         title: "Neomacs - main.rs".to_string(),
     });
     match cmd {
-        RenderCommand::Window(WindowCommand::SetWindowTitle { title }) => {
+        RenderCommand::Window(WindowCommand::SetFrameWindowTitle { frame, title }) => {
+            assert_eq!(frame, FrameRef::Primary);
             assert_eq!(title, "Neomacs - main.rs");
         }
-        other => panic!("Expected SetWindowTitle, got {:?}", other),
+        other => panic!("Expected SetFrameWindowTitle, got {:?}", other),
     }
 }
 
@@ -1213,11 +1228,17 @@ fn render_command_set_window_fullscreen() {
         let cmd = RenderCommand::Window(WindowCommand::SetWindowFullscreen {
             frame: FrameRef::Frame(99),
             mode,
+            style: neomacs_display_protocol::NsFullscreenStyle::Native,
         });
         match cmd {
-            RenderCommand::Window(WindowCommand::SetWindowFullscreen { frame, mode: m }) => {
+            RenderCommand::Window(WindowCommand::SetWindowFullscreen {
+                frame,
+                mode: m,
+                style,
+            }) => {
                 assert_eq!(frame, FrameRef::Frame(99));
                 assert_eq!(m, mode);
+                assert_eq!(style, neomacs_display_protocol::NsFullscreenStyle::Native);
             }
             other => panic!("Expected SetWindowFullscreen, got {:?}", other),
         }
@@ -1251,21 +1272,6 @@ fn render_command_set_window_position() {
             assert_eq!(placement.fixed(), Some((100, 200)));
         }
         other => panic!("Expected SetWindowPosition, got {:?}", other),
-    }
-}
-
-#[test]
-fn render_command_set_window_size() {
-    let cmd = RenderCommand::Window(WindowCommand::SetWindowSize {
-        width: 1280,
-        height: 720,
-    });
-    match cmd {
-        RenderCommand::Window(WindowCommand::SetWindowSize { width, height }) => {
-            assert_eq!(width, 1280);
-            assert_eq!(height, 720);
-        }
-        other => panic!("Expected SetWindowSize, got {:?}", other),
     }
 }
 
@@ -1331,13 +1337,17 @@ fn render_command_set_frame_geometry_hints() {
 }
 
 #[test]
-fn render_command_set_window_decorated() {
-    let cmd = RenderCommand::Window(WindowCommand::SetWindowDecorated { decorated: false });
+fn render_command_set_window_decorations() {
+    let cmd = RenderCommand::Window(WindowCommand::SetWindowDecorations {
+        frame: FrameRef::Primary,
+        decorated: false,
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::SetWindowDecorated { decorated }) => {
-            assert!(!decorated)
+        RenderCommand::Window(WindowCommand::SetWindowDecorations { frame, decorated }) => {
+            assert_eq!(frame, FrameRef::Primary);
+            assert!(!decorated);
         }
-        other => panic!("Expected SetWindowDecorated, got {:?}", other),
+        other => panic!("Expected SetWindowDecorations, got {:?}", other),
     }
 }
 
@@ -1355,7 +1365,9 @@ fn render_command_show_popup_menu() {
             depth: 0,
         },
         PopupMenuItem {
-            kind: neomacs_display_protocol::menu::MenuItemKind::Separator,
+            kind: neomacs_display_protocol::menu::MenuItemKind::Separator {
+                availability: neomacs_display_protocol::menu::MenuAvailability::Enabled,
+            },
             help: None,
             label: String::new(),
             shortcut: String::new(),
@@ -1446,9 +1458,15 @@ fn render_command_ring_bell() {
 
 #[test]
 fn render_command_request_attention() {
-    let cmd = RenderCommand::Window(WindowCommand::RequestAttention { urgent: true });
+    let cmd = RenderCommand::Window(WindowCommand::RequestAttention {
+        frame: FrameRef::Primary,
+        urgent: true,
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::RequestAttention { urgent }) => assert!(urgent),
+        RenderCommand::Window(WindowCommand::RequestAttention { frame, urgent }) => {
+            assert_eq!(frame, FrameRef::Primary);
+            assert!(urgent);
+        }
         other => panic!("Expected RequestAttention, got {:?}", other),
     }
 }
@@ -1526,10 +1544,12 @@ fn render_command_set_extra_spacing() {
 
 #[test]
 fn render_command_remove_child_frame() {
-    let cmd = RenderCommand::Window(WindowCommand::RemoveChildFrame { frame_id: 0xDEAD });
+    let cmd = RenderCommand::Window(WindowCommand::RemoveChildFrame {
+        frame: FrameRef::Frame(0xDEAD),
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::RemoveChildFrame { frame_id }) => {
-            assert_eq!(frame_id, 0xDEAD)
+        RenderCommand::Window(WindowCommand::RemoveChildFrame { frame }) => {
+            assert_eq!(frame, FrameRef::Frame(0xDEAD));
         }
         other => panic!("Expected RemoveChildFrame, got {:?}", other),
     }
@@ -1537,10 +1557,12 @@ fn render_command_remove_child_frame() {
 
 #[test]
 fn render_command_show_child_frame() {
-    let cmd = RenderCommand::Window(WindowCommand::ShowChildFrame { frame_id: 0xBEEF });
+    let cmd = RenderCommand::Window(WindowCommand::ShowChildFrame {
+        frame: FrameRef::Frame(0xBEEF),
+    });
     match cmd {
-        RenderCommand::Window(WindowCommand::ShowChildFrame { frame_id }) => {
-            assert_eq!(frame_id, 0xBEEF)
+        RenderCommand::Window(WindowCommand::ShowChildFrame { frame }) => {
+            assert_eq!(frame, FrameRef::Frame(0xBEEF));
         }
         other => panic!("Expected ShowChildFrame, got {:?}", other),
     }
@@ -1730,7 +1752,9 @@ fn popup_menu_item_construction() {
 #[test]
 fn popup_menu_item_separator() {
     let sep = PopupMenuItem {
-        kind: neomacs_display_protocol::menu::MenuItemKind::Separator,
+        kind: neomacs_display_protocol::menu::MenuItemKind::Separator {
+            availability: neomacs_display_protocol::menu::MenuAvailability::Enabled,
+        },
         help: None,
         label: String::new(),
         shortcut: String::new(),
@@ -1945,16 +1969,18 @@ fn cross_thread_command_delivery() {
     let handle = std::thread::spawn(move || {
         let cmd = render.cmd_rx.recv().unwrap();
         match cmd {
-            RenderCommand::Window(WindowCommand::SetWindowTitle { title }) => {
+            RenderCommand::Window(WindowCommand::SetFrameWindowTitle { frame, title }) => {
+                assert_eq!(frame, FrameRef::Primary);
                 assert_eq!(title, "test-title");
             }
-            other => panic!("Expected SetWindowTitle, got {:?}", other),
+            other => panic!("Expected SetFrameWindowTitle, got {:?}", other),
         }
     });
 
     emacs
         .cmd_tx
-        .send(RenderCommand::Window(WindowCommand::SetWindowTitle {
+        .send(RenderCommand::Window(WindowCommand::SetFrameWindowTitle {
+            frame: FrameRef::Primary,
             title: "test-title".to_string(),
         }))
         .unwrap();

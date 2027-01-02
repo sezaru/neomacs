@@ -5,6 +5,8 @@ use super::*;
 use crate::face::{Color, Face, FaceDecoration, SpecifiedColor, UnderlineColorOperation};
 use crate::window::DisplayFrameExt;
 use crate::window::DisplayFrameManagerExt;
+use neomacs_display_protocol::menu::TerminalMenuFaces;
+use neomacs_display_protocol::terminal_attributes::CellAttrs;
 use neovm_value::error::Flow;
 use neovm_value::gc_trace::GcTrace;
 use strum::IntoEnumIterator;
@@ -1358,3 +1360,105 @@ pub(crate) fn initialize_new_terminal_frame_faces(
 #[cfg(test)]
 #[path = "tests/realization_boundaries_test.rs"]
 mod boundary_tests;
+
+/// What a terminal writes for a realized face: GNU `realize_tty_face`
+/// (src/xfaces.c) and the choice of colors in `turn_on_face` (src/term.c).
+fn terminal_attributes(face: &Face) -> CellAttrs {
+    use neomacs_display_protocol::terminal_attributes::{
+        GNU_TTY_NORMAL_SLANT, GNU_TTY_NORMAL_WEIGHT, TerminalFaceInput, TerminalPixel,
+    };
+    let pixel =
+        |color: Option<Color>, specification: Option<&SpecifiedColor>, own: TerminalPixel| {
+            if let Some(terminal) = color.and_then(|color| color.terminal) {
+                return TerminalPixel::Color(terminal);
+            }
+            match specification {
+                Some(SpecifiedColor::FrameForeground) => TerminalPixel::DefaultForeground,
+                Some(SpecifiedColor::FrameBackground) => TerminalPixel::DefaultBackground,
+                _ => own,
+            }
+        };
+
+    let specifications = &face.color_specifications;
+    let (underline, underline_color) = match &face.underline {
+        FaceDecoration::Enabled(underline) => (
+            underline.style.gnu_code(),
+            underline.color.and_then(|color| color.terminal),
+        ),
+        FaceDecoration::Unspecified | FaceDecoration::Disabled => (0, None),
+    };
+    CellAttrs::from_terminal_face(TerminalFaceInput {
+        foreground: pixel(
+            face.foreground,
+            specifications.foreground.as_deref(),
+            TerminalPixel::DefaultForeground,
+        ),
+        background: pixel(
+            face.background,
+            specifications.background.as_deref(),
+            TerminalPixel::DefaultBackground,
+        ),
+        inverse_video: face.inverse_video == Some(true),
+        weight_gnu_numeric: face
+            .weight
+            .map_or(GNU_TTY_NORMAL_WEIGHT, |weight| weight.gnu_numeric()),
+        slant_gnu_numeric: face
+            .slant
+            .map_or(GNU_TTY_NORMAL_SLANT, |slant| slant.gnu_numeric()),
+        underline,
+        underline_color,
+        strikethrough: face.strike_through == Some(true),
+        suppress_bold_inverse_default_colors: false,
+    })
+}
+
+/// The faces of a menu on a terminal frame, as GNU `tty_menu_activate`
+/// (src/term.c) derives them with `lookup_derived_face`.
+pub(crate) fn terminal_menu_faces(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame: FrameId,
+) -> TerminalMenuFaces {
+    eval.sync_runtime_faces_for_frame(frame);
+    let table = eval.face_table().clone();
+    let mut default = table.resolve("default");
+    default.inherit = None;
+    default.doc = None;
+    let selected = table.resolve("tty-menu-selected-face");
+    let disabled = default.merge(&table.resolve("tty-menu-disabled-face"));
+    let enabled = default.merge(&table.resolve("tty-menu-enabled-face"));
+    let faces = [
+        disabled.merge(&selected),
+        enabled.merge(&selected),
+        disabled,
+        enabled,
+        default,
+    ];
+    // Looking up a color can run Lisp.
+    let mut roots = Vec::new();
+    for face in &faces {
+        face.trace_roots(&mut roots);
+    }
+    let _roots = RealizationRoots::from_values(roots);
+    let [
+        pointed_disabled,
+        pointed_enabled,
+        disabled,
+        enabled,
+        truncation,
+    ] = faces.map(|mut face| {
+        face.inherit = None;
+        face.doc = None;
+        terminal_attributes(&eval.realize_display_face_for_frame(frame, &face))
+    });
+    TerminalMenuFaces {
+        disabled,
+        enabled,
+        pointed_disabled,
+        pointed_enabled,
+        truncation,
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/terminal_attributes_test.rs"]
+mod terminal_attributes_tests;

@@ -22,7 +22,7 @@ pub use self::protocol::{
     CharFontQuery, DisplayHost, FrameFontQuery, FrameFontRequest, FrameFontSelection,
     GraphicalConnectionEstablisher, GraphicalConnectionEstablisherSlot, GuiFrameFocusActivation,
     GuiFrameFocusTarget, OpenedGraphicalConnection, OpeningGuiFrameClaim, OpeningGuiFrameToken,
-    SymbolFontPolicyInputs,
+    SymbolFontPolicyInputs, TitleBarFile,
 };
 pub use self::protocol::{
     DriverPixelSize, FontOpeningSize, FrameFontSize, NonPositivePixelSize, TerminalCreateRequest,
@@ -83,6 +83,8 @@ pub mod host_input;
 pub mod keyboard;
 #[doc(hidden)]
 pub mod keyboard_input;
+mod live_tail;
+pub use self::live_tail::LiveTail;
 pub(crate) mod print_buffer;
 pub(crate) mod world;
 
@@ -625,6 +627,15 @@ pub(crate) struct RedisplaySignature {
     /// keeps `Option<RedisplaySignature>` at its exact 280-byte footprint and
     /// shifts zero `Context` offsets).
     has_active_minibuffer_window: bool,
+    /// Presence tag for `minibuffer_selected_window` (packed alongside the
+    /// other bool flags so `scroll_delta_factor_bits: u64` stores all 64
+    /// IEEE-754 bits while keeping `Option<RedisplaySignature>` at 288 bytes).
+    has_minibuffer_selected_window: bool,
+    /// Exact bitpack of `NsSettings` (4 bits) + `ScrollInputPolicy` platform
+    /// tag & booleans (4 bits).
+    platform_policy_flags: u8,
+    /// Exact IEEE-754 bits of the active backend's scroll delta factor.
+    scroll_delta_factor_bits: u64,
     input_checkpoint: Vec<neomacs_display_protocol::input_progress::InputCheckpoint>,
     selected_frame: Option<u64>,
     selected_window: Option<u64>,
@@ -632,7 +643,8 @@ pub(crate) struct RedisplaySignature {
     current_message: Option<neovm_value::heap_types::LispString>,
     /// `0` when `has_active_minibuffer_window == false`.
     active_minibuffer_window: u64,
-    minibuffer_selected_window: Option<u64>,
+    /// `0` when `has_minibuffer_selected_window == false`.
+    minibuffer_selected_window: u64,
     face_change_count: u64,
     redisplay_generation: u64,
     frame: Option<RedisplayFrameSignature>,
@@ -709,6 +721,11 @@ impl RedisplaySignature {
         }
         field!(compositor_scrolling_enabled);
         field!(compositor_pixel_scroll);
+        if (self.platform_policy_flags, self.scroll_delta_factor_bits)
+            != (other.platform_policy_flags, other.scroll_delta_factor_bits)
+        {
+            moved.push("platform_policy".to_string());
+        }
         field!(input_checkpoint);
         field!(selected_frame);
         field!(selected_window);
@@ -723,7 +740,15 @@ impl RedisplaySignature {
         ) {
             moved.push("active_minibuffer_window".to_string());
         }
-        field!(minibuffer_selected_window);
+        if (
+            self.has_minibuffer_selected_window,
+            self.minibuffer_selected_window,
+        ) != (
+            other.has_minibuffer_selected_window,
+            other.minibuffer_selected_window,
+        ) {
+            moved.push("minibuffer_selected_window".to_string());
+        }
         field!(face_change_count);
         field!(redisplay_generation);
         match (&self.frame, &other.frame) {
@@ -3123,6 +3148,10 @@ pub struct GuiFrameHostRequest {
     pub visibility: neovm_value::display_vocab::FrameVisibility,
     pub decorated: bool,
     pub fullscreen: Option<FrameFullscreen>,
+    /// Captured `ns-use-native-fullscreen` preference for this realization so
+    /// the fullscreen request cannot race with an older frame or nested Lisp
+    /// minibuffer creation.
+    pub fullscreen_style: neomacs_display_protocol::NsFullscreenStyle,
     /// GNU's `x-no-window-manager`: create a new top-level window
     /// override-redirect so a window manager never adopts Emacs's own frames
     /// (notably EXWM, which otherwise tiles its floating frames as clients).
@@ -3155,12 +3184,22 @@ impl GuiFrameHostRequest {
             fullscreen: frame
                 .known_parameter(neovm_value::display_vocab::FrameParam::Fullscreen)
                 .and_then(|value| FrameFullscreen::from_symbol_value(&value)),
+            fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
             // Override-redirect is a creation-time X property already applied
             // when the window was created; finalizing a live frame does not
             // recreate the native window.
             override_redirect: false,
             background: InitialFrameBackground::from_frame(frame),
         }
+    }
+
+    #[must_use]
+    pub const fn with_fullscreen_style(
+        mut self,
+        fullscreen_style: neomacs_display_protocol::NsFullscreenStyle,
+    ) -> Self {
+        self.fullscreen_style = fullscreen_style;
+        self
     }
 }
 
@@ -3177,8 +3216,11 @@ pub struct FontSpecResolveRequest {
     /// GNU `:type` (`FONT_TYPE_INDEX`). Compared by symbol identity, including
     /// uninterned symbols (`src/font.c:2834, 2903`).
     pub driver: Option<SymId>,
+    pub foundry: Option<neovm_value::heap_types::LispString>,
     pub family: Option<neovm_value::heap_types::LispString>,
     pub registry: Option<neovm_value::heap_types::LispString>,
+    pub file: Option<neovm_value::heap_types::LispString>,
+    pub postscript_name: Option<neovm_value::heap_types::LispString>,
     pub lang: Option<neovm_value::heap_types::LispString>,
     pub weight: Option<FontWeight>,
     pub slant: Option<FontSlant>,
@@ -3653,18 +3695,42 @@ pub struct ResolvedSurface {
 /// values remain in the evaluator's rooted session, never in this record.
 pub type PopupMenuEntry = neomacs_display_protocol::menu::PopupMenuItem;
 
+/// A menu the window system's popup shows and runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolkitMenu {
+    pub placement: neomacs_display_protocol::PopupPlacement,
+    pub title: Option<String>,
+    pub entries: Vec<PopupMenuEntry>,
+    /// The entry the arrow keys are on.
+    pub selected: usize,
+}
+
+/// What a display host puts on the glass for a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuPresentation {
+    Toolkit(ToolkitMenu),
+    /// The evaluator runs a terminal's menu, so the host only draws it.
+    Terminal(neomacs_display_protocol::menu::TerminalMenuPicture),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupMenuRequest {
     pub tooltips: Option<neomacs_display_protocol::tooltip::MenuTooltips>,
     pub request_id: Option<neomacs_display_protocol::menu::MenuBarRequestId>,
     pub token: neomacs_display_protocol::menu::MenuToken,
     pub frame_id: neovm_value::display_vocab::FrameId,
-    pub placement: neomacs_display_protocol::PopupPlacement,
-    pub title: Option<String>,
-    pub entries: Vec<PopupMenuEntry>,
-    /// The entry in the first row of a menu that is longer than the screen.
-    pub first_entry: usize,
-    pub selected: usize,
+    pub presentation: MenuPresentation,
+}
+
+impl PopupMenuRequest {
+    /// The window system's menu, if this is one.
+    #[must_use]
+    pub fn toolkit(&self) -> Option<&ToolkitMenu> {
+        match &self.presentation {
+            MenuPresentation::Toolkit(menu) => Some(menu),
+            MenuPresentation::Terminal(_) => None,
+        }
+    }
 }
 
 /// How a `(throw 'exit VALUE)` unwinds a recursive command loop.
@@ -3880,14 +3946,46 @@ pub(crate) enum SymbolValueLookup {
     Unbound,
 }
 
-/// Host notification used by GNU's daemon-initialized primitive.
-pub type DaemonNotifier = Box<dyn FnMut() -> Result<(), String> + Send>;
+/// Lifecycle transitions emitted by the evaluator to the host daemon supervisor.
+///
+/// Matches GNU Emacs 31.1 `Fdaemon_initialized` (`src/emacs.c:3431-3462`) and
+/// `Fkill_emacs` (`src/emacs.c:3005-3010`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaemonLifecycleEvent {
+    /// `(daemon-initialized)` succeeded after init files loaded.
+    Initialized,
+    /// `kill-emacs` (including `SIGTERM`/`SIGHUP`/`SIGINT`) is entering
+    /// shutdown after `(daemon-initialized)` has already run.
+    Stopping,
+}
+
+/// Host notification hook for daemon lifecycle transitions.
+pub type DaemonNotifier = Box<dyn FnMut(DaemonLifecycleEvent) -> Result<(), String> + Send>;
+
+/// Daemon lifecycle phase matching GNU `daemon_type` sign transitions:
+/// - `Initializing`: before `(daemon-initialized)` (`daemon_type > 0`)
+/// - `Running`: after `(daemon-initialized)` (`daemon_type < 0`)
+/// - `Stopping`: shutdown notification already dispatched in `kill-emacs`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaemonLifecyclePhase {
+    Initializing,
+    Running,
+    Stopping,
+}
 
 #[doc(hidden)]
 pub struct DaemonState {
     pub(crate) name: Option<String>,
-    pub initialized: bool,
+    pub(crate) phase: DaemonLifecyclePhase,
     pub(crate) notify: Option<DaemonNotifier>,
+}
+
+impl DaemonState {
+    /// Whether `(daemon-initialized)` has already run.
+    #[inline]
+    pub fn is_initialized(&self) -> bool {
+        !matches!(self.phase, DaemonLifecyclePhase::Initializing)
+    }
 }
 
 /// Host-installed process restart metadata used by `kill-emacs` pre-shutdown
@@ -5234,15 +5332,99 @@ impl Context {
     }
 }
 
-/// Zero-sized `!Send`/`!Sync` token passed to pure OS blocking waits running
-/// inside [`Context::with_reclaim_suspended_for_os_wait`] (G6 / N1).
+/// Zero-sized `!Send`/`!Sync` capability token minted exclusively inside
+/// [`Context::with_reclaim_suspended_for_os_wait`] (G6 / N1).
 ///
 /// Passing this token instead of `&mut Context` narrows the unpinned closure
-/// signature so it receives no direct `Context` borrow (best-effort API
-/// narrowing; closures must still avoid capturing heap-accessing TLS or hooks).
-/// Deliberately non-`Copy` / non-`Clone`.
+/// signature so it receives no direct `Context` borrow and exposes typed
+/// blocking OS primitives (`sleep`, `join_thread`, `recv_mpsc`,
+/// `recv_crossbeam`, `recv_crossbeam_timeout`, `read_to_end`, `read_line`)
+/// that can only be invoked while QSBR reclamation is suspended. Helper
+/// functions that perform blocking waits from the evaluator accept
+/// `&ReclaimSuspendedToken` so calling them with a pinned `Context` is a
+/// compile-time error.
+///
+/// Deliberately non-`Copy` / non-`Clone` / `!Send` / `!Sync` with a private
+/// field so external code cannot forge a token.
 #[doc(hidden)]
 pub struct ReclaimSuspendedToken(std::marker::PhantomData<*const ()>);
+
+impl ReclaimSuspendedToken {
+    /// Block the current thread for `duration` while QSBR reclamation is
+    /// suspended.
+    #[inline]
+    pub fn sleep(&self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
+    /// Join an OS thread handle while QSBR reclamation is suspended.
+    #[inline]
+    pub fn join_thread<T>(&self, handle: std::thread::JoinHandle<T>) -> std::thread::Result<T> {
+        handle.join()
+    }
+
+    /// Receive from a `std::sync::mpsc::Receiver` while QSBR reclamation is
+    /// suspended.
+    #[inline]
+    pub fn recv_mpsc<T>(
+        &self,
+        rx: &std::sync::mpsc::Receiver<T>,
+    ) -> Result<T, std::sync::mpsc::RecvError> {
+        rx.recv()
+    }
+
+    /// Receive from a `crossbeam_channel::Receiver` while QSBR reclamation is
+    /// suspended.
+    #[inline]
+    pub fn recv_crossbeam<T>(
+        &self,
+        rx: &crossbeam_channel::Receiver<T>,
+    ) -> Result<T, crossbeam_channel::RecvError> {
+        rx.recv()
+    }
+
+    /// Receive with timeout from a `crossbeam_channel::Receiver` while QSBR
+    /// reclamation is suspended.
+    #[inline]
+    pub fn recv_crossbeam_timeout<T>(
+        &self,
+        rx: &crossbeam_channel::Receiver<T>,
+        timeout: std::time::Duration,
+    ) -> Result<T, crossbeam_channel::RecvTimeoutError> {
+        rx.recv_timeout(timeout)
+    }
+
+    /// Read all bytes from `reader` into `buf` while QSBR reclamation is
+    /// suspended.
+    #[inline]
+    pub fn read_to_end<R: std::io::Read>(
+        &self,
+        reader: &mut R,
+        buf: &mut Vec<u8>,
+    ) -> std::io::Result<usize> {
+        reader.read_to_end(buf)
+    }
+
+    /// Read a line from `reader` into `buf` while QSBR reclamation is
+    /// suspended.
+    #[inline]
+    pub fn read_line<R: std::io::BufRead>(
+        &self,
+        reader: &mut R,
+        buf: &mut String,
+    ) -> std::io::Result<usize> {
+        reader.read_line(buf)
+    }
+
+    /// Mint a scoped test-only token without creating a full [`Context`] when
+    /// testing pure OS helpers that require `&ReclaimSuspendedToken`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[inline]
+    pub fn with_for_test<R>(f: impl FnOnce(&Self) -> R) -> R {
+        let token = Self(std::marker::PhantomData);
+        f(&token)
+    }
+}
 
 /// Shared RAII guard that restores a `Context`'s QSBR `ReclaimParticipant`
 /// pin depth on normal return or panic unwind after suspending it across a
@@ -9314,9 +9496,34 @@ impl Context {
                 let use_mwheel_momentum = self
                     .builtin_var_value_by_name("ns-use-mwheel-momentum")
                     .is_none_or(|value| value.is_truthy());
+                let use_mwheel_acceleration = self
+                    .builtin_var_value_by_name("ns-use-mwheel-acceleration")
+                    .is_none_or(|value| value.is_truthy());
                 ScrollInputPolicy::ns(factor, use_mwheel_momentum)
+                    .with_ns_acceleration(use_mwheel_acceleration)
             }
             PlatformSurface::W32 => ScrollInputPolicy::generic(),
+        }
+    }
+
+    /// Snapshot the NS window variables, `nsterm.m`'s C globals. Off the NS
+    /// surface they do not exist, so a shared init file cannot change them.
+    pub fn ns_settings(&self) -> neomacs_display_protocol::NsSettings {
+        use crate::platform_surface::{PlatformSurface, platform_surface};
+
+        let defaults = neomacs_display_protocol::NsSettings::default();
+        if platform_surface() != PlatformSurface::Ns {
+            return defaults;
+        }
+        let truth = |name: &str, default: bool| {
+            self.builtin_var_value_by_name(name)
+                .map_or(default, |value| value.is_truthy())
+        };
+        neomacs_display_protocol::NsSettings {
+            native_fullscreen: truth("ns-use-native-fullscreen", defaults.native_fullscreen),
+            auto_hide_menu_bar: truth("ns-auto-hide-menu-bar", defaults.auto_hide_menu_bar),
+            click_through: truth("ns-click-through", defaults.click_through),
+            antialias_text: truth("ns-antialias-text", defaults.antialias_text),
         }
     }
 }
@@ -9363,6 +9570,9 @@ pub mod frame_host;
 pub(crate) mod frontend_seams;
 #[doc(hidden)]
 pub mod image_host;
+pub mod mouse_image;
+pub mod mouse_scroll_bar;
+mod pointer_turns;
 #[doc(hidden)]
 pub mod popup_host;
 pub use frontend_seams::{
@@ -9386,9 +9596,6 @@ pub mod kmacro_hooks;
 pub mod lifecycle;
 #[doc(hidden)]
 pub mod main_job;
-mod mouse_click;
-pub mod mouse_posn;
-pub mod mouse_scroll_bar;
 pub mod perf;
 #[doc(hidden)]
 pub mod platform_host;

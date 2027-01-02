@@ -172,6 +172,10 @@ pub(super) enum EmittedCursor {
     /// Nothing is known (no frame yet, or a forced full repaint is due).
     Unknown,
     Hidden,
+    HiddenAt {
+        row: u16,
+        col: u16,
+    },
     Shown {
         row: u16,
         col: u16,
@@ -276,6 +280,8 @@ pub enum TtyFullFrameReason {
     Forced,
     /// Child frames are visible.
     ChildFrames,
+    /// A transient overlay layer (tooltip or popup menu) is active.
+    ActiveOverlay,
     /// A window reported a scroll (`ReusedShifted` rows).
     LayoutScroll,
     /// The screen model's painters are unknown (after a failure or a mode
@@ -491,21 +497,14 @@ impl DamageState {
     }
 }
 
-/// Whether two faces rasterize alike on a terminal: every field
-/// `TtyRif::resolve_attrs` and the default colours read (whole `attributes`
-/// and `font_weight`, which is conservative).
+/// Whether two faces rasterize alike on a terminal: their resolved terminal
+/// [`CellAttrs`](neomacs_display_protocol::terminal_attributes::CellAttrs)
+/// are identical.
 pub(super) fn same_on_a_terminal(
     left: &neomacs_display_protocol::face::Face,
     right: &neomacs_display_protocol::face::Face,
 ) -> bool {
-    left.use_default_foreground == right.use_default_foreground
-        && left.terminal_foreground == right.terminal_foreground
-        && left.use_default_background == right.use_default_background
-        && left.terminal_background == right.terminal_background
-        && left.attributes == right.attributes
-        && left.font_weight == right.font_weight
-        && left.underline_style == right.underline_style
-        && left.terminal_underline_color == right.terminal_underline_color
+    left.resolved_terminal_attrs() == right.resolved_terminal_attrs()
 }
 
 /// Whether any glyph or face fill of STATE uses one of FACES.
@@ -661,13 +660,14 @@ impl TtyRif {
 
     /// The cursor this frame leaves on the terminal.
     fn frame_cursor(&self) -> EmittedCursor {
-        if self.cursor_visible {
-            EmittedCursor::Shown {
-                row: self.cursor_row,
-                col: self.cursor_col,
+        match self.cursor {
+            super::TerminalCursorState::Hidden => EmittedCursor::Hidden,
+            super::TerminalCursorState::HiddenAt { row, col } => {
+                EmittedCursor::HiddenAt { row, col }
             }
-        } else {
-            EmittedCursor::Hidden
+            super::TerminalCursorState::Visible { row, col, .. } => {
+                EmittedCursor::Shown { row, col }
+            }
         }
     }
 
@@ -685,23 +685,38 @@ impl TtyRif {
         let before = self.damage.cursor;
         match now {
             EmittedCursor::Shown { row, col } => {
+                let shape = self
+                    .cursor
+                    .visible_shape()
+                    .unwrap_or(TerminalCursorShape::Block);
                 if before != now {
                     write_cursor_goto(&mut self.output, row + 1, col + 1);
                 }
-                if let Some(ps) = self
-                    .terminal_cursor_shape
-                    .control_for(self.cursor_shape, false)
-                {
+                if let Some(ps) = self.terminal_cursor_shape.control_for(shape, false) {
                     write_cursor_shape_control(&mut self.output, ps);
-                    self.terminal_cursor_shape.note_written(self.cursor_shape);
+                    self.terminal_cursor_shape.note_written(shape);
                 }
                 if !matches!(before, EmittedCursor::Shown { .. }) {
                     write_show_cursor(&mut self.output, self.very_visible_cursor);
                 }
             }
             EmittedCursor::Hidden => {
-                if before != EmittedCursor::Hidden {
+                if !matches!(
+                    before,
+                    EmittedCursor::Hidden | EmittedCursor::HiddenAt { .. }
+                ) {
                     write_hide_cursor(&mut self.output);
+                }
+            }
+            EmittedCursor::HiddenAt { row, col } => {
+                if !matches!(
+                    before,
+                    EmittedCursor::Hidden | EmittedCursor::HiddenAt { .. }
+                ) {
+                    write_hide_cursor(&mut self.output);
+                }
+                if before != now {
+                    write_cursor_goto(&mut self.output, row + 1, col + 1);
                 }
             }
             EmittedCursor::Unknown => unreachable!("a frame always knows its cursor"),
@@ -799,6 +814,8 @@ impl TtyRif {
             Some(TtyFullFrameReason::Forced)
         } else if !children.is_empty() {
             Some(TtyFullFrameReason::ChildFrames)
+        } else if self.overlays.has_transient_overlays() {
+            Some(TtyFullFrameReason::ActiveOverlay)
         } else if has_shift {
             Some(TtyFullFrameReason::LayoutScroll)
         } else if self.damage.rows.is_none() {
@@ -820,8 +837,7 @@ impl TtyRif {
         let damage = reason.is_none();
         self.damage.full_reason = reason;
         self.damage.legacy_carry = !allow_damage;
-        self.cursor_visible = false;
-        self.cursor_shape = TerminalCursorShape::Block;
+        self.cursor = super::TerminalCursorState::Hidden;
         if damage {
             self.damage.frame = FrameKind::Damage;
             let touched = std::mem::take(&mut self.damage.touched);
@@ -831,14 +847,10 @@ impl TtyRif {
             self.damage.frame = FrameKind::Full;
             self.desired.clear(self.default_bg);
             self.rasterize_state_at(root, 0, 0, false);
-            for child in children {
-                let outer = child.frame_placement.outer_in_parent();
-                let origin_col = outer.x().round() as i64;
-                let origin_row = outer.y().round() as i64;
-                self.draw_child_border(child, origin_col, origin_row);
-                self.rasterize_state_at(child, origin_col, origin_row, true);
-            }
+            self.composite_child_frames(children);
         }
+        self.overlays
+            .sync_after_base_rasterize(&mut self.desired, &mut self.cursor);
         tracing::trace!(
             target: "neomacs::tty_damage",
             kind = ?self.damage.frame,
@@ -1004,6 +1016,12 @@ impl TtyRif {
     /// carry exact: rows under a child are never untouched.)
     #[inline]
     pub(super) fn carry_permitted(&self, grid_row: usize) -> bool {
+        // Transient overlays composite into `self.current`, so carrying a
+        // reused base row from `self.current` while an overlay is open would
+        // bake overlay cells into the refreshed base snapshot.
+        if self.overlays.has_transient_overlays() {
+            return false;
+        }
         if self.damage.legacy_carry {
             !(self.damage.children_in_frame || self.damage.children_on_screen)
         } else {

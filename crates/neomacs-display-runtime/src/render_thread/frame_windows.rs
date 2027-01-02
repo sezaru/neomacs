@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use winit::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 use winit::event_loop::ActiveEventLoop;
-use winit::monitor::Fullscreen;
 use winit::window::{
     ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData, Window,
     WindowId,
@@ -42,6 +41,7 @@ use neomacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use neovm_core::window::GuiFrameGeometryHints;
 
 use crate::thread_comm::{WindowFullscreenMode, WindowVisibility};
+use crate::window_chrome::fullscreen::{self as window_fullscreen, FullscreenStyle};
 
 /// Unique across resize, device loss, destruction and recreation (no handle ABA).
 pub(super) fn next_surface_generation() -> u64 {
@@ -760,8 +760,25 @@ impl GuiFrameNativeWindowState {
             self.scale_factor,
         );
     }
+
+    /// Return from fullscreen. AppKit drops the tool bar of a window without a
+    /// title bar, which one that fills the screen in place is, so attach it
+    /// again before anything measures the window.
+    fn leave_fullscreen(
+        &mut self,
+        #[cfg(target_os = "macos")] tool_bar_host: &mut super::macos_tool_bar::MacosToolBarHost,
+    ) {
+        window_fullscreen::leave(self.window.as_ref());
+        #[cfg(target_os = "macos")]
+        tool_bar_host.sync_window_decorations(
+            self.window.as_ref(),
+            self.chrome.decorations_enabled,
+            &mut self.macos_tool_bar,
+        );
+    }
+
     pub(super) fn observed_fullscreen_mode(&self) -> WindowFullscreenMode {
-        if self.window.fullscreen().is_some() {
+        if window_fullscreen::is_fullscreen(self.window.as_ref()) {
             WindowFullscreenMode::Fullboth
         } else if self.window.is_maximized() {
             WindowFullscreenMode::Maximized
@@ -917,7 +934,10 @@ impl GuiFrameNativeWindowState {
         let bottom = to_logical(insets.bottom);
         #[cfg(target_os = "macos")]
         let (top, tool_bar_height) = {
-            if top == 0 && self.chrome.decorations_enabled && self.window.fullscreen().is_none() {
+            if top == 0
+                && self.chrome.decorations_enabled
+                && !window_fullscreen::is_fullscreen(self.window.as_ref())
+            {
                 let (title_h, tb_h) = super::macos_tool_bar::measure_window_chrome_heights(
                     self.window.as_ref(),
                     true,
@@ -981,7 +1001,7 @@ impl GuiFrameNativeWindowState {
 
     /// The screen decides the size of the window, not its content.
     fn is_fullscreen_or_maximized(&self) -> bool {
-        self.window.fullscreen().is_some()
+        window_fullscreen::is_fullscreen(self.window.as_ref())
             || self.window.is_maximized()
             || matches!(
                 self.last_reported_fullscreen,
@@ -1243,7 +1263,7 @@ impl ActivePresentationTransition {
 
 /// Frame-owned render, input, overlay, and transient visual state.
 pub(crate) struct GuiFrameRenderState {
-    font_raster_options: crate::display_raster::DisplayRasterOptions,
+    pub(in crate::render_thread) font_raster_options: crate::display_raster::DisplayRasterOptions,
     /// The Emacs frame_id that owns this window (used for routing).
     pub emacs_frame_id: u64,
     /// Chromeless glyph composition and rendering state.
@@ -1412,11 +1432,37 @@ pub(crate) struct ImePreedit {
     pub cursor_range: Option<(usize, usize)>,
 }
 
+/// Where active IME preedit text is visually rendered.
+///
+/// Native candidate-panel anchoring (`set_ime_cursor_area`) and raw keystroke
+/// suppression during composition always follow [`InputMethodState::has_preedit`],
+/// independent of which renderer draws the preedit glyphs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum ImePreeditPresentation {
+    /// Evaluator + layout engine own inline preedit layout via GNU
+    /// `PREEDIT_TEXT_EVENT` (`x-preedit-text` `before-string` overlay),
+    /// reflowing following text at the insertion point.
+    #[default]
+    InlineLayout,
+    /// Fallback renderer-drawn floating overlay at the cursor target without
+    /// text reflow.
+    #[cfg_attr(not(test), allow(dead_code))]
+    TransientOverlay,
+}
+
 /// Native input-method state, kept separate from renderer-owned overlays.
 /// Its methods are the only way to transition between inactive and preedit.
 #[derive(Default)]
 pub(super) struct InputMethodState {
     preedit: Option<ImePreedit>,
+    /// Last `(emacs_frame_id, preedit)` state emitted to the evaluator
+    /// (`InputEvent::ImePreedit`), tracked independently of cursor visibility
+    /// and keyed by destination frame so `sync_render_cursor` clearing
+    /// render-side preedit on a hidden cursor cannot suppress clear delivery
+    /// and an intra-window focus change to/from a child frame delivers even an
+    /// unchanged preedit string to the newly focused frame.
+    evaluator_preedit: Option<(u64, ImePreedit)>,
+    presentation: ImePreeditPresentation,
 }
 
 impl InputMethodState {
@@ -1433,12 +1479,58 @@ impl InputMethodState {
         true
     }
 
+    pub(super) fn replace_evaluator_preedit(
+        &mut self,
+        emacs_frame_id: u64,
+        text: String,
+        cursor_range: Option<(usize, usize)>,
+    ) -> bool {
+        let next =
+            (!text.is_empty()).then_some((emacs_frame_id, ImePreedit { text, cursor_range }));
+        if self.evaluator_preedit == next {
+            return false;
+        }
+        self.evaluator_preedit = next;
+        true
+    }
+
+    pub(super) fn clear_evaluator_preedit(&mut self) -> bool {
+        self.evaluator_preedit.take().is_some()
+    }
+
     pub(super) fn clear(&mut self) {
         self.preedit = None;
     }
 
+    #[cfg(test)]
     pub(super) fn preedit(&self) -> Option<&ImePreedit> {
         self.preedit.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn presentation(&self) -> ImePreeditPresentation {
+        self.presentation
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_presentation(&mut self, presentation: ImePreeditPresentation) {
+        self.presentation = presentation;
+    }
+
+    /// Preedit text to paint as a renderer-side transient overlay.
+    ///
+    /// Returns `None` under [`ImePreeditPresentation::InlineLayout`] so the
+    /// render pass never double-draws a floating box over the layout engine's
+    /// inline `before-string` preedit.
+    pub(super) fn transient_overlay_preedit(&self) -> Option<&ImePreedit> {
+        match self.presentation {
+            ImePreeditPresentation::InlineLayout => None,
+            ImePreeditPresentation::TransientOverlay => self.preedit.as_ref(),
+        }
+    }
+
+    pub(super) fn draws_transient_overlay(&self) -> bool {
+        self.transient_overlay_preedit().is_some()
     }
 
     pub(super) fn has_preedit(&self) -> bool {
@@ -1798,6 +1890,9 @@ impl GuiFrameRenderState {
     }
 
     fn set_font_raster_options(&mut self, options: crate::display_raster::DisplayRasterOptions) {
+        if self.font_raster_options != options {
+            self.compositor.retained_scroll = None;
+        }
         self.font_raster_options = options;
         if let Some(atlas) = self.compositor.glyph_atlas.as_mut() {
             options.apply(atlas);
@@ -2463,6 +2558,24 @@ impl GuiFrameRenderState {
 
     pub(super) fn has_ime_preedit(&self) -> bool {
         self.input_method.has_preedit()
+    }
+
+    pub(super) fn update_ime_preedit_for_evaluator(
+        &mut self,
+        emacs_frame_id: u64,
+        text: String,
+        cursor_range: Option<(usize, usize)>,
+    ) -> bool {
+        self.input_method
+            .replace_evaluator_preedit(emacs_frame_id, text, cursor_range)
+    }
+
+    pub(super) fn clear_ime_preedit_for_evaluator(&mut self) -> bool {
+        self.input_method.clear_evaluator_preedit()
+    }
+
+    pub(super) fn draws_transient_preedit_overlay(&self) -> bool {
+        self.input_method.draws_transient_overlay()
     }
 
     pub(super) fn mark_dirty(&mut self) {
@@ -3646,14 +3759,25 @@ impl GuiFrameWindowState {
             FrameLifecycle::Active { native, .. } => {
                 native.chrome.title = title.clone();
                 native.window.set_title(&title);
+                if !native.chrome.decorations_enabled {
+                    self.render.mark_dirty();
+                }
             }
             FrameLifecycle::Pending { chrome, .. } => {
                 chrome.title = title;
+                if !chrome.decorations_enabled {
+                    self.render.mark_dirty();
+                }
             }
         }
     }
 
-    pub(super) fn set_fullscreen_mode(&mut self, mode: WindowFullscreenMode) {
+    fn set_fullscreen_mode(
+        &mut self,
+        mode: WindowFullscreenMode,
+        style: FullscreenStyle,
+        #[cfg(target_os = "macos")] tool_bar_host: &mut super::macos_tool_bar::MacosToolBarHost,
+    ) {
         let FrameLifecycle::Active { native, .. } = &mut self.lifecycle else {
             return;
         };
@@ -3663,18 +3787,22 @@ impl GuiFrameWindowState {
             .on_programmatic_fullscreen_request(mode, current_observed);
         match mode {
             WindowFullscreenMode::Fullscreen | WindowFullscreenMode::Fullboth => {
-                native
-                    .window
-                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                window_fullscreen::enter(native.window.as_ref(), style);
                 native.chrome.is_fullscreen = true;
             }
             WindowFullscreenMode::Maximized => {
-                native.window.set_fullscreen(None);
+                native.leave_fullscreen(
+                    #[cfg(target_os = "macos")]
+                    tool_bar_host,
+                );
                 native.window.set_maximized(true);
                 native.chrome.is_fullscreen = false;
             }
             WindowFullscreenMode::None => {
-                native.window.set_fullscreen(None);
+                native.leave_fullscreen(
+                    #[cfg(target_os = "macos")]
+                    tool_bar_host,
+                );
                 native.window.set_maximized(false);
                 native.chrome.is_fullscreen = false;
             }
@@ -4432,7 +4560,7 @@ pub(super) struct RemovedChildFrameOutcome {
 
 /// Manages top-level GUI frame windows in the render thread.
 pub(crate) struct GuiFrameWindowManager {
-    font_raster_options: crate::display_raster::DisplayRasterOptions,
+    pub(in crate::render_thread) font_raster_options: crate::display_raster::DisplayRasterOptions,
     /// All top-level frame windows, keyed by [`FrameKey`].
     pub windows: HashMap<FrameKey, GuiFrameWindowState>,
     /// Winit WindowId → Emacs frame_id (reverse mapping for event dispatch)
@@ -4553,19 +4681,6 @@ impl GuiFrameWindowManager {
             );
         } else {
             self.macos_tool_bar.queue_pending_snapshot(snapshot);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn sync_all_macos_tool_bar_decorations_and_publish(
-        &mut self,
-        comms: &crate::thread_comm::RenderComms,
-        decorated: bool,
-    ) {
-        for window in self.windows.values_mut() {
-            let target_fid = window.render.emacs_frame_id;
-            window.sync_macos_tool_bar_decorations(&mut self.macos_tool_bar, decorated);
-            window.synchronize_window_chrome_and_publish(comms, target_fid);
         }
     }
 
@@ -5746,6 +5861,29 @@ impl GuiFrameWindowManager {
         }
     }
 
+    /// Change the fullscreen state of one frame's window and return the window,
+    /// or `None` if the frame has none.
+    pub(super) fn set_fullscreen_mode(
+        &mut self,
+        emacs_frame_id: u64,
+        mode: WindowFullscreenMode,
+        style: FullscreenStyle,
+    ) -> Option<&mut GuiFrameWindowState> {
+        let key = if self.is_primary_frame_id(emacs_frame_id) {
+            self.primary_frame_key()
+        } else {
+            FrameKey::Adopted(emacs_frame_id)
+        };
+        let window = self.windows.get_mut(&key)?;
+        window.set_fullscreen_mode(
+            mode,
+            style,
+            #[cfg(target_os = "macos")]
+            &mut self.macos_tool_bar,
+        );
+        Some(window)
+    }
+
     /// Resolve the native top-level window that owns a presented frame.
     /// `frame_id` may name the top-level frame itself or any installed child
     /// in its immutable ancestry scene.
@@ -5957,13 +6095,6 @@ impl GuiFrameWindowManager {
         self.for_each_top_level_window_mut(|window_state| {
             window_state.render.overlays.fps.enabled = enabled;
             window_state.render.compositor.dirty = true;
-        });
-    }
-
-    pub(super) fn set_top_level_decorations(&mut self, decorated: bool) {
-        self.chrome_defaults.decorations_enabled = decorated;
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.set_decorations(decorated);
         });
     }
 

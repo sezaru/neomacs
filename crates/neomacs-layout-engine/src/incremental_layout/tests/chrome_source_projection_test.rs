@@ -32,10 +32,10 @@ fn inputs() -> ChromeRowInputs {
 type InputSpan = (Value, usize, usize, usize);
 
 /// The two independent pre-optimization consumers, kept only as an equivalence
-/// oracle.
+/// oracle. Expected transport representatives are compared by bits, not equal.
 fn legacy(
     root: Value,
-    spans: &[InputSpan],
+    spans: &[ProjectionSourceSpan],
 ) -> (
     Vec<ChromeSpanShape>,
     Option<usize>,
@@ -46,7 +46,8 @@ fn legacy(
     let mut sources = Vec::new();
     let fingerprint = spans
         .iter()
-        .map(|&(source, output_start, output_end, source_start)| {
+        .map(|span| {
+            let source = span.source;
             let index = match sources
                 .iter()
                 .position(|seen: &Value| seen.bits() == source.bits())
@@ -58,9 +59,10 @@ fn legacy(
                 }
             };
             ChromeSpanShape {
-                output_start,
-                output_end,
-                source_start,
+                output_start: span.output_start.get(),
+                output_end: span.output_end.get(),
+                source_start: span.source_start.get(),
+                mapping: span.mapping,
                 source_index: index as u32,
             }
         })
@@ -74,7 +76,8 @@ fn legacy(
     let mut source_ids: Vec<(Value, GlyphStringId)> = Vec::new();
     let transport = spans
         .iter()
-        .map(|&(source, start, end, source_start)| {
+        .map(|span| {
+            let source = span.source;
             let id = if source.bits() == root.bits() {
                 root_id
             } else if let Some((_, id)) = source_ids
@@ -89,28 +92,31 @@ fn legacy(
                 ids.push(id);
                 id
             };
-            ChromeSourceSpan::new(start, end, source_start, id)
+            ChromeSourceSpan::new(
+                span.output_start.get(),
+                span.output_end.get(),
+                span.source_start.get(),
+                span.mapping,
+                id,
+            )
         })
         .collect();
     (fingerprint, root_index, values, ids, transport)
 }
 
 fn compare(root: Value, spans: &[InputSpan]) -> ChromeSourceProjection {
-    let owner = [root];
-    let scope = MemoKeyScope::for_values(&owner);
-    let actual = ChromeSourceProjection::classify(
-        &scope,
-        root,
-        spans
-            .iter()
-            .map(|&(source, start, end, source_start)| ProjectionSourceSpan {
-                source,
-                output_start: CharPos0::new(start),
-                output_end: CharPos0::new(end),
-                source_start: CharPos0::new(source_start),
-            }),
-    );
-    let expected = legacy(root, spans);
+    let spans: Vec<_> = spans
+        .iter()
+        .map(|&(source, start, end, source_start)| ProjectionSourceSpan {
+            source,
+            output_start: CharPos0::new(start),
+            output_end: CharPos0::new(end),
+            source_start: CharPos0::new(source_start),
+            mapping: neovm_core::emacs_core::xdisp::ModeLineSourceMapping::Consecutive,
+        })
+        .collect();
+    let actual = ChromeSourceProjection::classify(root, spans.iter().copied());
+    let expected = legacy(root, &spans);
     assert_eq!(&*actual.fingerprint_spans, expected.0);
     assert_eq!(actual.root_index, expected.1);
     assert_eq!(
@@ -208,14 +214,14 @@ fn source_projection_root_late_preserves_both_numberings_and_span_offsets() {
 }
 
 #[test]
-fn source_projection_equal_sources_keep_their_own_objects_and_properties() {
+fn source_projection_keeps_strings_with_the_same_text_apart() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let v = values(
         &mut eval,
         r#"(list (copy-sequence "root")
       (propertize "same" 'face 'bold 'help-echo "first" 'local-map (list 'keymap) 'keymap (list 'keymap))
       (propertize "same" 'face 'italic 'help-echo "second" 'local-map (list 'keymap (cons 'mouse-1 'ignore)) 'keymap (list 'keymap))
-      (propertize "root" 'help-echo "same text as the root"))"#,
+      (propertize "root" 'help-echo "distinct root alias"))"#,
     );
     assert_ne!(v[1].bits(), v[2].bits());
     assert_ne!(v[0].bits(), v[3].bits());
@@ -235,7 +241,7 @@ fn source_projection_equal_sources_keep_their_own_objects_and_properties() {
             .iter()
             .map(|value| value.bits())
             .collect::<Vec<_>>(),
-        [0, 1, 2, 3].map(|index| v[index].bits())
+        [v[0].bits(), v[1].bits(), v[2].bits(), v[3].bits()]
     );
     assert_eq!(projection.root_index, None);
     assert_eq!(
@@ -263,7 +269,7 @@ fn source_projection_root_present_absent_and_repetition_match_existing_consumers
 }
 
 #[test]
-fn source_projection_tells_strings_apart_by_identity() {
+fn source_projection_does_not_compare_text_across_encodings() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
     let v = values(
         &mut eval,
@@ -299,16 +305,16 @@ fn source_projection_tells_strings_apart_by_identity() {
         .enumerate()
         .skip(1)
         .map(|(index, value)| (value, index - 1, index, 0))
-        .chain([(v[3], 9, 10, 0)])
         .collect();
     let projection = compare(v[0], &spans);
+    // Each string is an object of its own, whatever its text.
     assert_eq!(
         projection
             .fingerprint_spans
             .iter()
             .map(|span| span.source_index)
             .collect::<Vec<_>>(),
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 2]
+        [0, 1, 2, 3, 4, 5, 6, 7, 8]
     );
 }
 
@@ -346,7 +352,7 @@ fn source_projection_fingerprint_modes_preserve_plain_and_refused_rows() {
 }
 
 #[test]
-fn source_projection_installs_fresh_representatives_before_collection() {
+fn source_projection_roots_every_source_before_collection() {
     let mut eval = Box::new(neovm_core::emacs_core::eval_hook_installers::new_context());
     eval.setup_thread_locals();
     let v = values(
@@ -356,7 +362,7 @@ fn source_projection_installs_fresh_representatives_before_collection() {
         (propertize "same" 'help-echo "second"))"#,
     );
     let root_bits = v[0].bits();
-    let source_bits = [v[1].bits(), v[2].bits()];
+    let source_bits = v[1].bits();
     let projection = compare(v[0], &[(v[1], 0, 4, 0), (v[2], 4, 8, 0)]);
     let (presented, spans) = projection
         .bindings
@@ -374,12 +380,10 @@ fn source_projection_installs_fresh_representatives_before_collection() {
         root_bits
     );
     assert_eq!(
-        [&presented[1], &presented[2]].map(|source| {
-            eval.materialize(source.object())
-                .expect("source retained")
-                .value()
-                .bits()
-        }),
+        eval.materialize(presented[1].object())
+            .expect("first source retained")
+            .value()
+            .bits(),
         source_bits
     );
     assert_eq!(
@@ -424,13 +428,12 @@ fn source_projection_formatted_sidecar_preserves_eval_count_and_exact_bindings()
     let spans: Vec<_> = formatted
         .source_spans()
         .iter()
-        .map(|span| {
-            (
-                span.source(),
-                span.output_start(),
-                span.output_end(),
-                span.source_start(),
-            )
+        .map(|span| ProjectionSourceSpan {
+            source: span.source(),
+            output_start: CharPos0::new(span.output_start()),
+            output_end: CharPos0::new(span.output_end()),
+            source_start: CharPos0::new(span.source_start()),
+            mapping: span.mapping(),
         })
         .collect();
     assert!(

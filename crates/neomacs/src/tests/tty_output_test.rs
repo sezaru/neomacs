@@ -1,4 +1,5 @@
 use super::*;
+use neomacs_display_runtime::backend::tty::rif::CellAttrs;
 struct Database(std::collections::BTreeMap<&'static str, &'static [u8]>);
 impl TerminalCapabilityDatabase for Database {
     fn get_string(&mut self, cap: StringCapability<'_>) -> Option<Vec<u8>> {
@@ -76,7 +77,7 @@ fn native_padded_output_keeps_literal_text_and_scales_clear_screen() {
     };
     painter.begin(8, 1).unwrap();
     painter.row(0, &row).unwrap();
-    painter.finish(None).unwrap();
+    painter.finish(TerminalCursorState::Hidden).unwrap();
     assert_eq!(output, b"OFF\x1b[1;1HONAOFF$<10/>B");
     output.clear();
     // ANSI cursor spelling with padding still uses the native painter.
@@ -119,7 +120,11 @@ fn vt52_output_and_lifecycle_use_native_capabilities() {
     };
     painter.row(1, &[cell]).unwrap();
     painter
-        .finish(Some((1, 2, TerminalCursorShape::Block)))
+        .finish(TerminalCursorState::Visible {
+            row: 1,
+            col: 2,
+            shape: TerminalCursorShape::Block,
+        })
         .unwrap();
     assert_eq!(output, b"\x1bY! A\x1bY!\"");
 }
@@ -154,7 +159,7 @@ fn paint_bottom(database: &mut Database, cells: &[TtyCell]) -> io::Result<Vec<u8
     };
     painter.begin(cells.len(), 1)?;
     painter.row(0, cells)?;
-    painter.finish(None)?;
+    painter.finish(TerminalCursorState::Hidden)?;
     Ok(output)
 }
 fn cells(text: &str) -> Vec<TtyCell> {
@@ -369,4 +374,56 @@ fn a_padded_visible_bell_does_not_slow_down_painting() {
     ]);
     assert!(caps.bell.requires_padding());
     assert!(!caps.needs_padding);
+}
+
+#[test]
+fn a_menu_is_one_write_with_the_cursor_hidden_on_the_active_item() {
+    use neomacs_display_protocol::menu::{
+        TerminalMenuCell, TerminalMenuGlyph, TerminalMenuPicture, TerminalMenuRow,
+    };
+
+    let mut database = Database(
+        [
+            ("cm", b"<%p1%d,%p2%d>".as_slice()),
+            ("vi", b"HIDE"),
+            ("ve", b"SHOW"),
+            ("so", b"ON"),
+            ("se", b"OFF"),
+            ("me", b"RESET"),
+        ]
+        .into(),
+    );
+    let caps = Capabilities::from_database(&mut database, "").unwrap();
+    let row = |row, text: &str, inverse| TerminalMenuRow {
+        start: TerminalMenuCell { row, column: 9 },
+        glyphs: text
+            .chars()
+            .map(|base| TerminalMenuGlyph {
+                base,
+                marks: String::new(),
+                columns: 1,
+            })
+            .collect(),
+        attrs: CellAttrs {
+            inverse,
+            ..CellAttrs::default()
+        },
+    };
+    let mut rif = TtyRif::new(80, 24);
+    let mut initial = Vec::new();
+    paint_to(&mut rif, &mut initial, &caps).unwrap();
+
+    let picture = TerminalMenuPicture {
+        rows: vec![row(4, " One ", false), row(5, " Two ", true)],
+        cursor: TerminalMenuCell { row: 5, column: 9 },
+    };
+    rif.set_menu_overlay(&picture);
+    let mut out = Vec::new();
+    paint_to(&mut rif, &mut out, &caps).unwrap();
+    let drawn = String::from_utf8(out).unwrap();
+    assert!(drawn.contains("HIDE"), "{drawn}");
+    assert!(drawn.contains(" One "), "{drawn}");
+    assert!(drawn.contains("ON Two "), "{drawn}");
+    assert!(drawn.ends_with("<5,9>"), "{drawn}");
+    assert!(!drawn.contains("SHOW"), "menu keeps cursor hidden: {drawn}");
 }

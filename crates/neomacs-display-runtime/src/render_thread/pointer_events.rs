@@ -16,6 +16,7 @@ use crate::thread_comm::{
 };
 use neomacs_display_protocol::PresentationFramePoint;
 use neomacs_display_protocol::frame_chrome::{ChromeAction, FrameChromeKind};
+use neomacs_display_protocol::frame_time::observe_platform_now;
 #[cfg(any(test, feature = "webview"))]
 use neomacs_webview::WebViewScrollDelta;
 #[cfg(feature = "webview")]
@@ -26,6 +27,18 @@ use neomacs_webview::{
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::WindowId;
+
+/// Why a window event brought a pointer position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PointerReport {
+    /// The pointer moved or entered the window: the editor hears of it.
+    Motion,
+    /// A button event says where it happened.  The position travels in the
+    /// button's own event; GNU's ButtonPress and ButtonRelease handlers never
+    /// call `note_mouse_movement` (xterm.c, w32term.c, nsterm.m), so it is not
+    /// a movement for the editor to read.
+    Location,
+}
 
 /// The Emacs numbers of the back and forward buttons. X11 and GTK count the
 /// wheel's four directions before them.
@@ -511,6 +524,7 @@ impl RenderApp {
             menu_x: hit.menu_x,
             anchor: hit.anchor,
             emacs_frame_id,
+            time: observe_platform_now(),
         }
     }
 
@@ -815,6 +829,7 @@ impl RenderApp {
             } else {
                 target.frame_id()
             },
+            time: observe_platform_now(),
         }
     }
 
@@ -1347,6 +1362,7 @@ impl RenderApp {
                         x: ev_x,
                         y: ev_y,
                         target_frame_id: target_fid,
+                        time: observe_platform_now(),
                     };
                     let action = PointerAction::Button {
                         button: lisp_button,
@@ -1455,41 +1471,22 @@ impl RenderApp {
                 window_state.render.trigger_click_halo(
                     x,
                     y,
-                    neomacs_display_protocol::frame_time::observe_platform_now(),
+                    observe_platform_now(),
                     self.effects.click_halo.duration_ms,
                 );
             }
         }
     }
 
-    /// A button was used at `position`. Lisp takes a motion while a button is
-    /// down for a drag, so it hears of one only when the pointer did move, as
-    /// a finger that touches the screen does.
-    pub(super) fn handle_cursor_at_button(
+    /// Bring the window's pointer state (hover, cursor shape, web view) up to
+    /// date with `position`, and send the editor a motion event when `report`
+    /// says the pointer moved.
+    pub(super) fn handle_pointer_position(
         &mut self,
         window_id: WindowId,
         position: PhysicalPosition<f64>,
+        report: PointerReport,
     ) {
-        let moved = self
-            .frame_windows
-            .get_by_winit(window_id)
-            .is_none_or(|window| {
-                let scale = window.scale_factor();
-                let at = ((position.x / scale) as f32, (position.y / scale) as f32);
-                !window.render.pointer_inside || window.render.mouse_pos != at
-            });
-        self.track_cursor(window_id, position, moved);
-    }
-
-    pub(super) fn handle_cursor_moved(
-        &mut self,
-        window_id: WindowId,
-        position: PhysicalPosition<f64>,
-    ) {
-        self.track_cursor(window_id, position, true);
-    }
-
-    fn track_cursor(&mut self, window_id: WindowId, position: PhysicalPosition<f64>, moved: bool) {
         self.record_idle_dim_activity(window_id);
         let modifiers = self.modifiers;
         #[cfg(feature = "webview")]
@@ -1679,11 +1676,12 @@ impl RenderApp {
             if dirty {
                 window_state.render.mark_dirty();
             }
-            if event.is_none() && moved {
+            if report == PointerReport::Motion {
                 let position = PointerPosition {
                     x: ev_x,
                     y: ev_y,
                     target_frame_id: target_fid,
+                    time: observe_platform_now(),
                 };
                 match Self::positioned_pointer_input_event(
                     &window_state.render,
@@ -1786,6 +1784,7 @@ impl RenderApp {
                     x: ev_x,
                     y: ev_y,
                     target_frame_id: target_fid,
+                    time: observe_platform_now(),
                 };
                 let target = match Self::positioned_pointer_target(
                     &window_state.render,
@@ -1974,6 +1973,7 @@ impl RenderApp {
                 x: ev_x,
                 y: ev_y,
                 target_frame_id: target_fid,
+                time: observe_platform_now(),
             };
             // Update per-device pinch accumulation before target lookup so a
             // transient target failure never drops a finite delta or leaves

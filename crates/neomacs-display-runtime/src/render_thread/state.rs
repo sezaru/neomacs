@@ -1527,8 +1527,12 @@ pub(super) struct RenderApp {
         Option<crate::startup_execution_speed::StartupExecutionSpeed>,
     pub(super) comms: RenderComms,
     pub(super) menus: crate::menus::MenuPresentation,
+    #[cfg(target_os = "macos")]
+    pub(super) macos_font_panel: crate::platform::macos::font_panel::MacosFontPanel,
     pub(super) tooltips: crate::tooltips::Tooltips,
 
+    #[cfg(target_os = "macos")]
+    pub(super) macos_services: crate::render_thread::macos_services::ServicesMenu,
     /// Display-lifetime owner for decoded application icon data and native
     /// Wayland toplevel-icon protocol state.
     pub(super) window_icon: crate::window_icon::WindowIconService,
@@ -1627,6 +1631,12 @@ pub(super) struct RenderApp {
     /// winit's aggregate answer to "which modifiers are down", kept so a
     /// key event can be re-cooked with its own GNU kind at send time.
     pub(super) modifier_state: winit::keyboard::ModifiersState,
+    /// Window and button of an activating click swallowed because
+    /// `ns-click-through` was nil (`src/nsterm.m:7183`), cleared only when
+    /// that exact button is released on that window.
+    #[cfg(target_os = "macos")]
+    pub(super) ignored_activation_click:
+        Option<(winit::window::WindowId, winit::event::ButtonSource)>,
     /// Per-side down/up tracking for the command/option/control families,
     /// which winit's aggregate `ModifiersState` cannot express; updated
     /// from the physical modifier keys' own key events.
@@ -1659,6 +1669,15 @@ pub(super) struct RenderApp {
     pub(super) frame_windows: GuiFrameWindowManager,
     #[cfg(target_os = "macos")]
     pub(super) macos_menu_bar: super::macos_menu_bar::MacosMenuBarHost,
+    /// The NS window variables as last published by the evaluator, paired with
+    /// the newest revision adopted so older deferred frames cannot roll them back.
+    #[cfg(target_os = "macos")]
+    pub(super) ns_settings: neomacs_display_protocol::NsSettings,
+    #[cfg(target_os = "macos")]
+    pub(super) ns_settings_revision: neomacs_display_protocol::NsSettingsRevision,
+    #[cfg(target_os = "macos")]
+    pub(super) macos_menu_bar_visibility:
+        crate::platform::macos::menu_bar_hiding::MenuBarVisibility,
     #[cfg(target_os = "macos")]
     pub(super) macos_dock: crate::platform::macos::dock::MacosDock,
     pub(super) frame_stacking: crate::platform::frame_stacking::FrameStackingQueue,
@@ -1834,6 +1853,8 @@ impl RenderApp {
             comms,
             font_raster_options: Default::default(),
             startup_execution_speed: None,
+            #[cfg(target_os = "macos")]
+            macos_services: Default::default(),
             window_icon: crate::window_icon::WindowIconService::new(),
             presentation_observer: crate::presentation_feedback::PresentationObserver::new(),
             clipboard: Err("clipboard is unavailable before display initialization".to_owned()),
@@ -1852,6 +1873,8 @@ impl RenderApp {
             startup_error: None,
             startup_commands: Default::default(),
             menus: crate::menus::MenuPresentation::default(),
+            #[cfg(target_os = "macos")]
+            macos_font_panel: Default::default(),
             tooltips: crate::tooltips::Tooltips::default(),
             renderer: None,
             #[cfg(feature = "video")]
@@ -1873,6 +1896,8 @@ impl RenderApp {
             modifiers: 0,
             modifier_policy: neomacs_display_protocol::ModifierPolicy::gnu_ns_default(),
             modifier_state: winit::keyboard::ModifiersState::empty(),
+            #[cfg(target_os = "macos")]
+            ignored_activation_click: None,
             modifier_sides: super::modifier_sides::ModifierSides::default(),
             file_drops: super::file_drop::FileDropState::default(),
             image_metadata,
@@ -1897,6 +1922,12 @@ impl RenderApp {
             frame_windows,
             #[cfg(target_os = "macos")]
             macos_menu_bar: super::macos_menu_bar::MacosMenuBarHost::default(),
+            #[cfg(target_os = "macos")]
+            ns_settings: neomacs_display_protocol::NsSettings::default(),
+            #[cfg(target_os = "macos")]
+            ns_settings_revision: neomacs_display_protocol::NsSettingsRevision::UNORDERED,
+            #[cfg(target_os = "macos")]
+            macos_menu_bar_visibility: Default::default(),
             #[cfg(target_os = "macos")]
             macos_dock: crate::platform::macos::dock::MacosDock::default(),
             frame_stacking: crate::platform::frame_stacking::FrameStackingQueue::default(),

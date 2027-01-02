@@ -146,6 +146,7 @@ impl MappedVeclikeScanSnapshot {
                     }
                     VecLikeType::Record
                     | VecLikeType::WindowConfiguration
+                    | VecLikeType::TsParser
                     | VecLikeType::TsNode
                     | VecLikeType::TsCompiledQuery
                     | VecLikeType::FontSpec => {
@@ -204,6 +205,7 @@ impl MappedVeclikeScanSnapshot {
                     | VecLikeType::Sqlite
                     | VecLikeType::Lambda
                     | VecLikeType::Font
+                    | VecLikeType::FontEntity
                     | VecLikeType::Macro
                     | VecLikeType::ByteCode
                     | VecLikeType::Timer

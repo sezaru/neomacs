@@ -6,7 +6,7 @@ use neomacs_display_runtime::backend::tty::rif::painter::{
     CellOutput, TtyPainter, encode_cells_with,
 };
 use neomacs_display_runtime::backend::tty::rif::{
-    PendingPhysicalClear, TerminalCursorShape, TtyCell, TtyRif,
+    PendingPhysicalClear, TerminalCursorShape, TerminalCursorState, TtyCell, TtyRif,
 };
 use std::io::{self, Write};
 
@@ -544,31 +544,43 @@ impl<W: Write> TtyPainter for TerminfoPainter<'_, W> {
         }
         Ok(())
     }
-    fn finish(&mut self, cursor: Option<(u16, u16, TerminalCursorShape)>) -> io::Result<()> {
-        if let Some((row, col, shape)) = cursor {
-            self.caps.goto(
-                &mut self.bytes,
-                usize::from(row),
-                usize::from(col),
-                self.width,
-                self.height,
-            )?;
-            // GNU writes no cursor shape on a terminal (term.c has no
-            // DECSCUSR), so the default `box' cursor leaves the terminal's
-            // own cursor alone; bar and underline are a neomacs addition.
-            // This painter is stateless per frame, so it does not restore
-            // the default when a shape goes back to `box'.
-            if self.caps.ansi {
-                let style = match shape {
-                    TerminalCursorShape::Block => None,
-                    TerminalCursorShape::Underline => Some(4),
-                    TerminalCursorShape::Bar => Some(6),
-                };
-                if let Some(style) = style {
-                    write!(self.bytes, "\x1b[{style} q")?;
-                }
+    fn finish(&mut self, cursor: TerminalCursorState) -> io::Result<()> {
+        match cursor {
+            TerminalCursorState::Hidden => {}
+            TerminalCursorState::HiddenAt { row, col } => {
+                self.caps.goto(
+                    &mut self.bytes,
+                    usize::from(row),
+                    usize::from(col),
+                    self.width,
+                    self.height,
+                )?;
             }
-            self.caps.append(&mut self.bytes, "ve");
+            TerminalCursorState::Visible { row, col, shape } => {
+                self.caps.goto(
+                    &mut self.bytes,
+                    usize::from(row),
+                    usize::from(col),
+                    self.width,
+                    self.height,
+                )?;
+                // GNU writes no cursor shape on a terminal (term.c has no
+                // DECSCUSR), so the default `box' cursor leaves the terminal's
+                // own cursor alone; bar and underline are a neomacs addition.
+                // This painter is stateless per frame, so it does not restore
+                // the default when a shape goes back to `box'.
+                if self.caps.ansi {
+                    let style = match shape {
+                        TerminalCursorShape::Block => None,
+                        TerminalCursorShape::Underline => Some(4),
+                        TerminalCursorShape::Bar => Some(6),
+                    };
+                    if let Some(style) = style {
+                        write!(self.bytes, "\x1b[{style} q")?;
+                    }
+                }
+                self.caps.append(&mut self.bytes, "ve");
+            }
         }
         self.bytes.write_to(self.output, self.caps)
     }
@@ -589,35 +601,17 @@ pub(crate) fn ring_bell(style: BellStyle) -> io::Result<()> {
     }
 }
 
-/// Write one TTY popup row.  `inverse` selects GNU's selected-menu face;
-/// ordinary items are drawn with the normal face.
-pub(crate) fn popup_line(row: usize, col: usize, text: &str, inverse: bool) -> io::Result<()> {
+/// Render the composited frame (including any active child-frame, tooltip, or
+/// menu overlay layers) to the primary terminal through the single writer.
+pub(crate) fn render_primary(rif: &mut TtyRif) -> io::Result<()> {
     #[cfg(windows)]
     {
-        windows::popup_line(row, col, text, inverse)
+        windows::render(rif)
     }
     #[cfg(not(windows))]
     {
         let caps = primary().map_err(io::Error::other)?;
-        let (width, height) = super::tty_init::query_terminal_size_cells().unwrap_or((80, 24));
-        let mut bytes = Output::default();
-        caps.goto(&mut bytes, row, col, width as usize, height as usize)?;
-        let cells: Vec<_> = text
-            .chars()
-            .map(|ch| {
-                let mut cell = TtyCell::default();
-                cell.set_ch(ch);
-                cell.set_attrs(neomacs_display_runtime::backend::tty::rif::CellAttrs {
-                    inverse,
-                    ..Default::default()
-                });
-                cell
-            })
-            .collect();
-        encode_cells(&mut bytes, &cells, &caps.attributes);
-        caps.reset_modes(&mut bytes);
-        let mut stdout = io::stdout();
-        bytes.write_to(&mut stdout, caps)
+        render_to(rif, &mut io::stdout(), caps)
     }
 }
 

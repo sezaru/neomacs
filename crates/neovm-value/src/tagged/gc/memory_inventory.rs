@@ -519,10 +519,12 @@ unsafe fn object_struct_bytes(header: *const GcHeader) -> usize {
                 VecLikeType::ByteCode => size_of::<ByteCodeObj>(),
                 VecLikeType::Record
                 | VecLikeType::WindowConfiguration
+                | VecLikeType::TsParser
                 | VecLikeType::TsNode
                 | VecLikeType::TsCompiledQuery
                 | VecLikeType::FontSpec => size_of::<RecordObj>(),
                 VecLikeType::Font => size_of::<FontObj>(),
+                VecLikeType::FontEntity => size_of::<FontEntityObj>(),
                 VecLikeType::Overlay => size_of::<OverlayObj>(),
                 VecLikeType::Marker => size_of::<MarkerObj>(),
                 VecLikeType::Buffer => size_of::<BufferObj>(),
@@ -585,6 +587,13 @@ unsafe fn header_payload(heap: &TaggedHeap, header: *const GcHeader) -> PayloadL
                         payload.capacity_bytes = heap
                             .collector_object_bytes(header)
                             .saturating_sub(size_of::<FontObj>());
+                        payload
+                    }
+                    VecLikeType::FontEntity => {
+                        let mut payload = TaggedHeap::veclike_payload_layout(v);
+                        payload.capacity_bytes = heap
+                            .collector_object_bytes(header)
+                            .saturating_sub(size_of::<FontEntityObj>());
                         payload
                     }
                     _ => TaggedHeap::veclike_payload_layout(v),

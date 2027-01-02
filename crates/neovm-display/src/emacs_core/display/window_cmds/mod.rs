@@ -1314,7 +1314,7 @@ fn resolve_window_id_in_state(
 fn window_is_rightmost(frame: &crate::window::Frame, window_id: WindowId) -> bool {
     frame
         .find_window(window_id)
-        .is_none_or(|window| window.bounds().x + window.bounds().width >= frame.width as f32 - 1.0)
+        .is_none_or(|window| frame.sides_of(window.bounds()).rightmost)
 }
 
 fn window_is_bottommost(frame: &crate::window::Frame, window_id: WindowId) -> bool {
@@ -2173,7 +2173,7 @@ pub fn builtin_frame_old_selected_window(
         .unwrap_or(Value::NIL))
 }
 
-fn frame_root_position(frames: &FrameManager, fid: FrameId) -> (i64, i64) {
+pub(crate) fn frame_root_position(frames: &FrameManager, fid: FrameId) -> (i64, i64) {
     let mut x = 0;
     let mut y = 0;
     let mut current = Some(fid);
@@ -2875,6 +2875,15 @@ pub fn lower_frame(
     raise_or_lower_frame(eval, frame, false)
 }
 
+/// GNU `w32_raise_frame` (`src/w32term.c:7415`) suppresses activation when
+/// `w32-grab-focus-on-raise` is nil.
+pub(crate) fn top_level_raise_requests_focus(
+    accepts_focus: bool,
+    w32_grab_focus_on_raise: Option<Value>,
+) -> bool {
+    accepts_focus && w32_grab_focus_on_raise.is_none_or(|value| value.is_truthy())
+}
+
 /// GNU's `frame_raise_lower_hook`. A child frame moves among its siblings on
 /// every kind of terminal (`tty_raise_lower_frame`, `src/dispnew.c:3469`), and
 /// a top-level frame moves only if it has a window.
@@ -2925,7 +2934,21 @@ fn raise_or_lower_frame(
         return Ok(());
     }
     if raise {
-        eval.platform_raise_frame(id, accepts_focus)
+        let w32_grab_focus_on_raise = {
+            #[cfg(target_os = "windows")]
+            {
+                neovm_eval::emacs_core::builtins::misc_eval::dynamic_or_global_symbol_value(
+                    eval,
+                    "w32-grab-focus-on-raise",
+                )
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                None
+            }
+        };
+        let focus = top_level_raise_requests_focus(accepts_focus, w32_grab_focus_on_raise);
+        eval.platform_raise_frame(id, focus)
     } else {
         eval.platform_lower_frame(id)
     }
@@ -7669,6 +7692,7 @@ pub(crate) fn resize_live_gui_frame(
                 visibility,
                 decorated,
                 fullscreen: None,
+                fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
                 // A resize never recreates the native window.
                 override_redirect: false,
                 background: None,
@@ -7773,6 +7797,7 @@ pub(crate) fn request_live_gui_frame_resize(
                 visibility,
                 decorated,
                 fullscreen: None,
+                fullscreen_style: neomacs_display_protocol::NsFullscreenStyle::Native,
                 // A resize never recreates the native window.
                 override_redirect: false,
                 background: None,
@@ -9943,6 +9968,10 @@ pub fn builtin_x_create_frame(
     let override_redirect = eval
         .visible_variable_value_or_nil("x-no-window-manager")
         .is_truthy();
+    // Captured AFTER `resolve_gui_frame_minibuffer` so a nested
+    // `make-initial-minibuffer-frame` callback under the opposite binding
+    // cannot clobber the outer frame's `ns-use-native-fullscreen` preference.
+    let fullscreen_style = eval.ns_settings().fullscreen_style();
     // faces.el delays applying the font until after x-create-frame. GNU NS
     // first opens its fixed-pitch family at the requested fontsize, so the
     // delayed :font inherits that height (nsfns.m:1323-1336).
@@ -10028,6 +10057,7 @@ pub fn builtin_x_create_frame(
         initial_defaults,
         primary_size,
         override_redirect,
+        fullscreen_style,
     };
     let result = if eval.host_route_tier().is_routed() {
         x_create_frame_routed(eval, prepared)
@@ -10052,6 +10082,7 @@ pub fn builtin_x_create_frame(
                 prepared.parameters,
                 prepared.parsed,
                 prepared.override_redirect,
+                prepared.fullscreen_style,
             )
         });
         if result.is_err()
@@ -10163,6 +10194,7 @@ pub fn builtin_x_create_frame(
             let request = eval.frame_manager().get(frame_id).and_then(|frame| {
                 (frame.parent_frame.is_nil() && frame.visibility.is_visible()).then(|| {
                     neovm_eval::emacs_core::eval::GuiFrameHostRequest::for_frame(frame, grid)
+                        .with_fullscreen_style(fullscreen_style)
                 })
             });
             if let Some(request) = request {
@@ -10232,6 +10264,7 @@ struct PreparedGuiFrameCreation {
     initial_defaults: Option<crate::emacs_core::display_host::InitialGuiFrameDefaults>,
     primary_size: Option<neovm_eval::emacs_core::eval::GuiFrameHostSize>,
     override_redirect: bool,
+    fullscreen_style: neomacs_display_protocol::NsFullscreenStyle,
 }
 
 /// A hosted Green worker's or parallel owner's `x-create-frame` (S3b.3 class
@@ -10253,6 +10286,7 @@ fn x_create_frame_routed(
         initial_defaults,
         primary_size,
         override_redirect,
+        fullscreen_style,
     } = prepared;
     let explicit_font_value = parsed.all.get(&intern("font")).copied();
     let explicit_font_result = eval.routed_host_hop(&parameters, |eval| {
@@ -10323,6 +10357,7 @@ fn x_create_frame_routed(
             parameters,
             parsed,
             override_redirect,
+            fullscreen_style,
         );
         neovm_eval::emacs_core::eval::restore_scratch_gc_roots(saved);
         frame
@@ -10434,6 +10469,7 @@ pub(crate) fn x_create_frame_impl(
         parameters,
         parsed,
         override_redirect,
+        neomacs_display_protocol::NsFullscreenStyle::Native,
     );
     if result.is_err()
         && let Some(token) = opening_claim
@@ -10627,6 +10663,141 @@ fn creation_metrics(
         .unwrap_or_else(|| current_gui_frame_metrics_in_state(frames))
 }
 
+/// How a newly constructed graphical frame converts its requested text size
+/// into its final logical window size once its font and chrome are installed
+/// (GNU `gui_figure_window_size`, `src/frame.c:6708`).
+#[derive(Clone, Copy, Debug)]
+enum CreatedFrameSizeMode {
+    /// Opening GUI frame adopting initial host defaults before realization.
+    Opening {
+        old_text_width: u32,
+        old_text_height: u32,
+        initial_char_width: f32,
+        initial_char_height: f32,
+    },
+    /// Child frame drawn inside its parent's native window.
+    Child,
+    /// Subsequent top-level `make-frame` window.
+    LaterTopLevel,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_created_frame_text_size(
+    frames: &mut FrameManager,
+    buffers: &mut neovm_edit::buffer::BufferManagerMut<'_>,
+    host: &mut CreationHost<'_>,
+    grid: crate::window::ResizeGrid,
+    fid: FrameId,
+    requested_width: Option<FrameSizeParam>,
+    requested_height: Option<FrameSizeParam>,
+    mode: CreatedFrameSizeMode,
+) -> Result<(), Flow> {
+    match mode {
+        CreatedFrameSizeMode::Opening {
+            old_text_width,
+            old_text_height,
+            initial_char_width,
+            initial_char_height,
+        } => {
+            let frame = frames.get(fid).expect("new graphical frame exists");
+            let width = requested_width.map_or_else(
+                || {
+                    if frame.char_width != initial_char_width {
+                        ((old_text_width as f32 / initial_char_width)
+                            .floor()
+                            .max(1.0)
+                            * frame.char_width)
+                            .round() as u32
+                    } else {
+                        old_text_width
+                    }
+                },
+                |size| frame_size_param_to_pixels(size, frame.char_width),
+            );
+            let height = requested_height.map_or_else(
+                || {
+                    if frame.char_height != initial_char_height {
+                        ((old_text_height as f32 / initial_char_height)
+                            .floor()
+                            .max(1.0)
+                            * frame.char_height)
+                            .round() as u32
+                    } else {
+                        old_text_height
+                    }
+                },
+                |size| frame_size_param_to_pixels(size, frame.char_height),
+            );
+            // No native allocation exists yet. Finish logical geometry against
+            // the actual opened font, then publish it in the realization request.
+            resize_live_gui_frame(
+                frames,
+                buffers,
+                &mut FrameResizeHost::absent(grid),
+                fid,
+                width,
+                height,
+                false,
+                true,
+            )
+        }
+        CreatedFrameSizeMode::Child => {
+            // Resolve text dimensions after installing effective chrome and the
+            // child's opened font. An explicit height omits the tool bar because
+            // creation-time updates have no items (`gtkutil.c:1680-1681`).
+            let frame = frames.get(fid).expect("new child frame exists");
+            let width = requested_width.map_or_else(
+                || frame_text_width_pixels_in_state(frames, fid),
+                |size| frame_size_param_to_pixels(size, frame.char_width),
+            );
+            let height = requested_height.map_or_else(
+                || frame_text_height_pixels(frame),
+                |size| frame_size_param_to_pixels(size, frame.char_height),
+            );
+            let include_tool_bar = requested_height.is_none();
+            resize_live_gui_frame(
+                frames,
+                buffers,
+                &mut host.resize_host(grid),
+                fid,
+                width,
+                height,
+                false,
+                include_tool_bar,
+            )
+        }
+        CreatedFrameSizeMode::LaterTopLevel => {
+            if let Some(size) = requested_width {
+                // `width` is the text width. Convert it with the font opened on
+                // this frame and add the full non-text chrome directly so narrow
+                // frames cannot undercount chrome via `frame_text_width_pixels`'s
+                // 1-pixel clamp.
+                let frame = frames.get_mut(fid).expect("new graphical frame exists");
+                let text_width = frame_size_param_to_pixels(size, frame.char_width);
+                frame.width = text_width.saturating_add(frame.non_text_width());
+                frame.sync_window_area_bounds();
+            }
+            if requested_height.is_some() {
+                // A later top-level `make-frame` with an explicit height. GNU's
+                // creation window adds the menu bar and omits the tool bar because
+                // creation-time updates have no items (`gtkutil.c:1680-1681`).
+                #[cfg(target_os = "linux")]
+                {
+                    let frame = frames.get_mut(fid).expect("new graphical frame exists");
+                    let menu = frame.menu_bar_height;
+                    let tool = frame.tool_bar_height;
+                    if menu > 0 || tool > 0 {
+                        note_explicit_tool_bar_omission(frame, false);
+                        frame.height = frame.height.saturating_add(menu);
+                        frame.sync_window_area_bounds();
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 fn x_create_frame_impl_prepared(
     frames: &mut FrameManager,
     buffers: &mut neovm_edit::buffer::BufferManagerMut<'_>,
@@ -10637,6 +10808,7 @@ fn x_create_frame_impl_prepared(
     parameters: Value,
     parsed: ParsedGuiFrameParams,
     override_redirect: bool,
+    fullscreen_style: neomacs_display_protocol::NsFullscreenStyle,
 ) -> EvalResult {
     tracing::debug!(
         "x_create_frame_impl: display_host_available={} params={:?}",
@@ -10908,110 +11080,28 @@ fn x_create_frame_impl_prepared(
             frame.sync_window_area_bounds();
         }
     }
-    if let Some((old_text_width, old_text_height)) = initial_text_size {
-        let frame = frames.get(fid).expect("new graphical frame exists");
-        let width = parsed.width.map_or_else(
-            || {
-                if frame.char_width != metrics.char_width {
-                    ((old_text_width as f32 / metrics.char_width)
-                        .floor()
-                        .max(1.0)
-                        * frame.char_width)
-                        .round() as u32
-                } else {
-                    old_text_width
-                }
-            },
-            |size| frame_size_param_to_pixels(size, frame.char_width),
-        );
-        let height = parsed.height.map_or_else(
-            || {
-                if frame.char_height != metrics.char_height {
-                    ((old_text_height as f32 / metrics.char_height)
-                        .floor()
-                        .max(1.0)
-                        * frame.char_height)
-                        .round() as u32
-                } else {
-                    old_text_height
-                }
-            },
-            |size| frame_size_param_to_pixels(size, frame.char_height),
-        );
-        // No native allocation exists yet. Finish logical geometry against
-        // the actual opened font, then publish it in the realization request.
-        resize_live_gui_frame(
-            frames,
-            buffers,
-            &mut FrameResizeHost::absent(grid),
-            fid,
-            width,
-            height,
-            false,
-            true,
-        )?;
-    }
-    if is_child_frame {
-        // Resolve text dimensions after installing effective chrome and the
-        // child's opened font. The provisional inherited metrics above cannot
-        // size an explicit child font or account for its fringes/scrollbars.
-        // An explicit size omits the tool bar: the creation-time update has
-        // no items, so `FRAME_TOOLBAR_HEIGHT` is still 0
-        // (`gtkutil.c:1680-1681`, `:6149-6160`, `:1181-1182`).
-        let frame = frames.get(fid).expect("new child frame exists");
-        let width = parsed.width.map_or_else(
-            || frame_text_width_pixels_in_state(frames, fid),
-            |size| frame_size_param_to_pixels(size, frame.char_width),
-        );
-        let height = parsed.height.map_or_else(
-            || frame_text_height_pixels(frame),
-            |size| frame_size_param_to_pixels(size, frame.char_height),
-        );
-        let include_tool_bar = parsed.height.is_none();
-        resize_live_gui_frame(
-            frames,
-            buffers,
-            &mut host.resize_host(grid),
-            fid,
-            width,
-            height,
-            false,
-            include_tool_bar,
-        )?;
-    } else if initial_text_size.is_none() && parsed.width.is_some() {
-        // `width` is the text width. Convert it with the font opened on this
-        // frame and add the full non-text chrome directly so narrow frames
-        // (whose chrome exceeds the requested text width) cannot undercount
-        // chrome via `frame_text_width_pixels`'s 1-pixel clamp.
-        let frame = frames.get_mut(fid).expect("new graphical frame exists");
-        let text_width = parsed
-            .width
-            .map_or(0, |size| frame_size_param_to_pixels(size, frame.char_width));
-        frame.width = text_width.saturating_add(frame.non_text_width());
-        frame.sync_window_area_bounds();
-    }
-    if !is_child_frame && initial_text_size.is_none() && parsed.height.is_some() {
-        // A later top-level `make-frame` with an explicit height. The pixel
-        // box above is the requested text size, and sync reserved the menu
-        // and tool bars inside it. GNU's creation window adds the menu bar
-        // and leaves the tool bar out: the creation-time update has no items
-        // (`gtkutil.c:1680-1681`, `:6149-6160`, `:1181-1182`). Inhibition
-        // then decides whether the first packed bar grows that window
-        // (`frame.c:204-209`). The opening frame keeps its path.
-        #[cfg(target_os = "linux")]
-        {
-            let frame = frames.get_mut(fid).expect("new graphical frame exists");
-            let menu = frame.menu_bar_height;
-            let tool = frame.tool_bar_height;
-            if menu > 0 || tool > 0 {
-                // Keep the requested column and line parameters. A pixel
-                // resize would recompute them from the box minus side chrome.
-                note_explicit_tool_bar_omission(frame, false);
-                frame.height = frame.height.saturating_add(menu);
-                frame.sync_window_area_bounds();
-            }
+    let size_mode = if let Some((old_text_width, old_text_height)) = initial_text_size {
+        CreatedFrameSizeMode::Opening {
+            old_text_width,
+            old_text_height,
+            initial_char_width: metrics.char_width,
+            initial_char_height: metrics.char_height,
         }
-    }
+    } else if is_child_frame {
+        CreatedFrameSizeMode::Child
+    } else {
+        CreatedFrameSizeMode::LaterTopLevel
+    };
+    apply_created_frame_text_size(
+        frames,
+        buffers,
+        &mut host,
+        grid,
+        fid,
+        parsed.width,
+        parsed.height,
+        size_mode,
+    )?;
     // Identity, opened default font, chrome and owned mini geometry are final.
     adjust_frame_glyph_matrices_in_state(frames, buffers, fid);
     super::frame::position::apply_frame_position(frames, fid, parsed.left, parsed.top);
@@ -11041,6 +11131,7 @@ fn x_create_frame_impl_prepared(
             visibility,
             decorated,
             fullscreen: parsed.fullscreen,
+            fullscreen_style,
             override_redirect,
             background,
         })?;

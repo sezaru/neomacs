@@ -903,11 +903,15 @@ const _: () = {
 // and the -24 shift from dropping `KBoard`'s copies of the
 // `defining-kbd-macro` and `last-kbd-macro` slots, and the -24 shift from
 // #1297 replacing `named_call_cache: FxHashMap` (32B) with direct-mapped
-// `NamedCallCache` (`Box<[NamedCallSlot; 4096]>`, 8B), and the +152 shift from
-// `CommandLoop`'s `PointerHistory`, two more buttons and an optional count of
-// macro iterations, and the -40 shift from the string header without a
-// capacity word, five times, and the -40 shift from boxing `KeyEchoState::Immediate(Box<ImmediateKeyEcho>)` inside
-// `KBoard` (shrinking `CommandLoop` 1176 -> 1136)).
+// `NamedCallCache` (`Box<[NamedCallSlot; 4096]>`, 8B), and the -40 shift
+// from boxing `KeyEchoState::Immediate(Box<ImmediateKeyEcho>)` inside
+// `KBoard` (shrinking `CommandLoop` 1176 -> 1136), and the -40 shift from
+// boxing `ReadKeySequenceState`'s event buffers (`Option<Box<..>>`, 8B vs
+// 48B prior / 72B after #1639, shrinking `CommandLoop` 1136 -> 1096), and
+// the +8 shift from #1648 splitting `CommandKeys` on `KBoard` and the global
+// `RawKeyBuffer` on `CommandLoop` (1096 -> 1104), and the -232 shift from
+// boxing the mouse buttons of a `KBoard` (`Box<MouseButtons>`, shrinking
+// `CommandLoop` 1104 -> 872)).
 #[cfg(all(
     target_arch = "x86_64",
     target_os = "linux",
@@ -915,8 +919,8 @@ const _: () = {
     not(any(test, feature = "test-support"))
 ))]
 const _: () = {
-    assert!(core::mem::offset_of!(super::super::Context, processes) == 4872);
-    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6544);
+    assert!(core::mem::offset_of!(super::super::Context, processes) == 4496);
+    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6168);
 };
 
 /// Process allocation and round-robin discovery share one manager lifetime.
@@ -2124,12 +2128,17 @@ impl LiveProcessIo {
     }
 
     /// Take `tls_stream`, unregistering its underlying TCP socket from its
-    /// poller before returning the inner stream and resetting handshake
-    /// ownership/polling metadata.
+    /// poller before returning the inner stream. Resets handshake ownership
+    /// and polling metadata only when a stream was actually taken, preserving
+    /// any active pre-stream TLS preparation ownership (e.g. `BlockingOnStack`
+    /// while encoding `:trustfiles`).
     pub fn take_tls_stream(&mut self) -> Option<TlsStream> {
-        self.tls_handshake_owner = TlsHandshakeOwner::None;
-        self.tls_polling = TlsPolling::Enabled;
-        self.tls_stream.take().map(PollRegistration::into_inner)
+        let taken = self.tls_stream.take().map(PollRegistration::into_inner);
+        if taken.is_some() {
+            self.tls_handshake_owner = TlsHandshakeOwner::None;
+            self.tls_polling = TlsPolling::Enabled;
+        }
+        taken
     }
 
     /// Borrow `serial_port` mutably for `Read`/`Write` without exposing `&mut SerialPort`.

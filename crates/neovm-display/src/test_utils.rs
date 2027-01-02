@@ -67,6 +67,10 @@ pub mod window_cmds_host {
         pub shown_child_frames: Rc<RefCell<Vec<crate::window::FrameId>>>,
         pub removed_child_frames: Rc<RefCell<Vec<crate::window::FrameId>>>,
         pub fullscreen_changes: Rc<RefCell<Vec<(crate::window::FrameId, FrameFullscreen)>>>,
+        pub ns_settings: Rc<Cell<neomacs_display_protocol::NsSettings>>,
+        /// `ns-use-native-fullscreen` as this host knew it at each request to
+        /// realize a frame or change its fullscreen state.
+        pub native_fullscreen_at_request: Rc<RefCell<Vec<bool>>>,
         pub visibility_changes:
             Rc<RefCell<Vec<(crate::window::FrameId, crate::window::FrameVisibility)>>>,
         pub focus_requests: Rc<
@@ -234,6 +238,9 @@ pub mod window_cmds_host {
             self.events
                 .borrow_mut()
                 .push(RecordedHostEvent::Realize(request.frame_id));
+            self.native_fullscreen_at_request
+                .borrow_mut()
+                .push(request.fullscreen_style.is_native());
             if self.fail_realize.get() {
                 return Err("realize rejected".into());
             }
@@ -278,6 +285,7 @@ pub mod window_cmds_host {
             &mut self,
             frame: crate::window::FrameId,
             title: neovm_value::heap_types::LispString,
+            _file: neovm_eval::emacs_core::eval::TitleBarFile,
         ) -> Result<(), String> {
             self.title_changes
                 .borrow_mut()
@@ -340,6 +348,9 @@ pub mod window_cmds_host {
             self.events
                 .borrow_mut()
                 .push(RecordedHostEvent::Realize(request.frame_id));
+            self.native_fullscreen_at_request
+                .borrow_mut()
+                .push(request.fullscreen_style.is_native());
             if self.fail_realize.get() {
                 return Err("realize rejected".into());
             }
@@ -364,11 +375,23 @@ pub mod window_cmds_host {
             Ok(())
         }
 
+        fn set_ns_settings(
+            &mut self,
+            snapshot: neomacs_display_protocol::NsSettingsSnapshot,
+        ) -> Result<(), String> {
+            self.ns_settings.set(snapshot.settings);
+            Ok(())
+        }
+
         fn set_gui_frame_fullscreen(
             &mut self,
             frame_id: crate::window::FrameId,
             fullscreen: FrameFullscreen,
+            style: neomacs_display_protocol::NsFullscreenStyle,
         ) -> Result<(), String> {
+            self.native_fullscreen_at_request
+                .borrow_mut()
+                .push(style.is_native());
             self.fullscreen_changes
                 .borrow_mut()
                 .push((frame_id, fullscreen));
@@ -1769,6 +1792,7 @@ mod unit_runtime {
         permits_compositor_pixel_scroll: display_permits_compositor_pixel_scroll,
         redisplay_buffer_layout_inputs: display_redisplay_buffer_layout_inputs,
         raise_frame: crate::emacs_core::window_cmds::raise_frame,
+        popup_menu: crate::emacs_core::display::popup_menu,
     };
 
     static FILE_NOTIFY: FileNotifyHostQueries = FileNotifyHostQueries {
@@ -2923,7 +2947,6 @@ pub mod mode_line_min_width_boundary_test_upper_layer_helpers {
     /// GNU `create_terminal`'s defaults (`no-conversion` and `undecided`), since
     /// no startup Lisp has run.
     use crate::emacs_core::xdisp::format_mode_line_for_display_with_sources;
-    use crate::test_utils::mode_line_numeric_padding_shared_helpers::PaddingPolicyGuard;
     use crate::test_utils::xdisp_test_upper_layer_helpers::interactive_context;
     use neovm_value::value::Value;
     pub(crate) fn compare_fresh_gnu_row(
@@ -2931,7 +2954,6 @@ pub mod mode_line_min_width_boundary_test_upper_layer_helpers {
         kind: &str,
     ) {
         crate::test_utils::init_test_tracing();
-        let _policy = PaddingPolicyGuard::set(true);
         let mut eval = interactive_context(make_context);
         utf8_locale_terminal(&mut eval);
         let buffer_id = eval.edit.buffers.current_buffer_id().expect("buffer");
@@ -3290,22 +3312,6 @@ pub mod system_font_test_upper_layer_helpers {
                     None,
                 ),
             }))
-        }
-    }
-}
-
-/// Shared numeric-padding policy guard for the re-homed mode-line tests.
-/// One home; the display unit tests and the core destinations share it.
-pub mod mode_line_numeric_padding_shared_helpers {
-    pub(crate) struct PaddingPolicyGuard(Option<bool>);
-    impl PaddingPolicyGuard {
-        pub(crate) fn set(value: bool) -> Self {
-            Self(crate::emacs_core::xdisp::force_for_test(Some(value)))
-        }
-    }
-    impl Drop for PaddingPolicyGuard {
-        fn drop(&mut self) {
-            crate::emacs_core::xdisp::force_for_test(self.0);
         }
     }
 }

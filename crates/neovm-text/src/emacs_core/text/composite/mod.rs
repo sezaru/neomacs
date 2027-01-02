@@ -25,6 +25,7 @@ pub use neovm_edit::buffer::composition::{
     AutomaticCompositionSpan, BYTES_SCANNED, MAX_AUTO_COMPOSITION_LOOKBACK, StringComposition,
     StringCompositionWalk, fast_path,
 };
+use neovm_edit::buffer::composition::{CompositionMetrics, CompositionWidthEnv, ControlCharWidth};
 
 /// Install the substrate's static composition seams (stage-3 C7).  Idempotent;
 /// called at evaluator construction and by the text-side entry points so tests
@@ -527,13 +528,14 @@ fn composition_prop_symbol() -> Value {
 /// — rewriting the property from Form-A to Form-B in place.
 pub(crate) fn composition_width_for_property(
     prop: Value,
-    buffers: &neovm_edit::buffer::BufferManager,
+    buffer: &neovm_edit::buffer::Buffer,
     charpos1: i64,
-) -> Option<(i64, i64)> {
+    width_env: CompositionWidthEnv,
+) -> Option<CompositionMetrics> {
     install_substrate_seams();
     let parts = composition_parts_any(prop)?;
-    composition_parts_width(prop, parts, |components, length| {
-        composition_components_key(buffers, components, Value::NIL, charpos1, length)
+    composition_parts_width(prop, parts, width_env, |components, length| {
+        composition_components_key(Some(buffer), components, Value::NIL, charpos1, None, length)
     })
 }
 
@@ -542,8 +544,9 @@ pub(crate) fn composition_width_for_property(
 fn composition_parts_width(
     prop: Value,
     (length, components, mod_func, registered): (i64, Value, Value, Option<i64>),
+    width_env: CompositionWidthEnv,
     key: impl FnOnce(Value, i64) -> Value,
-) -> Option<(i64, i64)> {
+) -> Option<CompositionMetrics> {
     if length <= 0 {
         return None;
     }
@@ -552,24 +555,30 @@ fn composition_parts_width(
         let width = composition_lookup_entry(id).map_or_else(
             || {
                 if composition_lookup_relative(id) {
-                    composition_relative_width(&components, None)
+                    composition_relative_width(&components, width_env)
                 } else {
-                    composition_rule_based_width(&components, None)
+                    composition_rule_based_width(&components, width_env)
                 }
             },
             |entry| entry.width,
         );
-        return Some((width, length));
+        return Some(CompositionMetrics {
+            width,
+            char_len: length,
+        });
     }
     // Form-A: compute the width via `get_composition_id`, then register
     // (rewrite in place to Form-B). An invalid composition yields id=-1 and is
     // not treated as a composition here.
     let key = key(components, length);
-    let initial_width = composition_get_id_width(components, &key, None)?;
+    let initial_width = composition_get_id_width(components, &key, width_env)?;
     let relative_p = composition_relative_p(components);
     let (_, entry) =
         composition_register_prop(prop, key, length, mod_func, relative_p, initial_width);
-    Some((entry.width, length))
+    Some(CompositionMetrics {
+        width: entry.width,
+        char_len: length,
+    })
 }
 
 /// Borrow `string`'s text-property table if it carries any non-nil
@@ -599,8 +608,9 @@ pub fn string_composition_width_at(
     string: Value,
     table: &neovm_edit::buffer::text_props::TextPropertyTable,
     buffers: &neovm_edit::buffer::BufferManager,
-    char_width_table: Option<Value>,
+    width_env: CompositionWidthEnv,
     char_pos: usize,
+    byte_pos: usize,
     len: usize,
 ) -> Option<(usize, usize)> {
     install_substrate_seams();
@@ -613,34 +623,40 @@ pub fn string_composition_width_at(
     let start_i64 = start.get() as i64;
     let end_i64 = end.get() as i64;
     let (length, components, mod_func, registered) = composition_parts_any(prop)?;
-    // GNU `lisp_string_width` (`src/character.c:374-376`) passes `end - i` to
-    // `get_composition_id`: Form-A must match the scan position `char_pos`,
-    // whereas registered Form-B keeps the run check against `start`.
+    let registered_entry = registered.and_then(composition_lookup_entry);
+    // GNU `get_composition_id` returns an already-registered Form-B ID without
+    // re-validating stored length against the current substring run. Unregistered
+    // Form-A (and forged/unknown Form-B IDs that miss the registry) still require
+    // run-length validation.
     let check_start = if registered.is_some() {
         start_i64
     } else {
         char_pos as i64
     };
-    if !composition_valid_unregistered(check_start, end_i64, prop) {
+    if registered_entry.is_none() && !composition_valid_unregistered(check_start, end_i64, prop) {
         return None;
     }
     if length <= 0 {
         return None;
     }
-    let width = if let Some(id) = registered {
-        composition_lookup_entry(id).map_or_else(
-            || {
-                if composition_lookup_relative(id) {
-                    composition_relative_width(&components, char_width_table)
-                } else {
-                    composition_rule_based_width(&components, char_width_table)
-                }
-            },
-            |entry| entry.width,
-        )
+    let width = if let Some(entry) = registered_entry {
+        entry.width
+    } else if let Some(id) = registered {
+        if composition_lookup_relative(id) {
+            composition_relative_width(&components, width_env)
+        } else {
+            composition_rule_based_width(&components, width_env)
+        }
     } else {
-        let key = composition_components_key(buffers, components, string, char_pos as i64, length);
-        let initial_width = composition_get_id_width(components, &key, char_width_table)?;
+        let key = composition_components_key(
+            buffers.current_buffer(),
+            components,
+            string,
+            char_pos as i64,
+            Some(byte_pos),
+            length,
+        );
+        let initial_width = composition_get_id_width(components, &key, width_env)?;
         let relative_p = composition_relative_p(components);
         let (_, entry) =
             composition_register_prop(prop, key, length, mod_func, relative_p, initial_width);
@@ -689,13 +705,17 @@ fn string_compositions(string: Value, from: usize, to: usize) -> Vec<StringCompo
                 end.checked_sub(usize::try_from(parts.0).ok()?)
                     .filter(|start| (at..to).contains(start))?
             };
-            let (width, _) = composition_parts_width(prop, parts, |components, length| {
-                composition_string_components_key(components, string, start, length)
+            let env = CompositionWidthEnv {
+                char_width_table: None,
+                control_char_width: ControlCharWidth::Caret,
+            };
+            let metrics = composition_parts_width(prop, parts, env, |components, length| {
+                composition_string_components_key(components, string, start, None, length)
             })?;
             Some(StringComposition {
                 start,
                 end,
-                columns: usize::try_from(width).unwrap_or(0),
+                columns: usize::try_from(metrics.width).unwrap_or(0),
             })
         })
         .collect()
@@ -734,10 +754,11 @@ fn composition_relative_p(components: Value) -> bool {
 /// `vconcat`-ed into a char vector; a vector is used as-is; nil takes the chars
 /// of the composed range from the buffer (or STRING).
 fn composition_components_key(
-    buffers: &neovm_edit::buffer::BufferManager,
+    buffer: Option<&neovm_edit::buffer::Buffer>,
     components: Value,
     string: Value,
     start: i64,
+    byte_start: Option<usize>,
     nchars: i64,
 ) -> Value {
     if string.is_string() {
@@ -745,11 +766,12 @@ fn composition_components_key(
             components,
             string,
             start.max(0) as usize,
+            byte_start,
             nchars,
         );
     }
     composition_key(components, || {
-        let Some(buf) = buffers.current_buffer() else {
+        let Some(buf) = buffer else {
             return Vec::new();
         };
         let byte_start =
@@ -762,25 +784,42 @@ fn composition_components_key(
     })
 }
 
-/// [`composition_components_key`] for the characters of STRING from START on.
+/// [`composition_components_key`] for the characters of STRING from START on,
+/// which is at byte BYTE_START if that is known. Only those are decoded.
 fn composition_string_components_key(
     components: Value,
     string: Value,
     start: usize,
+    byte_start: Option<usize>,
     nchars: i64,
 ) -> Value {
     composition_key(components, || {
         let Some(text) = string.as_lisp_string() else {
             return Vec::new();
         };
-        let codes = neovm_value::strings_core::lisp_string_char_codes(text);
         let end = start
             .saturating_add(usize::try_from(nchars).unwrap_or(0))
-            .min(codes.len());
-        codes
-            .get(start..end)
-            .map(<[u32]>::to_vec)
-            .unwrap_or_default()
+            .min(text.schars());
+        let count = end.saturating_sub(start);
+        let bytes = text.as_bytes();
+        let mut at = byte_start.unwrap_or_else(|| text.char_to_byte_pos(start));
+        if !text.is_multibyte() {
+            let end = at.saturating_add(count).min(bytes.len());
+            return bytes
+                .get(at..end)
+                .unwrap_or_default()
+                .iter()
+                .map(|&byte| u32::from(byte))
+                .collect();
+        }
+        (0..count)
+            .map(|_| {
+                let tail = bytes.get(at..).unwrap_or_default();
+                let (ch, length) = neovm_value::heap_types::decode_declared_multibyte_char(tail);
+                at += length;
+                ch.code()
+            })
+            .collect()
     })
 }
 
@@ -801,15 +840,19 @@ fn composition_key(components: Value, composed: impl FnOnce() -> Vec<u32>) -> Va
     }
 }
 
-/// GNU `CHARACTER_WIDTH` (`src/buffer.h:1708-1722`): display columns of a
-/// single character. A TAB inside a composition counts as 1 (see
-/// `get_composition_id`), printable ASCII (`0x20..0x7F`) always has fixed
-/// width 1, and non-ASCII characters consult the live `char-width-table`.
-fn composition_char_width(code: i64, char_width_table: Option<Value>) -> i64 {
+/// GNU `CHARACTER_WIDTH` (`src/buffer.h:1708-1716`) as called by
+/// `get_composition_id`: TAB counts as 1 inside a composition, printable ASCII
+/// (`0x20..0x7F`) is 1, newline (`0x0A`) is 0, non-ASCII consults the live
+/// `char-width-table`, and other control characters honor `ctl-arrow`.
+fn composition_char_width(code: i64, width_env: CompositionWidthEnv) -> i64 {
     if code == 9 || (0x20..0x7f).contains(&code) {
         1
+    } else if code == 0x0a {
+        0
     } else if (0x80..=0x3F_FFFF).contains(&code) {
-        crate::encoding::char_width_in_table(char_width_table, code as u32) as i64
+        crate::encoding::char_width_in_table(width_env.char_width_table, code as u32) as i64
+    } else if (0x00..0x20).contains(&code) || code == 0x7f {
+        width_env.control_char_width.columns()
     } else {
         crate::encoding::char_width_for_code_with_display_table(code, None) as i64
     }
@@ -819,14 +862,14 @@ fn composition_char_width(code: i64, char_width_table: Option<Value>) -> i64 {
 /// `method != COMPOSITION_WITH_RULE_ALTCHARS` branch): the maximum display
 /// width over the component glyphs (TAB counts as 1), 0 for an empty
 /// composition.
-fn composition_relative_width(key: &Value, char_width_table: Option<Value>) -> i64 {
+fn composition_relative_width(key: &Value, width_env: CompositionWidthEnv) -> i64 {
     let Some(items) = key.as_vector_data() else {
         return 0;
     };
     let mut width = 0i64;
     for item in items.iter() {
         if let ValueKind::Fixnum(code) = item.kind() {
-            let this = composition_char_width(code, char_width_table);
+            let this = composition_char_width(code, width_env);
             if width < this {
                 width = this;
             }
@@ -841,7 +884,7 @@ fn composition_relative_width(key: &Value, char_width_table: Option<Value>) -> i
 /// geometry from each rule's decoded reference points, then take the ceiling of
 /// `rightmost - leftmost`. `glyph_len = (ASIZE(key)+1)/2` and the loop bound is
 /// `i < glyph_len` over the key indices, exactly as GNU writes it.
-fn composition_rule_based_width(key: &Value, char_width_table: Option<Value>) -> i64 {
+fn composition_rule_based_width(key: &Value, width_env: CompositionWidthEnv) -> i64 {
     let Some(items) = key.as_vector_data() else {
         return 0;
     };
@@ -853,7 +896,7 @@ fn composition_rule_based_width(key: &Value, char_width_table: Option<Value>) ->
     let mut leftmost = 0.0_f64;
     let ch0 = codes[0];
     let mut rightmost = if ch0 != b'\t' as i64 {
-        composition_char_width(ch0, char_width_table) as f64
+        composition_char_width(ch0, width_env) as f64
     } else {
         1.0
     };
@@ -862,7 +905,7 @@ fn composition_rule_based_width(key: &Value, char_width_table: Option<Value>) ->
         let rule = codes[i];
         let ch = codes[i + 1];
         let this_width = if ch != b'\t' as i64 {
-            composition_char_width(ch, char_width_table) as f64
+            composition_char_width(ch, width_env) as f64
         } else {
             1.0
         };
@@ -897,7 +940,7 @@ fn composition_rule_based_width(key: &Value, char_width_table: Option<Value>) ->
 fn composition_get_id_width(
     components: Value,
     key: &Value,
-    char_width_table: Option<Value>,
+    width_env: CompositionWidthEnv,
 ) -> Option<i64> {
     let items = key.as_vector_data()?;
     let rule_based = !composition_relative_p(components);
@@ -922,9 +965,9 @@ fn composition_get_id_width(
         }
     }
     Some(if rule_based {
-        composition_rule_based_width(key, char_width_table)
+        composition_rule_based_width(key, width_env)
     } else {
-        composition_relative_width(key, char_width_table)
+        composition_relative_width(key, width_env)
     })
 }
 
@@ -3220,15 +3263,17 @@ fn find_composition_internal_in_pass<H: TextHost>(
     // it returns -1 and the property is left untouched.
     let (length, components, mod_func, registered) =
         composition_parts_any(prop).expect("valid composition decodes");
+    let width_env =
+        crate::encoding::CharacterWidthPolicy::from_context(ctx).composition_width_env();
     let (key, relative_p, width) = if let Some(id) = registered {
         // Already Form-B: return cached `composition_table[id]` metadata.
         let (relative_p, width) = composition_lookup_entry(id).map_or_else(
             || {
                 let rel = composition_lookup_relative(id);
                 let w = if rel {
-                    composition_relative_width(&components, None)
+                    composition_relative_width(&components, width_env)
                 } else {
-                    composition_rule_based_width(&components, None)
+                    composition_rule_based_width(&components, width_env)
                 };
                 (rel, w)
             },
@@ -3237,13 +3282,19 @@ fn find_composition_internal_in_pass<H: TextHost>(
         (components, relative_p, width)
     } else {
         let relative_p = composition_relative_p(components);
-        let key =
-            composition_components_key(ctx.buffers(), components, args[2], start, end - start);
+        let key = composition_components_key(
+            ctx.buffers().current_buffer(),
+            components,
+            args[2],
+            start,
+            None,
+            end - start,
+        );
         // GNU `get_composition_id` validates the components and returns -1 for an
         // invalid composition (e.g. an even-length rule vector). On -1 the detail
         // `tail` is nil, so only `(FROM TO)` is returned and PROP is not
         // registered.
-        let Some(initial_width) = composition_get_id_width(components, &key, None) else {
+        let Some(initial_width) = composition_get_id_width(components, &key, width_env) else {
             return Ok(Value::list(vec![Value::fixnum(start), Value::fixnum(end)]));
         };
         let (_, entry) =

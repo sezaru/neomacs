@@ -288,3 +288,74 @@ fn terminal_composite_run_members_own_their_painted_cells() {
     );
     assert_eq!(geometry.x_at_slot(TextSlotColumn::new(1)), Some(64.0));
 }
+
+/// A terminal row has a glyph for each cell of a wide character or a stretch,
+/// and a graphical row has one for each of them.
+#[test]
+fn a_row_has_a_glyph_for_each_cell_only_on_a_terminal() {
+    let mut row = GlyphRow::new(GlyphRowRole::Text);
+    let mut wide = Glyph::char('中', FaceId::new(0), 0).with_pixel_width(20.0);
+    wide.wide = true;
+    row.glyphs[GlyphArea::Text.index()] = vec![
+        wide,
+        Glyph::padding_for(FaceId::new(0), 0),
+        Glyph::stretch(3, FaceId::new(0)).with_pixel_width(30.0),
+        Glyph::char('a', FaceId::new(0), 1).with_pixel_width(12.0),
+    ];
+    let glyphs = |units| {
+        let mut seen = Vec::new();
+        TextRowGeometry::new_with_units(
+            &row,
+            Rect::new(4.0, 0.0, 80.0, 16.0),
+            8.0,
+            units,
+            terminal_widths(),
+        )
+        .for_each_glyph(|glyph| seen.push((glyph.index, glyph.x, glyph.width)));
+        seen
+    };
+    assert_eq!(
+        glyphs(TextGeometryUnits::TerminalCells),
+        (0..6u8)
+            .map(|cell| (usize::from(cell), 4.0 + 8.0 * f32::from(cell), 8.0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        glyphs(TextGeometryUnits::Pixels),
+        [(0, 4.0, 20.0), (1, 24.0, 30.0), (2, 54.0, 12.0)]
+    );
+}
+
+/// The end of a right-to-left row is one column left of its text, also when a
+/// fill covers the rest of the line, and it never leaves the text area.
+#[test]
+fn a_reversed_row_ends_left_of_its_text() {
+    let text = || Glyph::char('א', FaceId::new(0), 0).with_pixel_width(8.0);
+    let fill = |cols: u16| {
+        let mut fill = Glyph::stretch(cols, FaceId::new(0)).with_pixel_width(f32::from(cols) * 8.0);
+        fill.provenance = GlyphProvenance::LineEnd;
+        fill
+    };
+    let end = |glyphs: Vec<Glyph>, units| {
+        let mut row = GlyphRow::new(GlyphRowRole::Text);
+        row.reversed_p = true;
+        row.glyphs[GlyphArea::Text.index()] = glyphs;
+        TextRowGeometry::new_with_units(
+            &row,
+            Rect::new(4.0, 0.0, 80.0, 16.0),
+            8.0,
+            units,
+            terminal_widths(),
+        )
+        .x_at_reversed_row_end()
+    };
+    for units in [TextGeometryUnits::TerminalCells, TextGeometryUnits::Pixels] {
+        assert_eq!(end(vec![], units), 76.0);
+        assert_eq!(end(vec![fill(10)], units), 76.0);
+        // The fill of an empty line can be wider than the text area.
+        assert_eq!(end(vec![fill(1), fill(10)], units), 76.0);
+        assert_eq!(end(vec![text(), text()], units), 60.0);
+        assert_eq!(end(vec![fill(8), text(), text()], units), 60.0);
+        assert_eq!(end(vec![text(); 10], units), 4.0);
+    }
+}

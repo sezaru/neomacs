@@ -9,6 +9,7 @@ use crate::emacs_core::reader::*;
 use crate::host_input::HostInputPublisher;
 use crate::test_utils::{eval_with_ldefs_boot_autoloads, runtime_startup_eval_all};
 use crate::window::DisplayFrameManagerExt;
+use neomacs_display_protocol::frame_time::observe_platform_now;
 use neovm_edit::buffer::{CharPos0, LispCharPos1};
 use neovm_edit::emacs_core::edit_host::EditHost;
 use neovm_value::error::{EvalResult, Flow, FlowKind, FlowRef, FlowResultExt as _, signal};
@@ -3514,6 +3515,10 @@ fn yes_or_no_p_uses_dialog_path_for_cons_last_input_event() {
     let frame_id = ev
         .frame_manager_mut()
         .create_frame("yes-or-no-dialog", 800, 600, scratch);
+    ev.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
     ev.frame_manager_mut().select_frame(frame_id);
     let tx = HostInputPublisher::install(&mut ev);
 
@@ -3540,10 +3545,11 @@ fn yes_or_no_p_uses_dialog_path_for_cons_last_input_event() {
     let shown = shown.lock().unwrap();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].frame_id, frame_id);
-    assert_eq!(shown[0].title.as_deref(), Some("Confirm? "));
-    assert_eq!(shown[0].entries.len(), 2);
-    assert_eq!(shown[0].entries[0].label, "Yes");
-    assert_eq!(shown[0].entries[1].label, "No");
+    let menu = shown[0].toolkit().expect("a window system's dialog");
+    assert_eq!(menu.title.as_deref(), Some("Confirm? "));
+    assert_eq!(menu.entries.len(), 2);
+    assert_eq!(menu.entries[0].label, "Yes");
+    assert_eq!(menu.entries[1].label, "No");
     assert_eq!(*hidden.lock().unwrap(), 1);
 }
 
@@ -3576,6 +3582,11 @@ fn yes_or_no_p_respects_use_dialog_box_nil() {
 fn yes_or_no_p_uses_dialog_before_short_answers() {
     crate::test_utils::init_test_tracing();
     let mut ev = crate::test_utils::new_context();
+    let frame_id = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut ev);
+    ev.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
     let tx = HostInputPublisher::install(&mut ev);
 
     let host = RecordingPopupHost::default();
@@ -3602,7 +3613,8 @@ fn yes_or_no_p_uses_dialog_before_short_answers() {
     assert_eq!(result, Value::NIL);
     let shown = shown.lock().unwrap();
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].title.as_deref(), Some("Confirm? "));
+    let menu = shown[0].toolkit().expect("a window system's dialog");
+    assert_eq!(menu.title.as_deref(), Some("Confirm? "));
 }
 
 #[test]
@@ -3929,6 +3941,7 @@ fn input_pending_p_ignores_mouse_move_without_track_mouse() {
         y: 20.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
 
@@ -3947,6 +3960,7 @@ fn input_pending_p_reports_mouse_move_with_track_mouse() {
         y: 20.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
 
@@ -3964,6 +3978,7 @@ fn read_char_skips_mouse_move_without_track_mouse() {
         y: 20.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
     tx.send(crate::keyboard::InputEvent::key_press(
@@ -3986,6 +4001,7 @@ fn read_char_returns_mouse_move_with_track_mouse() {
         y: 20.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
     tx.send(crate::keyboard::InputEvent::key_press(
@@ -4011,6 +4027,7 @@ fn read_char_mouse_move_updates_mouse_position_even_without_track_mouse() {
         y: 40.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
     tx.send(crate::keyboard::InputEvent::key_press(
@@ -4054,6 +4071,7 @@ fn read_char_coalesces_pending_mouse_move_burst_and_preserves_final_endpoint_bef
         y: 20.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: fid.0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse press");
     for i in 0..200_u32 {
@@ -4062,6 +4080,7 @@ fn read_char_coalesces_pending_mouse_move_burst_and_preserves_final_endpoint_bef
             y: 20.0 + i as f32,
             modifiers: crate::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         })
         .expect("queue mouse move");
     }
@@ -4069,8 +4088,9 @@ fn read_char_coalesces_pending_mouse_move_burst_and_preserves_final_endpoint_bef
         button: crate::keyboard::MouseButton::Left,
         x: 209.0,
         y: 219.0,
-        modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: fid.0,
+        modifiers: crate::keyboard::Modifiers::none(),
+        time: observe_platform_now(),
     })
     .expect("queue mouse release");
 
@@ -4139,6 +4159,7 @@ fn read_char_honors_mouse_fine_grained_tracking_nil_vs_t() {
             y,
             modifiers: crate::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         })
         .expect("queue mouse move");
         tx.send(crate::keyboard::InputEvent::key_press(
@@ -4176,6 +4197,7 @@ fn read_char_honors_mouse_fine_grained_tracking_nil_vs_t() {
             y,
             modifiers: crate::keyboard::Modifiers::none(),
             target_frame_id: fid.0,
+            time: observe_platform_now(),
         })
         .expect("queue mouse move");
         tx.send(crate::keyboard::InputEvent::key_press(
@@ -4417,6 +4439,7 @@ fn read_char_mouse_move_sets_help_echo_even_without_track_mouse() {
         y: 4.0,
         modifiers: crate::keyboard::Modifiers::none(),
         target_frame_id: 0,
+        time: observe_platform_now(),
     })
     .expect("queue mouse move");
     tx.send(crate::keyboard::InputEvent::key_press(
@@ -5713,12 +5736,10 @@ impl KeyboardInputRuntime for BlockingKeySequenceRuntime {
 
     fn record_nonmenu_input_event(&mut self, _event: Value) {}
 
-    fn set_read_command_keys(&mut self, keys: Vec<Value>) {
-        self.read_command_keys = keys;
-    }
-
-    fn clear_read_command_keys(&mut self) {
-        self.read_command_keys.clear();
+    fn record_reread_command_key(&mut self, event: Value) {
+        if self.read_command_keys.is_empty() {
+            self.read_command_keys.push(event);
+        }
     }
 
     fn read_command_keys(&self) -> &[Value] {
