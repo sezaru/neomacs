@@ -633,7 +633,11 @@ pub(crate) struct RedisplaySignature {
     has_minibuffer_selected_window: bool,
     /// Exact bitpack of `NsSettings` (4 bits) + `ScrollInputPolicy` platform
     /// tag & booleans (4 bits).
-    platform_policy_flags: u8,
+    platform_policy_flags: u16,
+    /// Selected window's `isearch-mode` key-routing policy for native web views
+    /// (packed into the padding between `platform_policy_flags` and
+    /// `scroll_delta_factor_bits`, preserving the 288-byte footprint).
+    webview_key_policy: neomacs_display_protocol::WebViewKeyPolicy,
     /// Exact IEEE-754 bits of the active backend's scroll delta factor.
     scroll_delta_factor_bits: u64,
     input_checkpoint: Vec<neomacs_display_protocol::input_progress::InputCheckpoint>,
@@ -726,6 +730,7 @@ impl RedisplaySignature {
         {
             moved.push("platform_policy".to_string());
         }
+        field!(webview_key_policy);
         field!(input_checkpoint);
         field!(selected_frame);
         field!(selected_window);
@@ -998,6 +1003,18 @@ fn static_subr_entry_write_sync() -> neovm_value::tagged::value::StaticSubrEntry
 
 /// Register a subr entry in the global static table.
 pub(crate) fn register_global_subr_entry(sym_id: SymId, entry: SubrEntry) {
+    register_global_subr_entry_named(sym_id, resolve_sym(sym_id), entry, true);
+}
+
+/// Register a subr entry when the caller already holds `name` (avoiding a
+/// redundant `resolve_sym(sym_id)` registry read) and optionally deferring
+/// `publish_native_registration()` for batch callers (`register_subrs`).
+pub(crate) fn register_global_subr_entry_named(
+    sym_id: SymId,
+    name: &str,
+    entry: SubrEntry,
+    publish: bool,
+) {
     set_builtin_sym_bit(sym_id, entry.dispatch_kind == SubrDispatchKind::Builtin);
     GLOBAL_SUBR_TABLE.with(|table| {
         let idx = sym_id.to_raw() as usize;
@@ -1007,7 +1024,7 @@ pub(crate) fn register_global_subr_entry(sym_id: SymId, entry: SubrEntry) {
         }
         table[idx] = Some(entry);
     });
-    let inline = InlineSubr::for_entry(resolve_sym(sym_id), &entry);
+    let inline = InlineSubr::for_entry(name, &entry);
     INLINE_SUBR_TABLE.with(|table| {
         let idx = sym_id.to_raw() as usize;
         let mut table = table.borrow_mut();
@@ -1029,6 +1046,12 @@ pub(crate) fn register_global_subr_entry(sym_id: SymId, entry: SubrEntry) {
             static_subr_entry_write_sync(),
         );
     }
+    if publish {
+        callback::publish_native_registration();
+    }
+}
+
+pub(crate) fn publish_native_registration_batch() {
     callback::publish_native_registration();
 }
 
@@ -3975,7 +3998,7 @@ pub enum DaemonLifecyclePhase {
 
 #[doc(hidden)]
 pub struct DaemonState {
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<neovm_value::foreign_bytes::ForeignBytes>,
     pub(crate) phase: DaemonLifecyclePhase,
     pub(crate) notify: Option<DaemonNotifier>,
 }
@@ -4894,6 +4917,11 @@ pub struct Context {
     /// Packed into the 7-byte alignment pad after `display_var_fingerprint_memo_active`
     /// so neither `quit_suspensions` nor `size_of::<Context>()` changes by a byte.
     pub(crate) role: ContextRole,
+    /// Monotonic latch set to `true` once any backtrace frame in this Context
+    /// has had `debug_on_exit` enabled (`set_backtrace_debug_on_exit(_, true)`).
+    /// Packed into the 2-byte alignment pad after `role` so neither any pinned
+    /// offset nor `size_of::<Context>()` changes by a byte.
+    pub(crate) debug_on_exit_armed: bool,
     /// Current nesting depth of `wait_reading_process_output` on this thread's
     /// `Context`, used to arm `WaitFdClaimReleaseGuard` eagerly on nested waits
     /// (matching GNU `record_unwind_protect_int(wait_reading_process_output_unwind)`
@@ -7873,7 +7901,6 @@ impl Context {
         // Task #36: canonical constant fallback. When `t` / `nil`
         // aren't explicitly stored in the obarray and aren't
         // specbound, they resolve to their canonical values.
-        // Mirrors the vm.rs `lookup_var` fallback path.
         if sym_id == nil_symbol() && is_canonical_id(sym_id) {
             return Ok(SymbolValueLookup::Bound(Value::NIL));
         }
@@ -8458,7 +8485,7 @@ pub(crate) fn set_runtime_binding_in_state(
             )
         })
     }?;
-    // The bytecode VM (`assign_var_id`/`assign_var`) and other raw-state
+    // The bytecode VM (`assign_var_id`) and other raw-state
     // callers route writes through this entry point. Mark redisplay dirty for
     // display-affecting vars so byte-compiled assignment repaints exactly like
     // the tree-walk interpreter.
@@ -9506,6 +9533,31 @@ impl Context {
         }
     }
 
+    /// Whether a native web view may ask its page about keys.  GNU's
+    /// `keyDown:` reads `isearch-mode` in the current buffer on the thread
+    /// that runs Lisp (`src/nsxwidget.m:246-248`); here the AppKit thread
+    /// cannot, so the answer is published with each frame.  The buffer read
+    /// is the selected window's, which is the current buffer whenever the
+    /// command loop is waiting for a key.
+    pub fn webview_key_policy(&self) -> neomacs_display_protocol::WebViewKeyPolicy {
+        let active = self
+            .frames
+            .selected_window()
+            .and_then(|window| window.buffer_id())
+            .and_then(|buffer| {
+                // `buffer-local-value` signals for a void variable; GNU's
+                // `buffer_local_value` answers `Qunbound`, which is "no".
+                buffer_local_value_in(
+                    self,
+                    Value::symbol("isearch-mode"),
+                    Value::make_buffer(buffer),
+                )
+                .ok()
+            })
+            .is_some_and(|value| value.is_truthy());
+        neomacs_display_protocol::WebViewKeyPolicy::from_isearch_active(active)
+    }
+
     /// Snapshot the NS window variables, `nsterm.m`'s C globals. Off the NS
     /// surface they do not exist, so a shared init file cannot change them.
     pub fn ns_settings(&self) -> neomacs_display_protocol::NsSettings {
@@ -9524,6 +9576,7 @@ impl Context {
             auto_hide_menu_bar: truth("ns-auto-hide-menu-bar", defaults.auto_hide_menu_bar),
             click_through: truth("ns-click-through", defaults.click_through),
             antialias_text: truth("ns-antialias-text", defaults.antialias_text),
+            use_thin_smoothing: truth("ns-use-thin-smoothing", defaults.use_thin_smoothing),
         }
     }
 }
@@ -9570,7 +9623,6 @@ pub mod frame_host;
 pub(crate) mod frontend_seams;
 #[doc(hidden)]
 pub mod image_host;
-pub mod mouse_image;
 pub mod mouse_scroll_bar;
 mod pointer_turns;
 #[doc(hidden)]

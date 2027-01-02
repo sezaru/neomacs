@@ -4,6 +4,7 @@
 //! character position, computes line breaks, positions glyphs on a fixed-width
 //! grid, and publishes `FrameDisplayState` snapshots for render backends.
 
+use neovm_core::emacs_core::emacs_char::EmacsChar;
 use neovm_core::emacs_core::image::ImageContextExt;
 use neovm_core::emacs_core::neo::scroll::ScrollContextExt;
 use neovm_core::emacs_core::xdisp::XdispContextExt;
@@ -3877,7 +3878,7 @@ impl LayoutEngine {
         window_geometry: crate::display_frame_output::WindowFrameGeometry,
         info: &WindowInfo,
         divider_paint: crate::window_layout::WindowDividerPaint,
-        effective_default_face: Option<&crate::display_face_policy::EffectiveWindowDefaultFace>,
+        blank_faces: Option<&crate::display_face_policy::WindowBlankFaces>,
         face_resolver: &super::neovm_bridge::FaceResolver,
         face_attempt: &FrameFaceAttempt,
     ) {
@@ -3890,7 +3891,7 @@ impl LayoutEngine {
                 window_geometry,
                 info,
                 divider_paint,
-                effective_default_face,
+                blank_faces,
             ),
             // Decorations emit native border/marker items. Their services
             // carry neither a display host nor a Lisp face realizer.
@@ -6409,14 +6410,28 @@ impl LayoutEngine {
                         request,
                     ) {
                         RelayoutDecision::Retry => {
-                            if let Some(frame) = evaluator.frame_manager_mut().get_mut(frame_id) {
-                                apply_measured_tab_bar_height(frame, actual_tab_bar_height);
+                            let chrome_changed = evaluator
+                                .frame_manager_mut()
+                                .get_mut(frame_id)
+                                .is_some_and(|frame| {
+                                    apply_measured_tab_bar_height(frame, actual_tab_bar_height)
+                                        && frame.effective_window_system().is_some()
+                                });
+                            if chrome_changed {
+                                evaluator.note_gui_chrome_height_changed();
                             }
                             continue 'frame_layout;
                         }
                         RelayoutDecision::EnterExhaustionSnapshot => {
-                            if let Some(frame) = evaluator.frame_manager_mut().get_mut(frame_id) {
-                                apply_measured_tab_bar_height(frame, actual_tab_bar_height);
+                            let chrome_changed = evaluator
+                                .frame_manager_mut()
+                                .get_mut(frame_id)
+                                .is_some_and(|frame| {
+                                    apply_measured_tab_bar_height(frame, actual_tab_bar_height)
+                                        && frame.effective_window_system().is_some()
+                                });
+                            if chrome_changed {
+                                evaluator.note_gui_chrome_height_changed();
                             }
                             attempt_mode = FrameAttemptMode::ExhaustionSnapshot;
                             continue 'frame_layout;
@@ -6650,8 +6665,8 @@ impl LayoutEngine {
                         let wid = DisplayWindowId::new(retained_params.window_id);
                         let _window_face_scope =
                             face_resolver.enter_window_scope(Vec::new(), Some(window_id.0));
-                        let (effective_default_face, line_number_field) = {
-                            let effective_default_face =
+                        let (blank_faces, line_number_field) = {
+                            let blank_faces =
                                 evaluator.buffer_manager().get(live_buf_id).map(|buffer| {
                                     let view =
                                         crate::neovm_bridge::BorrowedLayoutBuffer::for_window_with_symbols(
@@ -6677,9 +6692,16 @@ impl LayoutEngine {
                                         .resolve_fixed_face(
                                             neovm_core::emacs_core::intern::WellKnown::Default,
                                         );
-                                    crate::display_face_policy::EffectiveWindowDefaultFace::resolve(
+                                    let text = crate::display_face_policy::EffectiveWindowDefaultFace::resolve(
                                         &face_resolver,
                                         &resolved_default,
+                                        &mut face_attempt,
+                                    );
+                                    crate::display_face_policy::WindowBlankFaces::resolve(
+                                        text,
+                                        &face_resolver,
+                                        &view,
+                                        &retained_params,
                                         &mut face_attempt,
                                     )
                                 });
@@ -6691,7 +6713,7 @@ impl LayoutEngine {
                                     )
                                 })
                                 .flatten();
-                            (effective_default_face, line_number_field)
+                            (blank_faces, line_number_field)
                         };
                         crate::window_output::begin_text_window_output(
                             self.frame_output.text_window_output_target(),
@@ -6720,7 +6742,7 @@ impl LayoutEngine {
                                 content_kind: skip.display_snapshot.content_kind,
                             },
                         );
-                        if let Some(eff) = effective_default_face.as_ref()
+                        if let Some(eff) = blank_faces.as_ref().map(|faces| faces.text())
                             && eff.face_id() != FaceId::new(0)
                             && retained_layout_box.body().height > 0.0
                         {
@@ -6743,6 +6765,13 @@ impl LayoutEngine {
                                     ),
                                     face_id: eff.face_id(),
                                 },
+                            );
+                        }
+                        if let Some(faces) = blank_faces.as_ref() {
+                            faces.margin().publish(
+                                &mut self.frame_output.text_window_output_target(),
+                                &retained_params,
+                                &retained_layout_box,
                             );
                         }
                         let mut reused_chrome_rows = 0usize;
@@ -6904,7 +6933,7 @@ impl LayoutEngine {
                                 window_geometry,
                                 &info,
                                 retained_layout_box.divider_paint(),
-                                effective_default_face.as_ref(),
+                                blank_faces.as_ref(),
                                 &face_resolver,
                                 &face_attempt,
                             );
@@ -7711,15 +7740,15 @@ impl LayoutEngine {
                     };
                 lisp_ledger.finish_hook_resume(window_id);
                 let params = &live_inputs.window;
-                let (accepted_layout_box, effective_default_face) = match window_layout {
+                let (accepted_layout_box, blank_faces) = match window_layout {
                     WindowLayoutOutcome::Stable {
                         layout_box,
-                        effective_default_face,
+                        blank_faces,
                         chrome,
                     } => {
                         window_chrome_metrics
                             .insert(DisplayWindowId::new(params.window_id), chrome);
-                        (layout_box, Some(effective_default_face))
+                        (layout_box, Some(blank_faces))
                     }
                     WindowLayoutOutcome::Skipped => (layout_box, None),
                     // The placeholder height is not inserted. Later windows
@@ -7844,7 +7873,7 @@ impl LayoutEngine {
                             window_geometry,
                             &info,
                             accepted_layout_box.divider_paint(),
-                            effective_default_face.as_ref(),
+                            blank_faces.as_ref(),
                             &face_resolver,
                             &face_attempt,
                         );
@@ -7934,8 +7963,12 @@ impl LayoutEngine {
                         .find(|snapshot| snapshot.window_id() == target)
                         .map(WindowPresentationSnapshot::into_display_snapshot);
                     if let Some(snapshot) = &mut geometry {
-                        snapshot.shown_rows =
-                            self.frame_output.window_rows(target.0 as i64).map(|rows| {
+                        // A measurement without glyph cells shows nothing.
+                        snapshot.shown_rows = self
+                            .frame_output
+                            .window_rows(target.0 as i64)
+                            .filter(|_| !snapshot.content_kind.omits_glyph_rows())
+                            .map(|rows| {
                                 let params = window_params_list
                                     .iter()
                                     .find(|params| params.window_id == target.0 as i64);
@@ -8628,6 +8661,7 @@ impl LayoutEngine {
             neomacs_display_protocol::NsSettingsSnapshot::capture(evaluator.ns_settings());
         frame_display_state.ns_settings = ns_snapshot.settings;
         frame_display_state.ns_settings_revision = ns_snapshot.revision;
+        frame_display_state.webview_key_policy = evaluator.webview_key_policy();
         let sealed_face_arena = match face_seal.seal(&frame_display_state.faces, frame_face_epoch) {
             Ok(arena) => arena,
             Err(error) => {
@@ -8659,12 +8693,7 @@ impl LayoutEngine {
             );
         }
 
-        if window_system.is_none()
-            && evaluator
-                .frame_manager()
-                .posn_object_extent_mode(frame_id)
-                .enabled()
-        {
+        if window_system.is_none() {
             posn_object_extent::capture_terminal_object_extents(
                 &frame_display_state,
                 &mut self.window_snapshots,
@@ -9499,12 +9528,7 @@ impl LayoutEngine {
 
         // The sealed producer contains final New/Reused/Shifted row operations,
         // including the final chrome adjustments. Queries never reach this seam.
-        let accepted_tty_posn_pool = if window_system.is_none()
-            && evaluator
-                .frame_manager()
-                .posn_object_extent_mode(frame_id)
-                .enabled()
-        {
+        let accepted_tty_posn_pool = if window_system.is_none() {
             let previous = evaluator
                 .frame_manager()
                 .get(frame_id)
@@ -11657,11 +11681,10 @@ impl LayoutEngine {
                         let byte = buffer.char_pos_to_emacs_byte_pos_clamped(
                             neovm_core::buffer::CharPos0::new(cp as usize),
                         );
-                        match buffer.char_at_emacs_byte_pos(byte) {
-                            Some('\n') => true,
-                            Some(c) => c.is_ascii_graphic() || c == ' ',
-                            None => false,
-                        }
+                        buffer
+                            .char_after_emacs_byte_pos(byte)
+                            .and_then(EmacsChar::as_rust_char)
+                            .is_some_and(|c| matches!(c, '\n' | ' '..='~'))
                     });
                 let structure_range = neovm_core::buffer::CharRange::new(
                     neovm_core::buffer::CharPos0::new(dirty_start.max(0) as usize),
@@ -11722,11 +11745,10 @@ impl LayoutEngine {
                     let byte = buffer.char_pos_to_emacs_byte_pos_clamped(
                         neovm_core::buffer::CharPos0::new(cp as usize),
                     );
-                    match buffer.char_at_emacs_byte_pos(byte) {
-                        Some('\n') => true,
-                        Some(c) => c.is_ascii_graphic() || c == ' ',
-                        None => false,
-                    }
+                    buffer
+                        .char_after_emacs_byte_pos(byte)
+                        .and_then(EmacsChar::as_rust_char)
+                        .is_some_and(|c| matches!(c, '\n' | ' '..='~'))
                 });
             // Part 2: no structure-affecting text property may cover the span.
             // Face-class props (`face`, `font-lock-face`, `fontified`) only recolor
@@ -11853,7 +11875,7 @@ impl LayoutEngine {
                             let byte = buffer.char_pos_to_emacs_byte_pos_clamped(
                                 neovm_core::buffer::CharPos0::new(cp as usize),
                             );
-                            buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+                            buffer.is_at_newline(byte)
                         })
                     },
                 ),
@@ -14210,8 +14232,7 @@ impl LayoutEngine {
 
         drop(freshness_after_leaf);
         let completed_body_key;
-        let (redisplay_positions, effective_default_face, line_number_field) = match render_outcome
-        {
+        let (redisplay_positions, blank_faces, line_number_field) = match render_outcome {
             BufferSourceRenderAttemptOutcome::GlyphMatrixCapacityExhausted => {
                 if let Some(attempt) = window_end_attempt.take() {
                     evaluator.reject_redisplay_window_end_attempt(attempt);
@@ -14581,7 +14602,7 @@ impl LayoutEngine {
                 window_end_record,
                 freshness_before_chrome,
                 chrome_lisp_admission: _,
-                effective_default_face,
+                blank_faces,
                 cursor_only,
                 reused_matrix_rows,
                 line_number_field_width,
@@ -14727,7 +14748,7 @@ impl LayoutEngine {
                 }
                 (
                     redisplay_positions,
-                    effective_default_face,
+                    blank_faces,
                     LineNumberFieldWidth::measured(line_number_field_width),
                 )
             }
@@ -14761,7 +14782,7 @@ impl LayoutEngine {
             .map(WindowChromeMetrics::from_snapshot)
             .unwrap_or(assumed);
         let outcome = if attempt_mode == FrameAttemptMode::ExhaustionSnapshot {
-            WindowLayoutOutcome::exhaustion(*layout_box, effective_default_face)
+            WindowLayoutOutcome::exhaustion(*layout_box, blank_faces)
         } else {
             // The chrome metrics are publishable only when every image this
             // walk measured is decoded, or the frame is at its resolve pass
@@ -14771,7 +14792,7 @@ impl LayoutEngine {
             WindowLayoutOutcome::from_walk_measurement(
                 *layout_box,
                 measured,
-                effective_default_face,
+                blank_faces,
                 lisp_ledger.sync_image_resolve_pass,
                 lisp_ledger.pending_image_settlement(&self.pending_sync_images),
             )
@@ -15435,8 +15456,10 @@ fn auto_resize_tab_bars_grow_only(evaluator: &neovm_core::emacs_core::Context) -
 
 /// Install a measured tab-bar height the way GNU `x_change_tab_bar_height`
 /// (xfns.c) does for a GUI frame: a zero height also stores
-/// `tab-bar-lines` 0, so the frame stops reserving the row.
-fn apply_measured_tab_bar_height(frame: &mut neovm_core::window::Frame, height: f32) {
+/// `tab-bar-lines` 0, so the frame stops reserving the row. Returns `true`
+/// when the tab-bar pixel height changed.
+fn apply_measured_tab_bar_height(frame: &mut neovm_core::window::Frame, height: f32) -> bool {
+    let old_height = frame.tab_bar_height;
     if height <= 0.0 {
         frame.set_parameter(
             neovm_core::window::FrameParam::TabBarLines.symbol(),
@@ -15447,6 +15470,7 @@ fn apply_measured_tab_bar_height(frame: &mut neovm_core::window::Frame, height: 
         frame.tab_bar_height = height.max(1.0) as u32;
     }
     frame.sync_window_area_bounds();
+    frame.tab_bar_height != old_height
 }
 
 #[cfg(test)]

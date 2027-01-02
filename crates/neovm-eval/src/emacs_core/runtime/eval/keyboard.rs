@@ -10,6 +10,7 @@
 //! - Pre/post-command hooks
 //! - Prefix argument handling
 
+use crate::emacs_core::eval::data::image_map::{ImagePixel, ImageSpecRoot, PosnImage};
 use crate::emacs_core::eval::input_hooks::CommandInputWaitOutcome;
 use crate::emacs_core::eval::keymap_lookup::KeymapMarker;
 use neovm_value::error::LispCondition;
@@ -79,10 +80,12 @@ pub use crate::emacs_core::eval::data::command_loop::{
     CommandLoop, KBoard, PrefixArg, PresentedBarHelp, PresentedMouseArea, PresentedMouseTarget,
 };
 use crate::emacs_core::eval::data::mouse_clicks::{
-    ButtonGesture, ClickCount, ClickFuzz, ClickPoint, ClickSource, DoubleClickTime, ReleasedButton,
-    WheelDirection, event_timestamp,
+    ButtonGesture, ClickCount, ClickFuzz, ClickPoint, ClickSource, CoalescedScroll,
+    CoalescedScrollStep, DoubleClickTime, NsTouchpadEmission, PixelScrollCoalescePolicy,
+    ReleasedButton, WheelDirection, event_timestamp,
 };
 use crate::emacs_core::eval::mouse_scroll_bar::ScrollBarPress;
+use neomacs_display_protocol::WheelTravel;
 use neomacs_display_protocol::frame_time::EventTime;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +208,15 @@ pub enum FrontendWebViewEvent {
         id: neomacs_display_protocol::WebViewId,
         generation: u64,
         navigation: Option<u64>,
+    },
+    /// A response the browser cannot display; the evaluator turns it into
+    /// `(xwidget-event download-callback XWIDGET URL MIME-TYPE FILE-NAME)`.
+    DownloadRequested {
+        id: neomacs_display_protocol::WebViewId,
+        generation: u64,
+        uri: String,
+        mime_type: String,
+        file_name: String,
     },
     ScriptFinished {
         view: neomacs_display_protocol::WebViewId,
@@ -1706,6 +1718,7 @@ impl TtyInputTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeNonKeyKind {
     PowerOff,
+    ShowPrefs,
     ToggleToolbar,
     OpenFile(String),
 }
@@ -1714,6 +1727,7 @@ impl NativeNonKeyKind {
     pub(crate) fn to_emacs_event_value(&self) -> Value {
         match self {
             Self::PowerOff => Value::symbol(WellKnown::NsPowerOff.id()),
+            Self::ShowPrefs => Value::symbol("ns-show-prefs"),
             Self::ToggleToolbar => Value::symbol("ns-toggle-toolbar"),
             Self::OpenFile(_) => Value::symbol("ns-open-file"),
         }
@@ -1807,6 +1821,8 @@ pub enum InputEvent {
     MouseScroll {
         delta_x: f32,
         delta_y: f32,
+        /// The distance before rounding to whole lines (NS only).
+        travel: Option<WheelTravel>,
         x: f32,
         y: f32,
         modifiers: Modifiers,
@@ -3766,6 +3782,22 @@ struct MousePosnMetrics {
 }
 
 impl MousePosnMetrics {
+    /// A chrome line has no buffer position (`textpos = -1`,
+    /// src/keyboard.c:5900).
+    fn of_chrome_line_hit(
+        hit: &crate::emacs_core::eval::data::window_state::ChromeLineHit<'_>,
+    ) -> Self {
+        Self {
+            point: None,
+            col: Some(hit.col),
+            row: Some(hit.row),
+            width: Some(hit.width),
+            height: Some(hit.height),
+            anchor_x: Some(hit.dx),
+            anchor_y: Some(hit.dy),
+        }
+    }
+
     fn of_window_posn(posn: &crate::emacs_core::eval::data::shown_rows::WindowPosn<'_>) -> Self {
         Self {
             point: Some(posn.point.as_i64()),
@@ -3837,6 +3869,7 @@ struct MousePosnDescriptor {
     y: i64,
     /// `(STRING . CHARPOS)` for a position on a displayed string.
     string: Option<Value>,
+    image: PosnImage,
     metrics: MousePosnMetrics,
 }
 
@@ -6273,6 +6306,29 @@ impl crate::emacs_core::eval::Context {
         macro_at_end && !self.has_pending_requeued_events()
     }
 
+    /// Note that a GUI frame's tab-bar or tool-bar changed height during
+    /// redisplay, matching GNU `ignore_mouse_drag_p = true`
+    /// (`src/xdisp.c:21527-21542`).
+    pub fn note_gui_chrome_height_changed(&mut self) {
+        self.command_loop
+            .keyboard
+            .kboard
+            .mouse
+            .suppress_drag_after_chrome_resize();
+    }
+
+    /// Reset GUI chrome-resize drag suppression at each top-level
+    /// `command_loop_1` iteration, matching GNU `ignore_mouse_drag_p = false`
+    /// (`src/keyboard.c:1380`).
+    #[doc(hidden)]
+    pub fn reset_gui_chrome_drag_suppression(&mut self) {
+        self.command_loop
+            .keyboard
+            .kboard
+            .mouse
+            .reset_drag_tracking();
+    }
+
     /// The prologue GNU `read_key_sequence` runs before it reads anything, at
     /// and after its `replay_sequence:` label (keyboard.c:11038-11054).
     ///
@@ -8448,6 +8504,7 @@ impl crate::emacs_core::eval::Context {
             InputEvent::MouseScroll {
                 delta_x,
                 delta_y,
+                travel,
                 x,
                 y,
                 modifiers,
@@ -8455,13 +8512,13 @@ impl crate::emacs_core::eval::Context {
                 time,
             } => {
                 self.note_button_for_mouse_motion();
+                self.command_loop.keyboard.kboard.mouse.reset_pixel_scroll();
                 if !delta_x.is_finite()
                     || !delta_y.is_finite()
                     || (delta_x == 0.0 && delta_y == 0.0)
                 {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
-                self.command_loop.keyboard.kboard.mouse.scrolled = (0.0, 0.0);
                 let direction = WheelDirection::of_delta(delta_x, delta_y);
                 let clicks = self.count_mouse_press(
                     ClickSource::Wheel(direction),
@@ -8475,7 +8532,11 @@ impl crate::emacs_core::eval::Context {
                 // integral command boundary. Preserve multiple steps in GNU's
                 // LINE-COUNT field, keeping custom wheel bindings in control.
                 let count = delta_x.abs().max(delta_y.abs()).round().max(1.0) as i64;
-                let event = Value::list(vec![head, position, clicks.value(), Value::fixnum(count)]);
+                let mut event = vec![head, position, clicks.value(), Value::fixnum(count)];
+                if let Some((x, y)) = self.wheel_travel_pixels(travel, target_frame_id) {
+                    event.push(Value::cons(Value::make_float(x), Value::make_float(y)));
+                }
+                let event = Value::list(event);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8496,12 +8557,43 @@ impl crate::emacs_core::eval::Context {
                 {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
-                let Some(turn) =
-                    self.add_up_wheel_turn((delta_x, delta_y), line_count, target_frame_id)
+                let policy = self.pixel_scroll_coalesce_policy(target_frame_id, line_count);
+                let CoalescedScroll::Emit { primary, secondary } = self
+                    .command_loop
+                    .keyboard
+                    .kboard
+                    .mouse
+                    .coalesce_pixel_scroll(f64::from(delta_x), f64::from(delta_y), policy)
                 else {
                     return Ok(ReadCharInputOutcome::Consumed);
                 };
-                let direction = turn.direction;
+                if let Some(secondary) = secondary {
+                    // Drain both ready axes immediately when a diagonal scroll
+                    // crosses horizontal and vertical thresholds together so
+                    // saved steps never replay during a later gesture.
+                    self.command_loop.keyboard.pending_input_events.push_front(
+                        InputEvent::PixelScroll {
+                            delta_x: secondary.pixel_x as f32,
+                            delta_y: secondary.pixel_y as f32,
+                            line_count: 1,
+                            x,
+                            y,
+                            modifiers,
+                            target_frame_id,
+                            time,
+                        },
+                    );
+                }
+                let CoalescedScrollStep {
+                    direction,
+                    line_count,
+                    pixel_x,
+                    pixel_y,
+                } = primary;
+                // GNU `make_lispy_event` (`src/keyboard.c:6806-6855`): every
+                // emitted wheel event (coalesced or uncoalesced) updates the
+                // click counter and emits `(HEAD POS CLICK-COUNT LINE-COUNT
+                // (PIXEL-X . PIXEL-Y))`.
                 let clicks = self.count_mouse_press(
                     ClickSource::Wheel(direction),
                     (x, y),
@@ -8510,19 +8602,12 @@ impl crate::emacs_core::eval::Context {
                 );
                 let head = self.wheel_event_head(direction, &modifiers, clicks);
                 let position = Self::make_mouse_position(x, y, target_frame_id, time, self);
-                // GNU keyboard.c make_lispy_event: (HEAD POS CLICK-COUNT
-                // LINE-COUNT (PIXEL-X . PIXEL-Y)). Normal command dispatch owns
-                // scrolling, point preservation, hooks and redisplay; layout
-                // must not consume a second, hidden input queue.
                 let event = Value::list(vec![
                     head,
                     position,
                     clicks.value(),
-                    Value::fixnum(turn.lines),
-                    Value::cons(
-                        Value::make_float(f64::from(turn.delta.0)),
-                        Value::make_float(f64::from(turn.delta.1)),
-                    ),
+                    line_count.map_or(Value::NIL, Value::fixnum),
+                    Value::cons(Value::make_float(pixel_x), Value::make_float(pixel_y)),
                 ]);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
@@ -8690,6 +8775,7 @@ impl crate::emacs_core::eval::Context {
                     x: x.round() as i64,
                     y: y.round() as i64,
                     string: None,
+                    image: PosnImage::default(),
                     metrics: MousePosnMetrics {
                         point: None,
                         col: None,
@@ -8706,6 +8792,11 @@ impl crate::emacs_core::eval::Context {
                 position_parts[4] = target.posn_string;
                 let position = Value::list(position_parts);
                 let (gesture, clicks) = if pressed {
+                    {
+                        let mouse = &mut self.command_loop.keyboard.kboard.mouse;
+                        mouse.reset_pixel_scroll();
+                        mouse.reset_drag_tracking();
+                    }
                     let clicks = self.count_mouse_press(
                         ClickSource::Button(button),
                         (x, y),
@@ -8715,6 +8806,7 @@ impl crate::emacs_core::eval::Context {
                     (ButtonGesture::Down(position), clicks)
                 } else {
                     let mouse = &mut self.command_loop.keyboard.kboard.mouse;
+                    mouse.reset_pixel_scroll();
                     let clicks = mouse.release_chrome(button, ClickPoint::new(x, y));
                     (ButtonGesture::Click(position), clicks)
                 };
@@ -8785,7 +8877,8 @@ impl crate::emacs_core::eval::Context {
                 self.note_mouse_move_input_event(x, y, target_frame_id);
                 idle_policy.resume_idle(self);
                 // GNU notes every motion and only `some_mouse_moved` looks at
-                // `track-mouse` (src/keyboard.c:1292-1308).
+                // `track-mouse` and `ignore_mouse_drag_p`
+                // (`src/keyboard.c:1292-1308`).
                 self.note_mouse_glyph(x, y, target_frame_id);
                 if self.scroll_bar_is_held() {
                     let Some(event) = self.drag_scroll_bar(y, time) else {
@@ -8795,7 +8888,7 @@ impl crate::emacs_core::eval::Context {
                     return Ok(ReadCharInputOutcome::Event(event));
                 }
                 if let Some(event) = self.window_entered_event((x, y), target_frame_id, time) {
-                    if self.track_mouse_enabled() {
+                    if self.effective_track_mouse_enabled() {
                         self.command_loop.keyboard.pending_input_events.push_front(
                             InputEvent::MouseMove {
                                 x,
@@ -8808,7 +8901,7 @@ impl crate::emacs_core::eval::Context {
                     }
                     return Ok(ReadCharInputOutcome::Event(event));
                 }
-                if !self.track_mouse_enabled() {
+                if !self.effective_track_mouse_enabled() {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
                 if !self.take_unread_mouse_motion(target_frame_id) {
@@ -9911,8 +10004,8 @@ impl crate::emacs_core::eval::Context {
         let with_place = |help| (help, place.0, place.1);
         Some(ShownObjectHelp {
             of_image: self
-                .image_of_posn(window, WindowPart::Text, &posn, string)
-                .and_then(|image| image.hot_spot_property("help-echo"))
+                .window_posn_image(&posn)
+                .hot_spot_property("help-echo")
                 .map(with_place),
             of_string: string
                 .and_then(|string| {
@@ -10318,6 +10411,29 @@ impl crate::emacs_core::eval::Context {
         Some(Value::cons(object, Value::fixnum(i64::from(index))))
     }
 
+    /// The image of a posn on a graphical window.
+    pub fn window_posn_image(
+        &self,
+        posn: &crate::emacs_core::eval::data::shown_rows::WindowPosn<'_>,
+    ) -> PosnImage {
+        self.posn_image(posn.image, posn.dx, posn.dy)
+    }
+
+    /// The image of a posn on a tab, header or mode line.
+    pub fn chrome_line_image(
+        &self,
+        hit: &crate::emacs_core::eval::data::window_state::ChromeLineHit<'_>,
+    ) -> PosnImage {
+        self.posn_image(hit.image, hit.dx, hit.dy)
+    }
+
+    fn posn_image(&self, spec: Option<&ImageSpecRoot>, dx: i64, dy: i64) -> PosnImage {
+        spec.and_then(|spec| self.materialize(spec.root()).ok())
+            .map_or_else(PosnImage::default, |spec| {
+                PosnImage::at(spec.value(), ImagePixel::new(dx, dy))
+            })
+    }
+
     fn mouse_fine_grained_tracking_enabled(&self) -> bool {
         let fine_grained = self
             .variables()
@@ -10693,6 +10809,7 @@ impl crate::emacs_core::eval::Context {
         time: EventTime,
         position: Value,
     ) -> Value {
+        self.command_loop.keyboard.kboard.mouse.reset_pixel_scroll();
         let count =
             self.count_mouse_press(ClickSource::Button(button), point, target_frame_id, time);
         let line_number_cols = self
@@ -10732,16 +10849,22 @@ impl crate::emacs_core::eval::Context {
     ) -> Result<Option<Value>, neovm_value::error::Flow> {
         let place = ClickPoint::new(point.0, point.1);
         let mouse = &mut self.command_loop.keyboard.kboard.mouse;
+        mouse.reset_pixel_scroll();
         let Some(press) = mouse.release(button, place) else {
             return Ok(None);
         };
+        let suppress_drag = mouse.take_drag_suppression();
         let start = press.start;
         let same_window = position_slot(start, 0) == position_slot(position, 0);
         let same_part = position_slot(start, 1) == position_slot(position, 1);
         // The text can also have moved away under the mouse: by scrolling, and
-        // then it is a drag, or because the line numbers became wider.
-        let dragged = self.double_click_fuzz().dragged(press.place, place)
-            || (same_window && !same_part && !self.line_numbers_moved_text(&press, position));
+        // then it is a drag, or because the line numbers became wider. If a
+        // GUI tab bar or tool bar changed height since the press
+        // (`ignore_mouse_drag_p`, `src/keyboard.c:6637-6638`), treat the
+        // release as a click instead of a drag.
+        let dragged = !suppress_drag
+            && (self.double_click_fuzz().dragged(press.place, place)
+                || (same_window && !same_part && !self.line_numbers_moved_text(&press, position)));
         let gesture = if dragged {
             self.command_loop.keyboard.kboard.mouse.end_drag();
             ButtonGesture::Drag {
@@ -10880,6 +11003,90 @@ impl crate::emacs_core::eval::Context {
                 Value::list(vec![head, position])
             }
         }
+    }
+
+    /// Active platform policy for touchpad pixel-scroll coalescing.
+    ///
+    /// On the macOS/NS surface, GNU `src/nsterm.m:7828-7882` uses a single
+    /// `lineHeight` for both vertical and horizontal touchpad scrolling:
+    /// `ns-mwheel-line-height` when it is a positive fixnum, otherwise the
+    /// target frame's default line pixel height (never `char_width`), along
+    /// with `ns-use-mwheel-acceleration` for multi-line bursts. It counts the
+    /// lines whether or not `mwheel-coalesce-scroll-events` is set. Off the NS
+    /// surface, `ns-mwheel-line-height` is ignored so shared init files cannot
+    /// affect X11/Wayland/Windows scrolling.
+    fn pixel_scroll_coalesce_policy(
+        &self,
+        target_frame_id: u64,
+        events: u32,
+    ) -> PixelScrollCoalescePolicy {
+        let coalesce = self
+            .visible_variable_value_or_nil("mwheel-coalesce-scroll-events")
+            .is_truthy();
+        if crate::platform_surface::platform_surface()
+            == crate::platform_surface::PlatformSurface::Ns
+        {
+            let default_line_height = self
+                .event_frame_id(target_frame_id)
+                .and_then(|frame_id| self.frames.get(frame_id))
+                .map_or(16.0, |frame| f64::from(frame.char_height.max(1.0)));
+            let line_height = self
+                .visible_variable_value_or_nil("ns-mwheel-line-height")
+                .as_fixnum()
+                .filter(|&n| n > 0)
+                .map_or(default_line_height, |n| n as f64);
+            let accelerate = self
+                .visible_variable_value_or_nil("ns-use-mwheel-acceleration")
+                .is_truthy();
+            let delta_factor = self.scroll_input_policy().ns_pixel_delta_factor();
+            return PixelScrollCoalescePolicy::NsTouchpad {
+                line_height,
+                accelerate,
+                delta_factor,
+                emission: if coalesce {
+                    NsTouchpadEmission::WholeLines
+                } else {
+                    NsTouchpadEmission::EveryDelta
+                },
+            };
+        }
+        if !coalesce {
+            return PixelScrollCoalescePolicy::Uncoalesced { events };
+        }
+        // GTK takes a scroll distance of 1.0 for a line (`y_per_line`,
+        // `src/pgtkterm.c`), and its events report that as 100 pixels.
+        PixelScrollCoalescePolicy::IndependentAxes {
+            col_width: 100.0,
+            line_height: 100.0,
+        }
+    }
+
+    /// The pixels in a wheel click's fifth element, as in GNU's `list3` at
+    /// `src/nsterm.m:7918`.
+    ///
+    /// GNU also adds them while `mwheel-coalesce-scroll-events` is nil. That
+    /// is the state `pixel-scroll-precision-mode` sets, which `neo-win.el`
+    /// turns on at startup and GNU does not. The mode scrolls by these pixels,
+    /// and macOS reports a slow click as a tenth of a line, so a click would
+    /// move the text by one pixel instead of one line.
+    fn wheel_travel_pixels(
+        &self,
+        travel: Option<WheelTravel>,
+        target_frame_id: u64,
+    ) -> Option<(f64, f64)> {
+        let travel = travel?;
+        if self
+            .visible_variable_value_or_nil("mwheel-coalesce-scroll-events")
+            .is_nil()
+        {
+            return None;
+        }
+        let frame = self.frames.get(self.event_frame_id(target_frame_id)?)?;
+        Some(travel.pixels(
+            frame.char_width,
+            frame.char_height,
+            self.scroll_input_policy().ns_pixel_delta_factor(),
+        ))
     }
 
     fn wheel_event_head(
@@ -11268,13 +11475,13 @@ impl crate::emacs_core::eval::Context {
 
         Value::list(vec![
             desc.window_or_frame,
-            area_or_pos,
+            desc.image.area_or(area_or_pos),
             Value::cons(Value::fixnum(desc.x), Value::fixnum(desc.y)),
             event_timestamp(desc.time),
             desc.string.unwrap_or(Value::NIL),
             pos,
             col_row,
-            Value::NIL,
+            desc.image.object(),
             Value::cons(
                 Value::fixnum(desc.metrics.anchor_x.unwrap_or(0)),
                 Value::fixnum(desc.metrics.anchor_y.unwrap_or(0)),
@@ -11336,6 +11543,7 @@ impl crate::emacs_core::eval::Context {
             x: x.round() as i64,
             y: y.round() as i64,
             string: None,
+            image: PosnImage::default(),
             metrics: MousePosnMetrics {
                 point: None,
                 col: None,
@@ -11482,6 +11690,7 @@ impl crate::emacs_core::eval::Context {
                 x: x.round() as i64,
                 y: y.round() as i64,
                 string: None,
+                image: PosnImage::default(),
                 metrics: MousePosnMetrics {
                     point: None,
                     col: None,
@@ -11536,6 +11745,7 @@ impl crate::emacs_core::eval::Context {
                 x: menu_bar_x,
                 y: frame_y,
                 string: None,
+                image: PosnImage::default(),
                 metrics: MousePosnMetrics {
                     point: None,
                     col: None,
@@ -11555,6 +11765,7 @@ impl crate::emacs_core::eval::Context {
                 x: frame_x,
                 y: frame_y - menu_bar_height,
                 string: None,
+                image: PosnImage::default(),
                 metrics: MousePosnMetrics {
                     point: None,
                     col: None,
@@ -11574,6 +11785,7 @@ impl crate::emacs_core::eval::Context {
                 x: frame_x,
                 y: frame_y - menu_bar_height - tool_bar_height,
                 string: None,
+                image: PosnImage::default(),
                 metrics: MousePosnMetrics {
                     point: None,
                     col: None,
@@ -11650,15 +11862,8 @@ impl crate::emacs_core::eval::Context {
                     x: window_x,
                     y: window_y,
                     string: chrome.string.and_then(|string| string.posn_object(eval)),
-                    metrics: MousePosnMetrics {
-                        point: None,
-                        col: Some(chrome.col),
-                        row: Some(chrome.row),
-                        width: Some(chrome.width),
-                        height: Some(chrome.height),
-                        anchor_x: Some(chrome.dx),
-                        anchor_y: Some(chrome.dy),
-                    },
+                    image: eval.chrome_line_image(&chrome),
+                    metrics: MousePosnMetrics::of_chrome_line_hit(&chrome),
                 })
             }
             crate::emacs_core::eval::data::window_state::WindowCoordinate::Buffer {
@@ -11685,6 +11890,7 @@ impl crate::emacs_core::eval::Context {
                         x: report_x,
                         y: report_y,
                         string: eval.window_posn_string(&posn),
+                        image: eval.window_posn_image(&posn),
                         metrics: MousePosnMetrics::of_window_posn(&posn),
                     });
                 }
@@ -11694,7 +11900,6 @@ impl crate::emacs_core::eval::Context {
                     let (object_width, object_height) = if part
                         == crate::emacs_core::eval::data::window_state::WindowPart::Text
                         && frame.effective_window_system().is_none()
-                        && frame.posn_object_extent_mode().enabled()
                     {
                         crate::emacs_core::eval::data::posn_object_extent::retained_posn_extent(
                             Some(snapshot),
@@ -11713,6 +11918,7 @@ impl crate::emacs_core::eval::Context {
                         x: report_x,
                         y: report_y,
                         string: None,
+                        image: PosnImage::default(),
                         metrics: MousePosnMetrics {
                             point: Some(point.buffer_pos.as_i64()),
                             // GNU has ONE function here: `make_lispy_position`
@@ -11738,6 +11944,7 @@ impl crate::emacs_core::eval::Context {
                     x: report_x,
                     y: report_y,
                     string: None,
+                    image: PosnImage::default(),
                     metrics: fallback_metrics,
                 })
             }
@@ -11937,6 +12144,7 @@ impl crate::emacs_core::eval::Context {
                     x: x.round() as i64,
                     y: y.round() as i64,
                     string: None,
+                    image: PosnImage::default(),
                     metrics: MousePosnMetrics {
                         point: None,
                         col: None,
@@ -11991,19 +12199,51 @@ impl crate::emacs_core::eval::Context {
                 let string = eval
                     .window_posn_string(&posn)
                     .or_else(|| Self::presented_string_position_value(eval, frame, window_id, hit));
-                let image = eval.image_of_posn(window_id, part, &posn, string);
-                let position = Self::mouse_posn_descriptor_value(MousePosnDescriptor {
-                    time,
-                    window_or_frame: Value::make_window(window_id.0),
-                    area,
-                    x: posn_x,
-                    y: posn_y,
-                    string,
-                    metrics: MousePosnMetrics::of_window_posn(&posn),
-                });
-                return PresentedMousePosition::Resolved(
-                    image.map_or(position, |image| image.object_of(position)),
+                return PresentedMousePosition::Resolved(Self::mouse_posn_descriptor_value(
+                    MousePosnDescriptor {
+                        time,
+                        window_or_frame: Value::make_window(window_id.0),
+                        area,
+                        x: posn_x,
+                        y: posn_y,
+                        string,
+                        image: eval.window_posn_image(&posn),
+                        metrics: MousePosnMetrics::of_window_posn(&posn),
+                    },
+                ));
+            }
+        }
+        // `mode_line_string` reads the rows on the screen, as `posn-at-x-y`
+        // does.
+        if let Some(line) =
+            part.and_then(crate::emacs_core::eval::data::window_state::WindowChromeLine::of_part)
+        {
+            let snapshot = active_window_presentation.display_snapshot();
+            if snapshot.shown_rows.is_some() {
+                let chrome = snapshot.chrome_line_hit(
+                    line,
+                    posn_x,
+                    posn_y,
+                    outer.height.get().round() as i64,
+                    crate::emacs_core::eval::data::window_state::ChromeLineUnits::of_frame(frame),
                 );
+                return PresentedMousePosition::Resolved(Self::mouse_posn_descriptor_value(
+                    MousePosnDescriptor {
+                        time,
+                        window_or_frame: Value::make_window(window_id.0),
+                        area,
+                        x: posn_x,
+                        y: posn_y,
+                        string: chrome
+                            .string
+                            .and_then(|string| string.posn_object(eval))
+                            .or_else(|| {
+                                Self::presented_string_position_value(eval, frame, window_id, hit)
+                            }),
+                        image: eval.chrome_line_image(&chrome),
+                        metrics: MousePosnMetrics::of_chrome_line_hit(&chrome),
+                    },
+                ));
             }
         }
         // Where the display walk rests for a click the publication put on no
@@ -12036,7 +12276,6 @@ impl crate::emacs_core::eval::Context {
                 );
                 if region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody
                     && frame.effective_window_system().is_none()
-                    && frame.posn_object_extent_mode().enabled()
                 {
                     let output_row = snapshot
                         .body_rows
@@ -12073,8 +12312,7 @@ impl crate::emacs_core::eval::Context {
             }
             (crate::emacs_core::eval::data::window_state::WindowPresentationSnapshot::LiveWindow(snapshot), None)
                 if region.kind() == neomacs_display_protocol::PresentedRegionKind::TextBody
-                    && frame.effective_window_system().is_none()
-                    && frame.posn_object_extent_mode().enabled() =>
+                    && frame.effective_window_system().is_none() =>
             {
                 let extent = walked_from_blank(snapshot)
                     .map_or(
@@ -12157,6 +12395,7 @@ impl crate::emacs_core::eval::Context {
             x: posn_x,
             y: posn_y,
             string,
+            image: PosnImage::default(),
             metrics,
         }))
     }

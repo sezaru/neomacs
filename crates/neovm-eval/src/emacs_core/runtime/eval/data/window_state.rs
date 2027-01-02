@@ -1720,6 +1720,62 @@ impl std::fmt::Debug for SnapshotFontifiedMemo {
     }
 }
 
+/// How the visible part of a line that is scrolled sideways begins.
+///
+/// GNU's iterator places the first visible character where the line has it, so
+/// it starts left of the text area when the edge cuts it. The iterator numbers
+/// such a line only then, at the first visible cell
+/// (`move_it_in_display_line_to`, src/xdisp.c), and goes on from the end of the
+/// number and that one cell. On a terminal it so counts what follows a tab or a
+/// wide character further left than the row shows it.
+///
+/// All members in pixels count from the left edge of the text area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrolledLineStart {
+    /// The first visible character, unless it comes from a string.
+    pub first_pos: Option<LispCharPos1>,
+    /// Where the first visible character begins for the iterator: 0, or less
+    /// when the edge cuts it.
+    pub first_x: i64,
+    /// Where that character ends for the iterator.
+    pub first_end: i64,
+    /// Where the row shows what follows that character.
+    pub rest_shown_x: i64,
+    /// How much further left the iterator counts that. 0 without a number.
+    pub lag: i64,
+}
+
+/// What the iterator comes to at a pixel of a line with a
+/// [`ScrolledLineStart`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrolledPlace {
+    /// The first visible character.
+    First,
+    /// What the row shows at this pixel.
+    ShownAt(i64),
+}
+
+impl ScrolledLineStart {
+    /// `it->current_x` for what the row shows at SHOWN_X.
+    pub fn iterator_x(self, shown_x: i64) -> i64 {
+        if shown_x >= self.rest_shown_x {
+            shown_x - self.lag
+        } else {
+            shown_x
+        }
+    }
+
+    /// Where the iterator is when it comes to X. The number has no place of
+    /// its own, so there the iterator goes on to the character behind it.
+    pub fn place_at(self, x: i64) -> ScrolledPlace {
+        if x < self.first_end {
+            ScrolledPlace::First
+        } else {
+            ScrolledPlace::ShownAt((x + self.lag).max(self.rest_shown_x))
+        }
+    }
+}
+
 /// Per-row metrics from the last redisplay of a window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DisplayRowSnapshot {
@@ -1756,6 +1812,8 @@ pub struct DisplayRowSnapshot {
     /// Why `start_buffer_pos` precedes the first drawn glyph on this row,
     /// if a leading source range produced no glyph.
     pub leading_skip: DisplayRowLeadingSkip,
+    /// Set when the line begins left of the text area.
+    pub scrolled_start: Option<ScrolledLineStart>,
     /// Fringe bitmaps redisplay laid out on this row.
     pub fringe: RowFringeBitmaps,
 }
@@ -1945,10 +2003,25 @@ pub struct PresentedDisplayStringGlyph {
     pub charpos: u32,
 }
 
+/// The Lisp string behind one string source of a row's margins.
+///
+/// The row's own glyphs say where the margin shows the string and which
+/// character each of them is, as GNU's `marginal_area_string`
+/// (src/dispnew.c) reads them. This adds the object, so nothing has to follow
+/// a margin glyph that moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentedMarginString {
+    pub row: i64,
+    pub source: neomacs_display_protocol::glyph_matrix::GlyphStringSourceId,
+    pub string_index: u32,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PresentedWindowDisplayStringsInner {
     pub(crate) strings: Box<[neovm_value::tagged::transport::SharedRoot]>,
     pub(crate) glyphs: Box<[PresentedDisplayStringGlyph]>,
+    /// Sorted by row and source.
+    pub(crate) margins: Box<[PresentedMarginString]>,
 }
 
 /// Immutable rooted `'display` string objects and sparse glyph-to-string
@@ -2644,14 +2717,6 @@ impl FringePlacement {
             Self::InsideMargins
         }
     }
-}
-
-/// Immutable process policy, safely published by OnceLock. Independent
-/// mutators share only this numeric enum; there is no Lisp state or TLS cache.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PosnObjectExtentMode {
-    Off,
-    On,
 }
 
 // --- E5-FM-3a tty posn records (stage-4 W2/E5) ---
@@ -4182,6 +4247,17 @@ impl SnapshotContentKind {
     }
 }
 
+/// The cells of a window's margins that show no string.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarginBlanks {
+    /// They have no glyph.
+    #[default]
+    Empty,
+    /// The rows are filled to the end of the margin in the `margin` face (GNU
+    /// `extend_face_to_end_of_line`, src/xdisp.c).
+    Filled,
+}
+
 /// Last authoritative redisplay geometry for a live leaf window.
 #[derive(Clone, Debug)]
 pub struct WindowDisplaySnapshot {
@@ -4193,6 +4269,8 @@ pub struct WindowDisplaySnapshot {
     pub cell_origin: CellOrigin,
     /// Immutable regions produced by the same completed redisplay.
     pub regions: PresentedWindowRegions,
+    /// What the cells of the margins that no glyph covers are.
+    pub margin_blanks: MarginBlanks,
     /// Whether redisplay materialized the window body and chrome in this snapshot.
     pub regions_materialized: bool,
     /// Body-local row mapping published by the producer, independent of chrome
@@ -4293,12 +4371,6 @@ pub struct WindowDisplaySnapshot {
     /// window-system window, what a coordinate means. `None` for a
     /// measurement that drew nothing.
     pub shown_rows: Option<ShownRows>,
-    /// Test-only numeric policy captured by the snapshot's exclusive producer.
-    /// Published snapshots retain immutable copies; independent mutators share
-    /// no selector, Lisp value, or TLS state. Absent from shipping layouts.
-    #[cfg(any(test, feature = "redisplay-test-policy"))]
-    #[doc(hidden)]
-    pub test_posn_object_extent_mode: Option<PosnObjectExtentMode>,
     /// Exact end record produced by the same row walk as this snapshot.
     pub window_end_record: Option<WindowEndRecord>,
 }
@@ -5336,11 +5408,6 @@ pub struct Frame {
     pub tty_posn_pool: Option<Arc<TtyPosnCurrentOwner>>,
     /// GNU preserves pool-backed topology only when the accepted tree has no margins.
     pub tty_posn_pool_can_repartition: bool,
-    /// Test-only numeric policy owned by this Frame's exclusive mutator.
-    /// Independent contexts and frames never share mutable selectors; readers
-    /// borrow immutable state. No Lisp values, TLS, or shipping fields exist.
-    #[cfg(any(test, feature = "redisplay-test-policy"))]
-    pub(crate) test_posn_object_extent_mode: Option<PosnObjectExtentMode>,
     /// Last recorded redisplay state for GNU window change hooks.
     pub window_hook_record: FrameWindowHookRecord,
     /// GNU `frame-window-state-change` flag.
@@ -5841,46 +5908,67 @@ impl PresentedWindowDisplayStrings {
     /// canonical across full, worker, and incremental paths.
     pub fn new(
         strings: Vec<neovm_value::tagged::transport::SharedRoot>,
-        mut glyphs: Vec<PresentedDisplayStringGlyph>,
+        glyphs: Vec<PresentedDisplayStringGlyph>,
     ) -> Self {
-        if strings.is_empty() || glyphs.is_empty() {
+        Self::with_margins(strings, glyphs, Vec::new())
+    }
+
+    /// [`Self::new`], with the strings that the margins show.
+    pub fn with_margins(
+        strings: Vec<neovm_value::tagged::transport::SharedRoot>,
+        mut glyphs: Vec<PresentedDisplayStringGlyph>,
+        mut margins: Vec<PresentedMarginString>,
+    ) -> Self {
+        if strings.is_empty() || (glyphs.is_empty() && margins.is_empty()) {
             return Self::default();
         }
         glyphs.sort_by_key(|glyph| (glyph.row, glyph.x, glyph.col, glyph.buffer_pos));
+        margins.sort_by_key(|margin| (margin.row, margin.source.index()));
+        // A row that was taken back to a checkpoint numbers its sources again
+        // from there, so the last string of a source is the one shown.
+        margins.dedup_by(|later, kept| {
+            let same = (later.row, later.source) == (kept.row, kept.source);
+            if same {
+                *kept = *later;
+            }
+            same
+        });
         let mut remap = vec![u32::MAX; strings.len()];
         let mut compact_strings: Vec<neovm_value::tagged::transport::SharedRoot> = Vec::new();
-        glyphs.retain_mut(|glyph| {
-            let old = glyph.string_index as usize;
-            if old >= strings.len() {
-                return false;
-            }
-            let mapped = if remap[old] == u32::MAX {
-                let candidate = &strings[old];
+        let mut compacted = |old: u32| -> Option<u32> {
+            let old = old as usize;
+            let candidate = strings.get(old)?;
+            if remap[old] == u32::MAX {
                 let existing = compact_strings
                     .iter()
                     .position(|root| root.is_same_object(candidate));
-                let next = match existing {
+                remap[old] = match existing {
                     Some(idx) => idx as u32,
                     None => {
-                        let idx = compact_strings.len() as u32;
                         compact_strings.push(candidate.clone());
-                        idx
+                        (compact_strings.len() - 1) as u32
                     }
                 };
-                remap[old] = next;
-                next
-            } else {
-                remap[old]
-            };
-            glyph.string_index = mapped;
-            true
+            }
+            Some(remap[old])
+        };
+        glyphs.retain_mut(|glyph| {
+            compacted(glyph.string_index)
+                .map(|index| glyph.string_index = index)
+                .is_some()
         });
-        if glyphs.is_empty() || compact_strings.is_empty() {
+        margins.retain_mut(|margin| {
+            compacted(margin.string_index)
+                .map(|index| margin.string_index = index)
+                .is_some()
+        });
+        if compact_strings.is_empty() {
             return Self::default();
         }
         Self(Some(Arc::new(PresentedWindowDisplayStringsInner {
             strings: compact_strings.into_boxed_slice(),
             glyphs: glyphs.into_boxed_slice(),
+            margins: margins.into_boxed_slice(),
         })))
     }
 
@@ -5922,6 +6010,29 @@ impl PresentedWindowDisplayStrings {
         self.0.as_deref().map_or(&[], |inner| &inner.glyphs)
     }
 
+    #[inline]
+    pub fn margins(&self) -> &[PresentedMarginString] {
+        self.0.as_deref().map_or(&[], |inner| &inner.margins)
+    }
+
+    /// The string that ROW's string source SOURCE is in a margin.
+    pub fn margin_string(
+        &self,
+        row: i64,
+        source: neomacs_display_protocol::glyph_matrix::GlyphStringSourceId,
+    ) -> Option<&neovm_value::tagged::transport::SharedRoot> {
+        let inner = self.0.as_deref()?;
+        let found = inner
+            .margins
+            .binary_search_by_key(&(row, source.index()), |margin| {
+                (margin.row, margin.source.index())
+            })
+            .ok()?;
+        inner
+            .strings
+            .get(usize::try_from(inner.margins[found].string_index).ok()?)
+    }
+
     /// Look up the `(SharedRoot, charpos)` pair for a resolved text-area
     /// display point coordinate.
     pub fn lookup(
@@ -5946,18 +6057,96 @@ impl PresentedWindowDisplayStrings {
 
     /// Retain and transform glyphs (for example across scroll row remapping or
     /// buffer-position shifts), automatically compacting unreferenced strings.
-    pub fn filter_map_glyphs(
+    ///
+    /// ROW says where a row went, or `None` when it is gone.
+    pub fn map_rows(&self, row: impl FnMut(i64) -> Option<i64>) -> Self {
+        self.map_rows_and_positions(row, |pos| pos)
+    }
+
+    /// [`Self::map_rows`] for rows whose buffer text moved too: POSITION says
+    /// where a buffer position went.
+    pub fn map_rows_and_positions(
         &self,
-        mut f: impl FnMut(PresentedDisplayStringGlyph) -> Option<PresentedDisplayStringGlyph>,
+        mut row: impl FnMut(i64) -> Option<i64>,
+        mut position: impl FnMut(LispCharPos1) -> LispCharPos1,
     ) -> Self {
         let Some(inner) = self.0.as_deref() else {
             return Self::default();
         };
-        let glyphs: Vec<_> = inner.glyphs.iter().copied().filter_map(&mut f).collect();
-        if glyphs.is_empty() {
+        let glyphs: Vec<_> = inner
+            .glyphs
+            .iter()
+            .filter_map(|glyph| {
+                Some(PresentedDisplayStringGlyph {
+                    row: row(glyph.row)?,
+                    buffer_pos: position(glyph.buffer_pos),
+                    ..*glyph
+                })
+            })
+            .collect();
+        let margins: Vec<_> = inner
+            .margins
+            .iter()
+            .filter_map(|margin| {
+                Some(PresentedMarginString {
+                    row: row(margin.row)?,
+                    ..*margin
+                })
+            })
+            .collect();
+        if glyphs.is_empty() && margins.is_empty() {
             return Self::default();
         }
-        Self::new(inner.strings.to_vec(), glyphs)
+        Self::with_margins(inner.strings.to_vec(), glyphs, margins)
+    }
+
+    /// The strings of rows taken from several collections: each part is a
+    /// collection, one of its rows, and the row that one becomes.
+    pub fn spliced(parts: &[(&Self, i64, i64)]) -> Self {
+        let mut strings: Vec<neovm_value::tagged::transport::SharedRoot> = Vec::new();
+        let mut glyphs = Vec::new();
+        let mut margins = Vec::new();
+        let mut bases: Vec<(*const PresentedWindowDisplayStringsInner, u32)> = Vec::new();
+        for &(source, from, to) in parts {
+            let Some(inner) = source.0.as_ref() else {
+                continue;
+            };
+            let key = Arc::as_ptr(inner);
+            let base = match bases.iter().find(|(seen, _)| *seen == key) {
+                Some(&(_, base)) => base,
+                None => {
+                    let Ok(base) = u32::try_from(strings.len()) else {
+                        continue;
+                    };
+                    strings.extend(inner.strings.iter().cloned());
+                    bases.push((key, base));
+                    base
+                }
+            };
+            let first = inner.glyphs.partition_point(|glyph| glyph.row < from);
+            glyphs.extend(
+                inner.glyphs[first..]
+                    .iter()
+                    .take_while(|glyph| glyph.row == from)
+                    .map(|glyph| PresentedDisplayStringGlyph {
+                        row: to,
+                        string_index: glyph.string_index.saturating_add(base),
+                        ..*glyph
+                    }),
+            );
+            let first = inner.margins.partition_point(|margin| margin.row < from);
+            margins.extend(
+                inner.margins[first..]
+                    .iter()
+                    .take_while(|margin| margin.row == from)
+                    .map(|margin| PresentedMarginString {
+                        row: to,
+                        string_index: margin.string_index.saturating_add(base),
+                        ..*margin
+                    }),
+            );
+        }
+        Self::with_margins(strings, glyphs, margins)
     }
 
     /// Combine two immutable collections (for example a reused prefix and a
@@ -5980,7 +6169,12 @@ impl PresentedWindowDisplayStrings {
                     glyph.string_index = glyph.string_index.saturating_add(base);
                     glyph
                 }));
-                Self::new(strings, glyphs)
+                let mut margins = left.margins.to_vec();
+                margins.extend(right.margins.iter().map(|margin| PresentedMarginString {
+                    string_index: margin.string_index.saturating_add(base),
+                    ..*margin
+                }));
+                Self::with_margins(strings, glyphs, margins)
             }
         }
     }
@@ -5993,6 +6187,7 @@ impl PartialEq for PresentedWindowDisplayStrings {
             (Some(left), Some(right)) => {
                 Arc::ptr_eq(left, right)
                     || (left.glyphs == right.glyphs
+                        && left.margins == right.margins
                         && left.strings.len() == right.strings.len()
                         && left.strings.iter().zip(&right.strings).all(|(a, b)| {
                             a.is_same_object(b)
@@ -6365,6 +6560,7 @@ impl WindowDisplaySnapshot {
             content_kind: SnapshotContentKind::GUI_ROW_GEOMETRY_ONLY,
             cell_origin: Default::default(),
             regions: Default::default(),
+            margin_blanks: MarginBlanks::Empty,
             regions_materialized: false,
             body_rows: Vec::new(),
             text_area_left_offset: 0,
@@ -6392,8 +6588,6 @@ impl WindowDisplaySnapshot {
             full_points_from_row: None,
             posn_matrix: None,
             shown_rows: None,
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode: None,
             window_end_record: None,
         }
     }
@@ -6414,6 +6608,7 @@ impl WindowDisplaySnapshot {
             content_kind,
             cell_origin,
             regions,
+            margin_blanks,
             regions_materialized,
             body_rows,
             text_area_left_offset,
@@ -6441,8 +6636,6 @@ impl WindowDisplaySnapshot {
             full_points_from_row: _,
             posn_matrix: _,
             shown_rows,
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode,
             window_end_record,
         } = self;
 
@@ -6506,12 +6699,11 @@ impl WindowDisplaySnapshot {
                     }
                     None => None,
                 };
-                let next_display_strings = display_strings.filter_map_glyphs(|mut glyph| {
-                    if !plan.row_range.contains(&glyph.row) {
-                        return None;
-                    }
-                    glyph.row = glyph.row.checked_add(plan.row_delta)?;
-                    Some(glyph)
+                let next_display_strings = display_strings.map_rows(|row| {
+                    plan.row_range
+                        .contains(&row)
+                        .then(|| row.checked_add(plan.row_delta))
+                        .flatten()
                 });
                 (next_points, next_point_rows, next_display_strings)
             } else {
@@ -6585,6 +6777,7 @@ impl WindowDisplaySnapshot {
             content_kind: *content_kind,
             cell_origin: *cell_origin,
             regions: *regions,
+            margin_blanks: *margin_blanks,
             regions_materialized: *regions_materialized,
             body_rows: translated_body_rows,
             text_area_left_offset: *text_area_left_offset,
@@ -6614,8 +6807,6 @@ impl WindowDisplaySnapshot {
             shown_rows: shown_rows
                 .as_ref()
                 .and_then(|shown| shown.translated(plan.row_delta)),
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode: *test_posn_object_extent_mode,
             window_end_record: next_window_end_record,
         })
     }
@@ -7035,11 +7226,7 @@ impl WindowDisplaySnapshot {
             return Some(point);
         }
         Some(DisplayPointSnapshot {
-            role: if self.posn_object_extent_mode().enabled() {
-                DisplayPointRole::SyntheticBoundary
-            } else {
-                DisplayPointRole::Glyph
-            },
+            role: DisplayPointRole::SyntheticBoundary,
             buffer_pos: end,
             x: row.end_x,
             y: row.y,
@@ -7133,11 +7320,7 @@ impl WindowDisplaySnapshot {
         let Some(p0) = row_points.next() else {
             return fallback_row.and_then(|row| {
                 row.start_buffer_pos.map(|buffer_pos| DisplayPointSnapshot {
-                    role: if self.posn_object_extent_mode().enabled() {
-                        DisplayPointRole::SyntheticBoundary
-                    } else {
-                        DisplayPointRole::Glyph
-                    },
+                    role: DisplayPointRole::SyntheticBoundary,
                     buffer_pos,
                     x: row.start_x,
                     y: row.y,
@@ -7236,14 +7419,38 @@ impl WindowDisplaySnapshot {
         line: WindowChromeLine,
         window_height: i64,
     ) -> Option<&DisplayRowSnapshot> {
-        let (top, bottom) = match line {
-            WindowChromeLine::TabLine => (0, self.tab_line_height.max(0)),
-            WindowChromeLine::HeaderLine => (
-                self.tab_line_height.max(0),
-                self.tab_line_height.max(0) + self.header_line_height.max(0),
-            ),
-            WindowChromeLine::ModeLine => {
-                (window_height - self.mode_line_height.max(0), window_height)
+        let region_band = |rect: Option<neomacs_display_protocol::Rect>| {
+            rect.map(|rect| {
+                let top = (rect.y - self.regions.outer.y).round() as i64;
+                (top, top + rect.height.round() as i64)
+            })
+        };
+        let (top, bottom) = if self.regions_materialized {
+            let from_region = match line {
+                WindowChromeLine::TabLine => region_band(self.regions.tab_line),
+                WindowChromeLine::HeaderLine => region_band(self.regions.header_line),
+                WindowChromeLine::ModeLine => region_band(self.regions.mode_line),
+            };
+            from_region.unwrap_or_else(|| match line {
+                WindowChromeLine::TabLine => (0, self.tab_line_height.max(0)),
+                WindowChromeLine::HeaderLine => (
+                    self.tab_line_height.max(0),
+                    self.tab_line_height.max(0) + self.header_line_height.max(0),
+                ),
+                WindowChromeLine::ModeLine => {
+                    (window_height - self.mode_line_height.max(0), window_height)
+                }
+            })
+        } else {
+            match line {
+                WindowChromeLine::TabLine => (0, self.tab_line_height.max(0)),
+                WindowChromeLine::HeaderLine => (
+                    self.tab_line_height.max(0),
+                    self.tab_line_height.max(0) + self.header_line_height.max(0),
+                ),
+                WindowChromeLine::ModeLine => {
+                    (window_height - self.mode_line_height.max(0), window_height)
+                }
             }
         };
         if top >= bottom {
@@ -7293,6 +7500,7 @@ impl WindowDisplaySnapshot {
                 width: 0,
                 height: 0,
                 string: None,
+                image: None,
             };
         };
         let row_height = published.height.max(1);
@@ -7302,10 +7510,21 @@ impl WindowDisplaySnapshot {
         };
         // "Find the glyph under X" (src/dispnew.c:6465-6470), then "Add extra
         // (default width) columns if clicked after EOL" (src/dispnew.c:6496).
-        // The row's other glyphs are the fill after its strings, which has the
-        // default width.
+        // Prefer the actual laid-out chrome `GlyphRow` in `shown_rows` so
+        // variable-width faces, stretch spaces, and wide characters resolve
+        // from drawn glyphs rather than fixed-width column division.
         let string = self.chrome_string_at(line.area(), window_x);
-        let (col, dx, width, height) = if let Some(ChromeStringHit { glyph, .. }) = string {
+        let mut dy = window_y - published.y;
+        let mut image = None;
+        let (col, dx, width, height) = if let Some(shown) = self.shown_rows.as_ref()
+            && let Some(glyph_row) = shown.chrome_row(line.glyph_row_role())
+        {
+            let hit = shown.chrome_glyph_at(glyph_row, window_x, row_height);
+            let dx = hit.image.map_or(0, |image| image.dx);
+            dy += hit.image.map_or(0, |image| image.dy);
+            image = hit.image.map(|image| image.spec);
+            (hit.col, hit.dx + dx, hit.width, hit.height)
+        } else if let Some(ChromeStringHit { glyph, .. }) = string {
             (glyph.col, window_x - glyph.x, glyph.width, glyph_height)
         } else if window_x < published.end_x {
             let offset = (window_x - published.start_x).max(0);
@@ -7328,10 +7547,11 @@ impl WindowDisplaySnapshot {
             col,
             row,
             dx,
-            dy: window_y - published.y,
+            dy,
             width,
             height,
             string,
+            image,
         }
     }
 
@@ -7356,13 +7576,10 @@ impl WindowDisplaySnapshot {
 
 impl PartialEq for WindowDisplaySnapshot {
     fn eq(&self, other: &Self) -> bool {
-        #[cfg(any(test, feature = "redisplay-test-policy"))]
-        if self.posn_object_extent_mode() != other.posn_object_extent_mode() {
-            return false;
-        }
         self.window_id == other.window_id
             && self.cell_origin == other.cell_origin
             && self.regions == other.regions
+            && self.margin_blanks == other.margin_blanks
             && self.regions_materialized == other.regions_materialized
             && self.body_rows == other.body_rows
             && self.text_area_left_offset == other.text_area_left_offset
@@ -7399,6 +7616,7 @@ impl Default for WindowDisplaySnapshot {
             content_kind: SnapshotContentKind::FullPresentation,
             cell_origin: CellOrigin::default(),
             regions: PresentedWindowRegions::default(),
+            margin_blanks: MarginBlanks::Empty,
             regions_materialized: false,
             body_rows: Vec::new(),
             text_area_left_offset: 0,
@@ -7426,8 +7644,6 @@ impl Default for WindowDisplaySnapshot {
             full_points_from_row: None,
             posn_matrix: None,
             shown_rows: None,
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode: None,
             window_end_record: None,
         }
     }
@@ -8042,7 +8258,7 @@ pub enum WindowSnapshotRowAtY<'a> {
 ///
 /// There is no buffer position among these: GNU sets `textpos = -1` for the
 /// chrome branch (src/keyboard.c:5900) and the posn's `posn-point` is nil.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct ChromeLineHit<'a> {
     /// The index of the glyph under X, extended past the row's last glyph by
     /// whole columns.
@@ -8056,6 +8272,8 @@ pub struct ChromeLineHit<'a> {
     pub height: i64,
     /// GNU's return value: the string whose glyph is under X.
     pub string: Option<ChromeStringHit<'a>>,
+    /// The image under X, which `dx` and `dy` are relative to.
+    pub image: Option<&'a super::image_map::ImageSpecRoot>,
 }
 
 /// A string of a chrome line and the one of its glyphs that was hit.
@@ -8104,6 +8322,24 @@ impl ChromeLineUnits {
             } else {
                 ChromeGlyphHeight::Row
             },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn graphical(column_width: i64, line_height: i64) -> Self {
+        Self {
+            line_height,
+            column_width,
+            glyph_height: ChromeGlyphHeight::Row,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn terminal() -> Self {
+        Self {
+            line_height: 1,
+            column_width: 1,
+            glyph_height: ChromeGlyphHeight::None,
         }
     }
 }
@@ -8415,6 +8651,34 @@ impl WindowChromeLine {
             Self::TabLine => WindowPart::TabLine,
             Self::HeaderLine => WindowPart::HeaderLine,
             Self::ModeLine => WindowPart::ModeLine,
+        }
+    }
+
+    /// The chrome line that PART is.
+    pub const fn of_part(part: WindowPart) -> Option<Self> {
+        match part {
+            WindowPart::TabLine => Some(Self::TabLine),
+            WindowPart::HeaderLine => Some(Self::HeaderLine),
+            WindowPart::ModeLine => Some(Self::ModeLine),
+            WindowPart::Text
+            | WindowPart::VerticalBorder
+            | WindowPart::LeftFringe
+            | WindowPart::RightFringe
+            | WindowPart::LeftMargin
+            | WindowPart::RightMargin
+            | WindowPart::VerticalScrollBar
+            | WindowPart::HorizontalScrollBar
+            | WindowPart::RightDivider
+            | WindowPart::BottomDivider => None,
+        }
+    }
+
+    /// The [`GlyphRowRole`] of this chrome line inside [`ShownRows`].
+    pub const fn glyph_row_role(self) -> neomacs_display_protocol::frame_glyphs::GlyphRowRole {
+        match self {
+            Self::TabLine => neomacs_display_protocol::frame_glyphs::GlyphRowRole::TabLine,
+            Self::HeaderLine => neomacs_display_protocol::frame_glyphs::GlyphRowRole::HeaderLine,
+            Self::ModeLine => neomacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine,
         }
     }
 }
@@ -10819,8 +11083,6 @@ impl Frame {
             plan_answers: None,
             tty_posn_pool: None,
             tty_posn_pool_can_repartition: false,
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode: None,
             window_hook_record: FrameWindowHookRecord::default(),
             window_state_change: false,
             face_hash_table: Value::hash_table(HashTableTest::Eq),

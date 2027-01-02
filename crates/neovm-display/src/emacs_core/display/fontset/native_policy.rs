@@ -5,7 +5,7 @@
 
 use super::{
     DEFAULT_FONTSET_NAME, FontRepertory, FontSpecEntry, FontSpecEntryExt, FontsetData,
-    StoredFontSpec, fontset_name_spelling, registry,
+    FontsetRenderingSpec, StoredFontSpec, fontset_name_spelling, registry,
 };
 use crate::emacs_core::fontset::StoredFontSpecExt;
 use crate::face::{FontSlant, FontWeight, FontWidth};
@@ -64,26 +64,6 @@ pub enum FontsetCaptureError {
     MissingDefault,
     #[error("fontset selection authority has no initialized revision")]
     InvalidRevision,
-}
-
-/// Rendering fields only: encoding/repertory remain informational owner data.
-/// Spellings are owned before detachment; workers never resolve Lisp symbols.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FontsetRenderingSpec {
-    pub family: Option<Arc<str>>,
-    pub registry: Option<Arc<str>>,
-    pub lang: Option<Arc<str>>,
-    pub weight: Option<FontWeight>,
-    pub slant: Option<FontSlant>,
-    pub width: Option<FontWidth>,
-    /// GNU `:otf` requirement; a detached worker must reject fonts that fail it.
-    pub otf: Option<super::StoredOtfSpec>,
-    /// GNU `:script` requirement with its `script-representative-chars` entry
-    /// (`src/ftfont.c:785-799`, `:889-899`).
-    pub script: Option<super::StoredFontScript>,
-    /// GNU `:size` carried to the detached opener. Integer pixels and point
-    /// sizes stay distinct until the resolver applies `font_pixel_size`.
-    pub size: Option<super::StoredFontSize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +135,7 @@ impl StoredFontsetEntry {
         &self.0.original
     }
 
-    fn rendering(&self) -> &FontsetRenderingEntry {
+    pub(super) fn rendering(&self) -> &FontsetRenderingEntry {
         &self.0.rendering
     }
 

@@ -137,9 +137,9 @@ extern "C" fn finish_at_exit() {
     if let Some(failure) = streams.output_failure {
         let program = std::env::args_os().next().unwrap_or_else(|| "emacs".into());
         let mut line = program.as_encoded_bytes().to_vec();
-        line.extend_from_slice(
-            format!(": Write error to standard output: {}\n", failure.message()).as_bytes(),
-        );
+        line.extend_from_slice(b": Write error to standard output: ");
+        line.extend_from_slice(failure.message().as_bytes());
+        line.push(b'\n');
         let _ = std::io::stderr().write_all(&line);
     }
     if streams.output_failure.is_some() || streams.error_failed {

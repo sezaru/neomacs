@@ -334,6 +334,7 @@ pub enum FrameGlyph {
 
     /// Video glyph (inline in buffer)
     Video {
+        fit_window: bool,
         window_id: DisplayWindowId,
         row_role: GlyphRowRole,
         clip_rect: Option<Rect>,
@@ -1490,6 +1491,8 @@ pub struct FrameGlyphBuffer {
     pub scroll_input_policy: crate::ScrollInputPolicy,
     pub ns_settings: crate::NsSettings,
     pub ns_settings_revision: crate::NsSettingsRevision,
+    /// Published with the same revision as `ns_settings`.
+    pub webview_key_policy: crate::WebViewKeyPolicy,
     /// Shared immutable off-screen text for compositor scrolling.
     pub scroll_surfaces: Vec<std::sync::Arc<crate::scroll_coverage::ScrollSurface>>,
     /// Coverage epochs this frame's publisher re-asserts without re-exporting
@@ -1938,6 +1941,7 @@ impl FrameGlyphBuffer {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
             ns_settings: crate::NsSettings::default(),
             ns_settings_revision: crate::NsSettingsRevision::UNORDERED,
+            webview_key_policy: crate::WebViewKeyPolicy::default(),
             scroll_surfaces: Vec::new(),
             scroll_coverage_renewals: Vec::new(),
             input_checkpoint: Vec::new(),
@@ -2450,6 +2454,7 @@ impl FrameGlyphBuffer {
     /// Add a video glyph
     pub fn add_video(&mut self, video_id: VideoId, x: f32, y: f32, width: f32, height: f32) {
         self.glyphs.push(FrameGlyph::Video {
+            fit_window: false,
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,

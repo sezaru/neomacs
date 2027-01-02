@@ -694,20 +694,25 @@ impl CollectionReads {
     /// world is no longer current, or either certificate has already been
     /// invalidated. `other` is consumed and its pooled storage is recycled.
     pub fn try_merge_verified(&mut self, other: CollectionReads) -> bool {
+        let merged = self.try_merge_verified_ref(&other);
+        drop(other);
+        merged
+    }
+
+    /// Borrowed counterpart of [`Self::try_merge_verified`]: merges a cached
+    /// certificate's dependencies into `self` without consuming `other`.
+    pub fn try_merge_verified_ref(&mut self, other: &CollectionReads) -> bool {
         if !self.owner.same_world(&other.owner) || !self.owner.is_current() {
             self.reads.invalidate();
-            drop(other);
             return false;
         }
-        let merged = self.reads.try_merge_verified(
+        self.reads.try_merge_verified(
             &other.reads,
             self.owner.store(),
             self.owner.category_watched_tick(),
             self.owner.text_prop_watched_tick(),
             super::gc::current_exposed_plist_mutation_epoch(),
-        );
-        drop(other);
-        merged
+        )
     }
 
     /// Actual full mutation-journal validations performed by this lease.
@@ -799,7 +804,7 @@ fn unchanged_in_range(
 /// The guard cannot move across threads; unwinding restores the prior scope.
 #[derive(Debug)]
 #[must_use = "dropping the guard ends this mutator's collection-read capture"]
-struct CollectionReadScope {
+pub struct CollectionReadScope {
     active: bool,
     depth: usize,
     paused_depth: usize,
@@ -810,7 +815,7 @@ struct CollectionReadScope {
 static_assertions::assert_not_impl_any!(CollectionReadScope: Send, Sync);
 
 impl CollectionReadScope {
-    fn begin() -> Self {
+    pub fn begin() -> Self {
         initialize();
         HISTORY_REQUIRED.store(true, Ordering::Relaxed);
         let owner = ObservationWorld::current();
@@ -890,11 +895,43 @@ impl CollectionReadScope {
         result
     }
 
-    fn finish_capture(
-        &self,
-        capture: &mut Capture,
-        holder: CertificateHolder,
-    ) -> Option<CollectionReads> {
+    /// Validate this capture and merge its dependencies directly into `target`
+    /// without building an intermediate [`CollectionReads`] certificate.
+    pub fn finish_into(mut self, target: &mut CollectionReads) -> bool {
+        if !self.active {
+            // Unadmitted scopes happen only when `begin()` exceeded MAX_DEPTH.
+            CAPTURE_DEPTH_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+            target.reads.invalidate();
+            return false;
+        }
+        let capture = self.take();
+        let merged = self.validate_capture(&capture).is_some_and(|_| {
+            if !self.owner.same_world(&target.owner) || !self.owner.is_current() {
+                target.reads.invalidate();
+                return false;
+            }
+            target.reads.try_merge_capture(
+                &capture.reads,
+                capture.category_watched_tick,
+                capture
+                    .text_prop_watched_tick
+                    .map(|_| self.owner.text_prop_watched_tick()),
+                &capture.spines,
+                capture.exposed_plist_epoch,
+                self.owner.store(),
+                self.owner.category_watched_tick(),
+                self.owner.text_prop_watched_tick(),
+                super::gc::current_exposed_plist_mutation_epoch(),
+            )
+        });
+        if !merged {
+            target.reads.invalidate();
+        }
+        self.recycle(capture);
+        merged
+    }
+
+    fn validate_capture(&self, capture: &Capture) -> Option<LispCollectionRevision> {
         // Guards always retire in their own State, even when a callback
         // activates a different World. A certificate is meaningful only in
         // the World in which its captured projections were made.
@@ -954,6 +991,15 @@ impl CollectionReadScope {
             tracing::trace!(target: "neovm_core::collection_reads", reads = capture.reads.len(), writes = count, "capture changed during observation");
             return None;
         }
+        Some(now)
+    }
+
+    fn finish_capture(
+        &self,
+        capture: &mut Capture,
+        holder: CertificateHolder,
+    ) -> Option<CollectionReads> {
+        let now = self.validate_capture(capture)?;
         let reads = self.owner.with_state(|state| {
             state.borrow_mut().certificate_pool.acquire(
                 &capture.reads,

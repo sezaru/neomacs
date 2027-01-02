@@ -61,7 +61,7 @@ impl BufferSourceItemRenderOutcome {
 #[derive(Clone, Copy)]
 pub(crate) struct BufferSourceItemRenderRequest<'a> {
     layout_resolution_context: BufferSourceItemLayoutResolutionContext<'a>,
-    loop_context: BufferSourceLoopRequestContext,
+    loop_context: &'a BufferSourceLoopRequestContext,
     text: &'a [u8],
     append_surface: &'a DisplayRowAppendSurface,
     active_face_state: &'a DisplayRowActiveFaceState,
@@ -76,7 +76,7 @@ const GLYPH_Y_OFFSET: f32 = 0.0;
 impl<'a> BufferSourceItemRenderRequest<'a> {
     pub(crate) fn from_loop_context(
         layout_resolution_context: BufferSourceItemLayoutResolutionContext<'a>,
-        loop_context: BufferSourceLoopRequestContext,
+        loop_context: &'a BufferSourceLoopRequestContext,
         text: &'a [u8],
         append_surface: &'a DisplayRowAppendSurface,
         active_face_state: &'a DisplayRowActiveFaceState,
@@ -97,7 +97,7 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
         source_item: DisplaySourceStepItem,
         source_walk: &mut BufferSourceWalk<'_, B>,
         buffer: &B,
-        row_prelude_context: Option<BufferSourceRowPreludeRequestContext>,
+        row_prelude_context: Option<&BufferSourceRowPreludeRequestContext>,
         state: BufferSourceLoopMutableState<'_, '_, '_, FS>,
     ) -> bool {
         let source_step_char = source_item.source_step_char();
@@ -162,7 +162,7 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
         source_item: DisplaySourceStepItem,
         source_walk: &mut BufferSourceWalk<'_, B>,
         buffer: &B,
-        row_prelude_context: Option<BufferSourceRowPreludeRequestContext>,
+        row_prelude_context: Option<&BufferSourceRowPreludeRequestContext>,
         state: BufferSourceLoopMutableState<'_, '_, '_, FS>,
     ) -> BufferSourceItemRenderOutcome {
         self.render_prepared_source_item_and_apply(
@@ -246,7 +246,7 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
         mut source_item: DisplaySourceStepItem,
         source_walk: &mut BufferSourceWalk<'_, B>,
         buffer: &B,
-        row_prelude_context: Option<BufferSourceRowPreludeRequestContext>,
+        row_prelude_context: Option<&BufferSourceRowPreludeRequestContext>,
         state: BufferSourceLoopMutableState<'_, '_, '_, FS>,
     ) -> BufferSourceItemRenderOutcome {
         let BufferSourceLoopMutableState {
@@ -296,10 +296,14 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
                 active_face_state.resolved_face(),
             );
         }
-        let resolved_item_face = source_walk
-            .resolved_source_face(item_face_id)
-            .cloned()
-            .map(|face| (item_face_id, face));
+        let resolved_item_face = (item_face_id != active_face_state.face_id())
+            .then(|| {
+                source_walk
+                    .resolved_source_face(item_face_id)
+                    .cloned()
+                    .map(|face| (item_face_id, face))
+            })
+            .flatten();
         let row_extend_fill = resolved_item_face
             .as_ref()
             .and_then(|(face_id, face)| {
@@ -351,7 +355,7 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
             // src/xdisp.c:10422-10451) and reports where it stopped, instead
             // of the run being measured whole — a scratch clone of the
             // growing row plus a full render — before being rendered again.
-            let source_end_charpos = source_item.source_end_charpos();
+            let source_start_charpos = source_item.source_step_char().start_charpos();
             let outcome = text_run_request.render_and_apply(
                 source_item,
                 &active_face_state,
@@ -366,17 +370,23 @@ impl<'a> BufferSourceItemRenderRequest<'a> {
             match outcome {
                 BufferSourceItemRenderOutcome::RenderedToRowEdge { resume_charpos } => {
                     // Consume only the fitting prefix: the producer is
-                    // reseated at the first unfitting character, so the next
-                    // element is produced from there.
+                    // reseated at the first unfitting character. Drop to
+                    // character granularity for THAT single character so the
+                    // next iteration runs its overflow decision directly
+                    // instead of re-scanning and discarding a whole remainder
+                    // run; the hint expires immediately at `resume_charpos + 1`
+                    // (and wrap rewinds clear it as well), so continuation rows
+                    // immediately resume whole-run batching.
                     source_walk.consume_prefix_to(resume_charpos);
+                    source_walk.request_char_granularity_until(resume_charpos.saturating_add(1));
                 }
                 BufferSourceItemRenderOutcome::RunRefusedAtRowEdge => {
                     // The full row refused the run's first glyph. Stop
-                    // batching so the next element IS that character and its
-                    // own overflow decision ends the row.
-                    if let Some(end_charpos) = source_end_charpos {
-                        source_walk.request_char_granularity_until(end_charpos);
-                    }
+                    // batching for THAT single character so the next element IS
+                    // that character and its own overflow decision ends the
+                    // row, without poisoning the rest of the run on later rows.
+                    source_walk
+                        .request_char_granularity_until(source_start_charpos.saturating_add(1));
                 }
                 _ => {}
             }

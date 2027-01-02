@@ -21,6 +21,7 @@ use crate::emacs_core::edit_host::{EditHost, EditVariableRead};
 use crate::emacs_core::line_start_reach::LineStartReach;
 use crate::emacs_core::textprop::CharPropertyNames;
 use crate::emacs_core::word_wrap::{WordWrapDirection, WordWrapOpportunity, WordWrapPolicy};
+use neovm_value::emacs_char::EmacsChar;
 use neovm_value::error::LispCondition;
 use neovm_value::error::{EvalResult, Flow, signal};
 use neovm_value::error::{expect_args, expect_args_range, expect_fixnum};
@@ -1189,7 +1190,7 @@ impl<H: EditHost> ScreenLineScanPolicy<H> for WordWrapScan {
             .0
             .buffers
             .get(buffer_id)
-            .and_then(|buf| buf.char_code_after_emacs_byte_pos(scan))
+            .and_then(|buf| buf.char_after_emacs_byte_pos(scan).map(EmacsChar::code))
         {
             state.point.observe(
                 scan,
@@ -1439,9 +1440,7 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                                 .0
                                 .buffers
                                 .get(buffer_id)
-                                .is_some_and(|buf| {
-                                    buf.char_code_after_emacs_byte_pos(scan) == Some(b'\n' as u32)
-                                })
+                                .is_some_and(|buf| buf.is_at_newline(scan))
                             {
                                 continue;
                             }
@@ -1530,13 +1529,15 @@ fn next_screen_line_scan<H: EditHost, P: ScreenLineScanPolicy<H>>(
                 .0
                 .buffers
                 .get(buffer_id)
-                .is_some_and(|buf| match buf.char_code_after_emacs_byte_pos(scan) {
-                    Some(code) if code == b'\n' as u32 => true,
-                    Some(code) if code == b'\r' as u32 => {
-                        headers.selective == SelectiveDisplayMode::HideAfterCarriageReturn
-                    }
-                    _ => false,
-                })
+                .is_some_and(
+                    |buf| match buf.char_after_emacs_byte_pos(scan).map(EmacsChar::code) {
+                        Some(code) if code == b'\n' as u32 => true,
+                        Some(code) if code == b'\r' as u32 => {
+                            headers.selective == SelectiveDisplayMode::HideAfterCarriageReturn
+                        }
+                        _ => false,
+                    },
+                )
             {
                 continue;
             }
@@ -3246,7 +3247,7 @@ fn decode_display_character(
     byte: EmacsBytePos,
     column: DisplayColumn,
 ) -> Option<DisplayAdvance> {
-    let code = buf.char_code_after_emacs_byte_pos(byte)?;
+    let code = buf.char_after_emacs_byte_pos(byte).map(EmacsChar::code)?;
     let char_len = buf
         .char_after_emacs_byte_len(byte)
         .map(|len| len.max(EmacsByteLen::new(1)))
@@ -3604,7 +3605,7 @@ fn display_run_in_state<'a, Vars: EditVariableRead<'a>>(
             .is_some_and(|v| !v.is_nil())
     {
         let scan_pos = EmacsBytePos::new(byte);
-        if let Some(code) = buf.char_code_after_emacs_byte_pos(scan_pos) {
+        if let Some(code) = buf.char_after_emacs_byte_pos(scan_pos).map(EmacsChar::code) {
             let char_w = buffer_char_display_width(buf, scan_pos, code);
             width = width.saturating_mul(char_w);
         }
@@ -4420,7 +4421,9 @@ fn past_combining_marks<H: EditHost>(
     let mark_at = |host: &mut H, scan: usize| {
         let buf = host.edit_and_vars().0.buffers.get(buffer_id)?;
         let position = EmacsBytePos::new(scan);
-        let code = buf.char_code_after_emacs_byte_pos(position)?;
+        let code = buf
+            .char_after_emacs_byte_pos(position)
+            .map(EmacsChar::code)?;
         let length = buf.char_after_emacs_byte_len(position)?;
         (scan < end && code >= 0x300).then_some((code, length))
     };
@@ -4810,7 +4813,7 @@ fn scan_for_column<H: EditHost>(
                 }
             } else {
                 let scan_pos = EmacsBytePos::new(scan);
-                match buf.char_code_after_emacs_byte_pos(scan_pos) {
+                match buf.char_after_emacs_byte_pos(scan_pos).map(EmacsChar::code) {
                     None => ColumnScanStep::EndOfBuffer,
                     Some(code) => {
                         let char_len = buf
@@ -6253,7 +6256,10 @@ fn scan_compute_motion_with_host<H: EditHost>(
             continue;
         }
 
-        let Some(code) = buf.char_code_after_emacs_byte_pos(state.pos) else {
+        let Some(code) = buf
+            .char_after_emacs_byte_pos(state.pos)
+            .map(EmacsChar::code)
+        else {
             break;
         };
         let len = buf

@@ -1,4 +1,5 @@
-//! Native regression for #950, run through the public presentation API.
+//! Native WKWebView regressions: the presentation geometry of #950, and what
+//! the view does when a page asks the application for something.
 //!
 //! AppKit requires its event loop and WKWebView on the process main thread.
 //! This executable implements the small libtest list/run protocol nextest uses
@@ -359,34 +360,390 @@ mod probe {
         }
     }
 }
+/// Load a page, run a script in it and wait for the event it should cause.
+///
+/// A WKWebView loads and runs scripts without a window, so none is opened.
+#[cfg(target_os = "macos")]
+mod page {
+    use neomacs_atomic_publish::non_publishing::StageDir;
+    use neomacs_test_env::{RelativeTestPath, TestScratchDir};
+    use neomacs_webview::*;
+    use objc2::{
+        ClassType,
+        rc::Retained,
+        runtime::{Imp, Sel},
+        sel,
+    };
+    use objc2_app_kit::{NSModalResponse, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    use std::time::{Duration, Instant};
+    use winit::{
+        application::ApplicationHandler,
+        event::WindowEvent,
+        event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+        window::WindowId,
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(20);
+    const VIEW: WebViewId = WebViewId::new(1);
+
+    struct Case {
+        script: &'static str,
+        expected: fn(&WebViewEvent) -> bool,
+        expected_script_result: Option<fn(&Result<WebValue, ScriptError>) -> bool>,
+    }
+
+    enum Stage {
+        Loading,
+        Waiting {
+            event_matched: bool,
+            script_matched: bool,
+        },
+        Done,
+    }
+
+    struct App {
+        case: Case,
+        system: WebViewSystem,
+        stage: Stage,
+        started: Instant,
+    }
+
+    impl ApplicationHandler for App {
+        fn can_create_surfaces(&mut self, _: &dyn ActiveEventLoop) {}
+
+        fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+
+        fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+            self.system.service();
+            for event in self.system.drain_events() {
+                println!("{event:?}");
+                match self.stage {
+                    Stage::Loading if matches!(event, WebViewEvent::LoadFinished { .. }) => {
+                        self.system
+                            .command(WebViewCommand::EvaluateScript(ScriptRequest {
+                                request: ScriptRequestId::new(1),
+                                view: VIEW,
+                                source: self.case.script.into(),
+                                world: ScriptWorld::Page,
+                            }))
+                            .unwrap();
+                        self.stage = Stage::Waiting {
+                            event_matched: false,
+                            script_matched: self.case.expected_script_result.is_none(),
+                        };
+                    }
+                    Stage::Waiting {
+                        ref mut event_matched,
+                        ref mut script_matched,
+                    } => {
+                        if let (
+                            Some(check_result),
+                            WebViewEvent::ScriptFinished {
+                                request, result, ..
+                            },
+                        ) = (self.case.expected_script_result, &event)
+                            && *request == ScriptRequestId::new(1)
+                        {
+                            if !check_result(result) {
+                                eprintln!("unexpected script result: {result:?}");
+                                std::process::exit(1);
+                            }
+                            *script_matched = true;
+                        }
+                        if (self.case.expected)(&event) {
+                            *event_matched = true;
+                        }
+                        if *event_matched && *script_matched {
+                            self.stage = Stage::Done;
+                            event_loop.exit();
+                        }
+                    }
+                    Stage::Loading | Stage::Done => {}
+                }
+            }
+            if !matches!(self.stage, Stage::Done) && self.started.elapsed() > TIMEOUT {
+                // A panic cannot unwind through AppKit's callback.
+                eprintln!("the expected event did not arrive in {TIMEOUT:?}");
+                std::process::exit(1);
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(16),
+            ));
+        }
+    }
+
+    fn run(files: &[(&str, &str)], case: Case) {
+        let site = TestScratchDir::new("neomacs-webview-page").unwrap();
+        let stage = StageDir::at(site.path()).unwrap();
+        for (name, contents) in files {
+            let name = RelativeTestPath::new(name).unwrap();
+            stage.write(&name, contents.as_bytes()).unwrap();
+        }
+        let event_loop = EventLoop::new().unwrap();
+        let mut system =
+            WebViewSystem::new(WebViewSystemConfig::default(), WebViewWake::noop()).unwrap();
+        system
+            .command(WebViewCommand::Create(WebViewCreate {
+                id: VIEW,
+                storage: StoragePartition::Ephemeral(WebProfileId::new(1)),
+                relationship: BrowsingRelationship::Independent,
+                initial_size: WebContentSize::new(200, 100).unwrap(),
+                policy: WebViewPolicy::default(),
+                initial_navigation: Some(NavigationTarget::File(site.path().join(files[0].0))),
+            }))
+            .unwrap();
+        event_loop
+            .run_app(Box::new(App {
+                case,
+                system,
+                stage: Stage::Loading,
+                started: Instant::now(),
+            }))
+            .unwrap();
+    }
+
+    /// Answer the file panel as a user would, without showing it: choose one
+    /// file, or two if the panel allows that, or cancel.
+    fn answer_file_panel(run_modal: extern "C-unwind" fn(&NSOpenPanel, Sel) -> NSModalResponse) {
+        extern "C-unwind" fn urls(panel: &NSOpenPanel, _: Sel) -> *mut NSArray<NSURL> {
+            let count = if panel.allowsMultipleSelection() {
+                2
+            } else {
+                1
+            };
+            let urls: Vec<_> = ["/neomacs-test/one.txt", "/neomacs-test/two.txt"][..count]
+                .iter()
+                .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)))
+                .collect();
+            Retained::autorelease_return(NSArray::from_retained_slice(&urls))
+        }
+        let replace = |selector, imp| {
+            let method = NSOpenPanel::class().instance_method(selector).unwrap();
+            // SAFETY: each replacement has the method's own signature, and
+            // this process runs one test and then exits.
+            unsafe { method.set_implementation(imp) };
+        };
+        // SAFETY: the runtime stores an untyped pointer and calls it with the
+        // arguments of the method it replaces.
+        unsafe {
+            replace(
+                sel!(runModal),
+                std::mem::transmute::<
+                    extern "C-unwind" fn(&NSOpenPanel, Sel) -> NSModalResponse,
+                    Imp,
+                >(run_modal),
+            );
+            replace(
+                sel!(URLs),
+                std::mem::transmute::<
+                    extern "C-unwind" fn(&NSOpenPanel, Sel) -> *mut NSArray<NSURL>,
+                    Imp,
+                >(urls),
+            );
+        }
+    }
+
+    extern "C-unwind" fn choose(panel: &NSOpenPanel, _: Sel) -> NSModalResponse {
+        if panel.canChooseFiles() && !panel.canChooseDirectories() {
+            NSModalResponseOK
+        } else {
+            NSModalResponseCancel
+        }
+    }
+
+    /// GNU and WebKit both answer a cancelled panel with nil, so count the
+    /// panels: without one the page sees the same cancellation.
+    extern "C-unwind" fn cancel(_: &NSOpenPanel, _: Sel) -> NSModalResponse {
+        println!("file panel cancelled");
+        CANCELLED.store(true, std::sync::atomic::Ordering::Relaxed);
+        NSModalResponseCancel
+    }
+    static CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// A page whose title becomes the names of the files it was given.
+    const UPLOAD: (&str, &str) = (
+        "start.html",
+        "<!doctype html><meta charset=utf-8><title>start</title>
+         <input id=one type=file><input id=many type=file multiple>
+         <script>
+         for (const input of document.querySelectorAll('input')) {
+             input.onchange = () =>
+                 document.title = [...input.files].map(file => file.name).join(' ');
+             input.oncancel = () => document.title = 'cancelled';
+         }
+         </script>",
+    );
+
+    pub fn file_input_gets_the_file_chosen_in_the_panel() {
+        answer_file_panel(choose);
+        run(
+            &[UPLOAD],
+            Case {
+                script: "one.click()",
+                expected: |event| matches!(event, WebViewEvent::TitleChanged { title, .. } if title == "one.txt"),
+                expected_script_result: None,
+            },
+        );
+    }
+
+    pub fn multiple_file_input_gets_every_chosen_file() {
+        answer_file_panel(choose);
+        run(
+            &[UPLOAD],
+            Case {
+                script: "many.click()",
+                expected: |event| {
+                    matches!(event, WebViewEvent::TitleChanged { title, .. }
+                        if title == "one.txt two.txt")
+                },
+                expected_script_result: None,
+            },
+        );
+    }
+
+    pub fn cancelling_the_file_panel_cancels_the_file_input() {
+        answer_file_panel(cancel);
+        run(
+            &[UPLOAD],
+            Case {
+                script: "one.click()",
+                expected: |event| {
+                    matches!(event, WebViewEvent::TitleChanged { title, .. } if title == "cancelled")
+                        && CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
+                },
+                expected_script_result: None,
+            },
+        );
+    }
+
+    pub fn response_that_cannot_be_shown_is_reported_as_a_download() {
+        run(
+            &[
+                (
+                    "start.html",
+                    "<!doctype html><title>start</title><a href=data.neoprobe>data</a>",
+                ),
+                ("data.neoprobe", "data"),
+            ],
+            Case {
+                script: "document.querySelector('a').click()",
+                expected: |event| {
+                    matches!(
+                        event,
+                        WebViewEvent::DownloadRequested { uri, mime_type, file_name, .. }
+                            if uri.ends_with("/data.neoprobe")
+                                && mime_type == "application/octet-stream"
+                                && file_name == "data.neoprobe"
+                    )
+                },
+                expected_script_result: None,
+            },
+        );
+    }
+
+    fn titled_next(event: &WebViewEvent) -> bool {
+        matches!(event, WebViewEvent::TitleChanged { title, .. } if title == "next")
+    }
+
+    const NEXT: (&str, &str) = ("next.html", "<!doctype html><title>next</title>");
+
+    pub fn new_window_link_loads_in_the_same_view() {
+        run(
+            &[
+                (
+                    "start.html",
+                    "<!doctype html><title>start</title><a target=_blank href=next.html>next</a>",
+                ),
+                NEXT,
+            ],
+            Case {
+                script: "document.querySelector('a').click()",
+                expected: titled_next,
+                expected_script_result: None,
+            },
+        );
+    }
+
+    pub fn window_open_loads_in_the_same_view_and_returns_null() {
+        run(
+            &[("start.html", "<!doctype html><title>start</title>"), NEXT],
+            Case {
+                // Assert both that `window.open` returns `null` directly via
+                // `ScriptFinished` and that the requested page loads in this view.
+                script: "window.open('next.html') === null",
+                expected: titled_next,
+                expected_script_result: Some(|result| matches!(result, Ok(WebValue::Bool(true)))),
+            },
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+const TESTS: &[(&str, fn())] = &[
+    ("retina_presented_geometry", probe::run),
+    (
+        "new_window_link_loads_in_the_same_view",
+        page::new_window_link_loads_in_the_same_view,
+    ),
+    (
+        "window_open_loads_in_the_same_view_and_returns_null",
+        page::window_open_loads_in_the_same_view_and_returns_null,
+    ),
+    (
+        "file_input_gets_the_file_chosen_in_the_panel",
+        page::file_input_gets_the_file_chosen_in_the_panel,
+    ),
+    (
+        "multiple_file_input_gets_every_chosen_file",
+        page::multiple_file_input_gets_every_chosen_file,
+    ),
+    (
+        "cancelling_the_file_panel_cancels_the_file_input",
+        page::cancelling_the_file_panel_cancels_the_file_input,
+    ),
+    (
+        "response_that_cannot_be_shown_is_reported_as_a_download",
+        page::response_that_cannot_be_shown_is_reported_as_a_download,
+    ),
+];
+#[cfg(not(target_os = "macos"))]
+const TESTS: &[(&str, fn())] = &[];
+
 fn main() {
-    const TEST: &str = "retina_presented_geometry";
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test tool: its own arguments are text"
+    )]
     let mut args = std::env::args().skip(1);
     let mut list = false;
     let mut ignored = false;
+    let mut chosen = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--list" => list = true,
             "--ignored" => ignored = true,
-            "--exact" | "--nocapture" | "--include-ignored" | TEST => {}
+            "--exact" | "--nocapture" | "--include-ignored" => {}
             "--format" => assert_eq!(
                 args.next().as_deref(),
                 Some("terse"),
                 "unsupported test output format"
             ),
-            other => panic!("unsupported native test argument: {other}"),
+            other => match TESTS.iter().find(|(name, _)| *name == other) {
+                Some((_, test)) => chosen = Some(test),
+                None => panic!("unsupported native test argument: {other}"),
+            },
         }
     }
     if list {
-        #[cfg(target_os = "macos")]
         if !ignored {
-            println!("{TEST}: test");
+            for (name, _) in TESTS {
+                println!("{name}: test");
+            }
         }
         return;
     }
-    assert!(!ignored, "the native geometry test is not ignored");
-    #[cfg(target_os = "macos")]
-    probe::run();
-    #[cfg(not(target_os = "macos"))]
-    panic!("the native AppKit geometry runner requires macOS");
+    assert!(!ignored, "no native test is ignored");
+    // The process main thread can run one AppKit event loop.
+    chosen.expect("name one native macOS test")();
 }

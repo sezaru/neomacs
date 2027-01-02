@@ -819,6 +819,7 @@ where
             reserve_right_special_col,
         )
         .into_setup();
+        walk_setup.text_append_surface.body_bottom = Some(geometry.text_y + geometry.text_height);
         // GNU `start_display` (xdisp.c) finds out how much of the line is above
         // the window: the first row then continues it.
         if params.wrap_mode == crate::types::LineWrapMode::Wrap

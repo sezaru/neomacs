@@ -8,6 +8,7 @@ use neovm_value::emacs_char::EmacsChar;
 use neovm_value::error::LispCondition;
 use neovm_value::symbol::CanonicalAccess;
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::ops::Deref;
 
 use strum::{EnumString, IntoStaticStr};
@@ -512,33 +513,66 @@ impl std::ops::BitOrAssign for SyntaxFlags {
 // SyntaxEntry
 // ===========================================================================
 
+/// An optional [`EmacsChar`] in four bytes. `EmacsChar` has no spare value for
+/// `None` that the compiler knows of, and a [`SyntaxEntry`] is copied for every
+/// character of a scan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MatchingChar(Option<NonZeroU32>);
+
+impl MatchingChar {
+    /// The stored number is the code plus one; `EmacsChar::MAX` is far below
+    /// `u32::MAX`.
+    fn new(ch: Option<EmacsChar>) -> Self {
+        Self(ch.and_then(|ch| NonZeroU32::new(ch.code() + 1)))
+    }
+
+    fn get(self) -> Option<EmacsChar> {
+        self.0
+            .and_then(|stored| EmacsChar::from_code(stored.get() - 1))
+    }
+}
+
+impl std::fmt::Debug for MatchingChar {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(formatter)
+    }
+}
+
+static_assertions::const_assert_eq!(size_of::<SyntaxEntry>(), 8);
+
 /// A single entry in a syntax table: the class, an optional matching
 /// character (for parens/string delimiters), and comment/prefix flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) struct SyntaxEntry {
     pub class: SyntaxClass,
-    pub(crate) matching_char: Option<char>,
+    matching: MatchingChar,
     pub flags: SyntaxFlags,
 }
 
 impl SyntaxEntry {
+    /// The character that matches this one, for parentheses.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn matching_char(&self) -> Option<EmacsChar> {
+        self.matching.get()
+    }
+
     /// Create a simple entry with no matching char or flags.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn simple(class: SyntaxClass) -> Self {
         Self {
             class,
-            matching_char: None,
+            matching: MatchingChar::new(None),
             flags: SyntaxFlags::empty(),
         }
     }
 
     /// Create an entry with a matching character (for open/close parens).
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn with_match(class: SyntaxClass, matching: char) -> Self {
+    pub(crate) fn with_match(class: SyntaxClass, matching: impl Into<EmacsChar>) -> Self {
         Self {
             class,
-            matching_char: Some(matching),
+            matching: MatchingChar::new(Some(matching.into())),
             flags: SyntaxFlags::empty(),
         }
     }
@@ -552,10 +586,18 @@ impl SyntaxEntry {
 /// `". 12"`) into a `SyntaxEntry`.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn string_to_syntax(s: &str) -> Result<SyntaxEntry, String> {
-    let chars: Vec<char> = s.chars().collect();
-    let descriptor = chars.first().copied().unwrap_or('\0');
-    let class = SyntaxClass::from_char(descriptor)
-        .ok_or_else(|| format!("Invalid syntax description letter: {descriptor}"))?;
+    let chars: Vec<EmacsChar> = s.chars().map(EmacsChar::from).collect();
+    syntax_descriptor(&chars)
+}
+
+/// [`string_to_syntax`] for the characters of a Lisp string. The matching
+/// character may be a raw byte or lie above Unicode.
+fn syntax_descriptor(chars: &[EmacsChar]) -> Result<SyntaxEntry, String> {
+    let descriptor = chars.first().map_or(Some('\0'), |ch| ch.as_rust_char());
+    let class = descriptor.and_then(SyntaxClass::from_char).ok_or_else(|| {
+        let descriptor = descriptor.unwrap_or('\u{FFFD}');
+        format!("Invalid syntax description letter: {descriptor}")
+    })?;
 
     let matching_char = if chars.len() > 1 && chars[1] != ' ' {
         Some(chars[1])
@@ -566,7 +608,12 @@ pub(crate) fn string_to_syntax(s: &str) -> Result<SyntaxEntry, String> {
     let mut flags = SyntaxFlags::empty();
     // Flags start at position 2 (after class + matching char).
     let flag_start = if chars.len() > 1 { 2 } else { 1 };
-    for &ch in chars.get(flag_start..).unwrap_or(&[]) {
+    for ch in chars
+        .get(flag_start..)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|ch| ch.as_rust_char())
+    {
         match ch {
             '1' => flags |= SyntaxFlags::COMMENT_START_FIRST,
             '2' => flags |= SyntaxFlags::COMMENT_START_SECOND,
@@ -583,9 +630,35 @@ pub(crate) fn string_to_syntax(s: &str) -> Result<SyntaxEntry, String> {
 
     Ok(SyntaxEntry {
         class,
-        matching_char,
+        matching: MatchingChar::new(matching_char),
         flags,
     })
+}
+
+/// The entry a Lisp string describes, as GNU `Fstring_to_syntax` reads it.
+fn syntax_entry_from_descriptor(value: &Value) -> Result<SyntaxEntry, Flow> {
+    let string = value.as_lisp_string().ok_or_else(|| {
+        signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("stringp"), *value],
+        )
+    })?;
+    let bytes = string.as_bytes();
+    let chars: Vec<EmacsChar> = if string.is_multibyte() {
+        let mut pos = 0;
+        std::iter::from_fn(|| {
+            (pos < bytes.len())
+                .then(|| neovm_value::emacs_char::string_char_advance(bytes, &mut pos))
+        })
+        .collect()
+    } else {
+        bytes
+            .iter()
+            .copied()
+            .map(EmacsChar::from_unibyte_byte)
+            .collect()
+    };
+    syntax_descriptor(&chars).map_err(|msg| signal("error", vec![Value::string(&msg)]))
 }
 
 fn syntax_runtime_string(value: &Value) -> Result<String, Flow> {
@@ -623,14 +696,14 @@ enum LispSyntaxObjectReuse {
 fn materialize_syntax_entry(entry: &SyntaxEntry, object_reuse: LispSyntaxObjectReuse) -> Value {
     let code = entry.class.code() | ((entry.flags.bits() as i64) << 16);
     if object_reuse == LispSyntaxObjectReuse::CanonicalBare
-        && entry.matching_char.is_none()
+        && entry.matching_char().is_none()
         && (0..SYNTAX_CLASS_COUNT as i64).contains(&code)
         && let Some(cached) = syntax_code_object(code as usize)
     {
         return cached;
     }
-    let matching = match entry.matching_char {
-        Some(ch) => Value::fixnum(ch as i64),
+    let matching = match entry.matching_char() {
+        Some(ch) => Value::fixnum(ch.code().into()),
         None => Value::NIL,
     };
     Value::cons(Value::fixnum(code), matching)
@@ -842,8 +915,8 @@ impl SyntaxTable {
     /// the wrapper is nil-backed (handled by `syntax_entry_at_char`).
     #[inline(always)]
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn get_entry(&self, ch: char) -> Option<SyntaxEntry> {
-        self.get_entry_code(ch as u32)
+    pub(crate) fn get_entry(&self, ch: impl Into<EmacsChar>) -> Option<SyntaxEntry> {
+        self.get_entry_code(ch.into().code())
     }
 
     /// Return the syntax entry for an Emacs character code.  GNU Emacs
@@ -856,8 +929,8 @@ impl SyntaxTable {
     }
 
     /// Return the syntax class for `ch` — GNU `SYNTAX(c)`.
-    pub fn char_syntax(&self, ch: char) -> SyntaxClass {
-        self.char_syntax_code(ch as u32)
+    pub fn char_syntax(&self, ch: impl Into<EmacsChar>) -> SyntaxClass {
+        self.char_syntax_code(ch.into().code())
     }
 
     /// Return the syntax class for an Emacs character code — GNU
@@ -2077,8 +2150,7 @@ pub fn builtin_string_to_syntax(args: &[Value]) -> EvalResult {
             ],
         ));
     }
-    let s = syntax_runtime_string(&args[0])?;
-    let entry = string_to_syntax(&s).map_err(|msg| signal("error", vec![Value::string(&msg)]))?;
+    let entry = syntax_entry_from_descriptor(&args[0])?;
     if matches!(entry.class, SyntaxClass::InheritStd) {
         return Ok(Value::NIL);
     }
@@ -2266,8 +2338,8 @@ fn set_current_buffer_syntax_table_object_in_buffers(
 /// `buffer->syntax_table` — so from the reader's point of view a
 /// "never-set" slot always behaves like the standard.
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-pub(crate) fn syntax_entry_at_char(table: &Value, c: char) -> Option<SyntaxEntry> {
-    syntax_entry_at_char_code(table, c as u32)
+pub(crate) fn syntax_entry_at_char(table: &Value, c: impl Into<EmacsChar>) -> Option<SyntaxEntry> {
+    syntax_entry_at_char_code(table, c.into().code())
 }
 
 /// Number of syntax tables whose decoded flat ASCII classifiers a thread keeps
@@ -2457,7 +2529,9 @@ fn flat_ascii_syntax_entries(table: &SyntaxTable) -> ([SyntaxEntry; 128], Syntax
     let mut raw = [Value::NIL; 128];
     if effective.is_nil() || !super::chartable::ct_ascii_raw_values(&effective, &mut raw) {
         return (
-            std::array::from_fn(|cp| syntax_entry_from_table(table, cp as u8 as char)),
+            std::array::from_fn(|cp| {
+                syntax_entry_from_table(table, EmacsChar::from_char(cp as u8 as char))
+            }),
             SyntaxDescriptors(None),
         );
     }
@@ -2997,8 +3071,8 @@ fn discard_syntax_lookup_error(result: EvalResult) {
 /// `SyntaxTable::char_syntax` on the old compiled form: codepoints
 /// >= 0x80 default to Word; below 0x80 default to Whitespace.
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-pub(crate) fn syntax_class_at_char(table: &Value, c: char) -> SyntaxClass {
-    syntax_class_at_char_code(table, c as u32)
+pub(crate) fn syntax_class_at_char(table: &Value, c: impl Into<EmacsChar>) -> SyntaxClass {
+    syntax_class_at_char_code(table, c.into().code())
 }
 
 pub(crate) fn syntax_class_at_char_code(table: &Value, code: u32) -> SyntaxClass {
@@ -3026,30 +3100,31 @@ fn syntax_entry_from_chartable_entry(entry: &Value) -> Option<SyntaxEntry> {
             };
             let class = SyntaxClass::from_code(code)?;
             let matching_char = match pair_cdr.kind() {
-                ValueKind::Fixnum(n) => char::from_u32(n as u32),
-                ValueKind::Nil => None,
+                ValueKind::Fixnum(n) => u32::try_from(n).ok().and_then(EmacsChar::from_code),
                 _ => None,
             };
             Some(SyntaxEntry {
                 class,
-                matching_char,
+                matching: MatchingChar::new(matching_char),
                 flags: SyntaxFlags::new(((code >> 16) & 0xFF) as u8),
             })
         }
         ValueKind::Fixnum(code) => Some(SyntaxEntry {
             class: SyntaxClass::from_code(code)?,
-            matching_char: None,
+            matching: MatchingChar::new(None),
             flags: SyntaxFlags::new(((code >> 16) & 0xFF) as u8),
         }),
         _ => None,
     }
 }
 
-fn syntax_entry_from_syntax_property(prop: Value, ch: char) -> Option<SyntaxEntry> {
+fn syntax_entry_from_syntax_property(prop: Value, ch: EmacsChar) -> Option<SyntaxEntry> {
     if builtin_syntax_table_p(&[prop]).ok()?.is_truthy() {
-        let raw =
-            super::chartable::builtin_char_table_range(&[prop, Value::fixnum(ch as i64)], None)
-                .ok()?;
+        let raw = super::chartable::builtin_char_table_range(
+            &[prop, Value::fixnum(ch.code().into())],
+            None,
+        )
+        .ok()?;
         syntax_entry_from_chartable_entry(&raw)
     } else {
         syntax_entry_from_chartable_entry(&prop)
@@ -3317,11 +3392,11 @@ impl<'a> SyntaxPropByteRun<'a> {
 
     /// See [`SyntaxPropRange::ascii_entry`] — identical memo, byte-side.
     #[inline]
-    pub(crate) fn ascii_entry(&self, table: &SyntaxTable, ch: char) -> Option<SyntaxEntry> {
-        let cp = ch as u32;
-        if cp >= 128 {
+    pub(crate) fn ascii_entry(&self, table: &SyntaxTable, ch: EmacsChar) -> Option<SyntaxEntry> {
+        if !ch.is_ascii() {
             return None;
         }
+        let cp = ch.code();
         let id = table.chartable.bits();
         let (cached_id, cached) = self
             .ascii
@@ -3681,11 +3756,11 @@ impl<'a> StringSyntaxPropByteRun<'a> {
     }
 
     #[inline]
-    pub(crate) fn ascii_entry(&self, table: &SyntaxTable, ch: char) -> Option<SyntaxEntry> {
-        let cp = ch as u32;
-        if cp >= 128 {
+    pub(crate) fn ascii_entry(&self, table: &SyntaxTable, ch: EmacsChar) -> Option<SyntaxEntry> {
+        if !ch.is_ascii() {
             return None;
         }
+        let cp = ch.code();
         let id = table.chartable.bits();
         let (cached_id, cached) = self
             .ascii
@@ -3918,7 +3993,7 @@ impl<'a> StringSyntaxPropByteRun<'a> {
 /// string object too, so only the positional property comes from the string.
 pub(crate) fn regexp_syntax_class_at_string_byte(
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     byte_pos: usize,
     prop_cache: &StringSyntaxPropByteRun<'_>,
 ) -> SyntaxClass {
@@ -3943,7 +4018,7 @@ pub(crate) fn regexp_syntax_class_for_emacs_char_at_string_byte(
     prop_cache: &StringSyntaxPropByteRun<'_>,
     mode: neovm_value::tagged::SymbolMode,
 ) -> SyntaxClass {
-    if let Some(ch) = ch.as_rust_char() {
+    if ch.as_rust_char().is_some() {
         return regexp_syntax_class_at_string_byte_with_symbols(
             table, ch, byte_pos, prop_cache, mode,
         );
@@ -4429,11 +4504,11 @@ impl<'a> SyntaxPropRange<'a> {
     /// persistent flat ASCII classifier. Returns `None` for non-ASCII, which
     /// the caller resolves directly.
     #[inline]
-    fn ascii_entry(&self, table: &SyntaxTable, ch: char) -> Option<SyntaxEntry> {
-        let cp = ch as u32;
-        if cp >= 128 {
+    fn ascii_entry(&self, table: &SyntaxTable, ch: EmacsChar) -> Option<SyntaxEntry> {
+        if !ch.is_ascii() {
             return None;
         }
+        let cp = ch.code();
         let id = table.chartable.bits();
         let (cached_id, cached) = self
             .ascii
@@ -4544,7 +4619,7 @@ impl<'a> SyntaxPropRange<'a> {
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 #[inline(always)]
-fn syntax_entry_from_table(table: &SyntaxTable, ch: char) -> SyntaxEntry {
+fn syntax_entry_from_table(table: &SyntaxTable, ch: EmacsChar) -> SyntaxEntry {
     record_syntax_table_decode();
     table
         .get_entry(ch)
@@ -4561,14 +4636,14 @@ fn effective_syntax_entry_for_char_at_byte(
     prop_cache: &SyntaxPropByteRun<'_>,
 ) -> SyntaxEntry {
     let prop = prop_cache.syntax_table_prop_at_emacs_byte(buf, byte_pos);
-    let Some(ch) = ch.as_rust_char() else {
+    if ch.as_rust_char().is_none() {
         return syntax_entry_for_non_unicode_char(
             table,
             ch,
             prop,
             prop_cache.props().symbol_mode(),
         );
-    };
+    }
     if let Some(prop) = prop
         && let Some(entry) = syntax_entry_from_syntax_property_with_symbols(
             prop,
@@ -4597,11 +4672,11 @@ fn effective_syntax_entry_for_char_at_byte(
 pub(crate) fn regexp_syntax_class_at_emacs_byte(
     buf: &Buffer,
     table: &SyntaxTable,
-    ch: char,
+    ch: EmacsChar,
     byte_pos: EmacsBytePos,
     prop_cache: &SyntaxPropByteRun<'_>,
 ) -> SyntaxClass {
-    effective_syntax_entry_for_char_at_byte(buf, table, ch.into(), byte_pos, prop_cache).class
+    effective_syntax_entry_for_char_at_byte(buf, table, ch, byte_pos, prop_cache).class
 }
 
 /// Buffer-property syntax lookup retaining the full Emacs character domain.
@@ -4613,7 +4688,7 @@ pub(crate) fn regexp_syntax_class_for_emacs_char_at_buffer_byte(
     prop_cache: &SyntaxPropByteRun<'_>,
     mode: neovm_value::tagged::SymbolMode,
 ) -> SyntaxClass {
-    if let Some(ch) = ch.as_rust_char() {
+    if ch.as_rust_char().is_some() {
         return regexp_syntax_class_at_emacs_byte_with_symbols(
             buf, table, ch, byte_pos, prop_cache, mode,
         );
@@ -4677,7 +4752,7 @@ fn effective_syntax_entry_for_abs_char(
     prop_cache: &SyntaxPropRange<'_>,
 ) -> SyntaxEntry {
     let prop = prop_cache.syntax_table_prop_at_char(buf, abs_char);
-    let Some(ch) = ch.as_rust_char() else {
+    if ch.as_rust_char().is_none() {
         let mode = prop_cache.props().symbol_mode();
         return match &prop_cache.descriptors {
             Some(log) if prop.is_none() && mode == neovm_value::tagged::SymbolMode::Bare => {
@@ -4685,7 +4760,7 @@ fn effective_syntax_entry_for_abs_char(
             }
             _ => syntax_entry_for_non_unicode_char(table, ch, prop, mode),
         };
-    };
+    }
     if let Some(prop) = prop
         && let Some(entry) = syntax_entry_from_syntax_property_with_symbols(
             prop,
@@ -4704,7 +4779,7 @@ fn effective_syntax_entry_for_abs_char(
     if prop_cache.props().symbol_mode() == neovm_value::tagged::SymbolMode::Bare
         && let Some(log) = &prop_cache.descriptors
     {
-        return syntax_entry_from_table_logged(table, ch.into(), abs_char, log);
+        return syntax_entry_from_table_logged(table, ch, abs_char, log);
     }
     syntax_entry_from_table_with_symbols(table, ch, prop_cache.props().symbol_mode())
 }
@@ -5026,9 +5101,9 @@ pub(crate) fn builtin_matching_paren_in_buffers(
         let entry = SyntaxTable::for_buffer(buf).get_entry_code(code);
         if let Some(e) = entry
             && matches!(e.class, SyntaxClass::Open | SyntaxClass::Close)
-            && let Some(m) = e.matching_char
+            && let Some(m) = e.matching_char()
         {
-            return Ok(Value::char(m));
+            return Ok(Value::fixnum(m.code().into()));
         }
     }
     Ok(Value::NIL)
@@ -8351,7 +8426,8 @@ pub fn carrier_tls_fingerprint(h: &mut u64) {
                 if let Some(table) = cache.entries[cache.order[pos]].as_ref() {
                     for (i, e) in table.entries.iter().enumerate() {
                         x ^= ((e.class as u8 as u64) << (i % 8))
-                            ^ ((e.matching_char.map(|c| c as u64).unwrap_or(0)) << (8 + i % 8))
+                            ^ ((e.matching_char().map(|c| u64::from(c.code())).unwrap_or(0))
+                                << (8 + i % 8))
                             ^ ((e.flags.bits() as u64) << (16 + i % 8));
                     }
                 }

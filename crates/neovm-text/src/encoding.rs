@@ -15,6 +15,7 @@ use crate::emacs_core::coding::codec_view::{
     BootstrapCodecRecipe, CodecBom, CodecEndian, RegisteredCodingView, SingleByteCodec,
 };
 
+use crate::code_conversion_workspace::ConversionBufferEncoding;
 use crate::emacs_core::coding::read_detection::{adjusted_coding_name, runtime_coding_eol};
 use crate::emacs_core::coding::{EolType, Iso2022Spec};
 use crate::emacs_core::text_host::TextHost;
@@ -33,9 +34,7 @@ fn coding_symbol_value(name: &str) -> Value {
 use std::collections::HashMap;
 // encoding.rs: sentinel imports removed; using emacs_char + LispString directly
 use encoding_rs::{BIG5, GBK};
-use neovm_edit::buffer::{
-    CharLen, CharPos0, EmacsBytePos, EmacsByteRange, LispCharPos1, TextPositionAnchor,
-};
+use neovm_edit::buffer::{CharLen, EmacsBytePos, EmacsByteRange, LispCharPos1, TextPositionAnchor};
 use neovm_edit::emacs_core::display_metrics::display_glyph_character;
 pub use neovm_value::emacs_char::char_width;
 use neovm_value::emacs_char::{GNU_DEFAULT_WIDE_RANGES, ZERO_WIDTH_RANGES};
@@ -545,51 +544,6 @@ fn expand_source_eol_policy(
     } else {
         neovm_value::heap_types::LispString::from_unibyte(expanded)
     })
-}
-
-/// The charsets from which the characters of TEXT were decoded, at the places
-/// that they have in EXPANDED, the same text with longer line ends.
-fn charsets_after_eol_expansion(
-    text: &neovm_value::heap_types::LispString,
-    expanded: &neovm_value::heap_types::LispString,
-) -> Vec<StringTextPropertyRun> {
-    let mut runs = Vec::new();
-    let Some(table) = text.intervals().as_table() else {
-        return runs;
-    };
-    let name = Value::symbol("charset");
-    let added = expanded.schars() - text.schars();
-    let mut start = 0;
-    while start < text.schars() {
-        let at = CharPos0::new(start);
-        let end = table
-            .next_single_property_change_after_char_pos(at, name)
-            .map_or(text.schars(), CharPos0::get);
-        if let Some(charset) = table
-            .get_property_at_char_pos(at, name)
-            .filter(|charset| charset.is_truthy())
-        {
-            runs.push(StringTextPropertyRun {
-                start,
-                end,
-                plist: Value::list(vec![name, charset]),
-            });
-        }
-        start = end;
-    }
-    if added > 0 && !runs.is_empty() {
-        let line_ends: Vec<usize> = coding_source_codepoints(text)
-            .enumerate()
-            .filter_map(|(index, c)| (c == u32::from('\n')).then_some(index))
-            .collect();
-        for run in &mut runs {
-            for place in [&mut run.start, &mut run.end] {
-                let before = line_ends.partition_point(|&line_end| line_end < *place);
-                *place += before;
-            }
-        }
-    }
-    runs
 }
 
 /// GNU's whole `decode_eol` (src/coding.c:6760) for a coding-system NAME:
@@ -3873,6 +3827,10 @@ fn encode_via_euc(
                 },
                 &mut CodingEncoderState::default(),
                 default_char,
+                &crate::emacs_core::coding::PreferredCharsetRuns::from_source(
+                    s,
+                    neovm_value::tagged::SymbolMode::Bare,
+                ),
             )
         },
     )
@@ -4427,17 +4385,24 @@ fn encode_via_hz(
 struct CodingSourceCodepoints<'a> {
     bytes: &'a [u8],
     pos: usize,
+    char_idx: usize,
     multibyte: bool,
 }
 
-impl Iterator for CodingSourceCodepoints<'_> {
-    type Item = u32;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl CodingSourceCodepoints<'_> {
+    /// Advance and return `(property_pos, codepoint)`, where `property_pos` is
+    /// the character index for multibyte strings and the byte offset for
+    /// unibyte strings (matching GNU `consume_chars`, `src/coding.c:7665-7680`).
+    fn next_with_pos(&mut self) -> Option<(usize, u32)> {
         let source = self.bytes.get(self.pos..)?;
         if source.is_empty() {
             return None;
         }
+        let prop_pos = if self.multibyte {
+            self.char_idx
+        } else {
+            self.pos
+        };
         let (code, len) = if self.multibyte
             || neovm_value::emacs_char::multibyte_length(source, true).is_some()
         {
@@ -4447,7 +4412,16 @@ impl Iterator for CodingSourceCodepoints<'_> {
             (neovm_value::emacs_char::unibyte_to_char(source[0]), 1)
         };
         self.pos += len;
-        Some(code)
+        self.char_idx += 1;
+        Some((prop_pos, code))
+    }
+}
+
+impl Iterator for CodingSourceCodepoints<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with_pos().map(|(_, code)| code)
     }
 }
 
@@ -4455,6 +4429,7 @@ fn coding_source_codepoints(s: &neovm_value::heap_types::LispString) -> CodingSo
     CodingSourceCodepoints {
         bytes: s.as_bytes(),
         pos: 0,
+        char_idx: 0,
         multibyte: s.is_multibyte(),
     }
 }
@@ -4580,111 +4555,90 @@ fn coding_ascii_identity_fast_path<H: TextHost>(
         )
 }
 
-#[derive(Clone, Copy)]
-enum PreWriteFailurePolicy {
-    Propagate,
-    IgnoreSignals,
+/// Run `body` with TEXT in a conversion work buffer, that buffer current and
+/// point after the text (GNU `code_conversion_save` and
+/// `code_conversion_restore`, src/coding.c).
+///
+/// The caller's buffer is current again, and the work buffer is given back, on
+/// every return from `body`, a signal and a throw included.
+fn with_conversion_text<H: TextHost>(
+    ctx: &mut H,
+    text: &neovm_value::heap_types::LispString,
+    body: impl FnOnce(&mut H) -> EvalResult,
+) -> EvalResult {
+    let encoding = if text.is_multibyte() {
+        ConversionBufferEncoding::Multibyte
+    } else {
+        ConversionBufferEncoding::Unibyte
+    };
+    let lease = ctx.acquire_code_conversion_buffer(encoding)?;
+    ctx.set_code_conversion_buffer_contents(&lease, text);
+    let work = lease.buffer_id();
+    let result = ctx.with_current_buffer_scope(work, |ctx| {
+        let end = EmacsBytePos::new(text.sbytes());
+        ctx.buffers_view_mut()
+            .goto_buffer_emacs_byte_pos(work, end)
+            .ok_or_else(deleted_conversion_buffer)?;
+        body(ctx)
+    });
+    ctx.release_code_conversion_buffer(lease);
+    result
 }
 
-/// Build (and evaluate) the elisp form that mirrors GNU's
-/// `encode_coding_object` pre-write protocol: insert `src` into a fresh
-/// conversion work buffer, call `(FN (point-min) (point-max))`, and return the
-/// text of whatever buffer is current afterwards (the hook is allowed to switch
-/// to its own buffer, as `viqr-pre-write-conversion` does).  Both work buffers
-/// are killed.  Returns the transformed multibyte string `Value`.
-fn run_pre_write_conversion<H: TextHost>(
-    ctx: &mut H,
-    hook: SymId,
-    src: Value,
-    failure_policy: PreWriteFailurePolicy,
-) -> EvalResult {
-    // `src` is a heap Value that must survive the allocations performed while
-    // building the form below (exact GC does not scan Rust locals).  Root it on
-    // the specpdl for the duration of construction; `eval_sub` then roots the
-    // finished form itself.
+fn deleted_conversion_buffer() -> neovm_value::error::Flow {
+    signal("error", vec![Value::string("Selecting deleted buffer")])
+}
+
+/// GNU `encode_coding_object`'s `:pre-write-conversion` step
+/// (src/coding.c:8338-8368): call HOOK on SRC in a work buffer and return the
+/// whole text of the buffer HOOK leaves current, which is killed when it is
+/// HOOK's own (`viqr-pre-write-conversion` makes one).
+///
+/// GNU calls HOOK with `safe_calln` for every kind of encoding. An error is
+/// logged, and the text as HOOK left it is encoded. Emacs depends on that to
+/// start: encoding a file name for macOS needs a Unicode table, loading the
+/// table needs the names of `load-path` encoded, and only the muted error of
+/// the innermost call ends that. A throw still leaves the conversion.
+fn run_pre_write_conversion<H: TextHost>(ctx: &mut H, hook: SymId, src: Value) -> EvalResult {
     let root_scope = ctx.save_specpdl_roots();
     ctx.push_specpdl_root(src);
-    let form = build_pre_write_form(hook, src, failure_policy);
+    // `coding->src_multibyte = chars < bytes`.
+    let text = ctx.expect_lisp_string(src).map(|text| {
+        let multibyte = text.schars() < text.sbytes();
+        if text.is_multibyte() == multibyte {
+            text.clone()
+        } else {
+            coding_result_for_buffer_multibyte(text, multibyte)
+        }
+    });
+    let result = text.and_then(|text| {
+        let end = Value::fixnum(text.schars() as i64 + 1);
+        with_conversion_text(ctx, &text, |ctx| {
+            let work = ctx.buffers().current_buffer_id();
+            ctx.safe_funcall(Value::from_sym_id(hook), &[Value::fixnum(1), end])?;
+            let buffer = ctx
+                .buffers()
+                .current_buffer()
+                .ok_or_else(deleted_conversion_buffer)?;
+            let left_current = buffer.id();
+            let converted = Value::heap_string(
+                buffer.buffer_substring_lisp_string_range(buffer.full_emacs_byte_range()),
+            );
+            if Some(left_current) != work {
+                let roots = ctx.save_specpdl_roots();
+                ctx.push_specpdl_root(converted);
+                let killed = ctx.funcall_general(
+                    Value::symbol("kill-buffer"),
+                    &[Value::make_buffer(left_current)],
+                );
+                ctx.restore_specpdl_roots(roots);
+                killed?;
+            }
+            Ok(converted)
+        })
+    });
     ctx.restore_specpdl_roots(root_scope);
-    ctx.eval_sub(form)
-}
-
-fn build_pre_write_form(hook: SymId, src: Value, failure_policy: PreWriteFailurePolicy) -> Value {
-    // (save-current-buffer
-    //   (let ((src-buf (generate-new-buffer " *code-conversion-work*")))
-    //     (unwind-protect
-    //         (progn
-    //           (with-current-buffer src-buf (insert SRC))
-    //           (set-buffer src-buf)
-    //           (funcall 'FN (point-min) (point-max))
-    //           (prog1 (buffer-string)
-    //             (unless (eq (current-buffer) src-buf)
-    //               (kill-buffer (current-buffer)))))
-    //       (when (buffer-live-p src-buf) (kill-buffer src-buf)))))
-    // `save-current-buffer` restores the caller's buffer after the hook (which
-    // may `set-buffer` to its own work buffer and which we then kill).
-    let src_buf = Value::symbol("--neovm-cc-src-buf");
-    let gen_buf = Value::list(vec![
-        Value::symbol("generate-new-buffer"),
-        Value::string(" *code-conversion-work*"),
-    ]);
-    let binding = Value::list(vec![Value::list(vec![src_buf, gen_buf])]);
-    let insert_form = Value::list(vec![
-        Value::symbol("with-current-buffer"),
-        src_buf,
-        Value::list(vec![Value::symbol("insert"), src]),
-    ]);
-    let set_buf = Value::list(vec![Value::symbol("set-buffer"), src_buf]);
-    let call = Value::list(vec![
-        Value::symbol("funcall"),
-        quote_value(Value::symbol(resolve_sym(hook))),
-        Value::list(vec![Value::symbol("point-min")]),
-        Value::list(vec![Value::symbol("point-max")]),
-    ]);
-    // GNU safe_calln catches signals while the conversion buffer is live,
-    // so even a failed hook contributes edits it made before signaling.
-    // A matched throw remains a nonlocal exit and skips byte publication.
-    let call = match failure_policy {
-        PreWriteFailurePolicy::Propagate => call,
-        PreWriteFailurePolicy::IgnoreSignals => Value::list(vec![
-            Value::symbol("condition-case"),
-            Value::NIL,
-            call,
-            Value::list(vec![Value::T, Value::NIL]),
-        ]),
-    };
-    let kill_current = Value::list(vec![
-        Value::symbol("unless"),
-        Value::list(vec![
-            Value::symbol("eq"),
-            Value::list(vec![Value::symbol("current-buffer")]),
-            src_buf,
-        ]),
-        Value::list(vec![
-            Value::symbol("kill-buffer"),
-            Value::list(vec![Value::symbol("current-buffer")]),
-        ]),
-    ]);
-    let result = Value::list(vec![
-        Value::symbol("prog1"),
-        Value::list(vec![Value::symbol("buffer-string")]),
-        kill_current,
-    ]);
-    let body = Value::list(vec![
-        Value::symbol("progn"),
-        insert_form,
-        set_buf,
-        call,
-        result,
-    ]);
-    let cleanup = Value::list(vec![
-        Value::symbol("when"),
-        Value::list(vec![Value::symbol("buffer-live-p"), src_buf]),
-        Value::list(vec![Value::symbol("kill-buffer"), src_buf]),
-    ]);
-    let unwind = Value::list(vec![Value::symbol("unwind-protect"), body, cleanup]);
-    let let_form = Value::list(vec![Value::symbol("let"), binding, unwind]);
-    Value::list(vec![Value::symbol("save-current-buffer"), let_form])
+    result
 }
 
 /// Mirror GNU's `decode_coding_object` post-read protocol (`src/coding.c:8152-8197`):
@@ -4700,43 +4654,38 @@ fn run_post_read_conversion<H: TextHost>(
     text: Value,
     target_multibyte: bool,
 ) -> Result<(Value, i64), neovm_value::error::Flow> {
-    let decoded_ls = ctx.lisp_string(text).ok_or_else(|| {
-        signal(
-            LispCondition::WrongTypeArgument,
-            vec![Value::symbol("stringp"), text],
-        )
-    })?;
-    let decoded_chars = decoded_ls.schars();
-    let (hook_input, initial_units) = if target_multibyte {
-        (text, decoded_chars)
+    let decoded = ctx.expect_lisp_string(text)?;
+    let decoded_chars = decoded.schars();
+    let hook_input = if decoded.is_multibyte() == target_multibyte {
+        decoded.clone()
     } else {
-        let unibyte_ls = coding_result_for_buffer_multibyte(decoded_ls, false);
-        let initial_bytes = unibyte_ls.sbytes();
-        (Value::heap_string(unibyte_ls), initial_bytes)
+        coding_result_for_buffer_multibyte(decoded, target_multibyte)
     };
-    // `hook_input` is a heap Value that must survive form-construction allocations.
-    let root_scope = ctx.save_specpdl_roots();
-    ctx.push_specpdl_root(hook_input);
-    let form = build_post_read_form(hook, hook_input, decoded_chars, target_multibyte);
-    ctx.restore_specpdl_roots(root_scope);
-    let pair = ctx.eval_sub(form)?;
-    let hook_val = pair.cons_car();
-    check_post_read_return(hook_val)?;
-    let result = pair.cons_cdr();
-    let result_ls = ctx.lisp_string(result).ok_or_else(|| {
-        signal(
-            LispCondition::WrongTypeArgument,
-            vec![Value::symbol("stringp"), result],
-        )
+    let mut produced_chars = decoded_chars as i64;
+    let converted = with_conversion_text(ctx, &hook_input, |ctx| {
+        // `TEMP_SET_PT_BOTH (coding->dst_pos, coding->dst_pos_byte)`.
+        let work = ctx
+            .buffers()
+            .current_buffer_id()
+            .ok_or_else(deleted_conversion_buffer)?;
+        ctx.buffers_view_mut()
+            .goto_buffer_emacs_byte_pos(work, EmacsBytePos::ZERO)
+            .ok_or_else(deleted_conversion_buffer)?;
+        eval_post_read_hook(ctx, hook, produced_chars, PostReadSignalPolicy::MuteSignals)?;
+        let buffer = ctx
+            .buffers()
+            .current_buffer()
+            .ok_or_else(deleted_conversion_buffer)?;
+        // GNU `coding->produced_char += Z - prev_Z` (src/coding.c:8194) is
+        // signed (`ptrdiff_t`), NOT clamped at zero. In a unibyte buffer the
+        // units are bytes.
+        produced_chars += buffer.total_char_len().get() as i64 - hook_input.schars() as i64;
+        // `Fbuffer_string ()` (src/coding.c:8201).
+        Ok(Value::heap_string(
+            buffer.buffer_substring_lisp_string_range(buffer.accessible_emacs_byte_range()),
+        ))
     })?;
-    // GNU `coding->produced_char += Z - prev_Z` (src/coding.c:8194): signed
-    // (`ptrdiff_t`), NOT clamped at zero; in a unibyte buffer `Z - BEG` is the
-    // byte count (`schars() == sbytes()`); in a multibyte buffer it is the char
-    // count (`schars()`).
-    let final_units = result_ls.schars();
-    let delta = final_units as i64 - initial_units as i64;
-    let produced_chars = decoded_chars as i64 + delta;
-    Ok((result, produced_chars))
+    Ok((converted, produced_chars))
 }
 
 /// How GNU invokes a buffer `:post-read-conversion`.
@@ -4745,32 +4694,10 @@ fn run_post_read_conversion<H: TextHost>(
 /// (`insert-file-contents`) uses `calln` (coding.c:8024). Both then run
 /// `CHECK_FIXNAT` only if the call returned.
 enum PostReadSignalPolicy {
-    /// `safe_calln`: a signal becomes nil. A throw still escapes.
+    /// `safe_calln`: a signal is logged and becomes nil. A throw still escapes.
     MuteSignals,
     /// `calln`: a signal escapes as itself.
     Propagate,
-}
-
-fn post_read_call_form(hook: SymId, produced: i64, policy: PostReadSignalPolicy) -> Value {
-    let call = Value::list(vec![
-        Value::symbol("funcall"),
-        quote_value(Value::from_sym_id(hook)),
-        Value::fixnum(produced),
-    ]);
-    match policy {
-        PostReadSignalPolicy::Propagate => call,
-        // Qt handler, matching `internal_condition_case_n` in `safe_calln`.
-        // `CHECK_FIXNAT` then runs outside it (coding.c:8193), so a muted
-        // error reaches the caller as `wrong-type-argument` and
-        // `decode_coding_object` does not restore `Vdeactivate_mark`
-        // (coding.c:8260).
-        PostReadSignalPolicy::MuteSignals => Value::list(vec![
-            Value::symbol("condition-case"),
-            Value::NIL,
-            call,
-            Value::list(vec![Value::T, Value::NIL]),
-        ]),
-    }
 }
 
 /// Validate the return value of a `:post-read-conversion` hook against GNU
@@ -4792,8 +4719,16 @@ fn eval_post_read_hook<H: TextHost>(
     produced: i64,
     policy: PostReadSignalPolicy,
 ) -> Result<(), neovm_value::error::Flow> {
-    let form = post_read_call_form(hook, produced, policy);
-    let value = ctx.eval_sub(form)?;
+    let hook = Value::from_sym_id(hook);
+    let args = [Value::fixnum(produced)];
+    let value = match policy {
+        PostReadSignalPolicy::Propagate => ctx.funcall_general(hook, &args),
+        // `CHECK_FIXNAT` runs outside the handler (coding.c:8193), so a muted
+        // error reaches the caller as `wrong-type-argument` and
+        // `decode_coding_object` does not restore `Vdeactivate_mark`
+        // (coding.c:8260).
+        PostReadSignalPolicy::MuteSignals => ctx.safe_funcall(hook, &args),
+    }?;
     check_post_read_return(value)
 }
 
@@ -4858,51 +4793,6 @@ fn buffer_post_read_follows<H: TextHost>(
 ) -> bool {
     coding_conversion_hook(ctx, coding, false)
         .is_some_and(|(hook, _)| !codec_subsumes_conversion_hook(codecs, hook, false))
-}
-
-fn build_post_read_form(
-    hook: SymId,
-    text: Value,
-    produced_chars: usize,
-    target_multibyte: bool,
-) -> Value {
-    // (with-temp-buffer
-    //   [(set-buffer-multibyte nil)]   ; when !target_multibyte
-    //   (insert TEXT)
-    //   (goto-char (point-min))
-    //   (cons (condition-case nil (funcall 'FN PRODUCED_CHARS) (t nil))
-    //         (buffer-string)))
-    // Matches GNU `decode_coding_object` (`src/coding.c:8191-8193`): `safe_calln`
-    // followed by `CHECK_FIXNAT`.
-    let call = post_read_call_form(
-        hook,
-        produced_chars as i64,
-        PostReadSignalPolicy::MuteSignals,
-    );
-    let mut forms = Vec::with_capacity(if target_multibyte { 4 } else { 5 });
-    forms.push(Value::symbol("with-temp-buffer"));
-    if !target_multibyte {
-        forms.push(Value::list(vec![
-            Value::symbol("set-buffer-multibyte"),
-            Value::NIL,
-        ]));
-    }
-    forms.push(Value::list(vec![Value::symbol("insert"), text]));
-    forms.push(Value::list(vec![
-        Value::symbol("goto-char"),
-        Value::list(vec![Value::symbol("point-min")]),
-    ]));
-    forms.push(Value::list(vec![
-        Value::symbol("cons"),
-        call,
-        Value::list(vec![Value::symbol("buffer-string")]),
-    ]));
-    Value::list(forms)
-}
-
-/// `'value` -> `(quote value)`.
-fn quote_value(value: Value) -> Value {
-    Value::list(vec![Value::symbol("quote"), value])
 }
 
 /// Standard UTF-8 encoding of a Lisp string (GNU `CHAR_STRING` per character):
@@ -5255,7 +5145,18 @@ fn encode_via_iso2022(
     boundary: EncodingBoundary,
     state: &mut CodingEncoderState,
 ) -> Vec<u8> {
-    encode_via_iso2022_with_default(s, spec, charset_list, boundary, state, None)
+    let preferred = if spec
+        .flags
+        .contains(crate::emacs_core::coding::IsoFlag::Designation)
+    {
+        crate::emacs_core::coding::PreferredCharsetRuns::from_source(
+            s,
+            neovm_value::tagged::SymbolMode::Bare,
+        )
+    } else {
+        crate::emacs_core::coding::PreferredCharsetRuns::default()
+    };
+    encode_via_iso2022_with_default(s, spec, charset_list, boundary, state, None, &preferred)
 }
 
 fn encode_via_iso2022_with_default(
@@ -5265,6 +5166,7 @@ fn encode_via_iso2022_with_default(
     boundary: EncodingBoundary,
     state: &mut CodingEncoderState,
     default_char: Option<u32>,
+    preferred_charsets: &crate::emacs_core::coding::PreferredCharsetRuns,
 ) -> Vec<u8> {
     use crate::emacs_core::charset::{
         charset_defined_identity, charset_encode_char, charset_encode_char_physical,
@@ -5278,6 +5180,7 @@ fn encode_via_iso2022_with_default(
     let reset_eol = spec.flags.contains(IsoFlag::AsciiAtEol);
     let reset_cntl = spec.flags.contains(IsoFlag::AsciiAtCntl);
     let use_roman = spec.flags.contains(IsoFlag::UseRoman);
+    let annotate_charset = spec.flags.contains(IsoFlag::Designation);
     let ascii = intern("ascii");
     let designate_at_bol = spec.flags.contains(IsoFlag::DesignateAtBol);
     // The symbol `iso-2022` and a charset of that name share one symbol id.
@@ -5320,25 +5223,47 @@ fn encode_via_iso2022_with_default(
         }
     };
 
-    let dc = default_char.unwrap_or(0x20);
-    // FULL_SUPPORT walks `Viso_2022_charset_list` by id. That list
-    // holds table slots, so an alias of the public name does not
-    // retarget the encoder. A concrete `:charset-list` is public
-    // names and still resolves once.
-    let encode_in = |cs: SymId, c: u32| -> Option<(SymId, i64, i64, bool)> {
-        let (_, dim, c96) = if full_support {
+    let try_encode_with = |cs: SymId, c: u32| -> Option<(SymId, i64, i64, bool)> {
+        // FULL_SUPPORT walks `Viso_2022_charset_list` by id. That list
+        // holds table slots, so an alias of the public name does not
+        // retarget the encoder. A concrete `:charset-list` is public
+        // names and still resolves once.
+        let desig_of = if full_support {
             charset_iso2022_designation_physical(cs)
         } else {
             charset_iso2022_designation(cs)
-        }?;
-        let code = if full_support {
+        };
+        let encoded = if full_support {
             charset_encode_char_physical(cs, i64::from(c))
         } else {
             charset_encode_char(cs, i64::from(c))
-        }?;
-        Some((cs, code, dim, c96))
+        };
+        match (desig_of, encoded) {
+            (Some((_, dim, c96)), Some(code)) => Some((cs, code, dim, c96)),
+            _ => None,
+        }
     };
-    let try_classify = |c: u32| -> Option<(SymId, i64, i64, bool)> {
+
+    // Match GNU `encode_coding_iso_2022` (`src/coding.c:4436-4442`):
+    // `preferred_charset_id` is honored only when it belongs to this coding
+    // system's `charset_list`.
+    let resolve_preferred_candidate = |preferred_identity: SymId| -> Option<SymId> {
+        if full_support {
+            let allowed_by_snapshot = spec
+                .safe_charsets
+                .as_ref()
+                .is_none_or(|safe| safe.contains(&preferred_identity));
+            allowed_by_snapshot.then_some(preferred_identity)
+        } else {
+            candidates
+                .iter()
+                .copied()
+                .find(|&cs| charset_defined_identity(cs) == Some(preferred_identity))
+        }
+    };
+
+    let dc = default_char.unwrap_or(0x20);
+    let try_classify = |c: u32, preferred: Option<SymId>| -> Option<(SymId, i64, i64, bool)> {
         if c < 0x80 {
             // The use-roman flag (japanese-iso-7bit-1978-irv / old-jis) maps
             // ASCII through latin-jisx0201 — the G0 initial designation — so the
@@ -5350,53 +5275,53 @@ fn encode_via_iso2022_with_default(
                 Some((ascii, i64::from(c), 1, false))
             }
         } else {
+            // GNU `encode_coding_iso_2022` (`src/coding.c:4493-4505`): try the
+            // active `charset` text-property preference first if it is in
+            // `charset_list`, then fall back to scanning `charset_list`.
+            if let Some(pref_cs) = preferred.and_then(resolve_preferred_candidate)
+                && let Some(hit) = try_encode_with(pref_cs, c)
+            {
+                return Some(hit);
+            }
             // Iterate the coding's charset list in order (GNU char_charset
             // over `:charset-list`): the first charset that can represent the
             // character wins. The list order is what distinguishes, e.g.,
             // iso-2022-jp (jisx0208 before -1978) from japanese-iso-7bit-1978-irv
             // (-1978 first). For FULL_SUPPORT codings `candidates` is the broad
             // id-ordered set (with -1978 already dropped).
-            candidates.iter().find_map(|&cs| encode_in(cs, c))
+            for &cs in &candidates {
+                if let Some(hit) = try_encode_with(cs, c) {
+                    return Some(hit);
+                }
+            }
+            None
         }
     };
-    let classify = |c: u32| -> (SymId, i64, i64, bool) {
-        try_classify(c)
-            .or_else(|| try_classify(dc))
+    let classify = |c: u32, preferred: Option<SymId>| -> (SymId, i64, i64, bool) {
+        try_classify(c, preferred)
+            .or_else(|| try_classify(dc, None))
             .unwrap_or((ascii, 0x20, 1, false))
     };
 
-    // A character stays in the charset from which it was decoded.
-    let charsets = s
-        .intervals()
-        .as_table()
-        .filter(|_| spec.flags.contains(IsoFlag::Designation));
-    let preferred_charset = |index: usize| -> (Option<SymId>, usize) {
-        let Some(table) = charsets else {
-            return (None, usize::MAX);
-        };
-        let (value, _, end) = table.get_property_run_at_char_pos(
-            CharPos0::new(index),
-            Value::symbol("charset"),
-            s.schars(),
-        );
-        let charset = value
-            .and_then(|value| value.as_symbol_id(neovm_value::tagged::SymbolMode::Bare))
-            .and_then(charset_defined_identity)
-            .filter(|charset| match (full_support, &spec.safe_charsets) {
-                (false, _) => candidates.contains(charset),
-                (true, Some(safe)) => safe.contains(charset),
-                (true, None) => true,
-            });
-        (charset, end.get())
-    };
-    let mut preferred = None;
-    let mut preferred_end = 0;
-
-    let chars: Vec<u32> = coding_source_codepoints(s).collect();
+    let track_preferred = annotate_charset && !preferred_charsets.is_empty();
+    let mut chars: Vec<u32> = Vec::with_capacity(s.schars());
+    let mut prop_positions: Vec<usize> =
+        Vec::with_capacity(if track_preferred { s.schars() } else { 0 });
+    let mut positioned_iter = coding_source_codepoints(s);
+    if track_preferred {
+        while let Some((prop_pos, code)) = positioned_iter.next_with_pos() {
+            prop_positions.push(prop_pos);
+            chars.push(code);
+        }
+    } else {
+        chars.extend(positioned_iter);
+    }
+    let mut preferred_cursor = track_preferred.then(|| preferred_charsets.cursor());
     let mut at_bol = true;
     let mut index = 0;
     while index < chars.len() {
         let c = chars[index];
+        let char_idx = index;
         index += 1;
         if at_bol && designate_at_bol {
             // coding.c:4312-4360 writes designations before the line. The
@@ -5412,7 +5337,7 @@ fn encode_via_iso2022_with_default(
                     !(*ch < 0x20 || *ch == 0x7F || neovm_value::emacs_char::char_byte8_p(*ch))
                 })
             {
-                let (charset, _, _, chars_96) = classify(graphic);
+                let (charset, _, _, chars_96) = classify(graphic, None);
                 let reg = desig
                     .iter()
                     .position(|&d| d == Some(charset))
@@ -5447,13 +5372,10 @@ fn encode_via_iso2022_with_default(
             out.push(neovm_value::emacs_char::char_to_byte8(c));
             continue;
         }
-        if index > preferred_end {
-            (preferred, preferred_end) = preferred_charset(index - 1);
-        }
-        let (charset, code, dim, chars_96) = preferred
-            .filter(|_| c >= 0x80)
-            .and_then(|charset| encode_in(charset, c))
-            .unwrap_or_else(|| classify(c));
+        let preferred = preferred_cursor
+            .as_mut()
+            .and_then(|cursor| cursor.at(prop_positions[char_idx]));
+        let (charset, code, dim, chars_96) = classify(c, preferred);
         // Register the charset is designated to: an existing designation, else
         // the reg-usage rule for its set size (GNU `setup_iso_safe_charsets`).
         let reg = desig
@@ -7198,6 +7120,19 @@ impl<'a> ProvenFileGap<'a> {
         }
     }
 
+    /// When this proof leaves the caller's exact input slice byte-for-byte
+    /// unchanged (valid canonical UTF-8 Unix or pure ASCII Unix), return its
+    /// exact character count so file-I/O callers can insert the source bytes
+    /// directly without allocating and copying a temporary `LispString`.
+    fn unchanged_source_chars(&self) -> Option<usize> {
+        use crate::emacs_core::coding::ResolvedEol;
+        match self {
+            Self::Unchanged(validated) => Some(validated.chars),
+            Self::Ascii(ascii) if ascii.eol.eol() == ResolvedEol::Unix => Some(ascii.bytes.len()),
+            Self::Ascii(_) => None,
+        }
+    }
+
     fn into_text(self, dst_multibyte: bool, run: &mut CodingRun<'_>) -> DecodedCoreText {
         match self {
             Self::Unchanged(validated) => DecodedCoreText::Owned(validated.into_text()),
@@ -7829,8 +7764,7 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
         && let Some((hook, _)) = active_hook.as_ref()
         && let EncodingBoundary::ProcessChunk { process } = encoding_boundary
     {
-        let transformed =
-            run_pre_write_conversion(ctx, *hook, args[0], PreWriteFailurePolicy::IgnoreSignals)?;
+        let transformed = run_pre_write_conversion(ctx, *hook, args[0])?;
         // A hook can send recursively or replace this descriptor's coding.
         // Reacquire both its coding and its continuation after the callback.
         let latest = ctx.process_encoding_coding(process)?;
@@ -7873,8 +7807,7 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
         None
     };
     let dedicated_pre_write_roots = if encode && let Some(hook) = dedicated_hook {
-        let transformed =
-            run_pre_write_conversion(ctx, hook, args[0], PreWriteFailurePolicy::Propagate)?;
+        let transformed = run_pre_write_conversion(ctx, hook, args[0])?;
         if transformed.as_lisp_string().is_none() {
             return Err(signal(
                 LispCondition::WrongTypeArgument,
@@ -7907,9 +7840,25 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
     // Mac's `\n -> \r` translated) and `:encode-translation-table` /
     // `standard-translation-table-for-encode` runs into the source every codec
     // then reads.
+    let mut preferred_charsets = crate::emacs_core::coding::PreferredCharsetRuns::default();
     if encode {
+        // GNU `setup_coding_system` (`src/coding.c:5750-5751`) enables
+        // `CODING_ANNOTATE_CHARSET_MASK` only for ISO-2022 coding systems with
+        // `CODING_ISO_FLAG_DESIGNATION`. Extract `charset` text-property runs
+        // before EOL expansion or translation replaces `args[0]`.
+        if codecs.full_iso.as_ref().is_some_and(|(spec, _)| {
+            spec.flags
+                .contains(crate::emacs_core::coding::IsoFlag::Designation)
+        }) && let Some(source) = args[0].as_lisp_string()
+        {
+            preferred_charsets = crate::emacs_core::coding::PreferredCharsetRuns::from_source(
+                source,
+                ctx.symbol_mode(),
+            );
+        }
         // GNU maps a hidden newline first, so the end-of-line conversion
-        // below sees a newline (src/coding.c:7681).
+        // below sees a newline (src/coding.c:7681). This is 1-to-1 per
+        // character, so `preferred_charsets` indices remain unchanged.
         if encoding_boundary == EncodingBoundary::FileRegion(CarriageReturn::HiddenNewline)
             && let Some(shown) = args[0].as_lisp_string().and_then(show_hidden_newlines)
         {
@@ -7932,30 +7881,37 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
         if !encode_translation.is_empty() {
             let resolved_eol =
                 runtime_coding_eol(ctx.coding_systems(), coding).for_encode(encode_eol_conversion);
-            let translated =
-                encode_translation.translate_for_encode(source, resolved_eol, ctx.symbol_mode());
+            let (translated, remapped_preferred) = encode_translation.translate_for_encode(
+                source,
+                resolved_eol,
+                ctx.symbol_mode(),
+                (!preferred_charsets.is_empty()).then_some(&preferred_charsets),
+            );
+            preferred_charsets = remapped_preferred;
             args[0] = Value::heap_string(translated);
             if let Some(nocopy) = args.get_mut(2) {
                 *nocopy = Value::NIL;
             }
-        } else if let Some(expanded) =
-            expand_source_eol_policy(source, codecs.eol.for_encode(encode_eol_conversion))
-        {
-            let charsets = charsets_after_eol_expansion(source, &expanded);
-            args[0] = Value::heap_string(expanded);
-            if !charsets.is_empty() {
-                neovm_value::value::set_string_text_properties_for_value(args[0], charsets);
-            }
-            // The fall-through arm re-reads `args[1]`, so the name has to be
-            // spent there too or `encode_lisp_string` would expand a second
-            // time and emit CR CR LF.
-            args[1] = Value::from_sym_id(coding.symbol());
-            // NOCOPY promises the caller's own string object back.  A source
-            // that needed EOL expansion is a fresh object already, so the
-            // promise no longer applies and the identity fast path downstream
-            // must not fire on the expanded bytes.
-            if let Some(nocopy) = args.get_mut(2) {
-                *nocopy = Value::NIL;
+        } else {
+            let resolved_eol = codecs.eol.for_encode(encode_eol_conversion);
+            if let Some(expanded) = expand_source_eol_policy(source, resolved_eol) {
+                if !preferred_charsets.is_empty()
+                    && matches!(resolved_eol, crate::emacs_core::coding::ResolvedEol::Dos)
+                {
+                    preferred_charsets = preferred_charsets.remap_dos_eol(source);
+                }
+                args[0] = Value::heap_string(expanded);
+                // The fall-through arm re-reads `args[1]`, so the name has to be
+                // spent there too or `encode_lisp_string` would expand a second
+                // time and emit CR CR LF.
+                args[1] = Value::from_sym_id(coding.symbol());
+                // NOCOPY promises the caller's own string object back.  A source
+                // that needed EOL expansion is a fresh object already, so the
+                // promise no longer applies and the identity fast path downstream
+                // must not fire on the expanded bytes.
+                if let Some(nocopy) = args.get_mut(2) {
+                    *nocopy = Value::NIL;
+                }
             }
         }
     }
@@ -8048,6 +8004,7 @@ fn builtin_coding_string_in_context_body<H: TextHost>(
                     encoding_boundary,
                     state,
                     default_char,
+                    &preferred_charsets,
                 );
                 Ok(Value::heap_string(
                     neovm_value::heap_types::LispString::from_unibyte(bytes),
@@ -8330,36 +8287,77 @@ pub fn builtin_encode_coding_string_in_context<H: TextHost>(
 /// destination is a string and `last-coding-system-used` is not written.  A
 /// nil `locale-coding-system` is `no-conversion` (`src/coding.c:9586-9593`),
 /// so ASCII stays multibyte through the identity fast path and a byte above
-/// 127 stays a unibyte byte.
+/// 127 stays a unibyte byte.  Not the same as `DECODE_SYSTEM`, which is
+/// [`decode_system_in_context`].
 #[doc(hidden)]
 pub fn decode_system_message_in_context<H: TextHost>(ctx: &mut H, bytes: &[u8]) -> EvalResult {
-    let source = Value::heap_string(neovm_value::heap_types::LispString::from_unibyte(
-        bytes.to_vec(),
-    ));
-    convert_with_locale_coding(ctx, source, CodingDirection::Decode)
+    let coding = locale_coding_or_no_conversion(ctx);
+    decode_foreign_text_in_context(ctx, bytes, coding)
 }
 
 /// GNU `code_convert_string_norecord (STRING, Vlocale_coding_system, 1)`: the
 /// bytes the C library sees for the Lisp string STRING.
 #[doc(hidden)]
 pub fn encode_system_message_in_context<H: TextHost>(ctx: &mut H, string: Value) -> EvalResult {
-    convert_with_locale_coding(ctx, string, CodingDirection::Encode)
+    let coding = locale_coding_or_no_conversion(ctx);
+    convert_string_norecord(ctx, string, coding, CodingDirection::Encode)
 }
 
-fn convert_with_locale_coding<H: TextHost>(
-    ctx: &mut H,
-    source: Value,
-    direction: CodingDirection,
-) -> EvalResult {
+fn locale_coding_or_no_conversion<H: TextHost>(ctx: &mut H) -> Value {
     let coding = ctx.visible_variable_value_or_nil(intern("locale-coding-system"));
-    let coding = if coding.is_nil() {
+    if coding.is_nil() {
         Value::symbol("no-conversion")
     } else {
         coding
-    };
+    }
+}
+
+/// GNU `DECODE_SYSTEM (STRING)` (`src/coding.h`): STRING decoded with
+/// `locale-coding-system`, or STRING itself when that is nil.  How the caller
+/// made a Lisp string of the bytes is therefore observable.
+#[doc(hidden)]
+pub fn decode_system_in_context<H: TextHost>(ctx: &mut H, string: Value) -> EvalResult {
+    let coding = ctx.visible_variable_value_or_nil(intern("locale-coding-system"));
+    if coding.is_nil() {
+        return Ok(string);
+    }
+    decode_string_norecord(ctx, string, coding)
+}
+
+/// GNU `code_convert_string_norecord (STRING, Qutf_8, false)`
+/// (`src/coding.c`): the decode of UTF-8 text that a library hands to Lisp,
+/// for example a text column of a database (`row_to_value`, `src/sqlite.c`).
+/// Bytes that are not UTF-8 become raw bytes, and `utf-8` detects the ends of
+/// the lines, so text that ends its lines with CRLF gets newlines.
+#[doc(hidden)]
+pub fn decode_utf8_text_in_context<H: TextHost>(ctx: &mut H, bytes: &[u8]) -> EvalResult {
+    decode_foreign_text_in_context(ctx, bytes, Value::symbol("utf-8"))
+}
+
+fn decode_foreign_text_in_context<H: TextHost>(
+    ctx: &mut H,
+    bytes: &[u8],
+    coding: Value,
+) -> EvalResult {
+    let source = Value::heap_string(neovm_value::heap_types::LispString::from_unibyte(
+        bytes.to_vec(),
+    ));
+    decode_string_norecord(ctx, source, coding)
+}
+
+fn decode_string_norecord<H: TextHost>(ctx: &mut H, string: Value, coding: Value) -> EvalResult {
+    convert_string_norecord(ctx, string, coding, CodingDirection::Decode)
+}
+
+fn convert_string_norecord<H: TextHost>(
+    ctx: &mut H,
+    string: Value,
+    coding: Value,
+    direction: CodingDirection,
+) -> EvalResult {
     builtin_coding_string_in_context(
         ctx,
-        &[source, coding],
+        &[string, coding],
         direction,
         EncodingBoundary::CompleteText,
         CodingEntry::CodeConvertStringNoRecord,
@@ -8460,7 +8458,25 @@ impl PureFileNameCodec {
     }
 
     fn encode_bytes(&self, source: &neovm_value::heap_types::LispString) -> Vec<u8> {
-        let expanded = expand_source_eol_policy(source, self.eol.for_encode(self.eol_conversion));
+        let resolved_eol = self.eol.for_encode(self.eol_conversion);
+        let mut preferred_charsets = if self.full_iso.as_ref().is_some_and(|(spec, _)| {
+            spec.flags
+                .contains(crate::emacs_core::coding::IsoFlag::Designation)
+        }) {
+            crate::emacs_core::coding::PreferredCharsetRuns::from_source(
+                source,
+                neovm_value::tagged::SymbolMode::Bare,
+            )
+        } else {
+            crate::emacs_core::coding::PreferredCharsetRuns::default()
+        };
+        let expanded = expand_source_eol_policy(source, resolved_eol);
+        if expanded.is_some()
+            && !preferred_charsets.is_empty()
+            && matches!(resolved_eol, crate::emacs_core::coding::ResolvedEol::Dos)
+        {
+            preferred_charsets = preferred_charsets.remap_dos_eol(source);
+        }
         let source = expanded.as_ref().unwrap_or(source);
         let default_char = self.default_char;
         if let Some(imap) = self.utf7 {
@@ -8493,6 +8509,7 @@ impl PureFileNameCodec {
                 EncodingBoundary::CompleteText,
                 &mut scratch,
                 default_char,
+                &preferred_charsets,
             )
         } else if let Some((spec, charsets)) = &self.euc {
             encode_via_euc(
@@ -8969,6 +8986,44 @@ pub fn internal_text_has_raw_bytes(text: &[u8]) -> bool {
     memchr::memchr2(0xc0, 0xc1, text).is_some()
 }
 
+/// File decode output that preserves zero-copy unchanged source proofs for
+/// file-I/O callers that own the raw byte buffer.
+#[doc(hidden)]
+pub enum DecodedFileStorage {
+    /// The decoder proved the caller's exact input bytes decode unchanged
+    /// (valid canonical UTF-8 Unix or pure ASCII Unix) with `produced_chars`
+    /// characters and `multibyte` representation.
+    UnchangedSource {
+        coding_system: neovm_value::intern::SymId,
+        produced_chars: i64,
+        multibyte: bool,
+    },
+    Text {
+        text: neovm_value::heap_types::LispString,
+        coding_system: neovm_value::intern::SymId,
+        produced_chars: i64,
+    },
+    AlreadyInserted {
+        coding_system: neovm_value::intern::SymId,
+        produced_chars: i64,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawDecodeOutput {
+    LispString,
+    AllowUnchangedSource,
+}
+
+enum RawDecodeResult {
+    Text(neovm_value::heap_types::LispString, SymId),
+    UnchangedSource {
+        coding_system: SymId,
+        chars: usize,
+        multibyte: bool,
+    },
+}
+
 /// A file decode result whose coding-system selection remains an interned
 /// protocol value until the file-I/O boundary needs its Lisp name.
 #[doc(hidden)]
@@ -9063,9 +9118,32 @@ fn decode_raw_bytes_in_context<H: TextHost>(
     entry: CodingEntry,
     run: &mut CodingRun<'_>,
 ) -> Result<(neovm_value::heap_types::LispString, SymId), neovm_value::error::Flow> {
+    match decode_raw_bytes_in_context_mode(
+        ctx,
+        bytes,
+        coding,
+        entry,
+        run,
+        RawDecodeOutput::LispString,
+    )? {
+        RawDecodeResult::Text(text, used) => Ok((text, used)),
+        RawDecodeResult::UnchangedSource { .. } => {
+            unreachable!("LispString mode never returns UnchangedSource")
+        }
+    }
+}
+
+fn decode_raw_bytes_in_context_mode<H: TextHost>(
+    ctx: &mut H,
+    bytes: &[u8],
+    coding: RuntimeCodingSystem,
+    entry: CodingEntry,
+    run: &mut CodingRun<'_>,
+    output_mode: RawDecodeOutput,
+) -> Result<RawDecodeResult, neovm_value::error::Flow> {
     let roots = ctx.save_specpdl_roots();
     ctx.push_specpdl_root(Value::from_sym_id(coding.symbol()));
-    let result = decode_raw_bytes_in_context_body(ctx, bytes, coding, entry, run);
+    let result = decode_raw_bytes_in_context_body(ctx, bytes, coding, entry, run, output_mode);
     ctx.restore_specpdl_roots(roots);
     result
 }
@@ -9076,7 +9154,8 @@ fn decode_raw_bytes_in_context_body<H: TextHost>(
     coding_name: RuntimeCodingSystem,
     entry: CodingEntry,
     run: &mut CodingRun<'_>,
-) -> Result<(neovm_value::heap_types::LispString, SymId), neovm_value::error::Flow> {
+    output_mode: RawDecodeOutput,
+) -> Result<RawDecodeResult, neovm_value::error::Flow> {
     debug_assert!(!entry.has_identity_fast_path());
     debug_assert!(entry.reports_coding_result());
 
@@ -9150,7 +9229,53 @@ fn decode_raw_bytes_in_context_body<H: TextHost>(
             .as_bare_symbol_id()
             .filter(|&symbol| symbol != intern("nil"))
             .expect("a successful context-aware decode records its concrete coding system");
-        return Ok((text, used));
+        return Ok(RawDecodeResult::Text(text, used));
+    }
+
+    if output_mode == RawDecodeOutput::AllowUnchangedSource {
+        let skips_decode_translation = effective_decoder == EffectiveDecoder::RetainedUndecided
+            || codecs.custom_raw_text
+            || matches!(codecs.fallback, NativeFallback::RawText)
+            || codecs.coding_type == intern("raw-text");
+        let prepare_mule_destination = codecs.emacs_mule
+            && matches!(run.mule_destination, Some(MuleDestination::Requested(_)));
+        let decode_translation = if skips_decode_translation || prepare_mule_destination {
+            crate::emacs_core::coding::ResolvedTranslationTables::empty()
+        } else {
+            crate::emacs_core::coding::ResolvedTranslationTables::resolve_registered(
+                ctx, coding, false,
+            )
+        };
+        let decoded_eol = runtime_coding_eol(ctx.coding_systems(), coding);
+        if let Some(proven) = ProvenFileGap::from_detected(
+            &input,
+            ctx,
+            entry,
+            coding,
+            &codecs,
+            run.dst_multibyte,
+            &decode_translation,
+            decoded_eol,
+            run,
+        ) {
+            run.record(SourceConsumed::all(proven.bytes()));
+            let reported =
+                adjusted_coding_name(ctx.coding_systems(), reported_coding, proven.eol());
+            let used = reported.symbol();
+            ctx.set_variable_by_name("last-coding-system-used", Value::from_sym_id(used));
+            if let Some(chars) = proven.unchanged_source_chars() {
+                if !run.dst_multibyte {
+                    run.record_produced_chars(chars as i64);
+                }
+                return Ok(RawDecodeResult::UnchangedSource {
+                    coding_system: used,
+                    chars,
+                    multibyte: run.dst_multibyte,
+                });
+            }
+            let text = proven.into_text(run.dst_multibyte, run).into_lisp_string();
+            return Ok(RawDecodeResult::Text(text, used));
+        }
     }
 
     let (decoded, reported_coding) = decode_non_hook_bytes_core(
@@ -9168,7 +9293,23 @@ fn decode_raw_bytes_in_context_body<H: TextHost>(
     let text = decoded.into_lisp_string();
     let used = reported_coding.symbol();
     ctx.set_variable_by_name("last-coding-system-used", Value::from_sym_id(used));
-    Ok((text, used))
+    Ok(RawDecodeResult::Text(text, used))
+}
+
+#[doc(hidden)]
+pub fn decode_file_storage_in_context<H: TextHost>(
+    ctx: &mut H,
+    bytes: &[u8],
+    coding: RuntimeCodingSystem,
+    target: FileDecodeTarget,
+) -> Result<DecodedFileStorage, neovm_value::error::Flow> {
+    decode_file_bytes_impl(
+        ctx,
+        bytes,
+        coding,
+        target,
+        RawDecodeOutput::AllowUnchangedSource,
+    )
 }
 
 #[doc(hidden)]
@@ -9178,6 +9319,36 @@ pub fn decode_file_bytes_in_context<H: TextHost>(
     coding: RuntimeCodingSystem,
     target: FileDecodeTarget,
 ) -> Result<DecodedFileBytes, neovm_value::error::Flow> {
+    match decode_file_bytes_impl(ctx, bytes, coding, target, RawDecodeOutput::LispString)? {
+        DecodedFileStorage::Text {
+            text,
+            coding_system,
+            produced_chars,
+        } => Ok(DecodedFileBytes::Text {
+            text,
+            coding_system,
+            produced_chars,
+        }),
+        DecodedFileStorage::AlreadyInserted {
+            coding_system,
+            produced_chars,
+        } => Ok(DecodedFileBytes::AlreadyInserted {
+            coding_system,
+            produced_chars,
+        }),
+        DecodedFileStorage::UnchangedSource { .. } => {
+            unreachable!("LispString mode never returns UnchangedSource")
+        }
+    }
+}
+
+fn decode_file_bytes_impl<H: TextHost>(
+    ctx: &mut H,
+    bytes: &[u8],
+    coding: RuntimeCodingSystem,
+    target: FileDecodeTarget,
+    output_mode: RawDecodeOutput,
+) -> Result<DecodedFileStorage, neovm_value::error::Flow> {
     let visit_requirement = if let FileDecodeTarget::Visit(buffer) = target {
         let requirement = file_read_decoding_in_context(ctx, coding);
         // GNU fileio.c:5088-5105 changes VISIT (without REPLACE) to unibyte
@@ -9226,7 +9397,14 @@ pub fn decode_file_bytes_in_context<H: TextHost>(
         };
         if !decode {
             let coding = context_coding_name(ctx, Value::from_sym_id(coding.symbol()))?;
-            return Ok(DecodedFileBytes::Text {
+            if output_mode == RawDecodeOutput::AllowUnchangedSource {
+                return Ok(DecodedFileStorage::UnchangedSource {
+                    coding_system: coding.symbol(),
+                    produced_chars: bytes.len() as i64,
+                    multibyte: false,
+                });
+            }
+            return Ok(DecodedFileStorage::Text {
                 text: neovm_value::heap_types::LispString::from_unibyte(bytes.to_vec()),
                 coding_system: coding.symbol(),
                 produced_chars: bytes.len() as i64,
@@ -9244,7 +9422,7 @@ pub fn decode_file_bytes_in_context<H: TextHost>(
         FileDecodeTarget::Visit(buffer) => Some(mule_destination::Request::FileGap { buffer }),
     };
     run.mule_destination = request.map(MuleDestination::Requested);
-    let (text, coding_system) = decode_raw_bytes_in_context(
+    let decoded = decode_raw_bytes_in_context_mode(
         ctx,
         bytes,
         coding,
@@ -9255,9 +9433,20 @@ pub fn decode_file_bytes_in_context<H: TextHost>(
         // `CODING_MODE_LAST_BLOCK` still CLEAR.
         CodingEntry::FileGap,
         &mut run,
+        output_mode,
     )?;
     if let Some(MuleDestination::Written(mut written)) = run.mule_destination.take() {
-        let produced_chars = run.produced_chars().unwrap_or(text.schars() as i64);
+        let (coding_system, produced_chars) = match decoded {
+            RawDecodeResult::Text(text, coding_system) => (
+                coding_system,
+                run.produced_chars().unwrap_or(text.schars() as i64),
+            ),
+            RawDecodeResult::UnchangedSource {
+                coding_system,
+                chars,
+                ..
+            } => (coding_system, run.produced_chars().unwrap_or(chars as i64)),
+        };
         if matches!(
             target,
             FileDecodeTarget::PreparedInsert(_, _, FileReadBudget::Positive)
@@ -9266,16 +9455,27 @@ pub fn decode_file_bytes_in_context<H: TextHost>(
             written.notify_after_change(ctx, false)?;
         }
         written.finish(ctx, false)?;
-        Ok(DecodedFileBytes::AlreadyInserted {
+        Ok(DecodedFileStorage::AlreadyInserted {
             coding_system,
             produced_chars,
         })
     } else {
-        Ok(DecodedFileBytes::Text {
-            produced_chars: run.produced_chars().unwrap_or(text.schars() as i64),
-            text,
-            coding_system,
-        })
+        match decoded {
+            RawDecodeResult::Text(text, coding_system) => Ok(DecodedFileStorage::Text {
+                produced_chars: run.produced_chars().unwrap_or(text.schars() as i64),
+                text,
+                coding_system,
+            }),
+            RawDecodeResult::UnchangedSource {
+                coding_system,
+                chars,
+                multibyte,
+            } => Ok(DecodedFileStorage::UnchangedSource {
+                coding_system,
+                produced_chars: run.produced_chars().unwrap_or(chars as i64),
+                multibyte,
+            }),
+        }
     }
 }
 

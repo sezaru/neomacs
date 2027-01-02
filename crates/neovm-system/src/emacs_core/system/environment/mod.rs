@@ -10,6 +10,7 @@ use neovm_eval::emacs_core::eval::Context;
 use neovm_eval::emacs_core::eval::data::window_state::{Frame, FrameDisplayIdentity};
 use neovm_value::display_vocab::{FrameId, FrameQueryParam};
 use neovm_value::error::EvalResult;
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::heap_types::LispString;
 use neovm_value::value::Value;
 use std::ffi::{OsStr, OsString};
@@ -23,49 +24,75 @@ pub(crate) enum EnvironmentLookup {
     Missing,
 }
 
-/// `NAME=VALUE`, unibyte when it is not UTF-8, as GNU's `build_string` makes it.
-fn environment_entry(name: &OsStr, value: &OsStr) -> Value {
-    let mut entry = name.as_encoded_bytes().to_vec();
-    entry.push(b'=');
-    entry.extend_from_slice(value.as_encoded_bytes());
-    match String::from_utf8(entry) {
-        Ok(text) => Value::string(text),
-        Err(error) => Value::heap_string(LispString::from_unibyte(error.into_bytes())),
+/// A variable of the environment this process started with.
+struct HostVariable {
+    name: ForeignBytes,
+    value: ForeignBytes,
+}
+
+impl HostVariable {
+    #[cfg(windows)]
+    fn is_named(&self, name: &str) -> bool {
+        self.name.as_bytes().eq_ignore_ascii_case(name.as_bytes())
+    }
+
+    /// The `NAME=VALUE` entry of `process-environment`.
+    fn into_lisp_entry(self) -> Value {
+        let mut entry = self.name.into_bytes();
+        entry.push(b'=');
+        entry.extend_from_slice(self.value.as_bytes());
+        ForeignBytes::from(entry).into_value_by_content()
     }
 }
 
 fn host_process_environment() -> Value {
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut entries: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let mut variables: Vec<HostVariable> = std::env::vars_os()
+        .map(|(name, value)| HostVariable {
+            name: ForeignBytes::from_os_str(&name),
+            value: ForeignBytes::from_os_str(&value),
+        })
+        .collect();
     // Mirror GNU `w32.c init_environment`: guarantee HOME is set on Windows,
     // where the OS environment provides APPDATA/USERPROFILE but typically not
     // HOME. Without it `getenv "HOME"` is nil and `~` never expands, so e.g.
     // `directory-files "~"` fails fatally during startup. GNU defaults HOME to
     // the roaming AppData folder (CSIDL_APPDATA == %APPDATA%), else "C:/".
     #[cfg(windows)]
-    if !entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("HOME")) {
-        let home = std::env::var_os("APPDATA")
+    if !variables.iter().any(|variable| variable.is_named("HOME")) {
+        let value = std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("USERPROFILE"))
-            .unwrap_or_else(|| "C:/".into());
-        entries.push(("HOME".into(), home));
+            .map_or_else(
+                || ForeignBytes::from("C:/"),
+                |home| ForeignBytes::from_os_str(&home),
+            );
+        variables.push(HostVariable {
+            name: ForeignBytes::from("HOME"),
+            value,
+        });
     }
     // GNU w32.c init_environment also guarantees SHELL before Lisp snapshots
     // the process environment. Keep `(getenv "SHELL")` and
     // `shell-file-name` on the same private cmdproxy path.
     #[cfg(windows)]
-    if !entries
+    if !variables
         .iter()
-        .any(|(name, value)| name.eq_ignore_ascii_case("SHELL") && !value.is_empty())
+        .any(|variable| variable.is_named("SHELL") && !variable.value.as_bytes().is_empty())
     {
-        let shell = super::shell_file_name::resolve_current();
-        entries.retain(|(name, _)| !name.eq_ignore_ascii_case("SHELL"));
-        entries.push(("SHELL".into(), shell.lisp_name().into()));
+        variables.retain(|variable| !variable.is_named("SHELL"));
+        variables.push(HostVariable {
+            name: ForeignBytes::from("SHELL"),
+            value: super::shell_file_name::resolve_current().into_lisp_name(),
+        });
     }
 
+    // GNU `set_initial_environment` (src/callproc.c) puts each variable in
+    // front of the ones before it, so the list runs backwards.
     Value::list(
-        entries
+        variables
             .into_iter()
-            .map(|(name, value)| environment_entry(&name, &value))
+            .rev()
+            .map(HostVariable::into_lisp_entry)
             .collect::<Vec<_>>(),
     )
 }
@@ -392,9 +419,8 @@ pub(crate) fn getenv_internal(
         windows => {
             // GNU's Windows port repairs a few native variables without
             // recording those changes in `process-environment`.
-            let name = String::from_utf8_lossy(varname.as_bytes());
-            if let Some(value) = std::env::var_os(name.as_ref()) {
-                return Ok(Value::string(value.to_string_lossy()));
+            if let Some(value) = varname.as_utf8_str().and_then(std::env::var_os) {
+                return Ok(ForeignBytes::from_os_str(&value).into_value_by_content());
             }
         }
         _ => {}

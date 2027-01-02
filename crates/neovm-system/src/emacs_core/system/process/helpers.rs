@@ -149,9 +149,9 @@ pub(super) fn file_error_symbol(kind: std::io::ErrorKind) -> &'static str {
 pub(crate) fn signal_process_io(action: &str, target: Option<&str>, err: std::io::Error) -> Flow {
     let reason = match err.raw_os_error() {
         Some(_) => errno_message(crate::emacs_core::errno::Errno::from_io(&err).get()),
-        None => err.to_string(),
+        None => ForeignBytes::from(err.to_string()),
     };
-    let mut data = vec![Value::string(action), Value::string(reason)];
+    let mut data = vec![Value::string(action), reason.into_value_by_content()];
     if let Some(target) = target {
         data.push(Value::string(target));
     }
@@ -178,7 +178,7 @@ pub(crate) fn signal_process_file_error(
 ///
 /// Kept as a thin alias: this module used to carry its own copy, as did
 /// `system/fileio`, `lisp/native/fns` and the file-notify adapters.
-pub(super) fn errno_message(errno: libc::c_int) -> String {
+pub(super) fn errno_message(errno: libc::c_int) -> ForeignBytes {
     crate::emacs_core::errno::emacs_strerror(errno)
 }
 
@@ -195,7 +195,10 @@ pub(crate) fn signal_file_errno(string: &str, name: Value, errno: libc::c_int) -
         libc::EACCES => "permission-denied",
         _ => "file-error",
     };
-    let mut data = vec![Value::string(string), Value::string(errno_message(errno))];
+    let mut data = vec![
+        Value::string(string),
+        errno_message(errno).into_system_message_value(),
+    ];
     if name.is_cons() || name.is_nil() {
         if let Some(items) = neovm_value::value::list_to_vec(&name) {
             data.extend(items);
@@ -343,14 +346,14 @@ pub(super) fn signal_cannot_signal_process(proc: &Process) -> Flow {
     )
 }
 
-pub(super) fn process_not_running_reason(proc: &Process) -> String {
+pub(super) fn process_not_running_reason(proc: &Process) -> ForeignBytes {
     if process_is_listening(proc) {
-        "listen".to_string()
+        "listen".into()
     } else {
         // GNU's `error ("Process %s not running: %s", ..., status_message (p))`
         // (:6728, :7455) runs one line after `update_status`, so the reason
         // names the status the gate just rejected.
-        gnu_process_status_message_for_status(proc, process_effective_status(proc))
+        status_message_for(proc, process_effective_status(proc)).undecoded()
     }
 }
 
@@ -366,12 +369,19 @@ pub(super) fn signal_process_not_running_in_manager(
                 process_not_running_reason(proc),
             )
         })
-        .unwrap_or_else(|| (id.to_string(), "inactive".to_string()));
+        .unwrap_or_else(|| (id.to_string(), "inactive".into()));
     signal(
         "error",
-        vec![Value::string(format!(
-            "Process {name} not running: {reason}"
-        ))],
+        vec![
+            ForeignBytes::from(
+                [
+                    format!("Process {name} not running: ").as_bytes(),
+                    reason.as_bytes(),
+                ]
+                .concat(),
+            )
+            .into_value_by_content(),
+        ],
     )
 }
 

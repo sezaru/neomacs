@@ -1,7 +1,7 @@
 //! Comparing the text of two buffer ranges where it lies.
 
 use crate::buffer::{Buffer, EmacsBytePos, EmacsByteRange};
-use neovm_value::emacs_char;
+use neovm_value::emacs_char::{self, EmacsChar};
 
 /// The characters of a buffer range that are still to be read.
 pub(super) struct RangeChars<'a> {
@@ -54,7 +54,10 @@ impl<'a> RangeChars<'a> {
         let window = self.window();
         let Some(&byte) = window.first() else {
             let pos = EmacsBytePos::new(self.pos);
-            let code = self.buf.char_code_after_emacs_byte_pos(pos)?;
+            let code = self
+                .buf
+                .char_after_emacs_byte_pos(pos)
+                .map(EmacsChar::code)?;
             self.pos += self.buf.char_after_emacs_byte_len(pos)?.get();
             return Some(self.unified(code));
         };

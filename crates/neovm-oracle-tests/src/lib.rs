@@ -221,6 +221,7 @@ mod identity_operations;
 mod r#if;
 mod ignore_error_semantics;
 mod image_feature_availability_semantics;
+mod image_map_semantics;
 mod increment_compare_pred_strict_edge_semantics;
 mod indent_to;
 mod indirect_function;
@@ -269,6 +270,8 @@ mod letrec_semantics;
 mod lexical_binding_comprehensive;
 mod lexical_bindings_in_native_code;
 mod lexical_vs_dynamic_comprehensive;
+#[cfg(unix)]
+mod library_foreign_bytes;
 mod line;
 mod lisp_adv_constructs_via_binary_semantics;
 mod lisp_constructs_via_binary_semantics;
@@ -464,6 +467,9 @@ mod source_buffer_evaluation;
 mod special;
 mod split_string_advanced;
 mod split_string_patterns;
+mod sqlite_text;
+#[cfg(unix)]
+mod startup_foreign_bytes;
 mod string;
 mod subr;
 mod subr_doc_snarf_rules;

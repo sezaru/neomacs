@@ -72,14 +72,14 @@ const DECLARED_HERE_ONLY: &str = "
   neovm--internal-panic x-load-color-file
 ";
 
-/// Every xwidget subr this repository declares, and neither editor declares
-/// on the reference profile.
+/// Every xwidget subr this repository declares under the `xwidgets` cargo
+/// feature.
 ///
-/// GNU's `src/xwidget.c` is one `#ifdef HAVE_XWIDGETS` (`:4-10`, closed after
-/// `syms_of_xwidget` at `:3598`); the reference `linux-gtk3` build does not
-/// configure `--with-xwidgets`, so none of these names is a primitive subr
-/// there. The port declares them only with its `xwidgets` cargo feature,
-/// which the reference build leaves off.
+/// GNU's `src/xwidget.c` is guarded by `#ifdef HAVE_XWIDGETS` (`:4-10`, closed
+/// after `syms_of_xwidget` at `:4018`). The default `linux-gtk3` and
+/// `macos-ns` GNU 31.1 reference oracles configure `--with-xwidgets`, while
+/// `windows-w32` (and opt-in `macos-batch` / `macos-x11` profiles) omit it.
+/// Neomacs keys the same Lisp surface on its `xwidgets` cargo feature.
 const XWIDGET_SUBRS: &str = "
   delete-xwidget-view get-buffer-xwidgets kill-xwidget
   make-xwidget set-xwidget-buffer set-xwidget-plist
@@ -208,33 +208,75 @@ fn oracle_neither_editor_declares_the_names_ledger_190_deleted() {
     crate::common::assert_oracle_parity_expect(&form, expect);
 }
 
-/// The xwidget subr surface follows the RUNNING build's feature.
+/// Common xwidget subrs registered across both GTK3 (`linux-gtk3`) and Cocoa
+/// (`macos-ns`) builds in GNU Emacs 31.1 (`src/xwidget.c:3947-4015`).
 ///
-/// GNU compiles the whole of `src/xwidget.c` only under `HAVE_XWIDGETS`;
-/// this port keys the same names on its `xwidgets` cargo feature. When the
-/// feature is absent (the reference profiles) neither editor declares the
-/// subrs; when it is present (the macOS product through `webview`) the
-/// catalog must declare them -- an internal-agreement claim, since the
-/// reference GNU oracle has no --with-xwidgets.
+/// `xwidget-webkit-load-html` and `xwidget-webkit-back-forward-list` are
+/// `#ifdef USE_GTK`-only in GNU 31.1 (`src/xwidget.c:3969-3972`), so GNU's
+/// `macos-ns` build omits them while Neomacs's unified `neomacs-webview`
+/// backend intentionally registers and implements them cross-platform
+/// (including macOS `WKWebView`). They are therefore checked in the
+/// Linux/GTK shared parity list and omitted from the macOS GNU-parity subset.
+#[cfg(not(target_os = "macos"))]
+const XWIDGET_SHARED_SUBRS: &str = XWIDGET_SUBRS;
+#[cfg(target_os = "macos")]
+const XWIDGET_SHARED_SUBRS: &str = "
+  delete-xwidget-view get-buffer-xwidgets kill-xwidget
+  make-xwidget set-xwidget-buffer set-xwidget-plist
+  set-xwidget-query-on-exit-flag xwidget-buffer xwidget-info
+  xwidget-live-p xwidget-perform-lispy-event xwidgetp xwidget-plist
+  xwidget-query-on-exit-flag xwidget-resize xwidget-size-request
+  xwidget-view-info xwidget-view-lookup xwidget-view-model
+  xwidget-view-p xwidget-view-window
+  xwidget-webkit-estimated-load-progress xwidget-webkit-execute-script
+  xwidget-webkit-finish-search xwidget-webkit-goto-history
+  xwidget-webkit-goto-uri
+  xwidget-webkit-next-result xwidget-webkit-previous-result
+  xwidget-webkit-search xwidget-webkit-set-cookie-storage-file
+  xwidget-webkit-stop-loading xwidget-webkit-title xwidget-webkit-uri
+  xwidget-webkit-zoom
+";
+
+/// The xwidget subr surface follows the RUNNING builds' features.
+///
+/// GNU compiles `src/xwidget.c` under `HAVE_XWIDGETS` (enabled on the default
+/// `linux-gtk3` and `macos-ns` reference oracles; unsupported by GNU on
+/// `windows-w32` and absent on opt-in `macos-batch` / `macos-x11` profiles).
+/// This port keys the same names on its `xwidgets` cargo feature.
 #[test]
 fn oracle_xwidget_subr_surface_follows_the_running_feature() {
-    if crate::obarray_runtime_surface::neovm_advertises_xwidget_internal() {
-        let neovm = crate::common::run_neovm_eval(
-            "(list (and (fboundp 'make-xwidget) t)
-                   (and (fboundp 'xwidgetp) t)
-                   (and (fboundp 'xwidget-webkit-goto-uri) t))",
-        )
-        .expect("neomacs eval should run");
-        assert_eq!(
-            neovm, "OK (t t t)",
-            "a build that advertises xwidget-internal must declare the xwidget subrs"
-        );
-        return;
-    }
+    use crate::obarray_runtime_surface::{
+        XwidgetFeatureState, gnu_oracle_xwidget_feature_state, neovm_xwidget_feature_state,
+    };
 
-    let form = probe("start-kbd-macro", XWIDGET_SUBRS);
-    let expect = expect_test::expect![[r#""OK (nil nil t)""#]];
-    crate::common::assert_oracle_parity_expect(&form, expect);
+    match (
+        neovm_xwidget_feature_state(),
+        gnu_oracle_xwidget_feature_state(),
+    ) {
+        (XwidgetFeatureState::Present, XwidgetFeatureState::Present) => {
+            let form = probe(XWIDGET_SHARED_SUBRS, "");
+            let expect = expect_test::expect![[r#""OK (nil nil t)""#]];
+            crate::common::assert_oracle_parity_expect(&form, expect);
+        }
+        (XwidgetFeatureState::Present, XwidgetFeatureState::Absent) => {
+            let form = probe(XWIDGET_SUBRS, "");
+            let neovm = crate::common::run_neovm_eval(&form).expect("neomacs eval should run");
+            assert_eq!(
+                neovm, "OK (nil nil t)",
+                "a build that advertises xwidget-internal must declare all xwidget subrs"
+            );
+        }
+        (XwidgetFeatureState::Absent, XwidgetFeatureState::Present) => {
+            let form = probe("start-kbd-macro", XWIDGET_SUBRS);
+            let neovm = crate::common::run_neovm_eval(&form).expect("neomacs eval should run");
+            assert_eq!(neovm, "OK (nil nil t)");
+        }
+        (XwidgetFeatureState::Absent, XwidgetFeatureState::Absent) => {
+            let form = probe("start-kbd-macro", XWIDGET_SUBRS);
+            let expect = expect_test::expect![[r#""OK (nil nil t)""#]];
+            crate::common::assert_oracle_parity_expect(&form, expect);
+        }
+    }
 }
 
 /// The capability answers behind the largest of those deletions agree, and are

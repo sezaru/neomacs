@@ -1087,6 +1087,7 @@ impl PlainRowWalk {
             y,
             height: height.round() as i64,
             extra_line_spacing: 0,
+            scrolled_start: None,
             start_x: self.origin.x.round() as i64,
             start_col: self.origin.col,
             end_x: (self.origin.x + self.x).round() as i64,

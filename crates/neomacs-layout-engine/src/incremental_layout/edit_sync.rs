@@ -455,6 +455,17 @@ pub struct EditSyncPlan {
     pub(crate) display_strings: neovm_core::window::PresentedWindowDisplayStrings,
 }
 
+/// Whether retained suffix rows may be shifted vertically during edit sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VerticalShiftPolicy {
+    /// Normal retained rows may shift downward (`dy >= -0.5`).
+    AllowDownward,
+    /// A retained row contains a window-fitted video whose height depends on
+    /// remaining viewport height; only an exact unshifted match (`dy == 0.0`)
+    /// is valid.
+    RequireUnshifted,
+}
+
 /// What the row walker checks at every row boundary. Installed on the output
 /// builder for the duration of one replay walk. Placements are
 /// window-relative (the retained rows' `pixel_y`); the walker's absolute y is
@@ -465,6 +476,7 @@ pub(crate) struct EditSyncStop {
     first_unchanged_y: f32,
     /// How far down the rows have to move at least.
     least_shift: f32,
+    shift_policy: VerticalShiftPolicy,
 }
 
 /// Where the walk synchronized: the matrix index and window-relative y at
@@ -487,12 +499,25 @@ impl EditSyncPlan {
         self.rows.face_rows()
     }
 
+    pub(super) fn vertical_shift_policy(&self) -> VerticalShiftPolicy {
+        if self
+            .rows
+            .face_rows()
+            .any(GlyphRow::contains_window_fitted_video)
+        {
+            VerticalShiftPolicy::RequireUnshifted
+        } else {
+            VerticalShiftPolicy::AllowDownward
+        }
+    }
+
     /// The walker's stop for this plan.
     pub(crate) fn stop(&self) -> EditSyncStop {
         EditSyncStop {
             stop_charpos: self.stop_charpos,
             first_unchanged_y: self.first_unchanged_y,
             least_shift: 0.0,
+            shift_policy: self.vertical_shift_policy(),
         }
     }
 }
@@ -525,8 +550,16 @@ impl EditSyncStop {
         if usize::try_from(start.get()).ok() != Some(self.stop_charpos) {
             return None;
         }
-        if y - self.first_unchanged_y < self.least_shift - 0.5 {
-            return None;
+        let dy = y - self.first_unchanged_y;
+        match self.shift_policy {
+            VerticalShiftPolicy::AllowDownward if dy < self.least_shift - 0.5 => return None,
+            VerticalShiftPolicy::RequireUnshifted if dy != 0.0 => {
+                // Any nonzero vertical shift can change `fit_video_to_window`'s
+                // floored `(body_bottom - row.pixel_y)` height; re-lay out instead
+                // of reusing a stale fitted video height.
+                return None;
+            }
+            VerticalShiftPolicy::AllowDownward | VerticalShiftPolicy::RequireUnshifted => {}
         }
         Some(EditSyncReached {
             display_row_index,
@@ -722,11 +755,7 @@ impl EditSyncPlan {
                     })
                     .collect(),
             });
-        let display_strings = self.display_strings.filter_map_glyphs(|mut glyph| {
-            let new_row = *kept.get(&glyph.row)?;
-            glyph.row = new_row;
-            Some(glyph)
-        });
+        let display_strings = self.display_strings.map_rows(|row| kept.get(&row).copied());
         EditSyncInstall {
             rows,
             row_snapshots,
@@ -853,13 +882,7 @@ pub(crate) fn shifted_snapshots(
     let display_strings = prev
         .display_snapshot
         .display_strings
-        .filter_map_glyphs(|mut glyph| {
-            if !indices.contains(&glyph.row) {
-                return None;
-            }
-            glyph.buffer_pos = shift(glyph.buffer_pos);
-            Some(glyph)
-        });
+        .map_rows_and_positions(|row| indices.contains(&row).then_some(row), &shift);
     (rows, points, point_rows, display_strings)
 }
 

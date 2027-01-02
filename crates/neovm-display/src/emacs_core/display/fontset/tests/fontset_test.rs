@@ -151,6 +151,7 @@ fn unmatched_family_font_spec_defaults_to_ascii_repertory_like_gnu() {
     assert_eq!(
         spec.definition,
         Some(FontDefinitionMetadata {
+            name: intern("-*-JetBrainsMono Nerd Font-*-*-*-*-*-*-*-*-*-*-*-*"),
             encoding: intern("ascii"),
             repertory: Some(FontRepertory::Charset(intern("ascii"))),
         }),
@@ -187,8 +188,9 @@ fn font_encoding_entry_distinguishes_nil_and_explicit_repertory() {
     ]);
     let nil_repertory_alist = Value::list(vec![nil_repertory_entry]);
     assert_eq!(
-        resolve_font_definition(&spec, Some(&nil_repertory_alist)),
+        resolve_font_definition(&spec, intern("test-font"), Some(&nil_repertory_alist)),
         FontDefinitionMetadata {
+            name: intern("test-font"),
             encoding: intern("unicode-bmp"),
             repertory: None,
         },
@@ -201,8 +203,9 @@ fn font_encoding_entry_distinguishes_nil_and_explicit_repertory() {
     );
     let explicit_repertory_alist = Value::list(vec![explicit_repertory_entry]);
     assert_eq!(
-        resolve_font_definition(&spec, Some(&explicit_repertory_alist)),
+        resolve_font_definition(&spec, intern("test-font"), Some(&explicit_repertory_alist)),
         FontDefinitionMetadata {
+            name: intern("test-font"),
             encoding: intern("unicode"),
             repertory: Some(FontRepertory::Charset(intern("unicode-bmp"))),
         }
@@ -635,6 +638,7 @@ fn encoding_charset_filters_informational_patterns() {
             width: None,
             otf: None,
             definition: Some(FontDefinitionMetadata {
+                name: intern("test-font"),
                 encoding: intern("iso-8859-1"),
                 repertory: Some(FontRepertory::Charset(intern("iso-8859-1"))),
             }),
@@ -654,6 +658,7 @@ fn encoding_charset_filters_informational_patterns() {
             width: None,
             otf: None,
             definition: Some(FontDefinitionMetadata {
+                name: intern("test-font"),
                 encoding: intern("unicode-bmp"),
                 repertory: Some(FontRepertory::Charset(intern("unicode-bmp"))),
             }),
@@ -713,6 +718,7 @@ fn encoding_subset_charset_filters_informational_patterns() {
             width: None,
             otf: None,
             definition: Some(FontDefinitionMetadata {
+                name: intern("test-font"),
                 encoding: intern("iso-8859-2-test"),
                 repertory: Some(FontRepertory::Charset(intern("iso-8859-2-test"))),
             }),
@@ -732,6 +738,7 @@ fn encoding_subset_charset_filters_informational_patterns() {
             width: None,
             otf: None,
             definition: Some(FontDefinitionMetadata {
+                name: intern("test-font"),
                 encoding: intern("unicode-bmp"),
                 repertory: Some(FontRepertory::Charset(intern("unicode-bmp"))),
             }),
@@ -1063,6 +1070,7 @@ fn fontset_registry_pdump_uses_symbol_identity_for_charset_repertories() {
                         width: None,
                         otf: None,
                         definition: Some(FontDefinitionMetadata {
+                            name: intern("test-font"),
                             encoding: repertory_sym,
                             repertory: Some(FontRepertory::Charset(repertory_sym)),
                         }),
@@ -1479,7 +1487,31 @@ fn opened_font(family: &str, foundry: &str, pixel_size: i64) -> Value {
             "-{foundry}-{family}-regular-normal-normal-*-{pixel_size}-*-*-*-m-0-iso10646-1"
         )),
     );
-    Value::vector(elems)
+    let px = u32::try_from(pixel_size).unwrap_or(16).max(1);
+    let metrics = neovm_value::tagged::header::FontObjectMetrics {
+        pixel_size,
+        height: pixel_size,
+        max_width: pixel_size / 2,
+        ascent: (pixel_size * 3) / 4,
+        descent: pixel_size - (pixel_size * 3) / 4,
+        space_width: pixel_size / 2,
+        average_width: pixel_size / 2,
+    };
+    let identity =
+        neomacs_display_protocol::font::ResolvedFontIdentity::from_platform_file_with_variations(
+            neomacs_display_protocol::font::FontBackendKind::Fontconfig,
+            &format!("/tmp/{family}.ttf"),
+            0,
+            None,
+            Vec::new(),
+        );
+    Value::make_font(neovm_value::tagged::header::FontObjectData::new(
+        elems.into(),
+        metrics,
+        std::num::NonZeroU32::new(px).expect("non-zero pixel size"),
+        None,
+        identity,
+    ))
 }
 
 #[test]

@@ -77,61 +77,132 @@ fn oracle_prop_fontsize_follows_the_compiled_object_list() {
     assert_oracle_parity_expect(r#"(list (and (intern-soft "fontsize") t))"#, expect);
 }
 
+/// Whether an editor build advertises the `xwidget-internal` feature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum XwidgetFeatureState {
+    Present,
+    Absent,
+}
+
+impl XwidgetFeatureState {
+    fn from_featurep_eval(output: &str) -> Self {
+        match output.trim() {
+            "OK t" => Self::Present,
+            "OK nil" => Self::Absent,
+            other => panic!("unexpected xwidget-internal featurep probe output: {other:?}"),
+        }
+    }
+}
+
 /// Whether the neomacs binary under test advertises the xwidget layer.
 ///
 /// The decision is the build's own `xwidgets` feature (the port's key for
-/// GNU's HAVE_XWIDGETS); the macOS product enables it through `webview`.
+/// GNU's `HAVE_XWIDGETS`); the macOS product enables it through `webview`.
 /// Rows branch on this rather than on the host OS, so a
 /// `--features xwidgets` Linux build is exercised the same way as the
 /// macOS product.
-pub(crate) fn neovm_advertises_xwidget_internal() -> bool {
-    crate::common::run_neovm_eval("(and (featurep 'xwidget-internal) t)")
-        .expect("neomacs featurep probe should run")
-        .trim()
-        == "OK t"
+pub(crate) fn neovm_xwidget_feature_state() -> XwidgetFeatureState {
+    let output = crate::common::run_neovm_eval("(and (featurep 'xwidget-internal) t)")
+        .expect("neomacs featurep probe should run");
+    XwidgetFeatureState::from_featurep_eval(&output)
 }
 
-/// The xwidget spelling/definition surface follows the RUNNING build's
-/// feature, not the host OS.
+/// Whether the active GNU Emacs oracle advertises `xwidget-internal`.
 ///
-/// - Feature absent (the reference profiles this row usually measures): every
-///   xwidget spelling is absent from both editors, matching the reference GNU
-///   built without `--with-xwidgets`.
-/// - Feature present (macOS product through `webview`): the layer's three
-///   surfaces must agree inside this build (`featurep` / `fboundp
-///   make-xwidget` / `boundp xwidget-list`). GNU's reference oracle has no
-///   xwidgets, so this half is an internal-agreement claim, not parity.
+/// In live/verify/refresh modes this probes the running GNU oracle binary
+/// directly so opt-in oracle profiles without `XWIDGETS` (such as
+/// `macos-batch` or `macos-x11`) degrade cleanly instead of failing parity.
+/// In snapshot mode (where GNU is not started), it reflects the default
+/// pinned reference profile for the host (`linux-gtk3` and `macos-ns` enable
+/// `--with-xwidgets`; `windows-w32` cannot).
+pub(crate) fn gnu_oracle_xwidget_feature_state() -> XwidgetFeatureState {
+    match crate::common::OracleMode::from_env() {
+        crate::common::OracleMode::Snapshot => {
+            if cfg!(windows) {
+                XwidgetFeatureState::Absent
+            } else {
+                XwidgetFeatureState::Present
+            }
+        }
+        crate::common::OracleMode::Verify
+        | crate::common::OracleMode::Refresh
+        | crate::common::OracleMode::Live => {
+            let output = crate::common::run_oracle_eval("(and (featurep 'xwidget-internal) t)")
+                .expect("GNU oracle featurep probe should run");
+            XwidgetFeatureState::from_featurep_eval(&output)
+        }
+    }
+}
+
+/// The xwidget spelling/definition surface follows the RUNNING builds'
+/// features, not a hardcoded host assumption.
+///
+/// - When both Neomacs and the active GNU oracle advertise `xwidget-internal`
+///   (e.g. `linux-gtk3` or `macos-ns` with a `--features xwidgets`/`webview`
+///   Neomacs build), assert live oracle parity for presence.
+/// - When neither advertises `xwidget-internal` (e.g. `windows-w32`, or an
+///   opt-in `macos-batch`/`macos-x11` oracle with a non-`xwidgets` Neomacs),
+///   assert live oracle parity for absence.
+/// - When the two builds' xwidget feature flags differ, verify Neomacs's own
+///   presence/absence surface internally.
 #[test]
 fn oracle_prop_xwidget_surface_follows_the_running_feature() {
-    if neovm_advertises_xwidget_internal() {
-        let form = r#"(list (and (featurep 'xwidget-internal) t)
+    let surface = r#"(list (and (featurep 'xwidget-internal) t)
                          (and (fboundp 'make-xwidget) t)
-                         (and (boundp 'xwidget-list) t))"#;
-        let neovm = crate::common::run_neovm_eval(form).expect("neomacs eval should run");
-        assert_eq!(
-            neovm, "OK (t t t)",
-            "a build that advertises xwidget-internal must also declare              make-xwidget and bind xwidget-list (PEER 5796 R8)"
-        );
-        return;
-    }
-
+                         (and (boundp 'xwidget-list) t)
+                         (and (boundp 'xwidget-webkit-disable-javascript) t))"#;
     let spellings = r#"(list (and (intern-soft "xwidgetp") t)
        (and (intern-soft "xwidget-live-p") t)
        (and (intern-soft "xwidget-view-p") t)
        (and (intern-soft "xwidget-list") t))"#;
-    assert_oracle_parity_expect(
-        spellings,
-        expect_test::expect![[r#""OK (nil nil nil nil)""#]],
-    );
     let definitions = r#"(list (fboundp 'xwidgetp)
        (fboundp 'xwidget-live-p)
        (fboundp 'xwidget-view-p)
        (boundp 'xwidget-list)
        (boundp 'xwidget-webkit-disable-javascript))"#;
-    assert_oracle_parity_expect(
-        definitions,
-        expect_test::expect![[r#""OK (nil nil nil nil nil)""#]],
-    );
+
+    match (
+        neovm_xwidget_feature_state(),
+        gnu_oracle_xwidget_feature_state(),
+    ) {
+        (XwidgetFeatureState::Present, XwidgetFeatureState::Present) => {
+            assert_oracle_parity_expect(surface, expect_test::expect![[r#""OK (t t t t)""#]]);
+            assert_oracle_parity_expect(spellings, expect_test::expect![[r#""OK (t t t t)""#]]);
+            assert_oracle_parity_expect(definitions, expect_test::expect![[r#""OK (t t t t t)""#]]);
+        }
+        (XwidgetFeatureState::Present, XwidgetFeatureState::Absent) => {
+            let neovm_surface =
+                crate::common::run_neovm_eval(surface).expect("neomacs eval should run");
+            assert_eq!(
+                neovm_surface, "OK (t t t t)",
+                "a build that advertises xwidget-internal must also declare make-xwidget and bind xwidget-list"
+            );
+            let neovm_spellings =
+                crate::common::run_neovm_eval(spellings).expect("neomacs eval should run");
+            assert_eq!(neovm_spellings, "OK (t t t t)");
+            let neovm_defs =
+                crate::common::run_neovm_eval(definitions).expect("neomacs eval should run");
+            assert_eq!(neovm_defs, "OK (t t t t t)");
+        }
+        (XwidgetFeatureState::Absent, XwidgetFeatureState::Present) => {
+            let neovm_spellings =
+                crate::common::run_neovm_eval(spellings).expect("neomacs eval should run");
+            assert_eq!(neovm_spellings, "OK (nil nil nil nil)");
+            let neovm_defs =
+                crate::common::run_neovm_eval(definitions).expect("neomacs eval should run");
+            assert_eq!(neovm_defs, "OK (nil nil nil nil nil)");
+        }
+        (XwidgetFeatureState::Absent, XwidgetFeatureState::Absent) => {
+            assert_oracle_parity_expect(
+                spellings,
+                expect_test::expect![[r#""OK (nil nil nil nil)""#]],
+            );
+            assert_oracle_parity_expect(
+                definitions,
+                expect_test::expect![[r#""OK (nil nil nil nil nil)""#]],
+            );
+        }
+    }
 }
 
 /// Literal C startup interns (`intern_c_string`) land in the profile that

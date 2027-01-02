@@ -22,11 +22,12 @@ fn nonowning_types() -> Vec<GlyphType> {
             image_id: 17,
             width_cols: 2,
             source_rect: ImageSourceRect::new(0.1, 0.2, 0.5, 0.4).unwrap(),
-            margins: GlyphImageMarginsId::from_index(0).unwrap(),
+            row_image: RowImageId::from_index(0).unwrap(),
             opaque_background: ImageOpaqueBackground::new(Some(0x12_34_56)),
             presentation: crate::ImageGlyphPresentation::Texture,
         },
         GlyphType::Video {
+            fit_window: false,
             video_id: VideoId::new(23),
             width_cols: 4,
             opacity: 0.75,
@@ -206,8 +207,8 @@ fn complete_row(mixed: bool) -> GlyphRow {
         face_id: Some(FaceId::new(53)),
         shape: None,
     });
-    row.image_margins
-        .push(ImageMargins::asymmetric(1.0, 2.0, 3.0, 4.0));
+    row.images
+        .push(crate::ImageMargins::asymmetric(1.0, 2.0, 3.0, 4.0).into());
     row.string_sources.push(GlyphStringSource::replacement(
         GlyphStringId::new(79),
         GlyphStringBufferRange::new(10, 20),
@@ -293,7 +294,7 @@ fn complete_row_metadata_wire_and_storage_match_legacy_content() {
             actual.pointer_appearances.as_ptr(),
             source.pointer_appearances.as_ptr()
         );
-        assert_ne!(actual.image_margins.as_ptr(), source.image_margins.as_ptr());
+        assert_ne!(actual.images.as_ptr(), source.images.as_ptr());
         assert_ne!(
             actual.string_sources.as_ptr(),
             source.string_sources.as_ptr()
@@ -302,7 +303,7 @@ fn complete_row_metadata_wire_and_storage_match_legacy_content() {
         actual.glyphs[0].clear();
         actual.shift_string_source_buffer_positions(0, 5);
         actual.shift_pointer_appearance_buffer_positions(0, 5);
-        actual.image_margins.clear();
+        actual.images.clear();
         actual.pointer_runs.clear();
         assert_eq!(
             serde_json::to_value(&source).unwrap(),
@@ -316,6 +317,7 @@ fn complete_row_metadata_wire_and_storage_match_legacy_content() {
 fn copy_preserves_float_bits_and_shared_row_isolation() {
     let mut value = glyph(
         GlyphType::Video {
+            fit_window: false,
             video_id: VideoId::new(3),
             width_cols: 2,
             opacity: f32::from_bits(0x7fc0_1234),

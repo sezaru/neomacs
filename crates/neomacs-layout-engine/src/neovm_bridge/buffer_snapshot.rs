@@ -103,7 +103,6 @@ pub(crate) struct LayoutBufferSnapshot {
     display_target: crate::display_property::DisplayPropertyTarget,
     /// `(when FORM . SPEC)` results for the window walk this snapshot serves.
     display_when: crate::display_when::DisplayWhenConditions,
-    name: String,
     text_snapshot: BufferTextSnapshot,
     // Registration is constant time; detached table operands are traced at GC.
     _text_property_roots: Option<OwnedTextPropertyRoots>,
@@ -245,7 +244,6 @@ impl LayoutBufferSnapshot {
         Self {
             display_when: crate::display_when::DisplayWhenConditions::structural(),
             display_target: crate::display_property::DisplayPropertyTarget::Graphical,
-            name: buffer.name_runtime_string_owned(),
             text_snapshot,
             _text_property_roots: text_property_roots,
             accessible_start_emacs_byte: buffer.point_min_emacs_byte_pos(),
@@ -625,10 +623,6 @@ impl LayoutBufferSnapshot {
             self.window_display_table = Some(table);
         }
         self
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
     }
 }
 
@@ -2277,6 +2271,19 @@ impl LayoutBufferView for LayoutBufferSnapshot {
         self.text_snapshot.text_prop_at_emacs_byte_pos(pos, name)
     }
 
+    fn layout_text_prop_at_char_pos(&self, pos: CharPos0, name: Value) -> Option<Value> {
+        self.text_snapshot.text_prop_at_char_pos(pos, name)
+    }
+
+    fn layout_text_prop_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.text_snapshot
+            .text_prop_at_char_pos_known_possible(pos, name)
+    }
+
     fn layout_category_symbol_property(&self, category: Value, property: Value) -> Option<Value> {
         let plist = self.lookup_category_symbol_plist(category)?;
         plist_get(plist, &property)
@@ -2302,6 +2309,11 @@ impl LayoutBufferView for LayoutBufferSnapshot {
     ) -> Option<EmacsBytePos> {
         self.text_snapshot
             .next_text_prop_boundary_after_emacs_byte_pos(pos)
+    }
+
+    fn layout_next_text_prop_boundary_after_char_pos(&self, pos: CharPos0) -> Option<CharPos0> {
+        self.text_snapshot
+            .next_text_prop_boundary_after_char_pos(pos)
     }
 
     fn layout_next_single_text_prop_change_after_emacs_byte_pos(

@@ -502,6 +502,22 @@ pub(crate) trait LayoutBufferView {
         false
     }
     fn layout_text_prop_at_emacs_byte_pos(&self, pos: EmacsBytePos, name: Value) -> Option<Value>;
+    /// Char-indexed text property lookup for callers (such as
+    /// `BufferTextSourceCursor`) that already hold a `CharPos0`, avoiding a
+    /// `char -> byte -> char` round-trip on multibyte buffers.
+    fn layout_text_prop_at_char_pos(&self, pos: CharPos0, name: Value) -> Option<Value> {
+        let bytepos = self.layout_char_pos_to_emacs_byte_pos(pos);
+        self.layout_text_prop_at_emacs_byte_pos(bytepos, name)
+    }
+    /// Direct char-indexed text property lookup when the caller already proved
+    /// `name` may exist in this immutable view's text-property table.
+    fn layout_text_prop_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.layout_text_prop_at_char_pos(pos, name)
+    }
     /// Return PROPERTY from CATEGORY's symbol plist as captured for this
     /// immutable layout view. Live-buffer test adapters have no evaluator
     /// symbol environment and therefore use the default empty implementation.
@@ -528,6 +544,14 @@ pub(crate) trait LayoutBufferView {
         &self,
         pos: EmacsBytePos,
     ) -> Option<EmacsBytePos>;
+    /// Char-indexed text-property interval boundary lookup for callers that
+    /// already hold a `CharPos0`, avoiding a `char -> byte -> char -> byte -> char`
+    /// conversion chain on multibyte buffers.
+    fn layout_next_text_prop_boundary_after_char_pos(&self, pos: CharPos0) -> Option<CharPos0> {
+        let bytepos = self.layout_char_pos_to_emacs_byte_pos(pos);
+        self.layout_next_text_prop_boundary_after_emacs_byte_pos(bytepos)
+            .map(|next| self.layout_emacs_byte_pos_to_char_pos(next))
+    }
     /// Next position after `pos` where the single text property `name` changes
     /// (compared by `eq`), ignoring changes to any other property.  Mirrors the
     /// text-property half of GNU `next_single_char_property_change`.
@@ -913,6 +937,18 @@ impl LayoutBufferView for Buffer {
 
     fn layout_text_prop_at_emacs_byte_pos(&self, pos: EmacsBytePos, name: Value) -> Option<Value> {
         self.text_props_get_property_at_emacs_byte_pos(pos, name)
+    }
+
+    fn layout_text_prop_at_char_pos(&self, pos: CharPos0, name: Value) -> Option<Value> {
+        self.text_props_get_property_at_char_pos(pos, name)
+    }
+
+    fn layout_text_prop_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.text_props_get_property_at_char_pos_known_possible(pos, name)
     }
 
     #[cfg(test)]
@@ -1398,14 +1434,18 @@ fn chrome_face_pixel_height(
     let box_pixels = if face.box_type != 0 {
         2.0 * face
             .box_line_width
-            .logical_geometry(device_scale)
+            .logical_geometry(neomacs_display_protocol::GnuPixelUnit::on_host(
+                device_scale,
+            ))
             .row_expansion_per_edge()
             .get()
     } else {
         0.0
     };
     let overline_pixels = if face.overline {
-        overline_margin.logical_px(device_scale)
+        overline_margin.logical_px(neomacs_display_protocol::GnuPixelUnit::on_host(
+            device_scale,
+        ))
     } else {
         0.0
     };
@@ -4132,6 +4172,11 @@ impl OverlayFacesAtPosition {
         sources
     }
 
+    #[inline]
+    pub(crate) fn is_absent(&self) -> bool {
+        self.presence == OverlayPresence::Absent
+    }
+
     #[cfg(test)]
     pub(crate) fn has_overlay(&self) -> bool {
         self.presence == OverlayPresence::Present
@@ -4475,6 +4520,68 @@ impl<M> WalkFaceResolutionCache<M> {
 /// One effective GNU character-property lookup prepared for an immutable layout
 /// buffer walk.
 ///
+/// Per-key whole-buffer presence captured once for an immutable layout view so
+/// per-run property resolution never probes absent `category` or alias keys
+/// (nor re-runs table-level absence checks for keys already proven present).
+#[derive(Clone, Copy, Debug)]
+struct TextPropKeyPresence {
+    canonical: bool,
+    category: bool,
+    /// Bit `i` is set when alias `i` (`i < 64`) may exist in the buffer's
+    /// text-property table.
+    alias_bits: u64,
+    /// Set when any alias at index `>= 64` may exist.
+    overflow_aliases: bool,
+}
+
+impl TextPropKeyPresence {
+    fn capture<B: LayoutBufferView + ?Sized>(
+        buffer: &B,
+        canonical: Value,
+        category: Value,
+        aliases: &[Value],
+    ) -> Self {
+        let canonical_present = buffer.layout_text_prop_present_anywhere(canonical);
+        let category_present = buffer.layout_text_prop_present_anywhere(category);
+        let mut alias_bits = 0u64;
+        let mut overflow_aliases = false;
+        for (idx, &alias) in aliases.iter().enumerate() {
+            if buffer.layout_text_prop_present_anywhere(alias) {
+                if idx < 64 {
+                    alias_bits |= 1u64 << idx;
+                } else {
+                    overflow_aliases = true;
+                }
+            }
+        }
+        Self {
+            canonical: canonical_present,
+            category: category_present,
+            alias_bits,
+            overflow_aliases,
+        }
+    }
+
+    #[inline]
+    fn any_present(self) -> bool {
+        self.canonical || self.category || self.alias_bits != 0 || self.overflow_aliases
+    }
+
+    #[inline]
+    fn any_alias_present(self) -> bool {
+        self.alias_bits != 0 || self.overflow_aliases
+    }
+
+    #[inline]
+    fn alias_may_exist(self, index: usize) -> bool {
+        if index < 64 {
+            (self.alias_bits & (1u64 << index)) != 0
+        } else {
+            self.overflow_aliases
+        }
+    }
+}
+
 /// Captures `char-property-alias-alist`, `default-text-properties`, and
 /// buffer-wide text/overlay property presence once at construction; callers
 /// must not mutate text properties or overlays on the backing buffer while the
@@ -4485,7 +4592,7 @@ impl<M> WalkFaceResolutionCache<M> {
 pub(crate) struct LayoutCharPropertyLookup {
     lookup_order: PropertyKeyOrder,
     default: Option<Value>,
-    text_props_may_carry: bool,
+    text_prop_presence: TextPropKeyPresence,
     overlays_may_carry: bool,
 }
 
@@ -4498,11 +4605,7 @@ impl LayoutCharPropertyLookup {
             .and_then(|defaults| plist_get(defaults, &property));
         let (canonical, aliases) = lookup_order.canonical_and_aliases();
         let category = Value::symbol(&OVERLAY_CATEGORY_PROPERTY);
-        let text_props_may_carry = buffer.layout_text_prop_present_anywhere(canonical)
-            || buffer.layout_text_prop_present_anywhere(category)
-            || aliases
-                .iter()
-                .any(|&alias| buffer.layout_text_prop_present_anywhere(alias));
+        let text_prop_presence = TextPropKeyPresence::capture(buffer, canonical, category, aliases);
         let overlays = buffer.layout_overlays();
         let overlays_may_carry = !overlays.is_empty()
             && (overlays.may_contain_property(category)
@@ -4512,7 +4615,7 @@ impl LayoutCharPropertyLookup {
         Self {
             lookup_order,
             default,
-            text_props_may_carry,
+            text_prop_presence,
             overlays_may_carry,
         }
     }
@@ -4532,7 +4635,12 @@ impl LayoutCharPropertyLookup {
     /// or via configured aliases).
     #[inline]
     pub(crate) fn text_props_may_carry(&self) -> bool {
-        self.text_props_may_carry
+        self.text_prop_presence.any_present()
+    }
+
+    #[inline]
+    pub(crate) fn has_default(&self) -> bool {
+        self.default.is_some()
     }
 
     pub(crate) fn text_value_at<B: LayoutBufferView + ?Sized>(
@@ -4543,16 +4651,49 @@ impl LayoutCharPropertyLookup {
         if !self.text_props_may_carry() {
             return self.default;
         }
+        let char_pos = buffer.layout_emacs_byte_pos_to_char_pos(bytepos);
+        self.text_value_at_char_pos(buffer, char_pos)
+    }
+
+    pub(crate) fn text_value_at_char_pos<B: LayoutBufferView + ?Sized>(
+        &self,
+        buffer: &B,
+        char_pos: CharPos0,
+    ) -> Option<Value> {
+        let presence = self.text_prop_presence;
+        if !presence.any_present() {
+            return self.default;
+        }
         let (canonical, aliases) = self.lookup_order.canonical_and_aliases();
+        let value = if presence.canonical {
+            buffer.layout_text_prop_at_char_pos_known_possible(char_pos, canonical)
+        } else {
+            None
+        };
+        if value.is_some() {
+            return value;
+        }
+        if !presence.category && !presence.any_alias_present() {
+            return self.default;
+        }
+        let category = if presence.category {
+            buffer.layout_text_prop_at_char_pos_known_possible(
+                char_pos,
+                Value::symbol(&OVERLAY_CATEGORY_PROPERTY),
+            )
+        } else {
+            None
+        };
         resolve_effective_char_property(
-            DirectCharProperties::from_getter(
-                |property| buffer.layout_text_prop_at_emacs_byte_pos(bytepos, property),
-                canonical,
-            ),
-            |category, property| buffer.layout_category_symbol_property(category, property),
+            DirectCharProperties { value, category },
+            |cat, property| buffer.layout_category_symbol_property(cat, property),
             canonical,
-            aliases.iter().copied(),
-            |property| buffer.layout_text_prop_at_emacs_byte_pos(bytepos, property),
+            aliases
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| presence.alias_may_exist(idx))
+                .map(|(_, &alias)| alias),
+            |property| buffer.layout_text_prop_at_char_pos_known_possible(char_pos, property),
             self.default,
         )
     }
@@ -6763,8 +6904,39 @@ enum OrderedFaceSource {
 /// and an overlay.  This type prevents those sources from being passed around
 /// as an already-realized [`ResolvedFace`] chain.
 #[derive(Clone, Debug, Default)]
+enum OrderedFaceSourceList {
+    #[default]
+    Empty,
+    One(OrderedFaceSource),
+    Two([OrderedFaceSource; 2]),
+    Many(Vec<OrderedFaceSource>),
+}
+
+impl OrderedFaceSourceList {
+    #[inline]
+    fn as_slice(&self) -> &[OrderedFaceSource] {
+        match self {
+            Self::Empty => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Two(two) => two.as_slice(),
+            Self::Many(many) => many.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct OrderedFaceSources {
-    sources: Vec<OrderedFaceSource>,
+    sources: OrderedFaceSourceList,
     overlay_presence: OverlayPresence,
 }
 
@@ -6778,17 +6950,36 @@ impl OrderedFaceSources {
         } else {
             OverlayPresence::Present
         };
-        let mut sources = Vec::with_capacity(
-            usize::from(text_property.is_some()).saturating_add(overlays_ascending.len()),
-        );
-        if let Some(value) = text_property.filter(|value| !value.is_nil()) {
-            sources.push(OrderedFaceSource::TextProperty(value));
-        }
-        sources.extend(
-            overlays_ascending
-                .into_iter()
-                .map(OrderedFaceSource::Overlay),
-        );
+        let text_source = text_property
+            .filter(|value| !value.is_nil())
+            .map(OrderedFaceSource::TextProperty);
+        let sources = match (text_source, overlays_ascending.len()) {
+            (None, 0) => OrderedFaceSourceList::Empty,
+            (Some(text), 0) => OrderedFaceSourceList::One(text),
+            (None, 1) => {
+                OrderedFaceSourceList::One(OrderedFaceSource::Overlay(overlays_ascending[0]))
+            }
+            (Some(text), 1) => OrderedFaceSourceList::Two([
+                text,
+                OrderedFaceSource::Overlay(overlays_ascending[0]),
+            ]),
+            (None, 2) => OrderedFaceSourceList::Two([
+                OrderedFaceSource::Overlay(overlays_ascending[0]),
+                OrderedFaceSource::Overlay(overlays_ascending[1]),
+            ]),
+            (text, overlay_len) => {
+                let mut vec = Vec::with_capacity(usize::from(text.is_some()) + overlay_len);
+                if let Some(text) = text {
+                    vec.push(text);
+                }
+                vec.extend(
+                    overlays_ascending
+                        .into_iter()
+                        .map(OrderedFaceSource::Overlay),
+                );
+                OrderedFaceSourceList::Many(vec)
+            }
+        };
         Self {
             sources,
             overlay_presence,
@@ -6811,7 +7002,7 @@ impl OrderedFaceSources {
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.sources.iter().map(|source| match source {
+        self.sources.as_slice().iter().map(|source| match source {
             OrderedFaceSource::TextProperty(value) | OrderedFaceSource::Overlay(value) => *value,
         })
     }
@@ -9767,12 +9958,12 @@ impl FaceResolver {
         // GNU redisplay asks `Fget_text_property' for the effective `face':
         // direct value, category fallback, configured aliases such as
         // `font-lock-face', then `default-text-properties'.
-        let face_prop = face_lookup.text_value_at(buffer, bytepos);
+        let face_prop = face_lookup.text_value_at_char_pos(buffer, charpos);
 
         // Update next_check from the next raw text-property interval boundary
         // (single `find_id`, zero plist/cons reads).
-        if let Some(nc) = buffer.layout_next_text_prop_boundary_after_emacs_byte_pos(bytepos) {
-            min_next = min_next.min(buffer_emacs_byte_pos_to_charpos(buffer, nc));
+        if let Some(nc) = buffer.layout_next_text_prop_boundary_after_char_pos(charpos) {
+            min_next = min_next.min(nc.get());
         }
 
         // Overlay faces are collected once by the shared resolver (ascending
@@ -9879,13 +10070,13 @@ impl FaceResolver {
         anchor_charpos: usize,
         next_check: &mut usize,
     ) -> ResolvedFace {
-        let bytepos = buffer_charpos_to_emacs_byte_pos(buffer, CharPos0::new(anchor_charpos));
+        let charpos = CharPos0::new(anchor_charpos);
         let mut min_next = buffer.layout_point_max_char_pos().get();
         let remapping = BufferFaceRemapping::capture(buffer);
         let mut resolved = self.resolve_remapped_default_face(remapping);
         let face_prop =
             LayoutCharPropertyLookup::new(buffer, Value::symbol(&OVERLAY_FACE_PROPERTY))
-                .text_value_at(buffer, bytepos);
+                .text_value_at_char_pos(buffer, charpos);
         let generic_lookup = face_prop.is_some_and(|value| !value.is_nil())
             || remapping.alist().is_some_and(|alist| !alist.is_nil());
         if let Some(face_prop) = face_prop
@@ -9897,8 +10088,8 @@ impl FaceResolver {
             resolved.require_generic_tty_lookup();
         }
 
-        if let Some(nc) = buffer.layout_next_text_prop_boundary_after_emacs_byte_pos(bytepos) {
-            min_next = min_next.min(buffer_emacs_byte_pos_to_charpos(buffer, nc));
+        if let Some(nc) = buffer.layout_next_text_prop_boundary_after_char_pos(charpos) {
+            min_next = min_next.min(nc.get());
         }
 
         *next_check = min_next;

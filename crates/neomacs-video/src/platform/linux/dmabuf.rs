@@ -546,6 +546,7 @@ pub(super) fn import_dmabuf(
             usage: wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
             memory_flags: wgpu_hal::MemoryFlags::empty(),
             view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
         };
         let imported = ImportedDmaBufSurface {
             resources: Arc::clone(&resources),
@@ -570,10 +571,12 @@ pub(super) fn import_dmabuf(
                 format: plan.wgpu_format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             // Initial tracked state, not allowed usage. Foreign acquire
             // establishes SHADER_READ_ONLY_OPTIMAL before sampling.
             wgpu::TextureUses::RESOURCE,
+            true,
         );
         Ok((texture, imported))
     }
@@ -613,6 +616,17 @@ unsafe fn modifier_properties(
     format: vk::Format,
     modifier: u64,
 ) -> Option<vk::DrmFormatModifierPropertiesEXT> {
+    unsafe { format_modifiers(instance, physical_device, format) }
+        .into_iter()
+        .find(|entry| entry.drm_format_modifier == modifier)
+}
+
+// SAFETY: same requirements as modifier_properties.
+unsafe fn format_modifiers(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    format: vk::Format,
+) -> Vec<vk::DrmFormatModifierPropertiesEXT> {
     let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
     let mut properties = vk::FormatProperties2 {
         p_next: (&mut list as *mut _) as *mut std::ffi::c_void,
@@ -633,10 +647,8 @@ unsafe fn modifier_properties(
     unsafe {
         instance.get_physical_device_format_properties2(physical_device, format, &mut properties)
     };
+    entries.truncate(list.drm_format_modifier_count as usize);
     entries
-        .iter()
-        .find(|entry| entry.drm_format_modifier == modifier)
-        .copied()
 }
 
 fn plane_layouts(

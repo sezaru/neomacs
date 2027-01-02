@@ -443,11 +443,12 @@ impl DisplayRowLispStringSourceSession {
         request: DisplayRowLispStringSourceSessionRequest,
         root_scope: StringSourceRootScope,
     ) -> Option<Self> {
-        let source = LispStringSourceCursor::new(
+        let source = LispStringSourceCursor::new_with_box_boundaries(
             request.source_id.raw(),
             request.value,
             RenderFaceRef::FaceId(request.base_face_id),
             LispStringSourceOrigin::Normal,
+            crate::display_item::DisplayStringBoxBoundaries::before_row_filler(),
             root_scope,
         )?
         .with_tty_glyphless_char_display(request.tty_glyphless_char_display)
@@ -1353,7 +1354,41 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
         // every render or scalar-width probe.
         let default_row_face_id = row_face.face_id;
         let default_row_background = row_face.background;
-        let mut row_faces = vec![row_face];
+        /// Inline single-face storage for `row_faces`: avoids a heap `Vec`
+        /// allocation on the common single-face run/character append path.
+        enum RowFaces {
+            Single([face_state::DisplayRowFace; 1]),
+            Many(Vec<face_state::DisplayRowFace>),
+        }
+        impl RowFaces {
+            #[inline]
+            fn as_slice(&self) -> &[face_state::DisplayRowFace] {
+                match self {
+                    Self::Single(one) => one,
+                    Self::Many(many) => many.as_slice(),
+                }
+            }
+            fn push(&mut self, face: face_state::DisplayRowFace) {
+                match self {
+                    Self::Many(many) => many.push(face),
+                    Self::Single(_) => {
+                        let placeholder = Self::Many(Vec::new());
+                        let Self::Single([first]) = std::mem::replace(self, placeholder) else {
+                            unreachable!()
+                        };
+                        *self = Self::Many(vec![first, face]);
+                    }
+                }
+            }
+        }
+        impl std::ops::Deref for RowFaces {
+            type Target = [face_state::DisplayRowFace];
+            #[inline]
+            fn deref(&self) -> &Self::Target {
+                self.as_slice()
+            }
+        }
+        let mut row_faces = RowFaces::Single([row_face]);
         let mut position = render_bounds.start();
         let mut exact_integer_pen =
             if append_start_policy == DisplayRowAppendStartPolicy::ExactIntegerFreshChrome {
@@ -1641,7 +1676,7 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
                 }
             };
             if progress.status() == DisplayRowAppendStatus::Clipped
-                && progress.slots().is_empty()
+                && !progress.has_slots()
                 && row.glyphs[GlyphArea::Text.index()].len() == before_text_glyph
                 && before_row_had_glyphs
                 && before_row_height > 0.0
@@ -1654,7 +1689,7 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
             }
             if may_advance_without_glyph
                 && row.glyphs[GlyphArea::Text.index()].len() == before_text_glyph
-                && progress.slots().is_empty()
+                && !progress.has_slots()
                 && progress.metrics().has_positive_width()
             {
                 glyphless_advances.push(DisplayRowGlyphlessAdvance {
@@ -1759,8 +1794,16 @@ impl<'metrics> DisplayRowRenderer<'metrics> {
             row_layout.height_px
         };
         let progress = display_row_progress(position, geometry.y(), progress_height);
-        let mut faces = Vec::with_capacity(row_faces.len());
-        for face in &row_faces {
+        let mut faces = Vec::new();
+        let skip_already_published = role == GlyphRowRole::Text;
+        for face in row_faces.as_slice() {
+            if skip_already_published
+                && context
+                    .face_ids()
+                    .is_display_row_face_already_published_subsumed(face)
+            {
+                continue;
+            }
             context
                 .face_ids()
                 .prepare_drawn_face_into_output(face.render_face(), &mut faces);

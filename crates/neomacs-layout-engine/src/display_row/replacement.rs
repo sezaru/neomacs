@@ -794,7 +794,7 @@ impl DisplayReplacementItemAppendTemplate {
     fn from_media_resolution(item: DisplayReplacementMediaSourceResolution) -> Self {
         match item {
             DisplayReplacementMediaSourceResolution::Media(media_item) => Self::display_box(
-                DisplayItemKind::MediaReplacement(media_item.media()),
+                DisplayItemKind::media_replacement(media_item.media()),
                 media_item.display_height_px(),
                 media_item.display_ascent_px(),
                 DisplayReplacementItemRowGeometryUpdate::AfterAppendGlyphMetrics {
@@ -1078,7 +1078,7 @@ impl DisplayPropertyReplacementRowRenderRequest {
         B: LayoutBufferView,
         FS: crate::neovm_bridge::FaceServices,
     >(
-        self,
+        mut self,
         buffer: &B,
         state: &mut TextRowSourceRenderState<'_, FS>,
         face_ids: &mut FrameFaceAttempt,
@@ -1086,6 +1086,14 @@ impl DisplayPropertyReplacementRowRenderRequest {
         row_geometry: &mut DisplayRowGeometryState,
         active_face_state: &DisplayRowActiveFaceState,
     ) -> DisplayPropertyReplacementRowRender {
+        if let Some(bottom) = append_surface.body_bottom
+            && let DisplayPropertyReplacementSourceItem::Media(
+                DisplayReplacementMediaSourceResolution::Media(item),
+            ) = &mut self.append_request.item
+        {
+            let width = append_surface.right_edge() - self.append_request.start_position.x_px();
+            item.fit_video_to_window(width, bottom - row_geometry.y());
+        }
         let cursor_policy = self.append_request.cursor_policy();
         self.append_request
             .into_plan(buffer, state, active_face_state, face_ids)
@@ -1469,11 +1477,6 @@ impl DisplayPropertyReplacementAtomicAppendPlanItem {
                     &frame,
                     face_ids,
                     face_id,
-                    if position.col() == 0 {
-                        crate::display_row::source_render::DisplayStructuralAreaOrder::BeforeExisting
-                    } else {
-                        crate::display_row::source_render::DisplayStructuralAreaOrder::AfterExisting
-                    },
                 );
                 (position, DisplayReplacementPlacement::Placed)
             }
@@ -1493,7 +1496,7 @@ impl DisplayPropertyReplacementAtomicAppendPlanItem {
 impl DisplayReplacementMediaSourceItem {
     #[cfg(test)]
     pub(crate) fn row_extents_after_append(
-        self,
+        &self,
         progress: &DisplayRowAppendProgress,
     ) -> Option<(f32, f32)> {
         if progress.is_complete_with_positive_width() {
@@ -1506,7 +1509,7 @@ impl DisplayReplacementMediaSourceItem {
     #[cfg(test)]
     fn append_request(self, position: DisplayRowPosition) -> DisplayReplacementItemAppendRequest {
         DisplayReplacementItemAppendRequest::display_box(
-            DisplayItemKind::MediaReplacement(self.media()),
+            DisplayItemKind::media_replacement(self.media()),
             self.display_height_px(),
             self.display_ascent_px(),
             position,

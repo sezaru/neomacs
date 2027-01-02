@@ -332,7 +332,9 @@ impl BufferSourceWalkSetupRequest {
             hscroll: LineHscroll::new(self.wrap_mode, self.hscroll),
             word_wrap: WordWrapRenderState::new(self.word_wrap)
                 .with_policy(self.word_wrap_policy.clone()),
-            physical_line_tabs: DisplayPhysicalLineTabState::default(),
+            physical_line_tabs: DisplayPhysicalLineTabState::beside_line_numbers(
+                self.line_number_pixel_width,
+            ),
             prefix_request: DisplayRowPrefixRequest::initial(
                 self.has_prefix,
                 self.has_line_default_prefix,

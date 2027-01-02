@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use neovm_value::heap_types::LispMarker;
 use neovm_value::value::Value;
 use rustc_hash::FxHashSet;
 
@@ -52,7 +51,7 @@ use super::gap_buffer::{BUF_BYTES_MAX, GAP_BYTES_DFL, GAP_BYTES_MIN};
 use super::marker_data::{
     apply_marker_data_delta, marker_data_anchor, marker_data_byte_pos, set_marker_data_anchor,
 };
-use super::marker_tail::MarkerTail;
+use super::marker_index::MarkerIndexState;
 use super::position::{
     CharLen, CharPos0, CharRange, EmacsByteLen, EmacsBytePos, EmacsByteRange, LispCharPos1,
     TextPositionAnchor, TextPositionBounds,
@@ -368,68 +367,123 @@ impl PositionEdit {
     }
 }
 
-/// The last two positions asked for: a range is usually converted more than
-/// once, its start and its end in turn.
+const POSITION_CACHE_SLOTS: usize = 4;
+
 #[derive(Clone, Copy, Default)]
 struct PositionCache {
-    /// Content epoch the positions belong to. Zero = none.
+    /// BufferText content epoch when entries were stored. Zero = invalid.
     epoch: u64,
-    latest: TextPositionAnchor,
-    earlier: TextPositionAnchor,
+    len: u8,
+    next: u8,
+    entries: [TextPositionAnchor; POSITION_CACHE_SLOTS],
 }
 
 impl PositionCache {
     #[inline]
-    fn char_to_byte(self, epoch: u64, target: CharPos0) -> Option<EmacsBytePos> {
-        self.find(epoch, |anchor| anchor.char_pos() == target)
-            .map(TextPositionAnchor::emacs_byte_pos)
+    fn is_valid_for(self, content_epoch: u64) -> bool {
+        self.epoch != 0 && self.epoch == content_epoch && self.len > 0
     }
 
     #[inline]
-    fn byte_to_char(self, epoch: u64, target: EmacsBytePos) -> Option<CharPos0> {
-        self.find(epoch, |anchor| anchor.emacs_byte_pos() == target)
-            .map(TextPositionAnchor::char_pos)
+    fn find_char(self, content_epoch: u64, target: CharPos0) -> Option<EmacsBytePos> {
+        if !self.is_valid_for(content_epoch) {
+            return None;
+        }
+        for anchor in &self.entries[..self.len as usize] {
+            if anchor.char_pos() == target {
+                return Some(anchor.emacs_byte_pos());
+            }
+        }
+        None
     }
 
     #[inline]
-    fn find(
+    fn find_byte(self, content_epoch: u64, target: EmacsBytePos) -> Option<CharPos0> {
+        if !self.is_valid_for(content_epoch) {
+            return None;
+        }
+        for anchor in &self.entries[..self.len as usize] {
+            if anchor.emacs_byte_pos() == target {
+                return Some(anchor.char_pos());
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn consider_char_bounds(
         self,
-        epoch: u64,
-        wanted: impl Fn(TextPositionAnchor) -> bool,
-    ) -> Option<TextPositionAnchor> {
-        self.known(epoch)?
-            .into_iter()
-            .find(|anchor| wanted(*anchor))
-    }
-
-    #[inline]
-    fn known(self, epoch: u64) -> Option<[TextPositionAnchor; 2]> {
-        (self.epoch != 0 && self.epoch == epoch).then_some([self.latest, self.earlier])
-    }
-
-    #[inline]
-    fn with(self, epoch: u64, anchor: TextPositionAnchor) -> Self {
-        Self {
-            epoch,
-            latest: anchor,
-            earlier: self.known(epoch).map_or(anchor, |[latest, _]| latest),
+        content_epoch: u64,
+        target: CharPos0,
+        bounds: &mut TextPositionBounds,
+    ) {
+        if !self.is_valid_for(content_epoch) {
+            return;
+        }
+        for &anchor in &self.entries[..self.len as usize] {
+            bounds.consider_char_anchor(target, anchor);
         }
     }
 
-    /// The positions after an edit that started `epoch`.
-    fn after(self, edit: &PositionEdit, epoch: u64) -> Self {
-        if self.epoch == 0 {
+    #[inline]
+    fn consider_byte_bounds(
+        self,
+        content_epoch: u64,
+        target: EmacsBytePos,
+        bounds: &mut TextPositionBounds,
+    ) {
+        if !self.is_valid_for(content_epoch) {
+            return;
+        }
+        for &anchor in &self.entries[..self.len as usize] {
+            bounds.consider_byte_anchor(target, anchor);
+        }
+    }
+
+    #[inline]
+    fn record(mut self, content_epoch: u64, anchor: TextPositionAnchor) -> Self {
+        if self.epoch != content_epoch {
+            self.epoch = content_epoch;
+            self.entries[0] = anchor;
+            self.len = 1;
+            self.next = 1;
+            return self;
+        }
+        for existing in &self.entries[..self.len as usize] {
+            if existing.char_pos() == anchor.char_pos() {
+                return self;
+            }
+        }
+        let slot = self.next as usize % POSITION_CACHE_SLOTS;
+        self.entries[slot] = anchor;
+        if (self.len as usize) < POSITION_CACHE_SLOTS {
+            self.len += 1;
+        }
+        self.next = ((slot + 1) % POSITION_CACHE_SLOTS) as u8;
+        self
+    }
+
+    fn adjust_for_edit(self, new_epoch: u64, edit: PositionEdit) -> Self {
+        if self.epoch == 0 || self.len == 0 {
             return Self::default();
         }
-        let latest = edit.adjust(self.latest);
-        let earlier = edit.adjust(self.earlier);
-        match latest.or(earlier) {
-            Some(known) => Self {
-                epoch,
-                latest: known,
-                earlier: earlier.unwrap_or(known),
-            },
-            None => Self::default(),
+        let mut adjusted = Self {
+            epoch: new_epoch,
+            len: 0,
+            next: 0,
+            entries: [TextPositionAnchor::default(); POSITION_CACHE_SLOTS],
+        };
+        for &anchor in &self.entries[..self.len as usize] {
+            if let Some(moved) = edit.adjust(anchor) {
+                adjusted.entries[adjusted.len as usize] = moved;
+                adjusted.len += 1;
+            }
+        }
+        if adjusted.len == 0 {
+            Self::default()
+        } else {
+            adjusted.next = adjusted.len % POSITION_CACHE_SLOTS as u8;
+            adjusted
         }
     }
 }
@@ -706,7 +760,11 @@ struct BufferTextStorage {
     /// Head of the intrusive per-buffer marker chain (GNU `buffer->own_text.markers`).
     /// Authoritative since T6; the parallel `Vec<MarkerEntry>` was deleted in T7.
     markers_head: *mut neovm_value::tagged::header::MarkerObj,
-    marker_tail: RefCell<MarkerTail>,
+    /// Optional position-ordered chunked index over `markers_head` built lazily
+    /// once a buffer exceeds `INDEX_BUILD_THRESHOLD` markers, turning O(M)
+    /// marker-adjustment walks into O(log M + K) where K is markers at/after
+    /// the edit point. Invalidated automatically on `MarkerUnchainEpoch`.
+    marker_index: RefCell<MarkerIndexState>,
     /// Interior-mutable last-query cache for char↔byte conversion.
     pos_cache: Cell<PositionCache>,
     single_byte_span: SingleByteSpanRing,
@@ -836,7 +894,11 @@ pub struct BufferTextStorage {
     /// Head of the intrusive per-buffer marker chain (GNU `buffer->own_text.markers`).
     /// Authoritative since T6; the parallel `Vec<MarkerEntry>` was deleted in T7.
     markers_head: *mut neovm_value::tagged::header::MarkerObj,
-    marker_tail: RefCell<MarkerTail>,
+    /// Optional position-ordered chunked index over `markers_head` built lazily
+    /// once a buffer exceeds `INDEX_BUILD_THRESHOLD` markers, turning O(M)
+    /// marker-adjustment walks into O(log M + K) where K is markers at/after
+    /// the edit point. Invalidated automatically on `MarkerUnchainEpoch`.
+    marker_index: RefCell<MarkerIndexState>,
     /// Interior-mutable last-query cache for char↔byte conversion.
     pos_cache: Cell<PositionCache>,
     single_byte_span: SingleByteSpanRing,
@@ -1127,7 +1189,7 @@ impl Clone for BufferTextStorage {
             // per TaggedHeap; a cloned buffer starts with an empty chain and
             // rebuilds it via register_marker.
             markers_head: std::ptr::null_mut(),
-            marker_tail: RefCell::default(),
+            marker_index: RefCell::new(MarkerIndexState::default()),
             pos_cache: self.pos_cache.clone(),
             single_byte_span: self.single_byte_span.clone(),
             anchor_cache: RefCell::new(anchor_cache),
@@ -1311,7 +1373,7 @@ impl BufferText {
                 save_modified_tick: 1,
                 text_props: Rc::new(TextPropertyTable::new()),
                 markers_head: std::ptr::null_mut(),
-                marker_tail: RefCell::default(),
+                marker_index: RefCell::new(MarkerIndexState::default()),
                 pos_cache: Cell::new(PositionCache::default()),
                 single_byte_span: SingleByteSpanRing::default(),
                 anchor_cache: RefCell::new(ScanAnchors::new()),
@@ -1376,9 +1438,9 @@ impl BufferText {
         *storage.syntax_run_memo.borrow_mut() = [SyntaxRunMemoEntry::default(); 4];
         *storage.syntax_byte_run_memo.borrow_mut() = [SyntaxByteRunMemoEntry::default(); 4];
         *storage.syntax_char_run_memo.borrow_mut() = [SyntaxCharRunMemoEntry::default(); 4];
-        storage
-            .pos_cache
-            .set(storage.pos_cache.get().after(&edit, epoch));
+        // Small ring of recent char<->byte anchors.
+        let cached = storage.pos_cache.get();
+        storage.pos_cache.set(cached.adjust_for_edit(epoch, edit));
         // The scan-anchor ring (valid only if it was keyed to the previous
         // epoch; otherwise it is stale for an older reason and must clear).
         let ring_was_current =
@@ -3152,7 +3214,6 @@ impl BufferText {
         F: FnMut(TextPositionAnchor) -> TextPositionAnchor,
     {
         let storage = self.storage.borrow();
-        storage.marker_tail.borrow_mut().forget();
         let mut curr = storage.markers_head;
         // SAFETY: `curr` walks live chain-owned MarkerObj pointers from
         // `markers_head` until null. Each non-null node was spliced in via
@@ -3170,6 +3231,7 @@ impl BufferText {
                 curr = next;
             }
         }
+        storage.marker_index.borrow_mut().invalidate();
     }
 
     pub fn text_props_put_property_in_emacs_byte_range(
@@ -3210,6 +3272,17 @@ impl BufferText {
             .borrow()
             .text_props
             .get_property_at_char_pos(pos, name)
+    }
+
+    pub fn text_props_get_property_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.storage
+            .borrow()
+            .text_props
+            .get_property_at_char_pos_known_possible(pos, name)
     }
 
     #[inline]
@@ -3266,8 +3339,8 @@ impl BufferText {
         pos: EmacsBytePos,
         f: impl FnOnce(Option<BorrowedIntervalPlist<'_>>) -> R,
     ) -> R {
-        let pos = self.byte_range_to_char_range(EmacsByteRange::new(pos, pos));
-        self.with_interval_plist_at_char_pos(pos.start(), f)
+        let char_pos = self.emacs_byte_pos_to_char_pos(pos);
+        self.with_interval_plist_at_char_pos(char_pos, f)
     }
 
     pub fn text_props_get_property_at_emacs_byte_pos(
@@ -3275,11 +3348,11 @@ impl BufferText {
         pos: EmacsBytePos,
         name: Value,
     ) -> Option<Value> {
-        let pos = self.byte_range_to_char_range(EmacsByteRange::new(pos, pos));
+        let char_pos = self.emacs_byte_pos_to_char_pos(pos);
         self.storage
             .borrow()
             .text_props
-            .get_property_at_char_pos(pos.start(), name)
+            .get_property_at_char_pos(char_pos, name)
     }
 
     /// Returns property `name` at char `pos` plus the `[start, end)` char run
@@ -3997,19 +4070,22 @@ impl BufferText {
             .for_each_interval_before_char_pos_asking(pos, name, f)
     }
 
+    pub(crate) fn text_props_next_interval_boundary_after_char_pos(
+        &self,
+        char_pos: CharPos0,
+    ) -> Option<CharPos0> {
+        self.storage
+            .borrow()
+            .text_props
+            .next_interval_boundary_after_char_pos(char_pos)
+    }
+
     pub(crate) fn text_props_next_interval_boundary_after_emacs_byte_pos(
         &self,
         pos: EmacsBytePos,
     ) -> Option<EmacsBytePos> {
-        let char_pos = self
-            .byte_range_to_char_range(EmacsByteRange::new(pos, pos))
-            .start();
-        let next = {
-            self.storage
-                .borrow()
-                .text_props
-                .next_interval_boundary_after_char_pos(char_pos)
-        };
+        let char_pos = self.emacs_byte_pos_to_char_pos(pos);
+        let next = self.text_props_next_interval_boundary_after_char_pos(char_pos);
         next.map(|next| self.char_pos_to_emacs_byte_pos(next))
     }
 
@@ -4334,40 +4410,33 @@ impl BufferText {
         &self,
         range: TextEditRange,
     ) -> Vec<(neovm_value::value::Value, i64)> {
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: every reachable node on `storage.markers_head` is a live
+        // `MarkerObj`; `prepare_for_edit` rebuilds on any GC unchain epoch bump.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            return unsafe { index.collect_delete_adjustments(range) };
+        }
+        drop(marker_index);
         let from1 = range.char_start().to_lisp().as_i64();
         let to1 = range.char_end().to_lisp().as_i64();
-        let adjustment = |data: &LispMarker| {
-            let charpos1 = marker_data_anchor(data).char_pos().to_lisp().as_i64();
-            let target = if data.insertion_type() { to1 } else { from1 };
-            (from1 <= charpos1 && charpos1 <= to1 && charpos1 != target)
-                .then_some(target - charpos1)
-        };
-        let storage = self.storage.borrow();
-        // The entries follow the chain's order, which the tail does not have;
-        // it only answers how many there are.
-        // SAFETY: a known tail holds live chain-owned pointers.
-        let count = storage
-            .marker_tail
-            .borrow()
-            .covering(range.byte_start())
-            .map_or(usize::MAX, |markers| {
-                markers
-                    .iter()
-                    .filter(|&&marker| unsafe { adjustment(&(*marker).data).is_some() })
-                    .count()
-            });
-        let mut adjustments = Vec::new();
         let mut curr = storage.markers_head;
+        let mut adjustments = Vec::new();
         unsafe {
-            while !curr.is_null() && adjustments.len() < count {
+            while !curr.is_null() {
                 let data = &(*curr).data;
-                if let Some(adjustment) = adjustment(data) {
-                    adjustments.push((
-                        neovm_value::value::Value::from_veclike_ptr(
-                            curr as *const neovm_value::tagged::header::VecLikeHeader,
-                        ),
-                        adjustment,
-                    ));
+                let charpos1 = marker_data_anchor(data).char_pos().to_lisp().as_i64();
+                if from1 <= charpos1 && charpos1 <= to1 {
+                    let target = if data.insertion_type() { to1 } else { from1 };
+                    let adjustment = target - charpos1;
+                    if adjustment != 0 {
+                        adjustments.push((
+                            neovm_value::value::Value::from_veclike_ptr(
+                                curr as *const neovm_value::tagged::header::VecLikeHeader,
+                            ),
+                            adjustment,
+                        ));
+                    }
                 }
                 curr = data.next_marker_ptr();
             }
@@ -4388,13 +4457,17 @@ impl BufferText {
         // SAFETY: `marker` is a live GC-owned MarkerObj that the caller has
         // established is on THIS buffer's chain, so the heap still owns the
         // allocation and the write targets chain-owned fields only.
-        unsafe {
-            let storage = self.storage.borrow();
-            let mut tail = storage.marker_tail.borrow_mut();
-            tail.moved(marker, &(*marker).data, position.emacs_byte_pos());
+        let old_bytepos = unsafe {
+            let old = marker_data_byte_pos(&(*marker).data);
             set_marker_data_anchor(&mut (*marker).data, position);
             (*marker).data.set_last_position_valid(true);
-        }
+            old
+        };
+        let storage = self.storage.borrow();
+        storage
+            .marker_index
+            .borrow_mut()
+            .on_move(old_bytepos, position.emacs_byte_pos(), marker);
     }
 
     /// Read a chained marker's position anchor and insertion type directly
@@ -4452,7 +4525,7 @@ impl BufferText {
                 MARKER_UNLINK_VISITS.with(|visits| visits.set(visits.get() + 1));
                 let next = (*curr).data.next_marker_ptr();
                 if curr == marker {
-                    storage.marker_tail.get_mut().removed(curr, &(*curr).data);
+                    let old_bytepos = marker_data_byte_pos(&(*curr).data);
                     if prev.is_null() {
                         storage.markers_head = next;
                     } else {
@@ -4461,6 +4534,10 @@ impl BufferText {
                     (*curr).data.set_next_marker(std::ptr::null_mut());
                     (*curr).data.set_chained(false);
                     (*curr).data.detach();
+                    storage
+                        .marker_index
+                        .borrow_mut()
+                        .on_remove(old_bytepos, curr);
                     return true;
                 }
                 prev = curr;
@@ -4498,7 +4575,6 @@ impl BufferText {
     /// The caller exclusively owns this buffer's mutation, as for other edits.
     pub(crate) fn resync_marker_byte_positions(&self) {
         let storage = self.storage.borrow();
-        storage.marker_tail.borrow_mut().forget();
         let mut markers = Vec::new();
         let mut curr = storage.markers_head;
         // SAFETY: every non-null chain node is a live chain-owned MarkerObj;
@@ -4517,35 +4593,7 @@ impl BufferText {
                 set_marker_data_anchor(&mut (*marker).data, anchor);
             }
         }
-    }
-
-    /// Run `adjust` on every marker at or after `start`, and possibly on others,
-    /// which it must leave alone. A marker it moves stays at or after `start`.
-    fn adjust_markers_from(&self, start: EmacsBytePos, mut adjust: impl FnMut(&mut LispMarker)) {
-        let storage = self.storage.borrow();
-        let mut tail = storage.marker_tail.borrow_mut();
-        // SAFETY: the tail, while known, and the chain from `markers_head` hold
-        // only live chain-owned MarkerObj pointers; `adjust` writes one node's
-        // own position and cannot reach the chain.
-        unsafe {
-            if let Some(markers) = tail.covering(start) {
-                for &marker in markers {
-                    adjust(&mut (*marker).data);
-                }
-                tail.follow(start);
-                return;
-            }
-            let after = tail.restart(start);
-            let mut curr = storage.markers_head;
-            while !curr.is_null() {
-                let data = &mut (*curr).data;
-                adjust(data);
-                if marker_data_byte_pos(data) >= start {
-                    after.push(curr);
-                }
-                curr = data.next_marker_ptr();
-            }
-        }
+        storage.marker_index.borrow_mut().invalidate();
     }
 
     pub(crate) fn adjust_markers_for_insert_extent(
@@ -4556,16 +4604,34 @@ impl BufferText {
         if extent.emacs_bytes().is_empty() {
             return;
         }
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: every reachable node on `storage.markers_head` is a live
+        // `MarkerObj`; `prepare_for_edit` rebuilds on any GC unchain epoch bump.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            unsafe { index.adjust_for_insert(insert_pos, extent) };
+            return;
+        }
+        drop(marker_index);
         let insert_delta = TextExtentDelta::insertion(extent);
-        self.adjust_markers_from(insert_pos, |data| {
-            let marker_byte_pos = marker_data_byte_pos(data);
-            // insertion_type == true means "after" in GNU terms.
-            if marker_byte_pos > insert_pos
-                || (marker_byte_pos == insert_pos && data.insertion_type())
-            {
-                apply_marker_data_delta(data, insert_delta);
+        let mut curr = storage.markers_head;
+        // SAFETY: `curr` walks live chain-owned MarkerObj pointers from
+        // `markers_head` until null. Each non-null node was spliced in via
+        // `chain_splice_at_head`, so its `data.next_marker` is a valid
+        // chain link or null.
+        unsafe {
+            while !curr.is_null() {
+                let data = &mut (*curr).data;
+                let marker_byte_pos = marker_data_byte_pos(data);
+                if marker_byte_pos > insert_pos {
+                    apply_marker_data_delta(data, insert_delta);
+                } else if marker_byte_pos == insert_pos && data.insertion_type() {
+                    // insertion_type == true means "after" in GNU terms.
+                    apply_marker_data_delta(data, insert_delta);
+                }
+                curr = data.next_marker_ptr();
             }
-        });
+        }
     }
 
     /// Like normal insert marker adjustment, but ignores `insertion_type` for
@@ -4581,32 +4647,60 @@ impl BufferText {
         if extent.emacs_bytes().is_empty() {
             return;
         }
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: same invariant as `adjust_markers_for_insert_extent`.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            unsafe { index.adjust_for_insert_strict_after(insert_pos, extent) };
+            return;
+        }
+        drop(marker_index);
         let insert_delta = TextExtentDelta::insertion(extent);
-        self.adjust_markers_from(insert_pos, |data| {
-            if marker_data_byte_pos(data) > insert_pos {
-                apply_marker_data_delta(data, insert_delta);
+        let mut curr = storage.markers_head;
+        // SAFETY: same invariant as adjust_markers_for_insert.
+        unsafe {
+            while !curr.is_null() {
+                let data = &mut (*curr).data;
+                if marker_data_byte_pos(data) > insert_pos {
+                    apply_marker_data_delta(data, insert_delta);
+                }
+                curr = data.next_marker_ptr();
             }
-        });
+        }
     }
 
     pub(crate) fn adjust_markers_for_delete_range(&self, range: TextEditRange) {
         if range.is_empty() {
             return;
         }
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: same invariant as `adjust_markers_for_insert_extent`.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            unsafe { index.adjust_for_delete(range) };
+            return;
+        }
+        drop(marker_index);
         let delete_delta = TextExtentDelta::deletion(range.extent());
-        self.adjust_markers_from(range.byte_start(), |data| {
-            let marker_byte_pos = marker_data_byte_pos(data);
-            // GNU-equivalent for coherent anchors (GNU `insdel.c:262-273`
-            // compares charpos `> to`, collapsing `(from, to]` to `from`);
-            // for incoherent anchors at `end`, comparing bytepos collapses
-            // directly to `start_anchor` so checked delta arithmetic does
-            // not underflow.
-            if marker_byte_pos > range.byte_end() {
-                apply_marker_data_delta(data, delete_delta);
-            } else if marker_byte_pos > range.byte_start() {
-                set_marker_data_anchor(data, range.start_anchor());
+        let mut curr = storage.markers_head;
+        // SAFETY: same invariant as adjust_markers_for_insert.
+        unsafe {
+            while !curr.is_null() {
+                let data = &mut (*curr).data;
+                let marker_byte_pos = marker_data_byte_pos(data);
+                // GNU-equivalent for coherent anchors (GNU `insdel.c:262-273`
+                // compares charpos `> to`, collapsing `(from, to]` to `from`);
+                // for incoherent anchors at `end`, comparing bytepos collapses
+                // directly to `start_anchor` so checked delta arithmetic does
+                // not underflow.
+                if marker_byte_pos > range.byte_end() {
+                    apply_marker_data_delta(data, delete_delta);
+                } else if marker_byte_pos > range.byte_start() {
+                    set_marker_data_anchor(data, range.start_anchor());
+                }
+                curr = data.next_marker_ptr();
             }
-        });
+        }
     }
 
     pub(crate) fn adjust_markers_for_replace_range(
@@ -4619,31 +4713,59 @@ impl BufferText {
             return;
         }
 
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: same invariant as `adjust_markers_for_insert_extent`.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            unsafe { index.adjust_for_replace(old_range, new_extent) };
+            return;
+        }
+        drop(marker_index);
         let replace_delta = TextExtentDelta::replacement(old_range.extent(), new_extent);
-        self.adjust_markers_from(old_range.byte_start(), |data| {
-            let marker_byte_pos = marker_data_byte_pos(data);
-            // Match GNU `insdel.c:367-376` (`adjust_markers_for_replace`):
-            // markers with `bytepos >= prev_to_byte` shift by
-            // `(diff_chars, diff_bytes)`, and markers strictly inside
-            // `(from_byte, prev_to_byte)` collapse to `(from, from_byte)`.
-            if marker_byte_pos >= old_range.byte_end() {
-                apply_marker_data_delta(data, replace_delta);
-            } else if marker_byte_pos > old_range.byte_start() {
-                set_marker_data_anchor(data, old_range.start_anchor());
+        let mut curr = storage.markers_head;
+        // SAFETY: same invariant as adjust_markers_for_insert.
+        unsafe {
+            while !curr.is_null() {
+                let data = &mut (*curr).data;
+                let marker_byte_pos = marker_data_byte_pos(data);
+                // Match GNU `insdel.c:367-376` (`adjust_markers_for_replace`):
+                // markers with `bytepos >= prev_to_byte` shift by
+                // `(diff_chars, diff_bytes)`, and markers strictly inside
+                // `(from_byte, prev_to_byte)` collapse to `(from, from_byte)`.
+                if marker_byte_pos >= old_range.byte_end() {
+                    apply_marker_data_delta(data, replace_delta);
+                } else if marker_byte_pos > old_range.byte_start() {
+                    set_marker_data_anchor(data, old_range.start_anchor());
+                }
+                curr = data.next_marker_ptr();
             }
-        });
+        }
     }
 
     pub(crate) fn advance_markers_at_position(&self, pos: EmacsBytePos, extent: TextExtent) {
         if extent.emacs_bytes().is_empty() {
             return;
         }
+        let storage = self.storage.borrow();
+        let mut marker_index = storage.marker_index.borrow_mut();
+        // SAFETY: same invariant as `adjust_markers_for_insert_extent`.
+        if let Some(index) = unsafe { marker_index.prepare_for_edit(storage.markers_head) } {
+            unsafe { index.advance_at_position(pos, extent) };
+            return;
+        }
+        drop(marker_index);
         let insert_delta = TextExtentDelta::insertion(extent);
-        self.adjust_markers_from(pos, |data| {
-            if marker_data_byte_pos(data) == pos {
-                apply_marker_data_delta(data, insert_delta);
+        let mut curr = storage.markers_head;
+        // SAFETY: same invariant as adjust_markers_for_insert.
+        unsafe {
+            while !curr.is_null() {
+                let data = &mut (*curr).data;
+                if marker_data_byte_pos(data) == pos {
+                    apply_marker_data_delta(data, insert_delta);
+                }
+                curr = data.next_marker_ptr();
             }
-        });
+        }
     }
 
     /// Unlink every chain node whose `LispMarker.buffer` is in `killed`.
@@ -4654,7 +4776,6 @@ impl BufferText {
     /// and sibling-indirect markers stay attached).
     pub(crate) fn remove_markers_for_buffers(&self, killed: &std::collections::HashSet<BufferId>) {
         let mut storage = self.storage.borrow_mut();
-        storage.marker_tail.get_mut().forget();
         storage.mode_line_clipped.retain(|id| !killed.contains(id));
         let mut prev: *mut neovm_value::tagged::header::MarkerObj = std::ptr::null_mut();
         let mut curr = storage.markers_head;
@@ -4687,6 +4808,7 @@ impl BufferText {
                 curr = next;
             }
         }
+        storage.marker_index.borrow_mut().invalidate();
     }
 
     /// Retarget marker owners after `buffer-swap-text` moves this whole
@@ -4763,7 +4885,11 @@ impl BufferText {
             );
             (*marker).data.set_next_marker(old_head);
             (*marker).data.set_chained(true);
-            storage.marker_tail.get_mut().added(marker, &(*marker).data);
+            let bytepos = marker_data_byte_pos(&(*marker).data);
+            storage
+                .marker_index
+                .borrow_mut()
+                .on_register(bytepos, marker);
         }
         storage.markers_head = marker;
     }
@@ -4790,7 +4916,7 @@ impl BufferText {
                 MARKER_UNLINK_VISITS.with(|visits| visits.set(visits.get() + 1));
                 let next = (*curr).data.next_marker_ptr();
                 if curr == marker {
-                    storage.marker_tail.get_mut().removed(curr, &(*curr).data);
+                    let old_bytepos = marker_data_byte_pos(&(*curr).data);
                     if prev.is_null() {
                         storage.markers_head = next;
                     } else {
@@ -4798,12 +4924,17 @@ impl BufferText {
                     }
                     (*curr).data.set_next_marker(std::ptr::null_mut());
                     (*curr).data.set_chained(false);
+                    storage
+                        .marker_index
+                        .borrow_mut()
+                        .on_remove(old_bytepos, curr);
                     return;
                 }
                 prev = curr;
                 curr = next;
             }
         }
+        storage.marker_index.borrow_mut().invalidate();
     }
 
     /// Walk the chain from head to tail, collecting raw pointers in order.
@@ -5002,22 +5133,22 @@ impl BufferText {
         // Exact cache hit first: O(1) for every backend (including Rope/PieceTree)
         // without touching `anchor_cache` or descending a backend index.
         let cached = storage.pos_cache.get();
-        if let Some(result) = cached.char_to_byte(content_epoch, target) {
-            return result;
+        if let Some(hit) = cached.find_char(content_epoch, target) {
+            return hit;
         }
 
         if storage.backend.position_lookup().uses_backend_index() {
             let result = storage.backend.char_pos_to_emacs_byte_pos(target);
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(target, result)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(target, result)));
             return result;
         }
 
         if let Some(result) = storage.single_byte_span.char_to_byte(content_epoch, target) {
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(target, result)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(target, result)));
             return result;
         }
 
@@ -5034,29 +5165,29 @@ impl BufferText {
             .backend
             .storage_position_hint()
             .consider_char_anchor(&mut bounds, target);
-        for anchor in cached.known(content_epoch).into_iter().flatten() {
-            bounds.consider_char_anchor(target, anchor);
-        }
+        cached.consider_char_bounds(content_epoch, target, &mut bounds);
         if let Some(result) = bounds.interpolate_char(target) {
             Self::remember_single_byte_span(&storage, bounds);
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(target, result)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(target, result)));
             return result;
         }
 
-        Self::refine_char_position_bounds(&storage, target, &mut bounds);
+        if !bounds.char_target_is_near(target, CharLen::new(POSITION_DISTANCE_BASE)) {
+            Self::refine_char_position_bounds(&storage, target, &mut bounds);
 
-        // GNU marker.c CONSIDER: an all-single-byte bracket converts by
-        // arithmetic. Worth checking before every scan -- a source file is
-        // multibyte for a handful of curly quotes, so the whole-buffer fast
-        // path above misses while nearly every local span still qualifies.
-        if let Some(result) = bounds.interpolate_char(target) {
-            Self::remember_single_byte_span(&storage, bounds);
-            storage
-                .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(target, result)));
-            return result;
+            // GNU marker.c CONSIDER: an all-single-byte bracket converts by
+            // arithmetic. Worth checking before every scan -- a source file is
+            // multibyte for a handful of curly quotes, so the whole-buffer fast
+            // path above misses while nearly every local span still qualifies.
+            if let Some(result) = bounds.interpolate_char(target) {
+                Self::remember_single_byte_span(&storage, bounds);
+                storage
+                    .pos_cache
+                    .set(cached.record(content_epoch, TextPositionAnchor::new(target, result)));
+                return result;
+            }
         }
 
         let nearest_anchor = bounds.nearest_char_anchor(target);
@@ -5080,7 +5211,7 @@ impl BufferText {
 
         storage
             .pos_cache
-            .set(cached.with(content_epoch, TextPositionAnchor::new(target, result)));
+            .set(cached.record(content_epoch, TextPositionAnchor::new(target, result)));
         result
     }
 
@@ -5161,8 +5292,8 @@ impl BufferText {
         // `anchor_cache` or descending a backend index. `pos_cache` only ever
         // stores valid character-boundary anchors.
         let cached = storage.pos_cache.get();
-        if let Some(result) = cached.byte_to_char(content_epoch, target) {
-            return result;
+        if let Some(hit) = cached.find_byte(content_epoch, target) {
+            return hit;
         }
 
         if storage.backend.position_lookup().uses_backend_index()
@@ -5174,14 +5305,14 @@ impl BufferText {
             let result = storage.backend.emacs_byte_pos_to_char_pos(target);
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(result, target)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(result, target)));
             return result;
         }
 
         if let Some(result) = storage.single_byte_span.byte_to_char(content_epoch, target) {
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(result, target)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(result, target)));
             return result;
         }
 
@@ -5198,29 +5329,29 @@ impl BufferText {
             .backend
             .storage_position_hint()
             .consider_byte_anchor(&mut bounds, target);
-        for anchor in cached.known(content_epoch).into_iter().flatten() {
-            bounds.consider_byte_anchor(target, anchor);
-        }
+        cached.consider_byte_bounds(content_epoch, target, &mut bounds);
         if let Some(result) = bounds.interpolate_byte(target) {
             Self::remember_single_byte_span(&storage, bounds);
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(result, target)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(result, target)));
             return result;
         }
 
-        Self::refine_byte_position_bounds(&storage, target, &mut bounds);
+        if !bounds.byte_target_is_near(target, EmacsByteLen::new(POSITION_DISTANCE_BASE)) {
+            Self::refine_byte_position_bounds(&storage, target, &mut bounds);
 
-        // GNU marker.c CONSIDER, mirrored from the char->byte direction: an
-        // all-single-byte bracket converts by arithmetic, no scan. The target
-        // is necessarily a character boundary inside such a span, so this
-        // cannot seed the bogus mid-character anchor guarded against below.
-        if let Some(result) = bounds.interpolate_byte(target) {
-            Self::remember_single_byte_span(&storage, bounds);
-            storage
-                .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(result, target)));
-            return result;
+            // GNU marker.c CONSIDER, mirrored from the char->byte direction: an
+            // all-single-byte bracket converts by arithmetic, no scan. The target
+            // is necessarily a character boundary inside such a span, so this
+            // cannot seed the bogus mid-character anchor guarded against below.
+            if let Some(result) = bounds.interpolate_byte(target) {
+                Self::remember_single_byte_span(&storage, bounds);
+                storage
+                    .pos_cache
+                    .set(cached.record(content_epoch, TextPositionAnchor::new(result, target)));
+                return result;
+            }
         }
 
         let nearest_anchor = bounds.nearest_byte_anchor(target);
@@ -5256,7 +5387,7 @@ impl BufferText {
 
             storage
                 .pos_cache
-                .set(cached.with(content_epoch, TextPositionAnchor::new(result, target)));
+                .set(cached.record(content_epoch, TextPositionAnchor::new(result, target)));
         }
         result
     }
@@ -5267,7 +5398,7 @@ impl BufferText {
         let cached = storage.pos_cache.get();
         storage
             .pos_cache
-            .set(cached.with(storage.content_epoch, anchor));
+            .set(cached.record(storage.content_epoch, anchor));
     }
 
     fn remember_single_byte_span(storage: &BufferTextStorage, bounds: TextPositionBounds) {

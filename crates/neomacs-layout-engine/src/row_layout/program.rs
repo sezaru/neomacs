@@ -249,14 +249,7 @@ struct Measurements {
     char_width: f32,
     advances: FxHashMap<(char, FaceId, u8), Option<f32>>,
     vertical: FxHashMap<(char, FaceId), Option<DisplayRowVerticalMetrics>>,
-    faces: FxHashMap<
-        FaceId,
-        (
-            Option<f32>,
-            Option<DisplayRowVerticalMetrics>,
-            Option<DisplayRowVerticalMetrics>,
-        ),
-    >,
+    faces: FxHashMap<FaceId, crate::display_row::builder::FaceCaptureMetrics>,
     missing: bool,
 }
 
@@ -281,10 +274,10 @@ impl Measurements {
             .chars()
             .chain(std::iter::once(' '))
             .chain(match &item.kind {
-                DisplayItemKind::Stretch(DisplayStretch {
-                    width: DisplayStretchWidth::RelativeToSource { source, .. },
-                    ..
-                }) => source.as_rust_char(),
+                DisplayItemKind::Stretch(stretch) => match &stretch.width {
+                    DisplayStretchWidth::RelativeToSource { source, .. } => source.as_rust_char(),
+                    _ => None,
+                },
                 _ => None,
             })
         {
@@ -335,7 +328,7 @@ impl DisplayGlyphMeasurer for Measurements {
     fn face_vertical_metrics_px(&mut self, face: FaceId) -> Option<DisplayRowVerticalMetrics> {
         self.faces
             .get(&face)
-            .map(|entry| entry.1)
+            .map(|entry| entry.vertical)
             .unwrap_or_else(|| {
                 self.missing = true;
                 None
@@ -347,7 +340,7 @@ impl DisplayGlyphMeasurer for Measurements {
     ) -> Option<DisplayRowVerticalMetrics> {
         self.faces
             .get(&face)
-            .map(|entry| entry.2)
+            .map(|entry| entry.space_width_vertical)
             .unwrap_or_else(|| {
                 self.missing = true;
                 None
@@ -356,11 +349,18 @@ impl DisplayGlyphMeasurer for Measurements {
     fn face_space_width_px(&mut self, face: FaceId) -> Option<f32> {
         self.faces
             .get(&face)
-            .map(|entry| entry.0)
+            .map(|entry| entry.space_width_px)
             .unwrap_or_else(|| {
                 self.missing = true;
                 None
             })
+    }
+    fn box_line_advance_px(&self, face: FaceId) -> f32 {
+        // Every item face is captured before the row is laid out, and a face
+        // that was not is already reported by the metrics above.
+        self.faces
+            .get(&face)
+            .map_or(0.0, |entry| entry.box_line_advance_px)
     }
     fn display_geometry_backend(&self) -> DisplayGeometryBackend {
         self.backend
@@ -487,11 +487,13 @@ impl RowProgram {
         items.iter().all(|item| match &item.kind {
             DisplayItemKind::TextRun(_) => true,
             DisplayItemKind::SourceMappedText(_) => true,
-            DisplayItemKind::Stretch(DisplayStretch {
-                width: DisplayStretchWidth::RelativeToSource { source, .. },
-                ..
-            }) => source.as_rust_char().is_some(),
-            DisplayItemKind::Stretch(_) | DisplayItemKind::RowBreak(_) => true,
+            DisplayItemKind::Stretch(stretch) => match &stretch.width {
+                DisplayStretchWidth::RelativeToSource { source, .. } => {
+                    source.as_rust_char().is_some()
+                }
+                _ => true,
+            },
+            DisplayItemKind::RowBreak(_) => true,
             _ => false,
         })
     }
@@ -1061,7 +1063,12 @@ impl RowProgram {
                     predecessor_extend,
                 );
             }
-            let writer = DisplayRowProgressWriter::with_text_run_measurement_and_glyph_measurer_for_area_and_start_policy(
+            let tab_overflow = if can_split && !insertion {
+                crate::display_row::builder::DisplayTabOverflow::Split
+            } else {
+                crate::display_row::builder::DisplayTabOverflow::KeepWhole
+            };
+            let progress = DisplayRowProgressWriter::with_text_run_measurement_and_glyph_measurer_for_area_and_start_policy(
                 &item_layout, &mut row, plan, &mut self.measurements, position, self.geometry.right_edge(),
                 self.geometry.text_origin, GlyphArea::Text,
                 match render_item.source_item().span.start {
@@ -1069,14 +1076,7 @@ impl RowProgram {
                     | DisplaySourcePosition::LispString { .. }
                     | DisplaySourcePosition::Synthetic { .. } => DisplayRowAppendStartPolicy::SourcePosition,
                 },
-            );
-            // A tab past the edge goes on in the next row where lines wrap.
-            let mut writer = if self.geometry.line_wrap().wraps() {
-                writer
-            } else {
-                writer.with_buffer_tab_admission()
-            };
-            let progress = writer.push_item(render_item.row_item_for_write());
+            ).with_tab_overflow(tab_overflow).push_item(render_item.row_item_for_write());
             if self.measurements.missing {
                 return Err(RowProgramError::MissingMeasurement);
             }
@@ -1124,6 +1124,7 @@ impl RowProgram {
                 // The canonical scalar overflow path records the next word
                 // boundary even when its first glyph did not fit this row.
                 if progress.status() == DisplayRowAppendStatus::Clipped
+                    && !progress.ends_inside_tab()
                     && let Some(ch) = run.text.chars().nth(progress.slots().len())
                     && let DisplaySourcePosition::Buffer {
                         char_pos, byte_pos, ..
@@ -1178,7 +1179,7 @@ impl RowProgram {
                 None
             };
             if let DisplayItemKind::SourceMappedText(mapped) = &render_item.source_item().kind
-                && let Some(measurement_face) = mapped.measurement_face
+                && let Some(measurement_face) = mapped.measurement_face()
             {
                 // A pushed `'display` string emits per-glyph hit slots (matching
                 // canonical layout and GNU `row->glyphs[TEXT_AREA][it.hpos]`),
@@ -1225,6 +1226,7 @@ impl RowProgram {
                     && whole_run_operations[operation_index]
                     && !scalar_operations.contains(&operation_index)
                     && !progress.slots().is_empty()
+                    && !progress.ends_inside_tab()
                     && matches!(
                         &render_item.source_item().kind,
                         DisplayItemKind::TextRun(run)
@@ -1405,7 +1407,10 @@ impl RowProgram {
                     position = candidate.row_position();
                     (index, offset)
                 } else {
-                    (operation_index, operation_offset + progress.slots().len())
+                    (
+                        operation_index,
+                        operation_offset + progress.consumed_chars(),
+                    )
                 };
                 let next_source = if preserves_buffer_anchor(&operations[next_index].0.span.start) {
                     buffer_anchors[next_index].clone()
@@ -1468,18 +1473,9 @@ impl RowProgram {
                 if rows.len() == row_limit {
                     return Ok(rows);
                 }
-                let next_is_tab = matches!(
-                    &operations[next_index].0.kind,
-                    DisplayItemKind::TextRun(run)
-                        if run.text.chars().nth(next_offset) == Some('\t')
+                physical_line_tabs.continue_after_visual_row(
+                    self.geometry.text_origin.window_local(position.x_px()),
                 );
-                let row_end = if next_is_tab {
-                    position.x_px().max(self.geometry.right_edge())
-                } else {
-                    position.x_px()
-                };
-                physical_line_tabs
-                    .continue_after_visual_row(self.geometry.text_origin.window_local(row_end));
                 row = new_display_row(&layout);
                 position = DisplayRowPosition::new(self.geometry.text_origin.frame_x(), 0)
                     .with_tab_coordinates(physical_line_tabs.coordinates());
@@ -1620,14 +1616,14 @@ fn display_string_ends(
     operations: &[(DisplayItem, DisplayTextRunMeasurement)],
 ) -> Option<(Option<char>, Option<char>)> {
     let string_text = |index: usize| match &operations.get(index)?.0.kind {
-        DisplayItemKind::SourceMappedText(text) if text.measurement_face.is_some() => Some(text),
+        DisplayItemKind::SourceMappedText(text) if text.measurement_face().is_some() => Some(text),
         _ => None,
     };
     let text = string_text(index)?;
     let span = &operations[index].0.span;
     let same_string =
         |other: usize| string_text(other).is_some() && operations[other].0.span.start == span.start;
-    let end = |ch: Option<char>| if text.covers_blank { Some(' ') } else { ch };
+    let end = |ch: Option<char>| if text.covers_blank() { Some(' ') } else { ch };
     let begins = !index.checked_sub(1).is_some_and(same_string);
     let ends = !same_string(index + 1);
     Some((
@@ -1638,7 +1634,7 @@ fn display_string_ends(
 
 fn item_measurement_face(item: &DisplayItem, paint_face: FaceId) -> FaceId {
     match &item.kind {
-        DisplayItemKind::SourceMappedText(text) => text.measurement_face.unwrap_or(paint_face),
+        DisplayItemKind::SourceMappedText(text) => text.measurement_face().unwrap_or(paint_face),
         _ => paint_face,
     }
 }

@@ -1,7 +1,7 @@
 //! Where a window may start inside a wrapped line.
 
 use super::{Buffer, EmacsByteLen, EmacsBytePos, EmacsByteRange};
-use neovm_value::emacs_char::char_bytes;
+use neovm_value::emacs_char::{EmacsChar, char_bytes};
 use neovm_value::intern::WellKnown;
 use neovm_value::value::Value;
 
@@ -50,7 +50,8 @@ impl Buffer {
             }
         };
         let Some(before) = self
-            .char_code_before_emacs_byte_pos(pos)
+            .char_before_emacs_byte_pos(pos)
+            .map(EmacsChar::code)
             .map(|code| pos.saturating_sub_len(EmacsByteLen::new(char_len(code))))
         else {
             return false;
@@ -96,7 +97,7 @@ impl Buffer {
         if !ascii && self.get_multibyte() {
             let mut at = line_start;
             while at < line_end {
-                match self.char_code_after_emacs_byte_pos(at) {
+                match self.char_after_emacs_byte_pos(at).map(EmacsChar::code) {
                     Some(code) if !is_right_to_left_or_bidi_control(code) => {
                         at = EmacsBytePos::new(at.get() + char_bytes(code));
                     }

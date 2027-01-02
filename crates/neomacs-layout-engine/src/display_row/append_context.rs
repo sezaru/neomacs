@@ -286,6 +286,8 @@ impl DisplayRowLineWrap {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DisplayRowAppendSurface {
+    /// Bottom of the text viewport in the same frame coordinates as row y.
+    pub(crate) body_bottom: Option<f32>,
     area: DisplayRowAppendArea,
     margin_areas: DisplayRowMarginAreas,
     tab_policy: DisplayTabPolicy,
@@ -330,6 +332,7 @@ impl DisplayRowAppendSurface {
     ) -> Self {
         Self {
             area,
+            body_bottom: None,
             margin_areas: DisplayRowMarginAreas::default(),
             tab_policy,
             image_scale_environment: ImageScaleEnvironment::default(),
@@ -414,8 +417,9 @@ impl DisplayRowAppendSurface {
     pub(crate) fn full_text_width_surface(&self) -> Self {
         Self {
             area: self.area.full_text_width(),
+            body_bottom: self.body_bottom,
             margin_areas: self.margin_areas,
-            tab_policy: self.tab_policy.clone(),
+            tab_policy: self.tab_policy,
             image_scale_environment: self.image_scale_environment,
             line_wrap: self.line_wrap,
             // A full-text-width surface deliberately spans the reserved column
@@ -1108,7 +1112,15 @@ impl DisplayRowAppendFrame {
             .with_char_width(kind.char_width(self))
     }
 
-    fn text_row_output(&self, kind: DisplayRowAppendKind) -> TextRowOutput {
+    pub(crate) fn source_text_max_x(&self) -> f32 {
+        DisplayRowAppendKind::SourceText.max_x(self).to_f32()
+    }
+
+    pub(crate) fn source_text_char_width(&self) -> f32 {
+        DisplayRowAppendKind::SourceText.char_width(self)
+    }
+
+    pub(crate) fn text_row_output(&self, kind: DisplayRowAppendKind) -> TextRowOutput {
         TextRowOutput::new(
             self.row(),
             self.geometry().y(),

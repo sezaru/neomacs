@@ -843,14 +843,15 @@ impl TtyRif {
             let touched = std::mem::take(&mut self.damage.touched);
             self.rasterize_root_damaged(root, &touched);
             self.damage.touched = touched;
+            self.overlays.clear_child_frames();
         } else {
             self.damage.frame = FrameKind::Full;
             self.desired.clear(self.default_bg);
             self.rasterize_state_at(root, 0, 0, false);
-            self.composite_child_frames(children);
+            self.install_child_frame_overlays(children);
         }
         self.overlays
-            .sync_after_base_rasterize(&mut self.desired, &mut self.cursor);
+            .sync_after_root_rasterize(&mut self.desired, &mut self.cursor);
         tracing::trace!(
             target: "neomacs::tty_damage",
             kind = ?self.damage.frame,
@@ -939,7 +940,7 @@ impl TtyRif {
                 let anchor = WindowRowAnchor::new(
                     state,
                     entry,
-                    glyph_row.role,
+                    glyph_row,
                     WindowMatrixRowIndex(row_idx),
                     TerminalGridRow(0),
                 );
@@ -1057,7 +1058,7 @@ impl TtyRif {
                 let anchor = WindowRowAnchor::new(
                     state,
                     entry,
-                    glyph_row.role,
+                    glyph_row,
                     WindowMatrixRowIndex(row_idx),
                     TerminalGridRow(0),
                 );

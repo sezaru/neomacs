@@ -31,6 +31,7 @@ use crate::emacs_core::load_boot::create_bootstrap_evaluator_cached;
 use crate::host_input::HostInputPublisher;
 use crate::keyboard::*;
 use crate::window::{DisplayFrameExt, DisplayFrameManagerExt};
+use neomacs_display_protocol::WheelTravel;
 use neomacs_display_protocol::frame_time::observe_platform_now;
 use neovm_value::system_vocab::input::TtyInputDecoding;
 use neovm_value::value::Value;
@@ -132,6 +133,7 @@ fn discrete_scroll_preserves_horizontal_direction_and_multiple_steps() {
             InputEvent::MouseScroll {
                 delta_x: -3.0,
                 delta_y: 0.0,
+                travel: None,
                 x: 30.0,
                 y: 40.0,
                 modifiers: Modifiers::default(),
@@ -152,6 +154,69 @@ fn discrete_scroll_preserves_horizontal_direction_and_multiple_steps() {
     );
 }
 
+/// Each row was read from GNU Emacs 31.1 on macOS with 7x14 characters.
+#[test]
+fn ns_wheel_click_reports_its_distance_in_pixels() {
+    neovm_eval::test_support::authority::with_platform_surface_for_test("ns", &mut || {
+        let mut eval = crate::test_utils::new_context();
+        let buffer = eval.buffer_manager_mut().create_buffer("wheel-pixels");
+        let id = eval
+            .frame_manager_mut()
+            .create_frame("wheel-pixels", 800, 600, buffer);
+        let frame = eval.frame_manager_mut().get_mut(id).unwrap();
+        (frame.char_width, frame.char_height) = (7.0, 14.0);
+        let mut click = |setup: &str, (columns, lines): (f64, f64)| {
+            eval.eval_str(setup).unwrap();
+            let event = eval
+                .handle_read_char_input_event(
+                    InputEvent::MouseScroll {
+                        delta_x: columns as f32,
+                        delta_y: lines as f32,
+                        travel: Some(WheelTravel { columns, lines }),
+                        x: 30.0,
+                        y: 40.0,
+                        modifiers: Modifiers::default(),
+                        target_frame_id: id.0,
+                        time: observe_platform_now(),
+                    },
+                    TtyInputDecoding::KeyboardCodingSystem,
+                )
+                .unwrap()
+                .expect("a wheel click is an event");
+            neovm_value::value::list_to_vec(&event)
+                .unwrap()
+                .get(4)
+                .map(crate::emacs_core::print_value)
+        };
+        for (travel, whole, half) in [
+            ((0.0, 0.1), "(0.0 . 1.0)", "(0.0 . 0.0)"),
+            ((0.0, -0.1), "(0.0 . -1.0)", "(0.0 . 0.0)"),
+            ((0.0, 3.4), "(0.0 . 47.0)", "(0.0 . 23.0)"),
+            ((0.0, -7.0), "(0.0 . -98.0)", "(0.0 . -49.0)"),
+            ((0.1, 0.0), "(0.0 . 0.0)", "(0.0 . 0.0)"),
+            ((-2.5, 0.0), "(-17.0 . 0.0)", "(-8.0 . 0.0)"),
+            ((5.0, 1.0), "(35.0 . 14.0)", "(17.0 . 7.0)"),
+        ] {
+            assert_eq!(
+                click("(setq ns-scroll-event-delta-factor 1.0)", travel).as_deref(),
+                Some(whole),
+                "{travel:?}"
+            );
+            assert_eq!(
+                click("(setq ns-scroll-event-delta-factor 0.5)", travel).as_deref(),
+                Some(half),
+                "{travel:?}, halved"
+            );
+        }
+        // `pixel-scroll-precision-mode', which is on by default, scrolls by
+        // these pixels. Without them one slow click still scrolls one line.
+        assert_eq!(
+            click("(setq mwheel-coalesce-scroll-events nil)", (0.0, 0.1)),
+            None
+        );
+    });
+}
+
 #[test]
 fn invalid_or_empty_wheel_motion_does_not_dispatch_a_command() {
     let mut eval = crate::test_utils::new_context();
@@ -165,6 +230,7 @@ fn invalid_or_empty_wheel_motion_does_not_dispatch_a_command() {
                 InputEvent::MouseScroll {
                     delta_x: x,
                     delta_y: y,
+                    travel: None,
                     x: 30.0,
                     y: 40.0,
                     modifiers: Modifiers::default(),
@@ -180,36 +246,46 @@ fn invalid_or_empty_wheel_motion_does_not_dispatch_a_command() {
 
 #[test]
 fn precise_scroll_is_a_lisp_wheel_command_with_pixel_payload() {
-    let mut eval = crate::test_utils::new_context();
-    let buffer = eval.buffer_manager_mut().create_buffer("precise-wheel");
-    let frame = eval
-        .frame_manager_mut()
-        .create_frame("precise-wheel", 800, 600, buffer);
-    eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
-        .unwrap();
-    let event = eval
-        .handle_read_char_input_event(
-            InputEvent::PixelScroll {
-                delta_x: 1.5,
-                delta_y: -4.25,
-                line_count: 3,
-                x: 30.0,
-                y: 40.0,
-                modifiers: Modifiers::default(),
-                target_frame_id: frame.0,
-                time: observe_platform_now(),
-            },
-            TtyInputDecoding::KeyboardCodingSystem,
-        )
-        .unwrap()
-        .expect("precise scrolling must reach key binding dispatch");
-    let parts = neovm_value::value::list_to_vec(&event).unwrap();
-    assert_eq!(parts.len(), 5, "GNU wheel event with pixel delta payload");
-    assert_eq!(parts[0].as_bare_symbol_name(), Some("wheel-down"));
-    assert_eq!(parts[2].as_fixnum(), Some(1));
-    assert_eq!(parts[3].as_fixnum(), Some(3), "GNU LINE-COUNT");
-    assert_eq!(parts[4].cons_car().as_float(), Some(1.5));
-    assert_eq!(parts[4].cons_cdr().as_float(), Some(-4.25));
+    // GNU's macOS port counts the lines here; see
+    // `ns_touchpad_events_count_their_lines_without_coalescing`.
+    neovm_eval::test_support::authority::with_platform_surface_for_test("x11", &mut || {
+        let mut eval = crate::test_utils::new_context();
+        let buffer = eval.buffer_manager_mut().create_buffer("precise-wheel");
+        let frame = eval
+            .frame_manager_mut()
+            .create_frame("precise-wheel", 800, 600, buffer);
+        // With `mwheel-coalesce-scroll-events' nil (as under
+        // `pixel-scroll-precision-mode'), sub-line deltas emit immediately with
+        // `line-count' nil and the raw pixel delta payload.
+        eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
+            .unwrap();
+        let event = eval
+            .handle_read_char_input_event(
+                InputEvent::PixelScroll {
+                    delta_x: 1.5,
+                    delta_y: -4.25,
+                    line_count: 1,
+                    x: 30.0,
+                    y: 40.0,
+                    modifiers: Modifiers::default(),
+                    target_frame_id: frame.0,
+                    time: observe_platform_now(),
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+            .expect("precise scrolling must reach key binding dispatch");
+        let parts = neovm_value::value::list_to_vec(&event).unwrap();
+        assert_eq!(parts.len(), 5, "GNU wheel event with pixel delta payload");
+        assert_eq!(parts[0].as_bare_symbol_name(), Some("wheel-down"));
+        assert_eq!(parts[2].as_fixnum(), Some(1));
+        assert!(
+            parts[3].is_nil(),
+            "uncoalesced pixel scroll sets line-count nil"
+        );
+        assert_eq!(parts[4].cons_car().as_float(), Some(1.5));
+        assert_eq!(parts[4].cons_cdr().as_float(), Some(-4.25));
+    });
 }
 
 /// One wheel event as the GUI bridge publishes it: an observation of what is
@@ -742,6 +818,7 @@ fn mouse_wheel_and_pixel_scroll_events_use_canonical_modifier_prefixes() {
                 InputEvent::MouseScroll {
                     delta_x: 0.0,
                     delta_y: 1.0,
+                    travel: None,
                     x: 20.0,
                     y: 30.0,
                     modifiers,
@@ -768,7 +845,7 @@ fn mouse_wheel_and_pixel_scroll_events_use_canonical_modifier_prefixes() {
             .handle_read_char_input_event(
                 InputEvent::PixelScroll {
                     delta_x: 0.0,
-                    delta_y: -12.0,
+                    delta_y: -120.0,
                     line_count: 1,
                     x: 20.0,
                     y: 30.0,
@@ -2595,6 +2672,67 @@ fn native_nonkey_read_event_returns_the_plain_symbol() {
         .eval_str("(read-event)")
         .expect("read native non-key event");
     assert_eq!(event.as_bare_symbol_name(), Some("ns-power-off"));
+}
+
+#[test]
+fn native_show_prefs_read_event_returns_the_plain_symbol() {
+    // GNU -[EmacsApp showPreferencesWindow:] posts NS_NONKEY_EVENT with
+    // KEY_NS_SHOW_PREFS (nsterm.m:6375-6385), which ns-win.el:189 names.
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let tx = HostInputPublisher::install(&mut eval);
+    tx.send(InputEvent::NativeNonKey {
+        kind: NativeNonKeyKind::ShowPrefs,
+        emacs_frame_id: 0,
+    })
+    .expect("queue native Preferences event");
+    let event = eval
+        .eval_str("(read-event)")
+        .expect("read native Preferences event");
+    assert_eq!(event.as_bare_symbol_name(), Some("ns-show-prefs"));
+}
+
+#[test]
+fn native_show_prefs_runs_the_ns_show_prefs_binding_not_super_comma() {
+    // The menu item and Command-comma are separate bindings in GNU
+    // (ns-win.el:101,202): rebinding the key must not redirect the item.
+    let mut eval = crate::test_utils::runtime_startup_context();
+    let buffer = eval.buffer_manager_mut().create_buffer("native-show-prefs");
+    let frame = eval
+        .frame_manager_mut()
+        .create_frame("native-show-prefs", 800, 600, buffer);
+    assert!(eval.frame_manager_mut().select_frame(frame));
+    eval.set_variable("noninteractive", Value::NIL);
+    eval.command_loop_mut().recursive_depth = 1;
+    eval.command_loop_mut().running = true;
+    eval.eval_str(
+        r#"(progn
+          (make-non-key-event 'ns-show-prefs)
+          (defvar native-prefs-observed nil)
+          (defun native-prefs-probe ()
+            (interactive)
+            (setq native-prefs-observed (list 'item last-command-event))
+            (exit-recursive-edit))
+          (defun native-prefs-key-probe ()
+            (interactive)
+            (setq native-prefs-observed (list 'key last-command-event))
+            (exit-recursive-edit))
+          (global-set-key [ns-show-prefs] #'native-prefs-probe)
+          (global-set-key [?\s-,] #'native-prefs-key-probe))"#,
+    )
+    .expect("install native Preferences probe");
+    let tx = HostInputPublisher::install(&mut eval);
+    tx.send(InputEvent::NativeNonKey {
+        kind: NativeNonKeyKind::ShowPrefs,
+        emacs_frame_id: 0,
+    })
+    .expect("queue native Preferences event");
+    drop(tx);
+    eval.recursive_edit_inner()
+        .expect("run the Preferences binding");
+    let observed = eval
+        .eval_str("(format \"%S\" native-prefs-observed)")
+        .expect("read the observation");
+    assert_eq!(observed.as_utf8_str(), Some("(item ns-show-prefs)"));
 }
 
 #[test]
@@ -4503,6 +4641,7 @@ fn mouse_act(
         MouseAct::WheelUp => InputEvent::MouseScroll {
             delta_x: 0.0,
             delta_y: 1.0,
+            travel: None,
             x: 22.0,
             y,
             modifiers,
@@ -4511,7 +4650,7 @@ fn mouse_act(
         },
         MouseAct::TouchpadUp => InputEvent::PixelScroll {
             delta_x: 0.0,
-            delta_y: 1.0,
+            delta_y: 120.0,
             line_count: 1,
             x: 22.0,
             y,
@@ -4642,8 +4781,369 @@ fn a_wheel_that_turns_fast_counts_up() {
                 (30, Press(22.0))
             ]
         ),
-        ["down-mouse-1", "wheel-up", "wheel-up", "down-mouse-1"]
+        [
+            "down-mouse-1",
+            "wheel-up",
+            "double-wheel-up",
+            "down-mouse-1"
+        ]
     );
+}
+
+#[test]
+fn mwheel_coalesce_scroll_events_accumulates_sub_line_touchpad_steps() {
+    neovm_eval::test_support::authority::with_platform_surface_for_test("x11", &mut || {
+        let (mut eval, frame_id, _window) = frame_with_a_divider();
+        let start = observe_platform_now();
+        // Default `mwheel-coalesce-scroll-events' is t; GTK reports a line as 100px.
+        let step = |eval: &mut Context, ms: u64, dy: f32| {
+            eval.handle_read_char_input_event(
+                InputEvent::PixelScroll {
+                    delta_x: 0.0,
+                    delta_y: dy,
+                    line_count: 1,
+                    x: 22.0,
+                    y: 22.0,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: frame_id.0,
+                    time: start.plus(std::time::Duration::from_millis(ms)),
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+        };
+        assert!(step(&mut eval, 0, -37.5).is_none());
+        assert!(step(&mut eval, 10, -37.5).is_none());
+        let first = step(&mut eval, 20, -37.5).expect("crossing 100px emits wheel-down");
+        let first_parts = neovm_value::value::list_to_vec(&first).unwrap();
+        assert_eq!(first_parts[0].as_bare_symbol_name(), Some("wheel-down"));
+        assert_eq!(first_parts[2].as_fixnum(), Some(1));
+        assert_eq!(first_parts[3].as_fixnum(), Some(1));
+        // Residual -12.5px + -87.5px = -100px crosses the next line within double-click-time.
+        let second = step(&mut eval, 30, -87.5).expect("second line emits double-wheel-down");
+        let second_parts = neovm_value::value::list_to_vec(&second).unwrap();
+        assert_eq!(
+            second_parts[0].as_bare_symbol_name(),
+            Some("double-wheel-down")
+        );
+        assert_eq!(second_parts[2].as_fixnum(), Some(2));
+        assert_eq!(second_parts[3].as_fixnum(), Some(1));
+    });
+}
+
+/// `pixel-scroll-precision-mode` turns coalescing off, and hands a swipe taller
+/// than the window to `mwheel-scroll`, which scrolls by this line count.
+#[test]
+fn ns_touchpad_events_count_their_lines_without_coalescing() {
+    neovm_eval::test_support::authority::with_platform_surface_for_test("ns", &mut || {
+        let (mut eval, frame_id, _window) = frame_with_a_divider();
+        eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
+            .unwrap();
+        let start = observe_platform_now();
+        // The frame's line height is 16 pixels.
+        for (at, (dx, dy), name, lines, pixels) in [
+            (0, (0.0, 5.0), "wheel-up", 0, (0.0, 5.0)),
+            (1000, (3.0, -800.0), "wheel-down", 50, (0.0, -800.0)),
+            (2000, (40.0, 2.0), "wheel-left", 2, (40.0, 0.0)),
+        ] {
+            let event = eval
+                .handle_read_char_input_event(
+                    InputEvent::PixelScroll {
+                        delta_x: dx,
+                        delta_y: dy,
+                        line_count: 1,
+                        x: 22.0,
+                        y: 22.0,
+                        modifiers: Modifiers::none(),
+                        target_frame_id: frame_id.0,
+                        time: start.plus(std::time::Duration::from_millis(at)),
+                    },
+                    TtyInputDecoding::KeyboardCodingSystem,
+                )
+                .unwrap()
+                .expect("without coalescing every delta is an event");
+            let parts = neovm_value::value::list_to_vec(&event).unwrap();
+            assert_eq!(parts[0].as_bare_symbol_name(), Some(name));
+            assert_eq!(parts[3].as_fixnum(), Some(lines), "{name}");
+            assert_eq!(parts[4].cons_car().as_float(), Some(pixels.0), "{name}");
+            assert_eq!(parts[4].cons_cdr().as_float(), Some(pixels.1), "{name}");
+        }
+
+        // `ns-scroll-event-delta-factor` scales only the reported `(x . y)`
+        // pixel payload, never the line count (GNU `src/nsterm.m:7856-7915`).
+        eval.eval_str("(setq ns-scroll-event-delta-factor 2.0)")
+            .unwrap();
+        let scaled = eval
+            .handle_read_char_input_event(
+                InputEvent::PixelScroll {
+                    delta_x: 0.0,
+                    delta_y: -15.0,
+                    line_count: 1,
+                    x: 22.0,
+                    y: 22.0,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: frame_id.0,
+                    time: start.plus(std::time::Duration::from_millis(3000)),
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+            .expect("uncoalesced -15px delta emits one event");
+        let scaled_parts = neovm_value::value::list_to_vec(&scaled).unwrap();
+        assert_eq!(scaled_parts[0].as_bare_symbol_name(), Some("wheel-down"));
+        assert_eq!(scaled_parts[3].as_fixnum(), Some(0));
+        assert_eq!(scaled_parts[4].cons_cdr().as_float(), Some(-30.0));
+    });
+}
+
+#[test]
+fn ns_mwheel_line_height_overrides_touchpad_coalescing_on_ns_surface() {
+    neovm_eval::test_support::authority::with_platform_surface_for_test("ns", &mut || {
+        let (mut eval, frame_id, _window) = frame_with_a_divider();
+        let start = observe_platform_now();
+        let step = |eval: &mut Context, ms: u64, dx: f32, dy: f32| {
+            eval.handle_read_char_input_event(
+                InputEvent::PixelScroll {
+                    delta_x: dx,
+                    delta_y: dy,
+                    line_count: 1,
+                    x: 22.0,
+                    y: 22.0,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: frame_id.0,
+                    time: start.plus(std::time::Duration::from_millis(ms)),
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+        };
+
+        // Positive fixnum overrides the 16px frame line height (GNU nsterm.m:7828-7877).
+        eval.eval_str("(setq ns-mwheel-line-height 30)").unwrap();
+        assert!(step(&mut eval, 0, 0.0, -16.0).is_none());
+        assert!(step(&mut eval, 10, 0.0, -10.0).is_none());
+        // -32px strictly exceeds 30px: emits full accumulated delta (-32.0) and retains -2.0.
+        let emitted = step(&mut eval, 20, 0.0, -6.0).expect("exceeding 30px emits wheel-down");
+        let parts = neovm_value::value::list_to_vec(&emitted).unwrap();
+        assert_eq!(parts[0].as_bare_symbol_name(), Some("wheel-down"));
+        assert_eq!(parts[3].as_fixnum(), Some(1));
+        assert_eq!(parts[4].cons_cdr().as_float(), Some(-32.0));
+        // Residual -2px + -28px = -30px equals threshold -> stays absorbed (`>` in nsterm.m:7866).
+        assert!(step(&mut eval, 25, 0.0, -28.0).is_none());
+        let second = step(&mut eval, 26, 0.0, -1.0).expect("-31px strictly exceeds 30px");
+        let second_parts = neovm_value::value::list_to_vec(&second).unwrap();
+        assert_eq!(
+            second_parts[0].as_bare_symbol_name(),
+            Some("double-wheel-down")
+        );
+        assert_eq!(second_parts[3].as_fixnum(), Some(1));
+        assert_eq!(second_parts[4].cons_cdr().as_float(), Some(-31.0));
+
+        // Horizontal touchpad coalescing uses the same strict `>` threshold (`nsterm.m:7851`).
+        assert!(step(&mut eval, 30, 16.0, 0.0).is_none());
+        assert!(step(&mut eval, 40, 14.0, 0.0).is_none());
+        let horiz = step(&mut eval, 41, 1.0, 0.0).expect("31px strictly exceeds 30px");
+        let horiz_parts = neovm_value::value::list_to_vec(&horiz).unwrap();
+        assert_eq!(horiz_parts[0].as_bare_symbol_name(), Some("wheel-left"));
+        assert_eq!(horiz_parts[3].as_fixnum(), Some(1));
+        assert_eq!(horiz_parts[4].cons_car().as_float(), Some(31.0));
+
+        // `ns-use-mwheel-acceleration` nil clamps multi-line touchpad bursts to 1 line
+        // (`nsterm.m:7880-7881`) while keeping the full accumulated pixel payload.
+        eval.eval_str("(setq ns-use-mwheel-acceleration nil)")
+            .unwrap();
+        let clamped = step(&mut eval, 100, 0.0, -65.0).expect("65px emits clamped wheel-down");
+        let clamped_parts = neovm_value::value::list_to_vec(&clamped).unwrap();
+        assert_eq!(clamped_parts[3].as_fixnum(), Some(1));
+        assert_eq!(clamped_parts[4].cons_cdr().as_float(), Some(-65.0));
+        eval.eval_str("(setq ns-use-mwheel-acceleration t)")
+            .unwrap();
+        let accel = step(&mut eval, 200, 0.0, -65.0).expect("65px emits accelerated wheel-down");
+        let accel_parts = neovm_value::value::list_to_vec(&accel).unwrap();
+        assert_eq!(accel_parts[3].as_fixnum(), Some(2));
+        assert_eq!(accel_parts[4].cons_cdr().as_float(), Some(-70.0));
+
+        // Non-fixnum or non-positive values fall back to default frame line height (16px)
+        // for BOTH vertical and horizontal axes (never `char_width` 8px horizontally).
+        for expr in [
+            "(setq ns-mwheel-line-height nil)",
+            "(setq ns-mwheel-line-height 30.0)",
+            "(setq ns-mwheel-line-height \"30\")",
+            "(setq ns-mwheel-line-height 0)",
+            "(setq ns-mwheel-line-height -10)",
+        ] {
+            eval.eval_str(expr).unwrap();
+            // Clear any fractional remainder before probing each fallback cleanly.
+            let _ = step(&mut eval, 900, 0.0, -100.0);
+            // Reset remainder to 0 by toggling uncoalesced once via `mwheel-coalesce-scroll-events`.
+            eval.eval_str("(setq mwheel-coalesce-scroll-events nil)")
+                .unwrap();
+            let _ = step(&mut eval, 901, 0.0, -1.0);
+            eval.eval_str("(setq mwheel-coalesce-scroll-events t)")
+                .unwrap();
+
+            // Vertical: 16px stays absorbed, +1px (17px) emits with full payload -17.0.
+            assert!(
+                step(&mut eval, 1000, 0.0, -16.0).is_none(),
+                "{expr}: exact 16px vertical must remain absorbed"
+            );
+            let ev = step(&mut eval, 1001, 0.0, -1.0)
+                .unwrap_or_else(|| panic!("{expr}: 17px vertical fallback must emit"));
+            let ev_parts = neovm_value::value::list_to_vec(&ev).unwrap();
+            assert_eq!(ev_parts[3].as_fixnum(), Some(1), "{expr}");
+            assert_eq!(ev_parts[4].cons_cdr().as_float(), Some(-17.0), "{expr}");
+
+            // Horizontal: 10px (> char_width 8px) and 16px both stay absorbed; 17px emits.
+            assert!(
+                step(&mut eval, 1010, 10.0, 0.0).is_none(),
+                "{expr}: 10px horizontal must use 16px lineHeight, not 8px char_width"
+            );
+            assert!(
+                step(&mut eval, 1011, 6.0, 0.0).is_none(),
+                "{expr}: exact 16px horizontal must remain absorbed"
+            );
+            let hev = step(&mut eval, 1012, 1.0, 0.0)
+                .unwrap_or_else(|| panic!("{expr}: 17px horizontal fallback must emit"));
+            let hev_parts = neovm_value::value::list_to_vec(&hev).unwrap();
+            assert_eq!(
+                hev_parts[0].as_bare_symbol_name(),
+                Some("wheel-left"),
+                "{expr}"
+            );
+            assert_eq!(hev_parts[3].as_fixnum(), Some(1), "{expr}");
+            assert_eq!(hev_parts[4].cons_car().as_float(), Some(17.0), "{expr}");
+        }
+    });
+}
+
+#[test]
+fn ns_mwheel_line_height_is_ignored_off_ns_surface() {
+    neovm_eval::test_support::authority::with_platform_surface_for_test("x11", &mut || {
+        let (mut eval, frame_id, _window) = frame_with_a_divider();
+        let start = observe_platform_now();
+        eval.eval_str("(setq ns-mwheel-line-height 200)").unwrap();
+        let emitted = eval
+            .handle_read_char_input_event(
+                InputEvent::PixelScroll {
+                    delta_x: 0.0,
+                    delta_y: -100.0,
+                    line_count: 1,
+                    x: 22.0,
+                    y: 22.0,
+                    modifiers: Modifiers::none(),
+                    target_frame_id: frame_id.0,
+                    time: start,
+                },
+                TtyInputDecoding::KeyboardCodingSystem,
+            )
+            .unwrap()
+            .expect("x11 must ignore ns-mwheel-line-height");
+        let parts = neovm_value::value::list_to_vec(&emitted).unwrap();
+        assert_eq!(parts[0].as_bare_symbol_name(), Some("wheel-down"));
+        assert_eq!(parts[3].as_fixnum(), Some(1));
+        assert_eq!(parts[4].cons_cdr().as_float(), Some(-100.0));
+    });
+}
+
+#[test]
+fn chrome_height_change_suppresses_mouse_drag_and_movement() {
+    let (mut eval, frame_id, _window) = frame_with_a_divider();
+    eval.eval_str("(setq track-mouse t)").unwrap();
+    let start = observe_platform_now();
+
+    // Press at y=22, then a GUI chrome bar resizes (GNU `ignore_mouse_drag_p`).
+    let down = mouse_act(
+        &mut eval,
+        frame_id,
+        MouseAct::Press(22.0),
+        Modifiers::none(),
+        start,
+    );
+    assert_eq!(crate::emacs_core::print_value(&down[0]), "down-mouse-1");
+    eval.note_gui_chrome_height_changed();
+
+    // Movement while suppressed is ignored even with `track-mouse` non-nil.
+    let moved = eval
+        .handle_read_char_input_event(
+            InputEvent::MouseMove {
+                x: 22.0,
+                y: 80.0,
+                modifiers: Modifiers::none(),
+                target_frame_id: frame_id.0,
+                time: start.plus(std::time::Duration::from_millis(10)),
+            },
+            TtyInputDecoding::KeyboardCodingSystem,
+        )
+        .unwrap();
+    assert!(
+        moved.is_none(),
+        "mouse motion must be suppressed after chrome resize"
+    );
+
+    // Release far away produces `mouse-1` (click), NOT `drag-mouse-1`.
+    let up = mouse_act(
+        &mut eval,
+        frame_id,
+        MouseAct::Release(100.0),
+        Modifiers::none(),
+        start.plus(std::time::Duration::from_millis(20)),
+    );
+    assert_eq!(crate::emacs_core::print_value(&up[0]), "mouse-1");
+
+    // Next press+move+release behaves normally again and produces `drag-mouse-1`.
+    let _ = mouse_act(
+        &mut eval,
+        frame_id,
+        MouseAct::Press(22.0),
+        Modifiers::none(),
+        start.plus(std::time::Duration::from_millis(600)),
+    );
+    let drag = mouse_act(
+        &mut eval,
+        frame_id,
+        MouseAct::Release(100.0),
+        Modifiers::none(),
+        start.plus(std::time::Duration::from_millis(620)),
+    );
+    assert_eq!(crate::emacs_core::print_value(&drag[0]), "drag-mouse-1");
+}
+
+#[test]
+fn chrome_drag_suppression_persists_across_start_over_and_hides_pending_mouse_move() {
+    let (mut eval, frame_id, _window) = frame_with_a_divider();
+    eval.eval_str("(setq track-mouse t)").unwrap();
+    let start = observe_platform_now();
+
+    eval.note_gui_chrome_height_changed();
+    // A Lisp `read-key-sequence` with nil `continue-echo` (`StartOver`) must
+    // NOT clear `ignore_mouse_drag_p` mid-command.
+    eval.begin_key_sequence_read(neovm_value::system_vocab::input::KeySequenceRecording::StartOver);
+    assert!(
+        !eval.effective_track_mouse_enabled(),
+        "StartOver must preserve drag suppression"
+    );
+
+    // A queued MouseMove while drag-suppressed must NOT count as pending input.
+    eval.command_loop_mut()
+        .keyboard
+        .pending_input_events
+        .push_back(InputEvent::MouseMove {
+            x: 22.0,
+            y: 80.0,
+            modifiers: Modifiers::none(),
+            target_frame_id: frame_id.0,
+            time: start,
+        });
+    assert!(
+        !eval.has_pending_command_input_for_query(),
+        "suppressed MouseMove must not report pending command input"
+    );
+
+    // The top-level `command_loop_1` iteration boundary clears suppression,
+    // making tracked MouseMove visible again.
+    eval.reset_gui_chrome_drag_suppression();
+    assert!(eval.effective_track_mouse_enabled());
+    assert!(eval.has_pending_command_input_for_query());
 }
 
 #[test]
@@ -4954,6 +5454,7 @@ fn real_mouse_events_mark_their_heads_as_mouse_click_like_gnu() {
         InputEvent::MouseScroll {
             delta_x: 0.0,
             delta_y: 1.0,
+            travel: None,
             x: 22.0,
             y: 12.0,
             modifiers: Modifiers::none(),
@@ -6427,6 +6928,7 @@ fn a_click_below_the_text_is_at_the_end_of_the_buffer() {
                     truncated_end_buffer_pos: None,
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 }],
                 body_rows: vec![crate::window::PresentedBodyRowSnapshot {

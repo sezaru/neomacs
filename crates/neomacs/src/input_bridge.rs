@@ -174,6 +174,19 @@ fn convert_webview_event(event: &neomacs_webview::WebViewEvent) -> FrontendWebVi
             generation: generation.get(),
             navigation: navigation.map(neomacs_webview::NavigationId::get),
         },
+        WebViewEvent::DownloadRequested {
+            id,
+            generation,
+            uri,
+            mime_type,
+            file_name,
+        } => FrontendWebViewEvent::DownloadRequested {
+            id: *id,
+            generation: generation.get(),
+            uri: uri.clone(),
+            mime_type: mime_type.clone(),
+            file_name: file_name.clone(),
+        },
         WebViewEvent::ScriptFinished {
             view,
             generation,
@@ -458,9 +471,10 @@ fn convert_positioned_pointer_input(input: PositionedPointerInput) -> EvaluatorI
         } => {
             let modifiers = keyboard::render_modifiers_to_modifiers(modifiers);
             match delta {
-                ScrollDelta::Lines { x, y } => KbInputEvent::MouseScroll {
+                ScrollDelta::Lines { x, y, travel } => KbInputEvent::MouseScroll {
                     delta_x: x,
                     delta_y: y,
+                    travel,
                     x: position.x,
                     y: position.y,
                     modifiers,
@@ -534,6 +548,12 @@ fn convert_single_display_event(event: &DisplayEvent) -> Option<KbInputEvent> {
             kind: keyboard::NativeNonKeyKind::PowerOff,
             emacs_frame_id: *emacs_frame_id,
         }),
+        DisplayEvent::ApplicationShowPreferences { emacs_frame_id } => {
+            Some(KbInputEvent::NativeNonKey {
+                kind: keyboard::NativeNonKeyKind::ShowPrefs,
+                emacs_frame_id: *emacs_frame_id,
+            })
+        }
         DisplayEvent::Key {
             key,
             modifiers,

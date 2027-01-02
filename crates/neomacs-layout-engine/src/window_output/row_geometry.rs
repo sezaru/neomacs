@@ -59,10 +59,6 @@ impl StringRowTerminatorRole {
 }
 
 pub(super) struct WindowRowGeometry {
-    /// Numeric fixture policy, copied from the exclusively owned Frame.
-    /// Production has neither this override nor an extra selector read.
-    #[cfg(any(test, feature = "redisplay-test-policy"))]
-    pub(super) test_posn_object_extent_mode: Option<neovm_core::window::PosnObjectExtentMode>,
     pub(super) source_extent: crate::types::WindowSourceExtent,
     pub(super) content_kind: neovm_core::window::SnapshotContentKind,
     pub(super) text_row_base: i64,
@@ -83,6 +79,7 @@ pub(super) struct WindowRowGeometry {
     current_row_last_display_pos: Option<LispCharPos1>,
     current_row_end_source: DisplayRowEndSource,
     current_row_leading_skip: neovm_core::window::DisplayRowLeadingSkip,
+    current_row_scrolled_start: Option<neovm_core::window::ScrolledLineStart>,
     truncated_end_buffer_pos: Option<LispCharPos1>,
     /// The end this row was closed at, when it is a position that draws no
     /// glyph of its own. Recorded rather than published on the spot so that
@@ -106,8 +103,6 @@ pub(super) struct WindowRowGeometry {
 impl WindowRowGeometry {
     pub(super) fn new(text_row_base: usize, text_x: f32, window_top: f32) -> Self {
         Self {
-            #[cfg(any(test, feature = "redisplay-test-policy"))]
-            test_posn_object_extent_mode: None,
             source_extent: crate::types::WindowSourceExtent::Viewport,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             text_row_base: text_row_base as i64,
@@ -125,6 +120,7 @@ impl WindowRowGeometry {
             current_row_last_display_pos: None,
             current_row_end_source: DisplayRowEndSource::Buffer,
             current_row_leading_skip: neovm_core::window::DisplayRowLeadingSkip::None,
+            current_row_scrolled_start: None,
             truncated_end_buffer_pos: None,
             current_row_terminator: None,
             current_row_display_string_terminator: None,
@@ -137,15 +133,6 @@ impl WindowRowGeometry {
             invisible_entry_starts: Vec::new(),
             last_invisible_span_end: None,
         }
-    }
-
-    #[inline]
-    fn posn_object_extent_mode(&self) -> neovm_core::window::PosnObjectExtentMode {
-        #[cfg(any(test, feature = "redisplay-test-policy"))]
-        if let Some(mode) = self.test_posn_object_extent_mode {
-            return mode;
-        }
-        neovm_core::window::posn_object_extent_mode()
     }
 
     // Integers in this conservative range remain exact through the nominal
@@ -567,6 +554,7 @@ impl WindowRowGeometry {
     ) {
         self.current_row_line_number_cols = 0;
         self.current_row_leading_skip = neovm_core::window::DisplayRowLeadingSkip::None;
+        self.current_row_scrolled_start = None;
         self.current_row_progress = Some(CurrentRowProgress {
             display_row_index,
             row,
@@ -725,6 +713,14 @@ impl WindowRowGeometry {
             self.current_row_first_display_pos = Some(buffer_pos);
         }
         self.current_row_leading_skip = neovm_core::window::DisplayRowLeadingSkip::Hscroll;
+    }
+
+    /// Record how the visible part of a scrolled line begins.
+    pub(super) fn note_row_scrolled_start(
+        &mut self,
+        scrolled_start: neovm_core::window::ScrolledLineStart,
+    ) {
+        self.current_row_scrolled_start = Some(scrolled_start);
     }
 
     /// Record where a row's leading invisible-text prefix began. Unlike
@@ -887,13 +883,7 @@ impl WindowRowGeometry {
             return None;
         }
         self.points.push(DisplayPointSnapshot {
-            role: if self.source_extent == crate::types::WindowSourceExtent::AccessibleEnd
-                || self.posn_object_extent_mode().enabled()
-            {
-                neovm_core::window::DisplayPointRole::InsertionBoundary
-            } else {
-                neovm_core::window::DisplayPointRole::Glyph
-            },
+            role: neovm_core::window::DisplayPointRole::InsertionBoundary,
             buffer_pos: terminator.pos,
             x: progress.x,
             y: progress.y,
@@ -932,13 +922,65 @@ impl WindowRowGeometry {
         self.points.push(DisplayPointSnapshot {
             role: neovm_core::window::DisplayPointRole::Glyph,
             buffer_pos,
-            x: (glyph_x - self.text_x).round() as i64,
-            y: (glyph_y - self.window_top).round() as i64,
-            width: width.max(0.0).round() as i64,
-            height: height.max(1.0).round() as i64,
+            x: crate::glyph_advance::round_signed_px_i64(glyph_x - self.text_x),
+            y: crate::glyph_advance::round_signed_px_i64(glyph_y - self.window_top),
+            width: crate::glyph_advance::round_non_negative_px_i64(width.max(0.0)),
+            height: crate::glyph_advance::round_non_negative_px_i64(height.max(1.0)),
             row,
             col: col as i64,
         });
+    }
+
+    /// Record a contiguous ASCII text run of `count` uniform-advance glyphs
+    /// starting at `start_buffer_pos` on `row`, hoisting constant geometry
+    /// projections and returning in O(1) when display points are omitted.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_contiguous_text_display_points(
+        &mut self,
+        start_buffer_pos: LispCharPos1,
+        start_x: f32,
+        glyph_y: f32,
+        char_width: f32,
+        height: f32,
+        row: usize,
+        start_col: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        self.note_display_buffer_pos(start_buffer_pos);
+        if count > 1 {
+            let last_pos =
+                LispCharPos1::new(start_buffer_pos.as_i64().saturating_add((count - 1) as i64));
+            self.note_display_buffer_pos(last_pos);
+        }
+        self.note_query_y(glyph_y);
+        self.note_query_metrics(height, 0.0);
+        if !self.content_kind.has_points() {
+            return;
+        }
+        let output_row = self.text_row_base + row as i64;
+        let base_col = start_col.saturating_add(self.current_row_line_number_cols) as i64;
+        let y = crate::glyph_advance::round_signed_px_i64(glyph_y - self.window_top);
+        let width = crate::glyph_advance::round_non_negative_px_i64(char_width.max(0.0));
+        let height = crate::glyph_advance::round_non_negative_px_i64(height.max(1.0));
+        let start_buf = start_buffer_pos.as_i64();
+        self.points.reserve(count);
+        let mut x_px = start_x;
+        for i in 0..count {
+            self.points.push(DisplayPointSnapshot {
+                role: neovm_core::window::DisplayPointRole::Glyph,
+                buffer_pos: LispCharPos1::new(start_buf + i as i64),
+                x: crate::glyph_advance::round_signed_px_i64(x_px - self.text_x),
+                y,
+                width,
+                height,
+                row: output_row,
+                col: base_col + i as i64,
+            });
+            x_px += char_width;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1091,10 +1133,7 @@ impl WindowRowGeometry {
         col: usize,
     ) {
         self.push_text_display_point(buffer_pos, x, y, width, height, row, col);
-        if (self.source_extent == crate::types::WindowSourceExtent::AccessibleEnd
-            || self.posn_object_extent_mode().enabled())
-            && let Some(point) = self.points.last_mut()
-        {
+        if let Some(point) = self.points.last_mut() {
             point.role = neovm_core::window::DisplayPointRole::InsertionBoundary;
         }
     }
@@ -1119,15 +1158,8 @@ impl WindowRowGeometry {
         if !self.content_kind.has_points() {
             return;
         }
-        let role = if self.source_extent == crate::types::WindowSourceExtent::AccessibleEnd
-            || self.posn_object_extent_mode().enabled()
-        {
-            neovm_core::window::DisplayPointRole::InsertionBoundary
-        } else {
-            neovm_core::window::DisplayPointRole::Glyph
-        };
         self.points.push(DisplayPointSnapshot {
-            role,
+            role: neovm_core::window::DisplayPointRole::InsertionBoundary,
             buffer_pos,
             x: (x - self.text_x).round() as i64,
             y: (y - self.window_top).round() as i64,
@@ -1217,6 +1249,7 @@ impl WindowRowGeometry {
         let first_display_pos = self.current_row_first_display_pos.take();
         let last_display_pos = self.current_row_last_display_pos.take();
         let mut leading_skip = std::mem::take(&mut self.current_row_leading_skip);
+        let scrolled_start = self.current_row_scrolled_start.take();
         let start_buffer_pos = match (first_display_pos, row_progress.walk_start) {
             (Some(first), Some(walk_start)) if walk_start < first => {
                 if leading_skip == neovm_core::window::DisplayRowLeadingSkip::None {
@@ -1243,6 +1276,7 @@ impl WindowRowGeometry {
             end_buffer_pos: last_display_pos,
             end_source,
             leading_skip,
+            scrolled_start,
             truncated_end_buffer_pos: self.truncated_end_buffer_pos.take(),
             // Fringe bitmaps are stamped onto the matrix row after the walk
             // that pushes this snapshot row, so they are filled in later from
@@ -1290,6 +1324,7 @@ impl WindowRowGeometry {
             end_buffer_pos: None,
             end_source: DisplayRowEndSource::Buffer,
             leading_skip: neovm_core::window::DisplayRowLeadingSkip::None,
+            scrolled_start: None,
             truncated_end_buffer_pos: None,
             fringe: Default::default(),
         });

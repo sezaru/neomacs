@@ -43,7 +43,30 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::alloc::{self, Layout};
 use std::cell::Cell;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// Monotonic epoch bumped whenever `TaggedHeap::unchain_dead_markers`
+/// splices at least one dead `MarkerObj` out of any buffer's marker chain.
+///
+/// Buffer-local marker position indices compare their observed epoch against
+/// [`current_marker_unchain_epoch`] before dereferencing cached `MarkerObj`
+/// pointers; a mismatch guarantees a full rebuild from the live `markers_head`
+/// chain before any swept pointer can ever be touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct MarkerUnchainEpoch(u64);
+
+static MARKER_UNCHAIN_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Read the current global marker-unchain epoch.
+#[inline]
+pub fn current_marker_unchain_epoch() -> MarkerUnchainEpoch {
+    MarkerUnchainEpoch(MARKER_UNCHAIN_EPOCH.load(Ordering::Acquire))
+}
+
+#[inline]
+pub(super) fn bump_marker_unchain_epoch() {
+    MARKER_UNCHAIN_EPOCH.fetch_add(1, Ordering::Release);
+}
 
 pub(crate) mod function_write_hooks;
 #[doc(hidden)]
@@ -275,16 +298,6 @@ thread_local! {
     static TEST_FALLBACK_TAGGED_HEAP: std::cell::RefCell<
         Option<crate::thread_exit_leak::ThreadExitLeak<AliasableBox<TaggedHeap>>>,
     > = const { std::cell::RefCell::new(None) };
-}
-
-/// How often some heap's collection may have taken dead markers off a buffer's
-/// chain, across all heaps.
-static MARKER_CHAIN_SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// A list of chained markers is stale once this number changes.
-#[inline]
-pub fn marker_chain_sweeps() -> u64 {
-    MARKER_CHAIN_SWEEPS.load(Ordering::Relaxed)
 }
 
 /// Whether `with_tagged_heap` may create the per-thread fallback heap.
@@ -1926,7 +1939,20 @@ impl TaggedHeap {
         if len_bytes == 0 {
             return;
         }
-        self.mapped_spans.insert(start, len_bytes);
+        // When the contiguous pdump image backing was registered up front,
+        // every individual mapped object lies strictly inside that backing
+        // span: neither `mapped_spans`, `[dump_addr_lo, dump_addr_hi)`, nor
+        // `partition_dump` changes, so skip redundant TLS writes and barrier
+        // window republication (~35K calls per pdump load).
+        match self.mapped_spans.insert(start, len_bytes) {
+            mapped_spans::SpanInsertOutcome::AlreadyCovered if self.partition_dump => {
+                debug_assert!(start >= self.dump_addr_lo);
+                debug_assert!(start.saturating_add(len_bytes) <= self.dump_addr_hi);
+                return;
+            }
+            mapped_spans::SpanInsertOutcome::AlreadyCovered
+            | mapped_spans::SpanInsertOutcome::Extended => {}
+        }
         self.dump_addr_lo = self.dump_addr_lo.min(start);
         self.dump_addr_hi = self.dump_addr_hi.max(start.saturating_add(len_bytes));
         TAGGED_HEAP_DUMP_SPAN.with(|s| s.set((self.dump_addr_lo, self.dump_addr_hi)));

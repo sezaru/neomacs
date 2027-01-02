@@ -1119,7 +1119,7 @@ fn place_invisible_ellipsis<FS: crate::neovm_bridge::FaceServices>(
         // ellipsis (`handle_invisible_prop`, src/xdisp.c), so that is the
         // position a goal column or a click in the ellipsis finds.
         let behind_hidden = LispCharPos1::from_one_based_usize(last_hidden.get() + 2);
-        for slot in progress.slots() {
+        for slot in progress.slots().iter() {
             if slot.is_left_hscroll_hidden() || slot.width_px() <= 0.0 {
                 continue;
             }

@@ -1,3 +1,6 @@
+use neomacs_display_protocol::displayed_object::DisplayedObjectRef;
+use neovm_core::emacs_core::eval::data::image_map::ImageSpecRoot;
+
 use crate::display_face_layout::{DisplayHeightFaceBasis, height_adjusted_face};
 use crate::display_face_policy::BaseFacePolicy;
 use crate::display_face_ref::render_face_ref_id;
@@ -277,22 +280,65 @@ impl<'a> DisplaySourceResolveParams<'a> {
 
 const MAX_OBSERVED_FACE_LOOKUPS: usize = 256;
 
+/// Compact `Copy` key for a cached multi-source face stack (2–4 overlay/text
+/// face values on top of `base_face_id`), avoiding heap allocation per lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct MultiFaceCacheKey {
+    base_face_id: FaceId,
+    len: u8,
+    bits: [usize; 4],
+}
+
+impl MultiFaceCacheKey {
+    #[inline]
+    fn from_sources(
+        base_face_id: FaceId,
+        sources: &OrderedFaceSources,
+    ) -> Option<(Self, [Value; 4])> {
+        let mut bits = [0usize; 4];
+        let mut values = [Value::NIL; 4];
+        let mut len = 0usize;
+        for value in sources.values() {
+            if len >= 4 {
+                return None;
+            }
+            bits[len] = value.bits();
+            values[len] = value;
+            len += 1;
+        }
+        Some((
+            Self {
+                base_face_id,
+                len: len as u8,
+                bits,
+            },
+            values,
+        ))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct DisplaySourceResolveState {
     face_cache: HashMap<DisplayFaceCacheKey, FaceId>,
-    charset_face_cache: HashMap<(FaceId, Option<neovm_core::emacs_core::SymId>), FaceId>,
-    observed_face_lookups: HashMap<(FaceId, usize), ObservedFaceLookup>,
+    charset_face_cache:
+        rustc_hash::FxHashMap<(FaceId, Option<neovm_core::emacs_core::SymId>), FaceId>,
+    observed_face_lookups: rustc_hash::FxHashMap<(FaceId, usize), ObservedFaceLookup>,
+    /// Pointer-keyed cache for multi-source overlay+text-property face stacks
+    /// (up to 4 sources), verified by `CollectionReads` so repeated overlay
+    /// combinations reuse their resolved `FaceId` without re-walking plists.
+    observed_multi_face_lookups: rustc_hash::FxHashMap<MultiFaceCacheKey, ObservedFaceLookup>,
     #[cfg(test)]
     structural_face_lookups: usize,
     #[cfg(test)]
     nested_face_captures: usize,
-    height_face_cache: HashMap<DisplayHeightFaceKey, FaceId>,
-    resolved_faces: HashMap<FaceId, ResolvedFace>,
+    height_face_cache: rustc_hash::FxHashMap<DisplayHeightFaceKey, FaceId>,
+    resolved_faces: rustc_hash::FxHashMap<FaceId, ResolvedFace>,
 }
 
 struct ObservedFaceLookup {
     face_id: FaceId,
     reads: neovm_core::tagged::collection_reads::CollectionReads,
+    merged_capture_id: std::cell::Cell<u64>,
 }
 
 impl DisplaySourceResolveState {
@@ -369,8 +415,14 @@ impl DisplaySourceResolveState {
             if self.observed_face_lookups.len() >= MAX_OBSERVED_FACE_LOOKUPS {
                 self.observed_face_lookups.clear();
             }
-            self.observed_face_lookups
-                .insert(lookup_key, ObservedFaceLookup { face_id, reads });
+            self.observed_face_lookups.insert(
+                lookup_key,
+                ObservedFaceLookup {
+                    face_id,
+                    reads,
+                    merged_capture_id: std::cell::Cell::new(0),
+                },
+            );
         }
         entry.map(|(_, id)| RenderFaceRef::FaceId(id))
     }
@@ -396,6 +448,84 @@ impl DisplaySourceResolveState {
         }
         self.face_cache.insert(key, face_id);
         self.remember_face(face_id, resolved);
+    }
+
+    fn try_cached_face_sources(
+        &mut self,
+        base_face_id: FaceId,
+        sources: &OrderedFaceSources,
+    ) -> Option<RenderFaceRef> {
+        if sources.is_empty() {
+            return None;
+        }
+        if let Some(value) = sources.single_value() {
+            if !value.is_heap_object() {
+                return self
+                    .face_cache
+                    .get(&DisplayFaceCacheKey {
+                        base_face_id,
+                        face_value: value,
+                    })
+                    .copied()
+                    .map(RenderFaceRef::FaceId);
+            }
+            let lookup_key = (base_face_id, value.bits());
+            if let Some(cached) = self.observed_face_lookups.get(&lookup_key) {
+                if cached.reads.unchanged_and_observe() {
+                    if crate::cursor_source_dependencies::try_record_cached_face_reads(
+                        &cached.merged_capture_id,
+                        &[value],
+                        &cached.reads,
+                    ) {
+                        return Some(RenderFaceRef::FaceId(cached.face_id));
+                    }
+                    return None;
+                }
+                self.observed_face_lookups.remove(&lookup_key);
+            }
+            return None;
+        }
+        let (lookup_key, values) = MultiFaceCacheKey::from_sources(base_face_id, sources)?;
+        if let Some(cached) = self.observed_multi_face_lookups.get(&lookup_key) {
+            if cached.reads.unchanged_and_observe() {
+                if crate::cursor_source_dependencies::try_record_cached_face_reads(
+                    &cached.merged_capture_id,
+                    &values[..lookup_key.len as usize],
+                    &cached.reads,
+                ) {
+                    return Some(RenderFaceRef::FaceId(cached.face_id));
+                }
+                return None;
+            }
+            self.observed_multi_face_lookups.remove(&lookup_key);
+        }
+        None
+    }
+
+    fn cache_multi_face_sources(
+        &mut self,
+        base_face_id: FaceId,
+        sources: &OrderedFaceSources,
+        face_id: FaceId,
+        reads: neovm_core::tagged::collection_reads::CollectionReads,
+    ) {
+        if !crate::cursor_source_dependencies::has_active_capture() {
+            return;
+        }
+        let Some((lookup_key, _)) = MultiFaceCacheKey::from_sources(base_face_id, sources) else {
+            return;
+        };
+        if self.observed_multi_face_lookups.len() >= MAX_OBSERVED_FACE_LOOKUPS {
+            self.observed_multi_face_lookups.clear();
+        }
+        self.observed_multi_face_lookups.insert(
+            lookup_key,
+            ObservedFaceLookup {
+                face_id,
+                reads,
+                merged_capture_id: std::cell::Cell::new(0),
+            },
+        );
     }
 
     fn resolved_face_for<'a>(
@@ -763,7 +893,7 @@ impl<'a, 'source> DisplayPropertyReplacementSourceResolveRequest<'a, 'source> {
                     let source_char = source_text
                         .decode_first()
                         .map_or_else(|| EmacsChar::from_char('\0'), |(character, _)| character);
-                    DisplayMarginEmissionContent::Item(DisplayItemKind::Stretch(
+                    DisplayMarginEmissionContent::Item(DisplayItemKind::stretch(
                         layout.bind_source(source_char),
                     ))
                 }
@@ -792,7 +922,7 @@ impl<'a, 'source> DisplayPropertyReplacementSourceResolveRequest<'a, 'source> {
                     )?;
                     let kind = match resolution {
                         DisplayReplacementMediaSourceResolution::Media(item) => {
-                            DisplayItemKind::MediaReplacement(item.media())
+                            DisplayItemKind::media_replacement(item.media())
                         }
                         DisplayReplacementMediaSourceResolution::Placeholder(item) => {
                             DisplayItemKind::SourceMappedText(
@@ -1320,17 +1450,29 @@ fn resolve_source_face_sources(
         return cached;
     }
     let base_resolved = state.resolved_face_for(base, face_basis.base_face());
-    let Some(mut resolved) = resolve(&base_resolved, sources) else {
+    let (resolved_opt, multi_reads) = if single.is_none() {
+        let (res, reads) = neovm_core::tagged::collection_reads::capture_for_memo(
+            neovm_core::tagged::collection_reads::ReleasableMemoKind::Layout,
+            || resolve(base_resolved, sources),
+        );
+        (res, reads)
+    } else {
+        (resolve(base_resolved, sources), None)
+    };
+    let Some(mut resolved) = resolved_opt else {
         return base;
     };
     face_basis.realize(&mut resolved);
 
-    if same_resolved_face(&resolved, &base_resolved) {
+    if same_resolved_face(&resolved, base_resolved) {
         let base_resolved = base_resolved.clone();
         if let Some(value) = single {
             state.cache_face(base_face_id, value, base_face_id, &base_resolved);
         } else {
             state.remember_face(base_face_id, &base_resolved);
+            if let Some(reads) = multi_reads {
+                state.cache_multi_face_sources(base_face_id, sources, base_face_id, reads);
+            }
         }
         return RenderFaceRef::FaceId(base_face_id);
     }
@@ -1340,6 +1482,9 @@ fn resolve_source_face_sources(
         state.cache_face(base_face_id, value, face_id, &resolved);
     } else {
         state.remember_face(face_id, &resolved);
+        if let Some(reads) = multi_reads {
+            state.cache_multi_face_sources(base_face_id, sources, face_id, reads);
+        }
     }
     pending_faces.push(PendingDisplaySourceFace::new(face_id, resolved));
     RenderFaceRef::FaceId(face_id)
@@ -1386,6 +1531,16 @@ impl DisplayItemFaceResolver for DisplaySourcePropertyResolver<'_> {
             base,
             lisp_face_id,
         )
+    }
+
+    fn try_cached_face_sources(
+        &mut self,
+        base: RenderFaceRef,
+        sources: &OrderedFaceSources,
+    ) -> Option<RenderFaceRef> {
+        let face_basis = self.params.face_basis();
+        let base_face_id = render_face_ref_id(base, face_basis.base_face_id());
+        self.state.try_cached_face_sources(base_face_id, sources)
     }
 
     fn resolve_face_sources(
@@ -1659,7 +1814,9 @@ pub(crate) fn resolve_display_media_property(
     })?;
 
     match parsed {
-        ParsedMediaProperty::Image(spec) => resolve_parsed_image_display_property(spec, params),
+        ParsedMediaProperty::Image(spec) => {
+            resolve_parsed_image_display_property(*display_prop, spec, params)
+        }
         ParsedMediaProperty::Video(spec) => resolve_parsed_video_display_property(spec, params),
         ParsedMediaProperty::Webkit(spec) => resolve_parsed_webkit_display_property(spec, params),
         ParsedMediaProperty::Surface(spec) => resolve_parsed_surface_display_property(spec, params),
@@ -1667,6 +1824,7 @@ pub(crate) fn resolve_display_media_property(
 }
 
 fn resolve_parsed_image_display_property(
+    image: Value,
     spec: crate::display_spec::DisplayImageLayout,
     params: DisplayMediaResolveParams<'_>,
 ) -> Option<DisplayMediaReplacement> {
@@ -1760,14 +1918,15 @@ fn resolve_parsed_image_display_property(
             full_height,
         ),
     };
-    let margin_above = if source_rect.y() == 0.0 {
-        effective_margin.vertical
+    // GNU's `image_ascent` (src/image.c) counts the margin above the image,
+    // when the slice reaches it, and not the margin below.
+    let margin_above = if source_rect.edges_reached().top {
+        effective_margin.vertical.max(0.0)
     } else {
         0.0
     };
     let resolved_ascent = effective_ascent.resolve(
-        height,
-        margin_above,
+        height + margin_above,
         params.fallback_metrics.row_height(),
         params.fallback_metrics.ascent(),
     );
@@ -1781,6 +1940,13 @@ fn resolve_parsed_image_display_property(
         vertical_margin: effective_margin.vertical,
         opaque_background,
         presentation,
+        shown: ImageSpecRoot::of_displayed_image(image).map(|spec| {
+            neomacs_display_protocol::ShownImage {
+                spec: DisplayedObjectRef::new(spec),
+                width: full_width,
+                height: full_height,
+            }
+        }),
     }))
 }
 
@@ -1800,6 +1966,7 @@ fn resolve_parsed_video_display_property(
         }
     };
     Some(DisplayMediaReplacement::video(DisplayVideoItem {
+        fit_window: spec.fit_window,
         video_id,
         width: spec.width.max(1.0),
         height: spec.height.max(1.0),
@@ -1975,16 +2142,12 @@ pub(crate) fn resolve_display_property_media(
             pending_sync_images,
         },
     )?;
-    let box_expansion = if resolved_face.box_type != 0 {
-        resolved_face
-            .box_line_width
-            .logical_geometry(image_scale_environment.device_scale())
-            .row_expansion_per_edge()
-            .get()
-    } else {
-        0.0
-    };
-    Some(media.with_positive_box_line_width(box_expansion))
+    if resolved_face.box_type == 0 {
+        return Some(media);
+    }
+    let unit =
+        neomacs_display_protocol::GnuPixelUnit::on_host(image_scale_environment.device_scale());
+    Some(media.with_box_lines(resolved_face.box_line_width.logical_geometry(unit)))
 }
 
 fn display_media_face_metrics(

@@ -20,6 +20,7 @@ use neovm_text::emacs_core::treesit::{
     PARSER_SLOT_NOTIFIERS, PARSER_SLOT_TAG, ParserFreshness, ParserInputRevision,
     ParserReparseKind, ParserTagFilter, QUERY_SLOT_LANGUAGE, QUERY_SLOT_SOURCE,
 };
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::heap_types::LispString;
 use neovm_value::intern::{NIL_SYM_ID, SymId, intern, resolve_sym};
 use neovm_value::tagged::value::SymbolMode;
@@ -610,7 +611,7 @@ fn load_language_from_path(
         })?;
     Ok(runtime::LoadedLanguage::from_loaded_parts(
         language,
-        Some(path.to_owned()),
+        Some(ForeignBytes::from_host_path(std::path::Path::new(path))),
         Some(runtime::RetainedLibrary::from_native_library(Box::new(
             LoadedGrammarLibrary(library),
         ))),
@@ -636,7 +637,7 @@ fn format_dynlib_error(candidate: &str, error: &libloading::Error) -> String {
 fn load_language(
     eval: &mut super::eval::Context,
     language: SymId,
-) -> Result<(Language, Option<String>), Value> {
+) -> Result<(Language, Option<ForeignBytes>), Value> {
     if let Some((loaded, filename)) = eval.treesit.loaded_language(language) {
         return Ok((loaded, filename));
     }
@@ -4607,8 +4608,14 @@ pub fn builtin_treesit_grammar_location(
     expect_args("treesit-grammar-location", &args, 1)?;
     let language = parse_symbol_arg("treesit-grammar-location", &args[0], eval.symbol_mode())?;
     match load_language(eval, language) {
-        Ok((_, filename)) => Ok(filename.map_or(Value::NIL, Value::string)),
-        Err(_) => Ok(Value::NIL),
+        Ok((_, Some(filename))) => {
+            crate::emacs_core::eval::data::file_coding::decode_file_name_lisp(
+                eval,
+                filename.as_bytes(),
+            )
+            .map(Value::heap_string)
+        }
+        Ok((_, None)) | Err(_) => Ok(Value::NIL),
     }
 }
 

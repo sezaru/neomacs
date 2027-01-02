@@ -148,11 +148,14 @@ impl<'a> DisplaySourceContext<'a> {
         base: RenderFaceRef,
         sources: &OrderedFaceSources,
     ) -> RenderFaceRef {
+        let Some(resolver) = self.face_resolver.as_mut() else {
+            return base;
+        };
+        if let Some(cached) = resolver.try_cached_face_sources(base, sources) {
+            return cached;
+        }
         crate::cursor_source_dependencies::observe_face_collections(sources.values(), || {
-            self.face_resolver
-                .as_mut()
-                .map(|resolver| resolver.resolve_face_sources(base, sources))
-                .unwrap_or(base)
+            resolver.resolve_face_sources(base, sources)
         })
     }
 
@@ -469,7 +472,7 @@ impl DisplayItemSource for DisplayItemSegmentSource {
             DisplayItemKind::RowBreak(DisplayRowBreak::explicit_newline())
         } else {
             let segment_text: Box<str> = run_slice[..emitted_bytes].into();
-            let glyph_string_start = mapped.glyph_string_start.as_ref().map(|start| {
+            let glyph_string_start = mapped.glyph_string_start().map(|start| {
                 start
                     .clone()
                     .advanced_by(self.text_char_offset, self.text_byte_offset)
@@ -521,6 +524,17 @@ pub(crate) trait DisplayItemFaceResolver {
         _lisp_face_id: LispFaceId,
     ) -> RenderFaceRef {
         base
+    }
+
+    /// Fast pre-observation lookup for already-cached face stacks whose
+    /// [`CollectionReads`] certificate is still valid and can be merged into
+    /// any active cursor-source capture without opening a nested read scope.
+    fn try_cached_face_sources(
+        &mut self,
+        _base: RenderFaceRef,
+        _sources: &OrderedFaceSources,
+    ) -> Option<RenderFaceRef> {
+        None
     }
 
     fn resolve_face_sources(
@@ -667,11 +681,17 @@ impl SyntheticTextItemSource {
                 let (run_text, tail) = rest.split_at(split);
                 rest = tail;
                 offset = end;
+                // GNU shows the dots of hidden text through a display vector in
+                // the face of the text before them (`setup_for_ellipsis`,
+                // src/xdisp.c:5654-5692), so like a control character they never
+                // start or end a box. The marks at the edge of a line do not
+                // either.
                 let item = DisplayItem::new(
                     span,
                     face,
                     DisplayItemKind::TextRun(DisplayTextRun::new(run_text)),
-                );
+                )
+                .with_box_vertical_edges(BoxVerticalEdges::Neither);
                 (item, run.lisp_face_id)
             })
             .collect();
@@ -2474,11 +2494,11 @@ impl DisplaySpaceWidthPolicy {
                     // 0`), the line-number field having been folded into the
                     // number already (`XFLOATINT (prop) * base_unit +
                     // lnum_pixel_width`, xdisp.c:30493).  `pctx` here is in
-                    // frame-absolute coordinates, like `current_x`.  Declared,
+                    // frame-absolute coordinates, like `current_x`, which on
+                    // a continued row includes the rows before it.  Declared,
                     // not ported: the horizontal-scroll pen terms
-                    // (`stretch_adjust`/`first_visible_x`, xdisp.c:32862-32874);
-                    // on a continuation row `current_x` counts from the start
-                    // of the line.  A pen already past the target gives a
+                    // (`stretch_adjust`/`first_visible_x`,
+                    // xdisp.c:32862-32874).  A pen already past the target gives a
                     // zero-width stretch in GNU too (`zero_width_ok_p`,
                     // xdisp.c:32860, 32876), as here.
                     let target_x = if align_to >= 0 {
@@ -2748,7 +2768,7 @@ impl DisplaySpaceGeometry {
     }
 
     pub(crate) fn display_item_kind(self) -> DisplayItemKind {
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(self.width)),
             height: Some(DisplayLength::Pixels(self.height)),
             ascent: Some(DisplayLength::Pixels(self.ascent)),
@@ -2812,7 +2832,7 @@ impl DisplayReplacementStretchSourceItem {
 
     pub(crate) fn display_item_kind(self) -> DisplayItemKind {
         let geometry = self.geometry();
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(geometry.width_px)),
             height: Some(DisplayLength::Pixels(geometry.height_px)),
             ascent: Some(DisplayLength::Pixels(geometry.ascent_px)),
@@ -2820,7 +2840,7 @@ impl DisplayReplacementStretchSourceItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DisplayReplacementMediaSourceItem {
     media: DisplayMediaReplacement,
     cursor_face_height: f32,
@@ -2828,6 +2848,25 @@ pub(crate) struct DisplayReplacementMediaSourceItem {
 }
 
 impl DisplayReplacementMediaSourceItem {
+    /// Reserve a slot before decoding starts. The renderer knows the frame's
+    /// display aspect ratio and fits the picture inside this slot.
+    pub(crate) fn fit_video_to_window(&mut self, width: f32, height: f32) {
+        if !matches!(
+            self.media.kind,
+            crate::display_item::DisplayMediaReplacementKind::Video {
+                fit_window: true,
+                ..
+            }
+        ) {
+            return;
+        }
+        self.media.width = width.floor().max(1.0);
+        self.media.height = height.floor().max(1.0);
+        self.media.ascent = self.media.height;
+        self.cursor_face_height = self.media.height;
+        self.cursor_face_ascent = self.media.ascent;
+    }
+
     pub(crate) fn new(
         media: DisplayMediaReplacement,
         face_height: f32,
@@ -2846,27 +2885,27 @@ impl DisplayReplacementMediaSourceItem {
         }
     }
 
-    pub(crate) fn media(self) -> DisplayMediaReplacement {
-        self.media
+    pub(crate) fn media(&self) -> DisplayMediaReplacement {
+        self.media.clone()
     }
 
-    pub(crate) fn width_px(self) -> f32 {
+    pub(crate) fn width_px(&self) -> f32 {
         self.media.width
     }
 
-    pub(crate) fn display_height_px(self) -> f32 {
+    pub(crate) fn display_height_px(&self) -> f32 {
         self.media.height
     }
 
-    pub(crate) fn display_ascent_px(self) -> f32 {
+    pub(crate) fn display_ascent_px(&self) -> f32 {
         self.media.ascent
     }
 
-    pub(crate) fn cursor_face_height_px(self) -> f32 {
+    pub(crate) fn cursor_face_height_px(&self) -> f32 {
         self.cursor_face_height
     }
 
-    pub(crate) fn cursor_face_ascent_px(self) -> f32 {
+    pub(crate) fn cursor_face_ascent_px(&self) -> f32 {
         self.cursor_face_ascent
     }
 }
@@ -5029,7 +5068,7 @@ impl DisplayPropertySourceReplacement {
         match classification.replacement() {
             Some(DisplayReplacementProperty::String) => Self::String(spec),
             Some(DisplayReplacementProperty::Stretch(stretch)) => {
-                Self::Item(DisplayItemKind::Stretch(stretch.bind_source(source_char)))
+                Self::Item(DisplayItemKind::stretch(stretch.bind_source(source_char)))
             }
             Some(DisplayReplacementProperty::Fringe(layout)) => {
                 // Collect the fringe layout for the row-render path; the inline
@@ -5044,7 +5083,7 @@ impl DisplayPropertySourceReplacement {
                     }
                     DisplayMarginContent::Stretch { layout, .. } => {
                         Some(DisplayMarginEmissionContent::Item(
-                            DisplayItemKind::Stretch(layout.bind_source(source_char)),
+                            DisplayItemKind::stretch(layout.bind_source(source_char)),
                         ))
                     }
                     DisplayMarginContent::Media {
@@ -5053,12 +5092,12 @@ impl DisplayPropertySourceReplacement {
                         image_slice,
                     } => replacement
                         .direct_replacement()
-                        .map(DisplayItemKind::MediaReplacement)
+                        .map(DisplayItemKind::media_replacement)
                         .or_else(|| {
                             context
                                 .resolve_display_media_replacement(*spec, *image_slice, face)
                                 .filter(|media| replacement.accepts_media_replacement(media))
-                                .map(DisplayItemKind::MediaReplacement)
+                                .map(DisplayItemKind::media_replacement)
                         })
                         .map(DisplayMarginEmissionContent::Item),
                 };
@@ -5071,18 +5110,18 @@ impl DisplayPropertySourceReplacement {
             }
             Some(DisplayReplacementProperty::Media(replacement)) => replacement
                 .direct_replacement()
-                .map(DisplayItemKind::MediaReplacement)
+                .map(DisplayItemKind::media_replacement)
                 .or_else(|| {
                     context
                         .resolve_display_media_replacement(spec, classification.image_slice(), face)
                         .filter(|media| replacement.accepts_media_replacement(media))
-                        .map(DisplayItemKind::MediaReplacement)
+                        .map(DisplayItemKind::media_replacement)
                 })
                 .map(Self::Item)
                 .unwrap_or(Self::Unresolved),
             None => context
                 .resolve_display_media_replacement(display_prop, None, face)
-                .map(DisplayItemKind::MediaReplacement)
+                .map(DisplayItemKind::media_replacement)
                 .map(Self::Item)
                 .unwrap_or(Self::Unresolved),
         }

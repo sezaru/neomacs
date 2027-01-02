@@ -1698,6 +1698,43 @@ impl LispString {
             data: self.data,
         })
     }
+
+    /// Zero-allocation multibyte-ASCII alias of a borrowed/mapped property-free
+    /// plain-ASCII string (`schars == sbytes`, `is_ascii()`).
+    pub(crate) fn borrowed_multibyte_ascii_alias(&self) -> Option<LispString> {
+        if self.has_owned_storage()
+            || self.has_intervals()
+            || !self.is_ascii()
+            || self.schars() != self.sbytes()
+        {
+            return None;
+        }
+        let byte_len = i64::try_from(self.sbytes()).ok()?;
+        Some(LispString {
+            size: self.size,
+            size_byte: byte_len,
+            intervals: Self::untabled(false),
+            data: self.data,
+        })
+    }
+
+    /// Zero-allocation unibyte-ASCII alias of a borrowed/mapped property-free
+    /// plain-ASCII string (`schars == sbytes`, `is_ascii()`).
+    pub(crate) fn borrowed_unibyte_ascii_alias(&self) -> Option<LispString> {
+        if self.has_owned_storage()
+            || self.has_intervals()
+            || !self.is_ascii()
+            || self.schars() != self.sbytes()
+        {
+            return None;
+        }
+        Some(LispString {
+            size: self.size,
+            size_byte: -1,
+            intervals: Self::untabled(false),
+            data: self.data,
+        })
+    }
 }
 
 impl Clone for LispString {

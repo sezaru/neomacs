@@ -15,7 +15,7 @@ use crate::display_mock_frame::protocol_color_to_pixel;
 use crate::display_origin::DisplayOrigin;
 use crate::display_property::DisplayReplacementProperty;
 use crate::display_row::append_context::{
-    DisplayMarginAreaCapacity, DisplayRowAppendFrame, DisplayRowAppendSourceRenderRequest,
+    DisplayRowAppendFrame, DisplayRowAppendKind, DisplayRowAppendSourceRenderRequest,
 };
 use crate::display_row::builder::{
     DisplayRowGlyphCheckpoint, DisplayRowPosition, DisplayRowVerticalMetrics,
@@ -63,7 +63,8 @@ use crate::window_output::{
     WindowOutputEmitter, transition_text_window_row_with_limit,
 };
 use neomacs_display_protocol::glyph_matrix::{
-    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphStringCursor, GlyphType,
+    FringeBitmapInfo, Glyph, GlyphArea, GlyphProvenance, GlyphRow, GlyphStringCursor,
+    GlyphStringId, GlyphStringSourceId, GlyphType,
 };
 use neomacs_display_protocol::types::Color;
 use neomacs_display_protocol::types::FaceId;
@@ -162,30 +163,37 @@ impl DisplayCurrentRowMutation for RecordOmittedFastSegmentMutation {
     }
 }
 
-/// Complete a structural margin segment to its authoritative window-owned
-/// extent.  Explicit margin content paints inside this segment; it must never
-/// become extra horizontal flow that moves line numbers or buffer text.
-struct FillMarginLaneToCapacityMutation {
-    area: GlyphArea,
-    capacity: DisplayMarginAreaCapacity,
-    face_id: FaceId,
+/// The source id of the string that a `(margin ...)` display shows.
+const MARGIN_STRING_ID: GlyphStringId = GlyphStringId::new(0x6d61_7267);
+
+/// The string sources a row has from the FIRSTth on.
+struct StringSourcesFromMutation {
+    first: usize,
 }
 
-struct TakeGlyphAreaMutation {
-    area: GlyphArea,
-}
-
-impl DisplayCurrentRowMutation for TakeGlyphAreaMutation {
-    type Output = Vec<neomacs_display_protocol::glyph_matrix::Glyph>;
+impl DisplayCurrentRowMutation for StringSourcesFromMutation {
+    type Output = Vec<(GlyphStringSourceId, GlyphStringId)>;
 
     fn apply(self, row: &mut GlyphRow) -> Self::Output {
-        std::mem::take(&mut row.glyphs[self.area.index()])
+        row.string_sources()
+            .iter()
+            .enumerate()
+            .skip(self.first)
+            .filter_map(|(index, source)| {
+                Some((GlyphStringSourceId::from_index(index)?, source.string()))
+            })
+            .collect()
     }
 }
 
-struct AppendGlyphAreaMutation {
-    area: GlyphArea,
-    glyphs: Vec<neomacs_display_protocol::glyph_matrix::Glyph>,
+struct CountStringSourcesMutation;
+
+impl DisplayCurrentRowMutation for CountStringSourcesMutation {
+    type Output = usize;
+
+    fn apply(self, row: &mut GlyphRow) -> Self::Output {
+        row.string_sources().len()
+    }
 }
 
 struct FirstTextGlyphAfterCheckpointMutation {
@@ -219,22 +227,6 @@ impl DisplayCurrentRowMutation for FirstTextGlyphAfterCheckpointMutation {
     fn apply(self, row: &mut GlyphRow) -> Self::Output {
         self.checkpoint.first_new_text_glyph(row).cloned()
     }
-}
-
-impl DisplayCurrentRowMutation for AppendGlyphAreaMutation {
-    type Output = ();
-
-    fn apply(mut self, row: &mut GlyphRow) -> Self::Output {
-        row.glyphs[self.area.index()].append(&mut self.glyphs);
-    }
-}
-
-/// Source-order relation between an explicit margin spec and structural
-/// decorations already emitted for the row (notably display line numbers).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DisplayStructuralAreaOrder {
-    BeforeExisting,
-    AfterExisting,
 }
 
 impl DisplayCurrentRowMutation for FitGlyphAreaPaddingToExtentMutation {
@@ -294,44 +286,6 @@ pub(crate) fn fit_padding_to_extent(glyphs: &mut [Glyph], extent_px: f32) -> boo
         }
     }
     true
-}
-
-impl DisplayCurrentRowMutation for FillMarginLaneToCapacityMutation {
-    type Output = bool;
-
-    fn apply(self, row: &mut GlyphRow) -> Self::Output {
-        if self.capacity.is_empty() {
-            return false;
-        }
-        let glyphs = &mut row.glyphs[self.area.index()];
-        let content_width = glyphs
-            .iter()
-            .filter(|glyph| !glyph.padding)
-            .map(|glyph| glyph.pixel_width.max(0.0))
-            .sum::<f32>();
-        let remaining_width = (self.capacity.width_px() - content_width).max(0.0);
-        if !remaining_width.is_finite() || remaining_width <= f32::EPSILON {
-            return false;
-        }
-        let used_columns = glyphs
-            .iter()
-            .filter(|glyph| !glyph.padding)
-            .map(|glyph| match glyph.glyph_type {
-                GlyphType::Stretch { width_cols } => usize::from(width_cols),
-                _ if glyph.wide => 2,
-                _ => 1,
-            })
-            .sum::<usize>();
-        let remaining_columns = self.capacity.columns().saturating_sub(used_columns);
-        glyphs.push(
-            neomacs_display_protocol::glyph_matrix::Glyph::stretch(
-                remaining_columns.min(u16::MAX as usize) as u16,
-                self.face_id,
-            )
-            .with_pixel_width(remaining_width),
-        );
-        true
-    }
 }
 
 impl DisplayCurrentRowMutation for SetRowFringeBitmapMutation {
@@ -1952,25 +1906,59 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
         frame: &DisplayRowAppendFrame,
         face_ids: &mut FrameFaceAttempt,
         _fallback_face_id: FaceId,
-        structural_order: DisplayStructuralAreaOrder,
     ) {
         match emission {
             DisplayNonTextAreaEmission::Fringe(layout) => {
                 self.record_fringe_bitmap_layout(&layout, face_ids);
             }
             DisplayNonTextAreaEmission::Margin(margin) => {
-                self.render_margin_emission(margin, face_scope, frame, face_ids, structural_order);
+                self.render_margin_emission(margin, face_scope, frame, face_ids);
             }
         }
     }
 
+    /// Name the string behind every string source that a margin display made
+    /// from FIRST_SOURCE on: VALUE itself, or one PUSHED by a `display`
+    /// property inside it.
+    fn note_margin_strings(
+        &mut self,
+        first_source: usize,
+        value: Value,
+        pushed: &[crate::display_source::PushedLispString],
+    ) {
+        let sources = self
+            .output_render
+            .current_row_output()
+            .apply_current_row_mutation(StringSourcesFromMutation {
+                first: first_source,
+            })
+            .unwrap_or_default();
+        for (source, string) in sources {
+            let shown = if string == MARGIN_STRING_ID {
+                Some(value)
+            } else {
+                pushed
+                    .iter()
+                    .find(|pushed| pushed.source_id == string)
+                    .map(|pushed| pushed.value)
+            };
+            if let Some(string_index) = shown.and_then(|shown| self.register_display_string(shown))
+            {
+                self.output_emitter()
+                    .note_margin_string(source, string_index);
+            }
+        }
+    }
+
+    /// Append a margin display to what the margin already shows. The cells that
+    /// stay empty belong to the window
+    /// ([`crate::display_face_policy::WindowMarginFill`]), not to this row.
     fn render_margin_emission(
         &mut self,
         emission: DisplayMarginEmission,
         face_scope: crate::display_source_resolver::DisplaySourceFaceScope,
         frame: &DisplayRowAppendFrame,
         face_ids: &mut FrameFaceAttempt,
-        structural_order: DisplayStructuralAreaOrder,
     ) {
         let area = emission.side().glyph_area();
         let Some(capacity) = frame.margin_capacity(area) else {
@@ -2006,42 +1994,35 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
         )
         .render_request_from_column_for_area(0, columns, area);
 
-        // GNU encounters a BOL before-string before it calls
-        // `maybe_produce_line_number`. Neomacs' prelude currently materializes
-        // the line number eagerly, so temporarily detach existing structural
-        // glyphs and restore them after the explicit margin content. The enum
-        // makes this source-order choice explicit; later-in-line margin specs
-        // retain append order.
-        let trailing_glyphs = match structural_order {
-            DisplayStructuralAreaOrder::BeforeExisting => self
-                .output_render
-                .current_row_output()
-                .apply_current_row_mutation(TakeGlyphAreaMutation { area })
-                .unwrap_or_default(),
-            DisplayStructuralAreaOrder::AfterExisting => Vec::new(),
-        };
-
         let mut source_state = DisplayRowSourceState::with_face_scope(face_scope);
         match emission.content() {
             DisplayMarginEmissionContent::String(value) => {
                 if let Some(mut source) = LispStringSourceCursor::new(
-                    0x6d61_7267,
+                    MARGIN_STRING_ID.get(),
                     *value,
                     RenderFaceRef::FaceId(margin_face_id),
                     LispStringSourceOrigin::MarginDisplayReplacement,
                     self.string_source_root_scope(),
-                ) {
+                )
+                .map(LispStringSourceCursor::keeping_pushed_strings)
+                {
+                    let first_source = self
+                        .output_render
+                        .current_row_output()
+                        .apply_current_row_mutation(CountStringSourcesMutation)
+                        .unwrap_or(0);
                     let _ = self.render_natural_fragment_into_current_row(
                         fragment,
                         &mut source,
                         &mut source_state,
                         face_ids,
                     );
+                    self.note_margin_strings(first_source, *value, &source.take_pushed_strings());
                 }
             }
             DisplayMarginEmissionContent::Item(kind) => {
                 let item = DisplayItem::new(
-                    SourceSpan::synthetic(0x6d61_7267, 0, 1),
+                    SourceSpan::synthetic(MARGIN_STRING_ID.get(), 0, 1),
                     RenderFaceRef::FaceId(margin_face_id),
                     kind.clone(),
                 );
@@ -2054,23 +2035,308 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
                 );
             }
         }
-        if structural_order == DisplayStructuralAreaOrder::BeforeExisting {
-            self.output_render
-                .current_row_output()
-                .apply_current_row_mutation(FillMarginLaneToCapacityMutation {
-                    area,
-                    capacity,
-                    face_id: margin_face_id,
-                });
+    }
+
+    /// Direct single-item append for a plain printable-ASCII `TextRun` onto a
+    /// logical-cell (terminal) frame when `face_id` is already published in
+    /// `face_ids`.
+    ///
+    /// Returns `None` if any precondition fails (non-ASCII, GUI/concrete fonts,
+    /// unpublished face, box run, pointer appearance, layout overrides, or
+    /// non-natural render policy), letting the caller fall through to the
+    /// general `DisplayRowRenderer` pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_render_direct_terminal_ascii_text_run<P: DisplayRowRenderPolicy>(
+        &mut self,
+        face_ids: &mut FrameFaceAttempt,
+        frame: &DisplayRowAppendFrame,
+        base_face: &ResolvedFace,
+        face_id: FaceId,
+        item: &DisplayItem,
+        position: DisplayRowPosition,
+        kind: DisplayRowAppendKind,
+        start_policy: crate::display_row::builder::DisplayRowAppendStartPolicy,
+        render_policy: &P,
+    ) -> Option<Option<crate::display_row::builder::DisplayRowAppendProgress>> {
+        if self.measurement_mode != DisplayRowMeasurementMode::LogicalCells
+            || self.font_metrics.is_some()
+            || kind != DisplayRowAppendKind::SourceText
+            || start_policy
+                != crate::display_row::builder::DisplayRowAppendStartPolicy::SourcePosition
+            || position.is_hscrolled_source()
+            || !render_policy.allows_direct_natural_append()
+            || item.min_width.is_some()
+            || item.pointer_appearance.is_some()
+            || item.layout != crate::display_item::DisplayItemLayout::default()
+        {
+            return None;
         }
-        if !trailing_glyphs.is_empty() {
-            self.output_render
-                .current_row_output()
-                .apply_current_row_mutation(AppendGlyphAreaMutation {
-                    area,
-                    glyphs: trailing_glyphs,
-                });
+        let crate::display_item::DisplayItemKind::TextRun(run) = &item.kind else {
+            return None;
+        };
+        if !matches!(
+            run.composition,
+            crate::display_item::DisplayTextComposition::Independent
+        ) {
+            return None;
         }
+        let item_face_id = match item.face {
+            RenderFaceRef::Inherit => face_id,
+            RenderFaceRef::FaceId(id) if id == face_id => face_id,
+            RenderFaceRef::FaceId(_) => return None,
+        };
+        let geometry = frame.geometry();
+        let fallback_char_w = frame.source_text_char_width();
+        let mut face_metrics =
+            crate::display_row::face_state::DisplayRowFaceMetrics::from_resolved(base_face);
+        // Mirror `DisplayRowFaceRealizer::ensure_face_metrics` when no
+        // `FontMetricsService` is attached so metric enrichment is never skipped
+        // on a face's first publication in the attempt.
+        face_metrics.normalize_char_width(fallback_char_w);
+        if face_metrics.ascent_px() <= 0.0 {
+            face_metrics.set_ascent_px(geometry.ascent().max(1.0));
+        }
+        if face_metrics.descent_px_f32() <= 0.0 && geometry.height() > face_metrics.ascent_px() {
+            face_metrics.set_descent_px((geometry.height() - face_metrics.ascent_px()).max(0.0));
+        }
+        if !face_ids.is_resolved_face_already_published_subsumed(
+            item_face_id,
+            base_face,
+            face_metrics,
+        ) {
+            return None;
+        }
+        let is_printable_ascii = run
+            .text
+            .as_bytes()
+            .iter()
+            .all(|&b| (0x20..0x7f).contains(&b));
+        let is_printable_unicode = !is_printable_ascii
+            && run.text.chars().all(|ch| {
+                ch >= ' '
+                    && ch != '\x7f'
+                    && !('\u{0080}'..='\u{009f}').contains(&ch)
+                    && !crate::unicode::is_cluster_extender(ch)
+                    && matches!(crate::composition::base_width_cols(ch), 1 | 2)
+            });
+        if !is_printable_ascii && !is_printable_unicode {
+            return None;
+        }
+
+        let char_width = face_metrics.char_width_px(fallback_char_w).max(1.0);
+        let row_ascent = if geometry.height() < face_metrics.line_height_px() {
+            geometry.ascent().max(0.0).min(geometry.height().max(0.0))
+        } else {
+            face_metrics
+                .ascent_px()
+                .max(geometry.ascent())
+                .min(geometry.height().max(1.0))
+        };
+        let max_x_px = frame.source_text_max_x();
+        let omit_glyphs = self.content_kind.omits_glyph_rows();
+        let output = frame.text_row_output(kind);
+
+        if is_printable_unicode {
+            struct DirectTerminalUnicodeMutation<'a> {
+                y_px: f32,
+                height_px: f32,
+                ascent_px: f32,
+                face_char_width_px: f32,
+                fallback_char_width_px: f32,
+                position: DisplayRowPosition,
+                max_x_px: f32,
+                span: &'a SourceSpan,
+                face_id: FaceId,
+                text: &'a str,
+                box_run_membership: neomacs_display_protocol::face::BoxRunMembership,
+                box_vertical_edges: neomacs_display_protocol::face::BoxVerticalEdges,
+                omit_glyphs: bool,
+            }
+
+            impl DisplayCurrentRowMutation for DirectTerminalUnicodeMutation<'_> {
+                type Output = (
+                    crate::display_row::builder::DisplayRowAppendStatus,
+                    DisplayRowPosition,
+                    crate::display_row::builder::DisplayRowWriteMetrics,
+                    Vec<crate::display_row::builder::DisplayRowGlyphSlot>,
+                );
+
+                fn apply(self, row: &mut GlyphRow) -> Self::Output {
+                    crate::display_row::builder::append_direct_terminal_unicode_text_to_text_row(
+                        row,
+                        self.y_px,
+                        self.height_px,
+                        self.ascent_px,
+                        self.face_char_width_px,
+                        self.fallback_char_width_px,
+                        self.position,
+                        self.max_x_px,
+                        self.span,
+                        self.face_id,
+                        self.text,
+                        self.box_run_membership,
+                        self.box_vertical_edges,
+                        self.omit_glyphs,
+                    )
+                }
+            }
+
+            let Some((status, end_position, metrics, mut source_slots)) = self
+                .output_render
+                .output
+                .current_row_output()
+                .apply_current_row_mutation(DirectTerminalUnicodeMutation {
+                    y_px: geometry.y(),
+                    height_px: geometry.height(),
+                    ascent_px: row_ascent,
+                    face_char_width_px: face_metrics.char_width_px(fallback_char_w),
+                    fallback_char_width_px: fallback_char_w,
+                    position,
+                    max_x_px,
+                    span: &item.span,
+                    face_id: item_face_id,
+                    text: &run.text,
+                    box_run_membership: item.box_run_membership,
+                    box_vertical_edges: item.box_vertical_edges,
+                    omit_glyphs,
+                })
+            else {
+                return Some(None);
+            };
+            face_ids.reserve_after(item_face_id);
+            self.output_render
+                .output_emitter
+                .project_hscrolled_source_slots(output, &mut source_slots);
+            self.output_render.output_emitter.emit_source_slot_spans(
+                self.output_render.evaluator,
+                output,
+                &source_slots,
+                end_position,
+            );
+            return Some(Some(
+                crate::display_row::builder::DisplayRowAppendProgress::new(
+                    position,
+                    end_position,
+                    metrics,
+                    status,
+                    source_slots,
+                ),
+            ));
+        }
+
+        struct DirectTerminalAsciiMutation<'a> {
+            y_px: f32,
+            height_px: f32,
+            ascent_px: f32,
+            char_width_px: f32,
+            position: DisplayRowPosition,
+            max_x_px: f32,
+            span: &'a SourceSpan,
+            face_id: FaceId,
+            text: &'a str,
+            box_run_membership: neomacs_display_protocol::face::BoxRunMembership,
+            box_vertical_edges: neomacs_display_protocol::face::BoxVerticalEdges,
+            omit_glyphs: bool,
+        }
+
+        impl DisplayCurrentRowMutation for DirectTerminalAsciiMutation<'_> {
+            type Output = Option<(
+                crate::display_row::builder::DisplayRowAppendStatus,
+                DisplayRowPosition,
+                crate::display_row::builder::DisplayRowWriteMetrics,
+                crate::display_row::builder::ContiguousAsciiGlyphSlots,
+            )>;
+
+            fn apply(self, row: &mut GlyphRow) -> Self::Output {
+                crate::display_row::builder::append_direct_terminal_printable_ascii_to_text_row(
+                    row,
+                    self.y_px,
+                    self.height_px,
+                    self.ascent_px,
+                    self.char_width_px,
+                    self.position,
+                    self.max_x_px,
+                    self.span,
+                    self.face_id,
+                    self.text,
+                    self.box_run_membership,
+                    self.box_vertical_edges,
+                    self.omit_glyphs,
+                )
+            }
+        }
+
+        let Some(row_result) = self
+            .output_render
+            .output
+            .current_row_output()
+            .apply_current_row_mutation(DirectTerminalAsciiMutation {
+                y_px: geometry.y(),
+                height_px: geometry.height(),
+                ascent_px: row_ascent,
+                char_width_px: char_width,
+                position,
+                max_x_px,
+                span: &item.span,
+                face_id: item_face_id,
+                text: &run.text,
+                box_run_membership: item.box_run_membership,
+                box_vertical_edges: item.box_vertical_edges,
+                omit_glyphs,
+            })
+        else {
+            return Some(None);
+        };
+        let (status, end_position, metrics, contiguous_slots) = row_result?;
+        face_ids.reserve_after(item_face_id);
+        let emitted_fast =
+            if let crate::display_item::DisplaySourcePosition::Buffer { char_pos, .. } =
+                item.span.start
+            {
+                self.output_render
+                    .output_emitter
+                    .try_emit_contiguous_ascii_buffer_run(
+                        self.output_render.evaluator,
+                        output,
+                        char_pos,
+                        position,
+                        end_position,
+                        contiguous_slots.step_px(),
+                        metrics.width_cols(),
+                    )
+            } else {
+                false
+            };
+        if !emitted_fast {
+            let mut materialized = contiguous_slots.materialize();
+            self.output_render
+                .output_emitter
+                .project_hscrolled_source_slots(output, &mut materialized);
+            self.output_render.output_emitter.emit_source_slot_spans(
+                self.output_render.evaluator,
+                output,
+                &materialized,
+                end_position,
+            );
+            return Some(Some(
+                crate::display_row::builder::DisplayRowAppendProgress::new(
+                    position,
+                    end_position,
+                    metrics,
+                    status,
+                    materialized,
+                ),
+            ));
+        }
+        Some(Some(
+            crate::display_row::builder::DisplayRowAppendProgress::new_contiguous_ascii(
+                position,
+                end_position,
+                metrics,
+                status,
+                contiguous_slots,
+            ),
+        ))
     }
 
     pub(crate) fn render_display_item_source_into_current_text_row_and_emit<
@@ -2196,7 +2462,7 @@ impl<'a, FS: crate::neovm_bridge::FaceServices> TextRowSourceRenderState<'a, FS>
             source_text,
             active_face_state,
             self.font_metrics.reborrow(),
-            current_x + start_position.tab_coordinates().width_before_px(),
+            current_x,
             content_x,
             params,
             self.output_render.display_host(),
@@ -2528,6 +2794,42 @@ impl<'a> TextRowSourceMeasureState<'a> {
 
     pub(crate) fn current_cluster_tail(&self) -> Option<(char, bool)> {
         self.row_output.cluster_tail()
+    }
+
+    /// Fast width-only probe for an independent 1- or 2-column printable scalar
+    /// on terminal (`LogicalCells`) frames without a `FontMetricsService`.
+    ///
+    /// Mirrors [`DisplayRowGlyphMeasurer::fixed_terminal_cell_advances`] while
+    /// preserving the no-current-row fallback contract, avoiding a throwaway
+    /// `FrameFaceArena`, `GlyphRow`, `DisplayRowFace`, and `Face` allocation
+    /// per measured character.
+    #[inline]
+    pub(crate) fn measure_independent_terminal_cell_width(
+        &self,
+        base_face: &ResolvedFace,
+        char_width: f32,
+        columns: u8,
+    ) -> Option<Option<f32>> {
+        if self.measurement_mode != DisplayRowMeasurementMode::LogicalCells
+            || self.font_metrics.is_some()
+        {
+            return None;
+        }
+        if self.row_output.current_row_vertical_metrics().is_none() {
+            return Some(None);
+        }
+        let face_width =
+            crate::display_row::face_state::DisplayRowFaceMetrics::from_resolved(base_face)
+                .char_width_px(char_width);
+        let column_advance = f32::from(columns) * face_width;
+        let fallback = char_width.max(1.0) * f32::from(columns);
+        Some(Some(
+            crate::glyph_advance::resolve_integer_glyph_advance_px(
+                None,
+                fallback.max(column_advance),
+                column_advance,
+            ),
+        ))
     }
 
     /// Width-only probe for an independent scalar at the source iterator's

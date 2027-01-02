@@ -65,6 +65,33 @@ pub enum PlatformScrollPolicy {
     },
 }
 
+/// How far one click turned the wheel, in columns and lines, before it was
+/// rounded to whole lines. Only the NS backend reports it with a line count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelTravel {
+    pub columns: f64,
+    pub lines: f64,
+}
+
+impl WheelTravel {
+    /// The distance in pixels along x and y, for characters of the given size.
+    ///
+    /// GNU holds both in C `int`s (`src/nsterm.m:7905-7915`), so they lose
+    /// their fraction before FACTOR (`ns-scroll-event-delta-factor`) applies
+    /// and once more after it.
+    #[must_use]
+    pub fn pixels(self, char_width: f32, char_height: f32, factor: f64) -> (f64, f64) {
+        let scale = |travel: f64, unit: f32| {
+            let pixels = f64::from((travel * f64::from(unit)) as i32);
+            f64::from((pixels * factor) as i32)
+        };
+        (
+            scale(self.columns, char_width),
+            scale(self.lines, char_height),
+        )
+    }
+}
+
 /// Scroll-input policy published with a frame snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct ScrollInputPolicy {
@@ -145,14 +172,22 @@ impl ScrollInputPolicy {
         }
     }
 
+    /// Scale of the pixels NS reports to Lisp, after the lines are counted.
+    #[must_use]
+    pub const fn ns_pixel_delta_factor(self) -> f64 {
+        match self.platform {
+            PlatformScrollPolicy::Ns { delta_factor, .. } => delta_factor,
+            _ => 1.0,
+        }
+    }
+
     /// Scale factor for native pixel deltas. XI2 reports no pixels, so under
     /// the X11 policy they always come from a Wayland compositor.
     #[must_use]
     pub const fn pixel_delta_factor(self) -> f64 {
         match self.platform {
-            PlatformScrollPolicy::Ns { delta_factor, .. } => delta_factor,
             PlatformScrollPolicy::X11 { delta_factor } => WAYLAND_PIXEL_FACTOR * delta_factor,
-            PlatformScrollPolicy::Generic => 1.0,
+            PlatformScrollPolicy::Ns { .. } | PlatformScrollPolicy::Generic => 1.0,
         }
     }
 

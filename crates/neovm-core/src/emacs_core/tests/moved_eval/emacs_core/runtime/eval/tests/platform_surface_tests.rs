@@ -91,6 +91,11 @@ fn ns_surface_binds_the_ns_c_family_and_omits_the_x11_c_family() {
             value(&mut eval, "(symbol-value 'ns-antialias-text)"),
             "OK t"
         );
+        assert_eq!(boundp(&mut eval, "ns-use-thin-smoothing"), "OK t");
+        assert_eq!(
+            value(&mut eval, "(symbol-value 'ns-use-thin-smoothing)"),
+            "OK nil"
+        );
         assert_eq!(boundp(&mut eval, "ns-confirm-quit"), "OK t");
         assert_eq!(
             value(&mut eval, "(symbol-value 'ns-confirm-quit)"),
@@ -115,6 +120,11 @@ fn ns_surface_binds_the_ns_c_family_and_omits_the_x11_c_family() {
                 "{name}"
             );
         }
+        assert_eq!(boundp(&mut eval, "ns-mwheel-line-height"), "OK t");
+        assert_eq!(
+            value(&mut eval, "(symbol-value 'ns-mwheel-line-height)"),
+            "OK nil"
+        );
         assert_eq!(
             value(&mut eval, "(symbol-value 'ns-scroll-event-delta-factor)"),
             "OK 1.0"

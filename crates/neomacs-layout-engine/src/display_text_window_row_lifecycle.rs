@@ -13,7 +13,7 @@ use crate::display_row::geometry::{
 };
 use crate::display_row::source_render::TextRowOutputRenderState;
 use crate::display_row::special_glyphs::{
-    TextWindowRightEdgeMarkers, TextWindowTerminalRightBorder,
+    TextWindowRightEdgeMarkers, TextWindowTerminalRightBorder, WindowMarginColumns,
     install_text_window_terminal_right_border,
 };
 use crate::display_row::walk_state::{
@@ -55,7 +55,7 @@ use crate::display_cursor::{
     CapturedTextWindowCursorPublishContext, CapturedTextWindowCursorPublishOutcome,
     CursorCaptureState, VisualTextWindowCursorPublishContext, VisualTextWindowCursorPublishSummary,
 };
-use crate::display_face_policy::EffectiveWindowDefaultFace;
+use crate::display_face_policy::WindowBlankFaces;
 
 /// Columns at the terminal right edge that body text must not consume.
 ///
@@ -215,35 +215,24 @@ pub(crate) struct TextWindowTerminalRightBorderRequest {
     ch: char,
     face_name: &'static str,
     char_width: f32,
-    margin_cols: usize,
-    chrome_cols: Option<usize>,
+    margins: WindowMarginColumns,
 }
 
 impl TextWindowTerminalRightBorderRequest {
-    pub(crate) fn new(char_width: f32) -> Self {
+    pub(crate) fn new(char_width: f32, margins: WindowMarginColumns) -> Self {
         Self {
             ch: '|',
             face_name: "vertical-border",
             char_width,
-            margin_cols: 0,
-            chrome_cols: None,
+            margins,
         }
-    }
-
-    /// The border also stands behind a right margin, and the mode line, header
-    /// line and tab line are as wide as the window, not as its text.
-    pub(crate) fn for_window(mut self, params: &crate::types::WindowParams) -> Self {
-        let columns = |width: f32| (width / self.char_width.max(1.0)).round().max(0.0) as usize;
-        self.margin_cols = columns(params.right_margin_width);
-        self.chrome_cols = Some(columns(params.bounds.width));
-        self
     }
 
     pub(crate) fn install_and_apply(
         self,
         mut output: TextWindowOutputTarget<'_>,
         render_services: ChromeRowRenderServices<'_, '_>,
-        effective_default_face: &EffectiveWindowDefaultFace,
+        blank_faces: &WindowBlankFaces,
     ) -> FaceId {
         install_text_window_terminal_right_border(
             output.builder(),
@@ -251,11 +240,10 @@ impl TextWindowTerminalRightBorderRequest {
                 ch: self.ch,
                 face_name: self.face_name,
                 char_width: self.char_width,
-                margin_cols: self.margin_cols,
-                chrome_cols: self.chrome_cols,
+                margins: self.margins,
             },
             render_services,
-            effective_default_face,
+            blank_faces,
         )
     }
 }
@@ -283,6 +271,7 @@ pub(crate) struct TextWindowBeginRequest {
     text_geometry_units: neomacs_display_protocol::glyph_matrix::TextGeometryUnits,
     terminal_border: crate::output::window_request::TerminalBorderColumn,
     content_kind: neovm_core::window::SnapshotContentKind,
+    margin_blanks: neovm_core::window::MarginBlanks,
 }
 
 pub(crate) struct TextWindowTailFinalizeRequest<'a> {
@@ -637,7 +626,16 @@ impl TextWindowBeginRequest {
             ),
             terminal_border: crate::output::window_request::TerminalBorderColumn::Absent,
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
+            margin_blanks: neovm_core::window::MarginBlanks::Empty,
         }
+    }
+
+    pub(crate) fn with_margin_blanks(
+        mut self,
+        margin_blanks: neovm_core::window::MarginBlanks,
+    ) -> Self {
+        self.margin_blanks = margin_blanks;
+        self
     }
 
     pub(crate) fn with_text_origin(
@@ -702,14 +700,9 @@ impl TextWindowBeginRequest {
             self.text_area_left,
             self.window_top,
         );
-        #[cfg(any(test, feature = "redisplay-test-policy"))]
-        output_emitter.set_posn_object_extent_mode_for_test(
-            evaluator
-                .frame_manager()
-                .posn_object_extent_mode(self.frame_id),
-        );
         output_emitter.set_source_extent(self.source_extent);
         output_emitter.set_content_kind(self.content_kind);
+        output_emitter.set_margin_blanks(self.margin_blanks);
         if let Some(origin) = self.text_origin {
             output_emitter.set_row_directions(crate::row_directions::RowDirections::begin(
                 evaluator, origin,

@@ -65,6 +65,7 @@ impl Pointer {
         self.feed(InputEvent::MouseScroll {
             delta_x: 0.0,
             delta_y,
+            travel: None,
             x: 22.0,
             y: 12.0,
             modifiers: self.modifiers,
@@ -508,6 +509,7 @@ fn an_event_that_was_read_knows_its_base_modifiers_and_kind() {
     let turn = |modifiers| InputEvent::MouseScroll {
         delta_x: 0.0,
         delta_y: 1.0,
+        travel: None,
         x: 22.0,
         y: 12.0,
         modifiers,

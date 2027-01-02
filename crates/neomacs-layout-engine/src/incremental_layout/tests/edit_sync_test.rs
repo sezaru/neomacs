@@ -398,6 +398,47 @@ fn nonzero_dy_shift_ledger_retains_every_kept_row_index() {
     );
 }
 
+#[test]
+fn edit_sync_refuses_vertical_shift_for_window_fitted_video_rows() {
+    use neomacs_display_protocol::glyph_matrix::{Glyph, GlyphArea, GlyphType};
+    use neomacs_display_protocol::types::{FaceId, VideoId};
+
+    let mut plan = populated_plan();
+    let mut video_row = GlyphRow::clone(&plan.rows.face_rows().next().unwrap());
+    let mut glyph = Glyph::char(' ', FaceId::default(), 100);
+    glyph.glyph_type = GlyphType::Video {
+        fit_window: true,
+        video_id: VideoId::new(7),
+        width_cols: 40,
+        opacity: 1.0,
+    };
+    glyph.pixel_width = 320.0;
+    glyph.pixel_height = 80.0;
+    video_row.glyphs[GlyphArea::Text.index()].push(glyph);
+    plan.rows = CandidateRows::ready(vec![(5, MatrixRow::new(video_row))]);
+    let stop = plan.stop();
+
+    // Unshifted (dy == 0) still synchronizes cleanly.
+    assert!(stop.reached_at(LayoutCharPos0::new(100), 50.0, 5).is_some());
+    // Exact |dy| == 0.5 boundary (where installers apply shift_y) must bail.
+    assert!(stop.reached_at(LayoutCharPos0::new(100), 50.5, 5).is_none());
+    assert!(stop.reached_at(LayoutCharPos0::new(100), 49.5, 5).is_none());
+    // Shifted downward (dy > 0.5) must bail so the walker recomputes fitted height.
+    assert!(stop.reached_at(LayoutCharPos0::new(100), 66.0, 6).is_none());
+    // Even a tiny subpixel shift (which can cross `(body_bottom - y).floor()`) must bail.
+    assert!(
+        stop.reached_at(LayoutCharPos0::new(100), 50.0005, 5)
+            .is_none()
+    );
+    plan.first_unchanged_y = 49.8;
+    let subpixel_stop = plan.stop();
+    assert!(
+        subpixel_stop
+            .reached_at(LayoutCharPos0::new(100), 50.05, 5)
+            .is_none()
+    );
+}
+
 #[cfg(test)]
 #[path = "edit_sync_dense_index_install_test.rs"]
 mod dense_index_install_tests;

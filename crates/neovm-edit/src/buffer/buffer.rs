@@ -15,6 +15,8 @@ use buffer_list_cursor::{BufferListCursor, BufferListLinks, BufferOrderChange};
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+use neovm_value::emacs_char::EmacsChar;
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::Deref;
@@ -26,7 +28,7 @@ use super::buffer_text::{
     BufferText, NeutralSyntaxRuns, SyntaxRunMemoKey, SyntaxRunMemoLookup, SyntaxScanAdmission,
 };
 use super::manager_view::BufferManagerMut;
-use super::marker_data::{marker_data_anchor, positioned_marker_data};
+use super::marker_data::{marker_data_anchor, positioned_marker_data, set_marker_data_anchor};
 use super::minibuffer_pool::{
     MinibufferAcquisition, MinibufferDepth, MinibufferPool, PooledMinibuffer,
 };
@@ -59,6 +61,7 @@ use super::visited_file_modtime::{FirstChangeModtime, VisitedFileModtime, Visite
 use crate::emacs_core::display_metrics::WindowId;
 use crate::emacs_core::textprop::CharPropertyResolver;
 use neovm_value::cold_retained::ColdWorldLease;
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::gc_trace::GcTrace;
 use neovm_value::intern::{SymId, WellKnown, intern};
 use neovm_value::symbol::{HostMirrorMask, SetInternalAlist};
@@ -363,13 +366,12 @@ impl SlotDefault {
             SlotDefault::LazyCwd => {
                 #[cfg(any(test, feature = "test-support"))]
                 SLOT_DEFAULT_CWD_LOOKUPS.set(SLOT_DEFAULT_CWD_LOOKUPS.get().saturating_add(1));
-                let mut s = std::env::current_dir()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| "/".to_string());
-                if !s.ends_with('/') {
-                    s.push('/');
-                }
-                Value::unibyte_string(s)
+                std::env::current_dir()
+                    .map_or_else(
+                        |_| ForeignBytes::from("/"),
+                        |directory| ForeignBytes::from_host_path(&directory).as_directory(),
+                    )
+                    .into_unibyte_value()
             }
         }
     }
@@ -2160,6 +2162,19 @@ impl BufferTextSnapshot {
             .text_props_get_property_at_emacs_byte_pos(pos, name)
     }
 
+    pub fn text_prop_at_char_pos(&self, pos: CharPos0, name: Value) -> Option<Value> {
+        self.text.text_props_get_property_at_char_pos(pos, name)
+    }
+
+    pub fn text_prop_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.text
+            .text_props_get_property_at_char_pos_known_possible(pos, name)
+    }
+
     pub fn next_text_prop_change_after_emacs_byte_pos(
         &self,
         pos: EmacsBytePos,
@@ -2173,6 +2188,11 @@ impl BufferTextSnapshot {
     ) -> Option<EmacsBytePos> {
         self.text
             .text_props_next_interval_boundary_after_emacs_byte_pos(pos)
+    }
+
+    pub fn next_text_prop_boundary_after_char_pos(&self, pos: CharPos0) -> Option<CharPos0> {
+        self.text
+            .text_props_next_interval_boundary_after_char_pos(pos)
     }
 
     pub fn text_props_has_property_anywhere(&self, name: Value) -> bool {
@@ -4278,14 +4298,8 @@ impl Buffer {
             .emacs_byte_at_pos(self.clamped_emacs_byte_pos(pos))
     }
 
-    pub fn char_at_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<char> {
-        self.text
-            .char_at_emacs_byte_pos(self.clamped_emacs_byte_pos(pos))
-    }
-
     /// Emacs character *code* (u32, including codes outside the Unicode range
-    /// for raw bytes) at a byte position.  Unlike `char_at_emacs_byte_pos` this
-    /// does not lose raw-byte chars to Rust's `char` range.
+    /// for raw bytes) at a byte position.
     pub fn char_code_at_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<u32> {
         self.text
             .char_code_at_emacs_byte_pos(self.clamped_emacs_byte_pos(pos))
@@ -4335,6 +4349,18 @@ impl Buffer {
     pub fn text_props_get_property_at_char_pos(&self, pos: CharPos0, name: Value) -> Option<Value> {
         self.text
             .text_props_get_property_at_char_pos(pos.min(self.total_char_end_pos()), name)
+    }
+
+    pub fn text_props_get_property_at_char_pos_known_possible(
+        &self,
+        pos: CharPos0,
+        name: Value,
+    ) -> Option<Value> {
+        self.text
+            .text_props_get_property_at_char_pos_known_possible(
+                pos.min(self.total_char_end_pos()),
+                name,
+            )
     }
 
     #[inline]
@@ -5079,6 +5105,14 @@ impl Buffer {
             .text_props_for_each_interval_before_char_pos_asking(pos, name, f)
     }
 
+    pub fn text_props_next_interval_boundary_after_char_pos(
+        &self,
+        pos: CharPos0,
+    ) -> Option<CharPos0> {
+        self.text
+            .text_props_next_interval_boundary_after_char_pos(pos.min(self.total_char_end_pos()))
+    }
+
     pub fn text_props_next_interval_boundary_after_emacs_byte_pos(
         &self,
         pos: EmacsBytePos,
@@ -5463,20 +5497,33 @@ impl Buffer {
     }
 
     /// Character at Emacs byte position `pos`, or `None` if out of range.
-    pub fn char_after_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<char> {
-        self.char_code_after_emacs_byte_pos(pos)
-            .and_then(char::from_u32)
-    }
-
-    /// Emacs character code at Emacs byte position `pos`, or `None` if out of range.
-    pub fn char_code_after_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<u32> {
+    ///
+    /// `None` means the end of the text and nothing else. A raw byte is a
+    /// character of the buffer like any other, but no `char`, so the result
+    /// is an [`EmacsChar`] and each caller says what a raw byte means to it.
+    pub fn char_after_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<EmacsChar> {
         if pos >= self.total_emacs_byte_end_pos() {
             return None;
         }
         if !self.get_multibyte() {
-            return Some(u32::from(self.text.byte_at_emacs_byte_pos(pos)));
+            let byte = self.text.byte_at_emacs_byte_pos(pos);
+            return EmacsChar::from_code(u32::from(byte));
         }
-        self.text.char_code_at_emacs_byte_pos(pos)
+        self.text
+            .char_code_at_emacs_byte_pos(pos)
+            .and_then(EmacsChar::from_code)
+    }
+
+    /// Whether the character at `pos` is a newline.
+    pub fn is_at_newline(&self, pos: EmacsBytePos) -> bool {
+        self.char_after_emacs_byte_pos(pos)
+            .is_some_and(|ch| ch == '\n')
+    }
+
+    /// Whether the character that ends at `pos` is a newline.
+    pub fn is_after_newline(&self, pos: EmacsBytePos) -> bool {
+        self.char_before_emacs_byte_pos(pos)
+            .is_some_and(|ch| ch == '\n')
     }
 
     /// Single-borrow Emacs character code at point within `[BEGV, ZV)`, or `None`.
@@ -5542,7 +5589,7 @@ impl Buffer {
         }
         let lead = self.text.byte_at_emacs_byte_pos(pos);
         if !self.get_multibyte() || (lead & 0xC0) != 0x80 {
-            return self.char_code_after_emacs_byte_pos(pos);
+            return self.char_after_emacs_byte_pos(pos).map(EmacsChar::code);
         }
         self.decode_foreign_marker_bytes(pos, end)
     }
@@ -5565,16 +5612,13 @@ impl Buffer {
         )
     }
 
-    /// Character immediately before Emacs byte position `pos`, or `None`.
-    pub fn char_before_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<char> {
-        self.char_code_before_emacs_byte_pos(pos)
-            .and_then(char::from_u32)
-    }
-
-    /// Emacs character code immediately before Emacs byte position `pos`, or `None`.
-    pub fn char_code_before_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<u32> {
+    /// Character immediately before Emacs byte position `pos`, or `None` at
+    /// the start of the text. See [`Self::char_after_emacs_byte_pos`].
+    pub fn char_before_emacs_byte_pos(&self, pos: EmacsBytePos) -> Option<EmacsChar> {
         let prior_byte = self.prior_char_start_emacs_byte_pos(pos)?;
-        self.text.char_code_at_emacs_byte_pos(prior_byte)
+        self.text
+            .char_code_at_emacs_byte_pos(prior_byte)
+            .and_then(EmacsChar::from_code)
     }
 
     /// Byte position where the character ending at `pos` starts: step back
@@ -5913,6 +5957,32 @@ impl Buffer {
         };
     }
 
+    /// Move a live Lisp marker `Value` attached to this buffer to `position`,
+    /// keeping the buffer's marker position index synchronized.
+    pub fn move_marker_value_to_anchor(&self, marker: Value, position: TextPositionAnchor) -> bool {
+        if !marker.is_marker() {
+            return false;
+        }
+        let Some(ptr) = marker.as_veclike_ptr() else {
+            return false;
+        };
+        let marker_ptr = ptr
+            .cast_mut()
+            .cast::<neovm_value::tagged::header::MarkerObj>();
+        // SAFETY: `marker` is a live GC marker Value; verify it belongs to
+        // this buffer's chain before mutating its position.
+        let belongs_here = unsafe {
+            let data = &(*marker_ptr).data;
+            data.buffer_id() == Some(self.id) && data.chained()
+        };
+        if !belongs_here {
+            return false;
+        }
+        // SAFETY: verified live and chained on this buffer.
+        unsafe { self.text.move_marker_ptr_to_anchor(marker_ptr, position) };
+        true
+    }
+
     /// Move a marker that is ALREADY on this buffer's chain to `pos`, GNU
     /// `attach_marker's same-buffer arm (src/marker.c).
     ///
@@ -5967,7 +6037,9 @@ impl Buffer {
         let ptr = self.mark_marker.as_ptr();
         if self.mark_marker.buffer_id() == Some(self.id) && self.mark_marker.is_chained() {
             // Update existing marker position via the chain.
-            unsafe { self.text.move_marker_ptr_to_anchor(ptr, position) };
+            unsafe {
+                set_marker_data_anchor(&mut (*ptr).data, position);
+            }
             return;
         }
         // GNU `set_marker_both (BVAR (buf, mark), buf, ...)`: the buffer's

@@ -25,7 +25,7 @@ fn window(id: i64, bounds: Rect, rows: Vec<MatrixRow>) -> WindowMatrixEntry {
     matrix.rows = rows;
     WindowMatrixEntry {
         window_id: DisplayWindowId::new(id),
-        matrix,
+        matrix: matrix.seal(),
         pixel_bounds: bounds,
         text_pixel_bounds: bounds,
         text_clip_bounds: None,

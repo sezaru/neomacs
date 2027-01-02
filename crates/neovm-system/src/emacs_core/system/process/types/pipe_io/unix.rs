@@ -9,6 +9,7 @@ use neovm_eval::emacs_core::eval::data::process_state::{
     ChildOutputReader, PollRegistration, Process, ProcessReadScratch, READ_SCRATCH_RETAIN_CAP,
     ReadScratchGuard, SchedulerWithholdTable, UninitReadScratchGuard,
 };
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::heap_types::ProcessId;
 use neovm_value::tagged::value::SymbolMode;
 
@@ -59,26 +60,33 @@ pub(in super::super) fn enlarge_child_output_pipe<F: AsRawFd>(pipe: &F, readmax:
 
 /// GNU's `initial_argv0`: the name Emacs was invoked as, which `emacs_perror`
 /// prefixes to every diagnostic (src/sysdep.c:2870-2871, "emacs" when unset).
-fn emacs_invocation_argv0() -> String {
+fn emacs_invocation_argv0() -> ForeignBytes {
     std::env::args_os()
         .next()
-        .map(|arg| std::path::Path::new(&arg).display().to_string())
-        .unwrap_or_else(|| "emacs".to_string())
+        .map_or_else(|| "emacs".into(), |arg| ForeignBytes::from_os_str(&arg))
 }
 
 /// The line GNU's failed child writes to its stderr (`exec_failed` ->
 /// `emacs_perror`, `src/sysdep.c:2867-2887`).
-pub(in super::super) fn exec_failure_diagnostic(program: &std::ffi::OsStr, errno: i32) -> String {
-    format!(
-        "{}: {}: {}\n",
-        emacs_invocation_argv0(),
-        std::path::Path::new(program).display(),
-        sys::errno_description(errno)
-    )
+pub(in super::super) fn exec_failure_diagnostic(program: &std::ffi::OsStr, errno: i32) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+
+    [
+        emacs_invocation_argv0().as_bytes(),
+        b": ",
+        program.as_bytes(),
+        b": ",
+        sys::errno_description(errno).as_bytes(),
+        b"\n",
+    ]
+    .concat()
 }
 
 /// Write MESSAGE where the stderr of a failed child on TTY would have been.
-pub(in super::super) fn write_exec_failure_diagnostic_to_tty(tty: &std::path::Path, message: &str) {
+pub(in super::super) fn write_exec_failure_diagnostic_to_tty(
+    tty: &std::path::Path,
+    message: &[u8],
+) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -91,7 +99,7 @@ pub(in super::super) fn write_exec_failure_diagnostic_to_tty(tty: &std::path::Pa
         .custom_flags(libc::O_NOCTTY)
         .open(tty)
     {
-        let _ = slave.write_all(message.as_bytes());
+        let _ = slave.write_all(&message);
         let _ = slave.flush();
     }
 }

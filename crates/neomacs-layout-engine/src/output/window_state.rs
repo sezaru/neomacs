@@ -15,7 +15,7 @@ use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::frame_glyphs::PhysCursor;
 use neomacs_display_protocol::glyph_matrix::MatrixRow;
 use neomacs_display_protocol::glyph_matrix::{
-    GlyphMatrix, GlyphRow, TextGeometryUnits, WindowMatrixEntry,
+    GlyphMatrix, GlyphRow, SealedGlyphMatrix, TextGeometryUnits, WindowMatrixEntry,
 };
 use neomacs_display_protocol::types::{DisplayWindowId, Rect};
 
@@ -637,7 +637,13 @@ impl CursorRowBufferMatch {
         if row.ends_at_zv {
             return Some(Self::VisibleBufferEnd);
         }
-        // 2. GNU `row_for_charpos_p` rejects `charpos == end` on a row that
+        // 2. GNU keeps the cursor on a continued row that ends inside the
+        //    character at its end (`ends_in_middle_of_char_p`, xdisp.c:25000).
+        //    The next row starts with the rest of that character.
+        if row.continued && !row.ends_in_ellipsis && shows_character_at(row, charpos) {
+            return Some(Self::DisplayedInterior);
+        }
+        // 3. GNU `row_for_charpos_p` rejects `charpos == end` on a row that
         //    ended inside an ellipsis (`ends_in_ellipsis_p`), wrapped/continued
         //    (`continued_p`), truncated on the right, or ended on a newline
         //    produced by a display/overlay string (`ends_in_newline_from_string_p`).
@@ -655,12 +661,12 @@ impl CursorRowBufferMatch {
         {
             return None;
         }
-        // 3. A shared non-ZV endpoint with the next enabled text row belongs to
+        // 4. A shared non-ZV endpoint with the next enabled text row belongs to
         //    the following row (`row_containing_pos`).
         if row_below_start == Some(row.end_charpos) {
             return None;
         }
-        // 4. Otherwise `end_charpos` is this row's own buffer newline (EOL slot),
+        // 5. Otherwise `end_charpos` is this row's own buffer newline (EOL slot),
         //    including an empty buffer line (`start == end`, `displays_text == false`)
         //    and a zero-width-only line (`start < end`, `displays_text == false`,
         //    e.g. an empty CRLF line `"\r\n"` with `?\r` mapped to `[]`, an
@@ -678,6 +684,14 @@ fn ends_at_zv_behind_its_glyphs(row: &GlyphRow, charpos: usize) -> bool {
             .string_sources()
             .iter()
             .any(|source| source.covers_buffer_charpos(charpos))
+}
+
+/// Whether a text glyph of `row` stands for the buffer character at `charpos`.
+fn shows_character_at(row: &GlyphRow, charpos: usize) -> bool {
+    use neomacs_display_protocol::glyph_matrix::{GlyphArea, GlyphProvenance};
+    row.glyphs[GlyphArea::Text.index()]
+        .iter()
+        .any(|glyph| glyph.provenance == GlyphProvenance::Buffer { charpos })
 }
 
 /// Whether cursor-row lookup may disambiguate overlapping continued rows using
@@ -854,8 +868,8 @@ impl OutputWindowRowGrid {
         }
     }
 
-    fn into_matrix(self) -> GlyphMatrix {
-        self.matrix
+    fn into_matrix(self) -> SealedGlyphMatrix {
+        self.matrix.seal()
     }
 
     fn ensure_hashes(&mut self) {
@@ -985,9 +999,10 @@ impl OutputWindowRowGrid {
         let Some(slot) = self.matrix.rows.get_mut(row) else {
             return;
         };
-        // A freshly built row replaces the slot wholesale; assigning the Arc
-        // avoids a make_mut copy of whatever shared row was there before.
-        *slot = MatrixRow::new(source);
+        // A freshly built row replaces the slot wholesale; assigning a unique
+        // row avoids both a make_mut copy of any shared row and atomic refcount
+        // operations during subsequent edits before sealing.
+        *slot = MatrixRow::new_unique(source);
     }
 
     /// Install a complete, ALREADY bidi-finalized (visual-order) row verbatim
@@ -1020,9 +1035,13 @@ impl OutputWindowRowGrid {
             self.pending_paragraph_directions.resize(rows, None);
         }
         self.clear_finalized(begin.row);
-        let Some(row) = self.row_mut(begin.row) else {
+        let Some(slot) = self.matrix.rows.get_mut(begin.row) else {
             return;
         };
+        if !slot.enabled {
+            *slot = MatrixRow::new_unique(GlyphRow::new(GlyphRowRole::Text));
+        }
+        let row = MatrixRow::make_mut(slot);
         begin.apply_to_row(row);
     }
 

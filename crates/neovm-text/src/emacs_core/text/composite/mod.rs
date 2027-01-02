@@ -1223,7 +1223,8 @@ impl BufferCursor {
 
     #[inline]
     fn char_code_at(self, buf: &neovm_edit::buffer::Buffer) -> Option<u32> {
-        buf.char_code_after_emacs_byte_pos(self.byte_pos)
+        buf.char_after_emacs_byte_pos(self.byte_pos)
+            .map(EmacsChar::code)
     }
 
     #[inline]
@@ -2738,7 +2739,8 @@ pub fn resolve_automatic_composition_gstrings_in_buffer<H: TextHost>(
             let mut head_byte = byte(first_pos_1);
             while head_byte > floor_byte {
                 match buf.char_before_emacs_byte_pos(head_byte) {
-                    Some('\n') | None => break,
+                    None => break,
+                    Some(ch) if ch == '\n' => break,
                     Some(_) => {
                         let Some(len) = buf.char_before_emacs_byte_len(head_byte) else {
                             break;
@@ -3402,7 +3404,7 @@ fn extract_gstring_codes<H: TextHost>(
         let mut cursor = byte_range.start();
         let end_byte = byte_range.end();
         while cursor < end_byte {
-            let Some(code) = buf.char_code_after_emacs_byte_pos(cursor) else {
+            let Some(code) = buf.char_after_emacs_byte_pos(cursor).map(EmacsChar::code) else {
                 break;
             };
             codes.push(code);

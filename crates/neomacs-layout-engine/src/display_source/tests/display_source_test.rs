@@ -242,12 +242,15 @@ fn character_fallback_keeps_compositions_and_nonbuffer_sources_intact() {
     let kinds = [
         DisplayItemKind::TextRun(DisplayTextRun::with_composition(
             "abc",
-            DisplayTextComposition::Automatic(
-                neomacs_display_protocol::glyph_matrix::TerminalComposition {
-                    cells: Box::new([]),
-                    width_cols: 3,
+            DisplayTextComposition::Automatic(Box::new(
+                crate::display_item::DisplayAutomaticComposition {
+                    terminal: neomacs_display_protocol::glyph_matrix::TerminalComposition {
+                        cells: Box::new([]),
+                        width_cols: 3,
+                    },
+                    advance_px: None,
                 },
-            ),
+            )),
         )),
         DisplayItemKind::SourceMappedText(DisplaySourceMappedText::new("abc")),
         DisplayItemKind::ControlChar { ch: '\t' },
@@ -514,7 +517,7 @@ fn buffer_display_replacement_source_builds_items_without_appending() {
 
     let stretch_item = source.display_item(
         FaceId::new(42),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(16.0)),
             height: Some(DisplayLength::Pixels(9.0)),
             ascent: Some(DisplayLength::Pixels(7.0)),
@@ -522,12 +525,16 @@ fn buffer_display_replacement_source_builds_items_without_appending() {
     );
     assert_eq!(stretch_item.face, RenderFaceRef::FaceId(FaceId::new(42)));
     assert!(matches!(
-        stretch_item.kind,
-        DisplayItemKind::Stretch(DisplayStretch {
-            width: DisplayStretchWidth::Length(DisplayLength::Pixels(16.0)),
-            height: Some(DisplayLength::Pixels(9.0)),
-            ascent: Some(DisplayLength::Pixels(7.0)),
-        })
+        &stretch_item.kind,
+        DisplayItemKind::Stretch(stretch)
+            if matches!(
+                stretch.as_ref(),
+                DisplayStretch {
+                    width: DisplayStretchWidth::Length(DisplayLength::Pixels(16.0)),
+                    height: Some(DisplayLength::Pixels(9.0)),
+                    ascent: Some(DisplayLength::Pixels(7.0)),
+                }
+            )
     ));
 
     let text_item = source.display_item(
@@ -906,7 +913,7 @@ fn display_item_segment_source_keeps_multibyte_face_runs_aligned() {
             .iter()
             .map(|item| match &item.kind {
                 DisplayItemKind::SourceMappedText(mapped) => {
-                    mapped.glyph_string_start.clone().expect("string origin")
+                    mapped.glyph_string_start().cloned().expect("string origin")
                 }
                 other => panic!("unexpected segment kind: {other:?}"),
             })
@@ -1176,6 +1183,7 @@ impl DisplayItemFaceResolver for ResolvedDisplayPropertyResolver {
                 vertical_margin: 0.0,
                 opaque_background: None,
                 presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
+                shown: None,
             }))
         } else {
             None
@@ -1234,14 +1242,19 @@ fn display_property_source_action_classifies_strings_typed_items_and_resolver_fa
             EmacsChar::from_char(' '),
         ) {
             DisplayPropertySourceAction::Emit {
-                kind:
-                    DisplayItemKind::Stretch(DisplayStretch {
-                        width: DisplayStretchWidth::Length(DisplayLength::Em(2.0)),
-                        height: None,
-                        ascent: None,
-                    }),
+                kind: DisplayItemKind::Stretch(stretch),
                 layout,
-            } => assert_eq!(layout, DisplayItemLayout::default()),
+            } if matches!(
+                stretch.as_ref(),
+                DisplayStretch {
+                    width: DisplayStretchWidth::Length(DisplayLength::Em(2.0)),
+                    height: None,
+                    ascent: None,
+                }
+            ) =>
+            {
+                assert_eq!(layout, DisplayItemLayout::default())
+            }
             action => panic!("expected typed space action, got {action:?}"),
         }
 
@@ -1259,14 +1272,19 @@ fn display_property_source_action_classifies_strings_typed_items_and_resolver_fa
             EmacsChar::from_char('x'),
         ) {
             DisplayPropertySourceAction::Emit {
-                kind:
-                    DisplayItemKind::MediaReplacement(DisplayMediaReplacement {
-                        width: 64.0,
-                        height: 32.0,
-                        ..
-                    }),
+                kind: DisplayItemKind::MediaReplacement(media),
                 layout,
-            } => assert_eq!(layout, DisplayItemLayout::default()),
+            } if matches!(
+                media.as_ref(),
+                DisplayMediaReplacement {
+                    width: 64.0,
+                    height: 32.0,
+                    ..
+                }
+            ) =>
+            {
+                assert_eq!(layout, DisplayItemLayout::default())
+            }
             action => panic!("expected resolved image action, got {action:?}"),
         }
     }
@@ -1329,7 +1347,7 @@ fn display_property_source_replacement_resolves_direct_media_item() {
     let mut context = DisplaySourceContext::empty();
     let classification = crate::display_property::DisplayPropertyClassification::new_for_test(
         Some(crate::display_property::DisplayReplacementProperty::Media(
-            crate::display_property::DisplayMediaReplacementProperty::Xwidget(media),
+            crate::display_property::DisplayMediaReplacementProperty::Xwidget(media.clone()),
         )),
         Value::NIL,
         Default::default(),
@@ -1348,7 +1366,7 @@ fn display_property_source_replacement_resolves_direct_media_item() {
     else {
         panic!("expected direct media replacement item");
     };
-    assert_eq!(resolved, media);
+    assert_eq!(*resolved, media);
 }
 
 #[test]
@@ -1663,12 +1681,16 @@ fn lisp_string_source_cursor_resolves_display_property_through_context() {
         Some(RenderFaceRef::FaceId(FaceId::new(7)))
     );
     assert!(matches!(
-        item.kind,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement {
-            width: 64.0,
-            height: 32.0,
-            ..
-        })
+        &item.kind,
+        DisplayItemKind::MediaReplacement(media)
+            if matches!(
+                media.as_ref(),
+                DisplayMediaReplacement {
+                    width: 64.0,
+                    height: 32.0,
+                    ..
+                }
+            )
     ));
     assert_eq!(item.face, RenderFaceRef::FaceId(FaceId::new(7)));
 }
@@ -1824,7 +1846,7 @@ fn lisp_string_source_cursor_parses_display_space_width_as_stretch() {
     assert_eq!(item_texts(&items), ["a", "b"]);
     assert_eq!(
         items[1].kind,
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Em(3.0)),
             height: None,
             ascent: None,
@@ -1869,7 +1891,7 @@ fn lisp_string_source_cursor_parses_display_space_align_to_as_typed_expression()
 
     assert_eq!(
         item.kind,
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::AlignTo(Value::list(vec![
                 Value::symbol("-"),
                 Value::symbol("right"),
@@ -2073,12 +2095,16 @@ fn display_sources_parse_xwidget_display_specs_as_typed_items() {
     let lisp_items = collect_items(&mut lisp_source);
 
     assert!(matches!(
-        lisp_items[0].kind,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement {
-            width: 96.0,
-            height: 54.0,
-            ..
-        })
+        &lisp_items[0].kind,
+        DisplayItemKind::MediaReplacement(media)
+            if matches!(
+                media.as_ref(),
+                DisplayMediaReplacement {
+                    width: 96.0,
+                    height: 54.0,
+                    ..
+                }
+            )
     ));
 
     {
@@ -2213,11 +2239,15 @@ fn buffer_display_property_resolves_through_char_property_alias_alist() {
 
     assert!(
         matches!(
-            items[0].kind,
-            DisplayItemKind::Stretch(DisplayStretch {
-                width: DisplayStretchWidth::Length(DisplayLength::Em(2.0)),
-                ..
-            })
+            &items[0].kind,
+            DisplayItemKind::Stretch(stretch)
+                if matches!(
+                    stretch.as_ref(),
+                    DisplayStretch {
+                        width: DisplayStretchWidth::Length(DisplayLength::Em(2.0)),
+                        ..
+                    }
+                )
         ),
         "aliased display property must produce the space stretch, got {:?}",
         items[0].kind

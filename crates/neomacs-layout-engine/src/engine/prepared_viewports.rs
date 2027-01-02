@@ -427,7 +427,9 @@ impl PreparedViewports {
             // the capacity it actually holds.
             candidate.key.viewport_rows = key.viewport_rows;
             let capacity = geometry.display_text_row_base + geometry.matrix_body_rows;
-            candidate.matrix.resize(capacity, candidate.matrix.ncols);
+            let mut matrix = candidate.matrix.edit();
+            let ncols = matrix.ncols;
+            matrix.resize(capacity, ncols);
             candidate.presented_cursor = None;
             let snapshot = std::sync::Arc::make_mut(&mut candidate.display_snapshot);
             snapshot.logical_cursor = None;
@@ -460,8 +462,8 @@ impl PreparedViewports {
                 .collect();
             snapshot.display_strings = prefix
                 .reused_display_strings
-                .filter_map_glyphs(|glyph| (glyph.row <= *last_index as i64).then_some(glyph));
-            for row in &mut candidate.matrix.rows {
+                .map_rows(|row| (row <= *last_index as i64).then_some(row));
+            for row in &mut matrix.rows {
                 if !RetainedWindowMatrix::is_chrome_role(row.role) {
                     let mut disabled = neomacs_display_protocol::glyph_matrix::GlyphRow::new(
                         neomacs_display_protocol::frame_glyphs::GlyphRowRole::Text,
@@ -479,7 +481,7 @@ impl PreparedViewports {
                 if *index >= capacity {
                     break;
                 }
-                let Some(destination) = candidate.matrix.rows.get_mut(*index) else {
+                let Some(destination) = matrix.rows.get_mut(*index) else {
                     break;
                 };
                 if RetainedWindowMatrix::is_chrome_role(destination.role) {
@@ -501,7 +503,7 @@ impl PreparedViewports {
                 .retain(|point| point.row <= placed_index as i64);
             snapshot.display_strings = snapshot
                 .display_strings
-                .filter_map_glyphs(|glyph| (glyph.row <= placed_index as i64).then_some(glyph));
+                .map_rows(|row| (row <= placed_index as i64).then_some(row));
             let mut index = placed_index + 1;
             let mut y = placed_bottom;
             let bottom = snapshot.regions.text_body.bottom() - snapshot.regions.outer.y;
@@ -521,7 +523,7 @@ impl PreparedViewports {
                 if y >= bottom || index >= capacity {
                     break;
                 }
-                let destination = candidate.matrix.rows.get_mut(index)?;
+                let destination = matrix.rows.get_mut(index)?;
                 if RetainedWindowMatrix::is_chrome_role(destination.role) {
                     return None;
                 }
@@ -536,6 +538,7 @@ impl PreparedViewports {
                 y += row.height_px;
                 index += 1;
             }
+            drop(matrix);
             // Any row intersecting the body is laid out in full, then clipped.
             // A prefix that already fills the shorter viewport is complete
             // without appending a prepared row below it.
@@ -585,11 +588,7 @@ impl PreparedViewports {
                 .retained
                 .display_snapshot
                 .display_strings
-                .filter_map_glyphs(|mut glyph| {
-                    let &(index, _) = remap.get(&glyph.row)?;
-                    glyph.row = index;
-                    Some(glyph)
-                });
+                .map_rows(|row| remap.get(&row).map(|&(index, _)| index));
             snapshot.display_strings = snapshot.display_strings.merge(&suffix_display_strings);
             let sources = CursorSourceDependencies::combine_originals([
                 prefix_sources.clone(),

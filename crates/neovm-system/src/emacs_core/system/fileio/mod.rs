@@ -20,6 +20,7 @@ use neovm_edit::buffer::{
     BufferId, CharLen, CharPos0, EmacsByteLen, EmacsBytePos, EmacsByteRange, LispCharPos1,
     TextPositionAnchor, VisitedFileModtime,
 };
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::heap_types::LispString;
 
 use crate::emacs_core::errno::Errno;
@@ -2218,15 +2219,15 @@ fn file_error_symbol(kind: ErrorKind) -> &'static str {
 ///
 /// `name_items` holds the flat NAME tail GNU would carry: one filename, or the
 /// two-element `(file newname)` list.  Each element is appended verbatim.
-fn get_file_errno_data_from_errno(
+pub(crate) fn get_file_errno_data_from_errno(
     errno: crate::emacs_core::errno::Errno,
     action: &str,
     name_items: Vec<Value>,
 ) -> Flow {
-    let strerror = errno.message();
+    let strerror = errno.message().into_system_message_value();
     if errno.get() == libc::EEXIST {
         // `(file-already-exists STRERROR . NAME)` — no ACTION prefix.
-        let mut data = vec![Value::string(strerror)];
+        let mut data = vec![strerror];
         data.extend(name_items);
         signal(LispCondition::FileAlreadyExists, data)
     } else {
@@ -2235,7 +2236,7 @@ fn get_file_errno_data_from_errno(
             libc::EACCES => "permission-denied",
             _ => "file-error",
         };
-        let mut data = vec![Value::string(action), Value::string(strerror)];
+        let mut data = vec![Value::string(action), strerror];
         data.extend(name_items);
         signal(symbol, data)
     }
@@ -5367,6 +5368,7 @@ fn prepare_write_region(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 type DecodedFileContents = neovm_text::encoding::DecodedFileBytes;
 
 fn has_utf8_signature(bytes: &[u8]) -> bool {
@@ -5489,10 +5491,78 @@ fn decide_nonempty_file_read_coding(
     ))
 }
 
-fn insert_prepared_file_contents(
+/// Closed payload representation for prepared file insertion into a live buffer.
+enum PreparedFilePayload<'a> {
+    /// Decoded `LispString` storage (including text properties / converted bytes).
+    Storage(&'a LispString),
+    /// Proven unchanged source bytes already matching the destination multibyte mode.
+    MeasuredBytes {
+        bytes: &'a [u8],
+        char_len: neovm_edit::buffer::CharLen,
+    },
+}
+
+impl PreparedFilePayload<'_> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Storage(text) => text.is_empty(),
+            Self::MeasuredBytes { bytes, .. } => bytes.is_empty(),
+        }
+    }
+}
+
+/// RAII scope guard pairing `treesit_begin_buffer_edit` with cleanup on early
+/// error return so an aborted file insertion never leaks a pending tree-sitter
+/// edit reservation.
+struct PendingTreesitEditGuard<'a> {
+    eval: &'a mut Context,
+    buffer: neovm_edit::buffer::BufferId,
+    armed: bool,
+}
+
+impl<'a> PendingTreesitEditGuard<'a> {
+    fn begin(
+        eval: &'a mut Context,
+        buffer: neovm_edit::buffer::BufferId,
+        byte_range: Option<EmacsByteRange>,
+    ) -> Self {
+        let armed = if let Some(range) = byte_range {
+            eval.treesit_begin_buffer_edit(buffer, range);
+            true
+        } else {
+            false
+        };
+        Self {
+            eval,
+            buffer,
+            armed,
+        }
+    }
+
+    #[inline]
+    fn eval(&mut self) -> &mut Context {
+        self.eval
+    }
+
+    #[inline]
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingTreesitEditGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.eval.treesit_cancel_buffer_edit(self.buffer);
+        }
+    }
+}
+
+fn insert_prepared_file_payload(
     eval: &mut Context,
     buffer: neovm_edit::buffer::BufferId,
-    text: &LispString,
+    payload: PreparedFilePayload<'_>,
     produced_chars: i64,
 ) -> Result<(), Flow> {
     let source = eval
@@ -5502,21 +5572,39 @@ fn insert_prepared_file_contents(
         .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
     let at = source.point_anchor();
     let char_at = source.point_char_pos();
-    if !text.is_empty() {
+    let non_empty = !payload.is_empty();
+    let byte_range = non_empty.then(|| {
         // Preparation ran Lisp before this live insertion point was captured.
         // GNU records the physical gap origin after those callbacks return.
         let byte_at = at.emacs_byte_pos();
-        eval.treesit_begin_buffer_edit(buffer, EmacsByteRange::new(byte_at, byte_at));
+        EmacsByteRange::new(byte_at, byte_at)
+    });
+
+    {
+        let mut edit_guard = PendingTreesitEditGuard::begin(eval, buffer, byte_range);
+        match payload {
+            PreparedFilePayload::Storage(text) => edit_guard
+                .eval()
+                .edit
+                .buffers
+                .insert_prepared_file_storage(buffer, text),
+            PreparedFilePayload::MeasuredBytes { bytes, char_len } => edit_guard
+                .eval()
+                .edit
+                .buffers
+                .insert_prepared_file_measured_bytes(buffer, bytes, char_len),
+        }
+        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        // File gap insertion leaves point at its live origin before notifying Lisp.
+        edit_guard
+            .eval()
+            .edit
+            .buffers
+            .set_buffer_point_anchor(buffer, at)
+            .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+        edit_guard.disarm();
     }
-    eval.edit
-        .buffers
-        .insert_prepared_file_storage(buffer, text)
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-    // File gap insertion leaves point at its live origin before notifying Lisp.
-    eval.edit
-        .buffers
-        .set_buffer_point_anchor(buffer, at)
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+
     if produced_chars > 0 {
         // Produced characters can differ from unibyte storage length after a
         // before-change callback changes the destination mode (GNU produce_chars).
@@ -5526,7 +5614,7 @@ fn insert_prepared_file_contents(
             CharLen::ZERO,
             CharLen::new(produced_chars as usize),
         )?;
-    } else if !text.is_empty() {
+    } else if non_empty {
         // The file after-change is left out, the parser still has to know.
         eval.treesit_note_buffer_change(buffer, at.emacs_byte_pos());
         eval.treesit_finish_buffer_edit(buffer);
@@ -5534,6 +5622,38 @@ fn insert_prepared_file_contents(
     Ok(())
 }
 
+fn insert_prepared_file_contents(
+    eval: &mut Context,
+    buffer: neovm_edit::buffer::BufferId,
+    text: &LispString,
+    produced_chars: i64,
+) -> Result<(), Flow> {
+    insert_prepared_file_payload(
+        eval,
+        buffer,
+        PreparedFilePayload::Storage(text),
+        produced_chars,
+    )
+}
+
+/// Zero-copy mirror of [`insert_prepared_file_contents`] for proven unchanged
+/// source bytes already matching the destination buffer's multibyte mode.
+fn insert_prepared_file_measured_bytes(
+    eval: &mut Context,
+    buffer: neovm_edit::buffer::BufferId,
+    bytes: &[u8],
+    char_len: neovm_edit::buffer::CharLen,
+    produced_chars: i64,
+) -> Result<(), Flow> {
+    insert_prepared_file_payload(
+        eval,
+        buffer,
+        PreparedFilePayload::MeasuredBytes { bytes, char_len },
+        produced_chars,
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn decode_insert_file_contents(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     bytes: &[u8],
@@ -5563,6 +5683,22 @@ fn decode_insert_file_contents(
 
     let coding = normalize_file_read_coding(eval, multibyte, coding)?;
     neovm_text::encoding::decode_file_bytes_in_context(eval, bytes, coding, target)
+}
+
+fn decode_insert_file_storage(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    bytes: &[u8],
+    multibyte: bool,
+    coding_system_for_read: Option<neovm_value::intern::SymId>,
+    target: neovm_text::encoding::FileDecodeTarget,
+) -> Result<neovm_text::encoding::DecodedFileStorage, Flow> {
+    let coding = match coding_system_for_read.filter(|coding| *coding != intern("nil")) {
+        Some(coding) => coding,
+        None if has_utf8_signature(bytes) => intern("utf-8-with-signature"),
+        None => intern("undecided"),
+    };
+    let coding = normalize_file_read_coding(eval, multibyte, coding)?;
+    neovm_text::encoding::decode_file_storage_in_context(eval, bytes, coding, target)
 }
 
 /// Which source decided the coding system `insert-file-contents` decodes with.
@@ -6563,18 +6699,115 @@ pub(crate) fn builtin_insert_file_contents(
             .unwrap_or_else(|| neovm_text::encoding::file_read_decoding_in_context(eval, coding));
         neovm_text::encoding::FileDecodeTarget::PreparedInsert(current_id, decoding, budget)
     };
-    let contents = decode_insert_file_contents(
+    let contents = decode_insert_file_storage(
         eval,
         &coding_source,
         multibyte,
         decision.coding_system(),
         target,
     )?;
-    // A big file need not be in memory three times.
-    drop(coding_source);
-    drop(contents_bytes);
     let (coding, base_inserted_count, replace_point) = match contents {
-        DecodedFileContents::Text {
+        neovm_text::encoding::DecodedFileStorage::UnchangedSource {
+            coding_system,
+            produced_chars,
+            multibyte: decoded_multibyte,
+        } => {
+            let live_multibyte = eval
+                .edit
+                .buffers
+                .get(current_id)
+                .is_some_and(|buffer| buffer.get_multibyte());
+            let same_mode = live_multibyte == decoded_multibyte;
+            let char_len = neovm_edit::buffer::CharLen::new(produced_chars.max(0) as usize);
+            if same_mode && matches!(&read_source, NativeInsertFileRead::NotFound { .. }) {
+                if !coding_source.is_empty() {
+                    insert_prepared_file_measured_bytes(
+                        eval,
+                        current_id,
+                        &coding_source,
+                        char_len,
+                        0,
+                    )?;
+                }
+                (coding_system, produced_chars, None)
+            } else if same_mode && ordinary_insert {
+                insert_prepared_file_measured_bytes(
+                    eval,
+                    current_id,
+                    &coding_source,
+                    char_len,
+                    match budget {
+                        neovm_text::encoding::FileReadBudget::Zero => 0,
+                        neovm_text::encoding::FileReadBudget::Positive => produced_chars,
+                    },
+                )?;
+                (coding_system, produced_chars, None)
+            } else if same_mode && !replace_requested && !signal_change_hooks {
+                let pt_before = eval
+                    .edit
+                    .buffers
+                    .get(current_id)
+                    .map(|b| b.point_anchor())
+                    .unwrap_or_else(|| TextPositionAnchor::new(CharPos0::ZERO, EmacsBytePos::ZERO));
+                eval.edit
+                    .buffers
+                    .insert_file_replace_unhooked_measured_bytes(
+                        current_id,
+                        &coding_source,
+                        char_len,
+                    )
+                    .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
+                let _ = eval
+                    .edit
+                    .buffers
+                    .set_buffer_point_anchor(current_id, pt_before);
+                (coding_system, produced_chars, None)
+            } else {
+                let text = if decoded_multibyte {
+                    LispString::from_emacs_bytes_with_chars(
+                        coding_source.as_ref().to_vec(),
+                        produced_chars.max(0) as usize,
+                    )
+                } else {
+                    LispString::from_unibyte(coding_source.as_ref().to_vec())
+                };
+                let net_inserted = if matches!(&read_source, NativeInsertFileRead::NotFound { .. })
+                {
+                    if !text.as_bytes().is_empty() {
+                        insert_prepared_file_contents(eval, current_id, &text, 0)?;
+                    }
+                    None
+                } else if ordinary_insert {
+                    insert_prepared_file_contents(
+                        eval,
+                        current_id,
+                        &text,
+                        match budget {
+                            neovm_text::encoding::FileReadBudget::Zero => 0,
+                            neovm_text::encoding::FileReadBudget::Positive => produced_chars,
+                        },
+                    )?;
+                    None
+                } else {
+                    insert_file_contents_into_current_buffer_in_state(
+                        eval,
+                        current_id,
+                        &text,
+                        replace_requested,
+                        signal_change_hooks,
+                        hide_visited_file_name_during_replace,
+                        &replace_window_points,
+                    )?
+                };
+                match net_inserted {
+                    Some(replaced) => {
+                        (coding_system, replaced.inserted_chars, Some(replaced.point))
+                    }
+                    None => (coding_system, produced_chars, None),
+                }
+            }
+        }
+        neovm_text::encoding::DecodedFileStorage::Text {
             text,
             coding_system,
             produced_chars,
@@ -6621,7 +6854,7 @@ pub(crate) fn builtin_insert_file_contents(
                 None => (coding_system, decoded_char_count, None),
             }
         }
-        DecodedFileContents::AlreadyInserted {
+        neovm_text::encoding::DecodedFileStorage::AlreadyInserted {
             coding_system,
             produced_chars,
         } => (coding_system, produced_chars, None),
@@ -7823,7 +8056,7 @@ pub fn canonical_auto_save_hooks()
 // ===========================================================================
 
 pub fn register_bootstrap_vars(obarray: &mut neovm_value::symbol::Obarray) {
-    let temporary_file_directory = std::env::temp_dir().to_string_lossy().to_string();
+    let temporary_file_directory = ForeignBytes::from_host_path(&std::env::temp_dir());
     obarray.seed_value("file-name-coding-system", Value::NIL);
     obarray.make_special("file-name-coding-system");
     obarray.seed_value("default-file-name-coding-system", Value::NIL);
@@ -7858,7 +8091,7 @@ pub fn register_bootstrap_vars(obarray: &mut neovm_value::symbol::Obarray) {
     obarray.make_special("auto-save-file-name-transforms");
     obarray.seed_value(
         "temporary-file-directory",
-        Value::string(temporary_file_directory),
+        temporary_file_directory.into_unibyte_value(),
     );
     obarray.make_special("temporary-file-directory");
 

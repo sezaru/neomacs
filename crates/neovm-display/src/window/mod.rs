@@ -26,7 +26,9 @@ pub(crate) use display::frame_line_height;
 pub use neovm_eval::emacs_core::eval::data::shown_rows::{
     GlyphChoice, LineBreaks, ShownRows, WindowPosn,
 };
-pub use neovm_eval::emacs_core::eval::data::window_state::GUI_SCROLL_BAR_DEFAULT_WIDTH_PX;
+pub use neovm_eval::emacs_core::eval::data::window_state::{
+    GUI_SCROLL_BAR_DEFAULT_WIDTH_PX, ScrolledLineStart, ScrolledPlace,
+};
 #[cfg(test)]
 pub(crate) use neovm_eval::emacs_core::eval::data::window_state::{
     WindowSequenceNumber, note_char_table_layout_mutation,
@@ -60,9 +62,7 @@ pub use point_rows::{
     DisplayPointRow, DisplayPointRowIter, DisplayPointRows, DisplayPointRowsIter,
     DisplayPointRowsMode, PointCell, display_point_rows_mode,
 };
-#[cfg(test)]
-pub(crate) use posn_object_extent::force_posn_object_extent_for_test;
-pub use posn_object_extent::{PosnObjectExtentMode, posn_object_extent_mode, retained_posn_extent};
+pub use posn_object_extent::retained_posn_extent;
 mod scroll_bar;
 mod scroll_margin;
 pub use scroll_margin::ScrollMargin;
@@ -549,10 +549,10 @@ pub use neomacs_display_protocol::posn_object_extent::PosnPointRole as DisplayPo
 pub use neovm_eval::emacs_core::eval::data::window_state::{
     CompletedEobOverlayMotionExtent, DisplayPointSnapshot, DisplayRowEndSource,
     DisplayRowLeadingSkip, DisplayRowSnapshot, EobOverlayMotionCoverage, FringeBitmapIndex,
-    GeometrySnapshotDetail, PresentedBodyRowSnapshot, PresentedDisplayStringGlyph,
-    PresentedWindowChromeString, PresentedWindowChromeStrings, PresentedWindowDisplayStrings,
-    RowFringeBitmaps, RowOverlayArrowBitmap, SnapshotContentKind, SnapshotDisplayWhenStatus,
-    WindowLayoutBackend,
+    GeometrySnapshotDetail, MarginBlanks, PresentedBodyRowSnapshot, PresentedDisplayStringGlyph,
+    PresentedMarginString, PresentedWindowChromeString, PresentedWindowChromeStrings,
+    PresentedWindowDisplayStrings, RowFringeBitmaps, RowOverlayArrowBitmap, SnapshotContentKind,
+    SnapshotDisplayWhenStatus, WindowLayoutBackend,
 };
 
 pub use neovm_eval::emacs_core::eval::data::window_state::WindowSnapshotRowAtY;

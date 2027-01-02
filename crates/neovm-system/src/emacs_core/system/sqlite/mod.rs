@@ -18,7 +18,7 @@ pub mod enabled {
 
     use neovm_value::error::LispCondition;
     use std::collections::HashMap;
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::ptr;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
@@ -29,8 +29,8 @@ pub mod enabled {
     use strum::{EnumString, IntoStaticStr};
 
     use neovm_edit::buffer::CharPos0;
-    use neovm_text::emacs_core::coding::EolConversion;
     use neovm_value::error::{EvalResult, Flow, signal};
+    use neovm_value::foreign_bytes::ForeignBytes;
     use neovm_value::heap_types::LispString;
     use neovm_value::value::ValueKind;
     use neovm_value::value::*;
@@ -63,7 +63,7 @@ pub mod enabled {
     struct DbEntry {
         connection: Arc<Mutex<Connection>>,
         db_ptr: usize,
-        name: Arc<str>,
+        name: ForeignBytes,
     }
 
     /// Process-shared SQLite handle table.
@@ -155,7 +155,7 @@ pub mod enabled {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn next_memory_db_name(world: SqliteWorldId) -> Arc<str> {
+    fn next_memory_db_name(world: SqliteWorldId) -> ForeignBytes {
         let mut reg = lock_registry();
         let count = reg.memory_db_counts.entry(world).or_insert(0);
         *count = count.saturating_add(1);
@@ -167,7 +167,7 @@ pub mod enabled {
         id: SqliteHandleId,
         connection: Arc<Mutex<Connection>>,
         db_ptr: usize,
-        name: Arc<str>,
+        name: ForeignBytes,
     ) {
         let mut reg = lock_registry();
         reg.dbs.insert(
@@ -409,7 +409,7 @@ pub mod enabled {
         Ok(id)
     }
 
-    fn make_db_handle(id: SqliteHandleId, db_ptr: usize, name: Box<str>) -> Value {
+    fn make_db_handle(id: SqliteHandleId, db_ptr: usize, name: ForeignBytes) -> Value {
         // The boot entry already published this exact table; nothing else can
         // occupy the slot, so a refusal here is a violated invariant. Both a
         // first publication and the expected idempotent re-publication are
@@ -430,7 +430,7 @@ pub mod enabled {
         id: SqliteHandleId,
         db_ptr: usize,
         stmt_ptr: usize,
-        name: Box<str>,
+        name: ForeignBytes,
     ) -> Value {
         match install_sqlite_finalizer_hook() {
             Ok(HookInstallStatus::Installed | HookInstallStatus::AlreadyInstalled) => {}
@@ -499,6 +499,42 @@ pub mod enabled {
         } else {
             string.as_bytes().to_vec()
         })
+    }
+
+    /// SQL as SQLite reads it from C: up to the first NUL.
+    ///
+    /// The last byte is always a NUL.
+    struct SqlText(Vec<u8>);
+
+    impl SqlText {
+        fn new(sql: impl Into<Vec<u8>>) -> Self {
+            let mut bytes = sql.into();
+            bytes.push(0);
+            Self(bytes)
+        }
+
+        /// GNU's `SSDATA (encode_string (string))`.
+        fn encoded(string: &Value) -> Result<Self, Flow> {
+            sqlite_text_bytes(string).map(Self::new)
+        }
+
+        fn as_ptr(&self) -> *const std::ffi::c_char {
+            self.0.as_ptr().cast()
+        }
+    }
+
+    /// GNU's `build_string` of a string that SQLite owns: multibyte when the
+    /// bytes are text beyond ASCII, and the bytes themselves otherwise.
+    ///
+    /// # Safety
+    /// `string` must be null or point to a C string that lives through the
+    /// call.
+    unsafe fn lisp_from_c_string(string: *const std::ffi::c_char) -> Option<Value> {
+        if string.is_null() {
+            return None;
+        }
+        let bytes = unsafe { CStr::from_ptr(string) }.to_bytes().to_vec();
+        Some(Value::heap_string(LispString::from_auto_emacs_bytes(bytes)))
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr)]
@@ -630,18 +666,13 @@ pub mod enabled {
             .collect()
     }
 
-    unsafe fn sqlite_errmsg_for_db(db: *mut ffi::sqlite3) -> String {
-        if db.is_null() {
-            return "sqlite error".to_string();
-        }
-        let msg = unsafe { ffi::sqlite3_errmsg(db) };
-        if msg.is_null() {
-            "sqlite error".to_string()
+    unsafe fn sqlite_errmsg_for_db(db: *mut ffi::sqlite3) -> Value {
+        let message = if db.is_null() {
+            None
         } else {
-            unsafe { std::ffi::CStr::from_ptr(msg) }
-                .to_string_lossy()
-                .into_owned()
-        }
+            unsafe { lisp_from_c_string(ffi::sqlite3_errmsg(db)) }
+        };
+        message.unwrap_or_else(|| Value::string("sqlite error"))
     }
 
     /// The GNU API deliberately assigns different Lisp conditions to the same
@@ -673,14 +704,8 @@ pub mod enabled {
         db: *mut ffi::sqlite3,
         code: i32,
     ) -> Flow {
-        let errstr = unsafe { ffi::sqlite3_errstr(code) };
-        let errstr = if errstr.is_null() {
-            "sqlite error".to_string()
-        } else {
-            unsafe { std::ffi::CStr::from_ptr(errstr) }
-                .to_string_lossy()
-                .into_owned()
-        };
+        let errstr = unsafe { lisp_from_c_string(ffi::sqlite3_errstr(code)) }
+            .unwrap_or_else(|| Value::string("sqlite error"));
         let errmsg = unsafe { sqlite_errmsg_for_db(db) };
         let extended = if db.is_null() {
             0
@@ -690,8 +715,8 @@ pub mod enabled {
         signal(
             operation.condition_for_code(code),
             vec![Value::list(vec![
-                Value::string(errstr),
-                Value::string(errmsg),
+                errstr,
+                errmsg,
                 Value::make_int(code.into()),
                 Value::make_int(extended.into()),
             ])],
@@ -704,10 +729,7 @@ pub mod enabled {
         code: i32,
     ) -> Flow {
         let message = unsafe { sqlite_errmsg_for_db(db) };
-        signal(
-            operation.condition_for_code(code),
-            vec![Value::string(message)],
-        )
+        signal(operation.condition_for_code(code), vec![message])
     }
 
     struct PreparedStatement {
@@ -736,9 +758,8 @@ pub mod enabled {
     fn prepare_statement(
         operation: SqliteOperation,
         connection: &Connection,
-        sql: &[u8],
+        sql: &SqlText,
     ) -> Result<PreparedStatement, Flow> {
-        let sql = CString::new(sql).map_err(|_| sqlite_err("embedded null byte"))?;
         let db = unsafe { connection.handle() };
         let mut stmt = ptr::null_mut();
         let ret =
@@ -797,68 +818,132 @@ pub mod enabled {
                 },
             };
             if ret != ffi::SQLITE_OK {
-                return Err(sqlite_err(&unsafe { sqlite_errmsg_for_db(db) }));
+                return Err(signal(
+                    LispCondition::SqliteError,
+                    vec![unsafe { sqlite_errmsg_for_db(db) }],
+                ));
             }
         }
         Ok(())
     }
 
-    unsafe fn row_to_value(stmt: *mut ffi::sqlite3_stmt, eol: EolConversion) -> Value {
-        let len = unsafe { ffi::sqlite3_column_count(stmt) };
-        let mut row = Vec::with_capacity(len as usize);
-        for col in 0..len {
-            let value = match unsafe { ffi::sqlite3_column_type(stmt, col) } {
+    /// One value of a result row, copied out of SQLite.
+    ///
+    /// Rows are copied while the connection is locked, and become Lisp objects
+    /// after it is released: decoding text can run Lisp, which may use the
+    /// same database.
+    #[derive(Debug, PartialEq)]
+    enum ColumnValue {
+        Null,
+        Integer(i64),
+        Real(f64),
+        Blob(Vec<u8>),
+        Text(Vec<u8>),
+    }
+
+    impl ColumnValue {
+        /// # Safety
+        /// `stmt` must be a live statement whose last step returned a row, and
+        /// `column` one of its columns.
+        unsafe fn read(stmt: *mut ffi::sqlite3_stmt, column: i32) -> Self {
+            // The pointer has to be taken before the length: taking it can
+            // convert the value.
+            let copy = |data: *const u8| {
+                let len = unsafe { ffi::sqlite3_column_bytes(stmt, column) };
+                match usize::try_from(len) {
+                    Ok(len) if len > 0 && !data.is_null() => {
+                        unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            match unsafe { ffi::sqlite3_column_type(stmt, column) } {
                 ffi::SQLITE_INTEGER => {
-                    Value::make_int(unsafe { ffi::sqlite3_column_int64(stmt, col) })
+                    Self::Integer(unsafe { ffi::sqlite3_column_int64(stmt, column) })
                 }
                 ffi::SQLITE_FLOAT => {
-                    Value::make_float(unsafe { ffi::sqlite3_column_double(stmt, col) })
+                    Self::Real(unsafe { ffi::sqlite3_column_double(stmt, column) })
                 }
-                ffi::SQLITE_BLOB => {
-                    let len = unsafe { ffi::sqlite3_column_bytes(stmt, col) };
-                    let data = unsafe { ffi::sqlite3_column_blob(stmt, col) };
-                    let bytes = if data.is_null() || len <= 0 {
-                        Vec::new()
-                    } else {
-                        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len as usize) }
-                            .to_vec()
-                    };
-                    Value::heap_string(LispString::from_unibyte(bytes))
-                }
-                ffi::SQLITE_TEXT => {
-                    let len = unsafe { ffi::sqlite3_column_bytes(stmt, col) };
-                    let data = unsafe { ffi::sqlite3_column_text(stmt, col) };
-                    let bytes = if data.is_null() || len <= 0 {
-                        Vec::new()
-                    } else {
-                        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len as usize) }
-                            .to_vec()
-                    };
-                    Value::heap_string(neovm_text::encoding::decode_bytes_to_lisp_string(
-                        &bytes, "utf-8", eol,
-                    ))
-                }
-                ffi::SQLITE_NULL => Value::NIL,
-                _ => Value::NIL,
-            };
-            row.push(value);
+                ffi::SQLITE_BLOB => Self::Blob(copy(
+                    unsafe { ffi::sqlite3_column_blob(stmt, column) }.cast(),
+                )),
+                ffi::SQLITE_TEXT => Self::Text(copy(
+                    unsafe { ffi::sqlite3_column_text(stmt, column) }.cast(),
+                )),
+                _ => Self::Null,
+            }
         }
-        Value::list(row)
+
+        fn into_lisp(self, eval: &mut neovm_eval::emacs_core::eval::Context) -> EvalResult {
+            Ok(match self {
+                Self::Null => Value::NIL,
+                Self::Integer(value) => Value::make_int(value),
+                Self::Real(value) => Value::make_float(value),
+                Self::Blob(bytes) => Value::heap_string(LispString::from_unibyte(bytes)),
+                Self::Text(bytes) => {
+                    neovm_text::encoding::decode_utf8_text_in_context(eval, &bytes)?
+                }
+            })
+        }
+    }
+
+    struct ResultRow(Vec<ColumnValue>);
+
+    impl ResultRow {
+        /// # Safety
+        /// `stmt` must be a live statement whose last step returned a row.
+        unsafe fn read(stmt: *mut ffi::sqlite3_stmt) -> Self {
+            let count = unsafe { ffi::sqlite3_column_count(stmt) };
+            Self(
+                (0..count)
+                    .map(|column| unsafe { ColumnValue::read(stmt, column) })
+                    .collect(),
+            )
+        }
+    }
+
+    /// The Lisp list of the values of `row`.
+    fn row_to_lisp(
+        eval: &mut neovm_eval::emacs_core::eval::Context,
+        ResultRow(columns): ResultRow,
+    ) -> EvalResult {
+        list_from_last(eval, columns, |eval, column| column.into_lisp(eval))
+    }
+
+    /// The Lisp list of the lists of `rows`.
+    fn rows_to_lisp(
+        eval: &mut neovm_eval::emacs_core::eval::Context,
+        rows: Vec<ResultRow>,
+    ) -> EvalResult {
+        list_from_last(eval, rows, row_to_lisp)
+    }
+
+    /// The list of what `convert` makes of `items`.  The list stays reachable
+    /// while `convert` runs, which can run Lisp.
+    fn list_from_last<T>(
+        eval: &mut neovm_eval::emacs_core::eval::Context,
+        items: Vec<T>,
+        convert: impl Fn(&mut neovm_eval::emacs_core::eval::Context, T) -> EvalResult,
+    ) -> EvalResult {
+        let roots = eval.save_specpdl_roots();
+        let list = eval.push_specpdl_root_slot(Value::NIL);
+        let converted = items.into_iter().rev().try_for_each(|item| {
+            let value = convert(eval, item)?;
+            let longer = Value::cons(value, eval.specpdl_root_value(&list));
+            eval.set_specpdl_root_slot(&list, longer);
+            Ok(())
+        });
+        let list = eval.specpdl_root_value(&list);
+        eval.restore_specpdl_roots(roots);
+        converted.map(|()| list)
     }
 
     unsafe fn column_names(stmt: *mut ffi::sqlite3_stmt) -> Value {
         let count = unsafe { ffi::sqlite3_column_count(stmt) };
         let mut columns = Vec::with_capacity(count as usize);
         for index in 0..count {
-            let name = unsafe { ffi::sqlite3_column_name(stmt, index) };
-            let name = if name.is_null() {
-                "?".to_string()
-            } else {
-                unsafe { std::ffi::CStr::from_ptr(name) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            columns.push(Value::string(name));
+            let name = unsafe { lisp_from_c_string(ffi::sqlite3_column_name(stmt, index)) };
+            columns.push(name.unwrap_or_else(|| Value::string("?")));
         }
         Value::list(columns)
     }
@@ -882,10 +967,7 @@ pub mod enabled {
         signal(LispCondition::SqliteError, vec![Value::string(msg)])
     }
 
-    fn sqlite_exec(connection: &Connection, sql: &[u8]) -> bool {
-        let Ok(sql) = CString::new(sql) else {
-            return false;
-        };
+    fn sqlite_exec(connection: &Connection, sql: &SqlText) -> bool {
         unsafe {
             ffi::sqlite3_exec(
                 connection.handle(),
@@ -995,7 +1077,7 @@ pub mod enabled {
                     )
                 })?;
                 let path = crate::emacs_core::fileio::encode_file_path(eval, &expanded_string)?;
-                let name: Arc<str> = path.to_string_lossy().into_owned().into();
+                let name = ForeignBytes::from_os_str(path.as_os_str());
                 (name, Connection::open_with_flags(path, flags))
             }
         };
@@ -1016,9 +1098,9 @@ pub mod enabled {
             id,
             Arc::new(Mutex::new(connection)),
             db_ptr,
-            Arc::clone(&name),
+            name.clone(),
         );
-        Ok(make_db_handle(id, db_ptr, Box::from(name.as_ref())))
+        Ok(make_db_handle(id, db_ptr, name))
     }
 
     /// (sqlite-close DB) → t
@@ -1046,7 +1128,7 @@ pub mod enabled {
         neovm_eval::emacs_core::builtins::expect_args_range("sqlite-execute", &args, 2, 3)?;
         let world = world_id_for_context(eval);
         let id = expect_db(world, &args[0])?;
-        let sql = sqlite_text_bytes(&args[1])?;
+        let sql = SqlText::encoded(&args[1])?;
         let values = collect_bind_values(eval, &args.get(2).copied().unwrap_or(Value::NIL))?;
         let connection_arc = connection_for_db(world, id)?;
         let connection = connection_arc
@@ -1061,10 +1143,12 @@ pub mod enabled {
             let mut rows = Vec::new();
             let mut current = ret;
             while current == ffi::SQLITE_ROW {
-                rows.push(unsafe { row_to_value(statement.stmt, eval.eol_conversion()) });
+                rows.push(unsafe { ResultRow::read(statement.stmt) });
                 current = unsafe { ffi::sqlite3_step(statement.stmt) };
             }
-            Ok(Value::list(rows))
+            drop(statement);
+            drop(connection);
+            rows_to_lisp(eval, rows)
         } else if ret == ffi::SQLITE_OK || ret == ffi::SQLITE_DONE {
             Ok(Value::make_int(connection.changes() as i64))
         } else {
@@ -1078,7 +1162,7 @@ pub mod enabled {
         neovm_eval::emacs_core::builtins::expect_args_range("sqlite-select", &args, 2, 4)?;
         let world = world_id_for_context(eval);
         let id = expect_db(world, &args[0])?;
-        let sql = sqlite_text_bytes(&args[1])?;
+        let sql = SqlText::encoded(&args[1])?;
         let values = collect_bind_values(eval, &args.get(2).copied().unwrap_or(Value::NIL))?;
         let return_type = args.get(3).and_then(SqliteReturnType::from_value);
         let db_entry = db_entry_for_db(world, id)?;
@@ -1107,7 +1191,7 @@ pub mod enabled {
                 stmt_id,
                 db_entry.db_ptr,
                 stmt_ptr,
-                Box::from(db_entry.name.as_ref()),
+                db_entry.name.clone(),
             ));
         }
 
@@ -1116,17 +1200,19 @@ pub mod enabled {
         let mut rows = Vec::new();
         let mut status = unsafe { ffi::sqlite3_step(statement.stmt) };
         while status == ffi::SQLITE_ROW {
-            rows.push(unsafe { row_to_value(statement.stmt, eval.eol_conversion()) });
+            rows.push(unsafe { ResultRow::read(statement.stmt) });
             status = unsafe { ffi::sqlite3_step(statement.stmt) };
         }
-        if let Some(columns) = columns {
-            let mut full = Vec::with_capacity(rows.len() + 1);
-            full.push(columns);
-            full.extend(rows);
-            Ok(Value::list(full))
-        } else {
-            Ok(Value::list(rows))
-        }
+        drop(statement);
+        drop(connection);
+        let Some(columns) = columns else {
+            return rows_to_lisp(eval, rows);
+        };
+        let roots = eval.save_specpdl_roots();
+        eval.push_specpdl_root(columns);
+        let rows = rows_to_lisp(eval, rows);
+        eval.restore_specpdl_roots(roots);
+        Ok(Value::cons(columns, rows?))
     }
 
     /// (sqlite-next SET) → row or nil
@@ -1148,7 +1234,10 @@ pub mod enabled {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ret = unsafe { ffi::sqlite3_step(set.stmt) };
         if ret == ffi::SQLITE_ROW {
-            Ok(unsafe { row_to_value(set.stmt, eval.eol_conversion()) })
+            let row = unsafe { ResultRow::read(set.stmt) };
+            drop(connection);
+            drop(set);
+            row_to_lisp(eval, row)
         } else if ret == ffi::SQLITE_OK || ret == ffi::SQLITE_DONE {
             drop(connection);
             set.eof = true;
@@ -1214,7 +1303,7 @@ pub mod enabled {
         neovm_eval::emacs_core::builtins::expect_args("sqlite-execute-batch", &args, 2)?;
         let world = world_id_for_context(eval);
         let id = expect_db(world, &args[0])?;
-        let statements = sqlite_text_bytes(&args[1])?;
+        let statements = SqlText::encoded(&args[1])?;
         let connection_arc = connection_for_db(world, id)?;
         let connection = connection_arc
             .lock()
@@ -1231,7 +1320,10 @@ pub mod enabled {
         let connection = connection_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(Value::bool_val(sqlite_exec(&connection, b"begin")))
+        Ok(Value::bool_val(sqlite_exec(
+            &connection,
+            &SqlText::new(b"begin"),
+        )))
     }
 
     /// (sqlite-commit DB) → t or nil
@@ -1243,7 +1335,10 @@ pub mod enabled {
         let connection = connection_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(Value::bool_val(sqlite_exec(&connection, b"commit")))
+        Ok(Value::bool_val(sqlite_exec(
+            &connection,
+            &SqlText::new(b"commit"),
+        )))
     }
 
     /// (sqlite-rollback DB) → t or nil
@@ -1255,7 +1350,10 @@ pub mod enabled {
         let connection = connection_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(Value::bool_val(sqlite_exec(&connection, b"rollback")))
+        Ok(Value::bool_val(sqlite_exec(
+            &connection,
+            &SqlText::new(b"rollback"),
+        )))
     }
 
     /// (sqlite-pragma DB PRAGMA) → t or nil
@@ -1264,14 +1362,18 @@ pub mod enabled {
         neovm_eval::emacs_core::builtins::expect_args("sqlite-pragma", &args, 2)?;
         let world = current_db_world_id()?;
         let connection_arc = connection_for_db(world, expect_db(world, &args[0])?)?;
-        let pragma = sqlite_text_bytes(&args[1])?;
+        // GNU does not encode a pragma (`Fsqlite_pragma`, src/sqlite.c).
+        let pragma = expect_strict_lisp_string(&args[1])?.as_bytes();
         let mut statement = Vec::with_capacity(b"PRAGMA ".len() + pragma.len());
         statement.extend_from_slice(b"PRAGMA ");
-        statement.extend_from_slice(&pragma);
+        statement.extend_from_slice(pragma);
         let connection = connection_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(Value::bool_val(sqlite_exec(&connection, &statement)))
+        Ok(Value::bool_val(sqlite_exec(
+            &connection,
+            &SqlText::new(statement),
+        )))
     }
 
     /// (sqlite-load-extension DB MODULE) → t
@@ -1402,7 +1504,7 @@ pub mod enabled {
             let statement = super::prepare_statement(
                 super::SqliteOperation::Select,
                 &connection,
-                b"SELECT ?1, ?2, ?3, ?4, ?5",
+                &super::SqlText::new(b"SELECT ?1, ?2, ?3, ?4, ?5"),
             )
             .expect("prepare statement");
 
@@ -1420,21 +1522,16 @@ pub mod enabled {
                 super::ffi::SQLITE_ROW
             );
             // SAFETY: `sqlite3_step` returned `SQLITE_ROW` on this live statement.
-            let row = unsafe { super::row_to_value(statement.stmt, super::EolConversion::Enabled) };
-            let cols = super::list_to_vec(&row).expect("row list");
-            assert_eq!(cols.len(), 5);
-            assert!(cols[0].is_nil());
-            assert_eq!(cols[1].as_int(), Some(42));
-            assert_eq!(cols[2].as_float(), Some(3.5));
+            let super::ResultRow(columns) = unsafe { super::ResultRow::read(statement.stmt) };
             assert_eq!(
-                cols[3].as_lisp_string().map(|s| s.as_bytes()),
-                Some(b"hello".as_slice())
-            );
-            assert_eq!(
-                cols[4]
-                    .as_lisp_string()
-                    .map(|s| (s.is_multibyte(), s.as_bytes())),
-                Some((false, [0x00, 0xFF, 0x10].as_slice()))
+                columns,
+                [
+                    super::ColumnValue::Null,
+                    super::ColumnValue::Integer(42),
+                    super::ColumnValue::Real(3.5),
+                    super::ColumnValue::Text(b"hello".to_vec()),
+                    super::ColumnValue::Blob(vec![0x00, 0xFF, 0x10]),
+                ]
             );
 
             // Re-binding through the same typed owner resets and binds new values.
@@ -1452,21 +1549,16 @@ pub mod enabled {
                 super::ffi::SQLITE_ROW
             );
             // SAFETY: `sqlite3_step` returned `SQLITE_ROW` on this live statement.
-            let row = unsafe { super::row_to_value(statement.stmt, super::EolConversion::Enabled) };
-            let cols = super::list_to_vec(&row).expect("second row list");
-            assert_eq!(cols.len(), 5);
-            assert_eq!(cols[0].as_int(), Some(-7));
-            assert!(cols[1].is_nil());
-            assert_eq!(cols[2].as_float(), Some(-1.25));
+            let super::ResultRow(columns) = unsafe { super::ResultRow::read(statement.stmt) };
             assert_eq!(
-                cols[3].as_lisp_string().map(|s| s.as_bytes()),
-                Some(b"again".as_slice())
-            );
-            assert_eq!(
-                cols[4]
-                    .as_lisp_string()
-                    .map(|s| (s.is_multibyte(), s.as_bytes())),
-                Some((false, [0xAB, 0xCD].as_slice()))
+                columns,
+                [
+                    super::ColumnValue::Integer(-7),
+                    super::ColumnValue::Null,
+                    super::ColumnValue::Real(-1.25),
+                    super::ColumnValue::Text(b"again".to_vec()),
+                    super::ColumnValue::Blob(vec![0xAB, 0xCD]),
+                ]
             );
         }
     }

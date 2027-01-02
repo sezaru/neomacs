@@ -40,7 +40,7 @@ fn display_item_stretch_uses_typed_lengths() {
     let item = DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::Inherit,
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(32.0)),
             height: Some(DisplayLength::Pixels(14.0)),
             ascent: Some(DisplayLength::Pixels(10.0)),
@@ -49,7 +49,7 @@ fn display_item_stretch_uses_typed_lengths() {
 
     assert_eq!(
         item.kind,
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(32.0)),
             height: Some(DisplayLength::Pixels(14.0)),
             ascent: Some(DisplayLength::Pixels(10.0)),
@@ -64,7 +64,7 @@ fn display_item_inline_media_slots_are_source_neutral() {
     let image = DisplayItem::new(
         span.clone(),
         RenderFaceRef::Inherit,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::image(DisplayImageItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::image(DisplayImageItem {
             image_id: 42,
             source_rect: neomacs_display_protocol::ImageSourceRect::FULL,
             width: 64.0,
@@ -74,12 +74,14 @@ fn display_item_inline_media_slots_are_source_neutral() {
             vertical_margin: 0.0,
             opaque_background: None,
             presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
+            shown: None,
         })),
     );
     let video = DisplayItem::new(
         span.clone(),
         RenderFaceRef::Inherit,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::video(DisplayVideoItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::video(DisplayVideoItem {
+            fit_window: false,
             video_id: VideoId::new(43),
             width: 80.0,
             height: 45.0,
@@ -89,7 +91,7 @@ fn display_item_inline_media_slots_are_source_neutral() {
     let xwidget = DisplayItem::new(
         span,
         RenderFaceRef::Inherit,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::xwidget(DisplayXwidgetItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::xwidget(DisplayXwidgetItem {
             xwidget_id: neomacs_display_protocol::XwidgetId::new(44),
             webview_id: neomacs_display_protocol::WebViewId::new(440),
             width: 96.0,
@@ -99,7 +101,7 @@ fn display_item_inline_media_slots_are_source_neutral() {
 
     assert_eq!(
         image.kind,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::image(DisplayImageItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::image(DisplayImageItem {
             image_id: 42,
             source_rect: neomacs_display_protocol::ImageSourceRect::FULL,
             width: 64.0,
@@ -109,11 +111,13 @@ fn display_item_inline_media_slots_are_source_neutral() {
             vertical_margin: 0.0,
             opaque_background: None,
             presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
+            shown: None,
         }))
     );
     assert_eq!(
         video.kind,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::video(DisplayVideoItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::video(DisplayVideoItem {
+            fit_window: false,
             video_id: VideoId::new(43),
             width: 80.0,
             height: 45.0,
@@ -122,7 +126,7 @@ fn display_item_inline_media_slots_are_source_neutral() {
     );
     assert_eq!(
         xwidget.kind,
-        DisplayItemKind::MediaReplacement(DisplayMediaReplacement::xwidget(DisplayXwidgetItem {
+        DisplayItemKind::media_replacement(DisplayMediaReplacement::xwidget(DisplayXwidgetItem {
             xwidget_id: neomacs_display_protocol::XwidgetId::new(44),
             webview_id: neomacs_display_protocol::WebViewId::new(440),
             width: 96.0,
@@ -304,7 +308,7 @@ fn replacement_source_keeps_non_text_kinds_with_covered_span() {
     let stretch = DisplayItem::new(
         SourceSpan::synthetic(9, 0, 1),
         RenderFaceRef::FaceId(FaceId::new(4)),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(24.0)),
             height: None,
             ascent: None,
@@ -338,11 +342,11 @@ fn cropping_an_xwidgets_advance_keeps_its_content_extent() {
         other => panic!("still an xwidget, got {other:?}"),
     };
     assert_eq!(xwidget.width, 600.0);
-    assert_eq!(content(xwidget).width_px(), 600.0);
-    assert_eq!(content(xwidget).height_px(), 40.0);
+    assert_eq!(content(xwidget.clone()).width_px(), 600.0);
+    assert_eq!(content(xwidget.clone()).height_px(), 40.0);
 
     let cropped = xwidget
-        .into_xwidget()
+        .clone().into_xwidget()
         .expect("typed xwidget replacement")
         .apply_overflow(
             crate::display_source_overflow::DisplayXwidgetOverflowAction::CropAdvanceToVisibleWidth {
@@ -397,9 +401,10 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
         vertical_margin: 0.0,
         opaque_background: None,
         presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
+        shown: None,
     });
     let source_rect = |media: DisplayMediaReplacement| match media.kind {
-        DisplayMediaReplacementKind::Image { source_rect, .. } => source_rect,
+        DisplayMediaReplacementKind::Image(img) => img.source_rect,
         other => panic!("still an image, got {other:?}"),
     };
 
@@ -408,6 +413,7 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
             .expect("positive finite advance")
     };
     let cropped = image
+        .clone()
         .into_image()
         .expect("typed image replacement")
         .crop_to_visible_width(crop(720.0))
@@ -435,6 +441,7 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
         vertical_margin: 0.0,
         opaque_background: None,
         presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
+        shown: None,
     });
     assert_eq!(margined.width, 320.0);
     let cropped_margined = margined
@@ -454,6 +461,7 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
     // Cropping cannot widen, and it cannot leave nothing to sample.
     assert!(
         image
+            .clone()
             .into_image()
             .unwrap()
             .crop_to_visible_width(crop(900.0))
@@ -465,6 +473,7 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
     // crop that cannot be applied at all.
     assert!(
         image
+            .clone()
             .into_image()
             .unwrap()
             .crop_to_visible_width(crop(0.01))
@@ -481,6 +490,7 @@ fn cropping_an_image_crops_its_advance_and_its_source_slice_together() {
     );
     assert!(
         DisplayMediaReplacement::video(DisplayVideoItem {
+            fit_window: false,
             video_id: VideoId::new(7),
             width: 300.0,
             height: 100.0,
@@ -502,5 +512,24 @@ fn captured_pointer_range_has_only_protocol_identity_storage() {
             <= std::mem::size_of::<
                 neomacs_display_protocol::glyph_matrix::GlyphPointerSourceIdentity,
             >()
+    );
+}
+
+#[test]
+fn display_item_variants_keep_cold_payloads_boxed() {
+    assert!(
+        std::mem::size_of::<Option<DisplayPointerAppearance>>() <= 8,
+        "Option<DisplayPointerAppearance> should stay pointer-sized, got {}",
+        std::mem::size_of::<Option<DisplayPointerAppearance>>()
+    );
+    assert!(
+        std::mem::size_of::<DisplayItemKind>() <= 40,
+        "DisplayItemKind should stay compact, got {}",
+        std::mem::size_of::<DisplayItemKind>()
+    );
+    assert!(
+        std::mem::size_of::<DisplayItem>() <= 168,
+        "DisplayItem should stay compact, got {}",
+        std::mem::size_of::<DisplayItem>()
     );
 }

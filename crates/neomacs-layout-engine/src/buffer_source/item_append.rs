@@ -81,7 +81,7 @@ pub(crate) struct BufferSourceRowAppendContext<'source, 'surface, B: LayoutBuffe
     buffer_id: BufferId,
     append_surface: &'surface DisplayRowAppendSurface,
     active_face: &'source DisplayRowActiveFaceState,
-    resolved_item_face: Option<BufferSourceResolvedItemFace>,
+    resolved_item_face: Option<Box<BufferSourceResolvedItemFace>>,
     glyph_y_offset: f32,
     fallback_metrics: DisplayRowFallbackMetrics,
     face_attempt: FrameFaceAttempt,
@@ -172,7 +172,7 @@ impl<'source, 'surface, B: LayoutBufferView + ?Sized>
     }
 
     pub(crate) fn with_resolved_item_face(mut self, face_id: FaceId, face: ResolvedFace) -> Self {
-        self.resolved_item_face = Some(BufferSourceResolvedItemFace::new(face_id, face));
+        self.resolved_item_face = Some(Box::new(BufferSourceResolvedItemFace::new(face_id, face)));
         self
     }
 
@@ -209,7 +209,7 @@ impl<'source, 'surface, B: LayoutBufferView + ?Sized>
         let RenderFaceRef::FaceId(item_face_id) = item.face else {
             return BufferSourceItemFace::Active(self.active_face);
         };
-        if let Some(face) = &self.resolved_item_face
+        if let Some(face) = self.resolved_item_face.as_deref()
             && face.face_id == item_face_id
         {
             return BufferSourceItemFace::Resolved(face);
@@ -474,6 +474,38 @@ impl<'source, 'surface, B: LayoutBufferView + ?Sized>
             position,
             kind,
             &mut render_policy,
+        )
+    }
+
+    /// Borrowed fast path for a plain terminal printable-ASCII `TextRun`:
+    /// avoids moving `item` or cloning its run text into a `String` on the
+    /// common TTY whole-run path.
+    pub(crate) fn try_append_direct_terminal_ascii_text_run<
+        FS: crate::neovm_bridge::FaceServices,
+    >(
+        &self,
+        geometry: &DisplayRowGeometryState,
+        state: &mut TextRowSourceRenderState<'_, FS>,
+        item: &DisplayItem,
+        position: DisplayRowPosition,
+        fallback_kind: DisplayRowAppendKind,
+        render_policy: &DisplaySourceAppendRenderPolicy,
+    ) -> Option<Option<DisplayRowAppendProgress>> {
+        let frame = self.active_face_context(geometry).active_face_frame();
+        let item_face = self.source_item_face(item);
+        let mut face_ids = self.face_attempt.clone();
+        SingleDisplayItemAppendContext::for_source_walk(
+            item_face.resolved_face(),
+            item_face.face_id(),
+            frame,
+        )
+        .try_render_direct_terminal_ascii_ref(
+            state,
+            &mut face_ids,
+            item,
+            position,
+            fallback_kind,
+            render_policy,
         )
     }
 

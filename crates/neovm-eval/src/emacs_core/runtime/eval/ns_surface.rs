@@ -45,9 +45,13 @@ pub(crate) fn register_ns_c_level_defvars(obarray: &mut Obarray) {
     }
     // `nsterm.m:11645` DEFVAR_LISP, `ns_antialias_text = Qt`.
     obarray.define_special_variable("ns-antialias-text", Value::T);
+    // `nsterm.m:11649` DEFVAR_LISP, `ns_use_thin_smoothing = Qnil`.
+    obarray.define_special_variable("ns-use-thin-smoothing", Value::NIL);
     // `nsterm.m:11653` / `11657` DEFVAR_LISP, both `Qnil`.
     obarray.define_special_variable("ns-confirm-quit", Value::NIL);
     obarray.define_special_variable("ns-auto-hide-menu-bar", Value::NIL);
+    // `nsterm.m:11688` DEFVAR_LISP, `ns_mwheel_line_height = Qnil`.
+    obarray.define_special_variable("ns-mwheel-line-height", Value::NIL);
     // `nsterm.m:11732` DEFVAR_LISP, `make_float (1.0)` -- a float, like the
     // X11 twin `x-scroll-event-delta-factor` (xterm.c:32834).
     obarray.define_special_variable("ns-scroll-event-delta-factor", Value::make_float(1.0));

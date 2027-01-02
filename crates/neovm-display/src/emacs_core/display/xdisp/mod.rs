@@ -62,6 +62,7 @@ mod measure_fontification;
 mod text_measurement;
 use measure_fontification::{AnchoredPositions, MeasureFontification, StopVisit};
 use neovm_eval::emacs_core::eval::VariableView;
+use neovm_eval::emacs_core::eval::data::image_map::{ImagePixel, PosnImage, find_hot_spot};
 use text_measurement::TextMeasurement;
 mod fontification_boundary;
 #[cfg(any(test, feature = "test-support"))]
@@ -122,7 +123,6 @@ use neovm_eval::emacs_core::eval::data::xdisp_column_spec::note_column_spec_cons
 pub use neovm_eval::emacs_core::eval::data::xdisp_column_spec::{
     column_spec_consumed, reset_column_spec_consumed,
 };
-use neovm_eval::emacs_core::eval::mouse_image;
 use neovm_eval::emacs_core::eval::redisplay_hooks::{
     BufferContext, NamedHookCall, named_hook_value, safe_named_hook, window_buffer_id_in_state,
 };
@@ -9443,20 +9443,24 @@ pub fn builtin_move_point_visually(
     Ok(Value::fixnum(target_char))
 }
 
-/// (lookup-image-map MAP X Y) -> symbol or nil
-///
-/// The element `(AREA ID PLIST)` of an image map that holds a point.
+/// `(lookup-image-map MAP X Y)`: the entry `(AREA ID PLIST)` of MAP that the
+/// pixel X, Y is in (GNU `Flookup_image_map`, `src/xdisp.c`).
 #[doc(hidden)]
 pub fn builtin_lookup_image_map(args: &[Value]) -> EvalResult {
     expect_args("lookup-image-map", &args, 3)?;
-    if !args[0].is_nil() {
-        expect_fixnum_arg("fixnump", &args[1])?;
-        expect_fixnum_arg("fixnump", &args[2])?;
-    }
-    let (Some(x), Some(y)) = (args[1].as_fixnum(), args[2].as_fixnum()) else {
+    if args[0].is_nil() {
         return Ok(Value::NIL);
+    }
+    let coordinate = |value: Value| {
+        value.as_fixnum().ok_or_else(|| {
+            signal(
+                LispCondition::WrongTypeArgument,
+                vec![Value::symbol("fixnump"), value],
+            )
+        })
     };
-    Ok(mouse_image::find_hot_spot(args[0], x, y))
+    let (x, y) = (coordinate(args[1])?, coordinate(args[2])?);
+    Ok(find_hot_spot(args[0], ImagePixel::new(x, y)).unwrap_or(Value::NIL))
 }
 
 /// `(current-bidi-paragraph-direction &optional BUFFER)`
@@ -10658,7 +10662,7 @@ impl DisplayVectorRewalk {
         let buffer = eval.edit.buffers.get(buffer_id)?;
         let byte = buffer.lisp_pos_to_emacs_byte_pos(pos);
         let ch = buffer.char_after_emacs_byte_pos(byte)?;
-        let after_newline = buffer.char_before_emacs_byte_pos(byte) == Some('\n');
+        let after_newline = buffer.is_after_newline(byte);
         let vars = eval.variables();
         let table = neovm_value::chartab::DisplayTable::select(
             Some(eval.frame_manager().window_display_table(window_id)),
@@ -10675,11 +10679,12 @@ impl DisplayVectorRewalk {
         let glyphless = vars
             .value_in_buffer_by_name(Some(buffer), "glyphless-char-display")
             .is_some_and(|table| glyphless_method_p(table, ch, graphical));
-        let displayed_by_vector = match table.and_then(|table| table.char_vector(ch as i64)) {
+        let displayed_by_vector = match table.and_then(|table| table.char_vector(ch.code().into()))
+        {
             Some(entry) => entry
                 .as_vector_data()
                 .is_some_and(|glyphs| !glyphs.is_empty()),
-            None => !glyphless && ((ch < ' ' && ch != '\t' && ch != '\n') || ch == '\u{7f}'),
+            None => !glyphless && matches!(ch.code(), 0..=0x1f | 0x7f) && ch != '\t' && ch != '\n',
         };
         if !displayed_by_vector {
             return None;
@@ -10826,7 +10831,7 @@ impl PreviousPoint {
 /// glyphless method in TABLE: the table needs an extra slot, a (GUI . TTY)
 /// entry is split by frame kind, and only a known method or a string
 /// counts (`acronym' only as a string); anything else falls back to nil.
-fn glyphless_method_p(table: Value, ch: char, graphical: bool) -> bool {
+fn glyphless_method_p(table: Value, ch: EmacsChar, graphical: bool) -> bool {
     if !table.is_char_table()
         || table
             .as_char_table_obj()
@@ -10834,7 +10839,7 @@ fn glyphless_method_p(table: Value, ch: char, graphical: bool) -> bool {
     {
         return false;
     }
-    let Ok(mut method) = neovm_value::chartab::ct_lookup(&table, ch as i64) else {
+    let Ok(mut method) = neovm_value::chartab::ct_lookup(&table, ch.code().into()) else {
         return false;
     };
     if method.is_cons() {
@@ -11034,9 +11039,8 @@ fn live_position_visibility_with_snapshot(
     let start = *window_start;
     let beg = buffer.point_min_lisp_char_pos();
     let end = buffer.point_max_lisp_char_pos();
-    let ends_with_newline = beg < end
-        && buffer.char_before_emacs_byte_pos(buffer.accessible_emacs_byte_region().end())
-            == Some('\n');
+    let ends_with_newline =
+        beg < end && buffer.is_after_newline(buffer.accessible_emacs_byte_region().end());
     let graphical = frame.effective_window_system().is_some();
     let default_ascent = frame.font_cell_ascent().round() as i64;
     let window_hscroll = *hscroll as i64;
@@ -11370,6 +11374,7 @@ struct ExactVisibleMetrics {
     row: i64,
     col: i64,
     posn_string: Value,
+    image: PosnImage,
 }
 
 impl ExactVisibleMetrics {
@@ -11391,6 +11396,7 @@ impl ExactVisibleMetrics {
             row: posn.row,
             col: posn.col,
             posn_string: eval.window_posn_string(posn).unwrap_or(Value::NIL),
+            image: eval.window_posn_image(posn),
         }
     }
 
@@ -11409,21 +11415,7 @@ fn with_tty_posn_extent(
     window: WindowId,
     point: &crate::window::DisplayPointSnapshot,
 ) -> ExactVisibleMetrics {
-    if terminal && {
-        #[cfg(any(test, feature = "redisplay-test-policy"))]
-        {
-            frame.map_or_else(
-                crate::window::posn_object_extent_mode,
-                crate::window::Frame::posn_object_extent_mode,
-            )
-        }
-        #[cfg(not(any(test, feature = "redisplay-test-policy")))]
-        {
-            crate::window::posn_object_extent_mode()
-        }
-    }
-    .enabled()
-    {
+    if terminal {
         metrics.object_extent = Some(frame.map_or(
             neomacs_display_protocol::posn_object_extent::PosnObjectExtent::Undrawn,
             |frame| frame.retained_tty_posn_extent(window, point.row, point.col),
@@ -11448,6 +11440,7 @@ fn exact_metrics_from_point(
         row: point.row(),
         col: point.column(),
         posn_string: Value::NIL,
+        image: PosnImage::default(),
     }
 }
 
@@ -11468,6 +11461,7 @@ fn exact_metrics_from_redisplay_point(
         row: body_row,
         col: point.col,
         posn_string: Value::NIL,
+        image: PosnImage::default(),
     }
 }
 
@@ -11546,6 +11540,7 @@ fn approximate_point_at_coords(
                             row: query_row,
                             col: query_col,
                             posn_string: Value::NIL,
+                            image: PosnImage::default(),
                         },
                         ApproxMatrixPosition {
                             row: query_row,
@@ -11583,6 +11578,7 @@ fn approximate_point_at_coords(
                     row: query_row,
                     col: query_col,
                     posn_string: Value::NIL,
+                    image: PosnImage::default(),
                 },
                 ApproxMatrixPosition {
                     row: query_row,
@@ -11623,6 +11619,7 @@ fn approximate_point_at_coords(
             row: matrix_position.row,
             col: query_col,
             posn_string: Value::NIL,
+            image: PosnImage::default(),
         },
         matrix_position,
     ))
@@ -11904,13 +11901,13 @@ fn make_text_area_position(window_id: WindowId, metrics: ExactVisibleMetrics) ->
     let (object_width, object_height) = metrics.object_dimensions();
     Value::list(vec![
         Value::make_window(window_id.0),
-        Value::fixnum(metrics.point.as_i64()),
+        metrics.image.area_or(Value::fixnum(metrics.point.as_i64())),
         Value::cons(Value::fixnum(metrics.x), Value::fixnum(metrics.y)),
         Value::fixnum(0),
         metrics.posn_string,
         Value::fixnum(metrics.point.as_i64()),
         Value::cons(Value::fixnum(metrics.col), Value::fixnum(metrics.row)),
-        Value::NIL,
+        metrics.image.object(),
         Value::cons(Value::fixnum(metrics.dx), Value::fixnum(metrics.dy)),
         Value::cons(Value::fixnum(object_width), Value::fixnum(object_height)),
     ])
@@ -13018,8 +13015,14 @@ fn compute_live_window_geometry_scope(
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PresentedFrameCoordinate {
+    /// Inside the presented content extent.
     Content(neomacs_display_protocol::PresentedFramePoint),
+    /// Inside the live frame's drawable surface, but outside an older
+    /// presented content extent (unpainted resize-expose strip).
     Expose,
+    /// Outside the live frame's own bounds: GNU `window_from_coordinates`
+    /// returns nil and `make_lispy_position` answers `(frame nil (x . y) 0)`.
+    OutsideFrame,
 }
 
 fn protocol_geometry_query_error(
@@ -13066,6 +13069,9 @@ fn map_live_frame_coordinate_to_presentation(
     let SurfaceState::Drawable(surface) = surface else {
         return Ok(PresentedFrameCoordinate::Expose);
     };
+    if x >= i64::from(frame.width) || y >= i64::from(frame.height) {
+        return Ok(PresentedFrameCoordinate::OutsideFrame);
+    }
     let content = PresentationExtent::new(
         neomacs_display_protocol::PresentationId::new(publication.presentation().get()),
         content_size,
@@ -13272,33 +13278,6 @@ impl TextAreaClick {
     }
 }
 
-/// The image that a position in the text area shows.
-fn clicked_image(
-    eval: &neovm_eval::emacs_core::eval::Context,
-    window: WindowId,
-    metrics: &ExactVisibleMetrics,
-) -> Option<mouse_image::ClickedImage> {
-    let (width, height) = metrics.object_dimensions();
-    let place = mouse_image::GlyphPlace {
-        dx: metrics.dx,
-        dy: metrics.dy,
-        width,
-        height,
-    };
-    let owner = if metrics.posn_string.is_cons() {
-        mouse_image::ImageOwner::String {
-            string: metrics.posn_string.cons_car(),
-            index: metrics.posn_string.cons_cdr().as_fixnum()?,
-        }
-    } else {
-        mouse_image::ImageOwner::Buffer {
-            window,
-            position: metrics.point.as_i64(),
-        }
-    };
-    eval.clicked_image(owner, place)
-}
-
 /// Build the posn `make_lispy_position` returns for a window part that is not
 /// the text area but still carries a buffer position -- the fringes, the
 /// margins, the vertical border, the scroll bars and the dividers.
@@ -13324,16 +13303,23 @@ fn make_window_part_position(
         crate::window::WindowPart::LeftFringe | crate::window::WindowPart::RightFringe => 0,
         _ => metrics.col,
     };
+    // Only a margin shows strings (`marginal_area_string`, src/dispnew.c).
+    let string = match part {
+        crate::window::WindowPart::LeftMargin | crate::window::WindowPart::RightMargin => {
+            metrics.posn_string
+        }
+        _ => Value::NIL,
+    };
     let (object_width, object_height) = metrics.object_dimensions();
     Value::list(vec![
         Value::make_window(window_id.0),
-        Value::symbol(area),
+        metrics.image.area_or(Value::symbol(area)),
         Value::cons(Value::fixnum(metrics.x), Value::fixnum(metrics.y)),
         Value::fixnum(0),
-        Value::NIL,
+        string,
         Value::fixnum(metrics.point.as_i64()),
         Value::cons(Value::fixnum(col), Value::fixnum(metrics.row)),
-        Value::NIL,
+        metrics.image.object(),
         Value::cons(Value::fixnum(metrics.dx), Value::fixnum(metrics.dy)),
         Value::cons(Value::fixnum(object_width), Value::fixnum(object_height)),
     ])
@@ -13354,13 +13340,14 @@ fn make_chrome_line_position(
     window_y: i64,
     hit: crate::window::ChromeLineHit<'_>,
 ) -> Value {
+    let image = eval.chrome_line_image(&hit);
     Value::list(vec![
         Value::make_window(window_id.0),
-        Value::symbol(
+        image.area_or(Value::symbol(
             line.part()
                 .area_symbol()
                 .expect("a chrome line always names an area"),
-        ),
+        )),
         Value::cons(Value::fixnum(window_x), Value::fixnum(window_y)),
         Value::fixnum(0),
         hit.string
@@ -13368,7 +13355,7 @@ fn make_chrome_line_position(
             .unwrap_or(Value::NIL),
         Value::NIL,
         Value::cons(Value::fixnum(hit.col), Value::fixnum(hit.row)),
-        Value::NIL,
+        image.object(),
         Value::cons(Value::fixnum(hit.dx), Value::fixnum(hit.dy)),
         Value::cons(Value::fixnum(hit.width), Value::fixnum(hit.height)),
     ])
@@ -13453,6 +13440,9 @@ fn posn_at_x_y_impl(
             {
                 PresentedFrameCoordinate::Content(point) => point,
                 PresentedFrameCoordinate::Expose => return Ok(Value::NIL),
+                PresentedFrameCoordinate::OutsideFrame => {
+                    return Ok(make_frame_position(frame, x, y));
+                }
             };
             (point.x().round() as i64, point.y().round() as i64)
         };
@@ -13503,10 +13493,7 @@ fn posn_at_x_y_impl(
                 }) {
                     let metrics =
                         ExactVisibleMetrics::of_window_posn(eval, &posn, (report_x, report_y));
-                    let string = metrics.posn_string.is_cons().then_some(metrics.posn_string);
-                    let image = eval.image_of_posn(hit.window, part, &posn, string);
-                    let position = make_window_part_position(hit.window, part, metrics);
-                    return Ok(image.map_or(position, |image| image.object_of(position)));
+                    return Ok(make_window_part_position(hit.window, part, metrics));
                 }
                 let query = crate::window::geometry::WindowCoordinateQuery::in_text_body(
                     publication.presentation(),
@@ -13537,14 +13524,7 @@ fn posn_at_x_y_impl(
                                 point.buffer_pos(),
                             );
                         }
-                        let image = (part == crate::window::WindowPart::Text)
-                            .then(|| clicked_image(eval, hit.window, &metrics))
-                            .flatten();
-                        let position = make_window_part_position(hit.window, part, metrics);
-                        Ok(match image {
-                            Some(image) => image.object_of(position),
-                            None => position,
-                        })
+                        Ok(make_window_part_position(hit.window, part, metrics))
                     }
                     Err(crate::window::geometry::GeometryQueryError::CoordinateNotVisible {
                         ..
@@ -13668,7 +13648,6 @@ fn posn_at_x_y_impl(
                         ExactVisibleMetrics::of_window_posn(eval, &posn, (report_x, report_y));
                     if part == crate::window::WindowPart::Text
                         && frame.effective_window_system().is_none()
-                        && frame.posn_object_extent_mode().enabled()
                     {
                         let (row, column) = posn.matrix_entry;
                         metrics.object_extent =
@@ -13697,7 +13676,6 @@ fn posn_at_x_y_impl(
                     }
                     if part == crate::window::WindowPart::Text
                         && frame.effective_window_system().is_none()
-                        && frame.posn_object_extent_mode().enabled()
                     {
                         let first_visible_x = frame.find_window(hit.window).map_or(0, |window| {
                             let at_eob = window
@@ -13723,15 +13701,7 @@ fn posn_at_x_y_impl(
                         metrics.object_extent =
                             Some(frame.retained_tty_posn_extent(hit.window, point.row, point.col));
                     }
-                    let image = (part == crate::window::WindowPart::Text
-                        && frame.effective_window_system().is_some())
-                    .then(|| clicked_image(eval, hit.window, &metrics))
-                    .flatten();
-                    let position = make_window_part_position(hit.window, part, metrics);
-                    return Ok(match image {
-                        Some(image) => image.object_of(position),
-                        None => position,
-                    });
+                    return Ok(make_window_part_position(hit.window, part, metrics));
                 }
                 return Ok(Value::NIL);
             }
@@ -13783,7 +13753,6 @@ fn posn_at_x_y_impl(
             if let Some(frame) = frames.get(fid)
                 && part == crate::window::WindowPart::Text
                 && frame.effective_window_system().is_none()
-                && frame.posn_object_extent_mode().enabled()
             {
                 metrics.object_extent =
                     Some(frame.retained_tty_posn_extent(hit.window, matrix_row, matrix_column));

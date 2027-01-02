@@ -371,6 +371,34 @@ impl TtyGrid {
         }
     }
 
+    /// Copy a contiguous overlay span (`cells`) into `(row, col..col + len)`,
+    /// neutralizing any root wide-character pairs straddling the left or right
+    /// edges of the span BEFORE writing the overlay cells. Doing boundary
+    /// neutralization up front prevents stale destination padding inside the
+    /// span from clobbering the overlay's own newly written wide glyphs.
+    pub(super) fn write_overlay_span(&mut self, row: usize, col: usize, cells: &[TtyCell]) {
+        if row >= self.height || col >= self.width || cells.is_empty() {
+            return;
+        }
+        let len = cells.len().min(self.width - col);
+        if len == 0 {
+            return;
+        }
+        if let Some(written) = self.row_written.get_mut(row) {
+            *written = true;
+        }
+        self.neutralize_overwrite(row, col);
+        if len > 1 {
+            self.neutralize_overwrite(row, col + len - 1);
+        }
+        let row_start = row * self.width + col;
+        for (offset, cell) in cells[..len].iter().enumerate() {
+            let mut copied = cell.clone();
+            copied.set_materialization(CellMaterialization::Written);
+            self.cells[row_start + offset] = copied;
+        }
+    }
+
     /// GNU's neutralize_wide_char (dispnew.c): overwriting one half of a
     /// wide base+padding pair must space-fill the surviving half, or the
     /// terminal blanks it while the model keeps it — a divergence no later
@@ -509,9 +537,12 @@ pub struct TtyRif {
     pending_physical_clear: PendingPhysicalClear,
     /// P3.5 stage-B knobs and what they remember between frames.
     damage: damage::DamageState,
-    /// Layered transient overlays (tooltips, popup menus) composited over the
-    /// base frame matrix before the single terminal writer runs.
+    /// Layered overlays (`ChildFrame < Tooltip < Menu`) composited over the
+    /// root frame matrix before the single terminal writer runs.
     overlays: layers::TtyOverlayStack,
+    /// Reused scratch grid for rasterizing [`layers::TtyOverlayLayer::ChildFrame`]
+    /// planes without allocating a terminal-sized grid on every redisplay.
+    child_scratch: Option<TtyGrid>,
 }
 
 /// Physical terminal obligation owned by one RIF and observed by its output
@@ -965,6 +996,7 @@ impl TtyRif {
             pending_physical_clear: PendingPhysicalClear::None,
             damage: damage::DamageState::from_knobs(),
             overlays: layers::TtyOverlayStack::default(),
+            child_scratch: None,
         }
     }
 
@@ -1002,6 +1034,7 @@ impl TtyRif {
         self.current = TtyGrid::new(width, height);
         self.desired = TtyGrid::new(width, height);
         self.overlays.clear_base();
+        self.child_scratch = None;
         self.force_full_render = true;
         self.damage.forget_terminal();
         self.damage.forget_painters();
@@ -1120,25 +1153,99 @@ impl TtyRif {
         self.cursor = TerminalCursorState::Hidden;
 
         self.rasterize_state_at(root, 0, 0, false);
-        self.composite_child_frames(&children);
+        self.install_child_frame_overlays(&children);
         self.overlays
-            .sync_after_base_rasterize(&mut self.desired, &mut self.cursor);
+            .sync_after_root_rasterize(&mut self.desired, &mut self.cursor);
 
         if diagnostic_knobs::dump_tty_glyphs_enabled() {
             self.dump_tty_glyphs_to_log();
         }
     }
 
-    /// Composite the [`TtyOverlayLayer::ChildFrame`] layer in bottom-to-top
-    /// z-order over the rasterized root frame.
-    pub(super) fn composite_child_frames(&mut self, children: &[&FrameDisplayState]) {
-        for child in children {
-            let outer = child.frame_placement.outer_in_parent();
-            let origin_col = outer.x().round() as i64;
-            let origin_row = outer.y().round() as i64;
-            self.draw_child_border(child, origin_col, origin_row);
-            self.rasterize_state_at(child, origin_col, origin_row, true);
+    /// Rasterize each visible child frame into a [`TtyOverlayLayer::ChildFrame`]
+    /// plane and install them in bottom-to-top z-order on `self.overlays`.
+    pub(super) fn install_child_frame_overlays(&mut self, children: &[&FrameDisplayState]) {
+        if children.is_empty() {
+            self.overlays.clear_child_frames();
+            return;
         }
+        let planes = children
+            .iter()
+            .map(|child| self.rasterize_child_frame_plane(child))
+            .collect();
+        self.overlays.set_child_frames(planes);
+    }
+
+    /// Rasterize a single TTY child frame (plus its optional 1-cell border)
+    /// into a standalone [`layers::TtyOverlayPlane`] clipped to the root grid.
+    fn rasterize_child_frame_plane(
+        &mut self,
+        child: &FrameDisplayState,
+    ) -> layers::TtyOverlayPlane {
+        let outer = child.frame_placement.outer_in_parent();
+        let origin_col = outer.x().round() as i64;
+        let origin_row = outer.y().round() as i64;
+        let grid_width = self.desired.width;
+        let grid_height = self.desired.height;
+        let inner_rows = visible_cell_range(origin_row, child.frame_rows, grid_height);
+        let inner_cols = visible_cell_range(origin_col, child.frame_cols, grid_width);
+        if inner_rows.is_empty() || inner_cols.is_empty() {
+            return layers::TtyOverlayPlane::child_frame(Vec::new(), None);
+        }
+
+        let (min_row, max_row_excl, min_col, max_col_excl) = if child.undecorated {
+            (
+                inner_rows.start,
+                inner_rows.end,
+                inner_cols.start,
+                inner_cols.end,
+            )
+        } else {
+            let frame_rows = usize_to_i64_saturating(child.frame_rows);
+            let frame_cols = usize_to_i64_saturating(child.frame_cols);
+            let top =
+                visible_cell(origin_row.saturating_sub(1), grid_height).unwrap_or(inner_rows.start);
+            let bottom_excl = visible_cell(origin_row.saturating_add(frame_rows), grid_height)
+                .map_or(inner_rows.end, |row| row + 1);
+            let left =
+                visible_cell(origin_col.saturating_sub(1), grid_width).unwrap_or(inner_cols.start);
+            let right_excl = visible_cell(origin_col.saturating_add(frame_cols), grid_width)
+                .map_or(inner_cols.end, |col| col + 1);
+            (top, bottom_excl, left, right_excl)
+        };
+
+        let mut scratch = self
+            .child_scratch
+            .take()
+            .filter(|grid| grid.width == grid_width && grid.height == grid_height)
+            .unwrap_or_else(|| TtyGrid::new(grid_width, grid_height));
+        let blank_cell = TtyCell::default();
+        for row in min_row..max_row_excl {
+            let start = row * grid_width + min_col;
+            let end = row * grid_width + max_col_excl;
+            scratch.cells[start..end].fill(blank_cell.clone());
+        }
+
+        let saved_desired = std::mem::replace(&mut self.desired, scratch);
+        let saved_cursor = std::mem::replace(&mut self.cursor, TerminalCursorState::Hidden);
+        self.draw_child_border(child, origin_col, origin_row);
+        self.rasterize_state_at(child, origin_col, origin_row, true);
+        let child_cursor = child.phys_cursor.as_ref().map(|_| self.cursor);
+        let scratch = std::mem::replace(&mut self.desired, saved_desired);
+        self.cursor = saved_cursor;
+
+        let mut rows = Vec::with_capacity(max_row_excl.saturating_sub(min_row));
+        for row in min_row..max_row_excl {
+            let start = row * grid_width + min_col;
+            let end = row * grid_width + max_col_excl;
+            rows.push(layers::TtyOverlayRow {
+                row,
+                col: min_col,
+                cells: scratch.cells[start..end].to_vec(),
+            });
+        }
+        self.child_scratch = Some(scratch);
+        layers::TtyOverlayPlane::child_frame(rows, child_cursor)
     }
 
     fn rasterize_state_at(
@@ -1195,7 +1302,7 @@ impl TtyRif {
                 let anchor = WindowRowAnchor::new(
                     state,
                     entry,
-                    glyph_row.role,
+                    glyph_row,
                     WindowMatrixRowIndex(row_idx),
                     TerminalGridRow(origin_row),
                 );
@@ -2795,39 +2902,14 @@ impl TtyRif {
             }
 
             if area == GlyphArea::Text {
-                let right_edge = if neovm_core::window::posn_object_extent_mode().enabled() {
+                let right_edge =
                     neomacs_display_protocol::posn_object_extent::tty_text_fill_right_edge(
                         area_layout,
                         !glyph_row.glyphs[GlyphArea::RightMargin.index()].is_empty(),
                         char_width,
                         frame_origin_col,
                         screen_width,
-                    )
-                } else {
-                    if glyph_row.glyphs[GlyphArea::RightMargin.index()].is_empty() {
-                        match area_layout.placement(GlyphArea::Text) {
-                            GlyphAreaPlacement::Structural(geometry) => frame_origin_col
-                                .saturating_add(
-                                    (geometry.bounds().right() / char_width).round() as i64
-                                ),
-                            GlyphAreaPlacement::FollowingPreviousArea => screen_width,
-                        }
-                    } else {
-                        match area_layout.placement(GlyphArea::RightMargin) {
-                            GlyphAreaPlacement::Structural(geometry) => frame_origin_col
-                                .saturating_add((geometry.bounds().x / char_width).round() as i64),
-                            GlyphAreaPlacement::FollowingPreviousArea => frame_origin_col
-                                .saturating_add(
-                                    (area_layout
-                                        .structural_coverage()
-                                        .map(|coverage| coverage.right())
-                                        .unwrap_or(self.desired.width as f32)
-                                        / char_width)
-                                        .round() as i64,
-                                ),
-                        }
-                    }
-                };
+                    );
                 // GNU's terminal branch of `extend_face_to_end_of_line`
                 // materializes the whole remaining text area. Without an
                 // explicit `:extend` face, its attr-filtered face LOOKS
@@ -2948,13 +3030,13 @@ const _: () = {
 /// Vertical placement borrowed from one immutable frame and window entry.
 ///
 /// The rasterizer and painter keys use this single projection. Keeping the
-/// source borrows and role with its result prevents horizontal placement from
+/// source borrows with its result prevents horizontal placement from
 /// accidentally using a different source. Nothing is retained between frames.
 #[derive(Clone, Copy, Debug)]
 struct WindowRowAnchor<'frame> {
     state: &'frame FrameDisplayState,
     entry: &'frame WindowMatrixEntry,
-    role: GlyphRowRole,
+    glyph_row: &'frame GlyphRow,
     row_bounds: Rect,
     grid_row: TerminalGridRow,
 }
@@ -2964,12 +3046,12 @@ impl<'frame> WindowRowAnchor<'frame> {
     fn new(
         state: &'frame FrameDisplayState,
         entry: &'frame WindowMatrixEntry,
-        role: GlyphRowRole,
+        glyph_row: &'frame GlyphRow,
         row: WindowMatrixRowIndex,
         origin: TerminalGridRow,
     ) -> Self {
         let char_h = state.char_height.max(1.0);
-        let row_bounds = entry.row_pixel_bounds(role);
+        let row_bounds = entry.row_pixel_bounds(glyph_row.role);
         let row_base = origin.get() + (row_bounds.y / char_h).round().max(0.0) as i64;
         // VPOS is a matrix index on a terminal. GUI pixel_y/height_px must
         // neither stretch nor skip terminal rows.
@@ -2977,7 +3059,7 @@ impl<'frame> WindowRowAnchor<'frame> {
         Self {
             state,
             entry,
-            role,
+            glyph_row,
             row_bounds,
             grid_row,
         }
@@ -3007,7 +3089,7 @@ impl WindowRowPlacement {
         // offset past left margin columns, chrome rows are not.
         let area_layout = anchor
             .state
-            .glyph_row_area_layout(anchor.entry, anchor.role);
+            .glyph_row_area_layout(anchor.entry, anchor.glyph_row);
         let row_col = TerminalGridColumn(
             origin_col.get() + (anchor.row_bounds.x / char_w).round().max(0.0) as i64,
         );
@@ -3040,35 +3122,10 @@ fn visible_cell_range(start: i64, extent: usize, limit: usize) -> std::ops::Rang
 /// of the actual cells is always verified before a match is trusted, so a
 /// collision can cost time but never correctness.
 fn row_hash(row: &[TtyCell]) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
     let mut h = rustc_hash::FxHasher::default();
     for c in row {
-        h.write_u32(c.ch() as u32);
-        c.attrs().fg.hash(&mut h);
-        c.attrs().bg.hash(&mut h);
-        h.write_u8(
-            (c.attrs().bold as u8)
-                | ((c.attrs().italic as u8) << 1)
-                | ((c.attrs().strikethrough as u8) << 2)
-                | ((c.attrs().inverse as u8) << 3)
-                | ((c.padding() as u8) << 4),
-        );
-        h.write_u8(match c.blank_erase() {
-            BlankErase::DefaultFace => 0,
-            BlankErase::Explicit => 1,
-        });
-        h.write_u8(match c.materialization() {
-            CellMaterialization::Erased => 0,
-            CellMaterialization::Written => 1,
-        });
-        h.write_u8(match c.terminal_advance() {
-            TerminalAdvance::OneColumn => 0,
-            TerminalAdvance::TerminalResolved => 1,
-        });
-        h.write_u8(c.attrs().underline);
-        if let Some(e) = c.extenders() {
-            h.write(e.as_bytes());
-        }
+        c.hash_into(&mut h);
     }
     h.finish()
 }

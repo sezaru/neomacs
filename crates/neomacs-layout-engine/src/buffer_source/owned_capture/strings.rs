@@ -322,8 +322,8 @@ pub(super) fn capture_replacement<B: LayoutBufferView>(
     );
     for item in &mut items[begin..] {
         if let DisplayItemKind::SourceMappedText(text) = &mut item.kind {
-            text.measurement_face = Some(measurement_face);
-            text.covers_blank = covers_blank;
+            text.set_measurement_face(Some(measurement_face));
+            text.set_covers_blank(covers_blank);
         }
     }
     Ok(())

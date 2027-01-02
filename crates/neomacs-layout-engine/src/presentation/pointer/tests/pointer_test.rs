@@ -40,7 +40,7 @@ fn pointer_projection_uses_authoritative_row_origin_and_start_column() {
     let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
     state.window_matrices.push(WindowMatrixEntry {
         window_id: DisplayWindowId::new(4),
-        matrix,
+        matrix: matrix.seal(),
         pixel_bounds: Rect::new(10.0, 20.0, 80.0, 16.0),
         text_pixel_bounds: Rect::new(10.0, 20.0, 80.0, 16.0),
         text_clip_bounds: None,
@@ -69,7 +69,7 @@ fn pointer_projection_supports_window_chrome_rows_from_the_same_matrix() {
     let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
     state.window_matrices.push(WindowMatrixEntry {
         window_id: DisplayWindowId::new(4),
-        matrix,
+        matrix: matrix.seal(),
         pixel_bounds: Rect::new(10.0, 20.0, 80.0, 32.0),
         text_pixel_bounds: Rect::new(10.0, 32.0, 80.0, 20.0),
         text_clip_bounds: None,
@@ -97,14 +97,14 @@ fn pointer_projection_preserves_image_primitive_kind_in_window_chrome() {
     row.height_px = 16.0;
     let token = row.intern_pointer_appearance(pointer()).unwrap();
     let image_margins = row
-        .intern_image_margins(ImageMargins::default())
+        .intern_image(ImageMargins::default().into())
         .expect("image-margin token");
     let mut image = Glyph::char(' ', FaceId::new(0), 0).with_pixel_width(16.0);
     image.glyph_type = GlyphType::Image {
         image_id: 7,
         width_cols: 2,
         source_rect: ImageSourceRect::FULL,
-        margins: image_margins,
+        row_image: image_margins,
         opaque_background: ImageOpaqueBackground::default(),
         presentation: neomacs_display_protocol::ImageGlyphPresentation::Texture,
     };
@@ -117,7 +117,7 @@ fn pointer_projection_preserves_image_primitive_kind_in_window_chrome() {
     let mut state = FrameDisplayState::new(10, 1, 8.0, 16.0);
     state.window_matrices.push(WindowMatrixEntry {
         window_id: DisplayWindowId::new(4),
-        matrix,
+        matrix: matrix.seal(),
         pixel_bounds: Rect::new(0.0, 0.0, 80.0, 16.0),
         text_pixel_bounds: Rect::new(0.0, 16.0, 80.0, 0.0),
         text_clip_bounds: None,

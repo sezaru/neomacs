@@ -4,6 +4,8 @@
 ;; shapes, and for every kind of window part.  Each record is
 ;;
 ;;   POSN-GRID CASE X Y POSN
+;;   POSN-GRID CASE at POS VISIBLE POSN
+;;   POSN-GRID CASE column LINE COLUMN MOVED POINT
 ;;
 ;; The same calls run in both editors; the harness compares the records.
 ;; Records go to NEOMACS_COMMIT_RESULT_FILE.
@@ -71,6 +73,153 @@
                        (- (nth 2 outside) left 20)))
         (posn-grid-ask (concat name "-edge") x y left top)))))
 
+(defun posn-grid-margins (name)
+  "Ask all over both margins, on every line and below the text."
+  (let* ((width (frame-char-width))
+         (height (frame-char-height))
+         (inside (window-inside-pixel-edges))
+         (outside (window-pixel-edges))
+         (left (nth 0 outside))
+         (right (nth 2 inside))
+         (room (- (nth 2 outside) right)))
+    (dolist (line '(0 1 2 3 9))
+      (dotimes (step 24)
+        (let ((x (* step (/ width 2)))
+              (y (+ (* line height) 4)))
+          (posn-grid-ask (concat name "-left") x y left (nth 1 inside))
+          (when (< x room)
+            (posn-grid-ask (concat name "-right") x y right
+                           (nth 1 inside))))))))
+
+(defun posn-grid-points (name)
+  "Ask where every position is, and where columns lead from each line."
+  (dotimes (index (point-max))
+    (let ((pos (1+ index)))
+      (posn-grid-emit name 'at pos
+                      (pos-visible-in-window-p pos nil t)
+                      (posn-grid-plain (posn-at-point pos)))))
+  (dolist (line '(0 1 2 3))
+    (dotimes (column 12)
+      (goto-char (point-min))
+      (forward-line line)
+      (posn-grid-emit name 'column line column
+                      (vertical-motion (cons column 0)) (point)))))
+
+(defun posn-grid-boxed (string width)
+  (propertize string 'face `(:box (:line-width (,width . -1)))))
+
+(defun posn-grid-boxes ()
+  "Ask in text and in mode lines whose box has vertical lines."
+  (dolist (width '(3 1))
+    (posn-grid-text (format "box %d" width)
+                    (lambda ()
+                      (insert "ab" (posn-grid-boxed "cd" width) "ef\n"
+                              "a" (posn-grid-boxed "b" width) "c"
+                              (posn-grid-boxed "\td" width) "e\n"
+                              "a" (posn-grid-boxed "b " width) "c"
+                              (posn-grid-boxed "de\n" width)
+                              (make-string 60 ?x)
+                              (posn-grid-boxed (make-string 60 ?y) width)
+                              "z\n"))))
+  (posn-grid-text "box of a mode line" (lambda () (insert "abc\n")))
+  (let ((box (face-attribute 'mode-line :box)))
+    (dolist (format (list "abc" (make-string 200 ?m)
+                          '("ab" mode-line-format-right-align "xyz")
+                          (list "ab" (posn-grid-boxed "cd" 3) "ef")))
+      (dolist (face '(mode-line mode-line-active))
+        (set-face-attribute face nil :box '(:line-width (3 . -1))))
+      (setq mode-line-format format)
+      (force-mode-line-update)
+      (posn-grid-settle)
+      (let* ((edges (window-pixel-edges))
+             (top (nth 3 (window-inside-pixel-edges))))
+        (dotimes (step (/ (- (nth 2 edges) (nth 0 edges)) 3))
+          (let* ((x (* 3 step))
+                 (posn (posn-grid-plain
+                        (posn-at-x-y (+ (nth 0 edges) x) (+ top 4)
+                                     (selected-frame)))))
+            ;; Without the column and row: the row that GNU gives for a mode
+            ;; line depends on what it displayed before.
+            (posn-grid-emit "box of a mode line" x
+                            (append (take 6 posn) (nthcdr 7 posn)))))))
+    (dolist (face '(mode-line mode-line-active))
+      (set-face-attribute face nil :box box))))
+
+(defun posn-grid-image (&rest properties)
+  "An image of 24 by 40 pixels with PROPERTIES."
+  (append (list 'image :type 'pbm
+                :data (concat "P1 24 40 "
+                              (mapconcat #'identity (make-list 960 "1") " "))
+                :scale 1)
+          properties))
+
+(defun posn-grid-images ()
+  "Ask in text, margins and a mode line that show images."
+  (dolist (case `((plain)
+                  (margin :margin 3)
+                  (margins :margin (5 . 2))
+                  (centered :ascent center)
+                  (map :map (((rect . ((0 . 0) . (6 . 9))) corner (help-echo "a"))
+                             ((circle . ((16 . 10) . 4)) disk nil)
+                             ((circle . ((16 . 10) . 5.5)) ring nil)
+                             ((poly . [0 20 23 20 12 39]) triangle nil)
+                             (nonsense other nil)
+                             ((rect . ((8 . 14) . (12 . 18))))))))
+    (let ((image (apply #'posn-grid-image (cdr case))))
+      (posn-grid-text
+       (format "image %s" (car case))
+       (lambda ()
+         (insert "ab" (propertize "X" 'display image) "cd\nef"
+                 (propertize "YZ" 'display (list '(slice 5 8 12 20) image))
+                 "g\n" (propertize "X" 'display image) "\nlast\n")
+         (overlay-put (make-overlay 9 9) 'before-string
+                      (concat "s" (propertize "tt" 'display image) "u"))))))
+  (let ((image (posn-grid-image :map '(((rect . ((0 . 0) . (11 . 9))) corner nil))))
+        (wide (list 'image :type 'pbm :scale 1
+                    :data (concat "P1 300 20 "
+                                  (mapconcat #'identity (make-list 6000 "1") " ")))))
+    (posn-grid-text "image box"
+                    (lambda ()
+                      (insert "a" (posn-grid-boxed
+                                   (propertize "X" 'display image) 3)
+                              "b\n")))
+    (posn-grid-text "image cut"
+                    (lambda ()
+                      (setq truncate-lines t)
+                      ;; The image fits.  GNU also shows a part of a letter or
+                      ;; of a small image that the edge cuts, and Neomacs does
+                      ;; not yet, so nothing small stands at the edge.
+                      (insert (make-string 78 ?a)
+                              (propertize "X" 'display image) "\nab"
+                              (propertize "X" 'display image) "c\n"
+                              ;; The edge cuts this one, which is wider than a
+                              ;; quarter of the line.
+                              (make-string 60 ?a)
+                              (propertize "X" 'display wide) "\nlast\n")
+                      (set-window-hscroll nil 3)))
+    (posn-grid-text
+     "image margin"
+     (lambda ()
+       (set-window-margins nil 8 6)
+       (insert (propertize " " 'display (list '(margin left-margin) image))
+               (propertize " " 'display (list '(margin right-margin) image))
+               "text\nmore\n")))
+    (posn-grid-margins "image margin")
+    (set-window-margins nil 0 0)
+    (posn-grid-text "image mode line" (lambda () (insert "abc\n")))
+    (setq mode-line-format (list "ab" (propertize "X" 'display image) "cd"))
+    (force-mode-line-update)
+    (posn-grid-settle)
+    (let ((top (nth 3 (window-inside-pixel-edges)))
+          (left (nth 0 (window-pixel-edges))))
+      (dolist (y '(2 8 30))
+        (dotimes (step 20)
+          (let ((posn (posn-grid-plain
+                       (posn-at-x-y (+ left (* 3 step)) (+ top y)
+                                    (selected-frame)))))
+            (posn-grid-emit "image mode line" (* 3 step) y
+                            (append (take 6 posn) (nthcdr 7 posn)))))))))
+
 (defun posn-grid-parts (name)
   "Ask along both sides of the first window, above its mode line."
   (posn-grid-settle)
@@ -134,10 +283,73 @@
                           display-line-numbers t)
                     (insert "abcdefghijklmnop\nghi\n\nlast")
                     (set-window-hscroll nil 5)))
+  (dolist (numbers '(nil t))
+    (let ((name (if numbers "hscroll-tab-numbers" "hscroll-tab")))
+      (posn-grid-text name
+                      (lambda ()
+                        (setq truncate-lines t
+                              display-line-numbers numbers)
+                        (insert "a\tbcd\nabcde\tx\n\tq\nabcdefgh\nab")
+                        (set-window-hscroll nil 5)))
+      (posn-grid-points name)))
   (posn-grid-text "margin"
                   (lambda ()
                     (insert "abcdef\nghi\n")
                     (set-window-margins nil 3 2)))
+  (posn-grid-text "margin-strings"
+                  (lambda ()
+                    (insert "abcdef\nghi\nj\nk\n")
+                    (set-window-margins nil 6 5)
+                    (put-text-property 1 2 'display '((margin left-margin) "MM"))
+                    (put-text-property 3 4 'display '((margin right-margin) "RR"))
+                    (put-text-property
+                     9 10 'display
+                     (list '(margin left-margin)
+                           (concat "a" (propertize "bc" 'face 'bold)
+                                   (propertize "X" 'display "in") "d")))
+                    (overlay-put (make-overlay 12 12) 'before-string
+                                 (propertize " " 'display '((margin right-margin) "OV")))))
+  (posn-grid-margins "margin-strings")
+  ;; Redisplay keeps the rows that an edit below them did not touch, and moves
+  ;; those below an edit above them.
+  (goto-char (point-max))
+  (insert "z")
+  (posn-grid-settle)
+  (posn-grid-margins "margin-strings-below")
+  (goto-char 5)
+  (insert "\n")
+  (posn-grid-settle)
+  (posn-grid-margins "margin-strings-above")
+  (posn-grid-text "margin-order"
+                  (lambda ()
+                    (let ((show (lambda (margin string)
+                                  (propertize " " 'display
+                                              (list (list 'margin margin) string)))))
+                      (insert (funcall show 'left-margin "A")
+                              (funcall show 'left-margin "BC")
+                              (funcall show 'right-margin "D")
+                              (funcall show 'right-margin "EF") "at the start\n"
+                              (funcall show 'left-margin "G") "x"
+                              (funcall show 'left-margin "HI") "start and middle\n"
+                              (funcall show 'left-margin "ABCDEF")
+                              (funcall show 'left-margin "GHIJ") "too long\n")
+                      (dolist (priority '(1 2))
+                        (let ((overlay (make-overlay (point) (point) nil t)))
+                          (overlay-put overlay 'priority priority)
+                          (overlay-put overlay 'before-string
+                                       (funcall show 'left-margin
+                                                (number-to-string priority)))))
+                      (insert "overlays\n"))
+                    (set-window-margins nil 8 6)))
+  (posn-grid-margins "margin-order")
+  (setq display-line-numbers t)
+  (posn-grid-settle)
+  (posn-grid-margins "margin-order-numbers")
+  (setq display-line-numbers nil)
+  (set-face-background 'margin "red")
+  (posn-grid-settle)
+  (posn-grid-margins "margin-face")
+  (set-face-background 'margin 'unspecified)
   (posn-grid-text "header"
                   (lambda ()
                     (setq header-line-format "HEAD")
@@ -153,6 +365,8 @@
   ;; a different subject.
   (posn-grid-text "right-to-left"
                   (lambda () (insert (string #x5e9 #x5dc #x5d5 #x5dd) " abc")))
+  (posn-grid-boxes)
+  (posn-grid-images)
   (posn-grid-text "empty" #'ignore)
   (let ((mouse-prefer-closest-glyph t))
     (posn-grid-text "closest"

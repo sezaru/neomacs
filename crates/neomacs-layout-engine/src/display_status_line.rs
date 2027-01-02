@@ -56,6 +56,8 @@ use crate::types::WindowParams;
 use crate::window_layout::{WindowChromeMetrics, WindowLayoutBox};
 #[cfg(test)]
 use neomacs_display_protocol::FrameGlyphBuffer;
+use neomacs_display_protocol::GnuPixelUnit;
+use neomacs_display_protocol::face::BoxLineWidth;
 #[cfg(test)]
 use neomacs_display_protocol::face::BoxType;
 use neomacs_display_protocol::frame_chrome::{
@@ -203,6 +205,20 @@ pub(crate) struct ChromeRowRenderServices<'emit, 'face> {
 }
 
 impl<'emit, 'face> ChromeRowRenderServices<'emit, 'face> {
+    /// The unit of the lines of a box. `None` on a terminal, where a box takes
+    /// no room.
+    fn box_line_unit(&self) -> Option<GnuPixelUnit> {
+        match self.measurement_mode {
+            DisplayRowMeasurementMode::LogicalCells => None,
+            DisplayRowMeasurementMode::ConcreteFont => {
+                Some(GnuPixelUnit::on_host(self.font_metrics.as_ref().map_or(
+                    neomacs_display_protocol::DeviceScale::ONE,
+                    |service| service.device_scale(),
+                )))
+            }
+        }
+    }
+
     /// What the advances of this frame's rows count.
     fn text_geometry_units(&self) -> TextGeometryUnits {
         if self.face_resolver.has_tty_realization() {
@@ -447,7 +463,8 @@ impl<'face> FrameTabBarDisplayRowRequest<'face> {
             plan: ChromeDisplayRowPlan::FrameTabBar {
                 right_edge: ChromeRowRightEdge::base_face(
                     render_request.base_face_id(),
-                    self.metrics.char_width(),
+                    self.base_face,
+                    self.metrics,
                 ),
             },
             display_row_index: self.row_index,
@@ -1006,6 +1023,7 @@ struct ChromeDisplayRowRenderRequest<'face> {
 }
 
 struct ChromeDisplayRowRenderedRequest {
+    box_line_unit: Option<GnuPixelUnit>,
     plan: ChromeDisplayRowPlan,
     display_row_index: u32,
     bounds: Rect,
@@ -1050,25 +1068,36 @@ impl ChromeDisplayRowPlan {
         }
     }
 
-    fn complete(self, measured: &mut MeasuredDisplayRow) {
+    fn complete(self, measured: &mut MeasuredDisplayRow, box_line_unit: Option<GnuPixelUnit>) {
         let right_edge = match self {
             Self::WindowChrome { right_edge, .. } | Self::FrameTabBar { right_edge } => right_edge,
         };
-        measured.fill_trailing_background(right_edge.face_id, right_edge.char_width);
+        measured.fill_trailing_background(
+            right_edge.face_id,
+            right_edge
+                .box_line_width
+                .zip(box_line_unit)
+                .map(|(line_width, unit)| line_width.logical_geometry(unit)),
+            right_edge.metrics,
+        );
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ChromeRowRightEdge {
     face_id: FaceId,
-    char_width: f32,
+    /// The lines of the box of this face, if it has one.
+    box_line_width: Option<BoxLineWidth>,
+    /// The size of a space in this face.
+    metrics: DisplayRowFallbackMetrics,
 }
 
 impl ChromeRowRightEdge {
-    fn base_face(face_id: FaceId, char_width: f32) -> Self {
+    fn base_face(face_id: FaceId, face: &ResolvedFace, metrics: DisplayRowFallbackMetrics) -> Self {
         Self {
             face_id,
-            char_width,
+            box_line_width: (face.box_type > 0).then_some(face.box_line_width),
+            metrics,
         }
     }
 }
@@ -1082,6 +1111,7 @@ impl<'face> ChromeDisplayRowRenderRequest<'face> {
         let rendered =
             render_services.render_lisp_string_source_request(self.render_request, display_host)?;
         Some(ChromeDisplayRowRenderedRequest {
+            box_line_unit: render_services.box_line_unit(),
             plan: self.plan,
             display_row_index: self.display_row_index,
             bounds: self.bounds,
@@ -1103,7 +1133,7 @@ impl ChromeDisplayRowRenderedRequest {
             self.rendered,
             self.plan.bounds_policy(),
         );
-        self.plan.complete(&mut measured);
+        self.plan.complete(&mut measured, self.box_line_unit);
         measured
     }
 }
@@ -1564,7 +1594,8 @@ impl<'face> WindowChromeDisplayRowRequest<'face> {
                 kind: self.kind,
                 right_edge: ChromeRowRightEdge::base_face(
                     render_request.base_face_id(),
-                    self.metrics.char_width(),
+                    self.base_face,
+                    self.metrics,
                 ),
             },
             display_row_index: self.display_row_index.min(u32::MAX as usize) as u32,

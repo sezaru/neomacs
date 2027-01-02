@@ -603,15 +603,38 @@ impl RenderApp {
             return;
         }
         self.ns_settings_revision = self.ns_settings_revision.max(snapshot.revision);
-        if self.ns_settings.antialias_text != snapshot.settings.antialias_text {
+        if self.ns_settings.antialias_text != snapshot.settings.antialias_text
+            || self.ns_settings.use_thin_smoothing != snapshot.settings.use_thin_smoothing
+        {
             self.set_font_raster_options(crate::display_raster::DisplayRasterOptions::AppKit(
-                crate::display_raster::TextAntialias::from_enabled(
+                crate::display_raster::AppKitTextRasterOptions::from_ns_settings(
                     snapshot.settings.antialias_text,
+                    snapshot.settings.use_thin_smoothing,
                 ),
             ));
         }
         self.ns_settings = snapshot.settings;
         self.update_menu_bar_visibility();
+    }
+
+    /// Hand the web views the evaluator's answer about `isearch-mode`
+    /// (`src/nsxwidget.m:246-253`), ignoring a frame older than the newest
+    /// one already adopted. Returns `true` when the policy was adopted.
+    #[cfg(all(target_os = "macos", feature = "webview"))]
+    pub(super) fn adopt_webview_key_policy(
+        &mut self,
+        revision: neomacs_display_protocol::NsSettingsRevision,
+        policy: neomacs_display_protocol::WebViewKeyPolicy,
+    ) -> bool {
+        if revision.is_older_than(self.webview_key_policy_revision) {
+            return false;
+        }
+        self.webview_key_policy_revision = self.webview_key_policy_revision.max(revision);
+        self.webview_key_policy = policy;
+        if let Some(system) = self.webview_system.as_mut() {
+            system.set_key_policy(policy);
+        }
+        true
     }
 
     /// Hide or show the system menu bar as `ns-auto-hide-menu-bar` says. GNU
@@ -695,6 +718,8 @@ impl RenderApp {
                     revision: frame.ns_settings_revision,
                     settings: frame.ns_settings,
                 });
+                #[cfg(all(target_os = "macos", feature = "webview"))]
+                self.adopt_webview_key_policy(frame.ns_settings_revision, frame.webview_key_policy);
 
                 // ── Observation point: inspect what will be rendered ──
                 // `NEOMACS_DUMP_FRAME_GLYPHS=1`   → counts + role/text + raw glyph Debug.

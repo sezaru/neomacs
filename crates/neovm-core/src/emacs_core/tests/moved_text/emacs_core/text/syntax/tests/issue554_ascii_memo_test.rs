@@ -45,19 +45,19 @@ fn issue554_ascii_memo_shares_entries_across_symbol_policies() {
         );
     }
     assert_eq!(
-        syntax_entry_from_table(&table, 'a').class,
+        syntax_entry_from_table(&table, 'a'.into()).class,
         SyntaxClass::Word
     );
     assert_eq!(
-        syntax_entry_from_table(&table, '(').class,
+        syntax_entry_from_table(&table, '('.into()).class,
         SyntaxClass::Open
     );
     assert_eq!(
-        syntax_entry_from_table(&table, 'z').class,
+        syntax_entry_from_table(&table, 'z'.into()).class,
         SyntaxClass::Whitespace
     );
     let expected = std::array::from_fn::<_, 128, _>(|code| {
-        syntax_entry_from_table(&table, code as u8 as char)
+        syntax_entry_from_table(&table, (code as u8 as char).into())
     });
     let _ = flat_ascii_entries_for_table(&table);
     let _ = flat_ascii_syntax_entry(&table, b'a');
@@ -73,14 +73,14 @@ fn issue554_ascii_memo_shares_entries_across_symbol_policies() {
                     effective_syntax_entry_for_char_at_byte(
                         buffer,
                         &table,
-                        ch,
+                        ch.into(),
                         EmacsBytePos::new(code),
                         &bytes,
                     ),
                     *expected,
                 );
                 assert_eq!(
-                    effective_syntax_entry_for_abs_char(buffer, &table, ch, code, &chars),
+                    effective_syntax_entry_for_abs_char(buffer, &table, ch.into(), code, &chars),
                     *expected,
                 );
                 assert!(bytes.ascii()[code].is_some());

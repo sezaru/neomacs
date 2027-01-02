@@ -174,15 +174,16 @@ impl LayoutEngine {
             if glyphs.ends_at_zv || end as i64 >= change {
                 break;
             }
-            next_line =
-                (!glyphs.continued
-                    && !glyphs.ends_in_ellipsis
-                    && !glyphs.ends_in_newline_from_string
-                    && row.end_source.is_buffer()
-                    && buffer.char_at_emacs_byte_pos(buffer.char_pos_to_emacs_byte_pos_clamped(
+            next_line = (!glyphs.continued
+                && !glyphs.ends_in_ellipsis
+                && !glyphs.ends_in_newline_from_string
+                && row.end_source.is_buffer()
+                && buffer
+                    .char_after_emacs_byte_pos(buffer.char_pos_to_emacs_byte_pos_clamped(
                         neovm_core::buffer::CharPos0::new(end),
-                    )) == Some('\n'))
-                .then_some(end as i64 + 1);
+                    ))
+                    == Some('\n'.into()))
+            .then_some(end as i64 + 1);
         }
         Some(KeptRows {
             shown: prev.display_snapshot.clone(),

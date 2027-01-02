@@ -279,7 +279,7 @@ fn wheel_input_atomically_carries_its_presented_region() {
                     hit: Some(hit),
                 },
                 action: crate::thread_comm::PointerAction::Scroll {
-                    delta: crate::thread_comm::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+                    delta: crate::thread_comm::ScrollDelta::Lines { x: 0.0, y: -1.0, travel: None },
                     ..
                 },
             }
@@ -715,7 +715,14 @@ fn ns_scroll_policy_scales_pixel_deltas_and_emits_touch_end_for_suppressed_momen
     assert_eq!(
         recv_action(&emacs.input_rx),
         Some(crate::thread_comm::PointerAction::Scroll {
-            delta: crate::thread_comm::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            delta: crate::thread_comm::ScrollDelta::Lines {
+                x: 0.0,
+                y: -1.0,
+                travel: Some(neomacs_display_protocol::WheelTravel {
+                    columns: 0.0,
+                    lines: -1.0
+                })
+            },
             modifiers: 0,
         })
     );
@@ -882,6 +889,7 @@ fn presented_pointer_runtime_render_harness() -> Option<PresentedPointerRuntimeR
         format: wgpu::TextureFormat::Bgra8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     Some(PresentedPointerRuntimeRenderHarness {

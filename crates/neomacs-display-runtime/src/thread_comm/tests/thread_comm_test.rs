@@ -261,7 +261,7 @@ fn mini_window(id: i64) -> neomacs_display_protocol::glyph_matrix::WindowMatrixE
     let bounds = neomacs_display_protocol::types::Rect::new(0.0, 0.0, 80.0, 16.0);
     neomacs_display_protocol::glyph_matrix::WindowMatrixEntry {
         window_id: neomacs_display_protocol::DisplayWindowId::new(id),
-        matrix: neomacs_display_protocol::glyph_matrix::GlyphMatrix::new(1, 10),
+        matrix: neomacs_display_protocol::glyph_matrix::GlyphMatrix::new(1, 10).seal(),
         pixel_bounds: bounds,
         text_pixel_bounds: bounds,
         text_clip_bounds: None,
@@ -679,7 +679,11 @@ fn input_event_mouse_scroll_construction() {
         500.0,
         0,
         PointerAction::Scroll {
-            delta: ScrollDelta::Lines { x: 0.0, y: -3.0 },
+            delta: ScrollDelta::Lines {
+                x: 0.0,
+                y: -3.0,
+                travel: None,
+            },
             modifiers: 0,
         },
     );
@@ -688,7 +692,14 @@ fn input_event_mouse_scroll_construction() {
             action: PointerAction::Scroll { delta, .. },
             ..
         }) => {
-            assert_eq!(delta, ScrollDelta::Lines { x: 0.0, y: -3.0 });
+            assert_eq!(
+                delta,
+                ScrollDelta::Lines {
+                    x: 0.0,
+                    y: -3.0,
+                    travel: None
+                }
+            );
         }
         _ => panic!("Wrong variant"),
     }
@@ -779,6 +790,33 @@ fn application_quit_transport_preserves_frame_and_non_lossy_identity() {
         {
             InputEvent::ApplicationQuit { emacs_frame_id } => assert_eq!(emacs_frame_id, frame),
             other => panic!("application Quit changed transport identity: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn application_show_preferences_transport_preserves_frame_and_non_lossy_identity() {
+    let (emacs, render) = ThreadComms::new().split();
+    for frame in [0, 42, 0x1_0000_0000] {
+        let event = InputEvent::ApplicationShowPreferences {
+            emacs_frame_id: frame,
+        };
+        assert!(!RenderComms::is_lossy_input_event(&event));
+        assert!(RenderComms::should_log_delivery(&event));
+        assert_eq!(
+            RenderComms::event_name(&event),
+            "application-show-preferences"
+        );
+        render.send_input(event);
+        match emacs
+            .input_rx
+            .try_recv()
+            .expect("application Preferences delivery")
+        {
+            InputEvent::ApplicationShowPreferences { emacs_frame_id } => {
+                assert_eq!(emacs_frame_id, frame)
+            }
+            other => panic!("application Preferences changed transport identity: {other:?}"),
         }
     }
 }

@@ -232,7 +232,11 @@ See the [Docker guide](docs/docker.md).
 The Linux product links the system GStreamer runtime and provides video. Every
 Linux artifact carries it: the `.deb` and `.rpm` declare the dependency, and the
 AppImage bundles that closure, though codec plugin families still come from the
-host.
+host. Hardware video transport is negotiated automatically at runtime with no
+extra build features: VA-API/V4L2 decoders use direct zero-copy Vulkan DMA-BUF
+import, and NVIDIA `nvcodec` decoders use runtime-probed CUDA-to-Vulkan external
+memory (`OPAQUE_FD`, native NV12/P010) when `libcuda.so.1` and
+`libgstcuda-1.0.so.0` are present on the matching GPU.
 
 The `.rpm` is built inside an el9 container, so it installs on RHEL 9, Rocky,
 Alma and Fedora 43+ — a package built on Ubuntu cannot, because `rpmbuild`

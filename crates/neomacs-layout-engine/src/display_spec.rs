@@ -54,6 +54,7 @@ enum DisplayMediaKey {
     Loop,
     LoopCount,
     Autoplay,
+    FitWindow,
     Opacity,
     Xwidget,
     Id,
@@ -322,33 +323,23 @@ impl Default for DisplayImageAscentPolicy {
 }
 
 impl DisplayImageAscentPolicy {
-    /// How much of an image is above the baseline, not counting `margin_above`.
-    ///
-    /// GNU `image_ascent` (`src/image.c:1887`) divides the image together with
-    /// the margin above it, and into whole pixels.
-    pub(crate) fn resolve(
-        self,
-        image_height: f32,
-        margin_above: f32,
-        text_height: f32,
-        text_ascent: f32,
-    ) -> f32 {
-        let height = image_height + margin_above;
-        let ascent = match self {
+    /// GNU's `image_ascent` (src/image.c), which answers in whole pixels.
+    pub(crate) fn resolve(self, image_height: f32, text_height: f32, text_ascent: f32) -> f32 {
+        match self {
             Self::Percent(percent) => {
-                (f64::from(height) * (f64::from(percent) / 100.0)).trunc() as f32
+                (f64::from(image_height) * (f64::from(percent) / 100.0)).trunc() as f32
             }
             Self::Center => {
                 let text_descent = (text_height - text_ascent).max(0.0);
-                ((height + text_ascent - text_descent + 1.0) / 2.0).trunc()
+                ((image_height + text_ascent - text_descent + 1.0) / 2.0).trunc()
             }
-        };
-        ascent - margin_above
+        }
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct DisplayVideoLayout {
+    pub(crate) fit_window: bool,
     pub(crate) reference: DisplayVideoReference,
     pub(crate) width: f32,
     pub(crate) height: f32,
@@ -609,6 +600,7 @@ pub(crate) fn parse_display_video_layout(
     let mut width = fallback_width.max(1.0);
     let mut height = fallback_height.max(1.0);
     let mut opacity = 1.0;
+    let mut fit_window = false;
 
     let mut i = 1usize;
     while i + 1 < items.len() {
@@ -624,6 +616,7 @@ pub(crate) fn parse_display_video_layout(
                     height = parsed.max(1) as f32;
                 }
             }
+            Some(DisplayMediaKey::FitWindow) => fit_window = !value.is_nil(),
             Some(DisplayMediaKey::Opacity) => {
                 if let Some(number) = value.as_number_f64().filter(|number| number.is_finite()) {
                     opacity = number.clamp(0.0, 1.0) as f32;
@@ -636,6 +629,7 @@ pub(crate) fn parse_display_video_layout(
 
     let reference = parse_video_display_reference(&items, false)?;
     Some(DisplayVideoLayout {
+        fit_window,
         reference,
         width,
         height,

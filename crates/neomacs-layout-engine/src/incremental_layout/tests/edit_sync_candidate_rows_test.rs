@@ -13,6 +13,11 @@ use neomacs_display_protocol::glyph_matrix::{
 };
 use neovm_core::window::{DisplayPointRole, DisplayPointRows, WindowDisplaySnapshot, WindowId};
 
+/// How many handles share ROW.
+fn handles(row: &MatrixRow) -> usize {
+    std::sync::Arc::strong_count(&row.to_shared_arc()) - 1
+}
+
 fn source_row(pointer: bool) -> MatrixRow {
     let mut row = GlyphRow::new(GlyphRowRole::Text);
     row.enabled = true;
@@ -207,7 +212,7 @@ fn deferred_rows_share_originals_until_materialized_and_preserve_all_source_meta
 
 #[test]
 fn rejected_or_unsynchronized_attempt_drops_only_shared_handles() {
-    let mut source = source_row(true);
+    let source = source_row(true);
     let pointer = source.as_ref() as *const GlyphRow;
     {
         let candidates =
@@ -236,8 +241,8 @@ fn rejected_or_unsynchronized_attempt_drops_only_shared_handles() {
         drop(plan);
     }
     assert_eq!(
-        MatrixRow::make_mut(&mut source) as *mut GlyphRow as *const GlyphRow,
-        pointer,
+        (source.as_ref() as *const GlyphRow, handles(&source)),
+        (pointer, 1),
         "dropping the rejected plan releases every extra Arc handle"
     );
     assert_eq!(source.start_charpos, 100);
@@ -249,6 +254,7 @@ fn ready_transfer_preserves_original_vector_and_arc_identity() {
     let mut row = source_row(false);
     MatrixRow::make_mut(&mut row).cursor_col = None;
     MatrixRow::make_mut(&mut row).cursor_type = None;
+    row.share();
     let rows = vec![(5, row)];
     let storage = rows.as_ptr();
     let row_identity = rows[0].1.as_ref() as *const GlyphRow;
@@ -262,6 +268,7 @@ fn zero_delta_keeps_original_eager_cursor_stripping_and_sharing() {
     let mut undecorated = source_row(false);
     MatrixRow::make_mut(&mut undecorated).cursor_col = None;
     MatrixRow::make_mut(&mut undecorated).cursor_type = None;
+    undecorated.share();
     let source = vec![(5, source_row(false)), (6, undecorated)];
     for mode in [DeferShiftMode::Off, DeferShiftMode::On] {
         let rows = prepared(&source, 0, mode);
@@ -284,6 +291,7 @@ fn zero_delta_keeps_original_eager_cursor_stripping_and_sharing() {
 fn dense_and_legacy_installers_consume_identical_shifted_rows_and_clip_snapshots() {
     let mut second = source_row(false);
     MatrixRow::make_mut(&mut second).pixel_y = 60.0;
+    second.share();
     let source = vec![(5, source_row(false)), (6, second)];
     for delta in [-3, 4] {
         for (index, y, bottom, limit) in [
@@ -362,6 +370,7 @@ fn install_edit_dispatch_and_sparse_fallback_preserve_deferred_results() {
     for indices in [[5, 6], [5, 7], [5, 5]] {
         let mut second = source_row(false);
         MatrixRow::make_mut(&mut second).pixel_y = 60.0;
+        second.share();
         let source = vec![(indices[0], source_row(false)), (indices[1], second)];
         let reached = EditSyncReached {
             display_row_index: 6,
@@ -509,7 +518,7 @@ fn fixture_key(window_start: i64, point: i64) -> RetainedWindowKey {
 /// A retained matrix with `n_body` 16px Text rows (10 chars each, the first
 /// starting at `base`) plus a mode-line row.
 fn fixture_matrix(base: i64, n_body: usize) -> RetainedWindowMatrix {
-    let mut matrix = GlyphMatrix::new(n_body + 1, 100);
+    let mut matrix = neomacs_display_protocol::glyph_matrix::GlyphMatrix::new(n_body + 1, 100);
     for i in 0..n_body {
         let row = MatrixRow::make_mut(&mut matrix.rows[i]);
         row.enabled = true;
@@ -528,7 +537,7 @@ fn fixture_matrix(base: i64, n_body: usize) -> RetainedWindowMatrix {
     ml.pixel_y = (n_body as f32) * 16.0;
     ml.height_px = 16.0;
     RetainedWindowMatrix {
-        matrix,
+        matrix: matrix.seal(),
         key: fixture_key(base, 0),
         gnu_accuracy: None,
         validity: MatrixValidity::Valid,
@@ -615,9 +624,11 @@ fn dense_plan_materializes_the_same_rows_and_preserves_eager_snapshot_streams() 
 #[test]
 fn backward_scroll_stays_ready_with_original_zero_delta_cursor_semantics() {
     let mut matrix = fixture_matrix(100, 3);
-    let first = MatrixRow::make_mut(&mut matrix.matrix.rows[0]);
+    let mut edit = matrix.matrix.edit();
+    let first = MatrixRow::make_mut(&mut edit.rows[0]);
     first.cursor_col = Some(0);
     first.cursor_type = Some(CursorStyle::FilledBox);
+    drop(edit);
     let body: Vec<_> = matrix.matrix.rows.iter().enumerate().take(3).collect();
     let plan = backward_scroll_plan(&matrix, &body).unwrap();
     assert!(matches!(&plan.rows.stage, CandidateStage::Ready(_)));
@@ -674,11 +685,60 @@ fn backward_scroll_plan_carries_display_string_glyphs_of_reused_rows() {
     );
 }
 
+/// A margin string belongs to a row's string source: it goes where the row
+/// goes, and the last one that a source was given is the one shown.
+#[test]
+fn margin_strings_follow_their_rows() {
+    use neomacs_display_protocol::glyph_matrix::GlyphStringSourceId;
+    use neovm_core::window::{PresentedMarginString, PresentedWindowDisplayStrings};
+
+    let eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let values = [
+        neovm_core::emacs_core::Value::string("OLD"),
+        neovm_core::emacs_core::Value::string("NEW"),
+    ];
+    // SAFETY: the values belong to `eval`'s mutator and are used only here.
+    let shared = unsafe { eval.share_values(&values) }.expect("share strings");
+    let source = |index| GlyphStringSourceId::from_index(index).unwrap();
+    let margin = |row, index, string_index| PresentedMarginString {
+        row,
+        source: source(index),
+        string_index,
+    };
+    let strings = PresentedWindowDisplayStrings::with_margins(
+        shared,
+        Vec::new(),
+        vec![margin(2, 0, 0), margin(1, 1, 0), margin(1, 1, 1)],
+    );
+    let shown = |strings: &PresentedWindowDisplayStrings, row, index| {
+        strings
+            .margin_string(row, source(index))
+            .map(|root| eval.materialize(root).unwrap().value().bits())
+    };
+    assert_eq!(shown(&strings, 1, 1), Some(values[1].bits()));
+    assert_eq!(shown(&strings, 2, 0), Some(values[0].bits()));
+    assert_eq!(shown(&strings, 1, 0), None);
+
+    let moved = strings.map_rows(|row| (row == 2).then_some(5));
+    assert_eq!(shown(&moved, 5, 0), Some(values[0].bits()));
+    assert_eq!(moved.margins().len(), 1);
+    assert_eq!(moved.strings().len(), 1, "an unused string is let go");
+
+    let merged = moved.merge(&strings);
+    assert_eq!(shown(&merged, 5, 0), Some(values[0].bits()));
+    assert_eq!(shown(&merged, 1, 1), Some(values[1].bits()));
+
+    let spliced = PresentedWindowDisplayStrings::spliced(&[(&strings, 1, 7), (&moved, 5, 8)]);
+    assert_eq!(shown(&spliced, 7, 1), Some(values[1].bits()));
+    assert_eq!(shown(&spliced, 8, 0), Some(values[0].bits()));
+    assert_eq!(spliced.margins().len(), 2);
+}
+
 /// Native retained rows with independent buffer provenance and complete
 /// snapshot streams. No live producer authorization is constructed here.
 fn prepared_suffix_fixture() -> RetainedWindowMatrix {
     let mut matrix = fixture_matrix(0, 6);
-    for (index, row) in matrix.matrix.rows.iter_mut().take(6).enumerate() {
+    for (index, row) in matrix.matrix.edit().rows.iter_mut().take(6).enumerate() {
         let row = MatrixRow::make_mut(row);
         let mut glyph = Glyph::char('a', FaceId::new(index as u32 + 1), row.start_charpos);
         glyph.pixel_width = 8.0;
@@ -828,6 +888,7 @@ fn prepared_edit_suffix_discards_unselected_row_before_positioning() {
     MatrixRow::make_mut(&mut source[1].1).start_charpos = 110;
     MatrixRow::make_mut(&mut source[1].1).end_charpos = 116;
     MatrixRow::make_mut(&mut source[1].1).pixel_y = 60.0;
+    source[1].1.share();
     let original = source[0].1.as_ref() as *const GlyphRow;
     let conservative = SuffixOrigin::from_row(
         crate::incremental_layout::edit_sync::EditSyncRowIndex::new(6),
@@ -848,8 +909,11 @@ fn prepared_edit_suffix_discards_unselected_row_before_positioning() {
         y: 60.0,
     });
     assert_eq!(
-        MatrixRow::make_mut(&mut source[0].1) as *mut GlyphRow as *const GlyphRow,
-        original,
+        (
+            source[0].1.as_ref() as *const GlyphRow,
+            handles(&source[0].1)
+        ),
+        (original, 1),
         "the unselected prefix Arc must be released before any suffix installation"
     );
     let installed = selected.install_edit(
@@ -908,17 +972,17 @@ fn prepared_edit_suffix_typed_refusals_retain_only_the_conservative_suffix() {
         let mut matrix = prepared_suffix_fixture();
         let expected = match case {
             PreparedSuffixRefusalCase::Boxed => {
-                MatrixRow::make_mut(&mut matrix.matrix.rows[1]).glyphs[GlyphArea::Text.index()]
-                    [0]
-                .box_vertical_edges = neomacs_display_protocol::face::BoxVerticalEdges::Both;
+                MatrixRow::make_mut(&mut matrix.matrix.edit().rows[1]).glyphs
+                    [GlyphArea::Text.index()][0]
+                    .box_vertical_edges = neomacs_display_protocol::face::BoxVerticalEdges::Both;
                 IndependentFrontierRefusal::BoxDependency
             }
             PreparedSuffixRefusalCase::Continuation => {
-                MatrixRow::make_mut(&mut matrix.matrix.rows[1]).continued = true;
+                MatrixRow::make_mut(&mut matrix.matrix.edit().rows[1]).continued = true;
                 IndependentFrontierRefusal::SourceTopology
             }
             PreparedSuffixRefusalCase::StringSource => {
-                MatrixRow::make_mut(&mut matrix.matrix.rows[2])
+                MatrixRow::make_mut(&mut matrix.matrix.edit().rows[2])
                     .push_string_source(GlyphStringSource::replacement(
                         GlyphStringId::new(9),
                         GlyphStringBufferRange::new(20, 29),
@@ -927,11 +991,11 @@ fn prepared_edit_suffix_typed_refusals_retain_only_the_conservative_suffix() {
                 IndependentFrontierRefusal::SourceProvenance
             }
             PreparedSuffixRefusalCase::EndOfBuffer => {
-                MatrixRow::make_mut(&mut matrix.matrix.rows[2]).ends_at_zv = true;
+                MatrixRow::make_mut(&mut matrix.matrix.edit().rows[2]).ends_at_zv = true;
                 IndependentFrontierRefusal::EndOfBuffer
             }
             PreparedSuffixRefusalCase::Geometry => {
-                MatrixRow::make_mut(&mut matrix.matrix.rows[2]).pixel_y = f32::NAN;
+                MatrixRow::make_mut(&mut matrix.matrix.edit().rows[2]).pixel_y = f32::NAN;
                 IndependentFrontierRefusal::InvalidGeometry
             }
         };

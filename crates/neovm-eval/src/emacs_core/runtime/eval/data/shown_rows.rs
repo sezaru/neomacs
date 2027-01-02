@@ -15,15 +15,18 @@
 
 use std::sync::Arc;
 
+use neomacs_display_protocol::glyph_matrix::GlyphType;
 use neomacs_display_protocol::glyph_matrix::{
     Glyph, GlyphArea, GlyphProvenance, GlyphRow, MatrixRow, TextGeometryUnits,
 };
 use neovm_edit::buffer::LispCharPos1;
 use neovm_value::tagged::transport::SharedRoot;
 
+use super::image_map::ImageSpecRoot;
 use super::window_state::{
-    DisplayPointSnapshot, DisplayRowEndSource, FringePlacement, PresentedDisplayStringGlyph,
-    TextAreaCoordinate, WindowDisplaySnapshot, WindowPart,
+    DisplayPointSnapshot, DisplayRowEndSource, FringePlacement, MarginBlanks,
+    PresentedDisplayStringGlyph, ScrolledLineStart, TextAreaCoordinate, WindowDisplaySnapshot,
+    WindowPart,
 };
 
 /// The final glyph rows of one laid-out window.
@@ -138,6 +141,170 @@ impl ShownRows {
             .map(|row| &**row)
             .filter(|row| row.enabled)
     }
+
+    /// The enabled chrome row matching `role` (`ModeLine`, `HeaderLine`, or
+    /// `TabLine`), if layout populated one in this snapshot's glyph matrix.
+    pub(crate) fn chrome_row(
+        &self,
+        role: neomacs_display_protocol::frame_glyphs::GlyphRowRole,
+    ) -> Option<&GlyphRow> {
+        self.rows
+            .iter()
+            .map(|row| &**row)
+            .find(|row| row.enabled && row.role == role)
+    }
+
+    /// GNU `mode_line_string` glyph walk (`src/dispnew.c:6464-6498`) for
+    /// `window_x` in a chrome row.
+    ///
+    /// Reads each displayed glyph's actual advance and height from the laid-out
+    /// [`GlyphRow`] instead of assuming fixed-width cells, so variable-pitch
+    /// faces, stretch spaces, wide characters, and terminal cells all match
+    /// GNU's current-matrix lookup.
+    pub(crate) fn chrome_glyph_at<'a>(
+        &self,
+        row: &'a GlyphRow,
+        window_x: i64,
+        row_height: i64,
+    ) -> ChromeGlyphHit<'a> {
+        let mut x = window_x as f32;
+        let mut col = 0i64;
+        // The number of cells of a trailing fill.
+        let trailing_fill_cells = |glyph: &Glyph| match (&glyph.glyph_type, &glyph.provenance) {
+            (
+                neomacs_display_protocol::glyph_matrix::GlyphType::Stretch { width_cols },
+                GlyphProvenance::LineEnd,
+            ) => Some(i64::from(*width_cols)),
+            _ => None,
+        };
+        let mut glyphs = row.glyphs[GlyphArea::Text.index()]
+            .iter()
+            .filter(|glyph| !glyph.padding);
+        let under = glyphs.find(|glyph| {
+            let advance = glyph.materialized_pixel_advance(self.column_width);
+            let found = x < advance;
+            if !found {
+                x -= advance;
+                col += if trailing_fill_cells(glyph).is_some() {
+                    px(advance / self.column_width)
+                } else {
+                    self.elements_in(advance)
+                };
+            }
+            found
+        });
+        match under {
+            Some(_) if self.units == TextGeometryUnits::TerminalCells => {
+                let cells = if x >= 0.0 {
+                    (x / self.column_width) as i64
+                } else {
+                    0
+                };
+                x -= cells as f32 * self.column_width;
+                ChromeGlyphHit {
+                    col: col + cells,
+                    dx: px(x),
+                    width: px(self.column_width),
+                    height: 0,
+                    image: None,
+                }
+            }
+            Some(glyph) => {
+                // Neomacs compresses the trailing face fill of a chrome row
+                // (`RowTrailingFaceFill`) into a single `Stretch` glyph with
+                // `GlyphProvenance::LineEnd`, whereas GNU `display_mode_line`
+                // appends repeated `column_width` fill glyphs. Split that
+                // trailing fill back into cell-sized steps so clicks in the
+                // fill area match GNU's `mode_line_string` column, offset, and
+                // width. The last cell also covers the right line of a box.
+                let height = if glyph.pixel_height > 0.0 {
+                    px(glyph.pixel_height)
+                } else {
+                    row_height
+                };
+                if let Some(cells) = trailing_fill_cells(glyph) {
+                    let last_cell = (cells - 1).max(0);
+                    let cell = ((x.max(0.0) / self.column_width) as i64).min(last_cell);
+                    let cell_x = cell as f32 * self.column_width;
+                    let cell_width = if cell == last_cell {
+                        let rest = glyph.materialized_pixel_advance(self.column_width) - cell_x;
+                        rest.max(self.column_width)
+                    } else {
+                        self.column_width
+                    };
+                    ChromeGlyphHit {
+                        col: col + cell,
+                        dx: px(x - cell_x),
+                        width: px(cell_width),
+                        height,
+                        image: None,
+                    }
+                } else {
+                    ChromeGlyphHit {
+                        col,
+                        dx: px(x),
+                        width: px(glyph.materialized_pixel_advance(self.column_width)),
+                        height,
+                        image: ImageGlyph::of(row, glyph),
+                    }
+                }
+            }
+            None => {
+                let extra = (x / self.column_width) as i64;
+                ChromeGlyphHit {
+                    col: col + extra,
+                    dx: px(x),
+                    width: 0,
+                    height: row_height,
+                    image: None,
+                }
+            }
+        }
+    }
+}
+
+/// The glyph of a chrome row that is under a click, and where in it.
+pub(crate) struct ChromeGlyphHit<'a> {
+    pub(crate) col: i64,
+    pub(crate) dx: i64,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+    pub(crate) image: Option<ImageGlyph<'a>>,
+}
+
+/// An image that a glyph shows, or shows a slice of.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageGlyph<'a> {
+    pub(crate) spec: &'a ImageSpecRoot,
+    /// The size of the whole image, without its margins.
+    width: i64,
+    height: i64,
+    /// What takes a click from the left end of the glyph and the top of its
+    /// row to the image: the start of the slice, and the room the row leaves
+    /// above the glyph.
+    pub(crate) dx: i64,
+    pub(crate) dy: i64,
+}
+
+impl<'a> ImageGlyph<'a> {
+    fn of(row: &'a GlyphRow, glyph: &Glyph) -> Option<Self> {
+        let GlyphType::Image {
+            row_image,
+            source_rect,
+            ..
+        } = &glyph.glyph_type
+        else {
+            return None;
+        };
+        let shown = row.image(*row_image)?.shown.as_ref()?;
+        Some(Self {
+            spec: ImageSpecRoot::of_glyph(&shown.spec)?,
+            width: px(shown.width),
+            height: px(shown.height),
+            dx: px(source_rect.x() * shown.width),
+            dy: px(source_rect.y() * shown.height) - px(row.ascent_px - glyph.pixel_ascent),
+        })
+    }
 }
 
 /// Which display element a click between two of them means:
@@ -164,6 +331,8 @@ pub struct WindowPosn<'a> {
     pub height: i64,
     /// The display string under a text click, and the index in it.
     pub string: Option<(&'a SharedRoot, u32)>,
+    /// The image under the click, which `dx` and `dy` are relative to.
+    pub image: Option<&'a ImageSpecRoot>,
     /// The entry of the window's matrix whose size GNU reports: the output
     /// row, and the index in its text area.
     pub matrix_entry: (i64, i64),
@@ -178,6 +347,8 @@ struct Element<'row> {
     hpos: i64,
     /// `it.current_x`, relative to the first visible column.
     x: f32,
+    /// Where the row shows it. [`ScrolledLineStart`] tells when this is not `x`.
+    shown_x: f32,
     width: f32,
 }
 
@@ -236,59 +407,92 @@ struct TextLine<'row> {
     elements: Vec<Element<'row>>,
     /// Leading elements that number the line.
     line_number: usize,
-    /// Horizontal scrolling hides the beginning of the line.
-    scrolled: bool,
+    /// Set when the line begins left of the text area.
+    scrolled_start: Option<ScrolledLineStart>,
+    /// `it.current_x` behind the last element.
+    end_x: f32,
 }
 
 impl<'row> TextLine<'row> {
-    fn new(row: &'row GlyphRow, line_number_cols: i64, shown: &ShownRows) -> Self {
+    fn new(
+        row: &'row GlyphRow,
+        scrolled_start: Option<ScrolledLineStart>,
+        line_number_cols: i64,
+        shown: &ShownRows,
+    ) -> Self {
         // Redisplay's own fill after the line end is no display element.
-        let drawn = row.glyphs[GlyphArea::Text.index()].iter().filter(|glyph| {
-            !glyph.padding && !matches!(glyph.provenance, GlyphProvenance::LineEnd)
-        });
+        let mut drawn: Vec<_> = row.glyphs[GlyphArea::Text.index()]
+            .iter()
+            .filter(|glyph| !glyph.padding && !matches!(glyph.provenance, GlyphProvenance::LineEnd))
+            .collect();
+        // A right-to-left row stores its glyphs from left to right too, but
+        // the iterator starts at the right edge.
+        if row.reversed_p {
+            drawn.reverse();
+        }
+        let line_number_cols = usize::try_from(line_number_cols).unwrap_or(0);
+        let numbers_line = |glyph: &Glyph| {
+            matches!(
+                glyph.provenance,
+                GlyphProvenance::Mark | GlyphProvenance::LeftTruncation
+            )
+        };
+
+        let mut elements = Vec::with_capacity(drawn.len());
+        let mut line_number = 0;
+        let mut in_number = line_number_cols > 0;
         let mut x = row.pixel_x;
-        let mut elements = Vec::with_capacity(drawn.clone().count());
-        let mut push = |glyph: &'row Glyph| {
+        let mut shown_x = row.pixel_x;
+        for glyph in drawn {
             let advance = glyph.materialized_pixel_advance(shown.column_width);
-            let width = match shown.units {
+            let mut width = match shown.units {
                 TextGeometryUnits::Pixels => advance,
                 TextGeometryUnits::TerminalCells => shown.column_width,
             };
+            in_number &= line_number < line_number_cols && numbers_line(glyph);
+            // A mark in place of the first character is where the row has it.
+            let first = scrolled_start
+                .filter(|_| !in_number && elements.len() == line_number)
+                .filter(|_| !matches!(glyph.provenance, GlyphProvenance::LeftTruncation));
+            if let Some(start) = first {
+                // The row may keep the hidden part of the character or not.
+                match shown.units {
+                    TextGeometryUnits::Pixels => {
+                        x = start.first_x as f32;
+                        width = start.first_end as f32 - x;
+                    }
+                    TextGeometryUnits::TerminalCells => x = start.first_end as f32 - advance,
+                }
+            }
+            let mut is_at_edge = first.is_some();
             for _ in 0..shown.elements_in(advance) {
                 // The iterator counts no cell left of the window, also when
                 // the character it belongs to reaches into it.
                 if x + width > 0.0 {
+                    let hpos = if std::mem::take(&mut is_at_edge) {
+                        0
+                    } else {
+                        elements.len() as i64
+                    };
                     elements.push(Element {
                         glyph,
-                        hpos: elements.len() as i64,
+                        hpos,
                         x,
+                        shown_x,
                         width,
                     });
                 }
                 x += width;
+                shown_x += width;
             }
-        };
-        // A right-to-left row stores its glyphs from left to right too, but
-        // the iterator starts at the right edge.
-        if row.reversed_p {
-            drawn.rev().for_each(&mut push);
-        } else {
-            drawn.for_each(&mut push);
+            if in_number {
+                line_number = elements.len().min(line_number_cols);
+            }
+            if let Some(start) = first {
+                shown_x = start.rest_shown_x as f32;
+                x = shown_x - start.lag as f32;
+            }
         }
-        let line_number = elements
-            .iter()
-            .take(usize::try_from(line_number_cols).unwrap_or(0))
-            .take_while(|element| {
-                matches!(
-                    element.glyph.provenance,
-                    GlyphProvenance::Mark | GlyphProvenance::LeftTruncation
-                )
-            })
-            .count();
-        let scrolled = row.truncated_left
-            || elements.first().is_some_and(|first| {
-                matches!(first.glyph.provenance, GlyphProvenance::LeftTruncation)
-            });
         if row.hidden_line_end.is_some() {
             // The mark of such a line covers no element.
             elements.truncate(line_number);
@@ -297,7 +501,22 @@ impl<'row> TextLine<'row> {
             row,
             elements,
             line_number,
-            scrolled,
+            scrolled_start,
+            end_x: x,
+        }
+    }
+
+    /// `it.current_x` when the iterator is asked for ELEMENT's position. It
+    /// numbers the line first when the text starts right at the edge.
+    fn x_of_position(&self, element: &Element<'_>) -> f32 {
+        let is_first = self
+            .text()
+            .first()
+            .is_some_and(|first| std::ptr::eq(first.glyph, element.glyph));
+        match self.scrolled_start {
+            Some(start) if is_first && start.first_x < 0 => start.first_x as f32,
+            Some(_) if is_first => element.shown_x,
+            Some(_) | None => element.x,
         }
     }
 
@@ -339,7 +558,7 @@ impl<'row> TextLine<'row> {
             return last;
         }
         let hidden = self.row.hidden_line_end;
-        let pixel_width = if self.row.ends_at_zv {
+        let pixel_width = if self.row.ends_at_zv && !self.row.ends_in_newline_from_string {
             self.text()
                 .last()
                 .map(|last| last.width)
@@ -350,39 +569,21 @@ impl<'row> TextLine<'row> {
         };
         // The iterator numbers a scrolled line when it comes to the first
         // visible column, which this line does not reach.
-        let gap_px = hidden.map_or(0.0, |end| end.gap_px);
-        let drawn = if gap_px > 0.0 {
-            &[]
-        } else {
-            self.elements.as_slice()
+        let (hpos, x) = match hidden {
+            Some(end) => (0, -end.gap_px),
+            None => (self.elements.len() as i64, self.end_x),
         };
         Stop::LineEnd {
-            hpos: drawn.len() as i64,
-            x: drawn.last().map_or(0.0, Element::end) - gap_px,
+            hpos,
+            x,
             pixel_width,
         }
     }
 
     /// GNU `move_it_in_display_line_to (it, ZV, to_x, MOVE_TO_X)`.
     fn stop_at(&self, to_x: f32, ending: LineEnding) -> Stop<'row> {
-        let mut text = self.text();
-        // The iterator comes to the first visible character of a scrolled
-        // line before it numbers the line. So that character is at the edge,
-        // and the rest is behind the number.
-        if self.scrolled
-            && self.line_number > 0
-            && let Some((first, rest)) = text.split_first()
-        {
-            if to_x < first.width {
-                return Stop::On(Element {
-                    hpos: 0,
-                    x: 0.0,
-                    ..*first
-                });
-            }
-            text = rest;
-        }
-        text.iter()
+        self.text()
+            .iter()
             .find(|element| to_x < element.end())
             .filter(|element| {
                 ending != LineEnding::GoesOn(LineBreaks::BetweenWords)
@@ -428,7 +629,10 @@ impl<'row> TextLine<'row> {
         if !self.row.reversed_p {
             return self.elements.get(index).map_or(blank, of);
         }
-        let used = self.elements.last().map_or(0.0, Element::end);
+        let used = self
+            .elements
+            .last()
+            .map_or(0.0, |last| last.shown_x + last.width);
         let default_face = GlyphHeight::Measured(shown.line_height);
         match index {
             0 => StoredExtent {
@@ -555,15 +759,25 @@ impl WindowDisplaySnapshot {
     /// OUTPUT_ROW, relative to the text area.
     ///
     /// LOGICAL_X is how far the layout had come when it reached the position,
-    /// counted in buffer order. A row that shows its text in another order has
+    /// counted in buffer order; [`ScrolledLineStart`] and a line that ends left of the
+    /// edge change it. A row that shows its text in another order has
     /// the position where its glyph is, and in a right-to-left paragraph GNU
     /// counts from the right edge and mirrors the result.
     pub fn visual_x(&self, output_row: i64, pos: Option<LispCharPos1>, logical_x: i64) -> i64 {
+        let scrolled_start = self
+            .row_metrics(output_row)
+            .and_then(|row| row.scrolled_start);
+        let logical_x = scrolled_start.map_or(logical_x, |start| start.iterator_x(logical_x));
         let Some(shown) = self.shown_rows.as_ref() else {
             return logical_x;
         };
         let Some(row) = shown.row(output_row) else {
             return logical_x;
+        };
+        let logical_x = match row.hidden_line_end {
+            // The layout has no place left of the edge for the line's end.
+            Some(end) if logical_x >= 0 && end.gap_px > 0.0 => -px(end.gap_px),
+            _ => logical_x,
         };
         let is_reordered = row.reversed_p
             || row.glyphs[GlyphArea::Text.index()]
@@ -572,7 +786,7 @@ impl WindowDisplaySnapshot {
         if !is_reordered {
             return logical_x;
         }
-        let line = TextLine::new(row, self.line_number_cols, shown);
+        let line = TextLine::new(row, scrolled_start, self.line_number_cols, shown);
         let from_edge = pos
             .and_then(|pos| {
                 let charpos = usize::try_from(pos.as_i64() - 1).ok()?;
@@ -591,7 +805,7 @@ impl WindowDisplaySnapshot {
                         | GlyphProvenance::LeftTruncation => false,
                     })
             })
-            .map_or(logical_x, |element| px(element.x));
+            .map_or(logical_x, |element| px(line.x_of_position(element)));
         if row.reversed_p {
             px(self.regions.text_body.width) - from_edge - 1
         } else {
@@ -630,9 +844,14 @@ impl WindowDisplaySnapshot {
         } else {
             at.text_area_x() as f32
         };
-        let line = TextLine::new(row, self.line_number_cols, shown);
+        let line = TextLine::new(
+            row,
+            metrics.and_then(|row| row.scrolled_start),
+            self.line_number_cols,
+            shown,
+        );
         let ending = match metrics.map(|row| row.end_source) {
-            _ if row.ends_at_zv => LineEnding::Ends,
+            _ if row.ends_at_zv || row.ends_in_newline_from_string => LineEnding::Ends,
             None
             | Some(
                 DisplayRowEndSource::BufferNewline
@@ -664,6 +883,7 @@ impl WindowDisplaySnapshot {
         // A line that ends before that column has its place left of it.
         let before_number = line.line_number > 0
             && to_x == 0.0
+            && line.scrolled_start.is_none()
             && row.hidden_line_end.is_none_or(|end| end.gap_px <= 0.0)
             && (!below_text || line.text().is_empty());
         let (hpos, stop_x, past_end) = if before_number {
@@ -704,33 +924,47 @@ impl WindowDisplaySnapshot {
                 ),
                 _ => self.element_source(row, walked.row, &element, &walked),
             },
-            Stop::LineEnd { .. } => (
-                line_end
-                    .as_ref()
-                    .map_or(walked.buffer_pos, |end| end.buffer_pos),
-                None,
-            ),
+            Stop::LineEnd { .. } => {
+                if row.ends_in_newline_from_string
+                    && let Some(last) = line
+                        .text()
+                        .last()
+                        .filter(|el| matches!(el.glyph.provenance, GlyphProvenance::Str { .. }))
+                {
+                    let (point, string) = self.element_source(row, walked.row, last, &walked);
+                    (point, string.map(|(string, index)| (string, index + 1)))
+                } else {
+                    (
+                        line_end
+                            .as_ref()
+                            .map_or(walked.buffer_pos, |end| end.buffer_pos),
+                        None,
+                    )
+                }
+            }
             Stop::RowEnd(last) => match last.glyph.provenance {
                 GlyphProvenance::Buffer { charpos } => {
                     (LispCharPos1::new(charpos as i64 + 2), None)
                 }
-                // The iterator is at the string's newline.
-                GlyphProvenance::Str { .. } if row.ends_in_newline_from_string => {
-                    let (point, string) = self.element_source(row, walked.row, &last, &walked);
-                    (point, string.map(|(string, index)| (string, index + 1)))
-                }
                 _ => self.element_source(row, walked.row, &last, &walked),
             },
         };
+        // `buffer_posn_from_coords` reports the whole image, also for a slice.
+        let image = match stop {
+            Stop::On(element) => ImageGlyph::of(row, element.glyph),
+            Stop::LineEnd { .. } | Stop::RowEnd(_) => None,
+        };
+        let (width, height) = image.map_or((width, height), |image| (image.width, image.height));
         Some(WindowPosn {
             point,
             col: hpos + past_end,
             row: body_row,
-            dx: px(to_x - stop_x),
-            dy: at.text_area_y() - body_y,
+            dx: px(to_x - stop_x) + image.map_or(0, |image| image.dx),
+            dy: at.text_area_y() - body_y + image.map_or(0, |image| image.dy),
             width,
             height,
             string,
+            image: image.map(|image| image.spec),
             matrix_entry: (walked.row, hpos),
         })
     }
@@ -751,7 +985,7 @@ impl WindowDisplaySnapshot {
                 // The producer recorded each string glyph at its place in the
                 // line's logical order; a line without right-to-left text is
                 // in that order on the screen too.
-                let left = px(element.x);
+                let left = px(element.shown_x);
                 let recorded = self
                     .display_strings
                     .glyphs()
@@ -770,9 +1004,20 @@ impl WindowDisplaySnapshot {
                     None => (covered.unwrap_or(walked.buffer_pos), None),
                 }
             }
-            GlyphProvenance::LineEnd | GlyphProvenance::Mark | GlyphProvenance::LeftTruncation => {
-                (walked.buffer_pos, None)
+            // The mark covers what the iterator is at, which may be a string.
+            GlyphProvenance::LeftTruncation => {
+                let left = px(element.shown_x);
+                let covered = self
+                    .display_strings
+                    .glyphs()
+                    .iter()
+                    .find(|glyph| glyph.row == output_row && glyph.x == left);
+                (
+                    walked.buffer_pos,
+                    covered.and_then(|glyph| self.string_of(glyph)),
+                )
             }
+            GlyphProvenance::LineEnd | GlyphProvenance::Mark => (walked.buffer_pos, None),
         }
     }
 
@@ -783,14 +1028,14 @@ impl WindowDisplaySnapshot {
             .map(|root| (root, glyph.charpos))
     }
 
-    /// GNU `marginal_area_string`, for everything but the string.
-    fn margin_posn(
-        &self,
-        shown: &ShownRows,
+    /// GNU `marginal_area_string`.
+    fn margin_posn<'a>(
+        &'a self,
+        shown: &'a ShownRows,
         part: WindowPart,
         window_x: i64,
         at: TextAreaCoordinate,
-        posn: &mut WindowPosn<'_>,
+        posn: &mut WindowPosn<'a>,
     ) {
         let (area, margin) = match part {
             WindowPart::LeftMargin => (GlyphArea::LeftMargin, self.regions.left_margin),
@@ -804,17 +1049,17 @@ impl WindowDisplaySnapshot {
             x += self.regions.left_scroll_bar.map_or(0.0, |bar| bar.width);
         }
         let y = at.text_area_y();
+        // The image of the text area stays when the margin shows none.
+        let mut image = None;
         let text_rows = || {
             self.rows
                 .iter()
                 .filter(|row| shown.row(row.row).is_some_and(|row| !row.role.is_chrome()))
         };
-        let is_filler = |glyph: &Glyph| {
-            shown.units == TextGeometryUnits::TerminalCells
-                && matches!(
-                    glyph.provenance,
-                    GlyphProvenance::Mark | GlyphProvenance::LineEnd
-                )
+        let is_filler = |glyph: &Glyph| match glyph.provenance {
+            GlyphProvenance::LineEnd => true,
+            GlyphProvenance::Mark => shown.units == TextGeometryUnits::TerminalCells,
+            _ => false,
         };
         // On a terminal the border beside the window is one more glyph of the
         // right margin (`fake_current_matrices`, src/dispnew.c).
@@ -839,14 +1084,22 @@ impl WindowDisplaySnapshot {
             };
             let mut glyphs = drawn().filter(|glyph| !is_filler(glyph));
             let mut col = 0;
+            let mut used = 0.0;
             let under = glyphs.find(|glyph| {
                 let width = glyph.materialized_pixel_advance(shown.column_width);
                 let found = x < width;
                 if !found {
                     x -= width;
+                    used += width;
                     col += shown.elements_in(width);
                 }
                 found
+            });
+            image = under.and_then(|glyph| ImageGlyph::of(row, glyph));
+            posn.string = under.and_then(|glyph| {
+                let (source, index) = glyph.provenance.string_index()?;
+                let string = self.display_strings.margin_string(metrics.row, source)?;
+                Some((string, u32::try_from(index).ok()?))
             });
             (posn.col, posn.width, posn.height) = match under {
                 Some(_) if shown.units == TextGeometryUnits::TerminalCells => {
@@ -863,6 +1116,13 @@ impl WindowDisplaySnapshot {
                         metrics.height
                     },
                 ),
+                // One stretch glyph fills the rest of a graphical margin.
+                None if shown.units == TextGeometryUnits::Pixels
+                    && self.margin_blanks == MarginBlanks::Filled
+                    && x < margin.width - used =>
+                {
+                    (col, px(margin.width - used), metrics.height)
+                }
                 None => (
                     col.max(blanks) + (x / shown.column_width) as i64,
                     0,
@@ -872,7 +1132,6 @@ impl WindowDisplaySnapshot {
             posn.row = body_row;
             posn.dy = y - top;
         } else {
-            // A row below the text is one blank as wide as the margin.
             let (next_row, bottom) = text_rows()
                 .map(|row| {
                     let (body_row, top) = self.text_body_position(row.row, row.y);
@@ -884,13 +1143,23 @@ impl WindowDisplaySnapshot {
             let below = (y - bottom).max(0);
             posn.row = next_row + below / line_height;
             posn.dy = below % line_height;
-            (posn.col, posn.width) = match shown.units {
-                TextGeometryUnits::Pixels => (0, px(margin.width)),
-                TextGeometryUnits::TerminalCells => (blanks + (x / shown.column_width) as i64, 0),
+            // GNU always fills the rows below the text, unless they show the
+            // blanks of a line number: such a row counts as one with text.
+            let is_filled = shown.units == TextGeometryUnits::Pixels
+                && (self.line_number_cols == 0 || self.margin_blanks == MarginBlanks::Filled);
+            (posn.col, posn.width) = if is_filled {
+                (0, px(margin.width))
+            } else {
+                (blanks + (x / shown.column_width) as i64, 0)
             };
             posn.height = line_height;
         }
         posn.dx = px(x);
+        if let Some(image) = image {
+            posn.image = Some(image.spec);
+            posn.dx += image.dx;
+            posn.dy += image.dy;
+        }
     }
 }
 

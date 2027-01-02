@@ -57,23 +57,25 @@ fn glyph_has_only_copy_payloads(glyph: &Glyph) -> bool {
             image_id,
             width_cols,
             source_rect,
-            margins,
+            row_image,
             opaque_background,
             presentation,
         } => {
             assert_copy(image_id);
             assert_copy(width_cols);
             assert_copy(source_rect);
-            assert_copy(margins);
+            assert_copy(row_image);
             assert_copy(opaque_background);
             assert_copy(presentation);
             true
         }
         GlyphType::Video {
+            fit_window,
             video_id,
             width_cols,
             opacity,
         } => {
+            assert_copy(fit_window);
             assert_copy(video_id);
             assert_copy(width_cols);
             assert_copy(opacity);
@@ -137,11 +139,12 @@ const _: fn(Glyph) = |glyph| {
             image_id: _,
             width_cols: _,
             source_rect: _,
-            margins: _,
+            row_image: _,
             opaque_background: _,
             presentation: _,
         } => {}
         GlyphType::Video {
+            fit_window: _,
             video_id: _,
             width_cols: _,
             opacity: _,
@@ -192,7 +195,7 @@ impl Clone for GlyphRow {
         let Self {
             glyphs,
             pointer_appearances,
-            image_margins,
+            images,
             string_sources,
             pointer_runs,
             hash,
@@ -227,7 +230,7 @@ impl Clone for GlyphRow {
         Self {
             glyphs: std::array::from_fn(|area| clone_area(&glyphs[area])),
             pointer_appearances: pointer_appearances.clone(),
-            image_margins: image_margins.clone(),
+            images: images.clone(),
             string_sources: string_sources.clone(),
             pointer_runs: pointer_runs.clone(),
             hash: *hash,

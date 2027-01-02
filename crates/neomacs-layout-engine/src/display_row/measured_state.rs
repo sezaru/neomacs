@@ -1,5 +1,7 @@
 use crate::display_row::finalizer::RowTrailingFaceFill;
+use crate::display_row::metrics::DisplayRowFallbackMetrics;
 use crate::display_row::render_state::{DisplayRowOutputProgress, RenderedDisplayRow};
+use neomacs_display_protocol::face::{BoxLineGeometry, BoxRunMembership};
 use neomacs_display_protocol::glyph_matrix::GlyphRow;
 use neomacs_display_protocol::types::{FaceId, Rect};
 use neovm_core::emacs_core::intern::WellKnown;
@@ -208,20 +210,40 @@ impl MeasuredDisplayRow {
             .min(self.row_height())
     }
 
-    /// Paint the owner-controlled background through the row's right edge
-    /// after intrinsic measurement has finished.  The fill updates output
-    /// progress but cannot feed synthetic geometry back into row height.
-    pub(crate) fn fill_trailing_background(&mut self, face_id: FaceId, char_width: f32) {
+    /// Fill the row in the face of its owner through the right edge, and end a
+    /// box of that face there. This runs after the row is measured: it updates
+    /// the output progress, but cannot change the height of the row.
+    ///
+    /// GNU fills with spaces up to where the right line of the box begins, and
+    /// then widens the last glyph of the row for that line, but not beyond the
+    /// edge (`init_iterator` and `display_mode_line`, src/xdisp.c:3540-3557,
+    /// 28289-28318). A space is as high as its face, also in a row that an
+    /// image makes higher; the background covers the row in any case.
+    pub(crate) fn fill_trailing_background(
+        &mut self,
+        face_id: FaceId,
+        box_line: Option<BoxLineGeometry>,
+        space: DisplayRowFallbackMetrics,
+    ) {
         let remaining_width = (self.bounds.width - self.rendered.progress().end_x()).max(0.0);
+        let line_px = box_line.map_or(0.0, |line| line.advance_expansion_per_edge().get());
+        if box_line.is_some() && remaining_width <= line_px {
+            self.rendered.end_box_run_at_last_glyph(remaining_width);
+            return;
+        }
         self.rendered.apply_trailing_face_fill(
             RowTrailingFaceFill::new(
                 face_id,
                 remaining_width,
-                self.row_height(),
-                self.row_ascent(),
-                char_width,
+                space.row_height().min(self.row_height()),
+                space.ascent().min(self.row_ascent()),
+                space.char_width(),
             )
-            .with_box_vertical_edges(neomacs_display_protocol::face::BoxVerticalEdges::Both),
+            .with_box_vertical_edges(
+                self.rendered
+                    .trailing_fill_box_edges(BoxRunMembership::from_boxed(box_line.is_some())),
+            )
+            .with_line_in_last_cell(line_px),
         );
     }
 

@@ -642,11 +642,6 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         // content cannot leak into inline text geometry.
         let pending_non_text_area = source_state.take_pending_non_text_area();
         let face_scope = source_state.face_scope();
-        let structural_order = if position.col() == 0 {
-            crate::display_row::source_render::DisplayStructuralAreaOrder::BeforeExisting
-        } else {
-            crate::display_row::source_render::DisplayStructuralAreaOrder::AfterExisting
-        };
         for emission in pending_non_text_area {
             state.render_non_text_area_emission(
                 emission,
@@ -654,7 +649,6 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
                 &self.frame,
                 face_ids,
                 face_id,
-                structural_order,
             );
         }
         outcome
@@ -698,6 +692,35 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         prepare_single_display_item_source_append(item, self.face_id, position, kind)
     }
 
+    /// Borrowed fast path for a plain terminal printable-ASCII `TextRun` so
+    /// whole-run callers avoid cloning the run text or building a throwaway
+    /// `DisplayItemSegmentSource` / `DisplayRowSourceState`.
+    pub(crate) fn try_render_direct_terminal_ascii_ref<
+        P: DisplayRowRenderPolicy,
+        FS: crate::neovm_bridge::FaceServices,
+    >(
+        &self,
+        state: &mut TextRowSourceRenderState<'_, FS>,
+        face_ids: &mut FrameFaceAttempt,
+        item: &DisplayItem,
+        position: DisplayRowPosition,
+        kind: DisplayRowAppendKind,
+        render_policy: &P,
+    ) -> Option<Option<DisplayRowAppendProgress>> {
+        let face_id = render_face_ref_id(item.face, self.face_id);
+        state.try_render_direct_terminal_ascii_text_run(
+            face_ids,
+            &self.frame,
+            self.base_face,
+            face_id,
+            item,
+            position,
+            kind,
+            self.start_policy,
+            render_policy,
+        )
+    }
+
     pub(crate) fn render_with_policy<
         P: DisplayRowRenderPolicy,
         FS: crate::neovm_bridge::FaceServices,
@@ -710,6 +733,16 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         kind: DisplayRowAppendKind,
         render_policy: &mut P,
     ) -> Option<DisplayRowAppendProgress> {
+        if let Some(direct) = self.try_render_direct_terminal_ascii_ref(
+            state,
+            face_ids,
+            &item,
+            position,
+            kind,
+            render_policy,
+        ) {
+            return direct;
+        }
         let prepared = self.prepare_item(item, position, kind);
         let (item, face_id, kind, position) = prepared.into_parts();
         face_ids.reserve_after(face_id);
@@ -784,7 +817,7 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
     pub(crate) fn measure_width_naturally(
         &self,
         state: &mut TextRowSourceMeasureState<'_>,
-        item: DisplayItem,
+        item: &DisplayItem,
         position: DisplayRowPosition,
         kind: DisplayRowAppendKind,
     ) -> Option<f32> {
@@ -797,7 +830,21 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
             && !item.layout.break_after_row
             && stands_apart_from_the_text_before(&item.kind)
         {
-            let prepared = self.prepare_item(item, position, kind);
+            if let Some(cols) = lone_character_columns(&item.kind)
+                && render_face_ref_id(item.face, self.face_id) == self.face_id
+                && item.min_width.is_none()
+                && item.layout == crate::display_item::DisplayItemLayout::default()
+                && item.box_run_membership
+                    == neomacs_display_protocol::face::BoxRunMembership::Unboxed
+                && let Some(width) = state.measure_independent_terminal_cell_width(
+                    self.base_face,
+                    display_item_append_kind(item, kind).char_width(&self.frame),
+                    cols,
+                )
+            {
+                return width;
+            }
+            let prepared = self.prepare_item(item.clone(), position, kind);
             let (item, face_id, kind, position) = prepared.into_parts();
             let mut face_ids = FrameFaceArena::default().begin_attempt();
             face_ids.reserve_after(face_id);
@@ -808,13 +855,13 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
             return state.measure_independent_text_width(&mut face_ids, item, request, position);
         }
         let mut render_policy = DisplaySourceAppendRenderPolicy::natural();
-        self.measure_width_with_policy(state, item, position, kind, &mut render_policy)
+        self.measure_width_with_policy(state, item.clone(), position, kind, &mut render_policy)
     }
 
     pub(crate) fn measure_width_with_source_fallback(
         &self,
         state: &mut TextRowSourceMeasureState<'_>,
-        item: DisplayItem,
+        item: &DisplayItem,
         position: DisplayRowPosition,
         kind: DisplayRowAppendKind,
         fallback_width: DisplaySourceFallbackWidth,
@@ -823,6 +870,23 @@ impl<'face> SingleDisplayItemAppendContext<'face> {
         self.measure_width_naturally(state, item, position, kind)
             .unwrap_or(fallback_width_px)
     }
+}
+
+/// The columns of an item that is one printable character of one or two cells.
+fn lone_character_columns(kind: &DisplayItemKind) -> Option<u8> {
+    let DisplayItemKind::TextRun(run) = kind else {
+        return None;
+    };
+    if run.composition != crate::display_item::DisplayTextComposition::Independent {
+        return None;
+    }
+    let mut chars = run.text.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() || ch.is_control() {
+        return None;
+    }
+    let cols = crate::composition::base_width_cols(ch);
+    matches!(cols, 1 | 2).then_some(cols)
 }
 
 fn stands_apart_from_the_text_before(kind: &DisplayItemKind) -> bool {

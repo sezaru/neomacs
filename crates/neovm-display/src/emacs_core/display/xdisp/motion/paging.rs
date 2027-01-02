@@ -422,8 +422,7 @@ impl RowMeasurer {
                 .filter(|row| {
                     row.start_buffer_pos.is_some_and(|pos| {
                         let byte = buffer.lisp_pos_to_emacs_byte_pos(pos);
-                        byte <= accessible.start()
-                            || buffer.char_before_emacs_byte_pos(byte) == Some('\n')
+                        byte <= accessible.start() || buffer.is_after_newline(byte)
                     })
                 })
                 .count()
@@ -1332,7 +1331,7 @@ fn plan_scroll(
     let point_starts_line = point <= accessible.start_lisp()
         || eval.edit.buffers.get(buffer_id).is_some_and(|buffer| {
             buffer.char_before_emacs_byte_pos(buffer.lisp_pos_to_emacs_byte_pos(point))
-                == Some('\n')
+                == Some(neovm_value::emacs_char::EmacsChar::from('\n'))
         });
     let preserve =
         if behind_point.is_some() && !(delta > 0 && (point_starts_line || point == new_start)) {
@@ -1592,7 +1591,7 @@ pub(super) fn is_clean_line_boundary(
         return true;
     }
     let byte_pos = buffer.lisp_pos_to_emacs_byte_pos(pos);
-    if buffer.char_before_emacs_byte_pos(byte_pos) != Some('\n') {
+    if !buffer.is_after_newline(byte_pos) {
         return false;
     }
     if measurement::source_line_start(buffer, byte_pos, LineStartReach::WHOLE_LINE) != byte_pos {
@@ -1787,10 +1786,7 @@ pub(super) fn build_spliced_carried_snapshot<'a>(
     let mut spliced_rows = Vec::new();
     let mut spliced_body_rows = Vec::new();
     let mut spliced_points = Vec::new();
-    let mut spliced_strings: Vec<neovm_value::tagged::transport::SharedRoot> = Vec::new();
-    let mut spliced_string_glyphs: Vec<crate::window::PresentedDisplayStringGlyph> = Vec::new();
-    let mut string_index_remap: std::collections::HashMap<(usize, u32), u32> =
-        std::collections::HashMap::new();
+    let mut spliced_strings = Vec::new();
     let mut last_eob_motion = base.eob_overlay_motion;
     let mut content_kind = base.content_kind;
     let mut combined_display_when: Option<crate::window::SnapshotDisplayWhenStatus> = None;
@@ -1825,46 +1821,13 @@ pub(super) fn build_spliced_carried_snapshot<'a>(
                 pt.y = pt.y.saturating_add(dy);
                 spliced_points.push(pt);
             }
-            if !source_snap.display_strings.is_empty() {
-                let glyphs = source_snap.display_strings.glyphs();
-                let start = glyphs.partition_point(|g| g.row < row.row);
-                let source_key = source_snap as *const WindowDisplaySnapshot as usize;
-                let source_strings = source_snap.display_strings.strings();
-                for glyph in &glyphs[start..] {
-                    if glyph.row != row.row {
-                        break;
-                    }
-                    let new_string_index = if let Some(&mapped) =
-                        string_index_remap.get(&(source_key, glyph.string_index))
-                    {
-                        mapped
-                    } else if let Some(root) = source_strings.get(glyph.string_index as usize)
-                        && let Ok(mapped) = u32::try_from(spliced_strings.len())
-                    {
-                        spliced_strings.push(root.clone());
-                        string_index_remap.insert((source_key, glyph.string_index), mapped);
-                        mapped
-                    } else {
-                        continue;
-                    };
-                    spliced_string_glyphs.push(crate::window::PresentedDisplayStringGlyph {
-                        row: new_row_idx,
-                        x: glyph.x,
-                        col: glyph.col,
-                        buffer_pos: glyph.buffer_pos,
-                        string_index: new_string_index,
-                        charpos: glyph.charpos,
-                    });
-                }
-            }
+            spliced_strings.push((&source_snap.display_strings, row.row, new_row_idx));
         } else {
             // Only a contiguous suffix of rows with complete points can be
             // indexed via `full_points_from_row`.
             full_points_start = None;
             spliced_points.clear();
             spliced_strings.clear();
-            spliced_string_glyphs.clear();
-            string_index_remap.clear();
         }
         last_eob_motion = source_snap.eob_overlay_motion;
     }
@@ -1876,14 +1839,10 @@ pub(super) fn build_spliced_carried_snapshot<'a>(
         full_points_start
     } else {
         spliced_points.clear();
-        spliced_string_glyphs.clear();
+        spliced_strings.clear();
         None
     };
-    let display_strings = if spliced_string_glyphs.is_empty() {
-        crate::window::PresentedWindowDisplayStrings::default()
-    } else {
-        crate::window::PresentedWindowDisplayStrings::new(spliced_strings, spliced_string_glyphs)
-    };
+    let display_strings = crate::window::PresentedWindowDisplayStrings::spliced(&spliced_strings);
     WindowDisplaySnapshot {
         window_id,
         content_kind,
@@ -2004,7 +1963,7 @@ fn row_start_is_plain_zero_x_stop(
     let Some(ch) = buffer.char_after_emacs_byte_pos(byte_pos) else {
         return false;
     };
-    let is_plain_ascii = ch == '\n' || (ch.is_ascii() && (0x20..0x7f).contains(&(ch as u8)));
+    let is_plain_ascii = matches!(ch.as_rust_char(), Some('\n' | ' '..='~'));
     if !is_plain_ascii {
         return false;
     }
@@ -2461,8 +2420,8 @@ fn scroll_preserve_goal_x(
     let accessible_start = accessible.start_lisp();
     if let Some(buffer) = eval.edit.buffers.get(buffer_id) {
         let point_byte = buffer.lisp_pos_to_emacs_byte_pos(point);
-        let at_physical_line_start = point <= accessible_start
-            || buffer.char_before_emacs_byte_pos(point_byte) == Some('\n');
+        let at_physical_line_start =
+            point <= accessible_start || buffer.is_after_newline(point_byte);
         // GNU `window_scroll_pixel_based` (`src/window.c:6448-6452`) captures
         // `preserve_x` via `start_display(&it, w, start); move_it_to(&it, PT, -1,
         // -1, -1, MOVE_TO_POS)`. When `PT > start` and `PT` starts a physical line,
@@ -2533,8 +2492,7 @@ fn scroll_preserve_goal_x_from_snapshot(
         return stop.x;
     };
     let point_byte = buffer.lisp_pos_to_emacs_byte_pos(point);
-    let at_physical_line_start =
-        point <= accessible_start || buffer.char_before_emacs_byte_pos(point_byte) == Some('\n');
+    let at_physical_line_start = point <= accessible_start || buffer.is_after_newline(point_byte);
     if point > viewport_start && at_physical_line_start {
         return 0;
     }
@@ -2702,6 +2660,7 @@ mod tests {
             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(20)),
             end_source: crate::window::DisplayRowEndSource::Buffer,
             leading_skip: crate::window::DisplayRowLeadingSkip::None,
+            scrolled_start: None,
             truncated_end_buffer_pos: None,
             fringe: Default::default(),
         };
@@ -2718,6 +2677,7 @@ mod tests {
             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(30)),
             end_source: crate::window::DisplayRowEndSource::Buffer,
             leading_skip: crate::window::DisplayRowLeadingSkip::None,
+            scrolled_start: None,
             truncated_end_buffer_pos: None,
             fringe: Default::default(),
         };
@@ -2823,6 +2783,7 @@ mod tests {
             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(end)),
             end_source: crate::window::DisplayRowEndSource::Buffer,
             leading_skip: crate::window::DisplayRowLeadingSkip::None,
+            scrolled_start: None,
             truncated_end_buffer_pos: truncated_end.map(neovm_edit::buffer::LispCharPos1::new),
             fringe: Default::default(),
         }

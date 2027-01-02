@@ -18,7 +18,8 @@ use crate::display_row::geometry::DisplayRowTextAreaOrigin;
 #[cfg(test)]
 use crate::display_source::{DisplayItemSource, DisplaySourceContext};
 use crate::display_source_overflow::{
-    DisplayImageOverflowAction, DisplayXwidgetOverflowAction, WindowLocalRowExtent,
+    DisplayImageOverflowAction, DisplayStretchOverflowAction, DisplayXwidgetOverflowAction,
+    WindowLocalRowExtent,
 };
 use crate::glyph_row_writer;
 #[cfg(test)]
@@ -77,6 +78,128 @@ pub(super) fn apply_box_run_topology_to_glyphs(
                 false,
                 source_item_complete && source_edges.owns_right(),
             );
+    }
+}
+
+/// The width that the vertical lines of a face box add to one text item.
+///
+/// GNU `IT_APPLY_FACE_BOX` (src/xdisp.c:33565-33588) widens the glyph that
+/// starts a boxed run and the glyph that ends it. The addition is part of the
+/// glyph's advance, so it takes part in the decision whether the glyph still
+/// fits on the row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BoxRunAdvance {
+    per_edge_px: f32,
+    /// Character of the item whose glyph has the left line.
+    left_char: Option<usize>,
+    /// Character of the item whose glyph has the right line.
+    right_char: Option<usize>,
+}
+
+impl BoxRunAdvance {
+    const NONE: Self = Self {
+        per_edge_px: 0.0,
+        left_char: None,
+        right_char: None,
+    };
+
+    fn for_text(
+        text: &str,
+        clustering: DisplayTextClustering,
+        box_run: BoxRunTopology,
+        per_edge_px: f32,
+    ) -> Self {
+        if !box_run.membership.is_boxed() || per_edge_px <= 0.0 || text.is_empty() {
+            return Self::NONE;
+        }
+        Self {
+            per_edge_px,
+            left_char: box_run.edges.owns_left().then_some(0),
+            right_char: box_run
+                .edges
+                .owns_right()
+                .then(|| Self::last_cluster_start(text, clustering)),
+        }
+    }
+
+    /// A combining character is drawn in the glyph of the character before it,
+    /// so it never has the right line itself.
+    fn last_cluster_start(text: &str, clustering: DisplayTextClustering) -> usize {
+        let chars = || text.chars().enumerate();
+        match clustering {
+            DisplayTextClustering::Independent => chars().last(),
+            DisplayTextClustering::UnicodeFallback if text.is_ascii() => chars().last(),
+            DisplayTextClustering::UnicodeFallback => {
+                let mut tail: Option<(char, bool)> = None;
+                chars()
+                    .filter(|&(_, ch)| {
+                        let continues = crate::composition::continues_cluster(ch, tail);
+                        let lone_indicator =
+                            !continues && crate::unicode::is_regional_indicator(ch as u32);
+                        tail = Some((ch, lone_indicator));
+                        !continues
+                    })
+                    .last()
+            }
+        }
+        .map_or(0, |(char_offset, _)| char_offset)
+    }
+
+    const fn is_none(self) -> bool {
+        self.left_char.is_none() && self.right_char.is_none()
+    }
+
+    /// What the lines add to the glyph of the character at `char_offset`.
+    fn for_char(self, char_offset: usize, kind: DisplayRowTextNaturalAdvanceKind) -> f32 {
+        match kind {
+            // GNU gives a tab, a newline and a character without a glyph of
+            // its own no width for the lines.
+            DisplayRowTextNaturalAdvanceKind::Tab
+            | DisplayRowTextNaturalAdvanceKind::ClusterContinuation
+            | DisplayRowTextNaturalAdvanceKind::StandaloneZeroWidth => 0.0,
+            DisplayRowTextNaturalAdvanceKind::ComplexRunMember
+            | DisplayRowTextNaturalAdvanceKind::FaceColumns { .. } => {
+                let edges = u8::from(self.left_char == Some(char_offset))
+                    + u8::from(self.right_char == Some(char_offset));
+                f32::from(edges) * self.per_edge_px
+            }
+        }
+    }
+}
+
+/// Where one display item lies in a run of boxed faces.
+#[derive(Clone, Copy, Debug)]
+struct BoxRunTopology {
+    membership: neomacs_display_protocol::face::BoxRunMembership,
+    edges: neomacs_display_protocol::face::BoxVerticalEdges,
+}
+
+impl BoxRunTopology {
+    fn of(item: &DisplayItem) -> Self {
+        // GNU shows a control character through a display vector of its own,
+        // and `next_element_from_display_vector` (src/xdisp.c:9270-9337) puts
+        // neither line on the caret nor on the letter: the run of the text
+        // around them just goes through.
+        let edges = match item.kind {
+            DisplayItemKind::ControlChar { .. } => {
+                neomacs_display_protocol::face::BoxVerticalEdges::Neither
+                    .with_membership(item.box_run_membership)
+            }
+            _ => item.box_vertical_edges,
+        };
+        Self {
+            membership: item.box_run_membership,
+            edges,
+        }
+    }
+
+    /// What the lines add to an item that is one glyph.
+    fn whole_item_advance_px(self, per_edge_px: f32) -> f32 {
+        if !self.membership.is_boxed() {
+            return 0.0;
+        }
+        let edges = u8::from(self.edges.owns_left()) + u8::from(self.edges.owns_right());
+        f32::from(edges) * per_edge_px
     }
 }
 
@@ -461,11 +584,83 @@ impl DisplayTabPolicy {
             usize::try_from((column_target_x.raw() + char_width.raw() / 2) / char_width.raw())
                 .unwrap_or(usize::MAX)
                 .max(position.col.saturating_add(1));
-        DisplayTabAdvance {
+        let to_stop = DisplayTabAdvance {
             pixel_width,
             width_cols: next_col.saturating_sub(position.col).max(1),
+        };
+        match position.tab_end {
+            DisplayTabEnd::TabStop => to_stop,
+            DisplayTabEnd::RowEdge { right_edge_px } => {
+                to_stop.cut_to(right_edge_px - position.x_px, char_width_px.max(1.0))
+            }
         }
     }
+}
+
+impl DisplayTabAdvance {
+    /// The part of this tab in the next `room_px` pixels.
+    fn cut_to(self, room_px: f32, char_width_px: f32) -> Self {
+        let pixel_width = self.pixel_width.min(room_px.max(0.0));
+        Self {
+            pixel_width,
+            width_cols: self
+                .width_cols
+                .min((pixel_width / char_width_px).ceil() as usize)
+                .max(1),
+        }
+    }
+}
+
+/// What a row does with a tab that crosses its right edge.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum DisplayTabOverflow {
+    /// Nothing of it is drawn, as with any other character.
+    #[default]
+    Reject,
+    /// The row is truncated: it gets the whole tab, and the edge hides the
+    /// end.
+    KeepWhole,
+    /// The row is continued: it gets the part before the edge, and the next
+    /// row starts with the same tab.
+    Split,
+}
+
+/// How one character stands to the right edge of its row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EdgeAdmission {
+    Fits,
+    /// It is a tab, and the row ends inside it.
+    CutTab,
+    Crosses,
+}
+
+impl EdgeAdmission {
+    /// Where to draw the character that was admitted at `position`.
+    fn draw_position(self, position: DisplayRowPosition, right_edge_px: f32) -> DisplayRowPosition {
+        match self {
+            Self::CutTab => position.with_tab_cut_at(right_edge_px),
+            Self::Fits | Self::Crosses => position,
+        }
+    }
+}
+
+/// How much of a tab a glyph slot stands for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DisplayRowSlotTab {
+    Whole,
+    /// The next row shows the same tab again.
+    CutAtRowEdge,
+}
+
+/// Where a tab ends that is about to be drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum DisplayTabEnd {
+    #[default]
+    TabStop,
+    /// The tab does not fit. This row gets the part before the edge, and the
+    /// next row starts with the rest (GNU `display_line`, "A TAB that extends
+    /// past the right edge of the window").
+    RowEdge { right_edge_px: f32 },
 }
 
 /// An integer pixel in GNU Emacs's tab-stop coordinate system.
@@ -480,7 +675,16 @@ pub(crate) struct TabGridPixel(i64);
 impl TabGridPixel {
     const ZERO: Self = Self(0);
 
+    #[inline]
     fn from_renderer_px(px: f32) -> Self {
+        if px.is_finite() && px.abs() < 8_388_608.0 {
+            let rounded = if px >= 0.0 {
+                crate::glyph_advance::round_non_negative_px(px)
+            } else {
+                -crate::glyph_advance::round_non_negative_px(-px)
+            };
+            return Self(rounded as i64);
+        }
         Self(px.round() as i64)
     }
 
@@ -504,9 +708,10 @@ pub(crate) enum DisplayTabCoordinates {
     #[default]
     ScreenLine,
     ContinuedPhysicalLine {
-        offset: TabGridPixel,
-        /// GNU `continuation_lines_width`: the width of the line's earlier rows.
-        width_before: TabGridPixel,
+        /// GNU `continuation_lines_width`: the rows before this one.
+        continued: TabGridPixel,
+        /// GNU `wrap_prefix_width`: a tab does not count the prefix.
+        wrap_prefix: TabGridPixel,
     },
     HscrolledPhysicalLine {
         offset: TabGridPixel,
@@ -515,19 +720,23 @@ pub(crate) enum DisplayTabCoordinates {
 }
 
 impl DisplayTabCoordinates {
-    const fn offset(self) -> TabGridPixel {
+    fn offset(self) -> TabGridPixel {
         match self {
             Self::ScreenLine => TabGridPixel::ZERO,
-            Self::ContinuedPhysicalLine { offset, .. }
-            | Self::HscrolledPhysicalLine { offset, .. } => offset,
+            Self::ContinuedPhysicalLine {
+                continued,
+                wrap_prefix,
+            } => continued - wrap_prefix,
+            Self::HscrolledPhysicalLine { offset, .. } => offset,
         }
     }
 
-    /// How far into its line this row begins; `:align-to` counts from there.
-    pub(crate) fn width_before_px(self) -> f32 {
+    /// What `(space :align-to COLUMN)` adds to the pen. Unlike a tab it counts
+    /// the wrap prefix (`produce_stretch_glyph`, src/xdisp.c:32876).
+    pub(crate) fn continued_px(self) -> f32 {
         match self {
-            Self::ContinuedPhysicalLine { width_before, .. } => width_before.to_renderer_px(),
             Self::ScreenLine | Self::HscrolledPhysicalLine { .. } => 0.0,
+            Self::ContinuedPhysicalLine { continued, .. } => continued.to_renderer_px(),
         }
     }
 
@@ -545,20 +754,31 @@ pub(crate) struct DisplayPhysicalLineTabState {
     continuation_width: TabGridPixel,
     wrap_prefix_width: TabGridPixel,
     hscroll_offset: TabGridPixel,
+    /// Set for the whole window, not for one line.
+    line_number_width: TabGridPixel,
 }
 
 impl DisplayPhysicalLineTabState {
+    /// GNU's `current_x` includes the line number, so each continued row adds
+    /// that width to `continuation_lines_width`. The tab itself subtracts it
+    /// only once, for its own row.
+    pub(crate) fn beside_line_numbers(width_px: f32) -> Self {
+        Self {
+            line_number_width: TabGridPixel::from_renderer_px(width_px.max(0.0)),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn coordinates(self) -> DisplayTabCoordinates {
-        let offset = self.continuation_width - self.wrap_prefix_width + self.hscroll_offset;
         if self.hscroll_offset != TabGridPixel::ZERO {
             DisplayTabCoordinates::HscrolledPhysicalLine {
-                offset,
+                offset: self.continuation_width - self.wrap_prefix_width + self.hscroll_offset,
                 hscroll_offset: self.hscroll_offset,
             }
-        } else if self.continuation_width != TabGridPixel::ZERO || offset != TabGridPixel::ZERO {
+        } else if self.continuation_width != TabGridPixel::ZERO {
             DisplayTabCoordinates::ContinuedPhysicalLine {
-                offset,
-                width_before: self.continuation_width,
+                continued: self.continuation_width,
+                wrap_prefix: self.wrap_prefix_width,
             }
         } else {
             DisplayTabCoordinates::ScreenLine
@@ -566,8 +786,9 @@ impl DisplayPhysicalLineTabState {
     }
 
     pub(crate) fn continue_after_visual_row(&mut self, width_px: f32) {
-        self.continuation_width =
-            self.continuation_width + TabGridPixel::from_renderer_px(width_px.max(0.0));
+        self.continuation_width = self.continuation_width
+            + self.line_number_width
+            + TabGridPixel::from_renderer_px(width_px.max(0.0));
         self.wrap_prefix_width = TabGridPixel::ZERO;
     }
 
@@ -582,7 +803,10 @@ impl DisplayPhysicalLineTabState {
     }
 
     pub(crate) fn reset_for_physical_line(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            line_number_width: self.line_number_width,
+            ..Self::default()
+        };
     }
 }
 
@@ -638,6 +862,17 @@ impl FixedTerminalCellAdvances {
             _ => None,
         }
     }
+}
+
+/// What a face contributes to a row independent of the characters in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FaceCaptureMetrics {
+    pub(crate) space_width_px: Option<f32>,
+    /// Vertical metrics of the primary font alone.
+    pub(crate) vertical: Option<DisplayRowVerticalMetrics>,
+    /// The same with `:box` and `overline-margin`, for a stretched space.
+    pub(crate) space_width_vertical: Option<DisplayRowVerticalMetrics>,
+    pub(crate) box_line_advance_px: f32,
 }
 
 pub(crate) trait DisplayGlyphMeasurer {
@@ -698,6 +933,12 @@ pub(crate) trait DisplayGlyphMeasurer {
         None
     }
 
+    /// What each vertical line of this face's box adds to the advance of the
+    /// glyph that has it. Terminal faces have no box lines.
+    fn box_line_advance_px(&self, _face_id: FaceId) -> f32 {
+        0.0
+    }
+
     /// Decorated vertical metrics of the face's primary font for a stretched
     /// `(space-width FACTOR)` space glyph, including `:box` and `overline-margin`
     /// (GNU `gui_produce_glyphs`, `src/xdisp.c:33711-33739`).
@@ -708,21 +949,14 @@ pub(crate) trait DisplayGlyphMeasurer {
         self.face_vertical_metrics_px(face_id)
     }
 
-    /// Capture `(space_width, undecorated_vertical, space_width_vertical)` in a
-    /// single font lookup per face for `RowProgram` measurement capture.
-    fn face_capture_metrics_px(
-        &mut self,
-        face_id: FaceId,
-    ) -> (
-        Option<f32>,
-        Option<DisplayRowVerticalMetrics>,
-        Option<DisplayRowVerticalMetrics>,
-    ) {
-        (
-            self.face_space_width_px(face_id),
-            self.face_vertical_metrics_px(face_id),
-            self.space_width_vertical_metrics_px(face_id),
-        )
+    /// The metrics of a face that `RowProgram` captures, in one font lookup.
+    fn face_capture_metrics_px(&mut self, face_id: FaceId) -> FaceCaptureMetrics {
+        FaceCaptureMetrics {
+            space_width_px: self.face_space_width_px(face_id),
+            vertical: self.face_vertical_metrics_px(face_id),
+            space_width_vertical: self.space_width_vertical_metrics_px(face_id),
+            box_line_advance_px: self.box_line_advance_px(face_id),
+        }
     }
 
     /// The face primary font's space advance.  This deliberately differs
@@ -1088,7 +1322,7 @@ pub(crate) struct DisplayRowGlyphCheckpoint {
     ends_in_newline_from_string: bool,
     ends_in_ellipsis: bool,
     pointer_appearances_len: usize,
-    image_margins_len: usize,
+    images_len: usize,
     string_sources_len: usize,
     omitted_visible_extents: neomacs_display_protocol::glyph_matrix::OmittedRowVisibleExtents,
     /// Frame seed versus produced glyphs. A rollback that restores the
@@ -1109,7 +1343,7 @@ impl DisplayRowGlyphCheckpoint {
             ends_in_newline_from_string: row.ends_in_newline_from_string,
             ends_in_ellipsis: row.ends_in_ellipsis,
             pointer_appearances_len: row.pointer_appearances().len(),
-            image_margins_len: row.image_margins_table().len(),
+            images_len: row.images().len(),
             string_sources_len: row.string_sources().len(),
             omitted_visible_extents: row.omitted_visible_extents,
             text_row_extent: row.text_row_extent.0,
@@ -1128,7 +1362,7 @@ impl DisplayRowGlyphCheckpoint {
         row.ends_in_newline_from_string = self.ends_in_newline_from_string;
         row.ends_in_ellipsis = self.ends_in_ellipsis;
         row.truncate_pointer_appearances(self.pointer_appearances_len);
-        row.truncate_image_margins(self.image_margins_len);
+        row.truncate_images(self.images_len);
         row.truncate_string_sources(self.string_sources_len);
         row.omitted_visible_extents = self.omitted_visible_extents;
         row.text_row_extent = TextRowExtentState(self.text_row_extent);
@@ -1182,10 +1416,10 @@ impl DisplayRowGlyphCheckpoint {
             } else {
                 self.pointer_appearances_len
             },
-            image_margins_len: if added > 0 {
-                after_append.image_margins_len
+            images_len: if added > 0 {
+                after_append.images_len
             } else {
-                self.image_margins_len
+                self.images_len
             },
             string_sources_len: if added > 0 {
                 after_append.string_sources_len
@@ -1235,8 +1469,12 @@ pub(crate) struct DisplayRowColumnCount(usize);
 
 impl DisplayRowColumnCount {
     pub(crate) fn from_text_area(row: &GlyphRow, char_width_px: f32) -> Self {
+        Self::of_glyphs(&row.glyphs[GlyphArea::Text.index()], char_width_px)
+    }
+
+    fn of_glyphs(glyphs: &[Glyph], char_width_px: f32) -> Self {
         Self(
-            row.glyphs[GlyphArea::Text.index()]
+            glyphs
                 .iter()
                 .map(|glyph| glyph_column_width(glyph, char_width_px))
                 .sum(),
@@ -1272,8 +1510,20 @@ pub(crate) fn trim_display_row_text_to_columns(
     target: usize,
     char_width_px: f32,
 ) -> TrimmedTextRow {
-    let mut text_cols = DisplayRowColumnCount::from_text_area(row, char_width_px).get();
-    let text_area = &mut row.glyphs[GlyphArea::Text.index()];
+    trim_glyphs_to_columns(
+        &mut row.glyphs[GlyphArea::Text.index()],
+        target,
+        char_width_px,
+    )
+}
+
+/// Cut the glyphs of one area at their end until they fit `target` columns.
+pub(crate) fn trim_glyphs_to_columns(
+    text_area: &mut Vec<Glyph>,
+    target: usize,
+    char_width_px: f32,
+) -> TrimmedTextRow {
+    let mut text_cols = DisplayRowColumnCount::of_glyphs(text_area, char_width_px).get();
     let mut popped_wide = false;
     while text_cols > target {
         let Some(glyph) = text_area.pop() else {
@@ -1342,7 +1592,7 @@ fn display_row_buffer_source_slot_bounds(slots: &[DisplayRowGlyphSlot]) -> Optio
             return bounds;
         };
         let start = char_pos.get();
-        let end = start.saturating_add(1);
+        let end = start.saturating_add(slot.consumed_chars());
         Some(match bounds {
             Some((old_start, old_end)) => (old_start.min(start), old_end.max(end)),
             None => (start, end),
@@ -1371,6 +1621,7 @@ pub(crate) struct DisplayRowPosition {
     x_px: f32,
     col: usize,
     tab_coordinates: DisplayTabCoordinates,
+    tab_end: DisplayTabEnd,
 }
 
 impl DisplayRowPosition {
@@ -1379,7 +1630,14 @@ impl DisplayRowPosition {
             x_px,
             col,
             tab_coordinates: DisplayTabCoordinates::ScreenLine,
+            tab_end: DisplayTabEnd::TabStop,
         }
+    }
+
+    /// The same position for a tab that is cut at the edge of the row.
+    pub(crate) const fn with_tab_cut_at(mut self, right_edge_px: f32) -> Self {
+        self.tab_end = DisplayTabEnd::RowEdge { right_edge_px };
+        self
     }
 
     pub(crate) fn x_px(self) -> f32 {
@@ -1429,7 +1687,7 @@ impl DisplayRowPosition {
         Self {
             x_px: self.x_px + metrics.width_px,
             col: self.col + metrics.width_cols,
-            tab_coordinates: self.tab_coordinates,
+            ..self
         }
     }
 
@@ -1698,7 +1956,7 @@ pub(crate) struct DisplayRowGlyphSlot {
     coverage: DisplayRowGlyphCoverage,
     grouping: DisplayRowGlyphSlotGrouping,
     default_cell_height: bool,
-    tab: bool,
+    tab: Option<DisplayRowSlotTab>,
     // Primitive boundary relative to the start of this text append. Source
     // characters and stored glyphs differ for padding and composition.
     text_glyph_offset: Option<usize>,
@@ -1730,7 +1988,7 @@ enum DisplayRowGlyphCoverage {
     CompositionMember,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct PrintableAsciiCursorGeometry {
     admission: Option<DisplayRowCursorAdmission>,
     dimensions: Option<neovm_core::window::LogicalCursorDimensions>,
@@ -1791,10 +2049,40 @@ impl DisplayRowGlyphSlot {
             },
             grouping: DisplayRowGlyphSlotGrouping::MergeContiguous,
             default_cell_height: false,
-            tab: false,
+            tab: None,
             text_glyph_offset: None,
             selected_primitive_dimensions: None,
             cursor_primitive_admission: None,
+            visibility: DisplayRowSlotVisibility::Visible,
+            display_string_origin: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn direct_terminal_char(
+        source: DisplaySourcePosition,
+        x_px: f32,
+        col: usize,
+        width_px: f32,
+        width_cols: usize,
+        text_glyph_offset: usize,
+        cursor_geometry: PrintableAsciiCursorGeometry,
+    ) -> Self {
+        Self {
+            source,
+            x_px,
+            col,
+            width_px,
+            width_cols,
+            coverage: DisplayRowGlyphCoverage::Primitive {
+                source_chars: std::num::NonZeroUsize::MIN,
+            },
+            grouping: DisplayRowGlyphSlotGrouping::MergeContiguous,
+            default_cell_height: false,
+            tab: None,
+            text_glyph_offset: Some(text_glyph_offset),
+            selected_primitive_dimensions: cursor_geometry.dimensions,
+            cursor_primitive_admission: cursor_geometry.admission,
             visibility: DisplayRowSlotVisibility::Visible,
             display_string_origin: None,
         }
@@ -1821,7 +2109,7 @@ impl DisplayRowGlyphSlot {
             },
             grouping: DisplayRowGlyphSlotGrouping::MergeContiguous,
             default_cell_height: false,
-            tab: false,
+            tab: None,
             text_glyph_offset: Some(text_glyph_offset),
             selected_primitive_dimensions: cursor_geometry.dimensions,
             cursor_primitive_admission: cursor_geometry.admission,
@@ -1837,13 +2125,25 @@ impl DisplayRowGlyphSlot {
         self
     }
 
-    fn with_tab(mut self, tab: bool) -> Self {
-        self.tab = tab;
+    fn with_tab(mut self, ch: char, position: DisplayRowPosition) -> Self {
+        self.tab = (ch == '\t').then(|| match position.tab_end {
+            DisplayTabEnd::TabStop => DisplayRowSlotTab::Whole,
+            DisplayTabEnd::RowEdge { .. } => DisplayRowSlotTab::CutAtRowEdge,
+        });
         self
     }
 
     pub(crate) fn is_tab(&self) -> bool {
-        self.tab
+        self.tab.is_some()
+    }
+
+    /// The characters this row is done with once the slot is drawn. A tab that
+    /// is cut at the edge belongs to the next row, which starts with it.
+    fn consumed_chars(&self) -> usize {
+        match self.tab {
+            Some(DisplayRowSlotTab::CutAtRowEdge) => 0,
+            Some(DisplayRowSlotTab::Whole) | None => 1,
+        }
     }
 
     pub(crate) fn mark_left_hscroll_hidden(&mut self) {
@@ -2026,13 +2326,97 @@ impl DisplayRowGlyphSlot {
     }
 }
 
+/// Zero-allocation representation of `count` contiguous 1-column printable
+/// ASCII terminal glyph slots produced by
+/// [`append_direct_terminal_printable_ascii_to_text_row`]. Every slot's
+/// source position, `x_px`, `col`, `text_glyph_offset`, and cursor geometry is
+/// a closed-form O(1) function of its ordinal `0..count`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContiguousAsciiGlyphSlots {
+    start_source: DisplaySourcePosition,
+    start_x_px: f32,
+    start_col: usize,
+    step_px: f32,
+    count: usize,
+    cursor_geometry: Option<PrintableAsciiCursorGeometry>,
+}
+
+impl ContiguousAsciiGlyphSlots {
+    pub(crate) const fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn start_source(&self) -> &DisplaySourcePosition {
+        &self.start_source
+    }
+
+    pub(crate) const fn start_x_px(&self) -> f32 {
+        self.start_x_px
+    }
+
+    pub(crate) const fn start_col(&self) -> usize {
+        self.start_col
+    }
+
+    pub(crate) const fn step_px(&self) -> f32 {
+        self.step_px
+    }
+
+    #[inline]
+    pub(crate) fn slot_at(&self, ordinal: usize) -> Option<DisplayRowGlyphSlot> {
+        if ordinal >= self.count {
+            return None;
+        }
+        let source = self.start_source.advanced_by(ordinal, ordinal);
+        let x_px = self.start_x_px + (ordinal as f32) * self.step_px;
+        let col = self.start_col + ordinal;
+        let slot = match self.cursor_geometry {
+            Some(cursor_geometry) => DisplayRowGlyphSlot::printable_ascii(
+                source,
+                x_px,
+                col,
+                self.step_px,
+                ordinal,
+                cursor_geometry,
+                None,
+            ),
+            None => DisplayRowGlyphSlot::with_pointer_appearance(
+                source,
+                x_px,
+                col,
+                self.step_px,
+                1,
+                None,
+            )
+            .with_text_glyph_offset(ordinal),
+        };
+        Some(slot)
+    }
+
+    pub(crate) fn materialize(&self) -> Vec<DisplayRowGlyphSlot> {
+        let mut slots = Vec::with_capacity(self.count);
+        for ordinal in 0..self.count {
+            if let Some(slot) = self.slot_at(ordinal) {
+                slots.push(slot);
+            }
+        }
+        slots
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum DisplayRowAppendSlots {
+    Materialized(Vec<DisplayRowGlyphSlot>),
+    ContiguousAscii(ContiguousAsciiGlyphSlots),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DisplayRowAppendProgress {
     start: DisplayRowPosition,
     end: DisplayRowPosition,
     metrics: DisplayRowWriteMetrics,
     status: DisplayRowAppendStatus,
-    slots: Vec<DisplayRowGlyphSlot>,
+    slots: DisplayRowAppendSlots,
 }
 
 impl DisplayRowAppendProgress {
@@ -2048,7 +2432,23 @@ impl DisplayRowAppendProgress {
             end,
             metrics,
             status,
-            slots,
+            slots: DisplayRowAppendSlots::Materialized(slots),
+        }
+    }
+
+    pub(crate) fn new_contiguous_ascii(
+        start: DisplayRowPosition,
+        end: DisplayRowPosition,
+        metrics: DisplayRowWriteMetrics,
+        status: DisplayRowAppendStatus,
+        slots: ContiguousAsciiGlyphSlots,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            metrics,
+            status,
+            slots: DisplayRowAppendSlots::ContiguousAscii(slots),
         }
     }
 
@@ -2077,12 +2477,98 @@ impl DisplayRowAppendProgress {
         self.status
     }
 
-    pub(crate) fn slots(&self) -> &[DisplayRowGlyphSlot] {
-        &self.slots
+    pub(crate) fn contiguous_ascii_slots(&self) -> Option<&ContiguousAsciiGlyphSlots> {
+        match &self.slots {
+            DisplayRowAppendSlots::ContiguousAscii(slots) => Some(slots),
+            DisplayRowAppendSlots::Materialized(_) => None,
+        }
+    }
+
+    pub(crate) fn has_slots(&self) -> bool {
+        self.emitted_glyphs() > 0
+    }
+
+    pub(crate) fn last_buffer_source(
+        &self,
+    ) -> Option<(
+        neovm_core::buffer::CharPos0,
+        neovm_core::buffer::EmacsBytePos,
+    )> {
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => match slots.last()?.source() {
+                DisplaySourcePosition::Buffer {
+                    char_pos, byte_pos, ..
+                } => Some((char_pos, byte_pos)),
+                _ => None,
+            },
+            DisplayRowAppendSlots::ContiguousAscii(slots) => {
+                let last_ordinal = slots.count.checked_sub(1)?;
+                match slots.start_source {
+                    DisplaySourcePosition::Buffer {
+                        char_pos, byte_pos, ..
+                    } => Some((
+                        neovm_core::buffer::CharPos0::new(
+                            char_pos.get().saturating_add(last_ordinal),
+                        ),
+                        neovm_core::buffer::EmacsBytePos::new(
+                            byte_pos.get().saturating_add(last_ordinal),
+                        ),
+                    )),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn first_visible_or_first_slot(
+        &self,
+    ) -> Option<std::borrow::Cow<'_, DisplayRowGlyphSlot>> {
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => slots
+                .iter()
+                .find(|slot| !slot.is_left_hscroll_hidden())
+                .or_else(|| slots.first())
+                .map(std::borrow::Cow::Borrowed),
+            DisplayRowAppendSlots::ContiguousAscii(slots) => {
+                slots.slot_at(0).map(std::borrow::Cow::Owned)
+            }
+        }
+    }
+
+    pub(crate) fn slots(&self) -> std::borrow::Cow<'_, [DisplayRowGlyphSlot]> {
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => std::borrow::Cow::Borrowed(slots),
+            DisplayRowAppendSlots::ContiguousAscii(slots) => {
+                std::borrow::Cow::Owned(slots.materialize())
+            }
+        }
+    }
+
+    /// The row ends inside the last tab, and the next row starts with it.
+    pub(crate) fn ends_inside_tab(&self) -> bool {
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => slots
+                .last()
+                .is_some_and(|slot| slot.tab == Some(DisplayRowSlotTab::CutAtRowEdge)),
+            DisplayRowAppendSlots::ContiguousAscii(_) => false,
+        }
+    }
+
+    /// The characters this append is done with.
+    pub(crate) fn consumed_chars(&self) -> usize {
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => {
+                slots.iter().map(DisplayRowGlyphSlot::consumed_chars).sum()
+            }
+            DisplayRowAppendSlots::ContiguousAscii(slots) => slots.count,
+        }
     }
 
     pub(crate) fn into_slots(self) -> Vec<DisplayRowGlyphSlot> {
-        self.slots
+        match self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => slots,
+            DisplayRowAppendSlots::ContiguousAscii(slots) => slots.materialize(),
+        }
     }
 
     /// How many glyphs of the appended item reached the row.
@@ -2095,7 +2581,10 @@ impl DisplayRowAppendProgress {
     /// `row->used[TEXT_AREA] - n_glyphs_before` (`display_line`,
     /// src/xdisp.c:26304) to decide whether an element was produced at all.
     pub(crate) fn emitted_glyphs(&self) -> usize {
-        self.slots.len()
+        match &self.slots {
+            DisplayRowAppendSlots::Materialized(slots) => slots.len(),
+            DisplayRowAppendSlots::ContiguousAscii(slots) => slots.count,
+        }
     }
 
     pub(crate) fn is_complete_with_positive_width(&self) -> bool {
@@ -2221,8 +2710,8 @@ struct DisplayRowWriter<'layout, 'row, 'measurer> {
     // margin lanes have different boundary behavior from flowing text, and an
     // exhaustive enum match makes that distinction compile-time checked.
     area: GlyphArea,
-    /// [`DisplayTabCoordinates::width_before_px`] of the item being appended.
-    width_before_px: f32,
+    /// The width of the rows that this one continues, for `:align-to`.
+    continued_px: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2262,7 +2751,7 @@ pub(crate) struct DisplayRowProgressWriter<'layout, 'row, 'measurer> {
     /// window-local terms; see `DisplayRowTextAreaOrigin`.
     text_area_origin: DisplayRowTextAreaOrigin,
     text_run_measurement: Option<DisplayTextRunMeasurement>,
-    buffer_tab_admission: bool,
+    tab_overflow: DisplayTabOverflow,
     content_kind: neovm_core::window::SnapshotContentKind,
 }
 
@@ -2439,7 +2928,7 @@ impl<'layout, 'row> DisplayRowProgressWriter<'layout, 'row, '_> {
             max_x_px,
             text_area_origin: DisplayRowTextAreaOrigin::row_local(),
             text_run_measurement: None,
-            buffer_tab_admission: false,
+            tab_overflow: DisplayTabOverflow::default(),
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             whole_element_x: None,
         }
@@ -2507,7 +2996,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             max_x_px,
             text_area_origin,
             text_run_measurement: None,
-            buffer_tab_admission: false,
+            tab_overflow: DisplayTabOverflow::default(),
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             whole_element_x: None,
         }
@@ -2549,7 +3038,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             max_x_px,
             text_area_origin: DisplayRowTextAreaOrigin::row_local(),
             text_run_measurement: Some(text_run_measurement),
-            buffer_tab_admission: false,
+            tab_overflow: DisplayTabOverflow::default(),
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             whole_element_x: None,
         }
@@ -2577,7 +3066,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             max_x_px,
             text_area_origin,
             text_run_measurement: Some(text_run_measurement),
-            buffer_tab_admission: false,
+            tab_overflow: DisplayTabOverflow::default(),
             content_kind: neovm_core::window::SnapshotContentKind::FullPresentation,
             whole_element_x: None,
         }
@@ -2588,12 +3077,30 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         self.position
     }
 
-    /// Buffer tabs follow DisplayRowTextOverflowDecision::for_char: their
-    /// complete advance is admitted even past the right edge. Structural
-    /// lanes and string writers retain their own clipping policy.
-    pub(crate) fn with_buffer_tab_admission(mut self) -> Self {
-        self.buffer_tab_admission = true;
+    /// Structural lanes and string writers retain their own clipping policy.
+    pub(crate) fn with_tab_overflow(mut self, tab_overflow: DisplayTabOverflow) -> Self {
+        self.tab_overflow = tab_overflow;
         self
+    }
+
+    fn admit_at_edge(&self, ch: char, advance_px: f32) -> EdgeAdmission {
+        let x_px = self.position.x_px;
+        if advance_px <= 0.0
+            || !self
+                .writer
+                .overflows(x_px, advance_px, self.max_x_px_at(x_px))
+        {
+            return EdgeAdmission::Fits;
+        }
+        match self.tab_overflow {
+            DisplayTabOverflow::KeepWhole if ch == '\t' => EdgeAdmission::Fits,
+            DisplayTabOverflow::Split if ch == '\t' && x_px < self.max_x_px => {
+                EdgeAdmission::CutTab
+            }
+            DisplayTabOverflow::Reject
+            | DisplayTabOverflow::KeepWhole
+            | DisplayTabOverflow::Split => EdgeAdmission::Crosses,
+        }
     }
 
     pub(crate) fn with_content_kind(
@@ -2800,6 +3307,10 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             box_run_membership,
         } = item;
         let item_glyph_start = self.area_len();
+        let box_run = BoxRunTopology {
+            membership: box_run_membership,
+            edges: box_vertical_edges,
+        };
         let status = match kind {
             DisplayItemKind::RowBreak(_) => DisplayRowAppendStatus::RowBreak,
             DisplayItemKind::TextRun(run) => match run.composition {
@@ -2810,6 +3321,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     run.text.as_ref(),
                     DisplayTextClustering::UnicodeFallback,
                     DisplayTextSourceMapping::NaturalText,
+                    box_run,
                     pointer_appearance.as_ref(),
                     &mut metrics,
                     &mut slots,
@@ -2821,18 +3333,20 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     run.text.as_ref(),
                     DisplayTextClustering::Independent,
                     DisplayTextSourceMapping::NaturalText,
+                    box_run,
                     pointer_appearance.as_ref(),
                     &mut metrics,
                     &mut slots,
                 ),
-                DisplayTextComposition::Automatic(terminal) => self.push_automatic_text_item(
+                DisplayTextComposition::Automatic(auto) => self.push_automatic_text_item(
                     &span,
                     face,
                     item_layout,
                     run.text.as_ref(),
-                    run.automatic_advance_px,
-                    terminal,
-                    DisplayTextSourceMapping::of_run(run.glyph_string_start.as_ref()),
+                    auto.advance_px,
+                    auto.terminal,
+                    box_run,
+                    DisplayTextSourceMapping::of_run(run.glyph_string_start.as_deref()),
                     pointer_appearance.as_ref(),
                     &mut metrics,
                     &mut slots,
@@ -2848,8 +3362,9 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     text.text.as_ref(),
                     DisplayTextClustering::UnicodeFallback,
                     DisplayTextSourceMapping::SourceMapped {
-                        glyph_string_start: text.glyph_string_start.as_ref(),
+                        glyph_string_start: text.glyph_string_start(),
                     },
+                    box_run,
                     pointer_appearance.as_ref(),
                     &mut metrics,
                     &mut slots,
@@ -2876,7 +3391,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                         if self.writer.overflow_policy()
                             == DisplayRowOverflowPolicy::RejectOverflowingGlyph =>
                     {
-                        match media.into_xwidget() {
+                        match (*media).into_xwidget() {
                             Ok(xwidget) => {
                                 let extent = WindowLocalRowExtent::from_frame_coordinates(
                                     self.text_area_origin,
@@ -2909,7 +3424,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                                     }
                                 };
                                 (
-                                    DisplayItemKind::MediaReplacement(
+                                    DisplayItemKind::media_replacement(
                                         xwidget.apply_overflow(action).into_media(),
                                     ),
                                     admission,
@@ -2953,7 +3468,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                                             advance,
                                         } => match image.crop_to_visible_width(advance) {
                                             Some(cropped) => (
-                                                DisplayItemKind::MediaReplacement(cropped),
+                                                DisplayItemKind::media_replacement(cropped),
                                                 DisplayItemRightEdgeAdmission::CroppedImageAtRowEdge,
                                             ),
                                             // Nothing of the slice would
@@ -2962,7 +3477,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                                             // lets the row's own boundary
                                             // policy decide.
                                             None => (
-                                                DisplayItemKind::MediaReplacement(
+                                                DisplayItemKind::media_replacement(
                                                     image.into_media(),
                                                 ),
                                                 DisplayItemRightEdgeAdmission::EnforceRowBoundary,
@@ -2970,13 +3485,13 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                                         },
                                         DisplayImageOverflowAction::Fits
                                         | DisplayImageOverflowAction::LeaveWhole => (
-                                            DisplayItemKind::MediaReplacement(image.into_media()),
+                                            DisplayItemKind::media_replacement(image.into_media()),
                                             DisplayItemRightEdgeAdmission::EnforceRowBoundary,
                                         ),
                                     }
                                 }
                                 Err(media) => (
-                                    DisplayItemKind::MediaReplacement(media),
+                                    DisplayItemKind::media_replacement(media),
                                     DisplayItemRightEdgeAdmission::EnforceRowBoundary,
                                 ),
                             },
@@ -2984,43 +3499,16 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     }
                     kind => (kind, DisplayItemRightEdgeAdmission::EnforceRowBoundary),
                 };
+                let is_space = matches!(kind, DisplayItemKind::Stretch(_));
+                self.writer.continued_px = self.position.tab_coordinates().continued_px();
                 let checkpoint = DisplayRowGlyphCheckpoint::capture(self.writer.row);
-                self.writer.width_before_px = self.position.tab_coordinates().width_before_px();
                 let mut written = self.writer.push_item(
                     DisplayItem::new(span, face, kind)
                         .with_layout(item_layout)
                         .with_box_vertical_edges(box_vertical_edges)
                         .with_pointer_appearance(pointer_appearance.clone()),
                 );
-                let appended_is_stretch = self.writer.row.glyphs[self.writer.area_index()]
-                    [before_len..]
-                    .iter()
-                    .any(|glyph| matches!(glyph.glyph_type, GlyphType::Stretch { .. }));
                 let mut status = DisplayRowAppendStatus::Complete;
-                if appended_is_stretch
-                    && self.writer.area == GlyphArea::Text
-                    && self.writer.layout.role == GlyphRowRole::Text
-                    && self.writer.layout.line_wrap.wraps()
-                    && self.position.x_px() + written.width_px() > self.max_x_px
-                {
-                    // GNU `produce_stretch_glyph` ends such a stretch before
-                    // the edge, on a graphical frame one pixel before it, so
-                    // it never moves to the next row.
-                    let spare = match self.writer.glyph_measurer.as_deref() {
-                        Some(measurer)
-                            if measurer.display_geometry_backend()
-                                == DisplayGeometryBackend::TerminalCells =>
-                        {
-                            0.0
-                        }
-                        _ => 1.0,
-                    };
-                    let room = self.max_x_px - self.position.x_px() - spare;
-                    if room > 0.0 {
-                        self.clip_new_glyphs_to_available_width(before_len, room);
-                        written = self.metrics_since(before_len);
-                    }
-                }
                 if written.has_positive_width()
                     && self.writer.overflows(
                         self.position.x_px(),
@@ -3030,26 +3518,30 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                     && right_edge_admission == DisplayItemRightEdgeAdmission::EnforceRowBoundary
                 {
                     let available_px = (self.max_x_px - self.position.x_px()).max(0.0);
-                    // GNU `append_stretch_glyph` crops a stretch glyph to the
-                    // visible room while `display_line` advances
-                    // `it->current_x` by the FULL `it->pixel_width`
-                    // (src/xdisp.c): the row is then over-full, every
-                    // following element finds no room, and a truncating row
-                    // ends with the truncation glyph in the last column.
-                    // Rejecting the stretch whole left the pen unmoved and
-                    // silently consumed the spec — issue #446's `:align-to`
-                    // row went on painting the text that follows it
-                    // (`EEEE-000FF$` where GNU shows `EEEE-000  $`).
-                    let stretch_overflows_truncating_row = appended_is_stretch
+                    let space_overflow = (is_space
                         && self.writer.layout.role == GlyphRowRole::Text
-                        && !self.writer.layout.line_wrap.wraps();
-                    if stretch_overflows_truncating_row {
-                        // Keep the appended glyph: its cells are cropped at
-                        // the window by the raster, and the pen advances by
-                        // the full width below, exactly as GNU's does.
-                        status = DisplayRowAppendStatus::Clipped;
-                    } else {
-                        match self.writer.overflow_policy() {
+                        && self.writer.overflow_policy()
+                            == DisplayRowOverflowPolicy::RejectOverflowingGlyph)
+                        .then(|| {
+                            DisplayStretchOverflowAction::past_edge(
+                                available_px,
+                                self.writer.layout.line_wrap,
+                                self.geometry_backend(),
+                            )
+                        });
+                    match space_overflow {
+                        // The raster crops its cells at the window, and the
+                        // pen advances by the full width below, as GNU's
+                        // `it->current_x` does. The row is then over-full,
+                        // every following element finds no room, and the row
+                        // ends with the truncation glyph (issue #446).
+                        Some(DisplayStretchOverflowAction::LeaveWhole) => {
+                            status = DisplayRowAppendStatus::Clipped;
+                        }
+                        Some(DisplayStretchOverflowAction::CropToVisibleWidth { width_px }) => {
+                            written = self.crop_new_space(before_len, width_px);
+                        }
+                        None => match self.writer.overflow_policy() {
                             DisplayRowOverflowPolicy::RejectOverflowingGlyph
                             | DisplayRowOverflowPolicy::ClipToStructuralLane
                                 if available_px <= 0.0 =>
@@ -3078,7 +3570,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                                 written = self.metrics_since(before_len);
                                 status = DisplayRowAppendStatus::Clipped;
                             }
-                        }
+                        },
                     }
                 }
                 if !written.is_empty() {
@@ -3200,6 +3692,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         text: &str,
         clustering: DisplayTextClustering,
         source_mapping: DisplayTextSourceMapping<'_>,
+        box_run: BoxRunTopology,
         pointer_appearance: Option<&crate::display_item::DisplayPointerAppearance>,
         metrics: &mut DisplayRowWriteMetrics,
         slots: &mut Vec<DisplayRowGlyphSlot>,
@@ -3207,6 +3700,12 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         let glyph_start = self.area_len();
         let slot_start = slots.len();
         let face_id = self.writer.face_id(face);
+        let box_advance = BoxRunAdvance::for_text(
+            text,
+            clustering,
+            box_run,
+            self.writer.box_line_advance_px(face_id),
+        );
         // Printable-ASCII (`0x20..0x7f`) runs contain no complex scripts,
         // combining marks, or grapheme clusters, so `for_mixed_text` always
         // resolves every character as `OrdinaryChar` via per-char font metrics
@@ -3257,6 +3756,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 && item_layout.raise.is_none()
                 && item_layout.height.is_none()
                 && printable_ascii_independent
+                && box_advance.is_none()
             {
                 let char_w = fixed.one_column_px;
                 let total = text.len();
@@ -3403,14 +3903,10 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                         face_id,
                         resolved_advance.natural_advance_px,
                         item_layout,
-                    );
-                    let overflowing = !(self.buffer_tab_admission && ch == '\t')
-                        && advance > 0.0
-                        && self.writer.overflows(
-                            self.position.x_px,
-                            advance,
-                            self.max_x_px_at(self.position.x_px),
-                        );
+                    ) + box_advance.for_char(char_offset, advance_request.kind());
+                    let admission = self.admit_at_edge(ch, advance);
+                    let overflowing = admission == EdgeAdmission::Crosses;
+                    let slot_start = admission.draw_position(self.position, self.max_x_px);
                     if overflowing
                         && (self.writer.overflow_policy()
                             == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3470,7 +3966,6 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                             .omitted_visible_extents
                             .record_fallback(offset);
                     }
-                    let slot_start = self.position;
                     let (emitted_px, width_cols) = if ch == '\t' {
                         let tab_adv = self.writer.tab_advance_at_position(face_id, slot_start);
                         (
@@ -3505,14 +4000,19 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                             ch == '\t'
                                 && matches!(source_mapping, DisplayTextSourceMapping::NaturalText),
                         )
-                        .with_tab(ch == '\t')
+                        .with_tab(ch, slot_start)
                         .with_text_glyph_offset(char_offset),
                     );
                     self.advance(written);
                     metrics.add(written);
                     byte_offset += ch.len_utf8();
-                    if overflowing {
-                        break;
+                    match admission {
+                        EdgeAdmission::Fits => {}
+                        EdgeAdmission::CutTab => {
+                            status = DisplayRowAppendStatus::Clipped;
+                            break;
+                        }
+                        EdgeAdmission::Crosses => break,
                     }
                 }
                 if admitted_any && self.writer.area_index() == GlyphArea::Text.index() {
@@ -3544,6 +4044,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             && item_layout.raise.is_none()
             && item_layout.height.is_none()
             && item_layout.space_width.is_none()
+            && box_advance.is_none()
             && pointer_appearance.is_none()
             && matches!(measurement, DisplayTextRunMeasurement::PerChar)
             && (matches!(clustering, DisplayTextClustering::Independent)
@@ -3584,21 +4085,19 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 byte_offset,
                 &measurement,
             );
-            let resolved_advance =
+            let box_px = box_advance.for_char(char_offset, advance_request.kind());
+            let mut resolved_advance =
                 advance_request.resolve_for_admission(&mut self.writer, fixed_terminal_advances);
             let advance = self.writer.item_horizontal_advance_px(
                 ch,
                 face_id,
                 resolved_advance.natural_advance_px,
                 item_layout,
-            );
-            let overflowing = !(self.buffer_tab_admission && ch == '\t')
-                && advance > 0.0
-                && self.writer.overflows(
-                    self.position.x_px,
-                    advance,
-                    self.max_x_px_at(self.position.x_px),
-                );
+            ) + box_px;
+            let admission = self.admit_at_edge(ch, advance);
+            let overflowing = admission == EdgeAdmission::Crosses;
+            let slot_start = admission.draw_position(self.position, self.max_x_px);
+            resolved_advance.request.position = slot_start;
             if overflowing
                 && (self.writer.overflow_policy()
                     == DisplayRowOverflowPolicy::RejectOverflowingGlyph
@@ -3614,7 +4113,6 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 self.writer.layout.char_width_px,
                 advance_request.kind(),
             );
-            let slot_start = self.position;
             if resolved_source_mapping.is_none() {
                 resolved_source_mapping = Some(source_mapping.resolve(span, self.writer.row));
             }
@@ -3626,6 +4124,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             );
             self.writer
                 .apply_item_layout_since(before_len, face_id, item_layout);
+            self.writer.widen_last_glyph(box_px);
             if overflowing {
                 let available_px = (self.max_x_px - slot_start.x_px()).max(0.0);
                 self.clip_new_glyphs_to_available_width(before_len, available_px);
@@ -3676,7 +4175,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                 .with_default_cell_height(
                     ch == '\t' && matches!(source_mapping, DisplayTextSourceMapping::NaturalText),
                 )
-                .with_tab(ch == '\t')
+                .with_tab(ch, slot_start)
                 .with_text_glyph_offset(before_len - glyph_start)
                 .with_selected_primitive(self.writer.row.glyphs[area_index].get(before_len))
                 .with_display_string_origin(display_string_origin)
@@ -3685,8 +4184,13 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             self.advance(written);
             metrics.add(written);
             byte_offset += ch.len_utf8();
-            if overflowing {
-                break;
+            match admission {
+                EdgeAdmission::Fits => {}
+                EdgeAdmission::CutTab => {
+                    status = DisplayRowAppendStatus::Clipped;
+                    break;
+                }
+                EdgeAdmission::Crosses => break,
             }
         }
         // Later contextual members can grow the head selected by an earlier
@@ -3871,6 +4375,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         text: &str,
         automatic_advance_px: Option<f32>,
         terminal: TerminalComposition,
+        box_run: BoxRunTopology,
         source_mapping: DisplayTextSourceMapping<'_>,
         pointer_appearance: Option<&crate::display_item::DisplayPointerAppearance>,
         metrics: &mut DisplayRowWriteMetrics,
@@ -3894,7 +4399,7 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
             &terminal,
             self.text_run_measurement.clone(),
             automatic_advance_px,
-        );
+        ) + box_run.whole_item_advance_px(self.writer.box_line_advance_px(face_id));
         if advance > 0.0
             && self.writer.overflows(
                 self.position.x_px(),
@@ -3979,6 +4484,34 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
         DisplayRowAppendStatus::Complete
     }
 
+    fn geometry_backend(&self) -> DisplayGeometryBackend {
+        self.writer
+            .glyph_measurer
+            .as_deref()
+            .map_or(DisplayGeometryBackend::WindowSystemPixels, |measurer| {
+                measurer.display_geometry_backend()
+            })
+    }
+
+    /// Give the space appended since `before_len` this width, and drop its
+    /// glyph when no width is left. A space without a height has no glyph.
+    fn crop_new_space(&mut self, before_len: usize, width_px: f32) -> DisplayRowWriteMetrics {
+        let area_index = self.writer.area_index();
+        let width_cols = (width_px / self.writer.layout.char_width_px.max(1.0)).ceil() as u16;
+        let glyphs = &mut self.writer.row.glyphs[area_index];
+        if width_px <= 0.0 {
+            glyphs.truncate(before_len);
+        }
+        for glyph in &mut glyphs[before_len..] {
+            glyph.pixel_width = width_px;
+            glyph.glyph_type = GlyphType::Stretch { width_cols };
+        }
+        DisplayRowWriteMetrics {
+            width_px,
+            width_cols: usize::from(width_cols),
+        }
+    }
+
     /// Constrain newly appended structural glyphs to their lane's remaining
     /// pixel extent.  The final fitting glyph is retained with a clipped cell,
     /// while later glyphs are discarded.  This preserves both visibility and
@@ -4031,14 +4564,6 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         self.area.index()
     }
 
-    /// Is there no room left for a glyph of `width` at `x` before `right_edge`?
-    fn overflows(&self, x: f32, width: f32, right_edge: f32) -> bool {
-        match self.area {
-            GlyphArea::Text => self.layout.line_wrap.overflows(x, width, right_edge),
-            GlyphArea::LeftMargin | GlyphArea::RightMargin => x + width > right_edge,
-        }
-    }
-
     fn overflow_policy(&self) -> DisplayRowOverflowPolicy {
         match self.area {
             GlyphArea::Text => DisplayRowOverflowPolicy::RejectOverflowingGlyph,
@@ -4065,7 +4590,7 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             row,
             glyph_measurer: None,
             area,
-            width_before_px: 0.0,
+            continued_px: 0.0,
         }
     }
 
@@ -4076,6 +4601,14 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         glyph_measurer: &'measurer mut dyn DisplayGlyphMeasurer,
     ) -> Self {
         Self::with_glyph_measurer_for_area(layout, row, glyph_measurer, GlyphArea::Text)
+    }
+
+    /// Is there no room left for a glyph of `width` at `x` before `right_edge`?
+    fn overflows(&self, x: f32, width: f32, right_edge: f32) -> bool {
+        match self.area {
+            GlyphArea::Text => self.layout.line_wrap.overflows(x, width, right_edge),
+            GlyphArea::LeftMargin | GlyphArea::RightMargin => x + width > right_edge,
+        }
     }
 
     fn with_glyph_measurer_for_area(
@@ -4090,7 +4623,7 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             row,
             glyph_measurer: Some(glyph_measurer),
             area,
-            width_before_px: 0.0,
+            continued_px: 0.0,
         }
     }
 
@@ -4103,43 +4636,43 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         let face_id = self.face_id(item.face);
         let area_index = self.area_index();
         let before_len = self.row.glyphs[area_index].len();
-        let box_vertical_edges = item.box_vertical_edges;
-        let box_run_membership = item.box_run_membership;
+        let box_run = BoxRunTopology::of(&item);
         match item.kind {
-            DisplayItemKind::TextRun(run) => {
-                let automatic_advance_px = run.automatic_advance_px;
-                match run.composition {
-                    DisplayTextComposition::UnicodeFallback => self.push_text_item(
-                        run.text.as_ref(),
+            DisplayItemKind::TextRun(run) => match run.composition {
+                DisplayTextComposition::UnicodeFallback => self.push_text_item(
+                    run.text.as_ref(),
+                    face_id,
+                    &item.span,
+                    DisplayTextClustering::UnicodeFallback,
+                    DisplayTextSourceMapping::NaturalText,
+                ),
+                DisplayTextComposition::Independent => self.push_text_item(
+                    run.text.as_ref(),
+                    face_id,
+                    &item.span,
+                    DisplayTextClustering::Independent,
+                    DisplayTextSourceMapping::NaturalText,
+                ),
+                DisplayTextComposition::Automatic(auto) => {
+                    let mapping =
+                        DisplayTextSourceMapping::of_run(run.glyph_string_start.as_deref())
+                            .resolve(&item.span, self.row);
+                    let advance = self.automatic_composition_advance_px(
+                        &run.text,
                         face_id,
-                        &item.span,
-                        DisplayTextClustering::UnicodeFallback,
-                        DisplayTextSourceMapping::NaturalText,
-                    ),
-                    DisplayTextComposition::Independent => self.push_text_item(
-                        run.text.as_ref(),
+                        &auto.terminal,
+                        None,
+                        auto.advance_px,
+                    );
+                    self.push_automatic_composition(
+                        &run.text,
+                        auto.terminal,
                         face_id,
-                        &item.span,
-                        DisplayTextClustering::Independent,
-                        DisplayTextSourceMapping::NaturalText,
-                    ),
-                    DisplayTextComposition::Automatic(terminal) => {
-                        let mapping =
-                            DisplayTextSourceMapping::of_run(run.glyph_string_start.as_ref())
-                                .resolve(&item.span, self.row);
-                        let advance = self.automatic_composition_advance_px(
-                            &run.text,
-                            face_id,
-                            &terminal,
-                            None,
-                            automatic_advance_px,
-                        );
-                        self.push_automatic_composition(
-                            &run.text, terminal, face_id, mapping, advance,
-                        );
-                    }
+                        mapping,
+                        advance,
+                    );
                 }
-            }
+            },
             DisplayItemKind::SourceMappedText(text) => {
                 self.push_text_item(
                     text.text.as_ref(),
@@ -4147,17 +4680,18 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
                     &item.span,
                     DisplayTextClustering::UnicodeFallback,
                     DisplayTextSourceMapping::SourceMapped {
-                        glyph_string_start: text.glyph_string_start.as_ref(),
+                        glyph_string_start: text.glyph_string_start(),
                     },
                 );
             }
             DisplayItemKind::Stretch(stretch) => {
-                if let Some(zero_height_metrics) = self.push_stretch(stretch, face_id, &item.span) {
+                if let Some(zero_height_metrics) = self.push_stretch(*stretch, face_id, &item.span)
+                {
                     return zero_height_metrics;
                 }
             }
             DisplayItemKind::MediaReplacement(media) => self.push_media(
-                media.apply_positive_box_expansion(box_vertical_edges),
+                (*media).apply_box_expansion(box_run.edges),
                 face_id,
                 &item.span,
             ),
@@ -4179,7 +4713,7 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             glyph.pointer_appearance = pointer_appearance;
         }
         let appended = &mut self.row.glyphs[area_index][before_len..];
-        apply_box_run_topology_to_glyphs(appended, box_run_membership, box_vertical_edges, true);
+        apply_box_run_topology_to_glyphs(appended, box_run.membership, box_run.edges, true);
         DisplayRowWriteMetrics::from_glyphs(
             &self.row.glyphs[area_index][before_len..],
             self.layout.char_width_px,
@@ -4597,6 +5131,28 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
         }
     }
 
+    fn box_line_advance_px(&self, face_id: FaceId) -> f32 {
+        self.glyph_measurer
+            .as_deref()
+            .map_or(0.0, |measurer| measurer.box_line_advance_px(face_id))
+    }
+
+    /// Give the glyph written last this much more width. The members of a
+    /// contextual run share one glyph, which is not the last cell of the row.
+    fn widen_last_glyph(&mut self, extra_px: f32) {
+        if extra_px <= 0.0 {
+            return;
+        }
+        let area_index = self.area_index();
+        if let Some(glyph) = self.row.glyphs[area_index]
+            .iter_mut()
+            .rev()
+            .find(|glyph| !glyph.padding && glyph.pixel_width > 0.0)
+        {
+            glyph.pixel_width += extra_px;
+        }
+    }
+
     fn item_horizontal_advance_px(
         &mut self,
         ch: char,
@@ -4837,40 +5393,40 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             return;
         };
         let glyph_type = match media.kind {
-            DisplayMediaReplacementKind::Image {
-                image_id,
-                source_rect,
-                margin_left,
-                margin_right,
-                margin_top,
-                margin_bottom,
-                opaque_background,
-                presentation,
-            } => {
+            DisplayMediaReplacementKind::Image(img) => {
                 let margins = neomacs_display_protocol::ImageMargins::asymmetric(
-                    margin_left,
-                    margin_right,
-                    margin_top,
-                    margin_bottom,
+                    img.margin_left,
+                    img.margin_right,
+                    img.margin_top,
+                    img.margin_bottom,
                 );
-                let Some(margins) = self.row.intern_image_margins(margins) else {
+                let image = neomacs_display_protocol::RowImage {
+                    margins,
+                    shown: img.shown,
+                };
+                let Some(row_image) = self.row.intern_image(image) else {
                     return;
                 };
                 GlyphType::Image {
-                    image_id: image_id as i32,
+                    image_id: img.image_id as i32,
                     width_cols,
-                    source_rect,
-                    margins,
+                    source_rect: img.source_rect,
+                    row_image,
                     opaque_background: neomacs_display_protocol::ImageOpaqueBackground::new(
-                        opaque_background,
+                        img.opaque_background,
                     ),
-                    presentation,
+                    presentation: img.presentation,
                 }
             }
             DisplayMediaReplacementKind::EmptyImageSlice => {
                 unreachable!("empty image slices return before glyph construction")
             }
-            DisplayMediaReplacementKind::Video { video_id, opacity } => GlyphType::Video {
+            DisplayMediaReplacementKind::Video {
+                video_id,
+                opacity,
+                fit_window,
+            } => GlyphType::Video {
+                fit_window,
                 video_id,
                 width_cols,
                 opacity,
@@ -5121,11 +5677,9 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
                 // the field, which is where GNU's `x -= it->lnum_pixel_width`
                 // lands too (xdisp.c:32846-32852; oracle: `:align-to 10` ends
                 // ten columns past the field, `center` at the field plus half
-                // of the remaining width).  A continuation row's pen counts
-                // from the start of the line.  Declared, not ported: GNU
-                // adjusts a horizontally scrolled row's pen by
-                // `stretch_adjust`/`first_visible_x` (xdisp.c:32862-32874);
-                // this pen is the visible pen of this row.
+                // of the remaining width).  Declared, not ported: GNU adjusts
+                // a horizontally scrolled row's pen by
+                // `stretch_adjust`/`first_visible_x` (xdisp.c:32862-32874).
                 let target_x = if align_to >= 0 {
                     let base = if chrome_row { 0.0 } else { text_area_x };
                     base + align_to as f32 + pixels as f32
@@ -5137,12 +5691,12 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
                 // does (`x -= it->lnum_pixel_width`, xdisp.c:32846-32848).
                 let current = self.layout.tab_policy.origin_x_px
                     + self.current_text_metrics().width_px()
+                    + self.continued_px
                     - if chrome_row {
                         0.0
                     } else {
                         self.layout.line_number_width_px
-                    }
-                    + self.width_before_px;
+                    };
                 let width_px = (target_x - current).max(0.0);
                 if !width_px.is_finite() {
                     return None;
@@ -5229,6 +5783,392 @@ impl<'layout, 'row, 'measurer> DisplayRowWriter<'layout, 'row, 'measurer> {
             render_face_ref_id(self.layout.base_face, FaceId::new(0)),
         )
     }
+}
+
+/// Direct single-item append for a plain printable-ASCII `TextRun` onto a
+/// logical-cell (terminal) `GlyphRow` when the item's face is already
+/// published in the frame face arena.
+///
+/// Mirrors `DisplayRowLayout::apply_to_row` + `push_printable_ascii_text_item_fast`
+/// for `GlyphArea::Text` / `DisplayRowOverflowPolicy::RejectOverflowingGlyph`
+/// without constructing `DisplayRowFace`, `PixelCalcContext`,
+/// `DisplayRowSourceState`, or `DisplayRowProgressWriter`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_direct_terminal_printable_ascii_to_text_row(
+    row: &mut GlyphRow,
+    y_px: f32,
+    height_px: f32,
+    ascent_px: f32,
+    char_width_px: f32,
+    position: DisplayRowPosition,
+    max_x_px: f32,
+    span: &SourceSpan,
+    face_id: FaceId,
+    text: &str,
+    box_run_membership: neomacs_display_protocol::face::BoxRunMembership,
+    box_vertical_edges: neomacs_display_protocol::face::BoxVerticalEdges,
+    omit_glyphs: bool,
+) -> Option<(
+    DisplayRowAppendStatus,
+    DisplayRowPosition,
+    DisplayRowWriteMetrics,
+    ContiguousAsciiGlyphSlots,
+)> {
+    let ascii_text = PrintableAsciiStr::try_new(text)?;
+    let char_w = char_width_px.max(1.0);
+    let adv = crate::glyph_advance::resolve_integer_glyph_advance_px(None, char_w, char_w);
+    let glyph_w = if adv.is_finite() && adv > 0.0 {
+        adv
+    } else {
+        0.0
+    };
+    let written_px = if glyph_w > 0.0 { glyph_w } else { char_w };
+
+    // Mirror `DisplayRowLayout::apply_to_row` for `GlyphRowRole::Text`.
+    row.enabled = true;
+    row.role = GlyphRowRole::Text;
+    row.mode_line = false;
+    row.pixel_y = y_px;
+    if height_px <= 0.0 {
+        if !display_row_has_glyphs(row) {
+            row.height_px = 0.0;
+            row.ascent_px = 0.0;
+        }
+    } else if text_row_extent_is_frame_seed(row) {
+        let row_height = height_px.max(1.0);
+        let row_ascent = ascent_px.max(0.0).min(row_height);
+        if !display_row_has_glyphs(row) {
+            row.height_px = row_height;
+            row.ascent_px = row_ascent;
+        } else {
+            DisplayRowVerticalMetrics::new(row_height, row_ascent).include_in_row(row);
+        }
+    }
+
+    let area_index = GlyphArea::Text.index();
+    let before_glyphs = row.glyphs[area_index].len();
+    let mut status = DisplayRowAppendStatus::Complete;
+    let mut cur_x = position.x_px();
+    let mut cur_col = position.col();
+    let mut total_px = 0.0f32;
+    let mut emitted = 0usize;
+
+    let cursor_geometry = if omit_glyphs {
+        // RowGeometryOnly: no glyphs or materialized slots are written.
+        // When `written_px` is an exact finite integer pixel advance (the
+        // logical-cell case), count fitting characters in O(1) while
+        // preserving the exact `cur_x + adv <= max_x_px` clip boundary.
+        let bytes_len = text.len();
+        if adv > 0.0 {
+            if written_px.fract() == 0.0
+                && position.x_px().is_finite()
+                && position.x_px().fract() == 0.0
+                && max_x_px.is_finite()
+                && position.x_px() + (bytes_len as f32) * written_px < 16_777_216.0
+            {
+                let remaining = (max_x_px - position.x_px()).max(0.0);
+                let mut fit = (remaining / written_px).floor() as usize;
+                if fit > bytes_len {
+                    fit = bytes_len;
+                }
+                while fit > 0 && position.x_px() + ((fit - 1) as f32) * written_px + adv > max_x_px
+                {
+                    fit -= 1;
+                }
+                while fit < bytes_len
+                    && position.x_px() + (fit as f32) * written_px + adv <= max_x_px
+                {
+                    fit += 1;
+                }
+                emitted = fit;
+                if emitted < bytes_len {
+                    status = DisplayRowAppendStatus::Clipped;
+                }
+                total_px = (emitted as f32) * written_px;
+                cur_x = position.x_px() + total_px;
+                cur_col = position.col() + emitted;
+            } else {
+                for _ in 0..bytes_len {
+                    if cur_x + adv > max_x_px {
+                        status = DisplayRowAppendStatus::Clipped;
+                        break;
+                    }
+                    cur_x += written_px;
+                    cur_col += 1;
+                    total_px += written_px;
+                    emitted += 1;
+                }
+            }
+        } else {
+            emitted = bytes_len;
+            total_px = (emitted as f32) * written_px;
+            cur_x = position.x_px() + total_px;
+            cur_col = position.col() + emitted;
+        }
+        None
+    } else {
+        let max_fit = ((max_x_px - position.x_px()).max(0.0) / written_px).ceil() as usize;
+        let reserve_hint = text.len().min(max_fit.saturating_add(1));
+        if reserve_hint > 0 {
+            row.glyphs[area_index].reserve(reserve_hint);
+        }
+        let source_mapping = DisplayTextSourceMapping::NaturalText;
+        let mut resolved_source_mapping: Option<ResolvedDisplayTextSourceMapping> = None;
+        for (char_offset, byte) in ascii_text.bytes().enumerate() {
+            if adv > 0.0 && cur_x + adv > max_x_px {
+                status = DisplayRowAppendStatus::Clipped;
+                break;
+            }
+            let mapping =
+                *resolved_source_mapping.get_or_insert_with(|| source_mapping.resolve(span, row));
+            let mut glyph = Glyph::char_with_provenance(
+                byte.as_char(),
+                face_id,
+                mapping.provenance(char_offset),
+            );
+            glyph.pixel_width = glyph_w;
+            glyph.pixel_height = 0.0;
+            glyph.pixel_ascent = 0.0;
+            row.glyphs[area_index].push(glyph);
+            cur_x += written_px;
+            cur_col += 1;
+            total_px += written_px;
+            emitted += 1;
+        }
+        if box_run_membership.is_boxed() {
+            apply_box_run_topology_to_glyphs(
+                &mut row.glyphs[area_index][before_glyphs..],
+                box_run_membership,
+                box_vertical_edges,
+                status == DisplayRowAppendStatus::Complete,
+            );
+        }
+        Some(PrintableAsciiCursorGeometry::compute(
+            face_id, glyph_w, 0.0, 0.0,
+        ))
+    };
+
+    if emitted > 0 {
+        if let DisplaySourcePosition::Buffer { char_pos, .. } = span.start {
+            merge_display_row_buffer_source_bounds(
+                row,
+                char_pos.get(),
+                char_pos.get().saturating_add(emitted),
+            );
+        }
+        row.displays_text = true;
+        if omit_glyphs {
+            row.omitted_visible_extents.record_fallback(0.0);
+        }
+    }
+    let mut end_position = position;
+    if emitted > 0 {
+        end_position.x_px = cur_x;
+        end_position.col = cur_col;
+        end_position.tab_end = DisplayTabEnd::TabStop;
+    }
+    Some((
+        status,
+        end_position,
+        DisplayRowWriteMetrics::new(total_px, emitted),
+        ContiguousAsciiGlyphSlots {
+            start_source: span.start.clone(),
+            start_x_px: position.x_px(),
+            start_col: position.col(),
+            step_px: written_px,
+            count: emitted,
+            cursor_geometry,
+        },
+    ))
+}
+
+/// Direct single-item append for an independent printable 1- or 2-column
+/// Unicode `TextRun` (containing no control characters, tabs, zero-width
+/// scalars, or cluster extenders) on a logical-cell (terminal) frame without
+/// constructing `DisplayRowFace`, `PixelCalcContext`, or `DisplayRowProgressWriter`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_direct_terminal_unicode_text_to_text_row(
+    row: &mut GlyphRow,
+    y_px: f32,
+    height_px: f32,
+    ascent_px: f32,
+    face_char_width_px: f32,
+    fallback_char_width_px: f32,
+    position: DisplayRowPosition,
+    max_x_px: f32,
+    span: &SourceSpan,
+    face_id: FaceId,
+    text: &str,
+    box_run_membership: neomacs_display_protocol::face::BoxRunMembership,
+    box_vertical_edges: neomacs_display_protocol::face::BoxVerticalEdges,
+    omit_glyphs: bool,
+) -> (
+    DisplayRowAppendStatus,
+    DisplayRowPosition,
+    DisplayRowWriteMetrics,
+    Vec<DisplayRowGlyphSlot>,
+) {
+    let fallback_w = fallback_char_width_px.max(1.0);
+    let face_w = face_char_width_px;
+    let one_adv = crate::glyph_advance::resolve_integer_glyph_advance_px(
+        None,
+        fallback_w.max(face_w),
+        face_w,
+    );
+    let two_adv = crate::glyph_advance::resolve_integer_glyph_advance_px(
+        None,
+        (fallback_w * 2.0).max(face_w * 2.0),
+        face_w * 2.0,
+    );
+    let one_glyph_w = if one_adv.is_finite() && one_adv > 0.0 {
+        one_adv
+    } else {
+        0.0
+    };
+    let two_glyph_w = if two_adv.is_finite() && two_adv > 0.0 {
+        two_adv
+    } else {
+        0.0
+    };
+    let one_written_px = if one_glyph_w > 0.0 {
+        one_glyph_w
+    } else {
+        fallback_w
+    };
+    let two_written_px = if two_glyph_w > 0.0 {
+        two_glyph_w
+    } else {
+        fallback_w * 2.0
+    };
+
+    // Mirror `DisplayRowLayout::apply_to_row` for `GlyphRowRole::Text`.
+    row.enabled = true;
+    row.role = GlyphRowRole::Text;
+    row.mode_line = false;
+    row.pixel_y = y_px;
+    if height_px <= 0.0 {
+        if !display_row_has_glyphs(row) {
+            row.height_px = 0.0;
+            row.ascent_px = 0.0;
+        }
+    } else if text_row_extent_is_frame_seed(row) {
+        let row_height = height_px.max(1.0);
+        let row_ascent = ascent_px.max(0.0).min(row_height);
+        if !display_row_has_glyphs(row) {
+            row.height_px = row_height;
+            row.ascent_px = row_ascent;
+        } else {
+            DisplayRowVerticalMetrics::new(row_height, row_ascent).include_in_row(row);
+        }
+    }
+
+    let area_index = GlyphArea::Text.index();
+    let before_glyphs = row.glyphs[area_index].len();
+    let mut slots = Vec::with_capacity(text.len().min(64));
+    let source_mapping = DisplayTextSourceMapping::NaturalText;
+    let mut resolved_source_mapping: Option<ResolvedDisplayTextSourceMapping> = None;
+    let cursor_one = PrintableAsciiCursorGeometry::compute(face_id, one_glyph_w, 0.0, 0.0);
+    let cursor_two = PrintableAsciiCursorGeometry::compute(face_id, two_glyph_w, 0.0, 0.0);
+
+    let mut status = DisplayRowAppendStatus::Complete;
+    let mut cur_x = position.x_px();
+    let mut cur_col = position.col();
+    let mut total_px = 0.0f32;
+    let mut total_cols = 0usize;
+    let mut emitted_chars = 0usize;
+    let mut emitted_glyphs = 0usize;
+
+    for (char_offset, (byte_offset, ch)) in text.char_indices().enumerate() {
+        let cols = crate::composition::base_width_cols(ch) as usize;
+        let (adv, written_px, cursor_geom) = if cols > 1 {
+            (two_adv, two_written_px, cursor_two)
+        } else {
+            (one_adv, one_written_px, cursor_one)
+        };
+        if adv > 0.0 && cur_x + adv > max_x_px {
+            status = DisplayRowAppendStatus::Clipped;
+            break;
+        }
+        let glyph_offset = if omit_glyphs {
+            emitted_glyphs
+        } else {
+            row.glyphs[area_index].len() - before_glyphs
+        };
+        if !omit_glyphs {
+            let mapping =
+                *resolved_source_mapping.get_or_insert_with(|| source_mapping.resolve(span, row));
+            let provenance = mapping.provenance(char_offset);
+            if cols > 1 {
+                glyph_row_writer::push_wide_char_to_area(
+                    row, area_index, ch, face_id, provenance, adv,
+                );
+            } else {
+                glyph_row_writer::push_char_to_area(row, area_index, ch, face_id, provenance, adv);
+            }
+            slots.push(DisplayRowGlyphSlot::direct_terminal_char(
+                source_mapping.slot_source(&span.start, char_offset, byte_offset),
+                cur_x,
+                cur_col,
+                written_px,
+                cols,
+                glyph_offset,
+                cursor_geom,
+            ));
+        } else {
+            slots.push(
+                DisplayRowGlyphSlot::with_pointer_appearance(
+                    source_mapping.slot_source(&span.start, char_offset, byte_offset),
+                    cur_x,
+                    cur_col,
+                    written_px,
+                    cols,
+                    None,
+                )
+                .with_text_glyph_offset(glyph_offset),
+            );
+            emitted_glyphs += if cols > 1 { 2 } else { 1 };
+        }
+        cur_x += written_px;
+        cur_col += cols;
+        total_px += written_px;
+        total_cols += cols;
+        emitted_chars += 1;
+    }
+
+    if !omit_glyphs && box_run_membership.is_boxed() {
+        apply_box_run_topology_to_glyphs(
+            &mut row.glyphs[area_index][before_glyphs..],
+            box_run_membership,
+            box_vertical_edges,
+            status == DisplayRowAppendStatus::Complete,
+        );
+    }
+
+    if emitted_chars > 0 {
+        if let DisplaySourcePosition::Buffer { char_pos, .. } = span.start {
+            merge_display_row_buffer_source_bounds(
+                row,
+                char_pos.get(),
+                char_pos.get().saturating_add(emitted_chars),
+            );
+        }
+        row.displays_text = true;
+        if omit_glyphs {
+            row.omitted_visible_extents.record_fallback(0.0);
+        }
+    }
+    let mut end_position = position;
+    if emitted_chars > 0 {
+        end_position.x_px = cur_x;
+        end_position.col = cur_col;
+        end_position.tab_end = DisplayTabEnd::TabStop;
+    }
+    (
+        status,
+        end_position,
+        DisplayRowWriteMetrics::new(total_px, total_cols),
+        slots,
+    )
 }
 
 #[cfg(test)]

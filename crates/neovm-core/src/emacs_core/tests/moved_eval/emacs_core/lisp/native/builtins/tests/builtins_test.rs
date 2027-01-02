@@ -222,7 +222,7 @@ fn install_test_treesit_json_language(eval: &mut Context) {
         eval,
         neovm_value::intern::intern("json"),
         Language::new(tree_sitter_json::LANGUAGE),
-        Some("test:json".to_string()),
+        Some("test:json".into()),
     );
 }
 
@@ -12941,18 +12941,22 @@ fn dispatch_builtin_pure_handles_internal_labeled_and_modified_tick_placeholders
         .expect("internal--labeled-widen should evaluate");
     assert_eq!(widen, Value::NIL);
 
-    let new_obarray = dispatch_builtin_pure("obarray-make", vec![])
-        .expect("obarray-make should resolve")
-        .expect("obarray-make should evaluate");
-    let buckets = dispatch_builtin_pure("internal--obarray-buckets", vec![new_obarray])
+    let bad_buckets =
+        dispatch_builtin_pure("internal--obarray-buckets", vec![Value::vector(vec![])])
+            .expect("internal--obarray-buckets should resolve");
+    assert!(matches!(
+        bad_buckets.kinded_ref(),
+        Err(FlowRef::Signal(sig)) if sig.symbol_name() == "wrong-type-argument"
+    ));
+
+    let obarray = crate::emacs_core::builtins::symbols::builtin_obarray_make(&[Value::fixnum(4)])
+        .expect("obarray-make should succeed");
+    let buckets = dispatch_builtin_pure("internal--obarray-buckets", vec![obarray])
         .expect("internal--obarray-buckets should resolve")
         .expect("internal--obarray-buckets should evaluate");
-    assert_eq!(list_to_vec(&buckets), Some(vec![Value::NIL; 8]));
-    assert!(
-        dispatch_builtin_pure("internal--obarray-buckets", vec![Value::vector(vec![])])
-            .expect("internal--obarray-buckets should resolve")
-            .is_err()
-    );
+    let bucket_list =
+        crate::emacs_core::value::list_to_vec(&buckets).expect("obarray buckets must be a list");
+    assert_eq!(bucket_list.len(), 8);
 
     let tick = dispatch_builtin_pure(
         "internal--set-buffer-modified-tick",

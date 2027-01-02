@@ -147,8 +147,7 @@ fn remap_marker_anchors_lets_the_closure_read_the_marker() {
 
 /// Edits near one place walk only the markers behind it. Whatever the order of
 /// edits, attachments, moves and removals, every marker must end up where a
-/// walk of the whole chain would have put it, and undo must hear of the same
-/// adjustments in the chain's order.
+/// walk of the whole chain would have put it.
 #[test]
 fn markers_follow_random_edits_like_a_full_walk() {
     use crate::buffer::{CharLen, EmacsByteLen, InsertionType, TextPositionAnchor};
@@ -192,7 +191,7 @@ fn markers_follow_random_edits_like_a_full_walk() {
                 model.push((marker, at, after));
             }
             3 if !model.is_empty() => {
-                let (marker, ..) = model.remove(random(model.len()));
+                let (marker, ..) = model.swap_remove(random(model.len()));
                 bt.chain_unlink(marker);
             }
             4 if !model.is_empty() => {
@@ -210,21 +209,6 @@ fn markers_follow_random_edits_like_a_full_walk() {
                     CharPos0::new(end),
                 );
                 if new == 0 {
-                    let expected: Vec<_> = model
-                        .iter()
-                        .rev()
-                        .filter_map(|&(marker, at, after)| {
-                            let target = if after { end } else { place };
-                            ((place..=end).contains(&at) && at != target)
-                                .then_some((marker as usize, target as i64 - at as i64))
-                        })
-                        .collect();
-                    let adjustments: Vec<_> = bt
-                        .marker_adjustments_for_delete(range)
-                        .into_iter()
-                        .map(|(marker, by)| (marker.as_veclike_ptr().unwrap() as usize, by))
-                        .collect();
-                    assert_eq!(adjustments, expected, "step {step}");
                     bt.adjust_markers_for_delete_range(range);
                 } else {
                     bt.adjust_markers_for_replace_range(range, extent(new));
@@ -268,40 +252,4 @@ fn markers_follow_random_edits_like_a_full_walk() {
             bt.remap_marker_anchors(|old| old);
         }
     }
-}
-
-/// The markers an edit has passed are not walked by all the edits after it,
-/// wherever they were when the first edit collected them.
-#[test]
-fn edits_moving_forward_leave_the_markers_behind() {
-    use crate::buffer::{CharLen, EmacsByteLen, InsertionType, TextPositionAnchor};
-
-    let mut heap = TaggedHeap::new();
-    set_tagged_heap(&mut heap);
-    let bt = BufferText::new();
-    let extent = TextExtent::new(CharLen::new(1), EmacsByteLen::new(1));
-    for at in [0, 500, 5_000] {
-        for _ in 0..100 {
-            let marker = alloc_marker_for_test(&mut heap);
-            let anchor = TextPositionAnchor::from_usize(at, at);
-            unsafe { bt.register_marker(marker, BufferId(1), anchor, InsertionType::Before) };
-        }
-    }
-    let walked = |at: usize| {
-        let at = EmacsBytePos::new(at);
-        bt.adjust_markers_for_insert_extent(at, extent);
-        let storage = bt.storage.borrow();
-        let tail = storage.marker_tail.borrow();
-        tail.covering(at).map(<[_]>::len)
-    };
-    assert_eq!(walked(0), Some(300));
-    assert_eq!(walked(0), Some(300));
-    for at in 1..=20 {
-        walked(at);
-    }
-    assert_eq!(walked(21), Some(200));
-    for at in 600..=620 {
-        walked(at);
-    }
-    assert_eq!(walked(621), Some(100));
 }

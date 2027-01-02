@@ -5,8 +5,8 @@
 //! bridge queues a converted event.
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
-use neomacs_display_protocol::ImageFontContext;
 use neomacs_display_protocol::menu::MenuBarGeneration;
+use neomacs_display_protocol::{ImageFontContext, WheelTravel};
 use neovm_display_identity::FrameId;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -90,8 +90,16 @@ pub enum PointerTarget {
 /// boolean precision flag can disagree with the meaning of the numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScrollDelta {
-    Lines { x: f32, y: f32 },
-    Pixels { x: f32, y: f32 },
+    Lines {
+        x: f32,
+        y: f32,
+        /// The distance before rounding, where the platform reports one.
+        travel: Option<WheelTravel>,
+    },
+    Pixels {
+        x: f32,
+        y: f32,
+    },
 }
 
 /// Pointer action interpreted at one [`PointerPosition`].
@@ -167,6 +175,15 @@ pub enum InputEvent {
     /// (`nsterm.m:6588-6604`). System termination remains a separate native
     /// delegate decision, including the `ns-confirm-quit` policy.
     ApplicationQuit {
+        /// Emacs frame associated with the native application-menu action.
+        emacs_frame_id: u64,
+    },
+    /// Application-menu Preferences, independent of a physical keyboard chord.
+    ///
+    /// GNU's NS backend posts KEY_NS_SHOW_PREFS on the selected frame
+    /// (`nsterm.m:6375-6385`), which `ns-win.el:189,202` reads as the non-key
+    /// `ns-show-prefs` event.
+    ApplicationShowPreferences {
         /// Emacs frame associated with the native application-menu action.
         emacs_frame_id: u64,
     },
@@ -1782,6 +1799,7 @@ impl RenderComms {
                 | InputEvent::WindowClose { .. }
                 | InputEvent::DisplayDisconnected
                 | InputEvent::ApplicationQuit { .. }
+                | InputEvent::ApplicationShowPreferences { .. }
                 | InputEvent::WindowFocus { .. }
                 | InputEvent::MonitorsChanged { .. }
                 | InputEvent::NativeMenuBarSelection { .. }
@@ -1803,6 +1821,7 @@ impl RenderComms {
             InputEvent::RawTtyBytes { .. } => "raw-tty-bytes",
             InputEvent::Key { .. } => "key",
             InputEvent::ApplicationQuit { .. } => "application-quit",
+            InputEvent::ApplicationShowPreferences { .. } => "application-show-preferences",
             InputEvent::ApplicationOpenFile { .. } => "application-open-file",
             InputEvent::PositionedPointer(PositionedPointerInput { action, .. }) => match action {
                 PointerAction::Button { .. } => "positioned-pointer-button",
@@ -1835,6 +1854,9 @@ impl RenderComms {
                 }
                 neomacs_webview::WebViewEvent::LoadChanged { .. } => "webview-load-changed",
                 neomacs_webview::WebViewEvent::LoadFinished { .. } => "webview-load-finished",
+                neomacs_webview::WebViewEvent::DownloadRequested { .. } => {
+                    "webview-download-requested"
+                }
                 neomacs_webview::WebViewEvent::ScriptFinished { .. } => "webview-script-finished",
                 neomacs_webview::WebViewEvent::ProcessFailed { .. } => "webview-process-failed",
                 neomacs_webview::WebViewEvent::FocusChanged { .. } => "webview-focus-changed",

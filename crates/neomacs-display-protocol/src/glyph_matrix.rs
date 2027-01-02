@@ -20,7 +20,7 @@ use super::frame_glyphs::{
     FrameGlyphBuffer, FringeBitmapData, FringeBitmapKind, FringeSide, GlyphRole, GlyphRowRole,
     MaterializedFaceData, PhysCursor, PresentedWindowGeometry, WindowCursor, WindowInfo,
 };
-use super::image::{ImageMargins, ImageOpaqueBackground, ImageSourceRect, RetainedImageSet};
+use super::image::{ImageOpaqueBackground, ImageSourceRect, RetainedImageSet, RowImage};
 use super::logged_kinds::LoggedKinds;
 use super::presented_pointer::PresentedPrimitiveKind;
 use super::types::{
@@ -121,13 +121,15 @@ pub enum GlyphType {
         image_id: i32,
         width_cols: u16,
         source_rect: ImageSourceRect,
-        margins: GlyphImageMarginsId,
+        row_image: RowImageId,
         opaque_background: ImageOpaqueBackground,
         presentation: crate::image::ImageGlyphPresentation,
     },
     /// Inline video, represented by the same row primitive that reserves its
     /// layout slot.
     Video {
+        #[serde(default)]
+        fit_window: bool,
         video_id: VideoId,
         width_cols: u16,
         opacity: f32,
@@ -805,16 +807,16 @@ impl GlyphPointerAppearanceId {
     }
 }
 
-/// Compact row-local reference to one image's four-sided margin geometry.
+/// Compact row-local reference to one [`RowImage`].
 ///
 /// Images are rare, while every text glyph pays for the largest [`GlyphType`]
-/// payload. Keeping the full asymmetric margins in [`GlyphRow`] preserves GNU
-/// image geometry without enlarging every ordinary character glyph.
+/// payload. Keeping the margins and the Lisp image in [`GlyphRow`] preserves
+/// GNU image geometry without enlarging every ordinary character glyph.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-pub struct GlyphImageMarginsId(std::num::NonZeroU16);
+pub struct RowImageId(std::num::NonZeroU16);
 
-impl GlyphImageMarginsId {
+impl RowImageId {
     fn from_index(index: usize) -> Option<Self> {
         let value = u16::try_from(index.checked_add(1)?).ok()?;
         std::num::NonZeroU16::new(value).map(Self)
@@ -1264,9 +1266,9 @@ pub struct GlyphRow {
     /// Pointer appearances referenced by compact glyph-local tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pointer_appearances: Vec<GlyphPointerAppearance>,
-    /// Four-sided image margins referenced by compact glyph-local tokens.
+    /// Images referenced by compact glyph-local tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    image_margins: Vec<ImageMargins>,
+    images: Vec<RowImage>,
     /// String occurrences referenced by compact glyph-local source tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     string_sources: Vec<GlyphStringSource>,
@@ -1527,11 +1529,25 @@ impl GlyphRow {
         (self.height_px - self.line_spacing_px).max(0.0)
     }
 
+    /// Whether any glyph on this row is a window-fitted video whose height
+    /// depends on the row's vertical position relative to the viewport bottom.
+    pub fn contains_window_fitted_video(&self) -> bool {
+        self.glyphs.iter().flatten().any(|glyph| {
+            matches!(
+                glyph.glyph_type,
+                GlyphType::Video {
+                    fit_window: true,
+                    ..
+                }
+            )
+        })
+    }
+
     pub fn new(role: GlyphRowRole) -> Self {
         Self {
             glyphs: std::array::from_fn(|_| Vec::new()),
             pointer_appearances: Vec::new(),
-            image_margins: Vec::new(),
+            images: Vec::new(),
             string_sources: Vec::new(),
             pointer_runs: Vec::new(),
             hash: 0,
@@ -1630,7 +1646,7 @@ impl GlyphRow {
                         image_id,
                         width_cols,
                         source_rect,
-                        margins: margins_id,
+                        row_image,
                         opaque_background,
                         presentation,
                     } => {
@@ -1642,8 +1658,8 @@ impl GlyphRow {
                             ^ u64::from(source_rect.width().to_bits()).rotate_left(15)
                             ^ u64::from(source_rect.height().to_bits()).rotate_left(21)
                             ^ self
-                                .image_margins(*margins_id)
-                                .copied()
+                                .image(*row_image)
+                                .map(|image| image.margins)
                                 .unwrap_or_default()
                                 .packed()
                                 .rotate_left(7)
@@ -1651,11 +1667,13 @@ impl GlyphRow {
                             ^ u64::from(presentation.packed()).rotate_left(27)
                     }
                     GlyphType::Video {
+                        fit_window,
                         video_id,
                         width_cols,
                         opacity,
                     } => {
                         0x6000_0000
+                            ^ u64::from(*fit_window).rotate_left(61)
                             ^ u64::from(video_id.get())
                             ^ u64::from(*width_cols).rotate_left(5)
                             ^ u64::from(opacity.to_bits()).rotate_left(29)
@@ -1720,7 +1738,7 @@ impl GlyphRow {
         if self.pointer_appearances != other.pointer_appearances {
             return false;
         }
-        if self.image_margins != other.image_margins {
+        if self.images != other.images {
             return false;
         }
         if self.string_sources != other.string_sources {
@@ -1780,30 +1798,26 @@ impl GlyphRow {
         &self.pointer_appearances
     }
 
-    /// Intern one image's asymmetric margins in this row.
+    /// Intern one image in this row.
     ///
     /// The returned token cannot outlive or be interpreted without this row.
-    /// A row can contain at most `u16::MAX` distinct margin tuples; exceeding
+    /// A row can contain at most `u16::MAX` distinct images; exceeding
     /// that bound makes the caller reject the image rather than truncate it.
-    pub fn intern_image_margins(&mut self, margins: ImageMargins) -> Option<GlyphImageMarginsId> {
-        if let Some(index) = self
-            .image_margins
-            .iter()
-            .position(|candidate| *candidate == margins)
-        {
-            return GlyphImageMarginsId::from_index(index);
+    pub fn intern_image(&mut self, image: RowImage) -> Option<RowImageId> {
+        if let Some(index) = self.images.iter().position(|candidate| *candidate == image) {
+            return RowImageId::from_index(index);
         }
-        let id = GlyphImageMarginsId::from_index(self.image_margins.len())?;
-        self.image_margins.push(margins);
+        let id = RowImageId::from_index(self.images.len())?;
+        self.images.push(image);
         Some(id)
     }
 
-    pub fn image_margins(&self, id: GlyphImageMarginsId) -> Option<&ImageMargins> {
-        self.image_margins.get(id.index())
+    pub fn image(&self, id: RowImageId) -> Option<&RowImage> {
+        self.images.get(id.index())
     }
 
-    pub fn image_margins_table(&self) -> &[ImageMargins] {
-        &self.image_margins
+    pub fn images(&self) -> &[RowImage] {
+        &self.images
     }
 
     /// Register one displayed string occurrence in this row.
@@ -1845,6 +1859,14 @@ impl GlyphRow {
 
     /// Whether this row maps `glyph` to the requested buffer character.
     ///
+    /// Whether the last cell of this row is the border between its terminal
+    /// window and the one on the right.
+    pub fn ends_in_window_border(&self) -> bool {
+        self.glyphs[GlyphArea::RightMargin.index()]
+            .last()
+            .is_some_and(|glyph| matches!(glyph.provenance, GlyphProvenance::Mark))
+    }
+
     /// String indices are deliberately never compared with buffer positions;
     /// their optional replacement coverage is resolved through the row-local
     /// source table instead.
@@ -1923,12 +1945,22 @@ impl GlyphRow {
 
     pub fn rebuild_pointer_runs(&mut self, char_width: f32, row_width: f32) {
         self.pointer_runs.clear();
-        let used_width = self.glyphs[GlyphArea::Text.index()]
+        // Fast path: the vast majority of rows carry no `mouse-face` / pointer
+        // appearance metadata. Avoid summing `used_width` and computing
+        // per-glyph advances/slots across all areas when none exists.
+        if !self
+            .glyphs
             .iter()
-            .filter(|glyph| !glyph.padding)
-            .map(|glyph| glyph.materialized_pixel_advance(char_width))
-            .sum::<f32>();
+            .any(|area| area.iter().any(|glyph| glyph.pointer_appearance.is_some()))
+        {
+            return;
+        }
         let mut x = if self.reversed_p {
+            let used_width = self.glyphs[GlyphArea::Text.index()]
+                .iter()
+                .filter(|glyph| !glyph.padding)
+                .map(|glyph| glyph.materialized_pixel_advance(char_width))
+                .sum::<f32>();
             row_width - used_width
         } else {
             0.0
@@ -2002,8 +2034,8 @@ impl GlyphRow {
         self.pointer_appearances.truncate(len);
     }
 
-    pub fn truncate_image_margins(&mut self, len: usize) {
-        self.image_margins.truncate(len);
+    pub fn truncate_images(&mut self, len: usize) {
+        self.images.truncate(len);
     }
 
     pub fn truncate_string_sources(&mut self, len: usize) {
@@ -2017,7 +2049,7 @@ impl GlyphRow {
         }
         self.hash = 0;
         self.pointer_appearances.clear();
-        self.image_margins.clear();
+        self.images.clear();
         self.string_sources.clear();
         self.pointer_runs.clear();
         self.cursor_col = None;
@@ -2065,38 +2097,137 @@ pub struct GlyphPointerRun {
 /// compiler-enforced: reads go through `Deref`, and the only write path is
 /// `make_mut`, which makes the cheap-verbatim vs copy-on-write distinction
 /// explicit at every call site.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct MatrixRow(std::sync::Arc<GlyphRow>);
+#[derive(Clone, Debug)]
+enum MatrixRowStorage {
+    Unique(Box<GlyphRow>),
+    Shared(std::sync::Arc<GlyphRow>),
+}
+
+/// Copy-on-write row storage in a [`GlyphMatrix`].
+///
+/// Rows actively under construction live in [`MatrixRowStorage::Unique`], so
+/// every glyph append and metric update mutates in place with zero atomic
+/// operations (`make_mut` avoids `Arc::make_mut`'s `lock cmpxchg`). Once a
+/// matrix is sealed for presentation/retention, [`GlyphMatrix::seal`]
+/// promotes unique rows into [`MatrixRowStorage::Shared`] (`Arc<GlyphRow>`) so
+/// cloning a matrix or reusing a row costs a refcount bump rather than a
+/// per-glyph deep copy.
+///
+/// A NEWTYPE (not an `Arc` alias) so the mutation discipline is
+/// compiler-enforced: reads go through `Deref`, and the only write path is
+/// `make_mut`, which makes the cheap-verbatim vs copy-on-write distinction
+/// explicit at every call site.
+#[derive(Clone, Debug)]
+pub struct MatrixRow(MatrixRowStorage);
+
+impl serde::Serialize for MatrixRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for MatrixRow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        GlyphRow::deserialize(deserializer).map(Self::new)
+    }
+}
 
 impl MatrixRow {
     pub fn new(row: GlyphRow) -> Self {
-        Self(std::sync::Arc::new(row))
+        Self(MatrixRowStorage::Shared(std::sync::Arc::new(row)))
     }
 
-    /// Mutable access: in-place when uniquely owned (rows under
-    /// construction), copy-on-write when shared (reused rows).
+    /// Construct a uniquely owned row for active layout construction, avoiding
+    /// atomic refcount overhead on repeated [`Self::make_mut`] writes until
+    /// sealed via [`Self::share`].
+    pub fn new_unique(row: GlyphRow) -> Self {
+        Self(MatrixRowStorage::Unique(Box::new(row)))
+    }
+
+    /// Promote a uniquely owned row to shared copy-on-write storage.
+    #[inline]
+    pub fn share(&mut self) {
+        if matches!(self.0, MatrixRowStorage::Unique(_)) {
+            self.share_slow();
+        }
+    }
+
+    #[cold]
+    fn share_slow(&mut self) {
+        let placeholder = MatrixRowStorage::Unique(Box::new(GlyphRow::new(GlyphRowRole::Text)));
+        if let MatrixRowStorage::Unique(boxed) = std::mem::replace(&mut self.0, placeholder) {
+            self.0 = MatrixRowStorage::Shared(std::sync::Arc::new(*boxed));
+        }
+    }
+
+    /// Mutable access: in-place without atomics when uniquely owned (rows under
+    /// construction), copy-on-write into unique storage on first mutation when
+    /// shared (reused rows).
+    #[inline]
     pub fn make_mut(this: &mut Self) -> &mut GlyphRow {
-        std::sync::Arc::make_mut(&mut this.0)
+        if matches!(this.0, MatrixRowStorage::Shared(_)) {
+            return Self::make_mut_shared(this);
+        }
+        match &mut this.0 {
+            MatrixRowStorage::Unique(row) => row,
+            MatrixRowStorage::Shared(_) => unreachable!(),
+        }
+    }
+
+    #[cold]
+    fn make_mut_shared(this: &mut Self) -> &mut GlyphRow {
+        let row = match &mut this.0 {
+            MatrixRowStorage::Shared(arc) => match std::sync::Arc::get_mut(arc) {
+                Some(inner) => std::mem::replace(inner, GlyphRow::new(GlyphRowRole::Text)),
+                None => (**arc).clone(),
+            },
+            MatrixRowStorage::Unique(_) => unreachable!(),
+        };
+        this.0 = MatrixRowStorage::Unique(Box::new(row));
+        match &mut this.0 {
+            MatrixRowStorage::Unique(row) => row,
+            MatrixRowStorage::Shared(_) => unreachable!(),
+        }
+    }
+
+    /// Borrow a read-only shared `Arc<GlyphRow>` handle (zero-copy when the row
+    /// has been sealed into shared storage).
+    #[inline]
+    pub fn to_shared_arc(&self) -> std::sync::Arc<GlyphRow> {
+        match &self.0 {
+            MatrixRowStorage::Shared(arc) => std::sync::Arc::clone(arc),
+            MatrixRowStorage::Unique(row) => std::sync::Arc::new((**row).clone()),
+        }
     }
 
     /// Whether both handles name one shared row, not merely equal ones.
+    #[inline]
     pub fn is_same_row(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
+        match (&self.0, &other.0) {
+            (MatrixRowStorage::Shared(a), MatrixRowStorage::Shared(b)) => {
+                std::sync::Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
     }
 }
 
 impl std::ops::Deref for MatrixRow {
     type Target = GlyphRow;
 
+    #[inline]
     fn deref(&self) -> &GlyphRow {
-        &self.0
+        match &self.0 {
+            MatrixRowStorage::Unique(row) => row,
+            MatrixRowStorage::Shared(arc) => arc,
+        }
     }
 }
 
 impl AsRef<GlyphRow> for MatrixRow {
+    #[inline]
     fn as_ref(&self) -> &GlyphRow {
-        &self.0
+        self
     }
 }
 
@@ -2210,6 +2341,86 @@ impl GlyphMatrix {
             }
         }
     }
+
+    /// End the construction of this matrix: every row becomes shared
+    /// copy-on-write storage.
+    pub fn seal(mut self) -> SealedGlyphMatrix {
+        self.share_rows();
+        SealedGlyphMatrix(self)
+    }
+
+    fn share_rows(&mut self) {
+        for row in &mut self.rows {
+            row.share();
+        }
+    }
+}
+
+/// A matrix whose construction is over: every row is shared.
+///
+/// Copying it, or one of its rows, costs refcounts, and the copy keeps the
+/// row's [`RowAppearance`]. A row still under construction has neither
+/// property: its copy is a new row for the renderer. [`GlyphMatrix::seal`] is
+/// the only way to make one, so a published or retained matrix cannot hold
+/// such a row.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(transparent)]
+pub struct SealedGlyphMatrix(GlyphMatrix);
+
+// A plain `&mut` to the matrix could leave a row unshared.
+static_assertions::assert_not_impl_any!(SealedGlyphMatrix: std::ops::DerefMut);
+
+impl SealedGlyphMatrix {
+    /// Change the matrix. The rows are shared again when the guard is dropped.
+    pub fn edit(&mut self) -> SealedMatrixEdit<'_> {
+        SealedMatrixEdit(&mut self.0)
+    }
+
+    /// The damage lives beside the rows, so this needs no [`Self::edit`].
+    pub fn set_row_damage(&mut self, idx: usize, damage: RowDamage) {
+        self.0.set_row_damage(idx, damage);
+    }
+}
+
+/// Mutable access to a [`SealedGlyphMatrix`], which is sealed again on drop.
+#[must_use = "dropping the guard ends the edit"]
+pub struct SealedMatrixEdit<'a>(&'a mut GlyphMatrix);
+
+impl std::ops::Deref for SealedMatrixEdit<'_> {
+    type Target = GlyphMatrix;
+
+    #[inline]
+    fn deref(&self) -> &GlyphMatrix {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for SealedMatrixEdit<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut GlyphMatrix {
+        self.0
+    }
+}
+
+impl Drop for SealedMatrixEdit<'_> {
+    fn drop(&mut self) {
+        self.0.share_rows();
+    }
+}
+
+impl std::ops::Deref for SealedGlyphMatrix {
+    type Target = GlyphMatrix;
+
+    #[inline]
+    fn deref(&self) -> &GlyphMatrix {
+        &self.0
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SealedGlyphMatrix {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        GlyphMatrix::deserialize(deserializer).map(GlyphMatrix::seal)
+    }
 }
 
 /// Per-row layout provenance for incremental redisplay (spec §4.6).
@@ -2236,7 +2447,7 @@ impl RowDamage {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WindowMatrixEntry {
     pub window_id: DisplayWindowId,
-    pub matrix: GlyphMatrix,
+    pub matrix: SealedGlyphMatrix,
     /// Frame-relative bounds of the whole Emacs window area owned by
     /// this matrix, including margins/fringes and chrome rows.
     pub pixel_bounds: Rect,
@@ -2387,6 +2598,9 @@ pub struct FrameDisplayState {
     pub ns_settings: crate::NsSettings,
     #[serde(default)]
     pub ns_settings_revision: crate::NsSettingsRevision,
+    /// Published with the same revision as `ns_settings`.
+    #[serde(default)]
+    pub webview_key_policy: crate::WebViewKeyPolicy,
     /// Bounded body coverage, separate from authoritative query geometry.
     #[serde(default)]
     pub scroll_coverage: Vec<std::sync::Arc<crate::scroll_coverage::ScrollCoverage>>,
@@ -2649,14 +2863,16 @@ impl FrameDisplayState {
     pub fn glyph_row_area_layout(
         &self,
         entry: &WindowMatrixEntry,
-        role: GlyphRowRole,
+        row: &GlyphRow,
     ) -> GlyphRowAreaLayout {
+        let role = row.role;
         let row_bounds = entry.row_pixel_bounds(role);
         let row_clip = if role == GlyphRowRole::Text {
             entry.text_area_clip_rect()
         } else {
             row_bounds
         };
+        // The matrix is as wide as the text area, without the margins.
         let char_width = if entry.matrix.ncols > 0 {
             entry.text_pixel_bounds.width / entry.matrix.ncols as f32
         } else {
@@ -2679,31 +2895,27 @@ impl FrameDisplayState {
             return GlyphRowAreaLayout::window_text(row_bounds, row_clip, None, None, char_width);
         };
 
-        let mut layout = GlyphRowAreaLayout::window_text(
+        GlyphRowAreaLayout::window_text(
             row_bounds,
             row_clip,
             regions.left_margin,
-            regions.right_margin,
+            // "Leave room for a border glyph": the margin keeps its columns
+            // and starts one before its place in the window
+            // (GNU `adjust_glyph_matrix`, src/dispnew.c).
+            regions.right_margin.map(|margin| {
+                if row.ends_in_window_border() {
+                    Rect::new(
+                        margin.x - char_width,
+                        margin.y,
+                        margin.width + char_width,
+                        margin.height,
+                    )
+                } else {
+                    margin
+                }
+            }),
             char_width,
-        );
-        // Only a terminal leaves a column between the margin and the edge of
-        // the window: the border of the window is the margin's last glyph.
-        if let Some(margin) = regions.right_margin
-            && regions.right_fringe.is_none()
-            && regions.right_scroll_bar.is_none()
-            && regions.right_divider.is_none()
-            && margin.right() < regions.outer.right()
-        {
-            let clip = Rect::new(
-                margin.x,
-                margin.y,
-                regions.outer.right() - margin.x,
-                margin.height,
-            );
-            layout.right_margin =
-                GlyphAreaPlacement::Structural(GlyphAreaGeometry::new(margin, clip));
-        }
-        layout
+        )
     }
 
     /// Take away what only the mouse uses and doesn't fit this frame, and tell
@@ -3068,6 +3280,7 @@ impl FrameDisplayState {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
             ns_settings: crate::NsSettings::default(),
             ns_settings_revision: crate::NsSettingsRevision::UNORDERED,
+            webview_key_policy: crate::WebViewKeyPolicy::default(),
             scroll_coverage: Vec::new(),
             prepared_scroll_admissions: Vec::new(),
             scroll_coverage_renewals: Vec::new(),
@@ -3182,6 +3395,7 @@ impl FrameDisplayState {
         state.scroll_input_policy = buf.scroll_input_policy;
         state.ns_settings = buf.ns_settings;
         state.ns_settings_revision = buf.ns_settings_revision;
+        state.webview_key_policy = buf.webview_key_policy;
         state.frame_placement = buf.frame_placement;
         state.presented_hit_index = buf.presented_hit_index().clone();
         state.frame_pixel_width = buf.width;
@@ -3471,6 +3685,7 @@ impl FrameDisplayState {
         buf.scroll_input_policy = self.scroll_input_policy;
         buf.ns_settings = self.ns_settings;
         buf.ns_settings_revision = self.ns_settings_revision;
+        buf.webview_key_policy = self.webview_key_policy;
         buf.input_checkpoint = self.input_checkpoint.clone();
         buf.scroll_surfaces = self
             .scroll_coverage
@@ -3973,7 +4188,7 @@ impl FrameDisplayState {
         glyph_row: &GlyphRow,
     ) -> (Rect, GlyphRowAreaLayout, f32) {
         let row_bounds = entry.row_pixel_bounds(glyph_row.role);
-        let area_layout = self.glyph_row_area_layout(entry, glyph_row.role);
+        let area_layout = self.glyph_row_area_layout(entry, glyph_row);
         let char_w = if entry.matrix.ncols > 0 {
             row_bounds.width / entry.matrix.ncols as f32
         } else {
@@ -4235,13 +4450,13 @@ impl FrameDisplayState {
                     GlyphType::Image {
                         image_id,
                         source_rect,
-                        margins: margins_id,
+                        row_image,
                         presentation,
                         ..
                     } => {
                         let margins = glyph_row
-                            .image_margins(*margins_id)
-                            .copied()
+                            .image(*row_image)
+                            .map(|image| image.margins)
                             .unwrap_or_default();
                         let left_margin = margins.left();
                         let right_margin = margins.right();
@@ -4277,7 +4492,10 @@ impl FrameDisplayState {
                         );
                     }
                     GlyphType::Video {
-                        video_id, opacity, ..
+                        video_id,
+                        opacity,
+                        fit_window,
+                        ..
                     } => {
                         let (layout_height, layout_ascent) = media_extents(glyph, row_height);
                         let baseline = y + if glyph_row.ascent_px > 0.0 {
@@ -4287,6 +4505,7 @@ impl FrameDisplayState {
                         };
                         sink(
                             FrameGlyph::Video {
+                                fit_window: *fit_window,
                                 window_id,
                                 row_role,
                                 clip_rect,

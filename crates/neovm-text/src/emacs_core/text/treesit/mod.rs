@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryError, Tree, ffi};
 
 use neovm_edit::buffer::{Buffer, BufferId, EmacsBytePos, EmacsByteRange};
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::intern::SymId;
 use neovm_value::tagged::gc::NativeHandle;
 use neovm_value::tagged::header::VecLikeType;
@@ -78,7 +79,7 @@ impl RetainedLibrary {
 #[doc(hidden)]
 pub struct LoadedLanguage {
     pub(crate) language: Language,
-    pub(crate) filename: Option<String>,
+    pub(crate) filename: Option<ForeignBytes>,
     // Kept last so the language (whose function pointers live in the loaded
     // library) drops before the library unloads.
     pub(crate) _library: Option<RetainedLibrary>,
@@ -1137,7 +1138,7 @@ impl TreeSitterManager {
     }
 
     #[doc(hidden)]
-    pub fn loaded_language(&self, key: SymId) -> Option<(Language, Option<String>)> {
+    pub fn loaded_language(&self, key: SymId) -> Option<(Language, Option<ForeignBytes>)> {
         self.loaded_languages
             .get(&key)
             .map(|loaded| (loaded.language.clone(), loaded.filename.clone()))
@@ -1554,6 +1555,12 @@ impl TreeSitterManager {
             .filter(|(_, parser)| !parser.deleted && parser.orig_buffer_id == buffer_id)
             .filter_map(|(id, parser)| parser.tree.as_ref().map(|tree| (*id, tree.visible())))
             .collect()
+    }
+
+    /// The edit that `begin_buffer_edit` announced does not happen.
+    #[doc(hidden)]
+    pub fn cancel_buffer_edit(&mut self, buffer_id: BufferId) {
+        self.pending_edits.remove(&buffer_id);
     }
 
     #[doc(hidden)]
@@ -2102,7 +2109,7 @@ impl LoadedLanguage {
     }
 
     #[doc(hidden)]
-    pub fn filename(&self) -> &Option<String> {
+    pub fn filename(&self) -> &Option<ForeignBytes> {
         &self.filename
     }
 }
@@ -2299,7 +2306,7 @@ impl LoadedLanguage {
     #[doc(hidden)]
     pub fn from_loaded_parts(
         language: Language,
-        filename: Option<String>,
+        filename: Option<ForeignBytes>,
         library: Option<RetainedLibrary>,
     ) -> Self {
         Self {

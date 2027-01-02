@@ -11,28 +11,32 @@ use std::ffi::c_void;
 use std::ptr;
 use std::rc::Rc;
 
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSView};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSEventType, NSModalResponseOK, NSOpenPanel, NSResponder, NSView,
+};
 use objc2_core_foundation::{CFBoolean, CFType};
 use objc2_foundation::{
-    NSError, NSJSONSerialization, NSJSONWritingOptions, NSKeyValueObservingOptions, NSNumber,
-    NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, NSURL, NSURLRequest, NSUTF8StringEncoding, ns_string,
+    NSArray, NSError, NSJSONSerialization, NSJSONWritingOptions, NSKeyValueObservingOptions,
+    NSNumber, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSURL, NSURLRequest, NSUTF8StringEncoding, ns_string,
 };
 use objc2_web_kit::{
-    WKBackForwardListItem, WKContentWorld, WKNavigation, WKNavigationDelegate, WKScriptMessage,
-    WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
-    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKBackForwardListItem, WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters,
+    WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWindowFeatures,
 };
 
 use super::focus::{
     FOCUS_PROBE, FocusProbe, GNU_XW_SCRIPT, HostEpoch, KEY_DOWN_MESSAGE_HANDLER, KeyDownMessage,
-    KeyRoute, focus_transition, key_down_message, route_key,
+    KeyEntry, KeyRoute, focus_transition, key_down_message, key_entry, route_key,
 };
 use crate::backend::{NavigationMilestone, build_js_window_find};
 use crate::load_state::{NativeNavigation, PageLoadState};
@@ -43,6 +47,7 @@ use crate::{
     WebValue, WebViewEvent, WebViewGeneration, WebViewId, WebViewModifiers, WebViewPolicy,
     WebViewWake, ZoomDelta,
 };
+use neomacs_display_protocol::WebViewKeyPolicy;
 
 /// Run a void-returning Objective-C callback without allowing a Rust panic to
 /// unwind through the foreign ABI.  The panic hook still reports the failure;
@@ -124,6 +129,43 @@ define_class!(
             navigation: Option<&WKNavigation>,
         ) {
             self.publish_navigation(navigation, NavigationMilestone::Committed);
+        }
+
+        /// A response WebKit cannot display is a download: the load stops and
+        /// Lisp saves the file (nsxwidget.m:150-165).
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        #[allow(non_snake_case)]
+        unsafe fn webView_decidePolicyForNavigationResponse_decisionHandler(
+            &self,
+            _web_view: &WKWebView,
+            response: &WKNavigationResponse,
+            decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            // SAFETY: WebKit passes a live response on the main thread.
+            if unsafe { response.canShowMIMEType() } {
+                decide.call((WKNavigationResponsePolicy::Allow,));
+                return;
+            }
+            decide.call((WKNavigationResponsePolicy::Cancel,));
+            run_objc_callback(|| {
+                // SAFETY: as above.
+                let response = unsafe { response.response() };
+                let text = |text: Option<Retained<NSString>>| {
+                    text.map(|text| text.to_string()).unwrap_or_default()
+                };
+                let ivars = self.ivars();
+                ivars
+                    .events
+                    .borrow_mut()
+                    .push(WebViewEvent::DownloadRequested {
+                        id: ivars.id,
+                        generation: ivars.generation,
+                        uri: text(response.URL().and_then(|url| url.absoluteString())),
+                        mime_type: text(response.MIMEType()),
+                        file_name: text(response.suggestedFilename()),
+                    });
+                ivars.wake.notify();
+            });
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -221,6 +263,84 @@ impl WebViewNavigationDelegate {
             events,
             wake,
         });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    /// Answers the requests WebKit leaves to the application. WebKit drops
+    /// such a request without an error when no delegate answers it.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "NeomacsWebViewUiDelegate"]
+    struct WebViewUiDelegate;
+
+    unsafe impl NSObjectProtocol for WebViewUiDelegate {}
+
+    unsafe impl WKUIDelegate for WebViewUiDelegate {
+        /// The page asked for a new window: `<a target="_blank">` or
+        /// `window.open`. GNU loads the page in the view that asked and makes
+        /// no window (nsxwidget.m:194-204).
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        #[allow(non_snake_case)]
+        unsafe fn webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
+            &self,
+            web_view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            run_objc_callback(|| {
+                // SAFETY: WebKit passes live objects on the main thread.
+                unsafe {
+                    let in_main_frame = action
+                        .targetFrame()
+                        .is_some_and(|frame| frame.isMainFrame());
+                    if !in_main_frame {
+                        let _ = web_view.loadRequest(&action.request());
+                    }
+                }
+            });
+            None
+        }
+
+        /// The user clicked a page's `<input type="file">`. WebKit raises an
+        /// exception unless the completion handler is called exactly once.
+        /// Port of nsxwidget.m:206-220.
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        #[allow(non_snake_case)]
+        unsafe fn webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler(
+            &self,
+            _web_view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            completion: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            let mut chosen = None;
+            run_objc_callback(|| {
+                // SAFETY: WebKit passes live parameters on the main thread.
+                let multiple = unsafe { parameters.allowsMultipleSelection() };
+                chosen = choose_files(self.mtm(), multiple);
+            });
+            completion.call((chosen
+                .as_deref()
+                .map_or(ptr::null_mut(), |urls| ptr::from_ref(urls).cast_mut()),));
+        }
+    }
+);
+
+/// Ask for files to upload, or return nothing when the user cancels.
+fn choose_files(mtm: MainThreadMarker, multiple: bool) -> Option<Retained<NSArray<NSURL>>> {
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(multiple);
+    (panel.runModal() == NSModalResponseOK).then(|| panel.URLs())
+}
+
+impl WebViewUiDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -384,6 +504,9 @@ pub(crate) struct EmacsWebViewIvars {
     /// Bumped on every change of `emacs_view`, so a key probe that completes
     /// after the host changed can tell (see `HostEpoch`).
     host_epoch: Cell<HostEpoch>,
+    /// The evaluator's latest answer about `isearch-mode`, shared by every
+    /// view of the platform (nsxwidget.m:246-253 reads one current buffer).
+    key_policy: Rc<Cell<WebViewKeyPolicy>>,
 }
 
 define_class!(
@@ -406,6 +529,25 @@ define_class!(
                     let _: () = msg_send![super(self), keyDown: event];
                 }
                 return;
+            }
+            match key_entry(self.ivars().key_policy.get()) {
+                KeyEntry::ReturnFocusToEmacs => {
+                    let emacs_view = self.ivars().emacs_view.borrow().clone();
+                    if let Some(emacs_view) = emacs_view {
+                        if self.give_focus_back_to_emacs() {
+                            self.hand_text_input_to(&emacs_view);
+                        } else if let Some(context) = self.inputContext() {
+                            // Even if AppKit refuses first-responder transfer,
+                            // deactivate the web view's text input context so
+                            // forwarding `keyDown:` cannot leak `insertText:`
+                            // back into the page input.
+                            context.deactivate();
+                        }
+                        emacs_view.keyDown(event);
+                    }
+                    return;
+                }
+                KeyEntry::ProbePage => {}
             }
             let sent = self.ivars().host_epoch.get();
             let event = event.retain();
@@ -505,10 +647,12 @@ impl EmacsWebView {
         mtm: MainThreadMarker,
         frame: NSRect,
         configuration: &WKWebViewConfiguration,
+        key_policy: Rc<Cell<WebViewKeyPolicy>>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(EmacsWebViewIvars {
             emacs_view: RefCell::new(None),
             host_epoch: Cell::new(HostEpoch::first()),
+            key_policy,
         });
         // SAFETY: `initWithFrame:configuration:` is WKWebView's designated
         // initializer; the subclass adds only the ivars set above.
@@ -535,14 +679,40 @@ impl EmacsWebView {
             .is_some_and(|hosted| ptr::eq::<NSView>(hosted, view))
     }
 
+    /// Make `emacs_view`'s text input context the active one now.
+    ///
+    /// Moving first responder does not do this before the current event
+    /// returns.  Observed on macOS 27.3 with a focused INPUT: the Emacs view
+    /// interprets the forwarded key through the input system, the system
+    /// answers the context that is still active, and `insertText:` arrives at
+    /// the web view 1.6 ms after it resigned.  The character was inserted
+    /// into the page (`beforeinput`/`input`, no `keydown`) as well as
+    /// reaching Emacs.
+    ///
+    /// Apple documents `activate` and `deactivate` as called by the system,
+    /// not by applications.  Gecko calls them for the same purpose, to make
+    /// the input system see a focus change it has not been told about
+    /// (bugzilla.mozilla.org 875674, comment 12).
+    fn hand_text_input_to(&self, emacs_view: &NSView) {
+        if let Some(context) = self.inputContext() {
+            context.deactivate();
+        }
+        if let Some(context) = emacs_view.inputContext() {
+            context.activate();
+        }
+    }
+
     /// Hand first responder back to the Emacs view (GNU's answer to the
     /// page's "C-g", nsxwidget.m:317-321), if the view is in a window.
-    fn give_focus_back_to_emacs(&self) {
+    /// Answers whether the window moved it.
+    fn give_focus_back_to_emacs(&self) -> bool {
         if let (Some(window), Some(emacs_view)) =
             (self.window(), self.ivars().emacs_view.borrow().as_deref())
         {
             let responder: &NSResponder = emacs_view;
-            let _ = window.makeFirstResponder(Some(responder));
+            window.makeFirstResponder(Some(responder))
+        } else {
+            false
         }
     }
 }
@@ -603,6 +773,7 @@ pub(crate) struct MacWebView {
     clip: Retained<WebViewClipView>,
     web: Retained<EmacsWebView>,
     _navigation_delegate: Retained<WebViewNavigationDelegate>,
+    _ui_delegate: Retained<WebViewUiDelegate>,
     observer: Retained<WebViewObserver>,
     _key_down_handler: Retained<KeyDownMessageHandler>,
     /// The host window the clip view is a subview of.  The native view that
@@ -622,7 +793,7 @@ pub(crate) struct MacWebView {
 }
 
 impl MacWebView {
-    #[allow(deprecated)]
+    #[allow(deprecated, clippy::too_many_arguments)]
     pub(crate) fn new(
         id: WebViewId,
         generation: WebViewGeneration,
@@ -631,6 +802,7 @@ impl MacWebView {
         policy: &WebViewPolicy,
         data_store: &WKWebsiteDataStore,
         wake: WebViewWake,
+        key_policy: Rc<Cell<WebViewKeyPolicy>>,
     ) -> Self {
         let frame = NSRect::new(
             NSPoint::new(0.0, 0.0),
@@ -649,7 +821,7 @@ impl MacWebView {
                 .preferences()
                 .setJavaScriptEnabled(policy.javascript());
         }
-        let web = EmacsWebView::new(mtm, frame, &configuration);
+        let web = EmacsWebView::new(mtm, frame, &configuration, key_policy);
         if policy.developer_tools() && objc2::available!(macos = 13.3) {
             unsafe { web.setInspectable(true) };
         }
@@ -681,8 +853,10 @@ impl MacWebView {
             events.clone(),
             wake.clone(),
         );
+        let ui_delegate = WebViewUiDelegate::new(mtm);
         unsafe {
             web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation_delegate)));
+            web.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate)));
         }
         let observer = WebViewObserver::new(
             mtm,
@@ -701,6 +875,7 @@ impl MacWebView {
             clip,
             web,
             _navigation_delegate: navigation_delegate,
+            _ui_delegate: ui_delegate,
             observer,
             _key_down_handler: key_down_handler,
             attached: None,

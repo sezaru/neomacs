@@ -472,7 +472,7 @@ impl DisplayRowTextOverflowDecision {
         line_wrap: DisplayRowLineWrap,
         word_wrap: Option<WordWrapBreakCandidate>,
     ) -> Self {
-        // Emacs shows the rest of a tab on the next row of its line.
+        // The edge cuts a tab off where lines are truncated.
         let fills_row = ch == '\t' && line_wrap == DisplayRowLineWrap::Truncate;
         if fills_row || !line_wrap.overflows(x_px, advance_px, right_edge_px) {
             Self::Fits

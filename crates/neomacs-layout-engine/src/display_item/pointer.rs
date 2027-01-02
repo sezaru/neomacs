@@ -129,59 +129,65 @@ impl DisplayPointerSourceRange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct DisplayPointerAppearance {
+struct DisplayPointerAppearanceInner {
     source: DisplayPointerSourceRange,
     face: Option<RenderFaceRef>,
     shape: Option<PointerShape>,
 }
 
+/// Boxed so `Option<DisplayPointerAppearance>` occupies one niche-optimized
+/// pointer (8 bytes) on every [`super::DisplayItem`] instead of 72+ bytes
+/// inline when the vast majority of items have no `mouse-face` metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DisplayPointerAppearance(Box<DisplayPointerAppearanceInner>);
+
 impl DisplayPointerAppearance {
-    pub(crate) const fn new(source: DisplayPointerSourceRange, face: RenderFaceRef) -> Self {
-        Self {
+    pub(crate) fn new(source: DisplayPointerSourceRange, face: RenderFaceRef) -> Self {
+        Self(Box::new(DisplayPointerAppearanceInner {
             source,
             face: Some(face),
             shape: None,
-        }
+        }))
     }
 
-    pub(crate) const fn shape_only(source: DisplayPointerSourceRange, shape: PointerShape) -> Self {
-        Self {
+    pub(crate) fn shape_only(source: DisplayPointerSourceRange, shape: PointerShape) -> Self {
+        Self(Box::new(DisplayPointerAppearanceInner {
             source,
             face: None,
             shape: Some(shape),
-        }
+        }))
     }
 
-    pub(crate) const fn with_shape(mut self, shape: Option<PointerShape>) -> Self {
-        self.shape = shape;
+    pub(crate) fn with_shape(mut self, shape: Option<PointerShape>) -> Self {
+        self.0.shape = shape;
         self
     }
 
     #[cfg(test)]
-    pub(crate) const fn source(&self) -> &DisplayPointerSourceRange {
-        &self.source
+    pub(crate) fn source(&self) -> &DisplayPointerSourceRange {
+        &self.0.source
     }
 
     #[cfg(test)]
-    pub(crate) const fn face(&self) -> RenderFaceRef {
-        self.face.expect("appearance with a face")
+    pub(crate) fn face(&self) -> RenderFaceRef {
+        self.0.face.expect("appearance with a face")
     }
 
     pub(crate) fn glyph_metadata(
         &self,
     ) -> Option<neomacs_display_protocol::glyph_matrix::GlyphPointerAppearance> {
-        let face_id = match self.face {
+        let face_id = match self.0.face {
             Some(RenderFaceRef::FaceId(face_id)) => Some(face_id),
             _ => None,
         };
-        if face_id.is_none() && self.shape.is_none() {
+        if face_id.is_none() && self.0.shape.is_none() {
             return None;
         }
         Some(
             neomacs_display_protocol::glyph_matrix::GlyphPointerAppearance {
-                source: self.source.protocol_identity(),
+                source: self.0.source.protocol_identity(),
                 face_id,
-                shape: self.shape,
+                shape: self.0.shape,
             },
         )
     }

@@ -518,6 +518,11 @@ pub struct DumpSymbolTable {
     pub names: Vec<LispString>,
     /// One entry per dump-local symbol id.
     pub symbols: Vec<DumpSymbolEntry>,
+    /// Optional per-symbol flag indicating that the symbol's exact name is the
+    /// multibyte-ASCII form of its normalized unibyte-ASCII name atom. Empty
+    /// in legacy/test tables without compact multibyte-ASCII encoding.
+    #[serde(default)]
+    pub multibyte_ascii: Vec<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1261,6 +1266,7 @@ pub enum DumpFontRepertory {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DumpFontDefinitionMetadata {
+    pub name: DumpSymId,
     pub encoding: DumpSymId,
     pub repertory: Option<DumpFontRepertory>,
 }

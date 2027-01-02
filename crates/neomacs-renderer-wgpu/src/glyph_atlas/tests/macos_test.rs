@@ -750,3 +750,82 @@ fn text_without_antialiasing_has_no_synthetic_bold() {
     };
     assert!(mask(FontSynthesis::None) == mask(FontSynthesis::Bold));
 }
+
+/// GNU enables CoreGraphics's thin font smoothing style (`16`) when
+/// `ns-use-thin-smoothing` is non-nil (`src/macfont.m:3052-3056`), invalidates
+/// cached glyph masks on toggle, and applies style `16` on the production
+/// `NativeRasterizer::rasterize` CoreGraphics context.
+#[test]
+fn thin_font_smoothing_applies_style_16_and_invalidates_cache() {
+    let (font, name) = monaco();
+    let mut native = NativeRasterizer::default();
+    assert!(
+        !native.set_smoothing(FontSmoothing::Default),
+        "setting the already-active default smoothing must not invalidate"
+    );
+    let default_sum: u64 = ['m', 'g', 'O']
+        .into_iter()
+        .map(|ch| {
+            native
+                .rasterize(&font, &name, key(&font, ch, 24.0), &[], FontSynthesis::None)
+                .unwrap()
+                .data
+                .into_iter()
+                .map(u64::from)
+                .sum::<u64>()
+        })
+        .sum();
+    let default_style = native
+        .last_observed_smoothing_style()
+        .expect("CoreGraphics must export CGContextGetFontSmoothingStyle on macOS");
+    assert_ne!(
+        default_style, THIN_FONT_SMOOTHING_STYLE,
+        "default smoothing must not configure thin style 16 on the production raster context"
+    );
+
+    assert!(
+        native.set_smoothing(FontSmoothing::Thin),
+        "switching to thin smoothing must invalidate cached masks"
+    );
+    assert!(
+        !native.set_smoothing(FontSmoothing::Thin),
+        "re-applying thin smoothing must not invalidate again"
+    );
+    let thin_sum: u64 = ['m', 'g', 'O']
+        .into_iter()
+        .map(|ch| {
+            native
+                .rasterize(&font, &name, key(&font, ch, 24.0), &[], FontSynthesis::None)
+                .unwrap()
+                .data
+                .into_iter()
+                .map(u64::from)
+                .sum::<u64>()
+        })
+        .sum();
+    assert_eq!(
+        native.last_observed_smoothing_style(),
+        Some(THIN_FONT_SMOOTHING_STYLE),
+        "production rasterization path must apply style 16 when FontSmoothing::Thin is active"
+    );
+    assert!(
+        thin_sum > 0 && thin_sum <= default_sum,
+        "expected thin smoothing coverage ({thin_sum}) to be non-empty and no thicker than default ({default_sum})"
+    );
+
+    assert!(native.set_smoothing(FontSmoothing::Default));
+    let _ = native
+        .rasterize(
+            &font,
+            &name,
+            key(&font, 'm', 24.0),
+            &[],
+            FontSynthesis::None,
+        )
+        .unwrap();
+    assert_eq!(
+        native.last_observed_smoothing_style(),
+        Some(default_style),
+        "switching back to FontSmoothing::Default must restore default context smoothing style"
+    );
+}

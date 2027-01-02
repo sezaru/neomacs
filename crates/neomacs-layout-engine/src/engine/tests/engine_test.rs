@@ -19226,6 +19226,92 @@ fn layout_frame_rust_emits_inline_video_glyphs_for_display_video_specs() {
     assert!(requests[0].autoplay);
 }
 
+fn fitted_video_slot(prefix: &str) -> (f32, f32, f32) {
+    let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let video_requests = Arc::new(Mutex::new(Vec::new()));
+    eval.set_display_host(Box::new(RecordingImageDisplayHost {
+        requests: Arc::new(Mutex::new(Vec::new())),
+        video_requests: Arc::clone(&video_requests),
+        webkit_requests: Arc::new(Mutex::new(Vec::new())),
+        surface_requests: Arc::new(Mutex::new(Vec::new())),
+    }));
+    let buf_id = eval
+        .buffer_manager()
+        .current_buffer()
+        .expect("current buffer")
+        .id();
+    {
+        let buf = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
+        buf.insert(&format!("{prefix}V"));
+        buf.goto_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(0));
+        buf.put_text_property(
+            prefix.len(),
+            prefix.len() + 1,
+            Value::symbol("display"),
+            Value::list(vec![
+                Value::symbol("video"),
+                Value::keyword("file"),
+                Value::string("/tmp/neomacs-inline-video.mp4"),
+                Value::keyword("fit-window"),
+                Value::T,
+            ]),
+        );
+    }
+
+    let frame_id = eval
+        .frame_manager_mut()
+        .create_frame("layout-inline-video", 320, 120, buf_id);
+    bind_minibuffer_buffer(&mut eval, frame_id);
+    // Media replacement is meaningful only on a graphical frame.
+    eval.frame_manager_mut()
+        .get_mut(frame_id)
+        .expect("frame")
+        .set_window_system(Some(Value::symbol("neo")));
+
+    let mut engine = crate::font::metrics::test_catalog::layout_engine();
+    engine.layout_frame_rust(&mut eval, frame_id);
+
+    let state = engine
+        .last_frame_display_state
+        .as_ref()
+        .expect("frame display state");
+    let presentation = state.materialize();
+    presentation
+        .glyphs
+        .iter()
+        .find_map(|glyph| match glyph {
+            FrameGlyph::Video {
+                fit_window: true,
+                y,
+                width,
+                height,
+                ..
+            } => Some((*y, *width, *height)),
+            _ => None,
+        })
+        .expect("video must remain visible below the former 960px default")
+}
+
+// Layout reserves the slot. The renderer test
+// `fitted_video_centers_the_display_aspect_ratio_in_each_window` checks the picture.
+#[test]
+fn window_fitted_video_uses_the_narrow_window_body() {
+    let (_, width, height) = fitted_video_slot("");
+    assert!((250.0..=320.0).contains(&width), "width: {width}");
+    assert!((40.0..120.0).contains(&height), "height: {height}");
+}
+
+#[test]
+fn window_fitted_video_below_text_stops_at_the_body_bottom() {
+    let (top, _, full) = fitted_video_slot("");
+    let (y, _, remaining) = fitted_video_slot("line\n");
+    assert!(y > top);
+    assert!(
+        (y + remaining - top - full).abs() <= 1.0,
+        "{y}+{remaining} vs {top}+{full}"
+    );
+}
+
 #[test]
 fn layout_frame_rust_emits_inline_webkit_glyphs_for_display_webkit_specs() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -22671,7 +22757,9 @@ fn layout_frame_rust_keeps_mixed_width_positions_correct_after_sequential_window
         let byte_pos = buffer
             .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(pos - 1))
             .get();
-        buffer.char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+        buffer
+            .char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+            .and_then(neovm_core::emacs_core::emacs_char::EmacsChar::as_rust_char)
     }
 
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -22902,7 +22990,9 @@ fn layout_frame_rust_keeps_mixed_width_positions_correct_across_family_switches(
         let byte_pos = buffer
             .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(pos - 1))
             .get();
-        buffer.char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+        buffer
+            .char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+            .and_then(neovm_core::emacs_core::emacs_char::EmacsChar::as_rust_char)
     }
 
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -23162,7 +23252,9 @@ fn layout_frame_rust_word_wrap_snapshot_stays_sorted_after_rewind() {
         let byte_pos = buffer
             .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(pos - 1))
             .get();
-        buffer.char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+        buffer
+            .char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+            .and_then(neovm_core::emacs_core::emacs_char::EmacsChar::as_rust_char)
     }
 
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -23400,6 +23492,7 @@ fn next_window_start_from_visible_rows_uses_visual_row_boundaries() {
             end_buffer_pos: Some(LispCharPos1::new(8)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23416,6 +23509,7 @@ fn next_window_start_from_visible_rows_uses_visual_row_boundaries() {
             end_buffer_pos: Some(LispCharPos1::new(16)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23432,6 +23526,7 @@ fn next_window_start_from_visible_rows_uses_visual_row_boundaries() {
             end_buffer_pos: Some(LispCharPos1::new(24)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23448,6 +23543,7 @@ fn next_window_start_from_visible_rows_uses_visual_row_boundaries() {
             end_buffer_pos: Some(LispCharPos1::new(32)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     ];
@@ -23496,6 +23592,7 @@ fn next_window_start_for_partially_visible_point_row_scrolls_enough_to_fit_row()
             end_buffer_pos: Some(LispCharPos1::new(10)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23512,6 +23609,7 @@ fn next_window_start_for_partially_visible_point_row_scrolls_enough_to_fit_row()
             end_buffer_pos: Some(LispCharPos1::new(20)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23528,6 +23626,7 @@ fn next_window_start_for_partially_visible_point_row_scrolls_enough_to_fit_row()
             end_buffer_pos: Some(LispCharPos1::new(30)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     ];
@@ -23577,6 +23676,7 @@ fn next_window_start_for_point_line_continuation_advances_last_visible_row() {
             end_buffer_pos: Some(LispCharPos1::new(10)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23593,6 +23693,7 @@ fn next_window_start_for_point_line_continuation_advances_last_visible_row() {
             end_buffer_pos: Some(LispCharPos1::new(20)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23609,6 +23710,7 @@ fn next_window_start_for_point_line_continuation_advances_last_visible_row() {
             end_buffer_pos: Some(LispCharPos1::new(25)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     ];
@@ -23634,6 +23736,7 @@ fn next_window_start_for_point_line_continuation_advances_last_visible_row() {
             end_buffer_pos: Some(LispCharPos1::new(10)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23650,6 +23753,7 @@ fn next_window_start_for_point_line_continuation_advances_last_visible_row() {
             end_buffer_pos: Some(LispCharPos1::new(27)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     ];
@@ -23698,6 +23802,7 @@ fn next_window_start_for_point_line_continuation_ignores_newline_terminated_rows
         end_buffer_pos: Some(LispCharPos1::new(14)),
         end_source: Default::default(),
         leading_skip: Default::default(),
+        scrolled_start: None,
         fringe: Default::default(),
     }];
 
@@ -23742,6 +23847,7 @@ fn next_window_start_for_point_line_continuation_ignores_tail_clipping_when_poin
             end_buffer_pos: Some(LispCharPos1::new(10)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23758,6 +23864,7 @@ fn next_window_start_for_point_line_continuation_ignores_tail_clipping_when_poin
             end_buffer_pos: Some(LispCharPos1::new(20)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23774,6 +23881,7 @@ fn next_window_start_for_point_line_continuation_ignores_tail_clipping_when_poin
             end_buffer_pos: Some(LispCharPos1::new(30)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23790,6 +23898,7 @@ fn next_window_start_for_point_line_continuation_ignores_tail_clipping_when_poin
             end_buffer_pos: Some(LispCharPos1::new(40)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
         DisplayRowSnapshot {
@@ -23806,6 +23915,7 @@ fn next_window_start_for_point_line_continuation_ignores_tail_clipping_when_poin
             end_buffer_pos: Some(LispCharPos1::new(50)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     ];
@@ -23913,7 +24023,9 @@ fn layout_frame_rust_converges_visibility_for_wrapped_rows_in_one_redisplay() {
         let byte_pos = buffer
             .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(pos - 1))
             .get();
-        buffer.char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+        buffer
+            .char_after_emacs_byte_pos(neovm_core::buffer::EmacsBytePos::new(byte_pos))
+            .and_then(neovm_core::emacs_core::emacs_char::EmacsChar::as_rust_char)
     }
 
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -32118,16 +32230,10 @@ fn layout_frame_rust_keeps_changed_margin_marker_among_dense_empty_gutter_overla
         glyphs_logical_text(&changed.glyphs[GlyphArea::Text.index()]),
         "    2 changed line "
     );
-    let structural_width = |row: &GlyphRow| {
-        row.glyphs[GlyphArea::LeftMargin.index()]
-            .iter()
-            .filter(|glyph| !glyph.padding)
-            .map(|glyph| glyph.pixel_width)
-            .sum::<f32>()
-    };
+    assert!(first.glyphs[GlyphArea::LeftMargin.index()].is_empty());
     assert_eq!(
-        structural_width(first),
-        structural_width(changed),
+        state.glyph_row_area_layout(entry, first),
+        state.glyph_row_area_layout(entry, changed),
         "empty and populated explicit margins must occupy the same fixed lane"
     );
     assert_eq!(
@@ -43620,7 +43726,13 @@ fn overlay_strings_emit_per_glyph_points_and_rooted_string_map() {
             (2, 16, 2, neovm_core::window::DisplayPointRole::Glyph, None),
             (3, 24, 3, neovm_core::window::DisplayPointRole::Glyph, None),
             (4, 32, 4, neovm_core::window::DisplayPointRole::Glyph, None),
-            (5, 40, 5, neovm_core::window::DisplayPointRole::Glyph, None),
+            (
+                5,
+                40,
+                5,
+                neovm_core::window::DisplayPointRole::InsertionBoundary,
+                None
+            ),
         ]
     );
 

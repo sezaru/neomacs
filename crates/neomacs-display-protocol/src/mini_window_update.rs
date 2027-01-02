@@ -39,14 +39,15 @@ impl MiniWindowUpdate {
     #[must_use]
     pub fn from_state(mut state: FrameDisplayState, first_row: usize) -> Option<Self> {
         let mut entry = state.window_matrices.pop()?;
-        let scrolled = entry.matrix.scroll_to_row(first_row);
+        let mut matrix = entry.matrix.edit();
+        let scrolled = matrix.scroll_to_row(first_row);
         let top = entry.pixel_bounds.y;
         state.face_fills.retain_mut(|fill| {
             fill.bounds.y -= scrolled;
             fill.bounds.y >= top
         });
         let height = entry.pixel_bounds.height;
-        for row in &mut entry.matrix.rows {
+        for row in &mut matrix.rows {
             if row.enabled {
                 let row = MatrixRow::make_mut(row);
                 if row.pixel_y >= height {
@@ -56,7 +57,8 @@ impl MiniWindowUpdate {
                 }
             }
         }
-        entry.matrix.ensure_hashes();
+        matrix.ensure_hashes();
+        drop(matrix);
         for fill in &mut state.face_fills {
             fill.face_id = update_face_id(fill.face_id);
         }
@@ -270,11 +272,13 @@ impl PlainLine {
             char_fonts,
             ..self.update.clone()
         };
-        let row = MatrixRow::make_mut(&mut update.entry.matrix.rows[self.row]);
+        let mut matrix = update.entry.matrix.edit();
+        let row = MatrixRow::make_mut(&mut matrix.rows[self.row]);
         row.glyphs[1] = glyphs;
         row.end_charpos = moved(row.end_charpos);
         row.hash = 0;
-        update.entry.matrix.ensure_hashes();
+        matrix.ensure_hashes();
+        drop(matrix);
         Some(update)
     }
 }

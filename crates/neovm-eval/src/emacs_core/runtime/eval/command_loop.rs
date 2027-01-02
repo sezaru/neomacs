@@ -602,7 +602,11 @@ enum ShutdownFlowPolicy {
 impl Context {
     /// Mark this evaluator as a daemon before running normal-top-level.
     /// The name is host-owned; Lisp cannot change daemonp by setting variables.
-    pub fn configure_daemon(&mut self, name: Option<String>, notify: Option<DaemonNotifier>) {
+    pub fn configure_daemon(
+        &mut self,
+        name: Option<neovm_value::foreign_bytes::ForeignBytes>,
+        notify: Option<DaemonNotifier>,
+    ) {
         *self.daemon = Some(DaemonState {
             name,
             phase: super::DaemonLifecyclePhase::Initializing,
@@ -1736,17 +1740,17 @@ impl Context {
     }
 
     /// Pack the active platform display/scroll policy into
-    /// [`RedisplaySignature`] (`platform_policy_flags: u8` + exact 64-bit
+    /// [`RedisplaySignature`] (`platform_policy_flags: u16` + exact 64-bit
     /// `scroll_delta_factor_bits: u64`) so settings-only changes (such as a
     /// timer toggling `ns-click-through`, `ns-antialias-text`,
-    /// `ns-auto-hide-menu-bar`, `ns-use-mwheel-acceleration`,
-    /// `ns-use-mwheel-momentum`, or any scroll delta factor) are never skipped
-    /// by idle redisplay.
+    /// `ns-use-thin-smoothing`, `ns-auto-hide-menu-bar`,
+    /// `ns-use-mwheel-acceleration`, `ns-use-mwheel-momentum`, or any scroll
+    /// delta factor) are never skipped by idle redisplay.
     fn platform_policy_redisplay_stamp(
         ns: neomacs_display_protocol::NsSettings,
         scroll: neomacs_display_protocol::ScrollInputPolicy,
-    ) -> (u8, u64) {
-        let mut flags = 0u8;
+    ) -> (u16, u64) {
+        let mut flags = 0u16;
         if ns.native_fullscreen {
             flags |= 1 << 0;
         }
@@ -1758,6 +1762,9 @@ impl Context {
         }
         if ns.antialias_text {
             flags |= 1 << 3;
+        }
+        if ns.use_thin_smoothing {
+            flags |= 1 << 8;
         }
         let delta_bits = match scroll.platform {
             neomacs_display_protocol::PlatformScrollPolicy::Generic => 0u64,
@@ -1832,6 +1839,7 @@ impl Context {
             has_active_minibuffer_window: self.active_minibuffer_window.is_some(),
             has_minibuffer_selected_window: self.minibuffer_selected_window.is_some(),
             platform_policy_flags,
+            webview_key_policy: self.webview_key_policy(),
             scroll_delta_factor_bits,
             input_checkpoint: self.input_progress.checkpoint(),
             selected_frame,
@@ -4986,6 +4994,14 @@ impl Context {
             || self.scroll_bar_is_held()
     }
 
+    /// Effective GNU `track-mouse` motion-tracking condition
+    /// (`src/keyboard.c:1296`): `track-mouse` is non-nil and
+    /// `ignore_mouse_drag_p` is not suppressing motion after a GUI bar resize.
+    #[doc(hidden)]
+    pub fn effective_track_mouse_enabled(&self) -> bool {
+        self.track_mouse_enabled() && !self.command_loop.keyboard.kboard.mouse.is_drag_suppressed()
+    }
+
     #[doc(hidden)]
     pub fn should_ignore_while_no_input_symbol(&self, ignore_symbol: &str) -> bool {
         // GNU DEFVAR_LISP `while-no-input-ignore-events`, read per queried
@@ -5008,7 +5024,7 @@ impl Context {
             .keyboard
             .has_pending_command_input_for_query(
                 filter,
-                self.track_mouse_enabled(),
+                self.effective_track_mouse_enabled(),
                 |symbol| self.should_ignore_while_no_input_symbol(symbol),
                 self.symbol_mode(),
             )
@@ -5025,7 +5041,7 @@ impl Context {
     pub fn has_frontend_input(&self, query: super::frontend_events::FrontendInputQuery) -> bool {
         self.command_loop.keyboard.pending_input_events.has_input(
             query,
-            self.track_mouse_enabled(),
+            self.effective_track_mouse_enabled(),
             |symbol| self.should_ignore_while_no_input_symbol(symbol),
         )
     }

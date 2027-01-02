@@ -23,8 +23,8 @@ use crate::window_layout::{WindowLayoutBox, WindowPartitionSignature};
 use neomacs_display_protocol::frame_glyphs::{DisplaySlotId, PhysCursor};
 pub use neomacs_display_protocol::glyph_matrix::RowDamage;
 use neomacs_display_protocol::glyph_matrix::{
-    GlyphArea, GlyphMatrix, GlyphPointerOccurrenceIdentity, GlyphPointerSourceKind, GlyphRow,
-    MatrixRow,
+    GlyphArea, GlyphPointerOccurrenceIdentity, GlyphPointerSourceKind, GlyphRow, MatrixRow,
+    SealedGlyphMatrix,
 };
 use neomacs_display_protocol::types::FaceId;
 #[cfg(test)]
@@ -931,7 +931,7 @@ impl RecordedOverlayStartBound {
 #[derive(Clone, Debug)]
 pub struct RetainedWindowMatrix {
     /// The last clean pass's per-window matrix (the GNU "current matrix" analog).
-    pub matrix: GlyphMatrix,
+    pub matrix: SealedGlyphMatrix,
     /// Snapshot of every layout input for the reuse predicate.
     pub key: RetainedWindowKey,
     /// GNU accuracy stamped after callbacks at the accepted whole-frame seal.
@@ -2176,7 +2176,7 @@ impl RetainedWindowMatrix {
                 let byte = buffer.char_pos_to_emacs_byte_pos_clamped(
                     neovm_core::buffer::CharPos0::new(last_row.end_charpos),
                 );
-                buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+                buffer.is_at_newline(byte)
             });
             if !ends_at_real_newline {
                 return Err(CursorOnlyDecline::EditTouchesViewport);
@@ -2934,6 +2934,16 @@ impl RetainedWindowMatrix {
         visible_bottom: f32,
         edit: bool,
     ) -> Option<ScrollReplay> {
+        if dvpos != 0.0
+            && body[s..=last]
+                .iter()
+                .any(|(_, row)| row.contains_window_fitted_video())
+        {
+            // A window-fitted video's height is derived from
+            // `floor(body_bottom - row.pixel_y)`; any nonzero vertical shift
+            // can change the fitted height, so re-lay out instead of reusing.
+            return None;
+        }
         let reused_count = last - s + 1;
         let dvpos_i64 = dvpos.round() as i64;
         // old matrix row index -> new matrix row index for each reused row.
@@ -2989,13 +2999,10 @@ impl RetainedWindowMatrix {
                     .collect(),
             }
         });
-        let reused_display_strings =
-            self.display_snapshot
-                .display_strings
-                .filter_map_glyphs(|mut glyph| {
-                    glyph.row = *remap.get(&glyph.row)?;
-                    Some(glyph)
-                });
+        let reused_display_strings = self
+            .display_snapshot
+            .display_strings
+            .map_rows(|row| remap.get(&row).copied());
         let mut exposed_row_count = body.len().saturating_sub(reused_count);
         if extend_exposed_tail_count {
             let remaining_rows = ((visible_bottom - exposed_text_y) / curr.char_height.max(1.0))
@@ -3041,7 +3048,7 @@ impl RetainedWindowMatrix {
     ) -> bool {
         let byte = buffer
             .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(row.end_charpos));
-        buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+        buffer.is_at_newline(byte)
     }
 
     fn truncated_end_for_row(
@@ -3059,7 +3066,7 @@ impl RetainedWindowMatrix {
     /// first row, where a box may start, to the one after the last.
     pub(crate) fn shown_char_range(
         key: &RetainedWindowKey,
-        matrix: &GlyphMatrix,
+        matrix: &neomacs_display_protocol::glyph_matrix::GlyphMatrix,
         snapshot: &neovm_core::window::WindowDisplaySnapshot,
     ) -> Option<(i64, i64)> {
         Self::char_range_of_rows(key, matrix, snapshot, |_| true)
@@ -3069,7 +3076,7 @@ impl RetainedWindowMatrix {
     /// accepts, from the one before the first to the one after the last.
     pub(crate) fn char_range_of_rows(
         key: &RetainedWindowKey,
-        matrix: &GlyphMatrix,
+        matrix: &neomacs_display_protocol::glyph_matrix::GlyphMatrix,
         snapshot: &neovm_core::window::WindowDisplaySnapshot,
         among: impl Fn(usize) -> bool,
     ) -> Option<(i64, i64)> {
@@ -3220,7 +3227,9 @@ impl RetainedWindowMatrix {
         live_buffer.is_none_or(|buffer| {
             let byte = buffer
                 .char_pos_to_emacs_byte_pos_clamped(neovm_core::buffer::CharPos0::new(before));
-            buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+            buffer
+                .char_after_emacs_byte_pos(byte)
+                .is_some_and(|ch| ch.code() == u32::from('\n'))
         })
     }
 
@@ -3281,7 +3290,7 @@ impl RetainedWindowMatrix {
                 return false;
             }
             let byte = buffer.char_pos_to_emacs_byte_pos_clamped(trunc_end.to_char_pos());
-            buffer.char_at_emacs_byte_pos(byte) == Some('\n')
+            buffer.is_at_newline(byte)
         } else {
             Self::row_ends_at_live_buffer_newline(row, buffer)
         }
@@ -3738,8 +3747,18 @@ impl RetainedWindowMatrix {
             .iter()
             .take_while(|(_, row)| row_pointers_stable(row))
             .count();
-        let first_dirty = Self::line_first_row(&body, first_dirty_by_charpos.min(stable_prefix));
+        let mut first_dirty =
+            Self::line_first_row(&body, first_dirty_by_charpos.min(stable_prefix));
         let pointer_shrunk_prefix = first_dirty < first_dirty_by_charpos;
+        // A row that follows a newline inside a display or overlay string
+        // starts in the middle of that string, but its buffer position is the
+        // string's anchor. Restarting the walk there would draw the whole
+        // string again below the rows it already has. Like GNU
+        // `try_window_id` (xdisp.c:22863-22866), move up past the rows that
+        // end in a newline from a string, to the row where that line begins.
+        while first_dirty > 0 && body[first_dirty - 1].1.ends_in_newline_from_string {
+            first_dirty -= 1;
+        }
         let mut reused_rows = Vec::with_capacity(first_dirty);
         let mut above_indices: rustc_hash::FxHashSet<i64> =
             rustc_hash::FxHashSet::with_capacity_and_hasher(first_dirty, Default::default());
@@ -3785,7 +3804,7 @@ impl RetainedWindowMatrix {
         let mut reused_display_strings = self
             .display_snapshot
             .display_strings
-            .filter_map_glyphs(|glyph| above_indices.contains(&glyph.row).then_some(glyph));
+            .map_rows(|row| above_indices.contains(&row).then_some(row));
         let dirty_row = body[first_dirty].1;
         // The dirty SPAN: every body row whose OLD extent intersects
         // `[dirty_start, dirty_end_old)` must be relaid — with property changes
@@ -4061,13 +4080,10 @@ impl RetainedWindowMatrix {
                 let below_display_strings = self
                     .display_snapshot
                     .display_strings
-                    .filter_map_glyphs(|mut glyph| {
-                        if !below_indices.contains(&glyph.row) {
-                            return None;
-                        }
-                        glyph.buffer_pos = shift(glyph.buffer_pos);
-                        Some(glyph)
-                    });
+                    .map_rows_and_positions(
+                        |row| below_indices.contains(&row).then_some(row),
+                        &shift,
+                    );
                 reused_display_strings = reused_display_strings.merge(&below_display_strings);
                 let span_end_row = body[span_last].1;
                 return Some(ScrollReplay {

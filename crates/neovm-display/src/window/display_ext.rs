@@ -763,9 +763,8 @@ impl DisplayFrameExt for Frame {
         let top_margin = self.frame_top_margin();
         let old = *self.root_window().bounds();
         let cells = |pixels: f32, cell: f32| (pixels / cell).round() as i64;
-        if self.posn_object_extent_mode().enabled()
-            && (cells(old.width, char_width) != cells(root_bounds.width, char_width)
-                || cells(old.height, char_height) != cells(root_bounds.height, char_height))
+        if cells(old.width, char_width) != cells(root_bounds.width, char_width)
+            || cells(old.height, char_height) != cells(root_bounds.height, char_height)
         {
             self.tty_posn_pool = None;
             self.tty_posn_pool_can_repartition = false;
@@ -1151,7 +1150,7 @@ impl DisplayFrameExt for Frame {
                 presentation,
             ));
         }
-        if self.posn_object_extent_mode().enabled() && self.effective_window_system().is_none() {
+        if self.effective_window_system().is_none() {
             self.note_tty_current_matrix_publication(&prepared.publications, pool);
         }
         self.commit_completed_window_output(presentation, &prepared.publications);
@@ -1375,7 +1374,7 @@ impl DisplayFrameExt for Frame {
             self.undisplayed_text_size = None;
             return;
         }
-        if self.posn_object_extent_mode().enabled() && plan.native_size_changed {
+        if plan.native_size_changed {
             self.tty_posn_pool = None;
             self.tty_posn_pool_can_repartition = false;
         }
@@ -1619,7 +1618,7 @@ impl DisplayFrameExt for Frame {
     /// before any eager Lisp callback. KEEP-MARGINS true never calls this.
     #[inline]
     fn tty_posn_apply_window_adjustment(&mut self, window: WindowId) {
-        if !self.posn_object_extent_mode().enabled() || self.effective_window_system().is_some() {
+        if self.effective_window_system().is_some() {
             return;
         }
         self.tty_posn_clear_current_window(window);
@@ -1648,10 +1647,7 @@ impl DisplayFrameExt for Frame {
     /// allocation, or event on another Frame can reactivate disabled rows.
     #[inline]
     fn tty_posn_adjust_current_matrices(&mut self) {
-        if !self.posn_object_extent_mode().enabled()
-            || self.effective_window_system().is_some()
-            || self.tty_posn_pool.is_none()
-        {
+        if self.effective_window_system().is_some() || self.tty_posn_pool.is_none() {
             return;
         }
         self.tty_posn_adjust_current_matrices_enabled();

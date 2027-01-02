@@ -101,8 +101,20 @@ impl PreparedFrameDisplay {
         self,
         evaluator: &mut Context,
     ) -> Result<SealedFramePresentation, PresentationActivateError> {
-        self.ticket.activate(evaluator)?;
-        Ok(self.state)
+        // No renderer reports back for a presentation activated here, so the
+        // mouse targets of the one it replaces must be released now.
+        match self.ticket.activate(evaluator) {
+            Ok(replaced) => {
+                if let Some(replaced) = replaced {
+                    evaluator.retire_interaction_presentation(replaced.get());
+                }
+                Ok(self.state)
+            }
+            Err(error) => {
+                evaluator.retire_interaction_presentation(self.ticket.presentation.get());
+                Err(error)
+            }
+        }
     }
 
     pub fn discard(self, evaluator: &mut Context) -> FrameDisplayState {
@@ -1126,6 +1138,24 @@ impl RedisplayRuntime {
         engine.realized_fontset_for_lisp_pos(evaluator, frame, window, lisp_pos)
     }
 
+    /// The fonts that the realized fontsets of FRAME have opened. A pass that
+    /// owns the engine has none to show, as in [`Self::realized_fontset_for_lisp_pos`].
+    pub fn opened_fontset_fonts(
+        &self,
+        frame: FrameId,
+    ) -> Vec<neovm_core::emacs_core::fontset::OpenedFontsetFonts> {
+        let Ok(slot) = self.engine.try_borrow() else {
+            return Vec::new();
+        };
+        let EngineSlot::Idle(engine) = &*slot else {
+            return Vec::new();
+        };
+        engine
+            .font_metrics_service()
+            .map(|fonts| fonts.opened_fontset_fonts(frame))
+            .unwrap_or_default()
+    }
+
     /// Produce one logical frame through the presentation engine.
     pub fn prepare_frame(
         &self,
@@ -1390,3 +1420,7 @@ impl neovm_core::emacs_core::eval::DisplayAuthority for RedisplayRuntime {
 #[cfg(test)]
 #[path = "redisplay/tests/engine_slot_test.rs"]
 mod engine_slot_tests;
+
+#[cfg(test)]
+#[path = "redisplay/tests/activation_retirement_test.rs"]
+mod activation_retirement_tests;

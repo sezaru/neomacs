@@ -3400,9 +3400,9 @@ pub fn builtin_profiler_memory_stop(ctx: &mut super::eval::Context, args: &[Valu
 }
 
 #[doc(hidden)]
-pub fn builtin_pdumper_stats(args: &[Value]) -> EvalResult {
+pub fn builtin_pdumper_stats(ctx: &mut super::eval::Context, args: &[Value]) -> EvalResult {
     expect_args("pdumper-stats", &args, 0)?;
-    Ok(crate::emacs_core::pdump::runtime::pdumper_stats_value().unwrap_or(Value::NIL))
+    crate::emacs_core::pdump::runtime::pdumper_stats_value(ctx)
 }
 
 #[doc(hidden)]
@@ -6042,26 +6042,23 @@ pub fn builtin_find_operation_coding_system(
         return Ok(Value::NIL);
     }
 
-    let syntax = super::search::FastStringMatchSyntax::for_current_buffer(eval);
+    let match_syntax = target
+        .is_string()
+        .then(|| super::search::FastStringMatchSyntax::for_current_buffer(eval));
+
     let mut cursor = chain;
     while cursor.is_cons() {
         let elt = cursor.cons_car();
         if elt.is_cons() {
             let key = elt.cons_car();
-            let matched = if let (Some(pattern), Some(name)) =
-                (key.as_lisp_string(), target.as_lisp_string())
+            // GNU `Ffind_operation_coding_system` (`src/coding.c:10850`) uses
+            // `fast_string_match (XCAR (elt), target) >= 0`, which is
+            // case-sensitive, honors `C-g` quits, and must not clobber Lisp
+            // `match-data`.
+            let matched = if let Some(syntax) = match_syntax.as_ref()
+                && key.is_string()
             {
-                syntax
-                    .search_start(
-                        eval.variables(),
-                        &eval.edit.buffers,
-                        pattern,
-                        name,
-                        0,
-                        false,
-                    )
-                    .map_err(super::search::FastStringMatchError::into_signal)?
-                    .is_some()
+                super::search::fast_string_match(eval, syntax, key, target)?
             } else {
                 target.is_fixnum() && neovm_value::value::eq_value(&target, &key)
             };

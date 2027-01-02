@@ -362,11 +362,15 @@ mod kill_minibuffer_window_gui_oracle;
 #[path = "ligature_compose.rs"]
 mod ligature_compose;
 
+#[path = "macos_fontset_info_oracle.rs"]
+mod macos_fontset_info_oracle;
 #[cfg(all(target_os = "macos", feature = "local-host-tests"))]
 #[path = "macos_native_menus.rs"]
 mod macos_native_menus;
 #[path = "macos_startup_geometry_oracle.rs"]
 mod macos_startup_geometry_oracle;
+#[path = "macos_string_newline_edit_oracle.rs"]
+mod macos_string_newline_edit_oracle;
 
 #[path = "macos_menu_bar_oracle.rs"]
 mod macos_menu_bar_oracle;

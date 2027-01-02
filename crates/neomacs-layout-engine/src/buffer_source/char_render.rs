@@ -58,13 +58,13 @@ pub(crate) fn render_source_char_and_apply<
     B: LayoutBufferView,
     FS: crate::neovm_bridge::FaceServices,
 >(
-    loop_context: BufferSourceLoopRequestContext,
+    loop_context: &BufferSourceLoopRequestContext,
     text: &[u8],
     params: &WindowParams,
     mut source_item: DisplaySourceStepItem,
     source_walk: &mut BufferSourceWalk<'_, B>,
     buffer: &B,
-    row_prelude_context: Option<BufferSourceRowPreludeRequestContext>,
+    row_prelude_context: Option<&BufferSourceRowPreludeRequestContext>,
     active_face_state: &DisplayRowActiveFaceState,
     append_context: &BufferSourceRowAppendContext<'_, '_, B>,
     predecessor_row_extend: Option<DisplayRowExtendFace>,
@@ -170,7 +170,7 @@ pub(crate) fn render_source_char_and_apply<
                 && let Some(break_candidate) = state.row_carryover.word_wrap.checkpoint()
             {
                 let continuation = emit_word_wrap_rewind(
-                    loop_context,
+                    *loop_context,
                     state.reborrow(),
                     source_walk,
                     break_candidate,
@@ -303,6 +303,50 @@ pub(crate) fn render_source_char_and_apply<
             ) {
                 capture_cursor_info(state.cursor_info, cursor);
             }
+            state
+                .source_render
+                .output_emitter()
+                .mark_query_target_reached();
+            return BufferSourceItemRenderOutcome::Stop;
+        }
+    }
+    if let Some(cut_tab) = prepared_append.tab_before_row_edge(
+        ch,
+        state.right_edge_for_next_element(state.surface.append_surface.right_edge()),
+        state.surface.append_surface.line_wrap(),
+        state.row_carryover.word_wrap.checkpoint(),
+    ) {
+        if state
+            .cursor_info
+            .should_capture_visible_glyph_at(state.progress.charpos(), loop_context.point_charpos())
+        {
+            capture_cursor_info(
+                state.cursor_info,
+                cut_tab.cursor_info(
+                    active_face_state,
+                    state.row_build.row_geometry.text_position(
+                        row_position.x_px(),
+                        source_step_char.start_byte_idx(),
+                        row_position.col(),
+                    ),
+                ),
+            );
+        }
+        if cut_tab
+            .append_to_text_row_and_move_pen(
+                append_context,
+                &append_geometry,
+                &mut state.source_render.reborrow(),
+                &mut state.progress.reborrow(),
+            )
+            .should_break()
+        {
+            return BufferSourceItemRenderOutcome::Stop;
+        }
+        state
+            .source_render
+            .include_current_row_metrics(state.row_build.row_geometry);
+        if ordinary_target {
             state
                 .source_render
                 .output_emitter()
@@ -462,7 +506,7 @@ impl DisplayRowRenderPolicy for DisplayVectorRenderPolicy {
 
 #[allow(clippy::too_many_arguments)]
 fn emit_display_vector_row_break<B: LayoutBufferView, FS: crate::neovm_bridge::FaceServices>(
-    loop_context: BufferSourceLoopRequestContext,
+    loop_context: &BufferSourceLoopRequestContext,
     text: &[u8],
     active_face_state: &DisplayRowActiveFaceState,
     source_walk: &mut BufferSourceWalk<'_, B>,
@@ -487,7 +531,7 @@ fn emit_display_vector_row_break<B: LayoutBufferView, FS: crate::neovm_bridge::F
 
 #[allow(clippy::too_many_arguments)]
 fn emit_display_vector_truncated_row_end<FS: crate::neovm_bridge::FaceServices>(
-    loop_context: BufferSourceLoopRequestContext,
+    loop_context: &BufferSourceLoopRequestContext,
     source_step_char: DisplaySourceStepChar,
     active_face_state: &DisplayRowActiveFaceState,
     truncated_end_charpos: i64,
@@ -569,7 +613,7 @@ fn render_display_table_vector_and_apply<
     B: LayoutBufferView,
     FS: crate::neovm_bridge::FaceServices,
 >(
-    loop_context: BufferSourceLoopRequestContext,
+    loop_context: &BufferSourceLoopRequestContext,
     params: &WindowParams,
     source_step_char: crate::display_source::DisplaySourceStepChar,
     source_end_charpos: Option<i64>,
@@ -578,7 +622,7 @@ fn render_display_table_vector_and_apply<
     source_walk: &mut BufferSourceWalk<'_, B>,
     text: &[u8],
     buffer: &B,
-    row_prelude_context: Option<BufferSourceRowPreludeRequestContext>,
+    row_prelude_context: Option<&BufferSourceRowPreludeRequestContext>,
     active_face_state: &DisplayRowActiveFaceState,
     append_context: &BufferSourceRowAppendContext<'_, '_, B>,
     prepared_append: &DisplaySourceTextCharPreparedAppend,
@@ -912,13 +956,13 @@ fn render_display_table_vector_and_apply<
                     cursor.capture(state.cursor_info);
                 }
                 let continuation = crate::buffer_source::render::emit_nested_source_visual_wrap(
-                    loop_context,
+                    *loop_context,
                     state.reborrow(),
                 );
                 if continuation.should_break() {
                     return BufferSourceItemRenderOutcome::Stop;
                 }
-                if let Some(row_prelude_context) = row_prelude_context {
+                if let Some(&row_prelude_context) = row_prelude_context {
                     state.render_row_prelude(
                         row_prelude_context,
                         params,

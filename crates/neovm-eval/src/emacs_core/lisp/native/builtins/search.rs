@@ -449,6 +449,62 @@ impl FastStringMatchSyntax {
         })
     }
 
+    /// Same as [`Self::search_start`], propagating an explicit
+    /// [`super::regex::RegexQuitControl`] for quit-aware callers.
+    #[allow(clippy::too_many_arguments)] // matching options stay explicit at the GNU-regexp boundary
+    #[doc(hidden)]
+    pub fn search_start_with_quit(
+        &self,
+        vars: VariableView<'_>,
+        buffers: &neovm_edit::buffer::BufferManager,
+        pattern: &neovm_value::heap_types::LispString,
+        string: &neovm_value::heap_types::LispString,
+        start: usize,
+        case_fold: bool,
+        quit_ctrl: &mut super::regex::RegexQuitControl,
+    ) -> Result<Option<neovm_edit::buffer::EmacsBytePos>, FastStringMatchError> {
+        self.search_with(vars, buffers, string, None, |syntax| {
+            super::regex::string_search_start_with_case_fold_source_lisp_pattern_posix_syntax_with_quit(
+                pattern, string, start, case_fold, false, None, syntax, quit_ctrl,
+            )
+        })
+    }
+}
+
+/// GNU `fast_string_match` (`src/search.c:485`): case-sensitive regexp match
+/// over `target` starting at 0 without modifying Lisp `match-data`, while
+/// honoring pending `C-g` quits and controlling-TTY emergency escape retries.
+pub(crate) fn fast_string_match(
+    eval: &mut super::eval::Context,
+    syntax: &FastStringMatchSyntax,
+    pattern: Value,
+    target: Value,
+) -> Result<bool, Flow> {
+    let result = run_with_tty_escape_retry(eval, false, &[pattern, target], |eval, quit_ctrl| {
+        let Some(pattern_str) = pattern.as_lisp_string() else {
+            return Ok(Value::NIL);
+        };
+        let Some(target_str) = target.as_lisp_string() else {
+            return Ok(Value::NIL);
+        };
+        let matched = syntax
+            .search_start_with_quit(
+                eval.variables(),
+                &eval.edit.buffers,
+                pattern_str,
+                target_str,
+                0,
+                false,
+                quit_ctrl,
+            )
+            .map_err(FastStringMatchError::into_signal)?
+            .is_some();
+        Ok(Value::bool_val(matched))
+    })?;
+    Ok(!result.is_nil())
+}
+
+impl FastStringMatchSyntax {
     /// The syntax-source setup shared by every string engine entry: resolve
     /// the current buffer's syntax/category tables and the searched string's
     /// syntax properties once, then run `search` against that lookup.
@@ -2894,35 +2950,39 @@ pub fn builtin_looking_at_2(
     regexp: Value,
     inhibit_modify: Value,
 ) -> EvalResult {
+    // Fast path runs zero Lisp and allocates nothing on the Lisp GC heap
+    // unless compiling signals an error (cold) or a TTY escape/quit triggers,
+    // so skip saving/pushing/restoring eval temp roots on the hot path.
+    if crate::emacs_core::eval::builtin_frontend_on()
+        && regexp.is_string()
+        && eval.maybe_quit_hot_ok()
+    {
+        let mut quit_ctrl = super::regex::RegexQuitControl::retryable_tty_escape_skip_pending(0);
+        if let Some(result) = looking_at_fast_direct(eval, regexp, inhibit_modify, &mut quit_ctrl) {
+            if !quit_ctrl.aborted() {
+                eval.maybe_quit()?;
+                return result;
+            }
+        }
+    }
     run_with_tty_escape_retry(eval, false, &[regexp, inhibit_modify], |eval, quit_ctrl| {
-        builtin_looking_at_2_once(eval, regexp, inhibit_modify, quit_ctrl)
+        builtin_looking_at_2_general(eval, regexp, inhibit_modify, quit_ctrl)
     })
 }
 
-fn builtin_looking_at_2_once(
+fn builtin_looking_at_2_general(
     eval: &mut super::eval::Context,
     regexp: Value,
     inhibit_modify: Value,
     quit_ctrl: &mut super::regex::RegexQuitControl,
 ) -> EvalResult {
     let args: [Value; 2] = [regexp, inhibit_modify];
-    expect_args_range("looking-at", &args, 1, 2)?;
     let case_fold = dynamic_or_global_symbol_value(eval, SearchStateVariable::CaseFoldSearch)
         .map(|v| !v.is_nil())
         .unwrap_or(true);
     let search_spaces = SearchSpacesState::from_eval(eval);
     let whitespace_regexp = search_spaces.whitespace_regexp();
-    let inhibit_changing = read_inhibit_changing_match_data(eval);
-    if let Some(result) = looking_at_fast(
-        eval,
-        &args,
-        case_fold,
-        whitespace_regexp,
-        inhibit_changing,
-        quit_ctrl,
-    ) {
-        return result;
-    }
+    let inhibit_changing = !inhibit_modify.is_nil() || read_inhibit_changing_match_data(eval);
     if crate::emacs_core::eval::builtin_frontend_on() {
         note_frontend_general_fallback();
     }
@@ -2991,6 +3051,19 @@ fn builtin_looking_at_2_once(
     }
 }
 
+/// Extract `search-spaces-regexp`'s C-string prefix directly from a live Lisp
+/// string `Value` without allocating a `Vec<u8>` (safe while no Lisp runs).
+#[inline]
+fn borrowed_whitespace_bytes(value: &Value) -> Option<&[u8]> {
+    if value.is_nil() {
+        return None;
+    }
+    let ls = value.as_lisp_string()?;
+    let bytes = ls.as_bytes();
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    Some(&bytes[..len])
+}
+
 /// U2.8 front end of `looking-at`: when the pattern cannot make
 /// `syntax-propertize` run -- it reads no buffer syntax,
 /// `parse-sexp-lookup-properties` is nil, `syntax-propertize--done` already
@@ -3001,19 +3074,21 @@ fn builtin_looking_at_2_once(
 /// property resolver altogether. `None`, having changed nothing observable,
 /// leaves the call to the general loop; a compile error signals here exactly
 /// as there.
-fn looking_at_fast(
+fn looking_at_fast_direct(
     eval: &mut super::eval::Context,
-    args: &[Value],
-    case_fold: bool,
-    whitespace_regexp: Option<&[u8]>,
-    inhibit_changing: bool,
+    regexp: Value,
+    inhibit_modify: Value,
     quit_ctrl: &mut super::regex::RegexQuitControl,
 ) -> Option<EvalResult> {
-    if !crate::emacs_core::eval::builtin_frontend_on() || !args[0].is_string() {
-        return None;
-    }
+    let case_fold = dynamic_or_global_symbol_value(eval, SearchStateVariable::CaseFoldSearch)
+        .map(|v| !v.is_nil())
+        .unwrap_or(true);
+    let whitespace_val =
+        dynamic_or_global_symbol_value(eval, SearchStateVariable::SearchSpacesRegexp);
+    let whitespace_regexp = whitespace_val.as_ref().and_then(borrowed_whitespace_bytes);
+    let symbol_mode = eval.symbol_mode();
     let compiled = {
-        let pattern = expect_lisp_string(&args[0]).ok()?;
+        let pattern = regexp.as_lisp_string()?;
         let buf = eval.edit.buffers.current_buffer()?;
         match super::regex::buffer_regexp_syntax_dependency_compiled_with_symbols_and_whitespace(
             buf,
@@ -3021,7 +3096,7 @@ fn looking_at_fast(
             case_fold,
             false,
             whitespace_regexp,
-            eval.symbol_mode(),
+            symbol_mode,
         ) {
             Ok((_, compiled)) => compiled,
             Err(msg) => return Some(Err(regex_error_signal(msg))),
@@ -3036,29 +3111,47 @@ fn looking_at_fast(
             return None;
         }
     }
-    let word_boundary =
-        word_boundary_lookup_for_buffer(eval, eval.edit.buffers.current_buffer(), Some(&compiled));
-    let syntax_properties = if honor {
-        BufferRegexpSyntaxProperties::Honor
+    let buf = eval.edit.buffers.current_buffer()?;
+    let word_boundary = word_boundary_lookup_for_buffer(eval, Some(buf), Some(&compiled));
+    let match_context = if honor {
+        current_buffer_regexp_match_context(
+            VariableView::new(&eval.obarray, &eval.owner),
+            &eval.edit.buffers,
+            word_boundary,
+            BufferRegexpSyntaxProperties::Honor,
+        )
     } else {
-        BufferRegexpSyntaxProperties::Ignore
+        let syntax_props = match symbol_mode {
+            SymbolMode::Bare => neovm_text::emacs_core::syntax::SyntaxProperties::Ignore,
+            SymbolMode::Positioned => {
+                neovm_text::emacs_core::syntax::SyntaxProperties::PositionedIgnore
+            }
+        };
+        BufferRegexpMatchContext::new(syntax_props, word_boundary)
     };
-    let match_context = current_buffer_regexp_match_context(
-        VariableView::new(&eval.obarray, &eval.owner),
-        &eval.edit.buffers,
-        word_boundary,
-        syntax_properties,
-    );
     note_frontend_fast_call();
-    let match_data = (!inhibit_changing).then_some(&mut eval.match_data);
-    Some(builtin_looking_at_with_state_and_syntax_properties(
-        match_context,
-        &eval.edit.buffers,
-        match_data,
-        args,
+    // Publish the registers into the match data in place (U2.8).
+    let mut regs = super::regex::SearchRegisters::default();
+    let matched = match super::regex::looking_at_compiled_into_with_quit(
+        buf,
         &compiled,
+        match_context,
+        &mut regs,
         quit_ctrl,
-    ))
+    ) {
+        Ok(matched) => matched,
+        Err(msg) => return Some(Err(regex_error_signal(msg))),
+    };
+    if !quit_ctrl.aborted()
+        && matched
+        && inhibit_modify.is_nil()
+        && !read_inhibit_changing_match_data(eval)
+    {
+        if let Some(buf) = eval.edit.buffers.current_buffer() {
+            regs.publish_buffer_into(buf, &mut eval.match_data);
+        }
+    }
+    Some(Ok(Value::bool_val(matched)))
 }
 
 fn builtin_looking_at_with_state_and_syntax_properties(
@@ -3115,114 +3208,14 @@ fn builtin_looking_at_with_state_and_syntax_properties(
 }
 
 #[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
+/// GNU `lisp/subr.el:5935`: `(defsubst looking-at-p (regexp) (looking-at regexp t))`.
+/// Delegate directly to [`builtin_looking_at_2`] with `inhibit_modify = t` so
+/// `looking-at-p` shares the exact same zero-temp-root and `AccessibleTextView`
+/// fast path as `looking-at`.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn builtin_looking_at_p(eval: &mut super::eval::Context, args: &[Value]) -> EvalResult {
-    run_with_tty_escape_retry(eval, false, &args, |eval, quit_ctrl| {
-        builtin_looking_at_p_once(eval, &args, quit_ctrl)
-    })
-}
-
-#[allow(dead_code)]
-fn builtin_looking_at_p_once(
-    eval: &mut super::eval::Context,
-    args: &[Value],
-    quit_ctrl: &mut super::regex::RegexQuitControl,
-) -> EvalResult {
     expect_args("looking-at-p", args, 1)?;
-    let case_fold = dynamic_or_global_symbol_value(eval, SearchStateVariable::CaseFoldSearch)
-        .map(|v| !v.is_nil())
-        .unwrap_or(true);
-    let search_spaces = SearchSpacesState::from_eval(eval);
-    let whitespace_regexp = search_spaces.whitespace_regexp();
-    let mut lazy = AnchoredPropertize::new(&eval.edit.buffers);
-    loop {
-        let (syntax_properties, lazy_relevant) = prepare_current_buffer_regexp_syntax_to_reporting(
-            eval,
-            args[0],
-            case_fold,
-            false,
-            whitespace_regexp,
-            lazy.target(),
-        )?;
-        let crossed = std::cell::Cell::new(None);
-        let frontier = AnchoredPropertize::frontier_byte(eval, lazy_relevant)
-            .map(|byte| super::regex::PropertizeFrontier::new(byte, &crossed));
-        let mut match_context = current_buffer_regexp_match_context(
-            eval.variables(),
-            &eval.edit.buffers,
-            current_word_boundary_lookup(eval),
-            syntax_properties,
-        );
-        if let Some(frontier) = frontier {
-            match_context = match_context.with_frontier(frontier);
-        }
-        let result = builtin_looking_at_p_with_state_and_syntax_properties_with_quit(
-            case_fold,
-            whitespace_regexp,
-            match_context,
-            &eval.edit.buffers,
-            args,
-            quit_ctrl,
-        );
-        if quit_ctrl.aborted() {
-            return Ok(Value::NIL);
-        }
-        if let Some(byte) = crossed.get()
-            && lazy.advance(&eval.edit.buffers, byte)
-        {
-            continue;
-        }
-        return result;
-    }
-}
-
-#[allow(dead_code)] // grandfathered when dead_code lint was enabled; delete or wire up
-pub(crate) fn builtin_looking_at_p_with_state(
-    case_fold: bool,
-    buffers: &neovm_edit::buffer::BufferManager,
-    args: &[Value],
-) -> EvalResult {
-    let mut quit_ctrl = super::regex::RegexQuitControl::default();
-    builtin_looking_at_p_with_state_and_syntax_properties_with_quit(
-        case_fold,
-        None,
-        BufferRegexpMatchContext::new(
-            neovm_text::emacs_core::syntax::SyntaxProperties::Ignore,
-            neovm_text::emacs_core::regex_emacs::WordBoundaryLookup::default(),
-        ),
-        buffers,
-        args,
-        &mut quit_ctrl,
-    )
-}
-
-fn builtin_looking_at_p_with_state_and_syntax_properties_with_quit(
-    case_fold: bool,
-    whitespace_regexp: Option<&[u8]>,
-    match_context: BufferRegexpMatchContext<'_>,
-    buffers: &neovm_edit::buffer::BufferManager,
-    args: &[Value],
-    quit_ctrl: &mut super::regex::RegexQuitControl,
-) -> EvalResult {
-    expect_args("looking-at-p", args, 1)?;
-    let pattern = expect_lisp_string(&args[0])?;
-
-    let buf = buffers
-        .current_buffer()
-        .ok_or_else(|| signal("error", vec![Value::string("No current buffer")]))?;
-
-    match super::regex::looking_at_lisp_with_posix_and_whitespace_with_quit(
-        buf,
-        pattern,
-        case_fold,
-        false,
-        whitespace_regexp,
-        match_context,
-        quit_ctrl,
-    ) {
-        Ok(published_match_data) => Ok(Value::bool_val(published_match_data.is_some())),
-        Err(msg) => Err(regex_error_signal(msg)),
-    }
+    builtin_looking_at_2(eval, args[0], Value::T)
 }
 
 #[doc(hidden)]

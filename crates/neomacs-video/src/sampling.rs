@@ -732,7 +732,7 @@ impl GpuVideoContext {
         &self,
         draw_buffer: wgpu::CommandBuffer,
         retired: Vec<GpuVideoFrame>,
-    ) -> wgpu::SubmissionIndex {
+    ) -> Option<wgpu::SubmissionIndex> {
         let needs_release = retired.iter().any(GpuVideoFrame::needs_release);
         let submission = if needs_release {
             let mut release_encoder =
@@ -817,7 +817,7 @@ impl GpuVideoContext {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn prepare_bi_planar_textures(
         &self,
         luma_texture: wgpu::Texture,
@@ -1026,6 +1026,7 @@ impl GpuVideoContext {
             format: texture_format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {

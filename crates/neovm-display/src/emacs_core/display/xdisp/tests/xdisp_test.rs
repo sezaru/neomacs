@@ -62,7 +62,7 @@ mod posn_boundary_anchor_test;
 mod posn_frame_pool_test;
 use crate::test_utils::xdisp_test_upper_layer_helpers::utf8_locale_terminal;
 use crate::window::DisplayWindowExt;
-use posn_extent_fixture_test::{PosnExtentFixtureGuard, install_accepted_tty_fixture_rows};
+use posn_extent_fixture_test::{accepted_tty_rows, install_accepted_tty_fixture_rows};
 
 fn implemented_text_backends() -> impl Iterator<Item = BufferTextBackendKind> {
     BufferTextBackendKind::implemented_variants()
@@ -4759,6 +4759,7 @@ fn test_window_line_height_eval_returns_live_gui_row_metrics() {
             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::from_one_based_usize(end)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         };
         let frame = eval.frame_manager_mut().get_mut(frame_id).expect("frame");
@@ -4843,6 +4844,7 @@ fn test_window_line_height_eval_uses_exact_chrome_rows() {
                             end_buffer_pos: None,
                             end_source: Default::default(),
                             leading_skip: Default::default(),
+                            scrolled_start: None,
                             fringe: Default::default(),
                         },
                         crate::window::DisplayRowSnapshot {
@@ -4859,6 +4861,7 @@ fn test_window_line_height_eval_uses_exact_chrome_rows() {
                             end_buffer_pos: None,
                             end_source: Default::default(),
                             leading_skip: Default::default(),
+                            scrolled_start: None,
                             fringe: Default::default(),
                         },
                         crate::window::DisplayRowSnapshot {
@@ -4875,6 +4878,7 @@ fn test_window_line_height_eval_uses_exact_chrome_rows() {
                             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(3)),
                             end_source: Default::default(),
                             leading_skip: Default::default(),
+                            scrolled_start: None,
                             fringe: Default::default(),
                         },
                         crate::window::DisplayRowSnapshot {
@@ -4891,6 +4895,7 @@ fn test_window_line_height_eval_uses_exact_chrome_rows() {
                             end_buffer_pos: None,
                             end_source: Default::default(),
                             leading_skip: Default::default(),
+                            scrolled_start: None,
                             fringe: Default::default(),
                         },
                     ],
@@ -4985,6 +4990,7 @@ fn test_window_line_height_eval_reports_text_rows_from_the_window_top_like_gnu()
                     end_buffer_pos: None,
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
                 crate::window::DisplayRowSnapshot {
@@ -5001,6 +5007,7 @@ fn test_window_line_height_eval_reports_text_rows_from_the_window_top_like_gnu()
                     end_buffer_pos: None,
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
                 crate::window::DisplayRowSnapshot {
@@ -5017,6 +5024,7 @@ fn test_window_line_height_eval_reports_text_rows_from_the_window_top_like_gnu()
                     end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(3)),
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
                 crate::window::DisplayRowSnapshot {
@@ -5033,6 +5041,7 @@ fn test_window_line_height_eval_reports_text_rows_from_the_window_top_like_gnu()
                     end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(6)),
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
             ],
@@ -5063,10 +5072,6 @@ fn test_window_line_height_eval_reports_text_rows_from_the_window_top_like_gnu()
 
 #[test]
 fn test_posn_at_point_eval_uses_exact_redisplay_snapshot() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     crate::test_utils::init_test_tracing();
     let mut eval = interactive_context();
     let buf_id = eval
@@ -5153,8 +5158,11 @@ fn test_posn_at_point_eval_uses_exact_redisplay_snapshot() {
                         end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(5)),
                         end_source: Default::default(),
                         leading_skip: Default::default(),
+                        scrolled_start: None,
                         fringe: Default::default(),
                     }],
+                    // Output row 99 is body row 2.
+                    posn_matrix: Some(accepted_tty_rows(99, 10)),
                     ..crate::window::WindowDisplaySnapshot::default()
                 }],
             )
@@ -5174,31 +5182,12 @@ fn test_posn_at_point_eval_uses_exact_redisplay_snapshot() {
     );
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&result),
-        "(#<window 1> 5 (72 . 34) 0 nil 5 (9 . 2) nil (0 . 0) (7 . 17))"
-    );
-
-    // The original fixture has pixel dimensions but no terminal current
-    // matrix. Preserve that legacy contract above; now supply raw row99,
-    // including the deliberately different body-row mapping2.
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
-    install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 99, 10)]);
-    let tty = builtin_posn_at_point(
-        &mut eval,
-        &[Value::fixnum(5), Value::make_window(selected_window.0)],
-    )
-    .expect("TTY accepted extent");
-    assert_eq!(
-        neovm_eval::emacs_core::print::print_value(&tty),
         "(#<window 1> 5 (72 . 34) 0 nil 5 (9 . 2) nil (0 . 0) (1 . 0))"
     );
 }
 
 #[test]
 fn test_posn_at_point_reports_text_area_relative_y_below_window_chrome() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     crate::test_utils::init_test_tracing();
     let mut eval = interactive_context();
     let buf_id = eval
@@ -5250,6 +5239,7 @@ fn test_posn_at_point_reports_text_area_relative_y_below_window_chrome() {
                 end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(1)),
                 end_source: Default::default(),
                 leading_skip: Default::default(),
+                scrolled_start: None,
                 fringe: Default::default(),
             }],
             ..crate::window::WindowDisplaySnapshot::default()
@@ -5264,10 +5254,9 @@ fn test_posn_at_point_reports_text_area_relative_y_below_window_chrome() {
 
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&result),
-        "(#<window 1> 1 (54 . 291) 0 nil 1 (0 . 15) nil (0 . 0) (7 . 17))"
+        "(#<window 1> 1 (54 . 291) 0 nil 1 (0 . 15) nil (0 . 0) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 17, 1)]);
     let tty = builtin_posn_at_point(
         &mut eval,
@@ -5282,10 +5271,6 @@ fn test_posn_at_point_reports_text_area_relative_y_below_window_chrome() {
 
 #[test]
 fn posn_at_point_recomputes_a_terminal_window_redisplay_has_not_drawn_yet() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     // Ledger 201, row 1.  GNU answers `posn-at-point` with no redisplay at all:
     // `Fposn_at_point` goes through `Fpos_visible_in_window_p` ->
     // `pos_visible_p`, which runs `start_display` from `w->start` and
@@ -5373,6 +5358,7 @@ fn posn_at_point_recomputes_a_terminal_window_redisplay_has_not_drawn_yet() {
                     end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(1)),
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 }],
                 ..crate::window::WindowDisplaySnapshot::default()
@@ -5395,7 +5381,7 @@ fn posn_at_point_recomputes_a_terminal_window_redisplay_has_not_drawn_yet() {
     );
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&result),
-        "(#<window 1> 1 (54 . 17) 0 nil 1 (0 . 1) nil (0 . 0) (7 . 17))",
+        "(#<window 1> 1 (54 . 17) 0 nil 1 (0 . 1) nil (0 . 0) (0 . 0))",
         "a window redisplay has not drawn is recomputed, not reported as invisible"
     );
     assert_eq!(
@@ -5405,7 +5391,6 @@ fn posn_at_point_recomputes_a_terminal_window_redisplay_has_not_drawn_yet() {
     );
 
     // A query-only row walk must not become an accepted current matrix.
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     let tty = builtin_posn_at_point(
         &mut eval,
         &[Value::fixnum(1), Value::make_window(window_id.0)],
@@ -5766,6 +5751,16 @@ fn frame_relative_posn_at_x_y_rejects_new_surface_area_outside_stale_presentatio
     )
     .expect("expose query");
 
+    let outside = builtin_posn_at_x_y(
+        &mut eval,
+        &[
+            Value::fixnum(1975),
+            Value::fixnum(10),
+            Value::make_frame(frame_id.0),
+        ],
+    )
+    .expect("outside live frame query");
+
     assert!(
         !inside.is_nil(),
         "old content remains authoritative inside its extent"
@@ -5774,14 +5769,20 @@ fn frame_relative_posn_at_x_y_rejects_new_surface_area_outside_stale_presentatio
         expose.is_nil(),
         "new surface area outside the active presentation is expose, not a glyph hit"
     );
+    assert_eq!(
+        outside,
+        Value::list(vec![
+            Value::make_frame(frame_id.0),
+            Value::NIL,
+            Value::cons(Value::fixnum(1975), Value::fixnum(10)),
+            Value::fixnum(0),
+        ]),
+        "coordinates at or past the live frame edge answer GNU's frame posn, not expose nil"
+    );
 }
 
 #[test]
 fn test_posn_at_x_y_eval_uses_exact_redisplay_snapshot() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     crate::test_utils::init_test_tracing();
     let mut eval = interactive_context();
     let buf_id = eval
@@ -5833,6 +5834,7 @@ fn test_posn_at_x_y_eval_uses_exact_redisplay_snapshot() {
                 end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(5)),
                 end_source: Default::default(),
                 leading_skip: Default::default(),
+                scrolled_start: None,
                 fringe: Default::default(),
             }],
             ..crate::window::WindowDisplaySnapshot::default()
@@ -5865,7 +5867,7 @@ fn test_posn_at_x_y_eval_uses_exact_redisplay_snapshot() {
     // `(30, 20)` inside a glyph rooted at `(24, 18)` reports `(6 . 2)`.
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&text_relative),
-        "(#<window 1> 5 (30 . 20) 0 nil 5 (3 . 1) nil (6 . 2) (21 . 30))"
+        "(#<window 1> 5 (30 . 20) 0 nil 5 (3 . 1) nil (6 . 2) (0 . 0))"
     );
 
     let whole_window = builtin_posn_at_x_y(
@@ -5885,10 +5887,9 @@ fn test_posn_at_x_y_eval_uses_exact_redisplay_snapshot() {
     // same click.
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&whole_window),
-        "(#<window 1> 5 (30 . 20) 0 nil 5 (3 . 1) nil (6 . 2) (21 . 30))"
+        "(#<window 1> 5 (30 . 20) 0 nil 5 (3 . 1) nil (6 . 2) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 1, 4)]);
     for (x, whole) in [(30, Value::NIL), (38, Value::T)] {
         let tty = builtin_posn_at_x_y(
@@ -5944,6 +5945,7 @@ fn fixture_text_row(
             end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(pos)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe: Default::default(),
         },
     )
@@ -5966,16 +5968,13 @@ fn fixture_chrome_row(row: i64, y: i64, width: i64) -> crate::window::DisplayRow
         end_buffer_pos: None,
         end_source: Default::default(),
         leading_skip: Default::default(),
+        scrolled_start: None,
         fringe: Default::default(),
     }
 }
 
 #[test]
 fn posn_at_x_y_on_the_mode_line_answers_the_mode_line() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     // Ledger 209, ledger 205's residual 2. GNU's `make_lispy_position` asks
     // `window_from_coordinates (f, mx, my, &part, ...)` FIRST
     // (src/keyboard.c:5793) and branches on ON_MODE_LINE before any buffer
@@ -6067,10 +6066,9 @@ fn posn_at_x_y_on_the_mode_line_answers_the_mode_line() {
     .expect("posn-at-x-y");
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&above_it),
-        "(#<window 1> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (8 . 16))"
+        "(#<window 1> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 0, 1)]);
     let tty = builtin_posn_at_x_y(
         &mut eval,
@@ -6102,10 +6100,6 @@ fn posn_at_x_y_on_the_mode_line_answers_the_mode_line() {
 
 #[test]
 fn posn_at_x_y_at_y_zero_of_a_window_with_a_header_line_answers_row_minus_one() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     // Ledger 209. `posn-at-x-y`'s Y is WINDOW-relative and GNU's own doc string
     // says so -- "Note that the text area includes the header-line and the
     // tab-line of the window" (src/keyboard.c:13011-13013) -- so Y = 0 in a
@@ -6186,10 +6180,9 @@ fn posn_at_x_y_at_y_zero_of_a_window_with_a_header_line_answers_row_minus_one() 
     .expect("posn-at-x-y");
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&first_text_row),
-        "(#<window 1> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (8 . 16))"
+        "(#<window 1> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 1, 1)]);
     let tty = builtin_posn_at_x_y(
         &mut eval,
@@ -6221,10 +6214,6 @@ fn posn_at_x_y_at_y_zero_of_a_window_with_a_header_line_answers_row_minus_one() 
 
 #[test]
 fn posn_at_x_y_past_a_window_with_no_mode_line_resolves_the_window_below_it() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     // Ledger 209, ledger 205's residual 3. `Fposn_at_x_y` converts a WINDOW
     // argument into FRAME pixels and hands them to `make_lispy_position`
     // (src/keyboard.c:13036-13052); the window the caller named is an ORIGIN
@@ -6294,7 +6283,7 @@ fn posn_at_x_y_past_a_window_with_no_mode_line_resolves_the_window_below_it() {
     .expect("posn-at-x-y");
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&past_the_body),
-        "(#<window 2> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (8 . 16))",
+        "(#<window 2> 1 (0 . 0) 0 nil 1 (0 . 0) nil (0 . 0) (0 . 0))",
         "the window the caller named is the origin of the conversion, not the answer"
     );
 
@@ -6314,10 +6303,9 @@ fn posn_at_x_y_past_a_window_with_no_mode_line_resolves_the_window_below_it() {
     // reports `(0 . 352)`.
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&inside_the_body),
-        "(#<window 1> 1 (0 . 352) 0 nil 1 (0 . 0) nil (0 . 352) (8 . 16))"
+        "(#<window 1> 1 (0 . 352) 0 nil 1 (0 . 0) nil (0 . 352) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(
         &mut eval,
         frame_id,
@@ -7644,10 +7632,6 @@ fn test_posn_at_x_y_batch_wraps_long_visual_lines_like_gnu_tty() {
 
 #[test]
 fn test_posn_at_point_eval_returns_nil_outside_visible_snapshot_span() {
-    // This test's original bare snapshot intentionally models the legacy
-    // physical-dimension contract. The paired ON assertions below supply
-    // explicit current-matrix facts (or preserve cold Undrawn provenance).
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     crate::test_utils::init_test_tracing();
     let mut eval = interactive_context();
     let buf_id = eval
@@ -7711,6 +7695,7 @@ fn test_posn_at_point_eval_returns_nil_outside_visible_snapshot_span() {
                 end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(14)),
                 end_source: Default::default(),
                 leading_skip: Default::default(),
+                scrolled_start: None,
                 fringe: Default::default(),
             }],
             ..crate::window::WindowDisplaySnapshot::default()
@@ -7743,10 +7728,9 @@ fn test_posn_at_point_eval_returns_nil_outside_visible_snapshot_span() {
     );
     assert_eq!(
         neovm_eval::emacs_core::print::print_value(&hidden_gap),
-        "(#<window 1> 14 (56 . 18) 0 nil 14 (6 . 0) nil (0 . 0) (8 . 16))"
+        "(#<window 1> 14 (56 . 18) 0 nil 14 (6 . 0) nil (0 . 0) (0 . 0))"
     );
 
-    let _tty_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::On);
     install_accepted_tty_fixture_rows(&mut eval, frame_id, &[(selected_window, 0, 7)]);
     let before = builtin_posn_at_point(
         &mut eval,
@@ -7837,6 +7821,7 @@ fn test_posn_at_point_eval_returns_nil_for_positions_missing_entire_visible_row(
                     end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(1)),
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
                 crate::window::DisplayRowSnapshot {
@@ -7853,6 +7838,7 @@ fn test_posn_at_point_eval_returns_nil_for_positions_missing_entire_visible_row(
                     end_buffer_pos: Some(neovm_edit::buffer::LispCharPos1::new(4)),
                     end_source: Default::default(),
                     leading_skip: Default::default(),
+                    scrolled_start: None,
                     fringe: Default::default(),
                 },
             ],
@@ -8022,6 +8008,7 @@ fn test_move_point_visually_follows_rendered_bidi_visual_order() {
                 truncated_end_buffer_pos: None,
                 end_source: Default::default(),
                 leading_skip: Default::default(),
+                scrolled_start: None,
                 fringe: Default::default(),
             }],
             points,
@@ -8996,6 +8983,7 @@ fn fringe_bitmaps_at_pos_fixture() -> (Context, crate::window::FrameId) {
             end_buffer_pos: Some(LispCharPos1::new(end as i64)),
             end_source: Default::default(),
             leading_skip: Default::default(),
+            scrolled_start: None,
             fringe,
         }
     };
@@ -13028,7 +13016,6 @@ fn posn_at_x_y_reports_display_string_object_and_charpos_only_in_text_area() {
         PresentedWindowDisplayStrings, WindowDisplaySnapshot,
     };
 
-    let _legacy_extent = PosnExtentFixtureGuard::set(crate::window::PosnObjectExtentMode::Off);
     let mut eval = interactive_context();
     let buf_id = eval
         .edit
@@ -13154,7 +13141,8 @@ fn posn_at_x_y_reports_display_string_object_and_charpos_only_in_text_area() {
     assert_eq!(parts[4].cons_cdr().as_fixnum(), Some(1));
     assert_eq!(parts[6].cons_car().as_fixnum(), Some(2));
     assert_eq!(parts[8].cons_car().as_fixnum(), Some(2));
-    assert_eq!(parts[9].cons_car().as_fixnum(), Some(8));
+    // No terminal matrix has been drawn.
+    assert_eq!(parts[9].cons_car().as_fixnum(), Some(0));
 
     // Click on ordinary buffer character 'a': slot 4 must be nil.
     let posn_a = builtin_posn_at_x_y(

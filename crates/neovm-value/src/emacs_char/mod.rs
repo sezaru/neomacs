@@ -70,6 +70,14 @@ impl From<char> for EmacsChar {
     }
 }
 
+impl From<EmacsChar> for u32 {
+    fn from(character: EmacsChar) -> Self {
+        character.code()
+    }
+}
+
+/// Every `char` is an `EmacsChar`, so the comparison loses nothing. A raw
+/// byte equals no `char`.
 impl PartialEq<char> for EmacsChar {
     #[inline]
     fn eq(&self, other: &char) -> bool {
@@ -119,7 +127,7 @@ impl EmacsChar {
         self.0
     }
 
-    /// `ASCII_CHAR_P`.
+    /// Whether this is an ASCII character (`ASCII_CHAR_P`).
     #[inline]
     pub fn is_ascii(self) -> bool {
         self.0 < 0x80

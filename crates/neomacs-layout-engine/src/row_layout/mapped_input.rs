@@ -35,13 +35,15 @@ impl ResolvedMappedTextInput {
                 ..item
             });
         }
+        let covers_blank = mapped.covers_blank();
+        let (text, measurement_face, glyph_string_start) = mapped.into_mapped_parts();
         Ok(Self {
             span: item.span,
             face: render_face_ref_id(item.face, base_face),
-            measurement_face: mapped.measurement_face,
-            covers_blank: mapped.covers_blank,
-            text: mapped.text,
-            glyph_string_start: mapped.glyph_string_start,
+            measurement_face,
+            covers_blank,
+            text,
+            glyph_string_start,
             layout: item.layout,
             pointer_appearance: item.pointer_appearance,
             box_vertical_edges: item.box_vertical_edges,

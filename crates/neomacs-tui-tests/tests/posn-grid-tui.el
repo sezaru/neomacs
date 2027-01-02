@@ -56,7 +56,7 @@
                     (append (number-sequence 0 14) '(30)
                             (number-sequence (- width 14) (1- width))
                             (list (- (nth 0 outside) left) -1
-                                  width (1+ width)
+                                  width (1+ width) (+ width 2) (+ width 3)
                                   (- (nth 2 outside) left 1)))))
           (posn-grid-emit name x y
                           (posn-grid-plain
@@ -108,6 +108,32 @@
      . ,(lambda ()
           (insert "abcdef\nghi\n")
           (set-window-margins nil 3 2)))
+    ("margin-strings"
+     . ,(lambda ()
+          (insert "abcdef\nghi\nj\nk\n")
+          (set-window-margins nil 6 5)
+          (put-text-property 1 2 'display '((margin left-margin) "MM"))
+          (put-text-property
+           9 10 'display
+           (list '(margin left-margin)
+                 (concat "a" (propertize "bc" 'face 'bold)
+                         (propertize "X" 'display "in") "d")))
+          (put-text-property 3 4 'display '((margin right-margin) "R漢"))
+          (put-text-property 11 12 'display
+                             '((margin right-margin) "long string"))
+          (overlay-put
+           (make-overlay 14 14) 'before-string
+           (propertize " " 'display '((margin right-margin) "OV")))))
+    ("margin-order"
+     . ,(lambda ()
+          (let ((show (lambda (margin string)
+                        (propertize " " 'display (list (list 'margin margin) string)))))
+            (insert (funcall show 'left-margin "A") (funcall show 'left-margin "BC")
+                    (funcall show 'right-margin "D") (funcall show 'right-margin "EF")
+                    "at the start\n"
+                    (funcall show 'left-margin "G") "x"
+                    (funcall show 'left-margin "HI") "start and middle\n"))
+          (set-window-margins nil 6 5)))
     ("header"
      . ,(lambda ()
           (setq header-line-format "HEAD")

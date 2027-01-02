@@ -10,6 +10,7 @@ use crate::emacs_core::eval::hooks_proof::EvalHooksInstalled;
 use crate::emacs_core::eval::keymap_lookup::is_list_keymap;
 use neovm_value::error::{EvalError, Flow, signal};
 use neovm_value::error::{LispCondition, signal_error_with_arg};
+use neovm_value::foreign_bytes::ForeignBytes;
 use neovm_value::heap_types::LispString;
 use neovm_value::intern::{format_symbol_name_for_diagnostic, intern, resolve_sym};
 pub use neovm_value::runtime_root::image_data_directory;
@@ -18,7 +19,7 @@ use neovm_value::symbol::CanonicalAccess;
 use neovm_value::system_vocab::errno::Errno;
 use neovm_value::value::{Value, ValueKind, VecLikeType, equal_value, list_to_vec};
 use sha2::{Digest, Sha256};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 #[cfg(unix)]
@@ -83,7 +84,7 @@ pub(crate) fn cannot_open_load_file_signal(file: &LispString, errno: Errno) -> F
         condition,
         vec![
             Value::string("Cannot open load file"),
-            Value::string(errno.message()),
+            errno.message().into_value_by_content(),
             Value::heap_string(file.clone()),
         ],
     )
@@ -4214,11 +4215,11 @@ impl BuildDetails {
 pub struct LoadupDumpInvocation {
     mode: LoadupDumpMode,
     build_details: BuildDetails,
-    command_line_args: Vec<String>,
+    command_line_args: Vec<OsString>,
 }
 
 impl LoadupDumpInvocation {
-    pub fn new(mode: LoadupDumpMode, command_line_args: Vec<String>) -> Self {
+    pub fn new(mode: LoadupDumpMode, command_line_args: Vec<OsString>) -> Self {
         Self {
             mode,
             build_details: BuildDetails::Include,
@@ -4239,7 +4240,7 @@ impl LoadupDumpInvocation {
         self.mode
     }
 
-    pub fn command_line_args(&self) -> &[String] {
+    pub fn command_line_args(&self) -> &[OsString] {
         &self.command_line_args
     }
 }
@@ -4932,11 +4933,9 @@ pub(crate) fn ensure_startup_compat_variables(
     let etc_dir = lisp_directory_name_from_host_path(&project_root.join("etc"));
     let charsets_dir_path = project_root.join("etc").join("charsets");
     let charset_map_path = if charsets_dir_path.is_dir() {
-        Value::list(vec![Value::unibyte_string(
-            neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(
-                &charsets_dir_path,
-            ),
-        )])
+        Value::list(vec![
+            ForeignBytes::from_host_path(&charsets_dir_path).into_unibyte_value(),
+        ])
     } else {
         Value::NIL
     };
@@ -4953,13 +4952,10 @@ pub(crate) fn ensure_startup_compat_variables(
             "emacs-copyright",
             Value::string("Copyright (C) 2026 Free Software Foundation, Inc."),
         ),
-        ("data-directory", Value::unibyte_string(etc_dir.clone())),
-        ("doc-directory", Value::unibyte_string(etc_dir)),
-        (
-            "source-directory",
-            Value::unibyte_string(source_dir.clone()),
-        ),
-        ("installation-directory", Value::unibyte_string(source_dir)),
+        ("data-directory", etc_dir.clone().into_unibyte_value()),
+        ("doc-directory", etc_dir.into_unibyte_value()),
+        ("source-directory", source_dir.clone().into_unibyte_value()),
+        ("installation-directory", source_dir.into_unibyte_value()),
         ("exec-directory", Value::NIL),
         // configure-info-directory is initialized to GNU's PATH_INFO default
         // in eval.rs (obarray init); this guarded default only applies when
@@ -4978,7 +4974,7 @@ pub(crate) fn ensure_startup_compat_variables(
         ("inhibit-file-name-operation", Value::NIL),
         (
             "temporary-file-directory",
-            Value::string(temporary_file_directory),
+            temporary_file_directory.into_unibyte_value(),
         ),
         ("system-uses-terminfo", Value::T),
         ("create-lockfiles", Value::T),
@@ -6642,7 +6638,7 @@ fn restore_cached_runtime_window_system_surface(eval: &mut super::eval::Context)
 ///  - Present each directory in GNU's Lisp file-name syntax (`/` separators
 ///    on Windows), matching its `dostounix_filename` normalization.
 #[doc(hidden)]
-pub fn exec_path_dirs_from_env() -> Vec<String> {
+pub fn exec_path_dirs_from_env() -> Vec<ForeignBytes> {
     exec_path_dirs_from_os(std::env::var_os("PATH"))
 }
 
@@ -6654,9 +6650,7 @@ pub fn exec_path_dirs_from_env() -> Vec<String> {
 fn normalize_env_path_list(path: std::ffi::OsString) -> std::ffi::OsString {
     #[cfg(windows)]
     {
-        std::ffi::OsString::from(
-            neovm_value::system_vocab::file_names::dostounix_filename_str(&path.to_string_lossy()),
-        )
+        neovm_value::system_vocab::file_names::dostounix_filename_os(&path)
     }
     #[cfg(not(windows))]
     {
@@ -6667,7 +6661,7 @@ fn normalize_env_path_list(path: std::ffi::OsString) -> std::ffi::OsString {
 /// Core of [`exec_path_dirs_from_env`], split out so it can be unit-tested
 /// with an explicit `PATH` value instead of mutating the process environment.
 #[doc(hidden)]
-pub fn exec_path_dirs_from_os(path: Option<std::ffi::OsString>) -> Vec<String> {
+pub fn exec_path_dirs_from_os(path: Option<std::ffi::OsString>) -> Vec<ForeignBytes> {
     let Some(path) = path else {
         return Vec::new();
     };
@@ -6675,9 +6669,9 @@ pub fn exec_path_dirs_from_os(path: Option<std::ffi::OsString>) -> Vec<String> {
     std::env::split_paths(&path)
         .map(|dir| {
             if dir.as_os_str().is_empty() {
-                ".".to_string()
+                ForeignBytes::from(".")
             } else {
-                dir.to_string_lossy().into_owned()
+                ForeignBytes::from_os_str(dir.as_os_str())
             }
         })
         .collect()
@@ -6750,19 +6744,19 @@ fn install_runtime_root_paths(
     let etc_dir = project_root.join("etc");
     eval.set_variable(
         "data-directory",
-        Value::unibyte_string(lisp_directory_name_from_host_path(&etc_dir)),
+        lisp_directory_name_from_host_path(&etc_dir).into_unibyte_value(),
     );
     eval.set_variable(
         "doc-directory",
-        Value::unibyte_string(lisp_directory_name_from_host_path(&etc_dir)),
+        lisp_directory_name_from_host_path(&etc_dir).into_unibyte_value(),
     );
     eval.set_variable(
         "source-directory",
-        Value::unibyte_string(lisp_directory_name_from_host_path(project_root)),
+        lisp_directory_name_from_host_path(project_root).into_unibyte_value(),
     );
     eval.set_variable(
         "installation-directory",
-        Value::unibyte_string(lisp_directory_name_from_host_path(project_root)),
+        lisp_directory_name_from_host_path(project_root).into_unibyte_value(),
     );
 }
 
@@ -6879,7 +6873,7 @@ fn finish_cached_bootstrap_eval_env(
     // `("*scratch*" "*Messages*" " *Minibuf-0*")` where GNU and a cold start
     // report `("*scratch*" " *Minibuf-0*" "*Messages*")`.
     if let Ok(cwd) = std::env::current_dir() {
-        let cwd_val = Value::unibyte_string(lisp_directory_name_from_host_path(&cwd));
+        let cwd_val = lisp_directory_name_from_host_path(&cwd).into_unibyte_value();
         let original_buf = eval.buffer_manager().current_buffer_id();
         // `temp = get_minibuffer (0)` (`src/buffer.c:4983`).
         let minibuffer = eval.edit.buffers.inactive_minibuffer().buffer();
@@ -6953,9 +6947,7 @@ pub(crate) fn bootstrap_load_path_entries(lisp_dir: &Path) -> Vec<Value> {
             lisp_dir.join(sub)
         };
         if dir.is_dir() {
-            load_path_entries.push(Value::string(
-                neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(&dir),
-            ));
+            load_path_entries.push(ForeignBytes::from_host_path(&dir).into_unibyte_value());
         }
     }
     load_path_entries
@@ -6997,20 +6989,14 @@ fn load_path_subdir_policy() -> LoadPathSubdirPolicy {
 fn default_load_path_entries(lisp_dir: &Path, site_lisp: &[PathBuf]) -> Vec<Value> {
     let mut entries: Vec<Value> = site_lisp
         .iter()
-        .map(|dir| {
-            Value::string(
-                neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(dir),
-            )
-        })
+        .map(|dir| ForeignBytes::from_host_path(dir).into_unibyte_value())
         .collect();
     match load_path_subdir_policy() {
         LoadPathSubdirPolicy::IncludeBootstrapSubdirs => {
             entries.extend(bootstrap_load_path_entries(lisp_dir));
         }
         LoadPathSubdirPolicy::DeferToSubdirsEl if lisp_dir.join("subdirs.el").is_file() => {
-            entries.push(Value::string(
-                neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(lisp_dir),
-            ));
+            entries.push(ForeignBytes::from_host_path(lisp_dir).into_unibyte_value());
         }
         LoadPathSubdirPolicy::DeferToSubdirsEl => {
             entries.extend(bootstrap_load_path_entries(lisp_dir));
@@ -7175,7 +7161,7 @@ pub(crate) fn runtime_load_path_entries_from_os(
             load_path.extend(default_load_path.iter().cloned());
             included_defaults = true;
         } else {
-            load_path.push(Value::string(dir.to_string_lossy().into_owned()));
+            load_path.push(ForeignBytes::from_os_str(dir.as_os_str()).into_unibyte_value());
         }
     }
     if !included_defaults {
@@ -7185,12 +7171,8 @@ pub(crate) fn runtime_load_path_entries_from_os(
 }
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
-pub(crate) fn lisp_directory_name_from_host_path(path: &Path) -> String {
-    let mut name = neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(path);
-    if !name.ends_with('/') {
-        name.push('/');
-    }
-    name
+pub(crate) fn lisp_directory_name_from_host_path(path: &Path) -> ForeignBytes {
+    ForeignBytes::from_host_path(path).as_directory()
 }
 
 fn eval_startup_forms(eval: &mut super::eval::Context, forms_src: &str) -> Result<(), EvalError> {
@@ -7535,6 +7517,20 @@ pub(crate) fn seed_loadup_dump_branch_state(eval: &mut super::eval::Context) {
     }
 }
 
+/// An element of `command-line-args`.
+///
+/// GNU's `init_cmdargs` keeps the bytes of each argument
+/// (`build_unibyte_string (argv[i])`, `src/emacs.c:652`), and `command-line`
+/// decodes them once the locale is known (`lisp/startup.el`).  A Windows
+/// argument is text already, so it needs no such step.
+pub fn command_line_argument_value(argument: &OsStr) -> Value {
+    let bytes = ForeignBytes::from_os_str(argument);
+    std::cfg_select! {
+        windows => { bytes.into_value_by_content() }
+        _ => { bytes.into_unibyte_value() }
+    }
+}
+
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn apply_loadup_invocation(
     eval: &mut super::eval::Context,
@@ -7555,8 +7551,7 @@ pub(crate) fn apply_loadup_invocation(
     let argv = dump
         .command_line_args()
         .iter()
-        .cloned()
-        .map(Value::string)
+        .map(|argument| command_line_argument_value(argument))
         .collect::<Vec<_>>();
     eval.set_variable("command-line-args", Value::list(argv));
     eval.set_variable("command-line-args-left", Value::NIL);
@@ -7653,11 +7648,11 @@ pub fn bootstrap_evaluator_for_loadup(
         let etc_dir = project_root.join("etc");
         eval.set_variable(
             "data-directory",
-            Value::unibyte_string(lisp_directory_name_from_host_path(&etc_dir)),
+            lisp_directory_name_from_host_path(&etc_dir).into_unibyte_value(),
         );
         eval.set_variable(
             "doc-directory",
-            Value::unibyte_string(lisp_directory_name_from_host_path(&etc_dir)),
+            lisp_directory_name_from_host_path(&etc_dir).into_unibyte_value(),
         );
         // GNU `init_charset` (`src/charset.c:2303-2327`) initializes
         // `charset-map-path` before `loadup.el`, so `cus-start.el` captures a
@@ -7666,21 +7661,19 @@ pub fn bootstrap_evaluator_for_loadup(
         if charsets_dir.is_dir() {
             eval.set_variable(
                 "charset-map-path",
-                Value::list(vec![Value::unibyte_string(
-                    neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(
-                        &charsets_dir,
-                    ),
-                )]),
+                Value::list(vec![
+                    ForeignBytes::from_host_path(&charsets_dir).into_unibyte_value(),
+                ]),
             );
         }
         // source-directory: top-level source tree
         eval.set_variable(
             "source-directory",
-            Value::unibyte_string(lisp_directory_name_from_host_path(&project_root)),
+            lisp_directory_name_from_host_path(&project_root).into_unibyte_value(),
         );
         eval.set_variable(
             "installation-directory",
-            Value::unibyte_string(lisp_directory_name_from_host_path(&project_root)),
+            lisp_directory_name_from_host_path(&project_root).into_unibyte_value(),
         );
 
         // Keep build tools available until serialization: loadup queries Git
@@ -7688,7 +7681,7 @@ pub fn bootstrap_evaluator_for_loadup(
         // only while writing a loadup image; activation re-derives them.
         let path_dirs: Vec<Value> = exec_path_dirs_from_env()
             .into_iter()
-            .map(Value::unibyte_string)
+            .map(ForeignBytes::into_unibyte_value)
             .collect();
         eval.set_variable("exec-path", Value::list(path_dirs));
         eval.set_variable("exec-suffixes", Value::NIL);

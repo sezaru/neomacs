@@ -17,6 +17,7 @@ use crate::display_text_run_measurement::{
 };
 use crate::output::builder::DisplayOutputBuilder;
 use crate::string_property_snapshot::StringSourceRootScope;
+use neomacs_display_protocol::face::BoxVerticalEdges;
 use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::glyph_matrix::{
     Glyph, GlyphArea, GlyphPointerAppearance, GlyphPointerOccurrenceIdentity,
@@ -344,7 +345,7 @@ fn pointer_appearance(source_id: u64) -> GlyphPointerAppearance {
 fn glyph_checkpoint_restores_pointer_table_for_wrap_boundaries() {
     let mut row = GlyphRow::new(GlyphRowRole::Text);
     let first_margins = neomacs_display_protocol::ImageMargins::new(1.0, 2.0);
-    row.intern_image_margins(first_margins)
+    row.intern_image(first_margins.into())
         .expect("first image-margin token");
     let first_source = row
         .push_string_source(GlyphStringSource::new(GlyphStringId::new(11)))
@@ -363,7 +364,7 @@ fn glyph_checkpoint_restores_pointer_table_for_wrap_boundaries() {
     let before_run = DisplayRowGlyphCheckpoint::capture(&row);
 
     let second_margins = neomacs_display_protocol::ImageMargins::asymmetric(3.0, 4.0, 5.0, 6.0);
-    row.intern_image_margins(second_margins)
+    row.intern_image(second_margins.into())
         .expect("second image-margin token");
     let second_source = row
         .push_string_source(GlyphStringSource::new(GlyphStringId::new(12)))
@@ -386,7 +387,7 @@ fn glyph_checkpoint_restores_pointer_table_for_wrap_boundaries() {
         .with_added_text_glyphs(1, after_run)
         .restore(&mut keep_run_prefix);
     assert_eq!(keep_run_prefix.pointer_appearances().len(), 2);
-    assert_eq!(keep_run_prefix.image_margins_table().len(), 2);
+    assert_eq!(keep_run_prefix.images().len(), 2);
     assert_eq!(keep_run_prefix.string_sources().len(), 2);
     let token = keep_run_prefix.glyphs[GlyphArea::Text.index()][1]
         .pointer_appearance
@@ -399,7 +400,7 @@ fn glyph_checkpoint_restores_pointer_table_for_wrap_boundaries() {
     before_run.restore(&mut row);
     assert_eq!(row.glyphs[GlyphArea::Text.index()].len(), 1);
     assert_eq!(row.pointer_appearances().len(), 1);
-    assert_eq!(row.image_margins_table(), &[first_margins]);
+    assert_eq!(row.images(), &[first_margins.into()]);
     assert_eq!(row.string_sources().len(), 1);
     assert_eq!(row.pointer_appearance(first), Some(&pointer_appearance(1)));
     assert_eq!(
@@ -445,7 +446,7 @@ fn stretch_item(width: DisplayLength) -> DisplayItem {
     DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::FaceId(FaceId::new(2)),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(width),
             height: None,
             ascent: None,
@@ -1427,7 +1428,7 @@ fn display_row_progress_writer_reports_source_mapped_text_slots_with_same_source
     assert_eq!(progress.slots().len(), 2);
     assert!(
         progress
-            .slots
+            .slots()
             .iter()
             .all(|slot| slot.source() == DisplaySourcePosition::lisp_string(1, 0, 0))
     );
@@ -1535,7 +1536,7 @@ fn graphical_relative_stretch_measures_the_covered_character() {
     builder.push_item(DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::FaceId(face_id),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::RelativeToSource {
                 factor: 0.5,
                 source: EmacsChar::from_char('W'),
@@ -1925,7 +1926,7 @@ fn display_row_progress_writer_uses_text_run_measurement_plan() {
     assert_eq!(progress.end(), DisplayRowPosition::new(30.0, 3));
     assert_eq!(
         progress
-            .slots
+            .slots()
             .iter()
             .map(|slot| slot.width_px())
             .collect::<Vec<_>>(),
@@ -2517,7 +2518,7 @@ fn display_row_builder_emits_stretch_with_pixel_width() {
     builder.push_item(DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::FaceId(FaceId::new(4)),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(24.0)),
             height: Some(DisplayLength::Pixels(16.0)),
             ascent: Some(DisplayLength::Pixels(12.0)),
@@ -2540,7 +2541,7 @@ fn display_row_builder_promotes_explicit_stretch_height_to_row_metrics() {
     builder.push_item(DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::FaceId(FaceId::new(4)),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(24.0)),
             height: Some(DisplayLength::Pixels(24.0)),
             ascent: Some(DisplayLength::Pixels(24.0)),
@@ -2591,7 +2592,7 @@ fn display_row_builder_scales_height_expressions_by_line_height() {
     builder.push_item(DisplayItem::new(
         SourceSpan::synthetic(1, 0, 1),
         RenderFaceRef::FaceId(FaceId::new(2)),
-        DisplayItemKind::Stretch(DisplayStretch {
+        DisplayItemKind::stretch(DisplayStretch {
             width: DisplayStretchWidth::Length(DisplayLength::Pixels(8.0)),
             height: Some(DisplayLength::Expr(expr)),
             ascent: None,
@@ -2744,7 +2745,7 @@ fn covered_provenance_run_slots_all_carry_the_span_start() {
         neovm_core::buffer::EmacsBytePos::new(6),
     );
     assert_eq!(progress.slots().len(), 3);
-    for slot in progress.slots() {
+    for slot in progress.slots().iter() {
         assert_eq!(
             slot.source(),
             expected,
@@ -2813,8 +2814,7 @@ fn replacement_string_session_stamps_gnu_string_indices() {
     };
     assert_eq!(&*mapped.text, "STR");
     let glyph_string_start = mapped
-        .glyph_string_start
-        .as_ref()
+        .glyph_string_start()
         .expect("replacement preserves its string coordinate space")
         .clone();
     assert_eq!(
@@ -3025,7 +3025,7 @@ fn owned_spacing_matches_canonical_metrics_and_clipping_on_a_worker() {
             let item = DisplayItem::new(
                 SourceSpan::synthetic(1, 0, 1),
                 RenderFaceRef::FaceId(FaceId::new(4)),
-                DisplayItemKind::Stretch(DisplayStretch {
+                DisplayItemKind::stretch(DisplayStretch {
                     width: spacing,
                     height: Some(DisplayLength::Pixels(24.0)),
                     ascent: Some(DisplayLength::Pixels(18.0)),
@@ -3232,7 +3232,7 @@ fn full_presentation_printable_ascii_per_char_fast_path_matches_mixed_measuremen
         for (seg, _) in segments {
             let progress = writer.push_item(text_item(seg));
             assert_eq!(progress.status(), DisplayRowAppendStatus::Complete);
-            for slot in progress.slots() {
+            for slot in progress.slots().iter() {
                 slot_summary.push((
                     slot.x_px().to_bits(),
                     slot.col(),
@@ -3503,4 +3503,64 @@ fn printable_ascii_bulk_fast_path_clamps_ascent_and_sanitizes_advances() {
         );
         assert_eq!(fast_row, slow_row, "GlyphRow mismatch for {sample:?}");
     }
+}
+
+fn box_run_advances(text: &str, edges: BoxVerticalEdges) -> Vec<f32> {
+    let advance = BoxRunAdvance::for_text(
+        text,
+        DisplayTextClustering::UnicodeFallback,
+        BoxRunTopology {
+            membership: edges.membership(),
+            edges,
+        },
+        3.0,
+    );
+    text.chars()
+        .enumerate()
+        .map(|(offset, ch)| {
+            let kind = match ch {
+                '\t' => DisplayRowTextNaturalAdvanceKind::Tab,
+                '\u{301}' => DisplayRowTextNaturalAdvanceKind::ClusterContinuation,
+                _ => DisplayRowTextNaturalAdvanceKind::FaceColumns { columns: 1 },
+            };
+            advance.for_char(offset, kind)
+        })
+        .collect()
+}
+
+#[test]
+fn box_lines_widen_the_first_and_the_last_glyph_of_a_boxed_run() {
+    use BoxVerticalEdges::{Both, Left, Neither, Right, Unboxed};
+    for (text, edges, expected) in [
+        ("abc", Both, vec![3.0, 0.0, 3.0]),
+        ("abc", Left, vec![3.0, 0.0, 0.0]),
+        ("abc", Right, vec![0.0, 0.0, 3.0]),
+        ("abc", Neither, vec![0.0; 3]),
+        ("abc", Unboxed, vec![0.0; 3]),
+        ("a", Both, vec![6.0]),
+        // A combining character is part of the glyph before it.
+        ("abe\u{301}", Both, vec![3.0, 0.0, 3.0, 0.0]),
+        // A tab keeps its tab stop.
+        ("\tb", Both, vec![0.0, 3.0]),
+        ("a\t", Both, vec![3.0, 0.0]),
+    ] {
+        assert_eq!(
+            box_run_advances(text, edges),
+            expected,
+            "{text:?} {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn a_control_character_never_has_a_box_line() {
+    let item = DisplayItem::new(
+        SourceSpan::synthetic(1, 0, 1),
+        RenderFaceRef::FaceId(FaceId::new(1)),
+        DisplayItemKind::ControlChar { ch: '\u{1}' },
+    )
+    .with_box_vertical_edges(BoxVerticalEdges::Both);
+    let run = BoxRunTopology::of(&item);
+    assert!(!run.edges.owns_left() && !run.edges.owns_right());
+    assert_eq!(run.membership, item.box_run_membership);
 }

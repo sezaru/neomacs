@@ -4177,9 +4177,8 @@ crate::emacs_core::subr::define_subrs! {
     })),
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed2(
         "fontset-info",
-        |_ctx, fixed_arg_0, fixed_arg_1| {
-            let args = [fixed_arg_0, fixed_arg_1];
-            builtin_fontset_info(&args)
+        |ctx, fontset, frame| {
+            crate::emacs_core::eval::lifecycle::fontset_info(ctx, fontset, frame)
         },
         FixedMin2::One,
     )),
@@ -4430,9 +4429,9 @@ crate::emacs_core::subr::define_subrs! {
         },
         FixedMin1::One,
     )),
-    crate::emacs_core::subr::world_subr!(SubrSpec::fixed0("pdumper-stats", |_ctx| {
+    crate::emacs_core::subr::world_subr!(SubrSpec::fixed0("pdumper-stats", |ctx| {
         let args = [];
-        builtin_pdumper_stats(&args)
+        builtin_pdumper_stats(ctx, &args)
     })),
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed3(
         "put-unicode-property-internal",
@@ -5631,24 +5630,27 @@ impl Context {
     /// construct a typed [`SubrSpec`] rather than passing loose parallel fields.
     #[doc(hidden)]
     pub fn register_subr(&mut self, spec: SubrSpec) {
-        crate::emacs_core::subr::record_no_eval_policy(spec.name(), spec.no_eval_policy());
+        let name = spec.name();
+        let sym_id = intern(name);
+        crate::emacs_core::subr::record_no_eval_policy_id(sym_id, spec.no_eval_policy());
         let arity = spec.arity();
         #[cfg(any(test, feature = "test-support"))]
-        crate::emacs_core::subr::record_registered_subr(spec.name(), arity);
-        self.install_subr(
-            spec.name(),
+        crate::emacs_core::subr::record_registered_subr(name, arity);
+        self.install_subr_resolved(
+            sym_id,
+            name,
             spec.function(),
             arity,
             spec.dispatch_kind(),
             spec.interactive_spec(),
+            true,
         );
         // The leaf comes from the same declaration as the subr object, so the
         // two cannot disagree. Registration runs before any JIT compile on
         // both the fresh and the pdump path; a leaf that CHANGES under an
         // already-registered builtin (only a test re-registers one) must not
         // stay baked into compiled code.
-        let change =
-            crate::emacs_core::subr::leaf::record_subr_leaf(intern(spec.name()), spec.leaf_spec());
+        let change = crate::emacs_core::subr::leaf::record_subr_leaf(sym_id, spec.leaf_spec());
         if change == crate::emacs_core::subr::leaf::LeafChange::Replaced {
             #[cfg(feature = "jit")]
             crate::emacs_core::jit::cache::clear_with_serial_receipt().expect("serial jit grace");
@@ -5656,15 +5658,53 @@ impl Context {
 
         if spec.command_default() == crate::emacs_core::subr::CommandDefault::Disabled {
             self.obarray
-                .put_property(spec.name(), "disabled", Value::T)
+                .put_property_id(sym_id, intern("disabled"), Value::T)
                 .expect("freshly registered subr must have a valid property list");
         }
     }
 
     #[doc(hidden)]
     pub fn register_subrs(&mut self, specs: &[SubrSpec]) {
+        if specs.is_empty() {
+            return;
+        }
+        let disabled_sym = intern("disabled");
+        let mut policies = Vec::with_capacity(specs.len());
+        let mut leaf_replaced = false;
         for &spec in specs {
-            self.register_subr(spec);
+            let name = spec.name();
+            let sym_id = intern(name);
+            policies.push((sym_id, spec.no_eval_policy()));
+            let arity = spec.arity();
+            #[cfg(any(test, feature = "test-support"))]
+            crate::emacs_core::subr::record_registered_subr(name, arity);
+            self.install_subr_resolved(
+                sym_id,
+                name,
+                spec.function(),
+                arity,
+                spec.dispatch_kind(),
+                spec.interactive_spec(),
+                false,
+            );
+            if crate::emacs_core::subr::leaf::record_subr_leaf(sym_id, spec.leaf_spec())
+                == crate::emacs_core::subr::leaf::LeafChange::Replaced
+            {
+                leaf_replaced = true;
+            }
+            if spec.command_default() == crate::emacs_core::subr::CommandDefault::Disabled {
+                self.obarray
+                    .put_property_id(sym_id, disabled_sym, Value::T)
+                    .expect("freshly registered subr must have a valid property list");
+            }
+        }
+        crate::emacs_core::subr::record_no_eval_policies_batch(&policies);
+        super::publish_native_registration_batch();
+        self.obarray
+            .invalidate_all_function_bindings(neovm_value::symbol::FunctionEpochBump::SubrRewrite);
+        if leaf_replaced {
+            #[cfg(feature = "jit")]
+            crate::emacs_core::jit::cache::clear_with_serial_receipt().expect("serial jit grace");
         }
     }
 
@@ -5680,11 +5720,35 @@ impl Context {
         >,
     ) {
         let sym_id = intern(name);
+        self.install_subr_resolved(
+            sym_id,
+            name,
+            function,
+            arity,
+            dispatch_kind,
+            interactive_spec,
+            true,
+        );
+    }
+
+    fn install_subr_resolved(
+        &mut self,
+        sym_id: SymId,
+        name: &str,
+        function: Option<SubrFn>,
+        arity: SubrArity,
+        dispatch_kind: SubrDispatchKind,
+        interactive_spec: Option<
+            crate::emacs_core::eval::interactive_registry::BuiltinInteractiveSpec,
+        >,
+        publish: bool,
+    ) {
         #[cfg(debug_assertions)]
         super::green::debug_assert_native_tables_open(name);
 
-        register_global_subr_entry(
+        register_global_subr_entry_named(
             sym_id,
+            name,
             SubrEntry {
                 function,
                 min_args: arity.min(),
@@ -5692,9 +5756,10 @@ impl Context {
                 dispatch_kind,
                 interactive_spec,
             },
+            publish,
         );
 
-        self.obarray.intern_member(name);
+        self.obarray.intern_member_id(sym_id);
         // `init_builtins` runs both on a fresh evaluator and again after
         // restoring a pdump image. On the pdump path, GNU-loaded Lisp
         // definitions may already shadow a primitive with the same name
@@ -5713,12 +5778,15 @@ impl Context {
                 });
         if should_install_public_subr {
             self.obarray
-                .set_symbol_function(name, <Value as SubrValueExt>::subr_from_sym_id(sym_id));
+                .set_symbol_function_id(sym_id, <Value as SubrValueExt>::subr_from_sym_id(sym_id));
         }
         // The static subr entry above was rewritten IN PLACE even when the
         // cell write was skipped — keep function_epoch a complete change
         // signal (JIT call-speculation validity depends on it).
-        self.obarray
-            .invalidate_all_function_bindings(neovm_value::symbol::FunctionEpochBump::SubrRewrite);
+        if publish {
+            self.obarray.invalidate_all_function_bindings(
+                neovm_value::symbol::FunctionEpochBump::SubrRewrite,
+            );
+        }
     }
 }
