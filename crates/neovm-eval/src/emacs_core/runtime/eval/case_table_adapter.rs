@@ -139,11 +139,15 @@ pub fn case_table_override_for_current_buffer(
     let standard = ensure_standard_case_table_for_context(ctx, mode)?;
     let table = current_case_table_for_context(ctx, mode)?;
     if table.bits() == standard.bits() && !neovm_value::chartab::case_table_written() {
+        return Ok(CaseTableOverride::none());
+    }
+    // Ensure the up/canon subsidiary tables exist (GNU `set_case_table`
+    // recomputes them lazily when extras[0..2] are nil — including after
+    // in-place mutations to `(standard-case-table)` such as `set-case-syntax`).
+    ensure_case_table_derived_slots_with_symbols(table, mode)?;
+    if table.bits() == standard.bits() {
         return Ok(CaseTableOverride::standard_with_symbols(mode));
     }
-    // Lisp made or changed this table: make sure the up/canon subsidiary tables
-    // exist (GNU `set_case_table` recomputes them lazily via extras[1] nil).
-    ensure_case_table_derived_slots_with_symbols(table, mode)?;
     Ok(CaseTableOverride::from_installed_tables(
         table,
         case_table_extra(table, 0),

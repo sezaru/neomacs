@@ -732,12 +732,32 @@ pub fn lucid_event_type_list(value: &Value, mode: SymbolMode) -> Option<Vec<Valu
     .then_some(items)
 }
 
+/// Result of GNU `Fevent_convert_list` (`src/keyboard.c:7829-7887`), carrying
+/// the `(base, modifiers)` pair needed to update `base`'s `modifier-cache`
+/// property without reparsing the converted symbol.
+#[derive(Clone, Copy, Debug)]
+pub struct ConvertedEventDescription {
+    pub event: Value,
+    /// Present iff the event was produced by applying modifiers to a symbol
+    /// base (GNU `apply_modifiers(modifiers, base)` at `src/keyboard.c:7883`).
+    pub symbol_modifier_cache: Option<(crate::intern::SymId, u32)>,
+}
+
 /// GNU `Fevent_convert_list` (`src/keyboard.c:7829-7887`) on any object.
 pub fn convert_event_description(
     description: Value,
     mode: SymbolMode,
 ) -> Result<Value, EventDescriptionError> {
-    convert_lucid_event_list(&safe_list_elements(description).0, mode)
+    convert_event_description_with_cache(description, mode).map(|res| res.event)
+}
+
+/// GNU `Fevent_convert_list` (`src/keyboard.c:7829-7887`), also returning the
+/// original `(base, modifiers)` pair for `modifier-cache` maintenance.
+pub fn convert_event_description_with_cache(
+    description: Value,
+    mode: SymbolMode,
+) -> Result<ConvertedEventDescription, EventDescriptionError> {
+    convert_lucid_event_list_with_cache(&safe_list_elements(description).0, mode)
 }
 
 /// GNU `make_ctrl_char` (`src/keyboard.c:2178-2213`) for a character without
@@ -760,6 +780,13 @@ pub fn convert_lucid_event_list(
     items: &[Value],
     mode: SymbolMode,
 ) -> Result<Value, EventDescriptionError> {
+    convert_lucid_event_list_with_cache(items, mode).map(|res| res.event)
+}
+
+fn convert_lucid_event_list_with_cache(
+    items: &[Value],
+    mode: SymbolMode,
+) -> Result<ConvertedEventDescription, EventDescriptionError> {
     let mut modifiers = 0i64;
     let mut base = Value::NIL;
     for (index, item) in items.iter().enumerate() {
@@ -778,30 +805,38 @@ pub fn convert_lucid_event_list(
         let Some(code) = base.as_fixnum() else {
             return Err(EventDescriptionError::InvalidBase);
         };
-        return Ok(apply_character_modifiers(modifiers, code));
+        return Ok(ConvertedEventDescription {
+            event: apply_character_modifiers(modifiers, code),
+            symbol_modifier_cache: None,
+        });
     };
     let name = crate::intern::resolve_sym_lisp_string(symbol);
     // The symbol A refers to the character A. GNU reads one byte of the name,
     // also when its one character has more.
     if name.schars() == 1 {
-        return Ok(apply_character_modifiers(
-            modifiers,
-            i64::from(name.as_bytes()[0]),
-        ));
+        return Ok(ConvertedEventDescription {
+            event: apply_character_modifiers(modifiers, i64::from(name.as_bytes()[0])),
+            symbol_modifier_cache: None,
+        });
     }
-    if modifiers == 0 {
-        return Ok(mode.unwrap(base));
-    }
-    // See `reorder_event_symbol_modifiers`: the derived modifier spelling
-    // resolves a canonical id here; the publication site makes it a member.
-    let mut bytes = event_modifier_prefix(modifiers).into_bytes();
-    bytes.extend_from_slice(name.as_bytes());
-    let name = if name.is_multibyte() {
-        crate::heap_types::LispString::from_emacs_bytes(bytes)
+    let event = if modifiers == 0 {
+        mode.unwrap(base)
     } else {
-        crate::heap_types::LispString::from_unibyte(bytes)
+        // See `reorder_event_symbol_modifiers`: the derived modifier spelling
+        // resolves a canonical id here; the publication site makes it a member.
+        let mut bytes = event_modifier_prefix(modifiers).into_bytes();
+        bytes.extend_from_slice(name.as_bytes());
+        let name = if name.is_multibyte() {
+            crate::heap_types::LispString::from_emacs_bytes(bytes)
+        } else {
+            crate::heap_types::LispString::from_unibyte(bytes)
+        };
+        Value::from_sym_id(intern_lisp_string(&name))
     };
-    Ok(Value::from_sym_id(intern_lisp_string(&name)))
+    Ok(ConvertedEventDescription {
+        event,
+        symbol_modifier_cache: Some((symbol, modifiers as u32)),
+    })
 }
 
 fn apply_character_modifiers(mut modifiers: i64, mut code: i64) -> Value {

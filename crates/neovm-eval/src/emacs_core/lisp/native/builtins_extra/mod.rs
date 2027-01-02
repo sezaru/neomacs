@@ -698,14 +698,6 @@ pub fn builtin_user_full_name(ctx: &mut super::eval::Context, args: &[Value]) ->
                     .map(Value::string)
                     .unwrap_or(Value::NIL)
             }
-            ValueKind::Float | ValueKind::Veclike(neovm_value::value::VecLikeType::Bignum) => {
-                return Err(signal(
-                    "error",
-                    vec![Value::string(
-                        "Not an in-range integer, integral float, or cons of integers",
-                    )],
-                ));
-            }
             ValueKind::String => {
                 let login = target
                     .as_lisp_string()

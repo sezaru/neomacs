@@ -292,6 +292,7 @@ pub(in crate::tagged::gc) fn supported_at(
                 | VecLikeType::Terminal
                 | VecLikeType::WindowConfiguration
                 | VecLikeType::TsNode
+                | VecLikeType::TsCompiledQuery
                 | VecLikeType::Subr
                 | VecLikeType::Xwidget
                 | VecLikeType::XwidgetView
@@ -300,6 +301,7 @@ pub(in crate::tagged::gc) fn supported_at(
                 | VecLikeType::SubCharTable
                 | VecLikeType::Record
                 | VecLikeType::Font
+                | VecLikeType::FontSpec
                 | VecLikeType::Macro
                 | VecLikeType::ByteCode
                 | VecLikeType::Timer

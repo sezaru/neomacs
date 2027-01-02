@@ -299,6 +299,7 @@ fn emacs_sxhash_obj(value: &Value, depth: usize, symbol_mode: SymbolMode) -> Opt
             VecLikeType::Vector
             | VecLikeType::Record
             | VecLikeType::TsNode
+            | VecLikeType::FontSpec
             | VecLikeType::CharTable
             | VecLikeType::SubCharTable => {
                 emacs_sxhash_structural_pseudovector(value, depth, symbol_mode)
@@ -324,6 +325,7 @@ fn emacs_sxhash_obj(value: &Value, depth: usize, symbol_mode: SymbolMode) -> Opt
             | VecLikeType::Obarray
             | VecLikeType::Terminal
             | VecLikeType::WindowConfiguration
+            | VecLikeType::TsCompiledQuery
             | VecLikeType::Subr
             | VecLikeType::Xwidget
             | VecLikeType::XwidgetView
@@ -517,7 +519,9 @@ fn hash_value_for_equal(
                 hash_value_for_equal(&view.slot(index), hasher, depth + 1, symbol_mode);
             }
         }
-        ValueKind::Veclike(VecLikeType::Vector) | ValueKind::Veclike(VecLikeType::Record) => {
+        ValueKind::Veclike(VecLikeType::Vector)
+        | ValueKind::Veclike(VecLikeType::Record)
+        | ValueKind::Veclike(VecLikeType::FontSpec) => {
             8_u8.hash(hasher);
             // Records aren't `is_vector()`, so as_vector_data() returns None for
             // them -- fall back to as_record_data() (mirrors GNU sxhash hashing a

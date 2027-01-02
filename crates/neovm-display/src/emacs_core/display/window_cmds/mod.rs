@@ -2329,7 +2329,7 @@ pub(crate) fn gui_frame_edges_value(
         .ok_or_else(|| signal("error", vec![Value::string("Frame not found")]))?;
 
     let regions = frame.surface_regions();
-    let insets = frame.native_frame_insets;
+    let insets = frame.effective_native_frame_insets();
     let native_x = origins.native_x;
     let native_y = origins.native_y;
     let outer_left = origins.outer_left;
@@ -8667,9 +8667,6 @@ fn plan_scroll_by_screen_lines(
             .0
             .get(),
         };
-        if pos >= zv {
-            return Err(scroll_up_batch_error());
-        }
     } else if lines < 0 {
         if start <= begv {
             return Err(scroll_down_batch_error());
@@ -8719,6 +8716,12 @@ fn plan_scroll_by_screen_lines(
         }
     } else {
         pos = start;
+    }
+    // GNU `window_scroll_line_based` (`src/window.c:6862, 6951-6957`):
+    // after checking `lose = (n < 0 && start == BEGV)`, any `pos >= ZV`
+    // (including `n == 0` in an empty buffer) signals `end-of-buffer`.
+    if pos >= zv {
+        return Err(scroll_up_batch_error());
     }
 
     // GNU `window_scroll_line_based` (`src/window.c:6864-6949`):
@@ -10134,7 +10137,14 @@ pub fn builtin_x_create_frame(
                 // GNU `Fx_create_frame` places the new window with
                 // `gui_figure_window_size` (`src/frame.c`).
                 "position",
-                super::frame::move_gui_frame_window(eval, frame_id, left, top).map(|()| Value::NIL),
+                super::frame::move_gui_frame_window(
+                    eval,
+                    frame_id,
+                    left,
+                    top,
+                    super::frame::position::OmittedAxisPolicy::DefaultZero,
+                )
+                .map(|()| Value::NIL),
             ),
         ] {
             if let Err(err) = sync {
@@ -10969,13 +10979,15 @@ fn x_create_frame_impl_prepared(
             include_tool_bar,
         )?;
     } else if initial_text_size.is_none() && parsed.width.is_some() {
-        // `width` is the text width. The box chosen above has no room yet for
-        // the fringes, the scroll bar and the dividers that the frame's
-        // parameters reserved since.
+        // `width` is the text width. Convert it with the font opened on this
+        // frame and add the full non-text chrome directly so narrow frames
+        // (whose chrome exceeds the requested text width) cannot undercount
+        // chrome via `frame_text_width_pixels`'s 1-pixel clamp.
         let frame = frames.get_mut(fid).expect("new graphical frame exists");
-        let text_width = width_px.saturating_sub(2 * internal_border_width);
-        let reserved = frame.width.saturating_sub(frame_text_width_pixels(frame));
-        frame.width = text_width.saturating_add(reserved);
+        let text_width = parsed
+            .width
+            .map_or(0, |size| frame_size_param_to_pixels(size, frame.char_width));
+        frame.width = text_width.saturating_add(frame.non_text_width());
         frame.sync_window_area_bounds();
     }
     if !is_child_frame && initial_text_size.is_none() && parsed.height.is_some() {
@@ -11184,12 +11196,11 @@ fn make_replacement_frame_key(
         FrameFocusActivation, FrameFocusTarget, FrameHostRequest,
     };
     let symbol_mode = eval.symbol_mode();
-    let is_ns = eval
+    let is_cocoa = eval
         .frame_manager()
         .get(replacement)
-        .and_then(|frame| frame.effective_window_system())
-        .is_some_and(|system| system.is_symbol_named("ns", symbol_mode));
-    if !is_ns {
+        .is_some_and(|frame| super::frame::frame_is_cocoa(frame, symbol_mode));
+    if !is_cocoa {
         return Ok(());
     }
     let root = eval
@@ -11204,11 +11215,13 @@ fn make_replacement_frame_key(
             child_frame: replacement.0,
         }
     };
-    eval.frame_host(FrameHostRequest::Focus {
-        target,
-        activation: FrameFocusActivation::KeyWindowOnly,
-    })?;
-    Ok(())
+    release_native_frame(
+        eval,
+        FrameHostRequest::Focus {
+            target,
+            activation: FrameFocusActivation::KeyWindowOnly,
+        },
+    )
 }
 
 pub(crate) fn delete_frame_owned(
@@ -11345,6 +11358,7 @@ pub(crate) fn delete_frame_owned(
         return Ok(Value::NIL);
     }
     let selected_frame_before_delete = eval.frame_manager().selected_frame().map(|frame| frame.id);
+    let mut replacement_to_key: Option<FrameId> = None;
     if selected_frame_before_delete == Some(fid) {
         let selection_policy = if eval
             .special_variable_value_by_id(intern("delete-frame-choose-selected"))
@@ -11391,7 +11405,7 @@ pub(crate) fn delete_frame_owned(
             if eval.frame_manager().get(fid).is_none() {
                 return Ok(Value::NIL);
             }
-            make_replacement_frame_key(eval, replacement)?;
+            replacement_to_key = Some(replacement);
         }
     } else if let Some(selected) = selected_frame_before_delete {
         eval.move_minibuffers_onto_frame(fid, selected, true);
@@ -11403,6 +11417,9 @@ pub(crate) fn delete_frame_owned(
     // frame is deleted nothing else may hold it: the frame-handle registry
     // is weak (S3b.1 hop-roots).
     eval.routed_host_hop(&frame_value, |eval| {
+        if let Some(replacement) = replacement_to_key {
+            make_replacement_frame_key(eval, replacement)?;
+        }
         // A focus-redirect sync defers quit as the releases below do.
         super::frame::sync_gui_frame_focus_redirects(eval)?;
         // GNU `delete_frame` (src/frame.c:2892): `delete_all_child_windows`.

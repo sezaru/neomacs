@@ -37,6 +37,8 @@ const HEAP_CHAR_TABLE: u8 = 17;
 const HEAP_SUB_CHAR_TABLE: u8 = 18;
 const HEAP_OBARRAY: u8 = 19;
 const HEAP_BOOL_VECTOR: u8 = 20;
+const HEAP_TS_COMPILED_QUERY: u8 = 21;
+const HEAP_FONT_SPEC: u8 = 22;
 
 const BYTECODE_DECODED: u8 = 0;
 const BYTECODE_GNU: u8 = 1;
@@ -130,6 +132,15 @@ pub(crate) fn write_heap_object(
             write_u8(out, HEAP_RECORD);
             write_values(out, values)?;
         }
+        DumpHeapObject::TsCompiledQuery { language, source } => {
+            write_u8(out, HEAP_TS_COMPILED_QUERY);
+            write_value(out, language)?;
+            write_value(out, source)?;
+        }
+        DumpHeapObject::FontSpec(slots) => {
+            write_u8(out, HEAP_FONT_SPEC);
+            write_values(out, slots)?;
+        }
         DumpHeapObject::Marker(marker) => {
             write_u8(out, HEAP_MARKER);
             write_marker(out, marker)?;
@@ -219,6 +230,8 @@ const VALUE_CHAR_TABLE: u8 = 22;
 const VALUE_SUB_CHAR_TABLE: u8 = 23;
 const VALUE_OBARRAY: u8 = 24;
 const VALUE_BOOL_VECTOR: u8 = 25;
+const VALUE_TS_COMPILED_QUERY: u8 = 26;
+const VALUE_FONT_SPEC: u8 = 27;
 
 pub(crate) fn write_value(out: &mut Vec<u8>, value: &DumpValue) -> Result<(), DumpError> {
     match value {
@@ -239,6 +252,8 @@ pub(crate) fn write_value(out: &mut Vec<u8>, value: &DumpValue) -> Result<(), Du
         DumpValue::CharTable(id) => write_heap_ref_value(out, VALUE_CHAR_TABLE, id),
         DumpValue::SubCharTable(id) => write_heap_ref_value(out, VALUE_SUB_CHAR_TABLE, id),
         DumpValue::Record(id) => write_heap_ref_value(out, VALUE_RECORD, id),
+        DumpValue::TsCompiledQuery(id) => write_heap_ref_value(out, VALUE_TS_COMPILED_QUERY, id),
+        DumpValue::FontSpec(id) => write_heap_ref_value(out, VALUE_FONT_SPEC, id),
         DumpValue::HashTable(id) => write_heap_ref_value(out, VALUE_HASH_TABLE, id),
         DumpValue::Obarray(id) => write_heap_ref_value(out, VALUE_OBARRAY, id),
         DumpValue::BoolVector(id) => write_heap_ref_value(out, VALUE_BOOL_VECTOR, id),
@@ -840,6 +855,21 @@ impl<'a> Cursor<'a> {
             HEAP_MACRO => Ok(DumpHeapObject::Macro(self.read_values()?)),
             HEAP_BYTE_CODE => Ok(DumpHeapObject::ByteCode(self.read_byte_code()?)),
             HEAP_RECORD => Ok(DumpHeapObject::Record(self.read_values()?)),
+            HEAP_TS_COMPILED_QUERY => Ok(DumpHeapObject::TsCompiledQuery {
+                language: self.read_value()?,
+                source: self.read_value()?,
+            }),
+            HEAP_FONT_SPEC => {
+                let slots = self.read_values()?;
+                if slots.len() != neovm_value::display_vocab::FontSpecSlot::COUNT {
+                    return Err(DumpError::ImageFormatError(format!(
+                        "invalid font-spec slot count {}: expected {}",
+                        slots.len(),
+                        neovm_value::display_vocab::FontSpecSlot::COUNT
+                    )));
+                }
+                Ok(DumpHeapObject::FontSpec(slots))
+            }
             HEAP_MARKER => Ok(DumpHeapObject::Marker(self.read_marker()?)),
             HEAP_OVERLAY => Ok(DumpHeapObject::Overlay(self.read_overlay()?)),
             HEAP_BUFFER => Ok(DumpHeapObject::Buffer(DumpBufferId(
@@ -896,6 +926,12 @@ impl<'a> Cursor<'a> {
                 self.read_heap_ref("sub-char-table heap ref")?,
             )),
             VALUE_RECORD => Ok(DumpValue::Record(self.read_heap_ref("record heap ref")?)),
+            VALUE_TS_COMPILED_QUERY => Ok(DumpValue::TsCompiledQuery(
+                self.read_heap_ref("treesit compiled query heap ref")?,
+            )),
+            VALUE_FONT_SPEC => Ok(DumpValue::FontSpec(
+                self.read_heap_ref("font-spec heap ref")?,
+            )),
             VALUE_HASH_TABLE => Ok(DumpValue::HashTable(
                 self.read_heap_ref("hash table heap ref")?,
             )),

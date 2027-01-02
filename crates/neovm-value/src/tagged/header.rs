@@ -651,6 +651,9 @@ pub enum VecLikeType {
     /// A native tree-sitter node (GNU `PVEC_TS_NODE`). Its private slots use
     /// `RecordObj` storage, with a distinct, Lisp-unforgeable type tag.
     TsNode = 28,
+    /// A compiled tree-sitter query (GNU `PVEC_TS_COMPILED_QUERY`). Its private
+    /// slots use `RecordObj` storage, with a distinct, Lisp-unforgeable type tag.
+    TsCompiledQuery = 29,
     /// SQLite database or statement object (like GNU's PVEC_SQLITE).
     Sqlite = 30,
     /// Lisp closures are GNU `PVEC_CLOSURE`.
@@ -660,8 +663,8 @@ pub enum VecLikeType {
     /// Internal sub character table (like GNU's PVEC_SUB_CHAR_TABLE).
     SubCharTable = 33,
     Record = 34,
-    /// Opened font object (GNU `PVEC_FONT`). Font specs and entities remain
-    /// ordinary tagged vectors; only runtime-opened fonts use this opaque tag.
+    /// Opened font object (GNU `PVEC_FONT`). Font specs use `FontSpec` below;
+    /// font entities remain tagged vectors until migrated.
     Font = 35,
     Macro = 36,
     ByteCode = 37,
@@ -675,6 +678,11 @@ pub enum VecLikeType {
     /// The stable [`VideoId`] names a session across native decoder recovery;
     /// it is deliberately a different identity domain from glyph ids.
     VideoHandle = 40,
+    /// Opaque `font-spec` pseudovector (GNU `PVEC_FONT` of length
+    /// `FONT_SPEC_MAX = 13`). Uses `RecordObj` fixed 13-slot storage with an
+    /// unforgeable type tag so `vectorp`, `recordp`, `arrayp`, and `sequencep`
+    /// are all `nil` while `equal`/`sxhash-equal` compare all 13 slots.
+    FontSpec = 41,
 }
 
 impl VecLikeType {}
@@ -2752,16 +2760,98 @@ pub(crate) struct FinalizerObj {
     pub function: TaggedValue,
 }
 
+/// Typed construction descriptor for a [`SqliteObj`], mirroring GNU
+/// `struct Lisp_Sqlite` (`src/lisp.h`) so database objects never carry a
+/// statement pointer.
+#[derive(Debug)]
+pub enum SqliteObjKind {
+    Database {
+        db_ptr: usize,
+        name: Box<str>,
+    },
+    Statement {
+        db_ptr: usize,
+        stmt_ptr: usize,
+        name: Box<str>,
+    },
+}
+
 /// Heap-allocated SQLite database or statement object.
 ///
 /// The native SQLite resources are owned by the sqlite module's runtime maps;
-/// this object is the opaque Lisp identity and carries the handle key plus the
-/// database/statement discriminator, mirroring GNU's single PVEC_SQLITE tag.
+/// this object is the opaque Lisp identity and carries the handle key, the
+/// database/statement discriminator, and the GNU `src/print.c:2110-2124` print
+/// metadata (`db`, optional `stmt`, and `name`), mirroring GNU's single
+/// `PVEC_SQLITE` tag.
 #[repr(C)]
 pub struct SqliteObj {
     pub header: VecLikeHeader,
     pub is_statement: bool,
     pub id: i64,
+    /// Native `sqlite3 *` address while open, or `0` after `sqlite-close` /
+    /// `sqlite-finalize`, matching GNU `XSQLITE(obj)->db`.
+    pub db_ptr: AtomicUsize,
+    /// Native `sqlite3_stmt *` address for statement objects (`0` for database
+    /// objects), preserved after `sqlite-finalize` just like GNU
+    /// `XSQLITE(obj)->stmt`.
+    pub stmt_ptr: AtomicUsize,
+    /// Database name (`:memory:<N>` or expanded file path), matching GNU
+    /// `XSQLITE(obj)->name`.
+    pub name: Box<str>,
+}
+
+impl SqliteObj {
+    /// Construct a new [`SqliteObj`] from its handle ID and typed kind.
+    pub fn new(id: i64, kind: SqliteObjKind) -> Self {
+        match kind {
+            SqliteObjKind::Database { db_ptr, name } => Self {
+                header: VecLikeHeader::new(VecLikeType::Sqlite),
+                is_statement: false,
+                id,
+                db_ptr: AtomicUsize::new(db_ptr),
+                stmt_ptr: AtomicUsize::new(0),
+                name,
+            },
+            SqliteObjKind::Statement {
+                db_ptr,
+                stmt_ptr,
+                name,
+            } => Self {
+                header: VecLikeHeader::new(VecLikeType::Sqlite),
+                is_statement: true,
+                id,
+                db_ptr: AtomicUsize::new(db_ptr),
+                stmt_ptr: AtomicUsize::new(stmt_ptr),
+                name,
+            },
+        }
+    }
+
+    /// Clear the live `db` pointer when the database is closed or the
+    /// statement is finalized, matching GNU `XSQLITE(obj)->db = NULL`.
+    pub fn clear_db_ptr(&self) {
+        self.db_ptr.store(0, Ordering::Release);
+    }
+
+    /// Load the current `db` pointer address (`0` when closed/finalized).
+    pub fn db_ptr(&self) -> usize {
+        self.db_ptr.load(Ordering::Acquire)
+    }
+
+    /// Load the statement pointer address (`0` for database objects).
+    pub fn stmt_ptr(&self) -> usize {
+        self.stmt_ptr.load(Ordering::Acquire)
+    }
+
+    /// Bytes held by the owned `name` allocation.
+    pub(crate) fn name_storage_bytes(&self) -> usize {
+        self.name.len()
+    }
+
+    /// Total owned heap bytes for GC allocation and survivor accounting.
+    pub(crate) fn owned_bytes(&self) -> usize {
+        std::mem::size_of::<Self>().saturating_add(self.name_storage_bytes())
+    }
 }
 
 /// Heap-allocated user pointer for dynamic module API.

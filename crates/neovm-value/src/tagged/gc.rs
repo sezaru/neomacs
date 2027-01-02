@@ -2019,7 +2019,9 @@ impl TaggedHeap {
                         }
                         VecLikeType::Record
                         | VecLikeType::WindowConfiguration
-                        | VecLikeType::TsNode => {
+                        | VecLikeType::TsNode
+                        | VecLikeType::TsCompiledQuery
+                        | VecLikeType::FontSpec => {
                             Self::record_object_bytes(&*(ptr as *const RecordObj))
                         }
                         VecLikeType::Font => Self::font_object_bytes(&*(ptr as *const FontObj)),
@@ -2043,7 +2045,7 @@ impl TaggedHeap {
                         VecLikeType::Bignum => size_of::<BignumObj>(),
                         VecLikeType::SymbolWithPos => size_of::<SymbolWithPosObj>(),
                         VecLikeType::Finalizer => size_of::<FinalizerObj>(),
-                        VecLikeType::Sqlite => size_of::<SqliteObj>(),
+                        VecLikeType::Sqlite => (&*(ptr as *const SqliteObj)).owned_bytes(),
                         VecLikeType::Thread => (&*(ptr as *const ThreadObj)).owned_bytes(),
                         VecLikeType::Mutex => (&*(ptr as *const MutexObj)).owned_bytes(),
                         VecLikeType::CondVar => (&*(ptr as *const CondVarObj)).owned_bytes(),
@@ -2216,6 +2218,7 @@ impl TaggedHeap {
                     VecLikeType::Terminal => "terminal",
                     VecLikeType::WindowConfiguration => "window-configuration",
                     VecLikeType::TsNode => "treesit-node",
+                    VecLikeType::TsCompiledQuery => "treesit-compiled-query",
                     VecLikeType::Subr => "subr",
                     VecLikeType::Xwidget => "xwidget",
                     VecLikeType::XwidgetView => "xwidget-view",
@@ -2229,6 +2232,7 @@ impl TaggedHeap {
                     VecLikeType::SubCharTable => "sub-char-table",
                     VecLikeType::Record => "record",
                     VecLikeType::Font => "font",
+                    VecLikeType::FontSpec => "font-spec",
                     VecLikeType::Macro => "macro",
                     VecLikeType::ByteCode => "bytecode",
                     VecLikeType::Timer => "timer",

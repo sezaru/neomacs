@@ -302,6 +302,8 @@ impl RenderApp {
                     scale_factor: pending_scale_factor,
                     chrome,
                     last_reported_outer_position: None,
+                    pending_outer_position_targets:
+                        super::frame_windows::PendingOuterPositionTargets::default(),
                     last_reported_fullscreen: None,
                     last_reported_frame_insets: None,
                     last_swapchain_background: None,
@@ -309,6 +311,8 @@ impl RenderApp {
                     move_gate: super::frame_windows::ProgrammaticMoveGate::host_default(),
                     #[cfg(target_os = "macos")]
                     macos_tool_bar: None,
+                    #[cfg(target_os = "macos")]
+                    placement_before_tool_bar: None,
                 });
         } else {
             // The window gets another surface with those of the other frames.

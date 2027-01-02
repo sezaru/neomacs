@@ -910,9 +910,11 @@ impl<'a> JsonParser<'a> {
     }
 
     /// Parse a JSON string value; the opening `"` has already been consumed.
+    /// GNU `json_parse_string` (`src/json.c`) always returns a multibyte
+    /// string, even for ASCII-only or empty strings.
     fn parse_string_value(&mut self) -> Result<Value, Flow> {
         let s = self.parse_string_body()?;
-        Ok(Value::string(s))
+        Ok(Value::multibyte_string(s))
     }
 
     /// Parse a JSON string body (the opening `"` has already been consumed)
@@ -1127,7 +1129,8 @@ impl<'a> JsonParser<'a> {
             }
         }
 
-        // Fractional part.
+        // Fractional part: GNU `src/json.c:1317-1335` reads the first
+        // fractional digit with `json_input_get`.
         if self.peek() == Some(b'.') {
             is_float = true;
             self.advance();
@@ -1141,12 +1144,17 @@ impl<'a> JsonParser<'a> {
             }
         }
 
-        // Exponent part.
+        // Exponent part: GNU `src/json.c:1336-1359` reads the optional sign
+        // and required first exponent digit with `json_input_get`.
         if let Some(b'e') | Some(b'E') = self.peek() {
             is_float = true;
             self.advance();
-            if let Some(b'+') | Some(b'-') = self.peek() {
-                self.advance();
+            let mut next = self.consume()?;
+            if matches!(next, b'+' | b'-') {
+                next = self.consume()?;
+            }
+            if !next.is_ascii_digit() {
+                return Err(self.signal_at_pos(JsonError::Parse));
             }
             self.consume_digit()?;
             while let Some(b) = self.peek() {
@@ -1267,7 +1275,7 @@ impl<'a> JsonParser<'a> {
             let (key, val) = self.parse_object_member(c)?;
 
             {
-                let key_val = Value::string(&key);
+                let key_val = Value::multibyte_string(&key);
                 // SAFETY: the entry dispatch selected inactive Tier-H, and
                 // the entire parser extent above has no callback or GC safe
                 // point that could change that selection.
@@ -1310,7 +1318,7 @@ impl<'a> JsonParser<'a> {
             let (key, val) = self.parse_object_member(c)?;
 
             {
-                let key_val = Value::string(&key);
+                let key_val = Value::multibyte_string(&key);
                 insert_json_hash_member_concurrent(ht, key_val, val);
             }
 

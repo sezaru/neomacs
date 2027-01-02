@@ -1933,11 +1933,10 @@ fn focus_before_native_creation_is_kept_for_the_new_window() {
         ),
         FocusWindowOutcome::Applied { transition: None }
     );
-    assert!(
-        mgr.pending_creates
-            .iter()
-            .any(|pending| pending.emacs_frame_id == 7 && pending.focus)
-    );
+    assert!(mgr.pending_creates.iter().any(|pending| {
+        pending.emacs_frame_id == 7
+            && pending.pending_focus == Some(DeferredWindowFocus::ActivateNative)
+    }));
     assert_eq!(
         mgr.focus(
             crate::thread_comm::WindowFocusTarget::TopLevel {
@@ -1953,7 +1952,7 @@ fn focus_before_native_creation_is_kept_for_the_new_window() {
 #[test]
 fn latest_focus_request_is_the_only_deferred_target() {
     let mut mgr = GuiFrameWindowManager::new();
-    mgr.pending_primary_focus = true;
+    mgr.pending_primary_focus = Some(DeferredWindowFocus::ActivateNative);
     for (id, title) in [(7, "first"), (9, "second")] {
         mgr.request_create(
             id,
@@ -1974,7 +1973,7 @@ fn latest_focus_request_is_the_only_deferred_target() {
         ),
         FocusWindowOutcome::Applied { transition: None }
     );
-    assert!(!mgr.pending_primary_focus);
+    assert_eq!(mgr.pending_primary_focus, None);
     assert_eq!(
         mgr.focus(
             crate::thread_comm::WindowFocusTarget::TopLevel {
@@ -1987,7 +1986,7 @@ fn latest_focus_request_is_the_only_deferred_target() {
     let deferred: Vec<u64> = mgr
         .pending_creates
         .iter()
-        .filter(|pending| pending.focus)
+        .filter(|pending| pending.pending_focus.is_some())
         .map(|pending| pending.emacs_frame_id)
         .collect();
     assert_eq!(deferred, vec![9], "the latest request must win");
@@ -2004,7 +2003,7 @@ fn latest_focus_request_is_the_only_deferred_target() {
     let unchanged: Vec<u64> = mgr
         .pending_creates
         .iter()
-        .filter(|pending| pending.focus)
+        .filter(|pending| pending.pending_focus.is_some())
         .map(|pending| pending.emacs_frame_id)
         .collect();
     assert_eq!(
@@ -2012,6 +2011,112 @@ fn latest_focus_request_is_the_only_deferred_target() {
         vec![9],
         "an unknown frame must not disturb a deferred request"
     );
+}
+
+#[test]
+fn key_window_only_clears_older_deferred_focus_and_preserves_activation_kind() {
+    use crate::thread_comm::{FrameRef, WindowFocusActivation, WindowFocusTarget};
+
+    let mut mgr = GuiFrameWindowManager::new();
+    mgr.set_primary_pending(test_window_state_with_focus(42, false));
+    mgr.adopt_primary_frame_id(42);
+    for (id, title) in [(7, "older"), (9, "replacement")] {
+        mgr.request_create(
+            id,
+            320,
+            240,
+            title.into(),
+            default_geometry_hints(),
+            false,
+            WindowVisibility::Visible,
+        );
+    }
+
+    // Frame 7 requested normal native activation first.
+    assert_eq!(
+        mgr.focus(
+            WindowFocusTarget::TopLevel {
+                frame: FrameRef::Frame(7),
+            },
+            WindowFocusActivation::ActivateNative,
+        ),
+        FocusWindowOutcome::Applied { transition: None }
+    );
+    assert_eq!(
+        mgr.pending_creates[0].pending_focus,
+        Some(DeferredWindowFocus::ActivateNative)
+    );
+
+    // A later `KeyWindowOnly` for the primary replacement must clear frame 7's
+    // stale deferred activation and preserve `KeyWindowOnly` for primary.
+    assert_eq!(
+        mgr.focus(
+            WindowFocusTarget::TopLevel {
+                frame: FrameRef::Frame(42),
+            },
+            WindowFocusActivation::KeyWindowOnly,
+        ),
+        FocusWindowOutcome::Applied { transition: None }
+    );
+    assert_eq!(
+        mgr.pending_primary_focus,
+        Some(DeferredWindowFocus::KeyWindowOnly)
+    );
+    assert_eq!(mgr.pending_creates[0].pending_focus, None);
+    assert_eq!(mgr.pending_creates[1].pending_focus, None);
+
+    // A later `KeyWindowOnly` for pending frame 9 supersedes primary and keeps
+    // `KeyWindowOnly` on frame 9's pending creation.
+    assert_eq!(
+        mgr.focus(
+            WindowFocusTarget::TopLevel {
+                frame: FrameRef::Frame(9),
+            },
+            WindowFocusActivation::KeyWindowOnly,
+        ),
+        FocusWindowOutcome::Applied { transition: None }
+    );
+    assert_eq!(mgr.pending_primary_focus, None);
+    assert_eq!(mgr.pending_creates[0].pending_focus, None);
+    assert_eq!(
+        mgr.pending_creates[1].pending_focus,
+        Some(DeferredWindowFocus::KeyWindowOnly)
+    );
+}
+
+#[test]
+fn request_create_retires_queued_destroy_for_same_frame() {
+    let mut mgr = GuiFrameWindowManager::new();
+    mgr.set_primary_pending(test_window_state_with_focus(0x1000, false));
+    mgr.adopt_primary_frame_id(0x1000);
+
+    // Queue a destroy for the primary frame (e.g. deferred behind restack), then
+    // queue a replacement creation in the same batch.
+    mgr.request_destroy(0x1000);
+    assert!(mgr.destroy_pending(0x1000));
+
+    let retired = mgr.request_create_with_background(
+        0x1000,
+        640,
+        480,
+        "recreated".into(),
+        default_geometry_hints(),
+        true,
+        WindowVisibility::Visible,
+        false,
+        None,
+    );
+    assert!(retired);
+    assert!(!mgr.destroy_pending(0x1000));
+    assert_eq!(mgr.pending_creates.len(), 1);
+    assert_eq!(mgr.pending_creates[0].emacs_frame_id, 0x1000);
+    assert!(mgr.pending_creates[0].override_redirect);
+    assert!(!mgr.pending_creates[0].decorated);
+
+    // Running `process_destroys` afterwards must not wipe the replacement.
+    let destroyed = mgr.process_destroys();
+    assert!(destroyed.is_empty());
+    assert_eq!(mgr.pending_creates.len(), 1);
 }
 
 /// The primary window is installed under `FrameKey::Pending` before
@@ -2053,7 +2158,10 @@ fn focus_of_the_pending_primary_window_is_retained_until_realization() {
         ),
         FocusWindowOutcome::Applied { transition: None }
     );
-    assert!(mgr.pending_primary_focus);
+    assert_eq!(
+        mgr.pending_primary_focus,
+        Some(DeferredWindowFocus::ActivateNative)
+    );
 
     // A newer request for a queued secondary frame supersedes it.
     mgr.request_create(
@@ -2074,7 +2182,7 @@ fn focus_of_the_pending_primary_window_is_retained_until_realization() {
         ),
         FocusWindowOutcome::Applied { transition: None }
     );
-    assert!(!mgr.pending_primary_focus);
+    assert_eq!(mgr.pending_primary_focus, None);
 }
 
 #[test]
@@ -2465,21 +2573,21 @@ fn a_position_for_a_pending_primary_window_is_kept_until_it_goes_active() {
 
     // `set-frame-position` in early-init reaches the primary frame before it
     // has a native window; both its id and the bootstrap id 0 route to it.
-    assert!(mgr.set_outer_position(42, 200, 300));
+    assert!(mgr.set_outer_position(42, neomacs_display_protocol::WindowPlacement::at(200, 300)));
     assert!(matches!(
         mgr.get(42).expect("primary").lifecycle,
         FrameLifecycle::Pending {
-            pending_position: Some((200, 300)),
+            pending_position: Some(PendingWindowPlacement::Unapplied(position)),
             ..
-        }
+        } if position == neomacs_display_protocol::WindowPlacement::at(200, 300)
     ));
-    assert!(mgr.set_outer_position(0, 10, 20));
+    assert!(mgr.set_outer_position(0, neomacs_display_protocol::WindowPlacement::at(10, 20)));
     assert!(matches!(
         mgr.get(42).expect("primary").lifecycle,
         FrameLifecycle::Pending {
-            pending_position: Some((10, 20)),
+            pending_position: Some(PendingWindowPlacement::Unapplied(position)),
             ..
-        }
+        } if position == neomacs_display_protocol::WindowPlacement::at(10, 20)
     ));
 }
 
@@ -2499,12 +2607,98 @@ fn a_position_for_a_window_still_being_created_is_kept_for_creation() {
 
     // `(set-frame-position (make-frame) 120 80)` arrives before the event
     // loop creates the native window.
-    assert!(mgr.set_outer_position(7, 120, 80));
-    assert_eq!(mgr.pending_creates[0].position, Some((120, 80)));
+    assert!(mgr.set_outer_position(7, neomacs_display_protocol::WindowPlacement::at(120, 80)));
+    assert_eq!(
+        mgr.pending_creates[0].position,
+        Some(neomacs_display_protocol::WindowPlacement::at(120, 80))
+    );
     assert!(
-        !mgr.set_outer_position(8, 1, 2),
+        !mgr.set_outer_position(8, neomacs_display_protocol::WindowPlacement::at(1, 2)),
         "an unknown frame reports the miss"
     );
+}
+
+#[test]
+fn a_far_edge_position_waits_for_the_active_window() {
+    let far = neomacs_display_protocol::WindowPlacement {
+        left: neomacs_display_protocol::WindowEdgeOffset::Far(-10),
+        top: neomacs_display_protocol::WindowEdgeOffset::Near(60),
+    };
+    let mut window = test_window_state_with_focus(7, false);
+    window.set_outer_position(far);
+    // The creation attributes hold only coordinates, so creating the window
+    // does not consume the offset.
+    assert_eq!(window.take_pending_position(), None);
+    assert_eq!(window.pending_position(), Some(far));
+
+    // Recording startup far-edge placement marks it AppliedAtStartup so
+    // activation can preserve a user drag while GPU startup was in flight.
+    window.mark_pending_position_applied_at_startup(
+        EmacsPosition::new(900, 60),
+        EmacsSize::new(317, 176),
+        Some(EmacsPosition::new(900, 60)),
+    );
+    assert!(matches!(
+        window.lifecycle,
+        FrameLifecycle::Pending {
+            pending_position: Some(PendingWindowPlacement::AppliedAtStartup(applied)),
+            ..
+        } if applied.placement == far
+            && applied.requested_emacs_position == EmacsPosition::new(900, 60)
+            && applied.placed_outer_size == EmacsSize::new(317, 176)
+            && applied.placed_emacs_position == Some(EmacsPosition::new(900, 60))
+    ));
+
+    // A partial-axis (`Keep`) Lisp move while still Pending merges onto the
+    // existing far-edge axis and marks the merged placement Unapplied.
+    let partial = neomacs_display_protocol::WindowPlacement {
+        left: neomacs_display_protocol::WindowEdgeOffset::Keep,
+        top: neomacs_display_protocol::WindowEdgeOffset::Near(80),
+    };
+    window.set_outer_position(partial);
+    assert!(matches!(
+        window.lifecycle,
+        FrameLifecycle::Pending {
+            pending_position: Some(PendingWindowPlacement::Unapplied(placement)),
+            ..
+        } if placement == neomacs_display_protocol::WindowPlacement {
+            left: neomacs_display_protocol::WindowEdgeOffset::Far(-10),
+            top: neomacs_display_protocol::WindowEdgeOffset::Near(80),
+        }
+    ));
+
+    // A full Lisp move while still Pending overrides both axes as Unapplied.
+    let updated = neomacs_display_protocol::WindowPlacement::at(120, 80);
+    window.set_outer_position(updated);
+    assert!(matches!(
+        window.lifecycle,
+        FrameLifecycle::Pending {
+            pending_position: Some(PendingWindowPlacement::Unapplied(placement)),
+            ..
+        } if placement == updated
+    ));
+}
+
+#[test]
+fn pending_outer_position_targets_retire_earlier_reports_without_dropping_newer_keep_targets() {
+    let mut pending = PendingOuterPositionTargets::default();
+    pending.push(EmacsPosition::new(100, 200));
+    pending.push(EmacsPosition::new(300, 400));
+    assert_eq!(pending.latest(), Some(EmacsPosition::new(300, 400)));
+
+    // Reporting the earlier target A retires A while keeping B as the active
+    // `Keep` target until B itself settles.
+    pending.observe_reported(EmacsPosition::new(100, 200));
+    assert_eq!(pending.latest(), Some(EmacsPosition::new(300, 400)));
+
+    // Reporting B retires B.
+    pending.observe_reported(EmacsPosition::new(300, 400));
+    assert_eq!(pending.latest(), None);
+
+    // An unrelated external/user move clears any stale in-flight target.
+    pending.push(EmacsPosition::new(500, 600));
+    pending.observe_reported(EmacsPosition::new(700, 800));
+    assert_eq!(pending.latest(), None);
 }
 
 #[test]
@@ -2577,7 +2771,7 @@ fn pending_window_stores_all_fields() {
         override_redirect: false,
         visibility: WindowVisibility::Visible,
         position: None,
-        focus: false,
+        pending_focus: None,
         input_focus: WindowInputFocus::RootFrame,
         appearance: neomacs_display_protocol::NativeWindowAppearance::System,
         transparent_titlebar: None,
@@ -2602,7 +2796,7 @@ fn pending_window_unicode_title() {
         override_redirect: false,
         visibility: WindowVisibility::Visible,
         position: None,
-        focus: false,
+        pending_focus: None,
         input_focus: WindowInputFocus::RootFrame,
         appearance: neomacs_display_protocol::NativeWindowAppearance::System,
         transparent_titlebar: None,
@@ -3390,7 +3584,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
     );
     // Idle external / user drag fires move-frame-functions.
     assert_eq!(
-        mac.action_for_moved_event_at((200, 120), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(200, 120), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
     assert_eq!(
@@ -3411,7 +3605,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((0, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert_eq!(
@@ -3425,7 +3619,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((0, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert!(mac.on_observed_fullscreen_at(
@@ -3434,7 +3628,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3446,7 +3640,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((0, 0), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 0), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert!(!mac.on_observed_fullscreen_at(
@@ -3455,7 +3649,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((0, 0), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 0), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert!(mac.on_observed_fullscreen_at(
@@ -3464,7 +3658,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3475,7 +3669,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert!(mac.on_observed_fullscreen_at(
@@ -3484,7 +3678,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3495,7 +3689,7 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3514,9 +3708,13 @@ fn programmatic_move_gate_suppresses_programmatic_macos_moves_and_preserves_user
         WindowFullscreenMode::None,
         t0,
     );
-    x11.on_programmatic_position_request_at((180, 0), Some((180, 31)), t0);
+    x11.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 0),
+        Some(EmacsPosition::new(180, 31)),
+        t0,
+    );
     assert_eq!(
-        x11.action_for_moved_event_at((180, 0), t0),
+        x11.action_for_moved_event_at(EmacsPosition::new(180, 0), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
     assert_eq!(
@@ -3534,67 +3732,98 @@ fn programmatic_move_gate_drops_stale_clamped_position_and_preserves_user_drags(
 
     // 1. Clamped macOS move (`set-frame-position nil 180 0` -> AppKit clamps
     //    to `(180, 31)` while queueing both `Moved(180, 0)` and `Moved(180, 31)`).
-    mac.on_programmatic_position_request_at((180, 0), Some((180, 31)), t0);
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 0),
+        Some(EmacsPosition::new(180, 31)),
+        t0,
+    );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 0), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 0), t0),
         MovedEventAction::DropStaleIntermediate
     );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     // Gate cleared after settled position -> subsequent user drag dispatches.
     assert_eq!(
-        mac.action_for_moved_event_at((300, 200), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(300, 200), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
     // 2. Unclamped programmatic move suppresses its own echo, then clears.
-    mac.on_programmatic_position_request_at((180, 140), Some((180, 140)), t0);
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 140),
+        Some(EmacsPosition::new(180, 140)),
+        t0,
+    );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
     // 3. Immediate external user drag to a different coordinate clears the gate
     //    and dispatches immediately without waiting for timeout.
-    mac.on_programmatic_position_request_at((180, 140), Some((180, 140)), t0);
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 140),
+        Some(EmacsPosition::new(180, 140)),
+        t0,
+    );
     assert_eq!(
-        mac.action_for_moved_event_at((420, 260), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(420, 260), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
     // 4. Stale pending position expires after the settle budget.
-    mac.on_programmatic_position_request_at((180, 0), Some((180, 31)), t0);
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 0),
+        Some(EmacsPosition::new(180, 31)),
+        t0,
+    );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 0), t0 + PROGRAMMATIC_MOVE_SETTLE_TIMEOUT),
+        mac.action_for_moved_event_at(
+            EmacsPosition::new(180, 0),
+            t0 + PROGRAMMATIC_MOVE_SETTLE_TIMEOUT,
+        ),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
     // 5. Back-to-back programmatic moves queued before AppKit drains events
     //    consume in FIFO order, including clamped moves and skipped no-ops.
-    mac.on_programmatic_position_request_at((120, 120), Some((120, 120)), t0); // skipped no-op
-    mac.on_programmatic_position_request_at((180, 140), Some((180, 140)), t0);
-    mac.on_programmatic_position_request_at((180, 0), Some((180, 31)), t0);
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(120, 120),
+        Some(EmacsPosition::new(120, 120)),
+        t0,
+    ); // skipped no-op
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 140),
+        Some(EmacsPosition::new(180, 140)),
+        t0,
+    );
+    mac.on_programmatic_position_request_at(
+        EmacsPosition::new(180, 0),
+        Some(EmacsPosition::new(180, 31)),
+        t0,
+    );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 0), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 0), t0),
         MovedEventAction::DropStaleIntermediate
     );
     assert_eq!(
-        mac.action_for_moved_event_at((180, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(180, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     // Queue is now empty -> subsequent user drag dispatches.
     assert_eq!(
-        mac.action_for_moved_event_at((500, 300), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(500, 300), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3603,21 +3832,25 @@ fn programmatic_move_gate_drops_stale_clamped_position_and_preserves_user_drags(
     //    AppKit `Moved` events arrive (no premature front eviction).
     for i in 0..24 {
         let x = 100 + i * 10;
-        mac.on_programmatic_position_request_at((x, 0), Some((x, 31)), t0);
+        mac.on_programmatic_position_request_at(
+            EmacsPosition::new(x, 0),
+            Some(EmacsPosition::new(x, 31)),
+            t0,
+        );
     }
     for i in 0..24 {
         let x = 100 + i * 10;
         assert_eq!(
-            mac.action_for_moved_event_at((x, 0), t0),
+            mac.action_for_moved_event_at(EmacsPosition::new(x, 0), t0),
             MovedEventAction::DropStaleIntermediate
         );
         assert_eq!(
-            mac.action_for_moved_event_at((x, 31), t0),
+            mac.action_for_moved_event_at(EmacsPosition::new(x, 31), t0),
             MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
         );
     }
     assert_eq!(
-        mac.action_for_moved_event_at((640, 360), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(640, 360), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 }
@@ -3642,7 +3875,7 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3659,7 +3892,7 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3671,12 +3904,12 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((0, 31), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 31), t0),
         MovedEventAction::Publish(WindowMoveNotify::PositionOnly)
     );
     let after_timeout = t0 + PROGRAMMATIC_FULLSCREEN_SETTLE_TIMEOUT;
     assert_eq!(
-        mac.action_for_moved_event_at((0, 31), after_timeout),
+        mac.action_for_moved_event_at(EmacsPosition::new(0, 31), after_timeout),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3693,7 +3926,7 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3715,7 +3948,7 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     ));
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 
@@ -3731,7 +3964,7 @@ fn programmatic_move_gate_clears_on_refused_interrupted_or_superseded_fullscreen
         t0,
     );
     assert_eq!(
-        mac.action_for_moved_event_at((240, 140), t0),
+        mac.action_for_moved_event_at(EmacsPosition::new(240, 140), t0),
         MovedEventAction::Publish(WindowMoveNotify::DispatchMoveFrame)
     );
 }
@@ -3794,11 +4027,14 @@ fn focus_child_frame_updates_input_focus_and_emits_intra_window_transition() {
         WindowInputFocus::ChildFrame(99)
     );
     assert_eq!(mgr.primary_window().unwrap().input_focus_frame_id(), 99);
-    assert!(mgr.pending_primary_focus);
+    assert_eq!(
+        mgr.pending_primary_focus,
+        Some(DeferredWindowFocus::ActivateNative)
+    );
 
     // Focusing back to the parent restores RootFrame and emits the reverse
     // intra-window transition. `LogicalOnly` must not set native activation.
-    mgr.pending_primary_focus = false;
+    mgr.pending_primary_focus = None;
     assert_eq!(
         mgr.focus(
             WindowFocusTarget::TopLevel {
@@ -3817,7 +4053,7 @@ fn focus_child_frame_updates_input_focus_and_emits_intra_window_transition() {
         mgr.primary_window().unwrap().input_focus,
         WindowInputFocus::RootFrame
     );
-    assert!(!mgr.pending_primary_focus);
+    assert_eq!(mgr.pending_primary_focus, None);
 }
 
 #[test]
@@ -3855,13 +4091,13 @@ fn remove_child_frame_reverts_focus_to_living_focusable_ancestor_or_root() {
             .set_input_focus(WindowInputFocus::ChildFrame(101))
             .is_some()
     );
-    let (removed, transition) = window.remove_child_frame(300);
+    let (removed, _, transition) = window.remove_child_frame(300);
     assert!(removed);
     assert_eq!(transition, None);
     assert_eq!(window.input_focus, WindowInputFocus::ChildFrame(101));
 
     // Removing grandchild reverts focus to its focusable parent child(100).
-    let (removed, transition) = window.remove_child_frame(101);
+    let (removed, _, transition) = window.remove_child_frame(101);
     assert!(removed);
     assert_eq!(
         transition,
@@ -3873,7 +4109,7 @@ fn remove_child_frame_reverts_focus_to_living_focusable_ancestor_or_root() {
     assert_eq!(window.input_focus, WindowInputFocus::ChildFrame(100));
 
     // Removing child(100) reverts focus to root(42).
-    let (removed, transition) = window.remove_child_frame(100);
+    let (removed, _, transition) = window.remove_child_frame(100);
     assert!(removed);
     assert_eq!(
         transition,
@@ -3891,7 +4127,7 @@ fn remove_child_frame_reverts_focus_to_living_focusable_ancestor_or_root() {
             .set_input_focus(WindowInputFocus::ChildFrame(201))
             .is_some()
     );
-    let (removed, transition) = window.remove_child_frame(201);
+    let (removed, _, transition) = window.remove_child_frame(201);
     assert!(removed);
     assert_eq!(
         transition,
@@ -4145,7 +4381,7 @@ fn apply_initial_preparation_seeds_pending_chrome_hints_position_and_background(
         override_redirect: false,
         window_identity: crate::window_identity::WindowIdentity::default(),
         title: Some("Startup Title".to_string()),
-        position: Some((120, 80)),
+        position: Some(neomacs_display_protocol::WindowPlacement::at(120, 80)),
         geometry_hints: Some(hints),
         appearance: neomacs_display_protocol::NativeWindowAppearance::Dark,
         transparent_titlebar: Some(false),
@@ -4167,7 +4403,10 @@ fn apply_initial_preparation_seeds_pending_chrome_hints_position_and_background(
     assert_eq!(window.chrome().transparent_titlebar, Some(false));
     assert_eq!(window.chrome().initial_background, Some(bg));
     assert_eq!(window.lifecycle.geometry_hints(), Some(hints));
-    assert_eq!(window.pending_position(), Some((120, 80)));
+    assert_eq!(
+        window.pending_position(),
+        Some(neomacs_display_protocol::WindowPlacement::at(120, 80))
+    );
     assert_eq!(window.take_pending_position(), Some((120, 80)));
     assert_eq!(window.take_pending_position(), None);
 }

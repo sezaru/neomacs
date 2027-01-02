@@ -146,7 +146,9 @@ impl MappedVeclikeScanSnapshot {
                     }
                     VecLikeType::Record
                     | VecLikeType::WindowConfiguration
-                    | VecLikeType::TsNode => {
+                    | VecLikeType::TsNode
+                    | VecLikeType::TsCompiledQuery
+                    | VecLikeType::FontSpec => {
                         // SAFETY: these stopped subtypes all use RecordObj's
                         // layout. A mapped backing remains immutable on promote.
                         let data = unsafe { &(*(header as *const RecordObj)).data };

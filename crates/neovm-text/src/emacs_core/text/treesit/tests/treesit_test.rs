@@ -39,7 +39,6 @@ fn parser_edit_positions_are_relative_to_the_parser_window() {
         EmacsByteRange::from_usize(13, 17),
         ParserPointTracking::LineAndColumn,
         [(1u64, window)].into_iter(),
-        None,
     );
     let relative = edit.for_window(&buffer, 1, window, EmacsBytePos::new(17));
 
@@ -67,7 +66,6 @@ fn byte_only_parser_edit_preparation_does_not_scan_for_line_columns() {
         EmacsByteRange::from_usize(11, 11),
         ParserPointTracking::BytesOnly,
         [(1u64, window)].into_iter(),
-        None,
     );
 
     assert!(
@@ -109,7 +107,6 @@ fn parser_input_edit_points_count_bytes_across_multiline_insert_and_replace() {
                 EmacsByteRange::from_usize(start, old_end),
                 tracking,
                 windows.into_iter(),
-                None,
             );
 
             buffer.delete_emacs_byte_range(EmacsByteRange::from_usize(start, old_end));

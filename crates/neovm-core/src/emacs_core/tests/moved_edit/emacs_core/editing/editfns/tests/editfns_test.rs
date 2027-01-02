@@ -129,7 +129,7 @@ fn combine_after_change_still_updates_treesit_linecol_cache() {
         .buffers
         .insert_into_buffer(current, "abcdef")
         .expect("insert test text");
-    neovm_eval::test_support::authority::track_linecol_from_for_test(&mut eval, current, 3, 4, 5);
+    neovm_eval::test_support::authority::set_linecol_cache_for_test(&mut eval, current, 3, 4, 5);
     eval.obarray_mut()
         .set_symbol_value("combine-after-change-calls", Value::T);
 

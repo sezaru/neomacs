@@ -84,21 +84,12 @@ pub struct LoadedLanguage {
     pub(crate) _library: Option<RetainedLibrary>,
 }
 
-/// A position with its line, counted from 1, and its column in bytes. The byte
-/// position counts from 1 at the start of the buffer, whatever the restriction.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[doc(hidden)]
 pub struct LineColCache {
     pub(crate) line: i64,
     pub(crate) col: i64,
     pub(crate) bytepos: i64,
-}
-
-/// The last position whose line and column are known in a buffer.
-struct BufferLineCol {
-    cache: LineColCache,
-    /// Edits keep the cache up to date and parsers get rows and columns.
-    tracks: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -785,8 +776,6 @@ struct PendingBufferEdit {
     /// while the old text is still present, is the same value without the
     /// incremental line/column bookkeeping.
     points: Vec<PendingEditPoints>,
-    /// Where the change starts, in a buffer that tracks lines and columns.
-    start_linecol: Option<LineColCache>,
 }
 
 struct PendingEditPoints {
@@ -815,7 +804,6 @@ impl PendingBufferEdit {
         byte_range: EmacsByteRange,
         point_tracking: ParserPointTracking,
         windows: impl Iterator<Item = (u64, EmacsByteRange)>,
-        start_linecol: Option<LineColCache>,
     ) -> Self {
         let points = if point_tracking == ParserPointTracking::LineAndColumn {
             windows
@@ -848,7 +836,6 @@ impl PendingBufferEdit {
                 .get()
                 .saturating_sub(byte_range.end().get()),
             points,
-            start_linecol,
         }
     }
 
@@ -951,7 +938,8 @@ pub struct TreeSitterManager {
     parsers: BTreeMap<u64, ParserEntry>,
     nodes: BTreeMap<u64, ParserNodes>,
     queries: BTreeMap<u64, QueryEntry>,
-    linecols: HashMap<BufferId, BufferLineCol>,
+    linecol_tracking_buffers: std::collections::HashSet<BufferId>,
+    linecol_caches: HashMap<BufferId, LineColCache>,
     pending_edits: HashMap<BufferId, PendingBufferEdit>,
 }
 
@@ -965,7 +953,8 @@ impl TreeSitterManager {
             parsers: BTreeMap::new(),
             nodes: BTreeMap::new(),
             queries: BTreeMap::new(),
-            linecols: HashMap::new(),
+            linecol_tracking_buffers: std::collections::HashSet::new(),
+            linecol_caches: HashMap::new(),
             pending_edits: HashMap::new(),
         }
     }
@@ -1098,7 +1087,7 @@ impl TreeSitterManager {
                 }
             }
         }
-        self.linecols.retain(|&id, _| buffer_live(id));
+        self.linecol_caches.retain(|&id, _| buffer_live(id));
         self.pending_edits.retain(|&id, _| buffer_live(id));
     }
 
@@ -1119,7 +1108,7 @@ impl TreeSitterManager {
             }
         }
         for id in killed {
-            self.linecols.remove(id);
+            self.linecol_caches.remove(id);
             self.pending_edits.remove(id);
         }
     }
@@ -1373,60 +1362,51 @@ impl TreeSitterManager {
     }
 
     #[doc(hidden)]
-    pub fn linecol_cache(&self, buffer_id: BufferId) -> LineColCache {
-        self.linecols
-            .get(&buffer_id)
-            .map_or(LineColCache::UNKNOWN, |linecol| linecol.cache)
+    pub fn is_tracking_linecol(&self, buffer_id: BufferId) -> bool {
+        self.linecol_tracking_buffers.contains(&buffer_id)
     }
 
+    #[doc(hidden)]
+    pub fn linecol_cache(&self, buffer_id: BufferId) -> LineColCache {
+        self.linecol_caches
+            .get(&buffer_id)
+            .copied()
+            .unwrap_or(LineColCache::EMPTY)
+    }
+
+    /// GNU `Ftreesit__linecol_cache_set` (`src/treesit.c:5206-5225`): sets only
+    /// `BUF_TS_LINECOL_POINT`, without enabling buffer-wide linecol tracking
+    /// (`BUF_TS_LINECOL_BEGV`).
     #[doc(hidden)]
     pub fn set_linecol_cache(&mut self, buffer_id: BufferId, cache: LineColCache) {
-        self.linecols
-            .entry(buffer_id)
-            .or_insert(BufferLineCol {
-                cache,
-                tracks: false,
-            })
-            .cache = cache;
+        self.linecol_caches.insert(buffer_id, cache);
     }
 
-    #[doc(hidden)]
-    pub fn tracks_linecol(&self, buffer_id: BufferId) -> bool {
-        self.linecols
-            .get(&buffer_id)
-            .is_some_and(|linecol| linecol.tracks)
-    }
-
+    /// GNU `treesit.c:2431-2438`: enables line-column tracking on `buffer_id`
+    /// (`BUF_TS_LINECOL_BEGV`/`POINT`/`ZV = TREESIT_BOB_LINECOL = {1, 1, 0}`
+    /// i.e. bytepos 1, line 1, col 0).
     #[doc(hidden)]
     pub fn enable_linecol_tracking(&mut self, buffer_id: BufferId) {
-        if !self.tracks_linecol(buffer_id) {
-            self.linecols.insert(
-                buffer_id,
-                BufferLineCol {
-                    cache: LineColCache::BUFFER_START,
-                    tracks: true,
-                },
-            );
+        if self.linecol_tracking_buffers.insert(buffer_id) {
+            self.linecol_caches.insert(buffer_id, LineColCache::BOB);
+        }
+        for parser in self.parsers.values_mut() {
+            if parser.orig_buffer_id == buffer_id && !parser.deleted {
+                parser.tracking_linecol = true;
+            }
         }
     }
 
-    /// Whether an edit has to move the line and column cache of the buffer.
-    fn edits_move_linecol(&self, buffer_id: BufferId) -> bool {
-        self.tracks_linecol(buffer_id)
-            && self.parsers.values().any(|parser| {
-                parser.root_buffer_id == buffer_id && !parser.deleted && !parser.detached
-            })
-    }
-
-    /// Forget a tracked position behind a change that was not announced.
     #[doc(hidden)]
     pub fn note_buffer_change(&mut self, buffer_id: BufferId, start_byte: EmacsBytePos) {
-        if !self.pending_edits.contains_key(&buffer_id)
-            && let Some(linecol) = self.linecols.get_mut(&buffer_id)
-            && linecol.tracks
-            && linecol.cache.bytepos > start_byte.get() as i64 + 1
+        if !self.linecol_tracking_buffers.contains(&buffer_id) {
+            return;
+        }
+        let start_byte_1based = start_byte.get() as i64 + 1;
+        if let Some(cache) = self.linecol_caches.get_mut(&buffer_id)
+            && cache.bytepos > start_byte_1based
         {
-            linecol.cache = LineColCache::BUFFER_START;
+            *cache = LineColCache::BOB;
         }
     }
 
@@ -1531,13 +1511,8 @@ impl TreeSitterManager {
         }
     }
 
-    /// Whether the edits of the buffer have to be announced.
     #[doc(hidden)]
-    pub fn records_edits(&self, buffer_id: BufferId) -> bool {
-        self.has_editable_tree(buffer_id) || self.edits_move_linecol(buffer_id)
-    }
-
-    fn has_editable_tree(&self, buffer_id: BufferId) -> bool {
+    pub fn has_editable_tree(&self, buffer_id: BufferId) -> bool {
         self.parsers.values().any(|parser| {
             !parser.deleted && parser.orig_buffer_id == buffer_id && parser.tree.is_some()
         })
@@ -1555,16 +1530,10 @@ impl TreeSitterManager {
         buffer: &Buffer,
         byte_range: EmacsByteRange,
     ) {
-        let start_linecol = self.edits_move_linecol(buffer_id).then(|| {
-            self.linecol_cache(buffer_id)
-                .moved_to(buffer, byte_range.start())
-        });
-        if start_linecol.is_none() && !self.has_editable_tree(buffer_id) {
+        if !self.has_editable_tree(buffer_id) {
             return;
         }
-        let point_tracking = if self.parsers.values().any(|parser| {
-            parser.tracking_linecol && parser.orig_buffer_id == buffer_id && !parser.deleted
-        }) {
+        let point_tracking = if self.linecol_tracking_buffers.contains(&buffer_id) {
             ParserPointTracking::LineAndColumn
         } else {
             // GNU passes its `(1, 0)` dummy TSPoint when this buffer did not opt
@@ -1575,13 +1544,7 @@ impl TreeSitterManager {
         let windows = self.parser_windows(buffer_id);
         self.pending_edits.insert(
             buffer_id,
-            PendingBufferEdit::for_buffer(
-                buffer,
-                byte_range,
-                point_tracking,
-                windows.into_iter(),
-                start_linecol,
-            ),
+            PendingBufferEdit::for_buffer(buffer, byte_range, point_tracking, windows.into_iter()),
         );
     }
 
@@ -1605,9 +1568,6 @@ impl TreeSitterManager {
             return;
         }
         let new_end_byte = edit.new_end_byte(buffer);
-        if let Some(start) = edit.start_linecol {
-            self.set_linecol_cache(buffer_id, start.moved_to(buffer, new_end_byte));
-        }
         for (&parser_id, parser) in &mut self.parsers {
             if parser.orig_buffer_id != buffer_id {
                 continue;
@@ -2017,12 +1977,37 @@ pub fn node_metadata(value: Value) -> Option<NodeMetadata> {
 
 #[doc(hidden)]
 pub fn make_query_value(id: u64, language_symbol: Value, source: Value) -> Value {
-    Value::make_record(vec![
+    Value::make_treesit_compiled_query(vec![
         Value::symbol(TREESIT_COMPILED_QUERY_TAG),
         Value::fixnum(id as i64),
         language_symbol,
         source,
     ])
+}
+
+/// Extract `(language, source)` from a compiled tree-sitter query for pdump
+/// serialization (`dump_treesit_compiled_query`, `src/pdumper.c:2244-2254`).
+#[doc(hidden)]
+pub fn query_language_and_source(value: Value) -> Option<(Value, Value)> {
+    let items = value.as_treesit_compiled_query_data()?;
+    Some((
+        items.get(QUERY_SLOT_LANGUAGE)?,
+        items.get(QUERY_SLOT_SOURCE)?,
+    ))
+}
+
+/// Populate `(language, source)` on a pdump-restored compiled query placeholder.
+#[doc(hidden)]
+pub fn set_query_language_and_source(value: Value, language: Value, source: Value) -> bool {
+    value.set_treesit_compiled_query_slot(QUERY_SLOT_LANGUAGE, language)
+        && value.set_treesit_compiled_query_slot(QUERY_SLOT_SOURCE, source)
+}
+
+/// Update the runtime `QueryEntry` id stored on a compiled tree-sitter query
+/// (used when lazily recompiling a query restored from a portable dump).
+#[doc(hidden)]
+pub fn set_query_id(value: Value, id: u64) -> bool {
+    value.set_treesit_compiled_query_slot(QUERY_SLOT_ID, Value::fixnum(id as i64))
 }
 
 #[doc(hidden)]
@@ -2039,7 +2024,9 @@ pub fn node_id(value: Value) -> Option<u64> {
 
 #[doc(hidden)]
 pub fn query_id(value: Value) -> Option<u64> {
-    record_id_with_tag(value, TREESIT_COMPILED_QUERY_TAG, QUERY_SLOT_ID)
+    let items = value.as_treesit_compiled_query_data()?;
+    let id = items.get(QUERY_SLOT_ID)?.as_fixnum()?;
+    (id >= 0).then_some(id as u64)
 }
 
 /// How GNU prints a parser or a compiled query, which are records here.
@@ -2070,7 +2057,7 @@ pub fn is_node(value: Value) -> bool {
 
 #[doc(hidden)]
 pub fn is_compiled_query(value: Value) -> bool {
-    record_tag_is(value, TREESIT_COMPILED_QUERY_TAG)
+    value.veclike_type() == Some(VecLikeType::TsCompiledQuery)
 }
 
 fn record_id_with_tag(value: Value, expected_tag: &str, id_slot: usize) -> Option<u64> {
@@ -2093,48 +2080,19 @@ fn record_tag_is(value: Value, expected_tag: &str) -> bool {
 
 #[doc(hidden)]
 impl LineColCache {
-    pub const UNKNOWN: Self = Self {
+    /// GNU `TREESIT_EMPTY_LINECOL` (`src/treesit.c:493`): `{ 0, 0, 0 }`.
+    pub const EMPTY: Self = Self {
         line: 0,
         col: 0,
         bytepos: 0,
     };
-    pub const BUFFER_START: Self = Self {
+
+    /// GNU `TREESIT_BOB_LINECOL` (`src/treesit.c:491`): `{ .bytepos = 1, .line = 1, .col = 0 }`.
+    pub const BOB: Self = Self {
         line: 1,
         col: 0,
         bytepos: 1,
     };
-
-    /// The line and column of TARGET, from the line ends between here and
-    /// there.
-    #[doc(hidden)]
-    pub fn moved_to(self, buffer: &Buffer, target: EmacsBytePos) -> Self {
-        let buffer_end = buffer.total_emacs_byte_len().get() as i64 + 1;
-        let known = if (1..=buffer_end).contains(&self.bytepos) {
-            self
-        } else {
-            Self::BUFFER_START
-        };
-        let from = EmacsBytePos::new((known.bytepos - 1) as usize);
-        let bytepos = target.get() as i64 + 1;
-        let crossed = if from <= target {
-            buffer.count_newlines_emacs_byte(from, target) as i64
-        } else {
-            -(buffer.count_newlines_emacs_byte(target, from) as i64)
-        };
-        let col = if crossed == 0 {
-            known.col + bytepos - known.bytepos
-        } else {
-            let line_start = buffer
-                .prev_newline_emacs_byte(target, EmacsBytePos::new(0))
-                .map_or(0, |newline| newline.get() + 1);
-            (target.get() - line_start) as i64
-        };
-        Self {
-            line: known.line + crossed,
-            col,
-            bytepos,
-        }
-    }
 
     #[doc(hidden)]
     pub fn line(&self) -> i64 {

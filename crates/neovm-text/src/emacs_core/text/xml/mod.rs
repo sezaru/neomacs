@@ -13,7 +13,6 @@ use neovm_value::error::{EvalResult, Flow, expect_args, expect_max_args, signal}
 use neovm_value::intern::intern;
 use neovm_value::value::ValueKind;
 use neovm_value::value::*;
-use std::borrow::Cow;
 
 mod html;
 
@@ -127,6 +126,89 @@ impl NamespaceScopes {
     }
 }
 
+/// Effective `xml:space` mode inherited along the open-element stack,
+/// matching libxml2 `parser.c` (`xmlParseAttribute` + `areBlanks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum XmlSpaceMode {
+    /// No ancestor (nor this element) specified `xml:space`.
+    Auto,
+    /// Explicit `xml:space="default"` in effect.
+    Default,
+    /// Explicit `xml:space="preserve"` in effect.
+    Preserve,
+}
+
+/// Open XML element frame tracking libxml2 `XML_PARSE_NOBLANKS` (`areBlanks`)
+/// child state and inherited `xml:space` mode.
+///
+/// Under libxml2 `XML_PARSE_NOBLANKS` (`src/xml.c:226-227` + libxml2
+/// `parser.c:areBlanks`), a whitespace-only character-data run inside an
+/// element is preserved if and only if:
+/// - `XmlSpaceMode::Preserve`: always preserved;
+/// - `XmlSpaceMode::Default`: preserved when the element's first or last
+///   child so far is an `XML_TEXT_NODE`, or the blank run is the sole content
+///   immediately before the end tag (`<a> </a>`);
+/// - `XmlSpaceMode::Auto`: preserved when any earlier `XML_TEXT_NODE`
+///   (distinct from element, comment, CDATA, or PI) has been seen in this
+///   element, or the blank run is the sole content immediately before the end
+///   tag (`<a> </a>`).
+struct XmlElementFrame {
+    tag: String,
+    attrs: Vec<Value>,
+    children: Vec<Value>,
+    space_mode: XmlSpaceMode,
+    first_child_is_text: Option<bool>,
+    last_child_is_text: bool,
+    has_text_node: bool,
+    has_any_child: bool,
+}
+
+impl XmlElementFrame {
+    fn new(tag: String, attrs: Vec<Value>, space_mode: XmlSpaceMode) -> Self {
+        Self {
+            tag,
+            attrs,
+            children: Vec::new(),
+            space_mode,
+            first_child_is_text: None,
+            last_child_is_text: false,
+            has_text_node: false,
+            has_any_child: false,
+        }
+    }
+
+    fn should_keep_blank(&self, at_end_tag: bool) -> bool {
+        match self.space_mode {
+            XmlSpaceMode::Preserve => true,
+            XmlSpaceMode::Default => {
+                self.first_child_is_text == Some(true)
+                    || self.last_child_is_text
+                    || (at_end_tag && !self.has_any_child)
+            }
+            XmlSpaceMode::Auto => self.has_text_node || (at_end_tag && !self.has_any_child),
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        self.children.push(Value::string(text));
+        self.first_child_is_text.get_or_insert(true);
+        self.last_child_is_text = true;
+        self.has_text_node = true;
+        self.has_any_child = true;
+    }
+
+    fn push_non_text_child(&mut self, value: Value) {
+        self.children.push(value);
+        self.first_child_is_text.get_or_insert(false);
+        self.last_child_is_text = false;
+        self.has_any_child = true;
+    }
+
+    fn into_node(self) -> Value {
+        make_element_node(&self.tag, self.attrs, self.children)
+    }
+}
+
 /// Character data accumulated since the last non-character-data event.
 ///
 /// libxml2 substitutes the predefined entities (`&amp;`, `&lt;`, `&gt;`,
@@ -149,8 +231,6 @@ struct PendingText {
     /// if the resolved character is a space: libxml2's `XML_PARSE_NOBLANKS`
     /// only drops text that was blank in the source.
     saw_reference: bool,
-    /// Whether some of the run is not a reference.
-    saw_text: bool,
 }
 
 impl PendingText {
@@ -158,122 +238,29 @@ impl PendingText {
         self.text.is_empty()
     }
 
-    /// Emit the accumulated run as one string child of the innermost element
-    /// unless it is ignorable whitespace (libxml2 `XML_PARSE_NOBLANKS`, which
-    /// GNU passes at `src/xml.c:226-227`).  Return whether the text is allowed
-    /// here: outside the root element only blanks are.
-    fn flush(&mut self, stack: &mut [OpenXmlElement], next: AfterText) -> bool {
+    /// Emit the accumulated run into the current element frame following
+    /// libxml2 `areBlanks()` semantics, or reject non-blank character data
+    /// appearing outside the root element (which is not well-formed XML and
+    /// makes libxml2 return `NULL`).
+    fn flush(&mut self, stack: &mut [XmlElementFrame], at_end_tag: bool) -> Option<()> {
         if self.is_empty() {
-            return true;
+            return Some(());
         }
         let text = std::mem::take(&mut self.text);
-        let saw_reference = std::mem::take(&mut self.saw_reference);
-        let saw_text = std::mem::take(&mut self.saw_text);
-        let blank = !saw_reference && is_xml_blank_text(&text);
-        let Some(element) = stack.last_mut() else {
-            return blank;
-        };
-        if blank && element.ignores_blanks(next) {
-            return true;
+        let saw_reference = std::mem::replace(&mut self.saw_reference, false);
+        let is_blank = !saw_reference && is_xml_blank_text(&text);
+        if let Some(frame) = stack.last_mut() {
+            if !is_blank || frame.should_keep_blank(at_end_tag) {
+                frame.push_text(text.as_str());
+            }
+            Some(())
+        } else if is_blank {
+            // Whitespace in the XML prolog/epilog is valid Misc and ignored.
+            Some(())
+        } else {
+            // Non-blank text outside the document element is malformed XML.
+            None
         }
-        if saw_text && element.space == XmlSpace::Undecided {
-            element.space = XmlSpace::Text;
-        }
-        element.push(Value::string(text.as_str()), true);
-        true
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AfterText {
-    EndTag,
-    /// An entity that stays a node of its own.
-    Entity,
-    OtherMarkup,
-}
-
-/// How libxml2 treats blanks in an element (its `ctxt->space`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum XmlSpace {
-    Undecided,
-    /// The element has text, so its blanks are text too.
-    Text,
-    /// `xml:space="default"`.
-    Default,
-    /// `xml:space="preserve"`.
-    Preserve,
-}
-
-struct OpenXmlElement {
-    tag: String,
-    attributes: Vec<Value>,
-    children: Vec<Value>,
-    starts_with_text: bool,
-    ends_with_text: bool,
-    space: XmlSpace,
-}
-
-impl OpenXmlElement {
-    fn push(&mut self, child: Value, is_text: bool) {
-        self.starts_with_text |= is_text && self.children.is_empty();
-        self.ends_with_text = is_text;
-        self.children.push(child);
-    }
-
-    /// libxml2's `areBlanks`.
-    fn ignores_blanks(&self, next: AfterText) -> bool {
-        !matches!(self.space, XmlSpace::Text | XmlSpace::Preserve)
-            && next != AfterText::Entity
-            && !(self.children.is_empty() && next == AfterText::EndTag)
-            && !self.starts_with_text
-            && !self.ends_with_text
-    }
-}
-
-/// The entities that a document may use although their text is not known here.
-#[derive(Default)]
-struct UnreadEntities {
-    declared: Vec<String>,
-    /// The document type names another file, which may declare any entity.
-    any: bool,
-}
-
-impl UnreadEntities {
-    fn from_doctype(doctype: &str, standalone: bool) -> Self {
-        let (name, subset) = doctype.split_once('[').unwrap_or((doctype, ""));
-        let external = name
-            .split_ascii_whitespace()
-            .nth(1)
-            .is_some_and(|word| word.starts_with("SYSTEM") || word.starts_with("PUBLIC"));
-        Self {
-            declared: subset
-                .split("<!ENTITY")
-                .skip(1)
-                .filter_map(|declaration| declaration.split_ascii_whitespace().next())
-                .map(str::to_string)
-                .collect(),
-            any: !standalone && (external || subset.contains('%')),
-        }
-    }
-
-    fn contains(&self, name: &str) -> bool {
-        self.any || self.declared.iter().any(|declared| declared == name)
-    }
-}
-
-/// The value of a parsed document, like GNU `parse_region' (src/xml.c): when
-/// more than one of NODES is not nil, a `(top ...)' list of them unless
-/// DISCARD_COMMENTS, else ROOT.
-fn document_value(nodes: Vec<Value>, root: Option<Value>, discard_comments: bool) -> Value {
-    let mut top = vec![Value::symbol("top"), Value::NIL];
-    if let Some((&last, before)) = nodes.split_last() {
-        top.extend(before.iter().filter(|node| !node.is_nil()));
-        top.push(last);
-    }
-    if discard_comments || top.len() < 4 {
-        root.unwrap_or(Value::NIL)
-    } else {
-        Value::list(top)
     }
 }
 
@@ -283,160 +270,151 @@ fn parse_xml_region(data: &[u8], discard_comments: bool) -> Option<Value> {
     use quick_xml::Reader;
     use quick_xml::events::Event;
 
-    let data = normalize_line_ends(data);
-    let mut reader = Reader::from_reader(data.as_ref());
+    let mut reader = Reader::from_reader(data);
     reader.config_mut().trim_text(false);
-    reader.config_mut().check_comments = true;
 
-    let mut stack: Vec<OpenXmlElement> = Vec::new();
-    let mut document: Vec<Value> = Vec::new();
-    let mut root: Option<Value> = None;
+    let mut stack: Vec<XmlElementFrame> = Vec::new();
+    let mut top_level: Vec<Value> = Vec::new();
+    let mut root_element_count: usize = 0;
+    let mut has_top_level_comments = false;
     let mut scopes = NamespaceScopes::default();
     let mut pending = PendingText::default();
-    let mut entities = UnreadEntities::default();
-    let mut standalone = false;
 
     loop {
-        let event = reader.read_event().ok()?;
-        let after_text = match event {
-            Event::Text(_) => None,
-            Event::GeneralRef(ref e) => {
-                // libxml2 substitutes the reference into the character data it
-                // is accumulating, so this belongs to the SAME text node as the
-                // characters around it.
-                let name = e.decode().ok()?;
-                match quick_xml::escape::unescape(&format!("&{name};")) {
-                    Ok(resolved) => {
-                        pending.text.push_str(resolved.as_ref());
-                        pending.saw_reference = true;
-                        None
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                pending.flush(&mut stack, false)?;
+                if stack.is_empty() {
+                    root_element_count += 1;
+                    if root_element_count > 1 {
+                        return None;
                     }
-                    Err(_) if entities.contains(&name) => Some(AfterText::Entity),
-                    Err(_) => return None,
-                }
-            }
-            Event::End(_) => Some(AfterText::EndTag),
-            _ => Some(AfterText::OtherMarkup),
-        };
-        if let Some(next) = after_text
-            && !pending.flush(&mut stack, next)
-        {
-            return None;
-        }
-        let node = match event {
-            Event::Start(ref e) | Event::Empty(ref e) => {
-                if stack.is_empty() && root.is_some() {
-                    return None;
                 }
                 // Push this element's namespace declarations before resolving
                 // its own qname, so a prefix declared and used on the same
                 // element (`<p:root xmlns:p=...>`) resolves correctly.
-                scopes.frames.push(collect_ns_declarations(e.attributes()));
+                scopes.frames.push(collect_ns_declarations(e.attributes())?);
                 let name = e.name();
                 let raw_tag = String::from_utf8_lossy(name.as_ref());
-                if raw_tag.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.'))
-                    || raw_tag.contains(['<', '&'])
-                {
-                    return None;
-                }
-                let inherited = match stack.last().map(|parent| parent.space) {
-                    None | Some(XmlSpace::Text) => XmlSpace::Undecided,
-                    Some(space) => space,
-                };
-                let element = OpenXmlElement {
-                    tag: scopes.resolve(raw_tag.as_ref()),
-                    attributes: parse_xml_attributes(e.attributes(), &scopes, &entities)?,
-                    children: Vec::new(),
-                    starts_with_text: false,
-                    ends_with_text: false,
-                    space: declared_space(e.attributes()).unwrap_or(inherited),
-                };
-                if matches!(event, Event::Start(_)) {
-                    stack.push(element);
-                    continue;
-                }
-                scopes.frames.pop();
-                make_element_node(&element.tag, element.attributes, element.children)
+                let tag = scopes.resolve(raw_tag.as_ref());
+                let inherited_space = stack
+                    .last()
+                    .map_or(XmlSpaceMode::Auto, |frame| frame.space_mode);
+                let (attrs, space_mode) =
+                    parse_xml_attributes(e.attributes(), &scopes, inherited_space)?;
+                stack.push(XmlElementFrame::new(tag, attrs, space_mode));
             }
-            Event::End(_) => {
+            Ok(Event::Empty(ref e)) => {
+                pending.flush(&mut stack, false)?;
+                if stack.is_empty() {
+                    root_element_count += 1;
+                    if root_element_count > 1 {
+                        return None;
+                    }
+                }
+                // Empty elements open and close immediately; their declarations
+                // only scope their own qname/attributes, so push/resolve/pop.
+                scopes.frames.push(collect_ns_declarations(e.attributes())?);
+                let name = e.name();
+                let raw_tag = String::from_utf8_lossy(name.as_ref());
+                let tag = scopes.resolve(raw_tag.as_ref());
+                let inherited_space = stack
+                    .last()
+                    .map_or(XmlSpaceMode::Auto, |frame| frame.space_mode);
+                let (attrs, _) = parse_xml_attributes(e.attributes(), &scopes, inherited_space)?;
                 scopes.frames.pop();
-                let element = stack.pop()?;
-                make_element_node(&element.tag, element.attributes, element.children)
+                let node = make_element_node(&tag, attrs, Vec::new());
+                if let Some(frame) = stack.last_mut() {
+                    frame.push_non_text_child(node);
+                } else {
+                    top_level.push(node);
+                }
             }
-            Event::Text(ref e) => {
+            Ok(Event::End(_)) => {
+                pending.flush(&mut stack, true)?;
+                scopes.frames.pop();
+                let frame = stack.pop()?;
+                let node = frame.into_node();
+                if let Some(parent) = stack.last_mut() {
+                    parent.push_non_text_child(node);
+                } else {
+                    top_level.push(node);
+                }
+            }
+            Ok(Event::Text(ref e)) => {
                 let decoded = e.decode().ok()?;
                 let text = quick_xml::escape::unescape(decoded.as_ref()).ok()?;
-                if text.contains("]]>") {
-                    return None;
-                }
                 pending.text.push_str(text.as_ref());
-                pending.saw_text |= !text.is_empty();
-                continue;
             }
-            Event::GeneralRef(_) if after_text.is_none() => continue,
-            // libxml2 keeps a CDATA section as its own XML_CDATA_SECTION_NODE,
-            // which GNU turns into its own string child (`src/xml.c:158-160`),
-            // so it does NOT join the text around it.
-            Event::CData(ref e) if !stack.is_empty() => {
-                Value::string(String::from_utf8_lossy(e.as_ref()).as_ref())
+            Ok(Event::GeneralRef(ref e)) => {
+                // libxml2 substitutes the reference into the character data it
+                // is accumulating, so this belongs to the SAME text node as the
+                // characters around it.
+                let name = e.decode().ok()?;
+                let reference = format!("&{name};");
+                let resolved = quick_xml::escape::unescape(&reference).ok()?;
+                pending.text.push_str(resolved.as_ref());
+                pending.saw_reference = true;
             }
-            Event::CData(_) => return None,
-            Event::Comment(ref e) => comment_value(String::from_utf8_lossy(e).as_ref()),
-            // GNU `make_dom' returns nil for a node of any other type.
-            Event::PI(_) | Event::GeneralRef(_) => Value::NIL,
-            Event::Eof => break,
-            Event::Decl(ref e) if stack.is_empty() && document.is_empty() => {
-                standalone = matches!(e.standalone(), Some(Ok(value)) if value.as_ref() == b"yes");
-                continue;
+            Ok(Event::CData(ref e)) => {
+                // libxml2 keeps a CDATA section as its own
+                // XML_CDATA_SECTION_NODE (distinct from XML_TEXT_NODE for
+                // `areBlanks()`), which GNU `make_dom` (`src/xml.c:158-161`)
+                // turns into its own string child (including `""` when empty).
+                pending.flush(&mut stack, false)?;
+                let frame = stack.last_mut()?;
+                let text = String::from_utf8_lossy(e.as_ref());
+                frame.push_non_text_child(Value::string(text.as_ref()));
             }
-            Event::DocType(ref e) if stack.is_empty() && root.is_none() => {
-                entities = UnreadEntities::from_doctype(&e.decode().ok()?, standalone);
-                continue;
-            }
-            Event::Decl(_) | Event::DocType(_) => return None,
-        };
-        match stack.last_mut() {
-            Some(parent) => parent.push(node, false),
-            None => {
-                if matches!(event, Event::End(_) | Event::Empty(_)) {
-                    root = Some(node);
+            Ok(Event::PI(_)) => {
+                // Processing instructions are non-text markup for `areBlanks()`
+                // and GNU `make_dom` (`src/xml.c:173-174`) maps `XML_PI_NODE`
+                // inside an element to `Qnil`.
+                pending.flush(&mut stack, false)?;
+                if let Some(frame) = stack.last_mut() {
+                    frame.push_non_text_child(Value::NIL);
                 }
-                document.push(node);
             }
+            Ok(Event::Comment(ref e)) => {
+                pending.flush(&mut stack, false)?;
+                if discard_comments && stack.is_empty() {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(e);
+                let node = Value::list(vec![
+                    Value::symbol("comment"),
+                    Value::NIL,
+                    Value::string(text.as_ref()),
+                ]);
+                if let Some(frame) = stack.last_mut() {
+                    frame.push_non_text_child(node);
+                } else {
+                    has_top_level_comments = true;
+                    top_level.push(node);
+                }
+            }
+            Ok(Event::Eof) => {
+                pending.flush(&mut stack, false)?;
+                break;
+            }
+            Err(_) => return None,
+            _ => continue,
         }
     }
 
-    if !stack.is_empty() {
+    if !stack.is_empty() || root_element_count != 1 {
         return None;
     }
-    let root = root?;
-    Some(document_value(document, Some(root), discard_comments))
-}
 
-/// XML passes every line end on as a newline.
-fn normalize_line_ends(data: &[u8]) -> Cow<'_, [u8]> {
-    if memchr::memchr(b'\r', data).is_none() {
-        return Cow::Borrowed(data);
-    }
-    let mut normalized = Vec::with_capacity(data.len());
-    for (index, &byte) in data.iter().enumerate() {
-        match byte {
-            b'\r' if data.get(index + 1) == Some(&b'\n') => {}
-            b'\r' => normalized.push(b'\n'),
-            _ => normalized.push(byte),
-        }
-    }
-    Cow::Owned(normalized)
-}
-
-fn declared_space(attributes: quick_xml::events::attributes::Attributes<'_>) -> Option<XmlSpace> {
-    let space = attributes
-        .flatten()
-        .find(|attribute| attribute.key.as_ref() == b"xml:space")?;
-    match space.value.as_ref() {
-        b"default" => Some(XmlSpace::Default),
-        b"preserve" => Some(XmlSpace::Preserve),
-        _ => None,
+    if has_top_level_comments && top_level.len() > 1 {
+        Some(Value::list(
+            std::iter::once(Value::symbol("top"))
+                .chain(std::iter::once(Value::NIL))
+                .chain(top_level)
+                .collect(),
+        ))
+    } else {
+        Some(top_level.remove(0))
     }
 }
 
@@ -444,10 +422,14 @@ fn declared_space(attributes: quick_xml::events::attributes::Attributes<'_>) -> 
 /// `xmlns:PREFIX="..."` contributes `PREFIX`, and a bare `xmlns="..."`
 /// contributes the empty string (a default namespace, which is recorded but
 /// never strips a prefix). Matches libxml2, which consumes these as namespace
-/// nodes rather than ordinary attributes.
-fn collect_ns_declarations(attrs: quick_xml::events::attributes::Attributes<'_>) -> Vec<String> {
+/// nodes rather than ordinary attributes. Returns `None` on malformed
+/// attribute syntax (e.g. unquoted values).
+fn collect_ns_declarations(
+    attrs: quick_xml::events::attributes::Attributes<'_>,
+) -> Option<Vec<String>> {
     let mut decls = Vec::new();
-    for attr in attrs.flatten() {
+    for attr in attrs {
+        let attr = attr.ok()?;
         let key = attr.key.as_ref();
         if key == b"xmlns" {
             decls.push(String::new());
@@ -455,44 +437,47 @@ fn collect_ns_declarations(attrs: quick_xml::events::attributes::Attributes<'_>)
             decls.push(String::from_utf8_lossy(prefix).into_owned());
         }
     }
-    decls
+    Some(decls)
 }
 
 /// Parse XML attributes into a list of dotted pairs. Namespace-declaration
 /// attributes (`xmlns`, `xmlns:*`) are dropped, and any remaining attribute
 /// name carrying a declared namespace prefix is resolved to its local name —
-/// reproducing the property list libxml2 hands to GNU's `make_dom`.  None when
-/// an attribute is not well-formed.
+/// reproducing the property list libxml2 hands to GNU's `make_dom`. Returns
+/// `None` on malformed attribute syntax (e.g. unquoted values).
 fn parse_xml_attributes(
     attrs: quick_xml::events::attributes::Attributes<'_>,
     scopes: &NamespaceScopes,
-    entities: &UnreadEntities,
-) -> Option<Vec<Value>> {
+    inherited_space: XmlSpaceMode,
+) -> Option<(Vec<Value>, XmlSpaceMode)> {
     let mut result = Vec::new();
+    let mut space_mode = inherited_space;
     for attr in attrs {
         let attr = attr.ok()?;
         let key = attr.key.as_ref();
-        if attr.value.contains(&b'<') {
-            return None;
-        }
         // Drop namespace declarations; they are not ordinary attributes.
         if key == b"xmlns" || key.starts_with(b"xmlns:") {
             continue;
         }
         let raw_key = String::from_utf8_lossy(key);
-        let key = scopes.resolve(raw_key.as_ref());
         let val = attr
-            .normalized_value_with(quick_xml::XmlVersion::Implicit1_0, 1, |name| {
-                quick_xml::escape::resolve_predefined_entity(name)
-                    .or_else(|| entities.contains(name).then_some(""))
-            })
-            .ok()?;
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map(|value| value.into_owned())
+            .unwrap_or_else(|_| String::from_utf8_lossy(&attr.value).into_owned());
+        if key == b"xml:space" {
+            match val.as_str() {
+                "preserve" => space_mode = XmlSpaceMode::Preserve,
+                "default" => space_mode = XmlSpaceMode::Default,
+                _ => {}
+            }
+        }
+        let resolved_key = scopes.resolve(raw_key.as_ref());
         result.push(Value::cons(
-            Value::from_sym_id(intern(&key)),
-            Value::string(val.as_ref()),
+            Value::from_sym_id(intern(&resolved_key)),
+            Value::string(&val),
         ));
     }
-    Some(result)
+    Some((result, space_mode))
 }
 
 fn is_xml_blank_text(text: &str) -> bool {
@@ -518,9 +503,17 @@ fn make_element_node(tag: &str, attrs: Vec<Value>, children: Vec<Value>) -> Valu
 
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 /// Parse region as HTML and return Elisp parse tree.
+///
+/// Like GNU `parse_region' (src/xml.c), comments outside the root element make
+/// the result a `(top ...)' list unless DISCARD-COMMENTS is non-nil.
 fn parse_html_region(data: &[u8], discard_comments: bool) -> Value {
     let (document, root) = html::parse_html(data);
-    document_value(document, root, discard_comments)
+    if discard_comments || document.len() < 2 {
+        return root.unwrap_or(Value::NIL);
+    }
+    let mut top = vec![Value::symbol("top"), Value::NIL];
+    top.extend(document);
+    Value::list(top)
 }
 
 /// Build `(comment nil TEXT)`.

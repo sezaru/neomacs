@@ -5,6 +5,7 @@
 
 use crate::emacs_core::window_cmds::expect_int;
 use crate::window::{FrameId, FrameManager};
+use neomacs_display_protocol::{WindowEdgeOffset, WindowPlacement};
 use neovm_value::error::{Flow, LispCondition, signal};
 use neovm_value::value::Value;
 
@@ -105,25 +106,46 @@ impl FramePositionSpec {
     }
 }
 
-/// The absolute display position a top-level window should move to, or
-/// `None` unless both edges are absolute.
+/// How an omitted axis (`None`) is encoded when placing a top-level native window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OmittedAxisPolicy {
+    /// New frame (`gui_figure_window_size`): an omitted axis defaults to `0`.
+    DefaultZero,
+    /// Existing frame (`gui_set_frame_parameters_1`): an omitted axis leaves
+    /// the native window's current coordinate untouched (`Keep`), avoiding any
+    /// race with in-flight far-edge placement or asynchronous `WindowMoved`
+    /// reports.
+    KeepCurrent,
+}
+
+/// What to ask of the native window of a top-level frame, or `None` when it
+/// should stay where it is.
 ///
-/// GNU's `gui_set_frame_parameters_1` (src/frame.c) also moves the window
-/// for a lone `left` or `top`, taking the other edge from `f->left_pos` /
-/// `f->top_pos`, which GNU keeps equal to the native position.  Neomacs does
-/// not read the native position back, so the stored edge can be stale (moved
-/// by the user or the window manager) or an unresolved far-edge offset;
-/// moving with it would put the window in the wrong place.  A far-edge or
-/// proportional edge needs the window's outer size and the workarea, which
-/// the evaluator does not have either.
-pub(crate) fn absolute_window_position(
+/// A proportional edge needs the workarea; it does not move the window yet.
+pub(crate) fn window_placement(
     left: Option<FramePositionSpec>,
     top: Option<FramePositionSpec>,
-) -> Option<(i32, i32)> {
-    match (left?.0, top?.0) {
-        (PositionKind::Absolute(x), PositionKind::Absolute(y)) => Some((x, y)),
-        _ => None,
+    omitted: OmittedAxisPolicy,
+) -> Option<WindowPlacement> {
+    if left.is_none() && top.is_none() {
+        return None;
     }
+    let default_axis = match omitted {
+        OmittedAxisPolicy::DefaultZero => WindowEdgeOffset::Near(0),
+        OmittedAxisPolicy::KeepCurrent => WindowEdgeOffset::Keep,
+    };
+    let edge = |spec: Option<FramePositionSpec>| match spec.map(|spec| spec.0) {
+        None => Some(default_axis),
+        Some(PositionKind::Absolute(offset)) => Some(WindowEdgeOffset::Near(offset)),
+        Some(PositionKind::FarEdge(offset)) => {
+            i32::try_from(offset).ok().map(WindowEdgeOffset::Far)
+        }
+        Some(PositionKind::Proportional(_)) => None,
+    };
+    Some(WindowPlacement {
+        left: edge(left)?,
+        top: edge(top)?,
+    })
 }
 
 /// Resolve only after size/font changes, then publish numeric parent-local
@@ -136,6 +158,10 @@ pub(crate) fn absolute_window_position(
 /// signature untouched.  GNU instead moves the native window inside the same
 /// call (`set_frame_offset_hook`, src/frame.c:5366-5369); Neomacs composites
 /// child frames itself, so the publish is the move.
+///
+/// The far-edge position of a top-level frame is an estimate from the monitor
+/// snapshot and the last reported window decorations.  The native window
+/// resolves the same offset itself ([`window_placement`]) and reports back.
 pub(crate) fn apply_frame_position(
     frames: &mut FrameManager,
     fid: FrameId,
@@ -155,33 +181,43 @@ pub(crate) fn apply_frame_position(
     // native dimensions (`FRAME_PIXEL_WIDTH/HEIGHT (p)`), excluding
     // client-drawn external bars.
     let parent_width = parent.map(crate::window::Frame::native_width_px);
+    let far_edge = |spec: &FramePositionSpec| matches!(spec.0, PositionKind::FarEdge(_));
+    let is_top_level_gui = parent.is_none() && frame.effective_window_system().is_some();
+    let display_end = if is_top_level_gui
+        && (left.as_ref().is_some_and(far_edge) || top.as_ref().is_some_and(far_edge))
+    {
+        crate::emacs_core::display::desktop::display_end(
+            &neovm_eval::emacs_core::builtins::neomacs_monitor_info_snapshot(),
+        )
+    } else {
+        None
+    };
+    let insets = frame.native_frame_insets;
     let own_width = if parent.is_some() {
         frame.native_width_px()
     } else {
-        frame.width
+        frame.width.saturating_add(insets.horizontal())
     };
-    let left = left.map(|spec| spec.resolve(parent_width, own_width));
+    let resolved_left = left.map(|spec| {
+        let extent = parent_width.or(display_end.filter(|_| far_edge(&spec)).map(|end| end.0));
+        spec.resolve(extent, own_width)
+    });
     let parent_height = parent.map(crate::window::Frame::native_height_px);
     let own_height = if parent.is_some() {
         frame.native_height_px()
     } else {
-        frame.height
+        frame.height.saturating_add(insets.vertical())
     };
-    let top = top.map(|spec| spec.resolve(parent_height, own_height));
+    let resolved_top = top.map(|spec| {
+        let extent = parent_height.or(display_end.filter(|_| far_edge(&spec)).map(|end| end.1));
+        spec.resolve(extent, own_height)
+    });
     let frame = frames
         .get_mut(fid)
         .expect("position target was just resolved");
-    let mut moved = false;
-    if let Some(left) = left {
-        moved |= frame.left_pos != left;
-        frame.left_pos = left;
-        frame.set_parameter(Value::symbol("left"), Value::fixnum(left));
-    }
-    if let Some(top) = top {
-        moved |= frame.top_pos != top;
-        frame.top_pos = top;
-        frame.set_parameter(Value::symbol("top"), Value::fixnum(top));
-    }
+    let moved = resolved_left.is_some_and(|left| frame.left_pos != left)
+        || resolved_top.is_some_and(|top| frame.top_pos != top);
+    frame.record_position(resolved_left, resolved_top);
     moved
 }
 

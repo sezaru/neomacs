@@ -937,9 +937,25 @@ impl TaggedHeap {
         self.alloc_record_like(VecLikeType::TsNode, items)
     }
 
+    /// Allocate an opaque compiled tree-sitter query (`PVEC_TS_COMPILED_QUERY`).
+    ///
+    /// The same record-arena storage retains its private Lisp slots, while
+    /// the immutable native header distinguishes it from Lisp-made records.
+    pub(crate) fn alloc_treesit_compiled_query(&mut self, items: Vec<TaggedValue>) -> TaggedValue {
+        self.add_memory_use_count(MemoryUseCountSlot::VectorCells, items.len() as u64);
+        self.alloc_record_like(VecLikeType::TsCompiledQuery, items)
+    }
+
+    /// Allocate an opaque `font-spec` pseudovector (`PVEC_FONT`, 13 slots).
+    pub(crate) fn alloc_font_spec(&mut self, items: Vec<TaggedValue>) -> TaggedValue {
+        self.add_memory_use_count(MemoryUseCountSlot::VectorCells, items.len() as u64);
+        self.alloc_record_like(VecLikeType::FontSpec, items)
+    }
+
     /// Shared `RecordObj` page allocator for records, window configurations,
-    /// and tree-sitter nodes. `add_memory_use_count` is the caller's job
-    /// (all currently count `VectorCells`).
+    /// tree-sitter nodes, compiled tree-sitter queries, and font-specs.
+    /// `add_memory_use_count` is the caller's job (all currently count
+    /// `VectorCells`).
     pub(super) fn alloc_record_like(
         &mut self,
         tag: VecLikeType,
@@ -947,7 +963,11 @@ impl TaggedHeap {
     ) -> TaggedValue {
         debug_assert!(matches!(
             tag,
-            VecLikeType::Record | VecLikeType::WindowConfiguration | VecLikeType::TsNode
+            VecLikeType::Record
+                | VecLikeType::WindowConfiguration
+                | VecLikeType::TsNode
+                | VecLikeType::TsCompiledQuery
+                | VecLikeType::FontSpec
         ));
         // SAFETY: the `ptr::write` immediately below initializes the slot header and payload.
         let ptr = unsafe { self.record_arena.alloc_slot() };
@@ -1157,20 +1177,39 @@ impl TaggedHeap {
         unsafe { TaggedValue::from_veclike_ptr(ptr as *const VecLikeHeader) }
     }
 
-    /// Allocate an SQLite database or statement object.
+    /// Allocate an SQLite database or statement object with GNU print metadata.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn alloc_sqlite(&mut self, is_statement: bool, id: i64) -> TaggedValue {
-        let obj = Box::new(SqliteObj {
-            header: VecLikeHeader::new(VecLikeType::Sqlite),
-            is_statement,
-            id,
-        });
+    pub(crate) fn alloc_sqlite_with_kind(
+        &mut self,
+        id: i64,
+        kind: crate::tagged::header::SqliteObjKind,
+    ) -> TaggedValue {
+        let obj = Box::new(SqliteObj::new(id, kind));
+        let owned_bytes = obj.owned_bytes();
         let ptr = Box::into_raw(obj);
         // SAFETY: newly boxed object has an initialized `VecLikeHeader` and has not been linked yet.
         unsafe { self.link_veclike(ptr as *mut VecLikeHeader) };
         self.current_mutator_gc_mut().allocated_count += 1;
-        self.note_allocation_bytes(size_of::<SqliteObj>());
+        self.note_allocation_bytes(owned_bytes);
         unsafe { TaggedValue::from_veclike_ptr(ptr as *const VecLikeHeader) }
+    }
+
+    /// Allocate an SQLite database or statement object with empty print metadata (for tests).
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn alloc_sqlite(&mut self, is_statement: bool, id: i64) -> TaggedValue {
+        let kind = if is_statement {
+            crate::tagged::header::SqliteObjKind::Statement {
+                db_ptr: 0,
+                stmt_ptr: 0,
+                name: Box::from(""),
+            }
+        } else {
+            crate::tagged::header::SqliteObjKind::Database {
+                db_ptr: 0,
+                name: Box::from(""),
+            }
+        };
+        self.alloc_sqlite_with_kind(id, kind)
     }
 
     /// Allocate a user-pointer object for dynamic module API.
@@ -1307,7 +1346,11 @@ impl TaggedHeap {
                 VecLikeType::ByteCode => {
                     Self::bytecode_payload_layout(&*(header as *const ByteCodeObj))
                 }
-                VecLikeType::Record | VecLikeType::WindowConfiguration | VecLikeType::TsNode => {
+                VecLikeType::Record
+                | VecLikeType::WindowConfiguration
+                | VecLikeType::TsNode
+                | VecLikeType::TsCompiledQuery
+                | VecLikeType::FontSpec => {
                     Self::value_vec_payload_layout(&(*(header as *const RecordObj)).data)
                 }
                 VecLikeType::Font => {
@@ -1343,6 +1386,15 @@ impl TaggedHeap {
                         payload.backing_bytes(),
                     )
                 }
+                VecLikeType::Sqlite => {
+                    let bytes = (*(header as *const SqliteObj)).name_storage_bytes();
+                    PayloadLayout {
+                        logical_bytes: bytes,
+                        capacity_bytes: bytes,
+                        owned: bytes != 0,
+                        mapped: false,
+                    }
+                }
                 VecLikeType::Bignum
                 | VecLikeType::Marker
                 | VecLikeType::Overlay
@@ -1360,7 +1412,6 @@ impl TaggedHeap {
                 | VecLikeType::Xwidget
                 | VecLikeType::XwidgetView
                 | VecLikeType::ModuleFunction
-                | VecLikeType::Sqlite
                 | VecLikeType::Timer
                 | VecLikeType::SurfaceHandle
                 | VecLikeType::VideoHandle => PayloadLayout::default(),

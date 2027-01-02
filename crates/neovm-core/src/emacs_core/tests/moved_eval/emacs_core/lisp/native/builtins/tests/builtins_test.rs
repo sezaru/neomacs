@@ -11738,6 +11738,7 @@ fn treesit_query_compile_preserves_nil_language_for_lazy_query() {
 #[test]
 fn treesit_query_expand_and_pattern_expand_follow_gnu_sexp_forms() {
     crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
     let query = Value::list(vec![
         Value::list(vec![Value::symbol("identifier")]),
         Value::symbol("@id"),
@@ -11771,7 +11772,11 @@ fn treesit_query_expand_and_pattern_expand_follow_gnu_sexp_forms() {
         Value::string("#eq?")
     );
     assert_eq!(
-        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[query]).unwrap(),
+        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand_in_state(
+            &mut eval,
+            &[query],
+        )
+        .unwrap(),
         Value::string("(identifier) @id . \"return\" @ret #eq? @lhs @rhs")
     );
 }
@@ -11843,11 +11848,15 @@ fn treesit_query_expand_preserves_nil_as_the_anonymous_node_marker() {
     // expand to its prin1 form `nil`, not the empty-list `()` — `(())` is a
     // node pattern with no type name and matches nothing.
     crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
     assert_eq!(
-        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[Value::list(vec![
-            Value::list(vec![Value::NIL]),
-            Value::symbol("@f"),
-        ],)])
+        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand_in_state(
+            &mut eval,
+            &[Value::list(vec![
+                Value::list(vec![Value::NIL]),
+                Value::symbol("@f"),
+            ])],
+        )
         .unwrap(),
         Value::string("(nil) @f"),
     );
@@ -11937,13 +11946,14 @@ fn treesit_query_compile_and_capture_accept_sexp_queries() {
     )
     .unwrap();
 
-    assert_eq!(
-        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[query]).unwrap(),
-        Value::string("(object) @obj")
-    );
+    // GNU `treesit-query-expand` delegates to `mapconcat #'treesit-pattern-expand`,
+    // so passing an opaque compiled query signals `(wrong-type-argument sequencep ...)`.
     assert!(
-        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand(&[compiled]).is_err(),
-        "a compiled query is no sequence of patterns"
+        crate::emacs_core::builtins::treesit::builtin_treesit_query_expand_in_state(
+            &mut eval,
+            &[compiled],
+        )
+        .is_err()
     );
 
     let parser = crate::emacs_core::builtins::builtin_treesit_parser_create(
@@ -11966,6 +11976,102 @@ fn treesit_query_compile_and_capture_accept_sexp_queries() {
     let items = neovm_value::value::list_to_vec(&captures).unwrap();
     assert!(!items.is_empty());
     assert_eq!(items[0].cons_car(), Value::symbol("obj"));
+}
+
+#[test]
+fn treesit_compiled_query_round_trips_through_pdump_and_clone_evaluator() {
+    crate::test_utils::init_test_tracing();
+    let mut eval = crate::test_utils::new_context();
+    install_test_treesit_json_language(&mut eval);
+
+    let compiled = crate::emacs_core::builtins::builtin_treesit_query_compile(
+        &mut eval,
+        &[
+            Value::symbol("json"),
+            Value::string("(object) @obj"),
+            Value::T,
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_query_eagerly_compiled_p(
+            &mut eval,
+            &[compiled],
+        )
+        .unwrap(),
+        Value::T
+    );
+    eval.obarray_mut()
+        .set_symbol_value("neovm-test-pdump-compiled-query", compiled);
+
+    // 1. Live evaluator clone (`clone_evaluator` / `snapshot_evaluator`) preserves
+    //    the compiled query as an opaque `TsCompiledQuery` and clears the compiled
+    //    handle for lazy recompilation on first use (GNU `dump_treesit_compiled_query`).
+    let cloned = crate::emacs_core::pdump::clone_evaluator(&mut eval)
+        .expect("clone_evaluator should serialize TsCompiledQuery without panicking");
+    drop(eval);
+
+    let mut cloned = cloned.resume().expect("resume cloned evaluator");
+    install_test_treesit_json_language(&mut cloned);
+    let restored = cloned
+        .eval_str("neovm-test-pdump-compiled-query")
+        .expect("restored global compiled query");
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_compiled_query_p(&[restored]).unwrap(),
+        Value::T
+    );
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_query_language(&[restored]).unwrap(),
+        Value::symbol("json")
+    );
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_query_source(&[restored]).unwrap(),
+        Value::string("(object) @obj")
+    );
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_query_eagerly_compiled_p(
+            &mut cloned,
+            &[restored],
+        )
+        .unwrap(),
+        Value::NIL
+    );
+
+    // 2. Restored query lazily recompiles and captures nodes in the cloned runtime.
+    let buffer = create_unique_test_buffer(&mut cloned, "*treesit-pdump-json*");
+    let _ = cloned
+        .edit
+        .buffers
+        .switch_current(buffer.as_buffer_id().unwrap());
+    builtin_insert(&mut cloned, &[Value::string("{\"a\": 1}")]).unwrap();
+    let parser = crate::emacs_core::builtins::builtin_treesit_parser_create(
+        &mut cloned,
+        &[Value::symbol("json"), Value::NIL, Value::T, Value::NIL],
+    )
+    .unwrap();
+    let captures = crate::emacs_core::builtins::builtin_treesit_query_capture(
+        &mut cloned,
+        &[
+            parser,
+            restored,
+            Value::NIL,
+            Value::NIL,
+            Value::NIL,
+            Value::NIL,
+        ],
+    )
+    .unwrap();
+    let items = neovm_value::value::list_to_vec(&captures).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].cons_car(), Value::symbol("obj"));
+    assert_eq!(
+        crate::emacs_core::builtins::builtin_treesit_query_eagerly_compiled_p(
+            &mut cloned,
+            &[restored],
+        )
+        .unwrap(),
+        Value::T
+    );
 }
 
 #[test]
@@ -12044,6 +12150,8 @@ fn treesit_parse_string_and_linecol_cache_are_runtime_backed() {
             .unwrap();
     assert_eq!(linecol.cons_car(), Value::fixnum(2));
     assert_eq!(linecol.cons_cdr(), Value::fixnum(0));
+    // GNU `Ftreesit__linecol_cache_set` sets only `BUF_TS_LINECOL_POINT`,
+    // leaving `treesit-tracking-line-column-p` (`BUF_TS_LINECOL_BEGV`) nil.
     assert_eq!(
         crate::emacs_core::builtins::builtin_treesit_tracking_line_column_p(&mut eval, &[],)
             .unwrap(),
@@ -12111,7 +12219,7 @@ fn treesit_parser_create_enables_linecol_tracking_for_configured_languages() {
 }
 
 #[test]
-fn treesit_linecol_cache_stays_put_in_a_buffer_that_does_not_track() {
+fn treesit_linecol_cache_invalidates_when_edit_moves_before_cached_point() {
     crate::test_utils::init_test_tracing();
     let mut eval = crate::test_utils::new_context();
     let buffer = create_unique_test_buffer(&mut eval, "*treesit-linecol-edit*");
@@ -12121,11 +12229,13 @@ fn treesit_linecol_cache_stays_put_in_a_buffer_that_does_not_track() {
         .switch_current(buffer.as_buffer_id().unwrap());
     builtin_insert(&mut eval, &[Value::string("a\nbc")]).unwrap();
 
-    crate::emacs_core::builtins::builtin_treesit_linecol_cache_set(
+    neovm_eval::test_support::authority::set_linecol_cache_for_test(
         &mut eval,
-        &[Value::fixnum(2), Value::fixnum(1), Value::fixnum(4)],
-    )
-    .unwrap();
+        buffer.as_buffer_id().unwrap(),
+        2,
+        2,
+        3,
+    );
     builtin_goto_char_1(&mut eval, Value::fixnum(1)).unwrap();
     builtin_insert(&mut eval, &[Value::string("z")]).unwrap();
 
@@ -12133,7 +12243,7 @@ fn treesit_linecol_cache_stays_put_in_a_buffer_that_does_not_track() {
     assert_eq!(
         crate::emacs_core::builtins::builtin_plist_get(&[cache, Value::keyword(":bytepos")],)
             .unwrap(),
-        Value::fixnum(4)
+        Value::fixnum(1)
     );
 }
 

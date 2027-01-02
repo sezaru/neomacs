@@ -189,6 +189,8 @@ fn object_span_row(
         // Category C: no HeapImage representation.
         DumpHeapObject::HashTable(_)
         | DumpHeapObject::Obarray { .. }
+        | DumpHeapObject::TsCompiledQuery { .. }
+        | DumpHeapObject::FontSpec(_)
         | DumpHeapObject::Subr { .. }
         | DumpHeapObject::Buffer(_)
         | DumpHeapObject::Window(_)
@@ -514,6 +516,8 @@ fn span_record_from_heap(heap: &DumpTaggedHeap, index: usize) -> LoadedObjectSpa
                 | DumpHeapObject::CharTable { .. }
                 | DumpHeapObject::SubCharTable { .. }
                 | DumpHeapObject::Record(_)
+                | DumpHeapObject::TsCompiledQuery { .. }
+                | DumpHeapObject::FontSpec(_)
                 | DumpHeapObject::Free,
             )
             | None => None,
@@ -531,6 +535,8 @@ fn span_record_from_heap(heap: &DumpTaggedHeap, index: usize) -> LoadedObjectSpa
             DumpHeapObject::HashTable(_)
             | DumpHeapObject::Obarray { .. }
             | DumpHeapObject::BoolVector { .. }
+            | DumpHeapObject::TsCompiledQuery { .. }
+            | DumpHeapObject::FontSpec(_)
             | DumpHeapObject::ByteCode(_)
             | DumpHeapObject::Subr { .. }
             | DumpHeapObject::Buffer(_)

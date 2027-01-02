@@ -3298,10 +3298,7 @@ fn apply_window_moved_input_event_in_keyboard_runtime(
     let left = i64::from(x);
     let top = i64::from(y);
     let changed = frame.left_pos != left || frame.top_pos != top;
-    frame.left_pos = left;
-    frame.top_pos = top;
-    frame.set_parameter(Value::symbol("left"), Value::fixnum(left));
-    frame.set_parameter(Value::symbol("top"), Value::fixnum(top));
+    frame.record_position(Some(left), Some(top));
     changed.then_some(fid)
 }
 
@@ -3318,7 +3315,7 @@ fn apply_window_frame_insets_input_event_in_keyboard_runtime(
     let Some(frame) = fid.and_then(|fid| frames.get_mut(fid)) else {
         return;
     };
-    frame.native_frame_insets = insets;
+    let _ = frame.apply_host_native_frame_insets(insets);
 }
 
 fn apply_window_fullscreen_input_event_in_keyboard_runtime(

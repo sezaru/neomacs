@@ -1322,6 +1322,35 @@ impl FrameDisplayIdentity {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cocoa(display: impl Into<String>) -> Self {
+        Self::Graphical(
+            GraphicalDisplayIdentity::named(
+                neomacs_display_protocol::GraphicalBackend::Cocoa,
+                display,
+            )
+            .expect("valid Cocoa display name"),
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn x11(display: impl Into<String>) -> Self {
+        Self::Graphical(
+            GraphicalDisplayIdentity::named(
+                neomacs_display_protocol::GraphicalBackend::X11,
+                display,
+            )
+            .expect("valid X11 display name"),
+        )
+    }
+
+    pub fn backend(&self) -> Option<neomacs_display_protocol::GraphicalBackend> {
+        match self {
+            Self::None => None,
+            Self::Graphical(identity) => Some(identity.backend()),
+        }
+    }
+
     pub fn native_display(&self) -> Option<&str> {
         match self {
             Self::None => None,
@@ -4864,6 +4893,36 @@ impl IntoIterator for FrameParamAlist {
     }
 }
 
+/// Host-side reparenting progress for a GUI frame whose `parent-frame`
+/// parameter changed.
+///
+/// Lisp commits `Frame::parent_frame` before invoking host effects. Tracking
+/// the host-side state separately ensures that if teardown, re-realization, or
+/// post-realize window synchronization fails or is interrupted across a parked
+/// worker hop, a retry resumes from the exact last completed host step rather
+/// than stranding the frame without a window or repeating completed steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuiFrameHostParentState {
+    /// Host representation and post-transition properties match
+    /// [`Frame::parent_frame`].
+    #[default]
+    Synced,
+    /// Lisp `Frame::parent_frame` changed, and the previous host representation
+    /// (native window when `previous_parent` is `None`, child overlay when
+    /// `Some`) has not yet been torn down.
+    NeedsTeardown { previous_parent: Option<FrameId> },
+    /// The previous host representation has been torn down; installing the new
+    /// representation (`Realize` for top-level or `ShowChild` for visible
+    /// child) is still pending.
+    Detached { previous_parent: Option<FrameId> },
+    /// Top-level `Realize` succeeded; `Position`, alpha, NS chrome, and
+    /// focus-redirect synchronization still need to complete.
+    NeedsTopLevelSync { previous_parent: Option<FrameId> },
+    /// Native window or child overlay is in place; `sync_gui_frame_focus_redirects`
+    /// still needs to complete.
+    NeedsFocusRedirectSync { previous_parent: Option<FrameId> },
+}
+
 /// A frame (top-level window/screen).
 pub struct Frame {
     /// GNU `f->change_stamp`: the epoch bumped each time the window change
@@ -4912,6 +4971,11 @@ pub struct Frame {
     pub focus_frame: Value,
     /// GNU `struct frame.parent_frame`: parent frame for child frames, or nil.
     pub parent_frame: Value,
+    /// Host-side reparenting progress relative to [`Self::parent_frame`].
+    pub host_parent_state: GuiFrameHostParentState,
+    /// Monotonic generation bumped on every `parent-frame` change so an older
+    /// parked worker hop cannot overwrite a newer completed transition.
+    pub host_parent_epoch: u64,
     /// Terminal owner id for GNU `frame-terminal` / terminal lifecycle.
     /// Private so that every change goes through
     /// [`FrameManager::move_frame_to_terminal`], which keeps the input
@@ -10358,6 +10422,8 @@ impl Frame {
             icon_name: Value::NIL,
             focus_frame: Value::NIL,
             parent_frame: Value::NIL,
+            host_parent_state: GuiFrameHostParentState::Synced,
+            host_parent_epoch: 0,
             terminal_id,
             initial: false,
             // Logical/TTY creation is complete here (GNU frame.c:1472).
@@ -10464,6 +10530,79 @@ impl Frame {
         }
     }
 
+    /// Whether this frame currently owns a live top-level native OS window.
+    ///
+    /// Child frames (`parent_frame` non-nil) and frames whose native window is
+    /// being torn down or detached do not own a native OS window. Once a
+    /// replacement top-level window is realized (`NeedsTopLevelSync`,
+    /// `NeedsFocusRedirectSync`, or `Synced`), host inset updates belong to
+    /// that live window.
+    pub fn owns_live_native_window(&self) -> bool {
+        self.effective_window_system().is_some()
+            && self.parent_frame.as_frame_id().is_none()
+            && matches!(
+                self.host_parent_state,
+                GuiFrameHostParentState::Synced
+                    | GuiFrameHostParentState::NeedsTopLevelSync { .. }
+                    | GuiFrameHostParentState::NeedsFocusRedirectSync { .. }
+            )
+    }
+
+    /// Native OS window insets effective for geometry queries on this frame.
+    ///
+    /// Child frames are drawn inside their root frame's window and never own
+    /// native OS window decorations of their own.
+    pub fn effective_native_frame_insets(&self) -> neovm_value::display_vocab::NativeFrameInsets {
+        if self.parent_frame.as_frame_id().is_some() {
+            neovm_value::display_vocab::NativeFrameInsets::ZERO
+        } else {
+            self.native_frame_insets
+        }
+    }
+
+    /// Apply a host-published `WindowFrameInsetsChanged` update only while
+    /// this frame owns a live top-level native OS window. Late events queued
+    /// from a destroyed window after reparenting to a child frame are ignored.
+    pub fn apply_host_native_frame_insets(
+        &mut self,
+        insets: neovm_value::display_vocab::NativeFrameInsets,
+    ) -> bool {
+        if self.owns_live_native_window() {
+            self.native_frame_insets = insets;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drop stored native window insets when this frame's native window is
+    /// destroyed.
+    pub fn clear_native_window_insets(&mut self) {
+        self.native_frame_insets = neovm_value::display_vocab::NativeFrameInsets::ZERO;
+    }
+
+    /// Complete a `NeedsTeardown` host hop if `epoch` still owns this frame's
+    /// `parent-frame` transition.
+    ///
+    /// Clears stored native-window insets only when `previous_parent.is_none()`
+    /// (a native window was destroyed) AND `self.host_parent_epoch == epoch`,
+    /// so a superseded parked `Destroy` cannot overwrite fresh insets reported
+    /// by a replacement top-level window.
+    pub fn finish_host_parent_teardown(
+        &mut self,
+        epoch: u64,
+        previous_parent: Option<FrameId>,
+    ) -> bool {
+        if self.effective_window_system().is_none() || self.host_parent_epoch != epoch {
+            return false;
+        }
+        if previous_parent.is_none() {
+            self.clear_native_window_insets();
+        }
+        self.host_parent_state = GuiFrameHostParentState::Detached { previous_parent };
+        true
+    }
+
     pub fn parameter_key(&self, key: FrameParamKey) -> Option<Value> {
         self.parameters.get(&key.symbol()).copied()
     }
@@ -10515,6 +10654,31 @@ impl Frame {
 
     pub fn set_initial_default_parameter(&mut self, key: Value, value: Value) -> Option<Value> {
         self.parameters.insert_initial_default(key, value)
+    }
+
+    /// Record where the frame is, in `left_pos`, `top_pos` and the `left` and
+    /// `top` parameters.  `None` leaves that coordinate alone.
+    ///
+    /// GNU `gui_report_frame_params` (`src/frame.c`) reports a position off
+    /// the left or top edge as `(+ N)`, because a bare negative number means
+    /// an offset from the opposite edge when it is given back.
+    pub fn record_position(&mut self, left: Option<i64>, top: Option<i64>) {
+        let graphical = self.effective_window_system().is_some();
+        let parameter = |position: i64| {
+            if graphical && position < 0 {
+                Value::list(vec![Value::symbol("+"), Value::fixnum(position)])
+            } else {
+                Value::fixnum(position)
+            }
+        };
+        if let Some(left) = left {
+            self.left_pos = left;
+            self.set_parameter(Value::symbol("left"), parameter(left));
+        }
+        if let Some(top) = top {
+            self.top_pos = top;
+            self.set_parameter(Value::symbol("top"), parameter(top));
+        }
     }
 
     pub fn set_parameter(&mut self, key: Value, value: Value) -> Option<Value> {
@@ -10993,10 +11157,11 @@ impl FrameManager {
             surface_offset_y = surface_offset_y
                 .saturating_add(frame.top_pos)
                 .saturating_add(i64::from(parent_insets.top));
+            let parent_native_insets = parent.effective_native_frame_insets();
             ancestor_inset_left =
-                ancestor_inset_left.saturating_add(i64::from(parent.native_frame_insets.left));
+                ancestor_inset_left.saturating_add(i64::from(parent_native_insets.left));
             ancestor_inset_top =
-                ancestor_inset_top.saturating_add(i64::from(parent.native_frame_insets.top));
+                ancestor_inset_top.saturating_add(i64::from(parent_native_insets.top));
             current = parent_id;
         }
     }
