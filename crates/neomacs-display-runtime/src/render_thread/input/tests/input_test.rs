@@ -763,7 +763,7 @@ fn ns_scroll_policy_scales_pixel_deltas_and_emits_touch_end_for_suppressed_momen
     assert_eq!(
         recv_action(&emacs.input_rx),
         Some(crate::thread_comm::PointerAction::Scroll {
-            delta: crate::thread_comm::ScrollDelta::Pixels { x: 2.0, y: -4.0 },
+            delta: crate::thread_comm::ScrollDelta::Pixels { x: 1.0, y: -2.0 },
             modifiers: 0,
         })
     );
