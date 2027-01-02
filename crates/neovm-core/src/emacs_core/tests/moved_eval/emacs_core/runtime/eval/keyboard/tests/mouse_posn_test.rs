@@ -4,16 +4,23 @@
 use super::emacs_core_runtime_eval_keyboard_tests_keyboard_test_rs::settled_point;
 use crate::emacs_core::Context;
 use crate::emacs_core::eval::data::command_loop::PresentedMouseObservation;
+use crate::emacs_core::eval::data::image_map::ImageSpecRoot;
 use crate::emacs_core::print_value;
 use crate::keyboard::{InputEvent, Modifiers};
 use crate::window::{
-    DisplayFrameManagerExt, DisplayPointRole, DisplayPointSnapshot, FrameId,
-    PresentedBodyRowSnapshot, PresentedWindowRegions, WindowDisplaySnapshot,
+    DisplayFrameManagerExt, DisplayPointRole, DisplayPointSnapshot, DisplayRowSnapshot, FrameId,
+    LineBreaks, PresentedBodyRowSnapshot, PresentedWindowRegions, ShownRows, WindowDisplaySnapshot,
 };
+use neomacs_display_protocol::displayed_object::DisplayedObjectRef;
+use neomacs_display_protocol::frame_glyphs::GlyphRowRole;
 use neomacs_display_protocol::frame_time::observe_platform_now;
+use neomacs_display_protocol::glyph_matrix::{
+    Glyph, GlyphArea, GlyphRow, GlyphType, MatrixRow, TextGeometryUnits,
+};
+use neomacs_display_protocol::types::FaceId;
 use neomacs_display_protocol::{
     DisplayWindowId, FrameRect, PresentationId, PresentedHitIndex, PresentedHitQuery,
-    PresentedHitRegion, PresentedRegionKind, PresentedTextPosition, Rect,
+    PresentedHitRegion, PresentedRegionKind, PresentedTextPosition, Rect, RowImage, ShownImage,
 };
 use neovm_edit::buffer::LispCharPos1;
 use neovm_value::system_vocab::input::TtyInputDecoding;
@@ -39,6 +46,16 @@ impl Shown {
             .create_frame("shown", 300, 240, buffer);
         let window = eval.frame_manager().get(frame).unwrap().selected_window;
         let body = Rect::new(BODY.0, BODY.1, 260.0, 200.0);
+        let rows: Vec<_> = glyphs
+            .iter()
+            .map(|&(position, x, _, width, height)| {
+                let display = eval
+                    .eval_str(&format!("(get-text-property {position} 'display)"))
+                    .unwrap();
+                let size = (width as f32, height as f32);
+                MatrixRow::new(glyph_row(position, x as f32, size, display))
+            })
+            .collect();
         let snapshot = WindowDisplaySnapshot {
             point_rows: None,
             window_id: window,
@@ -49,6 +66,29 @@ impl Shown {
             },
             regions_materialized: true,
             text_area_left_offset: 10,
+            shown_rows: Some(ShownRows::new(
+                &rows,
+                10.0,
+                20.0,
+                TextGeometryUnits::Pixels,
+                LineBreaks::AtEdge,
+            )),
+            rows: glyphs
+                .iter()
+                .enumerate()
+                .map(
+                    |(row, &(position, x, y, width, height))| DisplayRowSnapshot {
+                        row: row as i64,
+                        y,
+                        height,
+                        start_x: x,
+                        end_x: x + width,
+                        start_buffer_pos: Some(LispCharPos1::new(position)),
+                        end_buffer_pos: Some(LispCharPos1::new(position + 1)),
+                        ..Default::default()
+                    },
+                )
+                .collect(),
             points: glyphs
                 .iter()
                 .enumerate()
@@ -171,6 +211,41 @@ impl Shown {
     }
 }
 
+/// A row whose glyph at X shows the image that DISPLAY is, if any. The images of these tests are 40 pixels wide and high without their margins.
+fn glyph_row(position: i64, x: f32, (width, height): (f32, f32), display: Value) -> GlyphRow {
+    let mut row = GlyphRow::new(GlyphRowRole::Text);
+    row.ascent_px = height;
+    let mut glyph = Glyph::char('x', FaceId::new(0), position as usize - 1).with_pixel_width(width);
+    glyph.pixel_ascent = height;
+    if display.is_cons() {
+        let spec = ImageSpecRoot::of_displayed_image(display).unwrap();
+        let row_image = row
+            .intern_image(RowImage {
+                shown: Some(ShownImage {
+                    spec: DisplayedObjectRef::new(spec),
+                    width: 40.0,
+                    height: 40.0,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        glyph.glyph_type = GlyphType::Image {
+            image_id: 1,
+            width_cols: 4,
+            source_rect: Default::default(),
+            row_image,
+            opaque_background: Default::default(),
+            presentation: Default::default(),
+        };
+    }
+    row.glyphs[GlyphArea::Text.index()] = (x > 0.0)
+        .then(|| Glyph::char('x', FaceId::new(0), position as usize - 2).with_pixel_width(x))
+        .into_iter()
+        .chain([glyph])
+        .collect();
+    row
+}
+
 const IMAGES: &str = r#"(progn
   (insert "abc IMG def\nxyz I")
   (put-text-property 5 8 'display '(image :type xpm :data "" :scale 5))
@@ -282,6 +357,8 @@ fn a_motion_beside_the_text_is_reported_for_each_column() {
         let bounds = FrameRect::new(BODY.0 + x, BODY.1 + y, width, 20.0).unwrap();
         PresentedTextPosition::new(window, bounds, position, row, 4)
     };
+    let line_end =
+        place(4, 0.0, 20.0, 260.0, 1).with_point_role(DisplayPointRole::InsertionBoundary);
     shown.hits = PresentedHitIndex::from_parts(
         PresentationId::new(1),
         vec![PresentedHitRegion::new(
@@ -290,7 +367,7 @@ fn a_motion_beside_the_text_is_reported_for_each_column() {
             FrameRect::new(BODY.0, BODY.1, 260.0, 200.0).unwrap(),
             0,
         )],
-        vec![place(1, 0.0, 0.0, 10.0, 0), place(4, 0.0, 20.0, 260.0, 1)],
+        vec![place(1, 0.0, 0.0, 10.0, 0), line_end],
     )
     .unwrap();
     shown.eval.eval_str("(setq track-mouse t)").unwrap();

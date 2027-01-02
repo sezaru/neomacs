@@ -17096,7 +17096,7 @@ fn display_replacement_cursor_probe_at_height(height: i64) -> (i64, i64, i64, i6
     let text = "abcXYZdef";
     let repl_byte_start = text.find("XYZ").expect("replacement start");
     let repl_byte_end = repl_byte_start + "XYZ".len();
-    let point_pos = repl_byte_start + 1;
+    let point_pos = repl_byte_start + 2;
     {
         let buf = eval.buffer_manager_mut().get_mut(buf_id).expect("buffer");
         buf.insert(text);

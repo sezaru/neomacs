@@ -618,8 +618,25 @@ pub fn string_composition_width_at(
         return None;
     }
     let comp = composition_prop_symbol();
-    let (prop, start, end) = table.get_property_run_at_char_pos(CharPos0::new(char_pos), comp, len);
+    let run_at = |pos: CharPos0| table.get_property_run_at_char_pos(pos, comp, len);
+    let (prop, mut start, mut end) = run_at(CharPos0::new(char_pos));
     let prop = prop.filter(|p| !p.is_nil())?;
+    // Another property, such as a face, can start or stop in the middle.
+    let same = |value: Option<Value>| value.is_some_and(|value| value.bits() == prop.bits());
+    while end.get() < len {
+        let (next, _, next_end) = run_at(end);
+        if !same(next) {
+            break;
+        }
+        end = next_end;
+    }
+    while let Some(before) = start.get().checked_sub(1) {
+        let (previous, previous_start, _) = run_at(CharPos0::new(before));
+        if !same(previous) {
+            break;
+        }
+        start = previous_start;
+    }
     let start_i64 = start.get() as i64;
     let end_i64 = end.get() as i64;
     let (length, components, mod_func, registered) = composition_parts_any(prop)?;

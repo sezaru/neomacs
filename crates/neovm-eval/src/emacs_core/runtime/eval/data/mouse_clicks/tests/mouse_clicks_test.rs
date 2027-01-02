@@ -370,15 +370,6 @@ fn ns_touchpad_coalescer_matches_gnu_nsterm_threshold_payload_and_acceleration()
 }
 
 #[test]
-fn release_chrome_consumes_drag_suppression() {
-    let mut mouse = MouseButtons::default();
-    mouse.suppress_drag_after_chrome_resize();
-    assert!(mouse.is_drag_suppressed());
-    let _ = mouse.release_chrome(MouseButton::Left, ClickPoint::new(12.0, 4.0));
-    assert!(!mouse.is_drag_suppressed());
-}
-
-#[test]
 fn ns_touchpad_counts_lines_for_every_delta_without_coalescing() {
     let mut mouse = MouseButtons::default();
     // What coalescing kept is not added to the first event without it.

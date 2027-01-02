@@ -33,10 +33,7 @@ const CONSTRUCTORS: &[(&str, &str)] = &[
 ];
 
 /// Places that still repair text.  An entry that finds nothing fails the test.
-const KNOWN: &[&str] = &[
-    // The HTML parser works on a Rust string from start to end.
-    "neovm-text/src/emacs_core/text/xml/mod.rs: string(val_str . as_ref ())",
-];
+const KNOWN: &[&str] = &[];
 
 fn mentions(tokens: proc_macro2::TokenStream, wanted: &dyn Fn(&str) -> bool) -> bool {
     tokens.into_iter().any(|tree| match tree {

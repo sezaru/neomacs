@@ -947,7 +947,7 @@ impl PlainRowWalk {
         if self.with_points {
             self.points.push(DisplayPointSnapshot {
                 buffer_pos: end.to_lisp(),
-                role: DisplayPointRole::Glyph,
+                role: DisplayPointRole::InsertionBoundary,
                 x: row.end_x,
                 y: row.y,
                 width: face.char_width.round() as i64,

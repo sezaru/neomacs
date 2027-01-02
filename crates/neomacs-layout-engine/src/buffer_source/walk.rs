@@ -19,7 +19,9 @@ use crate::display_row::face_state::DisplayRowActiveFaceState;
 use crate::display_row::geometry::DisplayRowGeometryState;
 use crate::display_row::metrics::DisplayRowFallbackMetrics;
 use crate::display_row::source_render::TextRowSourceRenderState;
-use crate::display_row::walk_state::{InvisibleTextScanCheckpoint, LineNumberRenderState};
+use crate::display_row::walk_state::{
+    InvisibleTextScanCheckpoint, LineNumberRenderState, WordWrapBreakCandidate,
+};
 use crate::display_source::{
     DisplaySourceResumeCursor, DisplaySourceTextPosition, LispStringInvisibility,
 };
@@ -253,6 +255,27 @@ impl<'request, B: LayoutBufferView> BufferSourceWalk<'request, B> {
                 self.producer.rewind_character_wrap_to(position)
             }
         }
+    }
+
+    /// Word wrap moves text past its break to the next row, where the walk
+    /// counts the lines hidden in it again.
+    pub(crate) fn rewind_line_numbers(
+        &self,
+        break_candidate: WordWrapBreakCandidate,
+        byte_idx: usize,
+        line_numbers: &mut LineNumberRenderState,
+    ) {
+        if !line_numbers.is_enabled() {
+            return;
+        }
+        let text_start = self.producer.text_start_byte();
+        let break_byte_idx = break_candidate.source_position().byte_idx();
+        line_numbers.rewind_lines(
+            crate::neovm_bridge::RustBufferAccess::new(self.producer.buffer()).count_lines(
+                text_start.saturating_add(break_byte_idx) as i64,
+                text_start.saturating_add(byte_idx) as i64,
+            ),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

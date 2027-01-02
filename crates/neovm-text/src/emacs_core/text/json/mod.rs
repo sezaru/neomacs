@@ -1156,7 +1156,6 @@ impl<'a> JsonParser<'a> {
             if !next.is_ascii_digit() {
                 return Err(self.signal_at_pos(JsonError::Parse));
             }
-            self.consume_digit()?;
             while let Some(b) = self.peek() {
                 if b.is_ascii_digit() {
                     self.advance();

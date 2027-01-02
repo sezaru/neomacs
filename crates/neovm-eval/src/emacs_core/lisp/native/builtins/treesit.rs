@@ -530,8 +530,7 @@ pub(crate) fn treesit_candidate_paths(eval: &super::eval::Context, language: Sym
         treesit_override_names(eval, language).unwrap_or((default_lib_base, default_c_symbol));
 
     let mut candidates = Vec::new();
-    let mut suffixes = dynamic_library_suffixes_for_eval(eval);
-    suffixes.reverse();
+    let suffixes = dynamic_library_suffixes_for_eval(eval);
 
     // GNU 31.1 (`src/treesit.c:706-811`) builds `path_candidates` via `Fcons`:
     // explicit paths (forward), then user directory, then the bare system
@@ -1096,7 +1095,7 @@ fn sync_included_ranges(
         ts_ranges.push(included_ts_range(buffer, begv, begv));
     }
     if head != ranges {
-        parser_value.set_record_slot(runtime::PARSER_SLOT_INCLUDED_RANGES, head);
+        parser_value.set_treesit_parser_slot(runtime::PARSER_SLOT_INCLUDED_RANGES, head);
     }
     if let Some(parser) = eval.treesit.parser_mut(parser_id) {
         let _ = parser.parser_mut().set_included_ranges(&ts_ranges);

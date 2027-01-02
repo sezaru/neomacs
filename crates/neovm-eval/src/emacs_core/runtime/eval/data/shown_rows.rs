@@ -19,6 +19,7 @@ use neomacs_display_protocol::glyph_matrix::GlyphType;
 use neomacs_display_protocol::glyph_matrix::{
     Glyph, GlyphArea, GlyphProvenance, GlyphRow, MatrixRow, TextGeometryUnits,
 };
+use neomacs_display_protocol::posn_object_extent::PosnPointRole as DisplayPointRole;
 use neovm_edit::buffer::LispCharPos1;
 use neovm_value::tagged::transport::SharedRoot;
 
@@ -978,7 +979,20 @@ impl WindowDisplaySnapshot {
         walked: &DisplayPointSnapshot,
     ) -> (LispCharPos1, Option<(&'a SharedRoot, u32)>) {
         match element.glyph.provenance {
-            GlyphProvenance::Buffer { charpos } | GlyphProvenance::EmptyLineNewline { charpos } => {
+            GlyphProvenance::Buffer { charpos } => {
+                // The dots of a fold are the last hidden character in the row,
+                // but the iterator is behind the fold when it comes to them.
+                let behind = LispCharPos1::new(charpos as i64 + 2);
+                let left = px(element.shown_x);
+                let fold = self.iter_row_points(output_row).any(|point| {
+                    point.role == DisplayPointRole::OverlayString
+                        && point.buffer_pos == behind
+                        && (point.x..point.x + point.width).contains(&left)
+                });
+                let point = LispCharPos1::new(charpos as i64 + 1);
+                (if fold { behind } else { point }, None)
+            }
+            GlyphProvenance::EmptyLineNewline { charpos } => {
                 (LispCharPos1::new(charpos as i64 + 1), None)
             }
             GlyphProvenance::Str { source, index } => {

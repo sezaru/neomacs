@@ -220,6 +220,11 @@ pub(crate) fn emit_word_wrap_rewind<B: LayoutBufferView, FS: crate::neovm_bridge
             loop_context.content_x(),
         );
     }
+    source_walk.rewind_line_numbers(
+        break_candidate,
+        progress.byte_idx(),
+        row_carryover.line_numbers,
+    );
     source_walk.rewind_source_consumption(
         BufferSourceRewind::WordWrap(break_candidate.source_cursor()),
         invisible_text_checkpoint,

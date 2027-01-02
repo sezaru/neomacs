@@ -84,9 +84,11 @@ use crate::emacs_core::eval::data::mouse_clicks::{
     CoalescedScrollStep, DoubleClickTime, NsTouchpadEmission, PixelScrollCoalescePolicy,
     ReleasedButton, WheelDirection, event_timestamp,
 };
+use crate::emacs_core::eval::data::window_state::WindowPart;
 use crate::emacs_core::eval::mouse_scroll_bar::ScrollBarPress;
 use neomacs_display_protocol::WheelTravel;
 use neomacs_display_protocol::frame_time::EventTime;
+use neomacs_display_protocol::posn_object_extent::PosnPointRole;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FrontendWebValue {
@@ -8415,10 +8417,7 @@ impl crate::emacs_core::eval::Context {
                 }
                 let emacs_event = self.translate_fresh_character_event(raw_event);
                 if emacs_event.is_bare_symbol() {
-                    crate::emacs_core::builtins::symbols::builtin_internal_event_symbol_parse_modifiers(
-                        self,
-                        &[emacs_event],
-                    )?;
+                    crate::emacs_core::builtins::symbols::note_function_key(self, emacs_event);
                 }
                 self.store_kbd_macro_char(emacs_event);
                 Ok(ReadCharInputOutcome::Event(emacs_event))
@@ -8477,12 +8476,12 @@ impl crate::emacs_core::eval::Context {
                 time,
             } => {
                 self.note_mouse_button_input_event(x, y, target_frame_id);
-                self.clear_current_message_for_keyboard_input()?;
                 self.window_edge_drag.released(button);
                 if let ScrollBarPress::Taken(event) = self.release_scroll_bar(button, time) {
                     let Some(event) = event else {
                         return Ok(ReadCharInputOutcome::Consumed);
                     };
+                    self.clear_current_message_for_keyboard_input()?;
                     self.store_kbd_macro_char(event);
                     return Ok(ReadCharInputOutcome::Event(event));
                 }
@@ -8498,6 +8497,7 @@ impl crate::emacs_core::eval::Context {
                 else {
                     return Ok(ReadCharInputOutcome::Consumed);
                 };
+                self.clear_current_message_for_keyboard_input()?;
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -8519,6 +8519,7 @@ impl crate::emacs_core::eval::Context {
                 {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
+                self.clear_current_message_for_keyboard_input()?;
                 let direction = WheelDirection::of_delta(delta_x, delta_y);
                 let clicks = self.count_mouse_press(
                     ClickSource::Wheel(direction),
@@ -8567,6 +8568,7 @@ impl crate::emacs_core::eval::Context {
                 else {
                     return Ok(ReadCharInputOutcome::Consumed);
                 };
+                self.clear_current_message_for_keyboard_input()?;
                 if let Some(secondary) = secondary {
                     // Drain both ready axes immediately when a diagonal scroll
                     // crosses horizontal and vertical thresholds together so
@@ -8632,6 +8634,7 @@ impl crate::emacs_core::eval::Context {
                 {
                     return Ok(ReadCharInputOutcome::Consumed);
                 }
+                self.clear_current_message_for_keyboard_input()?;
                 let mut symbol = String::new();
                 Self::append_modifier_prefix(&modifiers, &mut symbol);
                 symbol.push_str("pinch");
@@ -8791,26 +8794,34 @@ impl crate::emacs_core::eval::Context {
                 };
                 position_parts[4] = target.posn_string;
                 let position = Value::list(position_parts);
-                let (gesture, clicks) = if pressed {
-                    {
-                        let mouse = &mut self.command_loop.keyboard.kboard.mouse;
-                        mouse.reset_pixel_scroll();
-                        mouse.reset_drag_tracking();
-                    }
-                    let clicks = self.count_mouse_press(
-                        ClickSource::Button(button),
+                let event = if pressed {
+                    self.command_loop
+                        .keyboard
+                        .kboard
+                        .mouse
+                        .reset_drag_tracking();
+                    self.mouse_press_event(
+                        button,
+                        Modifiers::none(),
                         (x, y),
                         frame_id.0,
                         time,
-                    );
-                    (ButtonGesture::Down(position), clicks)
+                        position,
+                    )
                 } else {
-                    let mouse = &mut self.command_loop.keyboard.kboard.mouse;
-                    mouse.reset_pixel_scroll();
-                    let clicks = mouse.release_chrome(button, ClickPoint::new(x, y));
-                    (ButtonGesture::Click(position), clicks)
+                    let released = self.mouse_release_event(
+                        button,
+                        Modifiers::none(),
+                        (x, y),
+                        frame_id.0,
+                        time,
+                        position,
+                    )?;
+                    let Some(event) = released else {
+                        return Ok(ReadCharInputOutcome::Consumed);
+                    };
+                    event
                 };
-                let event = self.make_mouse_event(button, &Modifiers::none(), gesture, clicks);
                 self.store_kbd_macro_char(event);
                 Ok(ReadCharInputOutcome::Event(event))
             }
@@ -9984,7 +9995,7 @@ impl crate::emacs_core::eval::Context {
         presentation: u64,
         at: (f32, f32),
     ) -> Option<ShownObjectHelp> {
-        use crate::emacs_core::eval::data::window_state::{PresentationId, WindowPart};
+        use crate::emacs_core::eval::data::window_state::PresentationId;
         let publication = frame.active_presentation_geometry()?;
         let regions = crate::emacs_core::eval::display_query_hooks::window_regions_at(
             &publication,
@@ -10492,18 +10503,63 @@ impl crate::emacs_core::eval::Context {
                 PresentedCoordMatch::ExactF32(x, y),
                 self,
             ) {
-                PresentedHitLookup::LiveWindow { hit, .. } => {
-                    hit.text_position().and_then(|point| {
+                PresentedHitLookup::LiveWindow {
+                    presentation,
+                    hit,
+                    window_id,
+                } => {
+                    let cw = frame.char_width.max(1.0).round() as i64;
+                    let from_cell = |at: i64, start: i64, size: i64| (at - start).rem_euclid(size);
+                    let shown = hit.text_position().and_then(|point| {
                         let bounds = point.bounds();
                         let bx = bounds.x().floor() as i64;
                         let by = bounds.y().floor() as i64;
                         let bw = bounds.width().ceil().max(1.0) as i64;
                         let bh = bounds.height().ceil().max(1.0) as i64;
-                        (px >= bx
+                        let inside = px >= bx
                             && px < bx.saturating_add(bw)
                             && py >= by
-                            && py < by.saturating_add(bh))
-                        .then_some((bx, by, bw, bh))
+                            && py < by.saturating_add(bh);
+                        // The end of a line takes the rest of it, but only a
+                        // column at a time.
+                        let is_one_glyph = match point.point_role() {
+                            PosnPointRole::InsertionBoundary | PosnPointRole::SyntheticBoundary => {
+                                bw <= cw
+                            }
+                            PosnPointRole::Glyph
+                            | PosnPointRole::OverlaidMarker
+                            | PosnPointRole::OverlayString
+                            | PosnPointRole::QueryAnchor => true,
+                        };
+                        inside.then_some(if is_one_glyph {
+                            (bx, by, bw, bh)
+                        } else {
+                            (px - from_cell(px, bx, cw), by, cw, bh)
+                        })
+                    });
+                    shown.or_else(|| {
+                        if hit.region().kind()
+                            != neomacs_display_protocol::PresentedRegionKind::TextBody
+                        {
+                            return None;
+                        }
+                        let publication = frame.active_presentation_geometry()?;
+                        let regions =
+                            crate::emacs_core::eval::display_query_hooks::window_regions_at(
+                                &publication,
+                                crate::emacs_core::eval::data::window_state::PresentationId::new(
+                                    presentation,
+                                ),
+                                window_id,
+                            )?;
+                        let body = regions.text_body().origin();
+                        let ch = frame.char_height.max(1.0).round() as i64;
+                        Some((
+                            px - from_cell(px, body.x().get().floor() as i64, cw),
+                            py - from_cell(py, body.y().get().floor() as i64, ch),
+                            cw,
+                            ch,
+                        ))
                     })
                 }
                 PresentedHitLookup::Absent
@@ -11291,11 +11347,11 @@ impl crate::emacs_core::eval::Context {
         match mode.unwrap(event).kind() {
             ValueKind::Symbol(_) => Some(Value::from_sym_id(intern(symbol_name))),
             ValueKind::Cons => {
-                let mut slots = neovm_value::value::list_to_vec(&event)?;
-                let head = slots.first_mut()?;
-                head.as_symbol_name(mode)?;
-                *head = Value::from_sym_id(intern(symbol_name));
-                Some(Value::list(slots))
+                event.cons_car().as_symbol_name(mode)?;
+                Some(Value::list(vec![
+                    Value::from_sym_id(intern(symbol_name)),
+                    Self::list_slot(&event, 1)?,
+                ]))
             }
             _ => None,
         }
@@ -12166,6 +12222,14 @@ impl crate::emacs_core::eval::Context {
             window_id,
         ) else {
             return PresentedMousePosition::NoObservation;
+        };
+        // The handle of an edge without a divider is the border.
+        let (part, area) = match part {
+            Some(WindowPart::RightDivider) if regions.right_divider().is_none() => (
+                Some(WindowPart::VerticalBorder),
+                WindowPart::VerticalBorder.area_symbol(),
+            ),
+            part => (part, area),
         };
         let outer = regions.outer();
         let origins =

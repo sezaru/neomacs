@@ -1255,7 +1255,9 @@ fn treesit_linecol_at_accepts_markers_like_gnu() {
     // accepting integers and pointed markers alike (`src/treesit.c:5199-5203`).
     let linecol = builtin_treesit_linecol_at(&mut eval, &[marker])
         .expect("treesit--linecol-at should accept a pointed marker");
-    assert_eq!(linecol, Value::cons(Value::fixnum(0), Value::fixnum(1)));
+    assert_eq!(linecol.cons_car(), Value::fixnum(0));
+    // The expected column is the one GNU Emacs 31.1 answers.
+    assert_eq!(linecol.cons_cdr(), Value::fixnum(2));
 }
 
 #[test]

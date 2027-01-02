@@ -850,6 +850,11 @@ impl LineNumberRenderState {
         self.current_line += 1;
     }
 
+    /// Forget the lines counted in text that the next row draws again.
+    pub(crate) fn rewind_lines(&mut self, buffer_newlines: i64) {
+        self.current_line -= buffer_newlines;
+    }
+
     /// A replacement consumes BUFFER text only when its pushed iterator ends.
     /// Its string newlines never contribute to this logical line count.
     pub(crate) fn resume_after_replacement(&mut self, buffer_newlines: i64) {

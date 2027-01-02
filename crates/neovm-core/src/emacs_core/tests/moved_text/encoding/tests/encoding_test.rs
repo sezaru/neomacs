@@ -2525,9 +2525,10 @@ fn shift_jis_2004_has_plane_2_of_jis_x_0213() {
     );
 }
 
-/// A text with half a surrogate pair keeps it, so saving it changes nothing.
+/// A low surrogate on its own is a character. A high one becomes its two
+/// bytes, and those are two characters when the text is saved.
 #[test]
-fn an_unpaired_surrogate_survives_utf_16() {
+fn an_unpaired_surrogate_in_utf_16() {
     let result = crate::test_utils::runtime_startup_eval_one(
         r#"(list (mapcar (lambda (bytes)
                            (string-to-list
@@ -2540,7 +2541,7 @@ fn an_unpaired_surrogate_survives_utf_16() {
     );
     assert_eq!(
         result,
-        "OK (((56450 65) (66 56450) (57343 57343) (128512)) t)"
+        "OK (((56450 65) (66 56450) (57343 57343) (128512)) nil)"
     );
 }
 

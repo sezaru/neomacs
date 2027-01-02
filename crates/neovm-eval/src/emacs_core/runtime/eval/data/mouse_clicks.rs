@@ -616,12 +616,6 @@ impl MouseButtons {
         })
     }
 
-    /// BUTTON went up on a tab or another item that only takes clicks.
-    pub(crate) fn release_chrome(&mut self, button: MouseButton, place: ClickPoint) -> ClickCount {
-        let _ = self.take_drag_suppression();
-        self.clicks.release(button, place)
-    }
-
     pub(crate) fn any_down(&self) -> bool {
         self.down.iter().any(Option::is_some)
     }

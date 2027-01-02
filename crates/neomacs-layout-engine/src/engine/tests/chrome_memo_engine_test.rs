@@ -309,7 +309,7 @@ fn a_mode_line_with_icons_and_an_aligned_part_comes_from_the_memo() {
         .eval_str(
             r##"(set (make-local-variable 'mode-line-format)
                  '((:propertize "i" display (raise -0.2)) "%b" neo-modified
-                   (:propertize " " display #("s" 0 1 (face bold display (raise 0.0))))
+                   (:propertize "s" face bold display (raise 0.1))
                    (:propertize " " display (space :align-to (- right 4))) "end"))"##,
         )
         .expect("mode line");

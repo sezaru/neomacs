@@ -231,6 +231,41 @@ fn display_table_newline_glyphs_still_advance_buffer_line_numbers() {
     assert_eq!(gutter(&state, window, 3), ["1 a$", "2 b$", "3 c$"]);
 }
 
+#[test]
+fn hidden_lines_moved_down_by_word_wrap_count_once() {
+    let mut ctx = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let buffer = ctx.buffer_manager().current_buffer().unwrap().id();
+    let frame = ctx
+        .frame_manager_mut()
+        .create_frame("wrap-gutter", 640, 768, buffer);
+    assert!(ctx.frame_manager_mut().select_frame(frame));
+    let window = ctx.frame_manager().get(frame).unwrap().selected_window;
+    ctx.eval_str(
+        "(setq mode-line-format nil header-line-format nil tab-line-format nil
+               display-line-numbers t word-wrap t truncate-lines nil)",
+    )
+    .unwrap();
+    for hide in ["'display \"shown\"", "'invisible t"] {
+        let mut wrapped = 0;
+        for lead in 55..85 {
+            ctx.eval_str(&format!(
+                "(progn (erase-buffer)
+                   (insert (make-string {lead} ?a) \" bc\"
+                           (propertize \"x\\ny\\nz\" {hide}) \"defghi\\nlast\")
+                   (goto-char (point-min)))"
+            ))
+            .unwrap();
+            let mut engine = LayoutEngine::new_without_font_metrics();
+            let state = redisplay(&mut engine, &mut ctx, frame);
+            let rows = gutter(&state, window, 3);
+            let last = rows.iter().position(|row| row.contains("last")).unwrap();
+            wrapped += usize::from(last == 2);
+            assert_eq!(rows[last].trim(), "4 last", "{hide}, {lead}: {rows:?}");
+        }
+        assert!(wrapped > 5, "{hide}: {wrapped} leads wrapped");
+    }
+}
+
 fn newline_edits(mode: &str, count: usize) {
     let mut ctx = neovm_core::emacs_core::eval_hook_installers::new_context();
     ctx.eval_str("(neomacs-set-buffer-text-backend 'gap-buffer)")

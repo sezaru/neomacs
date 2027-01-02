@@ -5366,9 +5366,8 @@ impl Context {
 /// Passing this token instead of `&mut Context` narrows the unpinned closure
 /// signature so it receives no direct `Context` borrow and exposes typed
 /// blocking OS primitives (`sleep`, `join_thread`, `recv_mpsc`,
-/// `recv_crossbeam`, `recv_crossbeam_timeout`, `read_to_end`, `read_line`)
-/// that can only be invoked while QSBR reclamation is suspended. Helper
-/// functions that perform blocking waits from the evaluator accept
+/// `recv_crossbeam`, `recv_crossbeam_timeout`, `read_to_end`) that can
+/// only be invoked while QSBR reclamation is suspended. Helper functions that perform blocking waits from the evaluator accept
 /// `&ReclaimSuspendedToken` so calling them with a pinned `Context` is a
 /// compile-time error.
 ///
@@ -5431,17 +5430,6 @@ impl ReclaimSuspendedToken {
         buf: &mut Vec<u8>,
     ) -> std::io::Result<usize> {
         reader.read_to_end(buf)
-    }
-
-    /// Read a line from `reader` into `buf` while QSBR reclamation is
-    /// suspended.
-    #[inline]
-    pub fn read_line<R: std::io::BufRead>(
-        &self,
-        reader: &mut R,
-        buf: &mut String,
-    ) -> std::io::Result<usize> {
-        reader.read_line(buf)
     }
 
     /// Mint a scoped test-only token without creating a full [`Context`] when

@@ -414,11 +414,17 @@ fn check_shifted_clipped_truncated_target_prefix(shift: ClippedShift) {
         .point_for_buffer_pos(target)
         .expect("canonical target point");
     assert_eq!(warm_point, cold_point);
-    assert_eq!(
-        warm.row_metrics(warm_point.row),
-        cold.row_metrics(cold_point.row),
-        "clipped target must preserve canonical prefix metrics"
+    // The new walk stops at the target. The rows of the window know all of the
+    // line, with the tall character behind the target, like GNU `line_bottom_y`.
+    let (warm_row, cold_row) = (
+        warm.row_metrics(warm_point.row).expect("warm row"),
+        cold.row_metrics(cold_point.row).expect("canonical row"),
     );
+    assert_eq!(
+        (warm_row.y, warm_row.start_buffer_pos),
+        (cold_row.y, cold_row.start_buffer_pos)
+    );
+    assert!(warm_row.height >= cold_row.height);
 }
 
 #[test]

@@ -5246,6 +5246,35 @@ pub fn builtin_internal_event_symbol_parse_modifiers(
         .unwrap_or(Value::NIL))
 }
 
+/// A key with a name was pressed: `modify_event_symbol` (keyboard.c) gives its
+/// base symbol the kind `function-key`.
+pub(crate) fn note_function_key(eval: &mut crate::emacs_core::eval::Context, event: Value) {
+    let Some(symbol) = symbol_id(&event, eval.symbol_mode()) else {
+        return;
+    };
+    let kind = intern("event-kind");
+    // SAFETY: writes properties of symbols only; calls no Lisp and leaves no
+    // reference outside this phase.
+    unsafe {
+        eval.obarray.with_legacy_value_write(|obarray| {
+            let _ = cache_event_symbol_properties_in_obarray(obarray, symbol);
+            let base = obarray
+                .get_property_id(symbol, intern("event-symbol-elements"))
+                .filter(|elements| elements.is_cons())
+                .and_then(|elements| symbol_id(&elements.cons_car(), SymbolMode::Bare))
+                .unwrap_or(symbol);
+            for named in [base, symbol] {
+                if obarray
+                    .get_property_id(named, kind)
+                    .is_none_or(|value| value.is_nil())
+                {
+                    let _ = obarray.put_property_id(named, kind, Value::symbol("function-key"));
+                }
+            }
+        })
+    }
+}
+
 /// GNU searches the keymaps for every event it reads, which leaves the base,
 /// the modifiers and the kind of the event on its head (`parse_modifiers` and
 /// `apply_modifiers`, keyboard.c). `event-basic-type` only looks there.

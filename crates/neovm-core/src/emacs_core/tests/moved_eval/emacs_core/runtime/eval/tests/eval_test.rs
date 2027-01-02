@@ -32049,7 +32049,7 @@ fn a_queued_wheel_burst_runs_one_command_and_completes_every_event() {
         .create_frame("wheel", 800, 600, buffer);
     assert!(ev.frame_manager_mut().select_frame(frame));
     ev.eval_str(
-        "(progn (setq neo-wheel-log nil)
+        "(progn (setq neo-wheel-log nil mwheel-coalesce-scroll-events nil)
                 (fset 'neo-wheel-probe
                       '(lambda () (interactive)
                          (setq neo-wheel-log

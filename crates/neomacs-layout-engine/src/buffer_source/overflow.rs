@@ -349,6 +349,11 @@ impl<'a> BufferSourceOverflowRenderRequest<'a> {
                 // checkpoint also retains whether overlay strings at that
                 // boundary were already drawn. Restoring a bare position would
                 // replay those strings while retaining their glyphs.
+                source_walk.rewind_line_numbers(
+                    wrap_break,
+                    progress.byte_idx(),
+                    row_carryover.line_numbers,
+                );
                 source_walk.rewind_source_consumption(
                     BufferSourceRewind::WordWrap(wrap_break.source_cursor()),
                     invisible_text_checkpoint,

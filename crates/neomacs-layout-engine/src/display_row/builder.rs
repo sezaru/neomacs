@@ -3509,12 +3509,16 @@ impl<'layout, 'row, 'measurer> DisplayRowProgressWriter<'layout, 'row, 'measurer
                         .with_pointer_appearance(pointer_appearance.clone()),
                 );
                 let mut status = DisplayRowAppendStatus::Complete;
+                // A space is cut also where anything else would stay whole.
+                let right_edge = if is_space {
+                    self.max_x_px
+                } else {
+                    self.max_x_px_at(self.position.x_px())
+                };
                 if written.has_positive_width()
-                    && self.writer.overflows(
-                        self.position.x_px(),
-                        written.width_px(),
-                        self.max_x_px_at(self.position.x_px()),
-                    )
+                    && self
+                        .writer
+                        .overflows(self.position.x_px(), written.width_px(), right_edge)
                     && right_edge_admission == DisplayItemRightEdgeAdmission::EnforceRowBoundary
                 {
                     let available_px = (self.max_x_px - self.position.x_px()).max(0.0);

@@ -509,7 +509,7 @@ fn downcase_word_unicode_kelvin_preserved() {
 }
 
 #[test]
-fn downcase_word_unicode_extended_preserved() {
+fn downcase_word_changes_a_garay_letter() {
     crate::test_utils::init_test_tracing();
     let results = eval_all(
         r#"(insert (char-to-string 68944))
@@ -517,7 +517,7 @@ fn downcase_word_unicode_extended_preserved() {
            (downcase-word 1)
            (buffer-string)"#,
     );
-    assert_eq!(results[3], r#"OK "𐵐""#);
+    assert_eq!(results[3], r#"OK "𐵰""#);
 }
 
 #[test]
@@ -545,7 +545,7 @@ fn upcase_word_unicode_dotless_i_preserved() {
 }
 
 #[test]
-fn upcase_word_unicode_extended_preserved() {
+fn upcase_word_changes_a_garay_letter() {
     crate::test_utils::init_test_tracing();
     let results = eval_all(
         r#"(insert (char-to-string 68976))
@@ -553,7 +553,7 @@ fn upcase_word_unicode_extended_preserved() {
            (upcase-word 1)
            (buffer-string)"#,
     );
-    assert_eq!(results[3], r#"OK "𐵰""#);
+    assert_eq!(results[3], r#"OK "𐵐""#);
 }
 
 #[test]

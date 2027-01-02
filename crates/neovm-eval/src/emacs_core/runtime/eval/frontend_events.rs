@@ -729,7 +729,7 @@ fn wheel_step(event: &InputEvent) -> Option<WheelStep> {
             y,
             modifiers,
             target_frame_id,
-            time,
+            ..
         } if *modifiers == super::keyboard::Modifiers::none() => Some(WheelStep {
             delta_x: *delta_x,
             delta_y: *delta_y,

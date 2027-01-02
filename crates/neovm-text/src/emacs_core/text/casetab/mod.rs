@@ -502,7 +502,10 @@ impl CaseTableOverride {
     pub(crate) fn is_lower(&self, ch: char) -> bool {
         let code = ch as i64;
         match *self {
-            Self::None => neovm_value::emacs_char::upcase_char_code_emacs_compat(code) != code,
+            Self::None => {
+                !self.is_upper(ch)
+                    && neovm_value::emacs_char::upcase_char_code_emacs_compat(code) != code
+            }
             Self::Standard(mode) => standard_case_table_is_lower(ch, mode),
             Self::Installed(_) if self.is_upper(ch) => false,
             Self::Installed(tables) => self.map(CaseMap::Up, code).map_or_else(

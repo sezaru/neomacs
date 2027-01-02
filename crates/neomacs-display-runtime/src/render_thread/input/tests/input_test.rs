@@ -690,7 +690,8 @@ fn ns_scroll_policy_scales_pixel_deltas_and_emits_touch_end_for_suppressed_momen
     );
     assert_eq!(recv_action(&emacs.input_rx), None);
 
-    // Finger events are forwarded and scaled: (-8.0 / scale 2.0) * 0.5 = -2.0.
+    // Finger events are forwarded in logical pixels: -8.0 / scale 2.0 = -4.0.
+    // The evaluator applies `ns-scroll-event-delta-factor`.
     send_wheel(
         &mut app,
         winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(4.0, -8.0)),
@@ -700,7 +701,7 @@ fn ns_scroll_policy_scales_pixel_deltas_and_emits_touch_end_for_suppressed_momen
     assert_eq!(
         recv_action(&emacs.input_rx),
         Some(crate::thread_comm::PointerAction::Scroll {
-            delta: crate::thread_comm::ScrollDelta::Pixels { x: 1.0, y: -2.0 },
+            delta: crate::thread_comm::ScrollDelta::Pixels { x: 2.0, y: -4.0 },
             modifiers: 0,
         })
     );
@@ -735,7 +736,7 @@ fn ns_scroll_policy_scales_pixel_deltas_and_emits_touch_end_for_suppressed_momen
     assert_eq!(
         recv_action(&emacs.input_rx),
         Some(crate::thread_comm::PointerAction::Scroll {
-            delta: crate::thread_comm::ScrollDelta::Pixels { x: 0.0, y: -2.0 },
+            delta: crate::thread_comm::ScrollDelta::Pixels { x: 0.0, y: -4.0 },
             modifiers: 0,
         })
     );

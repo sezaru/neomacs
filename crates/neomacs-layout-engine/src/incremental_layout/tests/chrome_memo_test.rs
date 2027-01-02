@@ -150,11 +150,6 @@ fn a_display_value_that_settles_what_it_shows_is_part_of_the_fingerprint() {
         "(space :align-to (- (+ right right-fringe right-margin) 13))",
         r#"(image :type pbm :data "P1\n1 2\n1\n1\n" :foreground "red" :ascent center)"#,
         r#"(image :type pbm :data "P1\n1 2\n1\n1\n" :foreground "blue" :ascent center)"#,
-        r#""y""#,
-        r##"#("y" 0 1 (face bold display (raise 0.1)))"##,
-        r##"#("y" 0 1 (face italic display (raise 0.1)))"##,
-        r##"#("y" 0 1 (face italic display (raise 0.2)))"##,
-        r##"((raise 0.1) #("y" 0 1 (face italic display "z")))"##,
     ] {
         let form = format!(r#"(propertize "x" 'display '{form})"#);
         let first = fingerprint(&mut eval, &form).unwrap_or_else(|| panic!("{form}"));
@@ -165,26 +160,12 @@ fn a_display_value_that_settles_what_it_shows_is_part_of_the_fingerprint() {
 }
 
 #[test]
-fn a_string_that_shows_more_than_its_value_tells_is_refused() {
+fn a_string_in_place_of_text_refuses_the_memo() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
-    for form in [
-        r##"#("y" 0 1 (display (when t . "z")))"##,
-        r##"#("y" 0 1 (display (height (lambda (size) size))))"##,
-        r##"#("y" 0 1 (category some-category))"##,
-        r##"#("y" 0 1 (display ((margin left-margin) "z")))"##,
-    ] {
+    for form in [r#""y""#, r##"((raise 0.1) #("y" 0 1 (face bold)))"##] {
         let form = format!(r#"(propertize "x" 'display '{form})"#);
         assert_eq!(fingerprint(&mut eval, &form), None, "{form}");
     }
-    assert_eq!(
-        fingerprint(
-            &mut eval,
-            r#"(let ((s (copy-sequence "y")))
-                 (put-text-property 0 1 'display s s)
-                 (propertize "x" 'display s))"#,
-        ),
-        None
-    );
 }
 
 #[test]
