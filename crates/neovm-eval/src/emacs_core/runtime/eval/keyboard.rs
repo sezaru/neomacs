@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 mod diagnostic_knobs;
 mod display_service;
 mod input_method;
+mod key_echo;
 mod keysym;
 mod unread;
 
@@ -70,7 +71,7 @@ pub(crate) trait FatalSignalShutdown {
 pub(crate) use crate::emacs_core::eval::data::command_loop::{
     AUTO_SAVE_TIMEOUT, COMMAND_EXECUTE, ECHO_KEYSTROKES, ECHO_KEYSTROKES_HELP, EXECUTING_KBD_MACRO,
     HELP_CHAR, HELP_EVENT_LIST, INPUT_METHOD_FUNCTION, INTERNAL_TIMER_START_IDLE,
-    KEY_TRANSLATION_MAP, KeyEchoDecoration, KeyEchoState, KeyboardRuntime, LAST_INPUT_EVENT,
+    KEY_TRANSLATION_MAP, KeyEchoContinuation, KeyEchoState, KeyboardRuntime, LAST_INPUT_EVENT,
     LAST_NONMENU_EVENT, MouseEventPayload, NonmacroInputEvent, PREFIX_HELP_COMMAND,
     PresentedMouseObservation, SPECIAL_EVENT_MAP, SuspendedKeyReaderState,
     THIS_COMMAND_KEYS_SHIFT_TRANSLATED, TRANSLATE_UPPER_CASE_KEY_BINDINGS, UNDEFINED_SYMBOL,
@@ -967,9 +968,32 @@ enum KeySequenceKeyPublication {
     /// The sequence publishes it, as `read_key_sequence` does for the event
     /// its own read returned.
     Publish,
+    /// The sequence publishes the key that the user chose in a menu, as GNU
+    /// `record_menu_key` does (src/keyboard.c:3426-3447). It ends the echo.
+    PublishMenuSelection,
     /// The nested `read_char` that read it already applied GNU's
     /// `add_command_key` rule (src/keyboard.c:3363-3380).
     PublishedByReadChar,
+    /// The read returned nil instead of an event. The nil ends the sequence
+    /// but is no command key, because `read_char` leaves before
+    /// `add_command_key` (src/keyboard.c:2921-2931).
+    NoEvent,
+}
+
+/// What GNU `read_char` returns from the place where a mouse menu may supply
+/// the next key (src/keyboard.c:2909-2931).
+#[derive(Clone, Copy, Debug)]
+enum MouseMenuPrompt {
+    /// The last event was no mouse event, or an event waits to be read again:
+    /// read the next event as usual.
+    NotApplicable,
+    /// `menu-prompting` is nil. GNU does not read on; the read returns nil as
+    /// the next key, so the sequence is undefined.
+    MenusOff,
+    /// The user dismissed the menu (GNU `Qt`), so there is no key sequence.
+    Rejected,
+    /// The event of the chosen item.
+    Selected(Value),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -4329,19 +4353,6 @@ impl crate::emacs_core::eval::Context {
             .is_ok_and(|value| !value.is_nil())
     }
 
-    /// Fetch the effective value of `echo-keystrokes` as seconds.
-    /// Returns `None` when the variable is nil/unbound or of a
-    /// wrong type. Mirrors GNU `keyboard.c` consumers which call
-    /// `FIXNUMP` / `FLOATP` before using the value.
-    #[doc(hidden)]
-    pub fn lisp_echo_keystrokes_seconds(&self) -> Option<f64> {
-        let value = self.eval_symbol_by_id(ECHO_KEYSTROKES.id()).ok()?;
-        if value.is_nil() {
-            return None;
-        }
-        value.as_number_f64()
-    }
-
     /// Whether GNU's keyboard reader considers the input interactive enough
     /// to display a prompt or pending key sequence.
     ///
@@ -4364,13 +4375,6 @@ impl crate::emacs_core::eval::Context {
     /// menu instead of the keyboard, when the pending lookup map is a
     /// keymap and the previous event was a positional mouse event.
     ///
-    /// The return mirrors the prompt's three GNU outcomes: `Ok(None)` is
-    /// `Qnil` -- no menu applies and the caller reads on normally;
-    /// `Ok(Some(t))` is the `Qt` return for a menu the user dismissed,
-    /// which `read_key_sequence` turns into its -1 "no sequence" return
-    /// (keyboard.c:11297-11302); `Ok(Some(event))` is the selected event,
-    /// which becomes the next event of the key sequence being read.
-    ///
     /// The guards fold the call-site conditions (keyboard.c:2909-2919) and
     /// the body's event checks (:10107-10110), which test the same
     /// predicates.  The popup runs through the `x-popup-menu` subr, whose
@@ -4382,17 +4386,9 @@ impl crate::emacs_core::eval::Context {
     fn read_char_x_menu_prompt(
         &mut self,
         map: Value,
-    ) -> Result<Option<Value>, neovm_value::error::Flow> {
-        // `menu-prompting` gates the whole prompt (keyboard.c:10102,
-        // DEFVAR_BOOL keyboard.c:13978).
-        if self
-            .visible_variable_value_or_nil("menu-prompting")
-            .is_nil()
-        {
-            return Ok(None);
-        }
+    ) -> Result<MouseMenuPrompt, neovm_value::error::Flow> {
         if !self.keyboard_input_is_interactive() {
-            return Ok(None);
+            return Ok(MouseMenuPrompt::NotApplicable);
         }
         let prev_event = self
             .eval_symbol_by_id(LAST_NONMENU_EVENT.id())
@@ -4400,13 +4396,13 @@ impl crate::emacs_core::eval::Context {
         // EVENT_HAS_PARAMETERS (keyboard.c:2417 region): a cons whose cdr is
         // a cons -- keyboard events and bare symbols do not qualify.
         if !(prev_event.is_cons() && prev_event.cons_cdr().is_cons()) {
-            return Ok(None);
+            return Ok(MouseMenuPrompt::NotApplicable);
         }
         let mode = self.symbol_mode();
         if let Some(head) = prev_event.cons_car().as_symbol_name(mode)
             && matches!(head, "menu-bar" | "tab-bar" | "tool-bar")
         {
-            return Ok(None);
+            return Ok(MouseMenuPrompt::NotApplicable);
         }
         // "Don't bring up a menu if we already have another event"
         // (keyboard.c:2918-2919).
@@ -4414,7 +4410,15 @@ impl crate::emacs_core::eval::Context {
             .eval_symbol_by_id(WellKnown::UnreadCommandEvents.id())
             .is_ok_and(|pending| pending.is_cons())
         {
-            return Ok(None);
+            return Ok(MouseMenuPrompt::NotApplicable);
+        }
+        // `menu-prompting` gates only the prompt itself (keyboard.c:10102,
+        // DEFVAR_BOOL keyboard.c:13978), not the call that returns its result.
+        if self
+            .visible_variable_value_or_nil("menu-prompting")
+            .is_nil()
+        {
+            return Ok(MouseMenuPrompt::MenusOff);
         }
         // keyboard.c:10115: `x_popup_menu_1 (prev_event, get_keymap (map, 0,
         // 1))`.  `map` is already a resolved keymap here, and the subr owns
@@ -4423,10 +4427,10 @@ impl crate::emacs_core::eval::Context {
         // submenu -- which is GNU's `value' list shape.
         let value = self.funcall_general(Value::symbol("x-popup-menu"), vec![prev_event, map])?;
         if value.is_nil() {
-            return Ok(Some(Value::T));
+            return Ok(MouseMenuPrompt::Rejected);
         }
         if !value.is_cons() {
-            return Ok(Some(value));
+            return Ok(MouseMenuPrompt::Selected(value));
         }
         // GNU keyboard.c:10117-10141: return the first event of the path,
         // record every remaining event, and unread them.  A symbol or
@@ -4468,7 +4472,7 @@ impl crate::emacs_core::eval::Context {
             self.assign_by_id(WellKnown::UnreadCommandEvents.id(), unread);
         }
         self.restore_specpdl_roots(root_scope);
-        Ok(Some(selection))
+        Ok(MouseMenuPrompt::Selected(selection))
     }
 
     /// GNU read_char's undo of the marker `read_char_x_menu_prompt` puts on
@@ -4525,309 +4529,11 @@ impl crate::emacs_core::eval::Context {
         false
     }
 
-    /// GNU's key string for a pending sequence in the shape it has when an
-    /// echo starts: the key description plus `echo_dash`'s decorations.
-    #[doc(hidden)]
-    pub fn prefix_echo_message(&mut self, translated_events: &[Value]) -> Option<LispString> {
-        self.key_echo_message(None, translated_events, KeyEchoDecoration::Start)
-    }
-
-    /// The key string as GNU `echo_update` rebuilds it when a key arrives
-    /// while echoing: the pending keys alone.  The dash and the keystroke-help
-    /// hint are `echo_now`'s decorations, not part of the string, so a new key
-    /// clears them until the next idle period starts a fresh echo.
-    #[doc(hidden)]
-    pub fn prefix_echo_plain_message(&mut self, translated_events: &[Value]) -> Option<LispString> {
-        self.key_echo_message(None, translated_events, KeyEchoDecoration::Refresh)
-    }
-
-    /// What earlier prefix commands left for the echo, such as `C-u 3`.
-    fn command_prefix_echo(&mut self) -> Option<LispString> {
-        let function = Value::symbol("internal-echo-keystrokes-prefix");
-        if !self.function_value_is_callable(&function) {
-            return None;
-        }
-        self.funcall_general(function, vec![])
-            .ok()?
-            .as_lisp_string()
-            .filter(|echo| !echo.is_empty())
-            .cloned()
-    }
-
-    /// GNU `echo_add_key`: a character is described, a symbol gives its name.
-    fn echoed_key(&self, event: Value) -> Option<LispString> {
-        let head = if event.is_cons() {
-            event.cons_car()
-        } else {
-            event
-        };
-        if let Some(name) = head.as_symbol_id(self.symbol_mode()) {
-            return Some(neovm_value::intern::resolve_sym_lisp_string(name).clone());
-        }
-        crate::emacs_core::builtins::keymaps::builtin_key_description(
-            &vec![Value::vector(vec![head])],
-            self.symbol_mode(),
-        )
-        .ok()?
-        .as_lisp_string()
-        .cloned()
-    }
-
-    #[doc(hidden)]
-    pub(crate) fn key_echo_message(
-        &mut self,
-        prompt: Option<&LispString>,
-        translated_events: &[Value],
-        decoration: KeyEchoDecoration,
-    ) -> Option<LispString> {
-        let prefix = self.command_prefix_echo();
-        if prefix.is_none() && translated_events.is_empty() {
-            return None;
-        }
-        let mut message = LispString::from_utf8("");
-        for part in [prompt, prefix.as_ref()].into_iter().flatten() {
-            message = message.concat(part);
-        }
-        let starts_with_keys = message.is_empty();
-        for event in translated_events.iter().copied() {
-            if !message.is_empty() {
-                message = message.concat(&LispString::from_utf8(" "));
-            }
-            message = message.concat(&self.echoed_key(event)?);
-        }
-        if starts_with_keys
-            && translated_events.len() == 1
-            && translated_events
-                .first()
-                .is_some_and(|event| self.event_matches_help_char(event))
-        {
-            // GNU keyboard.c::echo_add_key appends this when a help event is
-            // the first echoed key, while waiting for the following help-map
-            // key.  A rebuild starts from an empty echo string, so it re-adds
-            // the hint as well.
-            message = message.concat(&help_event_echo_suffix());
-        } else if decoration == KeyEchoDecoration::Start {
-            message = self.with_echo_dash(message);
-        }
-        Some(message)
-    }
-
-    /// GNU keyboard.c::echo_dash turns a pending prefix into a mini-prompt for
-    /// the next key, then help.el appends the default keystroke-help hint when
-    /// `echo-keystrokes-help' is enabled.
-    fn with_echo_dash(&mut self, echo: LispString) -> LispString {
-        let mut message = echo.concat(&LispString::from_utf8("-"));
-        if self.echoes_keystrokes_help() {
-            // GNU `echo_dash` delegates this decision to Lisp.  That
-            // function walks `help-event-list` (not merely `help-char`),
-            // rejects help keys shadowed by the pending binding, and adds
-            // the `help-key-binding` face.  `read-quoted-char` dynamically
-            // binds `help-char` to nil, so this is what selects <f1>.
-            let function = Value::symbol("help--append-keystrokes-help");
-            if self.function_value_is_callable(&function)
-                && let Ok(appended) =
-                    self.funcall_general(function, vec![Value::heap_string(message.clone())])
-                && let Some(appended) = appended.as_lisp_string()
-            {
-                message = appended.clone();
-            } else if let Some(help_desc) = self.first_key_echo_help_description() {
-                message =
-                    message.concat(&LispString::from_utf8(&format!(" ({help_desc} for help)")));
-            }
-        }
-        message
-    }
-
-    fn echoes_keystrokes_help(&self) -> bool {
-        self.eval_symbol_by_id(ECHO_KEYSTROKES_HELP.id())
-            .is_ok_and(|value| value.is_truthy())
-    }
-
-    /// Source-bootstrap fallback for contexts where `help.el` has not defined
-    /// `help--append-keystrokes-help` yet. Full runtimes always take the Lisp
-    /// path above, which owns active-map filtering and text properties.
-    #[doc(hidden)]
-    pub fn first_key_echo_help_description(&self) -> Option<String> {
-        let help_char = self.eval_symbol_by_id(HELP_CHAR.id()).unwrap_or(Value::NIL);
-        let mut events = self.eval_symbol("help-event-list").unwrap_or(Value::NIL);
-        while events.is_cons() {
-            let mut event = events.cons_car();
-            events = events.cons_cdr();
-            if event.is_symbol_named("help", self.symbol_mode()) {
-                event = help_char;
-            }
-            if event.is_nil() {
-                continue;
-            }
-            let desc = crate::emacs_core::builtins::keymaps::builtin_key_description(
-                &vec![Value::vector(vec![event])],
-                self.symbol_mode(),
-            )
-            .ok()?;
-            return desc.as_utf8_str().map(ToOwned::to_owned);
-        }
-        None
-    }
-
-    /// Publish a keyboard-owned echo message and remember enough typed state
-    /// to rebuild it when the next input event arrives.  `set_current_message`
-    /// deliberately cancels any previous keyboard ownership, so ownership is
-    /// installed only after the new message has been committed.
-    #[doc(hidden)]
-    pub(crate) fn publish_key_echo_message(
-        &mut self,
-        events: &[Value],
-        prompt: Option<LispString>,
-        decoration: KeyEchoDecoration,
-    ) -> Result<(), neovm_value::error::Flow> {
-        let Some(message) = self.key_echo_message(prompt.as_ref(), events, decoration) else {
-            return Ok(());
-        };
-        self.show_key_echo(message, prompt)
-    }
-
-    fn show_key_echo(
-        &mut self,
-        message: LispString,
-        prompt: Option<LispString>,
-    ) -> Result<(), neovm_value::error::Flow> {
-        crate::emacs_core::builtins::display_key_echo(self, message)?;
-        self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate { prompt };
-        Ok(())
-    }
-
-    /// End the key echo at the end of a command. GNU `command_loop_1` keeps it
-    /// going over prefix commands, whose argument the next command continues.
-    #[doc(hidden)]
-    pub fn finish_command_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
-        let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
-            KeyEchoState::Inactive => return Ok(()),
-            KeyEchoState::Immediate { prompt } => prompt.clone(),
-        };
-        self.cancel_key_echo_state();
-        self.publish_key_echo_message(&[], prompt, KeyEchoDecoration::Start)
-    }
-
-    /// Rebuild the complete pending keyboard echo after GNU `read_char` has
-    /// cleared the previous message and appended a newly read event.  GNU's
-    /// `echo_update` rebuilds the key string without `echo_dash`'s dash and
-    /// help hint, so this uses the `Refresh` shape.
-    #[doc(hidden)]
-    pub fn refresh_immediate_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
-        let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
-            KeyEchoState::Inactive => return Ok(()),
-            KeyEchoState::Immediate { prompt } => prompt.clone(),
-        };
-        let events = self.command_loop.read_command_keys().to_vec();
-        self.publish_key_echo_message(&events, prompt, KeyEchoDecoration::Refresh)
-    }
-
-    /// Re-apply the start decoration when a read begins while the pending
-    /// sequence is still being echoed.
-    ///
-    /// GNU `read_char` starts by calling `echo_dash` whenever the echo area
-    /// still holds this keyboard's echo (keyboard.c:2759-2768): the previous
-    /// key's `echo_update` rebuilt the string without the dash and help hint,
-    /// and the next read puts them back before it starts waiting.  That is why
-    /// a pending sub-read shows `C-q 1 0 1- (<f1> for help)` while the
-    /// completed command keeps the plain `C-q 1 0 1 RET` on screen.
-    #[doc(hidden)]
-    pub fn redecorate_immediate_key_echo(&mut self) -> Result<(), neovm_value::error::Flow> {
-        let prompt = match &self.command_loop.keyboard.kboard.key_echo_state {
-            KeyEchoState::Inactive => return Ok(()),
-            KeyEchoState::Immediate { prompt } => prompt.clone(),
-        };
-        let events = self.command_loop.read_command_keys().to_vec();
-        if let Some(message) =
-            self.key_echo_message(prompt.as_ref(), &events, KeyEchoDecoration::Start)
-        {
-            return self.show_key_echo(message, prompt);
-        }
-        self.add_dash_to_key_echo(prompt)
-    }
-
-    /// A Lisp reader that starts a new key sequence goes on with the echo of
-    /// the keys before it until the first key of its own arrives.
-    fn add_dash_to_key_echo(
-        &mut self,
-        prompt: Option<LispString>,
-    ) -> Result<(), neovm_value::error::Flow> {
-        let Some(echo) = (*self.current_message).clone() else {
-            return Ok(());
-        };
-        if prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.schars() == echo.schars())
-        {
-            return Ok(());
-        }
-        let has_dash = match echo.as_bytes() {
-            [.., before, b'-'] => *before != b' ',
-            [.., b'p', b')'] => self.echoes_keystrokes_help(),
-            _ => false,
-        };
-        if has_dash {
-            return Ok(());
-        }
-        let echo = self.with_echo_dash(echo);
-        self.show_key_echo(echo, prompt)
-    }
-
-    /// The prompt of a key sequence takes the place of what was echoed before
-    /// it, also when it is empty. Without `echo-keystrokes` the keys that
-    /// follow are not echoed.
-    fn show_key_sequence_prompt(
-        &mut self,
-        prompt: LispString,
-    ) -> Result<(), neovm_value::error::Flow> {
-        if prompt.is_empty() {
-            self.clear_current_message()?;
-        } else {
-            crate::emacs_core::builtins::display_key_echo(self, prompt.clone())?;
-        }
-        if self
-            .lisp_echo_keystrokes_seconds()
-            .is_some_and(|seconds| seconds > 0.0)
-        {
-            self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate {
-                prompt: Some(prompt),
-            };
-        }
-        Ok(())
-    }
-
-    /// Arm GNU's delayed key echo only for an unbounded interactive read that
-    /// already belongs to a command.  Timed reads, macro playback, ordinary
-    /// messages, and fast input all suppress the delayed echo exactly by
-    /// construction.
-    #[doc(hidden)]
-    pub fn delayed_key_echo_deadline(
-        &mut self,
-        timeout: Option<std::time::Duration>,
-    ) -> Option<std::time::Instant> {
-        if timeout.is_some()
-            || !self.keyboard_input_is_interactive()
-            || !matches!(
-                self.command_loop.keyboard.kboard.key_echo_state,
-                KeyEchoState::Inactive
-            )
-            || self.minibuffer_is_active()
-            || self.has_current_message()
-        {
-            return None;
-        }
-        let seconds = self
-            .lisp_echo_keystrokes_seconds()
-            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)?;
-        if self.command_loop.read_command_keys().is_empty() {
-            self.command_prefix_echo()?;
-        }
-        std::time::Instant::now().checked_add(std::time::Duration::from_secs_f64(seconds))
-    }
-
     #[doc(hidden)]
     pub fn cancel_key_echo_state(&mut self) {
-        self.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Inactive;
+        let kboard = &mut self.command_loop.keyboard.kboard;
+        kboard.key_echo_state = KeyEchoState::Inactive;
+        kboard.key_echo_continuation = KeyEchoContinuation::Ends;
     }
 
     #[doc(hidden)]
@@ -6345,7 +6051,7 @@ impl crate::emacs_core::eval::Context {
             // GNU command_loop_1 calls `read_key_sequence` directly, not
             // `read_key_sequence_vs`, so a rejected menu is its typed -1 result
             // rather than the quit the Lisp-facing reader converts it to.
-            let (keys, binding) = this.read_key_sequence_inner(options)?;
+            let (keys, binding) = this.read_echoed_key_sequence(options)?;
             if this.command_loop.keyboard.kboard.last_read_menu_rejected {
                 return Ok(CommandKeySequenceRead::End(
                     CommandKeySequenceEnd::MenuRejected,
@@ -6447,16 +6153,32 @@ impl crate::emacs_core::eval::Context {
         publication: KeySequenceKeyPublication,
     ) {
         match publication {
-            KeySequenceKeyPublication::Publish => self
-                .command_loop
-                .keyboard
-                .push_key_sequence_input_event(event),
+            KeySequenceKeyPublication::Publish => {
+                self.let_key_echo_go_on(event);
+                self.command_loop
+                    .keyboard
+                    .push_key_sequence_input_event(event);
+            }
+            KeySequenceKeyPublication::PublishMenuSelection => {
+                self.command_loop.keyboard.kboard.key_echo_continuation = KeyEchoContinuation::Ends;
+                self.command_loop
+                    .keyboard
+                    .push_key_sequence_input_event(event);
+            }
             KeySequenceKeyPublication::PublishedByReadChar => self
                 .command_loop
                 .keyboard
                 .kboard
                 .current_key_sequence
                 .push_input_event(event),
+            KeySequenceKeyPublication::NoEvent => {
+                self.command_loop
+                    .keyboard
+                    .kboard
+                    .current_key_sequence
+                    .push_input_event(event);
+                return;
+            }
         }
         self.key_reader_scopes.record_published_command_key(event);
     }
@@ -6596,7 +6318,7 @@ impl crate::emacs_core::eval::Context {
         options: ReadKeySequenceOptions,
     ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
         self.with_key_reader_scope(|this| -> Result<_, neovm_value::error::Flow> {
-            let read = this.read_key_sequence_inner(options)?;
+            let read = this.read_echoed_key_sequence(options)?;
             if this.command_loop.keyboard.kboard.last_read_menu_rejected {
                 // Owner-scoped write: GNU `Vquit_flag = Qt` (`keyboard.c:11929-11933`)
                 // overwrites this owner's undrained `C-g` press (preventing a
@@ -6617,34 +6339,6 @@ impl crate::emacs_core::eval::Context {
         &mut self,
         options: ReadKeySequenceOptions,
     ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
-        let (keys, binding) = self.read_key_sequence_events(options)?;
-        if !keys.is_empty() {
-            self.echo_finished_key_sequence(&keys, &binding)?;
-        }
-        Ok((keys, binding))
-    }
-
-    /// GNU `read_key_sequence` ends with `echo_update`: a sequence that was
-    /// echoed while it was typed stays visible, complete and without a dash,
-    /// until the command shows something else.
-    fn echo_finished_key_sequence(
-        &mut self,
-        keys: &[Value],
-        binding: &ReadCommandBinding,
-    ) -> Result<(), neovm_value::error::Flow> {
-        let roots = self.save_vm_roots();
-        for value in keys.iter().chain([&binding.original, &binding.executed]) {
-            self.push_vm_frame_root(*value);
-        }
-        let echoed = self.refresh_immediate_key_echo();
-        self.restore_vm_roots(roots);
-        echoed
-    }
-
-    fn read_key_sequence_events(
-        &mut self,
-        options: ReadKeySequenceOptions,
-    ) -> Result<(Vec<Value>, ReadCommandBinding), neovm_value::error::Flow> {
         use super::keymap_lookup::resolve_active_key_binding;
         use crate::emacs_core::eval::keymap_lookup::{
             DefaultBindingMode, resolve_keymap_or_autoload,
@@ -6653,16 +6347,22 @@ impl crate::emacs_core::eval::Context {
         self.sync_keyboard_terminal_owner();
         self.begin_key_sequence_read(options.continue_echo);
 
-        // GNU `read_key_sequence` stashes the PROMPT in
-        // `current_kboard->echo_prompt` (keyboard.c:10990) and the echo
-        // machinery shows it while reading, so an explicit prompt such as
-        // `describe-key`'s "Describe the following key…" is visible before and
-        // while the user types the key to describe (neomacs#187). Show it now
-        // and prepend it to the typed-key echo below.
-        if self.keyboard_input_is_interactive()
-            && let Some(prompt) = options.prompt.as_lisp_string().cloned()
-        {
-            self.show_key_sequence_prompt(prompt)?;
+        // GNU `read_key_sequence` shows PROMPT as the start of the echo, so
+        // `describe-key` asks before and while the user types the key
+        // (`src/keyboard.c:10983-11005`, neomacs#187).
+        if self.keyboard_input_is_interactive() {
+            if let Some(prompt) = options.prompt.as_lisp_string().cloned() {
+                self.start_key_echo(Some(prompt))?;
+                if self.echo_keystrokes_delay().is_none() {
+                    self.cancel_key_echo_state();
+                }
+            } else if self
+                .visible_variable_value_or_nil("cursor-in-echo-area")
+                .is_truthy()
+                && self.echo_keystrokes_delay().is_some()
+            {
+                self.dash_key_echo()?;
+            }
         }
 
         self.assign_by_id(THIS_COMMAND_KEYS_SHIFT_TRANSLATED.id(), Value::NIL);
@@ -7217,6 +6917,11 @@ impl crate::emacs_core::eval::Context {
                 // command bound under the menu keymap.  Without it, the down
                 // event only selects the keymap and the following mouse-3
                 // release reads as an unbound key -- the M-CTXMENU report.
+                //
+                // An echo shows the translated keys, not the bytes that a
+                // terminal sent for them.
+                self.update_key_echo()?;
+                self.echo_keys_before_mouse_menu()?;
                 let menu_prompt_command_keys =
                     self.command_loop.keyboard.kboard.command_keys.clone();
                 let menu_prompt_raw_command_keys =
@@ -7226,7 +6931,7 @@ impl crate::emacs_core::eval::Context {
                     // Qt and `read_key_sequence` returns -1
                     // (keyboard.c:11297-11302) -- no command runs and the
                     // command loop reads a fresh sequence.
-                    Some(dismissed) if dismissed.is_t() => {
+                    MouseMenuPrompt::Rejected => {
                         self.restore_delayed_selection_event(&mut delayed_selection_event);
                         self.restore_key_sequence_current_buffer(&mut saved_current_buffer);
                         // this_command_key_count = 0 (keyboard.c:1439-1440),
@@ -7245,7 +6950,7 @@ impl crate::emacs_core::eval::Context {
                     // replay the iteration to run the translation and lookup
                     // passes over the completed sequence without reading
                     // another event.
-                    Some(selection) => {
+                    MouseMenuPrompt::Selected(selection) => {
                         // The popup's internal modal read publishes its
                         // `menu-selection` input event. GNU returns the selected
                         // key path instead, so restore the invoking publication
@@ -7255,18 +6960,25 @@ impl crate::emacs_core::eval::Context {
                             menu_prompt_raw_command_keys;
                         self.push_key_sequence_input_event(
                             selection,
-                            KeySequenceKeyPublication::Publish,
+                            KeySequenceKeyPublication::PublishMenuSelection,
                         );
                         self.record_input_event_history(selection);
                         self.accept_input_event(selection);
                         menu_event_in_sequence = true;
                         replay_current_sequence = true;
                     }
-                    // No menu applies (not interactive, no positional
-                    // previous event, unread input pending, or `menu-prompting`
-                    // off): read the next event normally.  The nested popup
-                    // never ran, so the accumulator is untouched.
-                    None => {}
+                    // The nil key goes through the lookup of the next
+                    // iteration, which finds the sequence undefined.
+                    MouseMenuPrompt::MenusOff => {
+                        self.push_key_sequence_input_event(
+                            Value::NIL,
+                            KeySequenceKeyPublication::NoEvent,
+                        );
+                        replay_current_sequence = true;
+                    }
+                    // The nested popup never ran, so the accumulator is
+                    // untouched.
+                    MouseMenuPrompt::NotApplicable => {}
                 }
                 // GNU doesn't publish a prefix merely because lookup found a
                 // prefix map.  The following unbounded `read_char` owns the
@@ -9021,9 +8733,9 @@ impl crate::emacs_core::eval::Context {
         let idle_policy = wait_mode.idle_policy();
         // GNU read_char re-decorates an echo that is already up before it
         // starts waiting (keyboard.c:2759-2768).
-        self.redecorate_immediate_key_echo()?;
+        self.resume_key_echo()?;
         let mut idle_auto_save_deadline = None;
-        let mut key_echo_deadline = self.delayed_key_echo_deadline(timeout);
+        let mut key_echo_deadline = self.delayed_key_echo_deadline(timeout)?;
         const MAX_CONSECUTIVE_BACKGROUND_SPECIAL_EVENTS: usize = 8;
         let mut redisplay_phase = ReadCharRedisplayPhase::Preliminary;
         let mut pass_cause = ReadCharPassCause::Other;
@@ -9368,13 +9080,8 @@ impl crate::emacs_core::eval::Context {
                                 KeyEchoState::Inactive
                             )
                         {
-                            let events = self.command_loop.read_command_keys().to_vec();
                             self.run_main_lisp_in_read_char(|ctx| {
-                                ctx.publish_key_echo_message(
-                                    &events,
-                                    None,
-                                    KeyEchoDecoration::Start,
-                                )?;
+                                ctx.start_key_echo(None)?;
                                 ctx.redisplay()
                             })?;
                         }
@@ -9561,10 +9268,8 @@ impl crate::emacs_core::eval::Context {
                     }
                     CommandKeyRecording::AppendIfEmpty => {}
                 }
-                if let Err(flow) = this.refresh_immediate_key_echo() {
-                    this.restore_vm_roots(roots);
-                    return Err(flow);
-                }
+                this.let_key_echo_go_on(read_event.event);
+                this.update_key_echo()?;
             }
             // GNU `read_char` (src/keyboard.c:3385) updates `last_input_event` for
             // every accepted event — including `executing_kbd_macro` (`from_macro:`),
@@ -12191,9 +11896,10 @@ mod key_reader_scope_tests {
             .kboard
             .current_key_sequence
             .push_input_event(Value::fixnum(1));
-        ctx.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::Immediate {
-            prompt: Some(neovm_value::heap_types::LispString::from_utf8("outer: ")),
-        };
+        ctx.command_loop.keyboard.kboard.key_echo_state = KeyEchoState::immediate(
+            Some(neovm_value::heap_types::LispString::from_utf8("outer: ")),
+            neovm_value::heap_types::LispString::from_utf8("outer: "),
+        );
 
         let outer_scope = ctx
             .key_reader_scopes

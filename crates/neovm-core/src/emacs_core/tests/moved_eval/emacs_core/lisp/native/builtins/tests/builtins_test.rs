@@ -6812,19 +6812,33 @@ fn pure_dispatch_obarray_make_returns_gnu_obarray_and_clear_keeps_vector_compat(
         8
     );
 
-    let table = Value::vector(vec![Value::NIL, Value::list(vec![Value::symbol("x")])]);
+    // GNU `Fobarray_clear` (`src/lread.c:5120`) checks `CHECK_OBARRAY`,
+    // accepting true obarray objects and rejecting plain vectors with
+    // `(wrong-type-argument obarrayp ...)`.
     let cleared = crate::emacs_core::builtins::dispatch_pure_builtin_for_test(
+        &mut ctx,
+        "obarray-clear",
+        vec![default],
+    )
+    .expect("builtin obarray-clear should resolve")
+    .expect("builtin obarray-clear should evaluate on obarray");
+    assert!(cleared.is_nil());
+
+    let table = Value::vector(vec![Value::NIL, Value::list(vec![Value::symbol("x")])]);
+    let vec_err = crate::emacs_core::builtins::dispatch_pure_builtin_for_test(
         &mut ctx,
         "obarray-clear",
         vec![table],
     )
     .expect("builtin obarray-clear should resolve")
-    .expect("builtin obarray-clear should evaluate");
-    assert!(cleared.is_nil());
-    if !&table.is_vector() {
-        panic!("table should stay vector");
-    };
-    assert!(table.as_vector_data().unwrap().iter().all(|v| v.is_nil()));
+    .expect_err("obarray-clear should reject vector arguments like GNU");
+    match vec_err.into_kind() {
+        FlowKind::Signal(sig) => {
+            assert_eq!(sig.symbol_name(), "wrong-type-argument");
+            assert_eq!(sig.data, vec![Value::symbol("obarrayp"), table]);
+        }
+        other => panic!("expected signal, got: {other:?}"),
+    }
 
     let wrong_type = crate::emacs_core::builtins::dispatch_pure_builtin_for_test(
         &mut ctx,
@@ -7912,14 +7926,35 @@ fn pure_dispatch_sort_subr_placeholder_cluster_matches_compat_contracts() {
 
     assert!(dispatch_builtin_pure("subr-native-comp-unit", vec![Value::NIL]).is_none());
 
-    let subr_lambda_list = dispatch_builtin_pure("subr-native-lambda-list", vec![Value::NIL])
+    let subr_lambda_list_err = dispatch_builtin_pure("subr-native-lambda-list", vec![Value::NIL])
         .expect("builtin subr-native-lambda-list should resolve")
-        .expect("builtin subr-native-lambda-list should evaluate");
-    assert!(subr_lambda_list.is_nil());
+        .expect_err("subr-native-lambda-list should reject non-subr nil");
+    match subr_lambda_list_err.into_kind() {
+        FlowKind::Signal(sig) => {
+            assert_eq!(sig.symbol_name(), "wrong-type-argument");
+            assert_eq!(sig.data, vec![Value::symbol("subrp"), Value::NIL]);
+        }
+        other => panic!("expected wrong-type-argument, got {other:?}"),
+    }
+    let subr_lambda_list =
+        dispatch_builtin_pure("subr-native-lambda-list", vec![Value::subr(intern("car"))])
+            .expect("builtin subr-native-lambda-list should resolve")
+            .expect("subr-native-lambda-list should accept a subr");
+    assert!(subr_lambda_list.is_t());
 
-    let subr_type = dispatch_builtin_pure("subr-type", vec![Value::NIL])
+    let subr_type_err = dispatch_builtin_pure("subr-type", vec![Value::NIL])
         .expect("builtin subr-type should resolve")
-        .expect("builtin subr-type should evaluate");
+        .expect_err("subr-type should reject non-subr nil");
+    match subr_type_err.into_kind() {
+        FlowKind::Signal(sig) => {
+            assert_eq!(sig.symbol_name(), "wrong-type-argument");
+            assert_eq!(sig.data, vec![Value::symbol("subrp"), Value::NIL]);
+        }
+        other => panic!("expected wrong-type-argument, got {other:?}"),
+    }
+    let subr_type = dispatch_builtin_pure("subr-type", vec![Value::subr(intern("car"))])
+        .expect("builtin subr-type should resolve")
+        .expect("subr-type should accept a subr");
     assert!(subr_type.is_nil());
 
     let single_keys = dispatch_builtin_pure("this-single-command-keys", vec![])
@@ -8030,13 +8065,25 @@ fn pure_dispatch_tty_tool_bar_placeholder_cluster_matches_compat_contracts() {
 
     let tty_buf = dispatch_builtin_pure("tty--output-buffer-size", vec![])
         .expect("builtin tty--output-buffer-size should resolve")
-        .expect("builtin tty--output-buffer-size should evaluate");
-    assert_eq!(tty_buf, Value::fixnum(0));
+        .expect_err("tty--output-buffer-size should signal on non-tty terminal");
+    match tty_buf.into_kind() {
+        FlowKind::Signal(sig) => {
+            assert_eq!(sig.symbol_name(), "error");
+            assert_eq!(sig.data, vec![Value::string("Not a tty terminal")]);
+        }
+        other => panic!("expected error signal, got {other:?}"),
+    }
 
-    let tty_set = dispatch_builtin_pure("tty--set-output-buffer-size", vec![Value::fixnum(4096)])
+    let tty_set_invalid = dispatch_builtin_pure("tty--set-output-buffer-size", vec![Value::NIL])
         .expect("builtin tty--set-output-buffer-size should resolve")
-        .expect("builtin tty--set-output-buffer-size should evaluate");
-    assert!(tty_set.is_nil());
+        .expect_err("tty--set-output-buffer-size should reject non-fixnum size");
+    match tty_set_invalid.into_kind() {
+        FlowKind::Signal(sig) => {
+            assert_eq!(sig.symbol_name(), "error");
+            assert_eq!(sig.data, vec![Value::string("Invalid output buffer size")]);
+        }
+        other => panic!("expected error signal, got {other:?}"),
+    }
 
     let tty_suppress =
         dispatch_builtin_pure("tty-suppress-bold-inverse-default-colors", vec![Value::NIL])
@@ -8663,7 +8710,7 @@ fn pure_dispatch_internal_placeholder_cluster_matches_compat_contracts() {
     match handle_focus_in.into_kind() {
         FlowKind::Signal(sig) => {
             assert_eq!(sig.symbol_name(), "error");
-            assert_eq!(sig.data, vec![Value::string("invalid focus-in event")]);
+            assert_eq!(sig.data, vec![Value::string("Invalid focus-in event")]);
         }
         other => panic!("unexpected flow: {other:?}"),
     }
@@ -13703,11 +13750,12 @@ fn prin1_to_string_prints_canonical_threading_handles_as_opaque() {
     let thread_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![thread])
         .expect("prin1-to-string should resolve for thread")
         .expect("prin1-to-string should evaluate for thread");
+    let thread_str = thread_text
+        .as_utf8_str()
+        .expect("thread prin1 must be UTF-8");
     assert!(
-        thread_text
-            .as_utf8_str()
-            .unwrap()
-            .starts_with("#<thread 0x")
+        thread_str.starts_with("#<thread 0x") && thread_str.ends_with('>'),
+        "unexpected unnamed thread prin1: {thread_str}"
     );
 
     let mutex = dispatch_builtin(&mut eval, "make-mutex", vec![Value::string("a mutex")])
@@ -13724,12 +13772,33 @@ fn prin1_to_string_prints_canonical_threading_handles_as_opaque() {
     let condvar_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![condvar])
         .expect("prin1-to-string should resolve for condvar")
         .expect("prin1-to-string should evaluate for condvar");
+    let condvar_str = condvar_text
+        .as_utf8_str()
+        .expect("condvar prin1 must be UTF-8");
     assert!(
-        condvar_text
-            .as_utf8_str()
-            .unwrap()
-            .starts_with("#<condvar 0x")
+        condvar_str.starts_with("#<condvar 0x") && condvar_str.ends_with('>'),
+        "unexpected unnamed condvar prin1: {condvar_str}"
     );
+
+    let named_mutex = dispatch_builtin(&mut eval, "make-mutex", vec![Value::string("m-name")])
+        .expect("named make-mutex should resolve")
+        .expect("named make-mutex should evaluate");
+    let named_mutex_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![named_mutex])
+        .expect("prin1-to-string should resolve for named mutex")
+        .expect("prin1-to-string should evaluate for named mutex");
+    assert_eq!(named_mutex_text, Value::string("#<mutex m-name>"));
+
+    let named_cv = dispatch_builtin(
+        &mut eval,
+        "make-condition-variable",
+        vec![named_mutex, Value::string("cv-name")],
+    )
+    .expect("named make-condition-variable should resolve")
+    .expect("named make-condition-variable should evaluate");
+    let named_cv_text = dispatch_builtin(&mut eval, "prin1-to-string", vec![named_cv])
+        .expect("prin1-to-string should resolve for named condvar")
+        .expect("prin1-to-string should evaluate for named condvar");
+    assert_eq!(named_cv_text, Value::string("#<condvar cv-name>"));
 }
 
 #[test]

@@ -1411,7 +1411,7 @@ pub fn resolve_any_frame_id_in_state(
 ///
 /// When ARG is nil/omitted, GNU Emacs resolves against the selected frame.
 /// In batch compatibility mode we bootstrap that frame on demand.
-pub(crate) fn resolve_frame_id(
+pub fn resolve_frame_id(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     arg: Option<&Value>,
     predicate: FrameDomain,
@@ -1707,8 +1707,8 @@ fn ensure_selected_frame_id_in_state_with_policy(
         frame.char_height = 1.0;
         frame.font_pixel_size = 1.0;
         frame.set_window_system(None);
-        frame.set_parameter(Value::symbol("width"), Value::fixnum(80));
-        frame.set_parameter(Value::symbol("height"), Value::fixnum(25));
+        frame.set_initial_default_parameter(Value::symbol("width"), Value::fixnum(80));
+        frame.set_initial_default_parameter(Value::symbol("height"), Value::fixnum(25));
         // NO `display-type' and NO `background-mode' here.  This is GNU's
         // `make_initial_frame' (src/frame.c:1423), called from
         // `init_window_once' (src/window.c:9148) BEFORE loadup
@@ -2854,6 +2854,83 @@ pub(crate) fn gui_frame_restack(
     gui_frame_restack_live(eval, frame, sibling, above, mismatched_parent)
 }
 
+/// `raise-frame` for a live frame (GNU `src/frame.c:3667-3683`).
+pub fn raise_frame(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame: FrameId,
+) -> Result<(), Flow> {
+    crate::emacs_core::frame::set_frame_visibility(
+        eval,
+        frame,
+        crate::window::FrameVisibility::Visible,
+    )?;
+    raise_or_lower_frame(eval, frame, true)
+}
+
+/// `lower-frame` for a live frame (GNU `src/frame.c:3686-3699`).
+pub fn lower_frame(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    frame: FrameId,
+) -> Result<(), Flow> {
+    raise_or_lower_frame(eval, frame, false)
+}
+
+/// GNU's `frame_raise_lower_hook`. A child frame moves among its siblings on
+/// every kind of terminal (`tty_raise_lower_frame`, `src/dispnew.c:3469`), and
+/// a top-level frame moves only if it has a window.
+fn raise_or_lower_frame(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    id: FrameId,
+    raise: bool,
+) -> Result<(), Flow> {
+    use crate::window::DisplayFrameManagerExt;
+    let Some(frame) = eval.frame_manager().get(id) else {
+        return Ok(());
+    };
+    let has_window = frame.effective_window_system().is_some();
+    let accepts_focus = !frame.no_accept_focus;
+    if let Some(parent) = eval.frame_manager().frame_parent_id(id) {
+        let frames = eval.frame_manager_mut();
+        // `tty_raise_lower_frame` gives a lowered frame the same z-order as
+        // the lowest sibling. A window goes below that sibling.
+        let lowest = (has_window && !raise)
+            .then(|| frames.direct_children_top_to_bottom(parent).last().copied())
+            .flatten();
+        match lowest {
+            Some(lowest) => frames.restack_child_frame(id, lowest, false),
+            None => frames.raise_or_lower_child_frame(id, raise),
+        }
+        eval.invalidate_redisplay();
+        // GNU makes the raised child the key window (`ns_raise_frame`). Here
+        // the child is drawn in its root's window, so only the keyboard target
+        // inside that window changes.
+        #[cfg(target_os = "macos")]
+        if raise
+            && has_window
+            && accepts_focus
+            && let Some(root) = eval.frame_manager().root_frame_id(id)
+        {
+            use neovm_eval::emacs_core::eval::frame_host;
+            eval.frame_host(frame_host::FrameHostRequest::Focus {
+                target: frame_host::FrameFocusTarget::Child {
+                    root_frame: root.0,
+                    child_frame: id.0,
+                },
+                activation: frame_host::FrameFocusActivation::LogicalOnly,
+            })?;
+        }
+        return Ok(());
+    }
+    if !has_window {
+        return Ok(());
+    }
+    if raise {
+        eval.platform_raise_frame(id, accepts_focus)
+    } else {
+        eval.platform_lower_frame(id)
+    }
+}
+
 /// `(neomacs-frame-list-z-order &optional DISPLAY)` — unified Neomacs `'neo`
 /// frame stacking query used by `frame-list-z-order` across macOS, Wayland,
 /// and Windows.
@@ -3610,7 +3687,24 @@ pub fn builtin_window_start(
     )?;
     let w = get_leaf(frames, fid, wid)?;
     match w {
-        Window::Leaf { window_start, .. } => Ok(Value::fixnum(window_start.as_i64())),
+        Window::Leaf {
+            window_start,
+            position_markers,
+            ..
+        } => {
+            // GNU `Fwindow_start` (`src/window.c:1927`) returns `Fmarker_position (w->start)`,
+            // which is `nil` when `w->start` was unchained by `(set-window-start W nil)`.
+            if let Some(markers) = position_markers.attached()
+                && markers
+                    .start()
+                    .root()
+                    .as_marker_data()
+                    .is_some_and(|data| data.buffer_id().is_none())
+            {
+                return Ok(Value::NIL);
+            }
+            Ok(Value::fixnum(window_start.as_i64()))
+        }
         _ => Ok(Value::fixnum(0)),
     }
 }
@@ -3771,17 +3865,29 @@ pub fn builtin_set_window_start(
         // the window if needed) unless NOFORCE asks for the soft mode, which
         // leaves a start forced earlier forced.
         let force_start_p = args.get(2).is_none_or(|noforce| noforce.is_nil());
-        if let Some(pos) = window_marker_position(&args[1])?
-            && let Some(clamped) = clamped_window_position_in_state(frames, &buffers, fid, wid, pos)
+        let start = match window_marker_position(&args[1])? {
+            None => Some(None),
+            Some(pos) => {
+                clamped_window_position_in_state(frames, &buffers, fid, wid, pos).map(Some)
+            }
+        };
+        if let Some(start) = start
             && let Some(window) = frames
                 .get_mut(fid)
                 .and_then(|frame| frame.find_window_mut(wid))
         {
-            crate::window::window_markers::set_window_start_with_marker(
-                &mut buffers,
-                window,
-                clamped,
-            );
+            match start {
+                Some(start) => crate::window::window_markers::set_window_start_with_marker(
+                    &mut buffers,
+                    window,
+                    start,
+                ),
+                // GNU `set_marker_restricted` unchains `w->start`.
+                None => crate::window::window_markers::clear_window_start_with_marker(
+                    &mut buffers,
+                    window,
+                ),
+            }
             set_window_force_start(window, force_start_p);
         }
         wid
@@ -5449,14 +5555,16 @@ pub fn builtin_window_at(
     let (frames, mut buffers) = eval.frame_manager_and_buffer_view_mut();
     expect_min_args("window-at", &args, 2)?;
     expect_max_args("window-at", &args, 3)?;
-    let x = expect_number(&args[0])?;
-    let y = expect_number(&args[1])?;
+    // GNU `Fwindow_at` (`src/window.c:1759-1762`) decodes FRAME first, then
+    // checks X and Y with `CHECK_INTEGER`.
     let fid = resolve_frame_id_in_state(
         frames,
         &mut buffers,
         args.get(2),
         crate::emacs_core::window_cmds::FrameDomain::Live,
     )?;
+    let x = expect_int(&args[0])? as f64;
+    let y = expect_int(&args[1])? as f64;
     let frame = frames
         .get(fid)
         .ok_or_else(|| signal("error", vec![Value::string("Frame not found")]))?;
@@ -9802,6 +9910,7 @@ pub fn builtin_x_create_frame(
     // before hopping to the host, and keep `parameters` rooted across all hops.
     let mut parsed = parse_gui_frame_params(Some(&parameters));
     validate_gui_frame_alpha_params(&parsed)?;
+    let (left, top) = (parsed.left, parsed.top);
     // GNU resolves the minibuffer before anything else about the new frame
     // exists (`src/xfns.c:4980-4992`); `make-initial-minibuffer-frame' may
     // create a frame of its own here.
@@ -10020,6 +10129,12 @@ pub fn builtin_x_create_frame(
             (
                 "ns chrome",
                 super::frame::sync_gui_frame_ns_chrome(eval, FrameId(id)),
+            ),
+            (
+                // GNU `Fx_create_frame` places the new window with
+                // `gui_figure_window_size` (`src/frame.c`).
+                "position",
+                super::frame::move_gui_frame_window(eval, frame_id, left, top).map(|()| Value::NIL),
             ),
         ] {
             if let Err(err) = sync {
@@ -10853,15 +10968,24 @@ fn x_create_frame_impl_prepared(
             false,
             include_tool_bar,
         )?;
-    } else if initial_text_size.is_none() && parsed.height.is_some() {
+    } else if initial_text_size.is_none() && parsed.width.is_some() {
+        // `width` is the text width. The box chosen above has no room yet for
+        // the fringes, the scroll bar and the dividers that the frame's
+        // parameters reserved since.
+        let frame = frames.get_mut(fid).expect("new graphical frame exists");
+        let text_width = width_px.saturating_sub(2 * internal_border_width);
+        let reserved = frame.width.saturating_sub(frame_text_width_pixels(frame));
+        frame.width = text_width.saturating_add(reserved);
+        frame.sync_window_area_bounds();
+    }
+    if !is_child_frame && initial_text_size.is_none() && parsed.height.is_some() {
         // A later top-level `make-frame` with an explicit height. The pixel
         // box above is the requested text size, and sync reserved the menu
         // and tool bars inside it. GNU's creation window adds the menu bar
         // and leaves the tool bar out: the creation-time update has no items
         // (`gtkutil.c:1680-1681`, `:6149-6160`, `:1181-1182`). Inhibition
         // then decides whether the first packed bar grows that window
-        // (`frame.c:204-209`). Width stays the box already chosen; side
-        // chrome is not added again here. The opening frame keeps its path.
+        // (`frame.c:204-209`). The opening frame keeps its path.
         #[cfg(target_os = "linux")]
         {
             let frame = frames.get_mut(fid).expect("new graphical frame exists");
@@ -11047,6 +11171,46 @@ fn release_native_frame(
     eval.frame_host(request).map(|_| ())
 }
 
+/// Give the keyboard to the frame that `delete-frame` selects.
+///
+/// GNU `delete_frame` (`src/frame.c:2811-2822`) does this before it closes the
+/// window, and only on macOS. If the key window closes first, AppKit chooses
+/// another window, brings it to the front and focuses it.
+fn make_replacement_frame_key(
+    eval: &mut neovm_eval::emacs_core::eval::Context,
+    replacement: crate::window::FrameId,
+) -> Result<(), Flow> {
+    use neovm_eval::emacs_core::eval::frame_host::{
+        FrameFocusActivation, FrameFocusTarget, FrameHostRequest,
+    };
+    let symbol_mode = eval.symbol_mode();
+    let is_ns = eval
+        .frame_manager()
+        .get(replacement)
+        .and_then(|frame| frame.effective_window_system())
+        .is_some_and(|system| system.is_symbol_named("ns", symbol_mode));
+    if !is_ns {
+        return Ok(());
+    }
+    let root = eval
+        .frame_manager()
+        .root_frame_id(replacement)
+        .unwrap_or(replacement);
+    let target = if root == replacement {
+        FrameFocusTarget::TopLevel { frame: root.0 }
+    } else {
+        FrameFocusTarget::Child {
+            root_frame: root.0,
+            child_frame: replacement.0,
+        }
+    };
+    eval.frame_host(FrameHostRequest::Focus {
+        target,
+        activation: FrameFocusActivation::KeyWindowOnly,
+    })?;
+    Ok(())
+}
+
 pub(crate) fn delete_frame_owned(
     eval: &mut neovm_eval::emacs_core::eval::Context,
     fid: crate::window::FrameId,
@@ -11227,6 +11391,7 @@ pub(crate) fn delete_frame_owned(
             if eval.frame_manager().get(fid).is_none() {
                 return Ok(Value::NIL);
             }
+            make_replacement_frame_key(eval, replacement)?;
         }
     } else if let Some(selected) = selected_frame_before_delete {
         eval.move_minibuffers_onto_frame(fid, selected, true);

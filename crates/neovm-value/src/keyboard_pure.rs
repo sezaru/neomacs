@@ -188,14 +188,13 @@ fn push_emacs_char(out: &mut Vec<u8>, code: EmacsChar) {
     out.extend_from_slice(&buf[..len]);
 }
 
+/// GNU `push_key_description` (`src/keymap.c:2189-2310`). Every integer has a
+/// description: the bits above the meta bit mean nothing, and what is left
+/// below the modifiers is always a character.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
-fn describe_int_key(code: i64) -> Result<Vec<u8>, Flow> {
-    let code = code & (KEY_CHAR_META | (KEY_CHAR_META - 1));
+fn describe_int_key(code: i64) -> Vec<u8> {
     let mods = code & KEY_CHAR_MOD_MASK;
-    let base = code & !KEY_CHAR_MOD_MASK;
-    if !(0..=KEY_CHAR_CODE_MASK).contains(&base) {
-        return Err(invalid_single_key_error());
-    }
+    let base = code & KEY_CHAR_CODE_MASK;
 
     let ctrl = (mods & KEY_CHAR_CTRL) != 0;
     let meta = (mods & KEY_CHAR_META) != 0;
@@ -221,23 +220,23 @@ fn describe_int_key(code: i64) -> Result<Vec<u8>, Flow> {
     if !tab_meta_control_notation && let Some(name) = named_char_name(base) {
         push_prefixes(&mut out, ctrl);
         out.extend_from_slice(name.as_bytes());
-        return Ok(out);
+        return out;
     }
 
     if let Some(sfx) = control_char_suffix(base) {
         push_prefixes(&mut out, true);
         out.push(sfx.to_ascii_lowercase() as u8);
-        return Ok(out);
+        return out;
     }
 
     push_prefixes(&mut out, ctrl);
     // GNU reaches `CHAR_STRING` for every remaining code, raw byte or not
-    // (keymap.c:2296-2301); `base` is already range-checked above.
-    let Some(base_char) = EmacsChar::from_code(base as u32) else {
-        return Err(invalid_single_key_error());
-    };
-    push_emacs_char(&mut out, base_char);
-    Ok(out)
+    // (keymap.c:2296-2301).
+    match EmacsChar::from_code(base as u32) {
+        Some(base_char) => push_emacs_char(&mut out, base_char),
+        None => return format!("[{}]", mods | base).into_bytes(),
+    }
+    out
 }
 
 /// A single key event's description as Lisp text, mirroring GNU
@@ -378,7 +377,7 @@ pub fn describe_single_key_text(
         |name: &crate::heap_types::LispString| describe_symbol_key(name, no_angles);
     match value.kind() {
         // GNU `make_specified_string (tem, -1, ..., 1)`: always multibyte.
-        ValueKind::Fixnum(n) => describe_int_key(n).map(KeyDescription::Multibyte),
+        ValueKind::Fixnum(n) => Ok(KeyDescription::Multibyte(describe_int_key(n))),
         ValueKind::Symbol(id) => Ok(describe_symbol(crate::intern::resolve_sym_lisp_string(id))),
         ValueKind::T => Ok(describe_symbol(crate::intern::resolve_sym_lisp_string(
             crate::intern::T_SYM_ID,
@@ -415,20 +414,10 @@ pub fn describe_single_key_text(
                 bytes.extend_from_slice(&right.into_bytes());
                 return Ok(KeyDescription::Multibyte(bytes));
             }
-            if let Some(items) = list_to_vec(&value) {
-                // GNU lucid_event_type_list_p excludes position-bearing
-                // events. A proper list of symbols/integers is instead a
-                // Lucid event and must still be validated as such.
-                let lucid = !matches!(
-                    value.cons_car().as_symbol_name(mode),
-                    Some("help-echo" | "vertical-line" | "mode-line" | "tab-line" | "header-line")
-                ) && items
-                    .iter()
-                    .all(|item| item.is_symbol(mode) || item.as_fixnum().is_some());
-                if lucid {
-                    let converted = convert_lucid_event_list(&items, mode)?;
-                    return describe_single_key_text(&converted, no_angles, mode);
-                }
+            if let Some(items) = lucid_event_type_list(&value, mode) {
+                let converted = convert_lucid_event_list(&items, mode)
+                    .map_err(EventDescriptionError::into_flow)?;
+                return describe_single_key_text(&converted, no_angles, mode);
             }
             // GNU EVENT_HEAD strips exactly one event wrapper, ignoring its
             // position payload (which need not even be a proper list).
@@ -586,7 +575,11 @@ pub fn key_sequence_values(value: &Value) -> Result<Vec<Value>, Flow> {
                 .collect())
         }
         ValueKind::Veclike(VecLikeType::Vector) => {
-            Ok(value.as_vector_data().unwrap().iter().collect())
+            // `Fsingle_key_description` converts a Lucid event type list.
+            Ok(value
+                .as_vector_data()
+                .map(|data| data.iter().collect())
+                .unwrap_or_default())
         }
         ValueKind::Cons => list_to_vec(value).ok_or_else(|| {
             signal(
@@ -598,23 +591,6 @@ pub fn key_sequence_values(value: &Value) -> Result<Vec<Value>, Flow> {
             LispCondition::WrongTypeArgument,
             vec![Value::symbol("sequencep"), *value],
         )),
-    }
-}
-
-#[cfg_attr(feature = "test-support", visibility::make(pub))]
-pub(crate) fn resolve_control_code(code: i64) -> Option<i64> {
-    match code {
-        32 => Some(0),               // SPC
-        63 => Some(127),             // ?
-        64 => Some(0),               // @
-        65..=90 => Some(code - 64),  // A-Z
-        91 => Some(27),              // [
-        92 => Some(28),              // \
-        93 => Some(29),              // ]
-        94 => Some(30),              // ^
-        95 => Some(31),              // _
-        97..=122 => Some(code - 96), // a-z
-        _ => None,
     }
 }
 
@@ -699,80 +675,146 @@ pub fn reorder_event_symbol_modifiers(value: Value, mode: SymbolMode) -> Value {
     }
 }
 
-/// Convert an event description such as `(meta shift up)` to an event, as GNU
-/// `Fevent_convert_list` (keyboard.c) does: modifier names count everywhere but
-/// in the last place, and exactly one element is the base.
-pub fn convert_lucid_event_list(items: &[Value], mode: SymbolMode) -> Result<Value, Flow> {
-    let mut mod_bits = 0i64;
-    let mut base = Value::NIL;
-    for (idx, item) in items.iter().enumerate() {
-        let item = mode.unwrap(*item);
-        if idx + 1 < items.len()
-            && let Some(bit) = item
-                .as_symbol_name(SymbolMode::Bare)
-                .and_then(event_modifier_bit)
-        {
-            mod_bits |= bit;
-        } else if !base.is_nil() {
-            return Err(event_list_error("Two bases given in one event"));
-        } else {
-            base = item;
+/// Why GNU `Fevent_convert_list` refuses an event description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventDescriptionError {
+    /// More than one element is not a modifier name.
+    TwoBases,
+    /// The base is neither a character nor a symbol.
+    InvalidBase,
+}
+
+impl EventDescriptionError {
+    /// The error that GNU signals.
+    pub fn into_flow(self) -> Flow {
+        let message = match self {
+            Self::TwoBases => "Two bases given in one event",
+            Self::InvalidBase => "Invalid base event",
+        };
+        signal("error", vec![Value::string(message)])
+    }
+}
+
+/// The elements of LIST as GNU `FOR_EACH_TAIL_SAFE` visits them, and the tail
+/// that ended the walk: nil after a proper list. A circular list stops where
+/// GNU notices the cycle.
+fn safe_list_elements(list: Value) -> (Vec<Value>, Value) {
+    let mut cycle = crate::list_scan::GnuTailCycle::new(list);
+    let mut items = Vec::new();
+    let mut tail = list;
+    while tail.is_cons() {
+        items.push(tail.cons_car());
+        tail = tail.cons_cdr();
+        if tail.is_cons() && cycle.check(tail).is_err() {
+            break;
         }
     }
+    (items, tail)
+}
 
-    if let Some(name) = base.as_symbol_lisp_string(SymbolMode::Bare)
-        && name.schars() == 1
+/// GNU `lucid_event_type_list_p` (`src/keyboard.c:8006-8029`), returning the
+/// elements of a list that is one: a proper list of integers and symbols that
+/// does not start like the position-bearing events.
+pub fn lucid_event_type_list(value: &Value, mode: SymbolMode) -> Option<Vec<Value>> {
+    if !value.is_cons()
+        || matches!(
+            value.cons_car().as_symbol_name(mode),
+            Some("help-echo" | "vertical-line" | "mode-line" | "tab-line" | "header-line")
+        )
     {
-        base = Value::fixnum(i64::from(name.as_bytes()[0]));
+        return None;
     }
-    if let Some(mut code) = base.as_fixnum() {
-        if mod_bits & KEY_CHAR_SHIFT != 0 && (97..=122).contains(&code) {
-            code -= 32;
-            mod_bits &= !KEY_CHAR_SHIFT;
-        }
-        if mod_bits & KEY_CHAR_CTRL != 0 {
-            mod_bits &= !KEY_CHAR_CTRL;
-            code = make_ctrl_char(code);
-        }
-        return Ok(Value::fixnum(mod_bits | code));
-    }
-    let Some(name) = base.as_symbol_lisp_string(SymbolMode::Bare) else {
-        return Err(event_list_error("Invalid base event"));
-    };
-    Ok(symbol_with_modifiers(mod_bits, name))
+    let (items, tail) = safe_list_elements(*value);
+    (tail.is_nil()
+        && items
+            .iter()
+            .all(|item| item.is_symbol(mode) || item.as_fixnum().is_some()))
+    .then_some(items)
 }
 
-fn event_list_error(message: &str) -> Flow {
-    signal("error", vec![Value::string(message)])
+/// GNU `Fevent_convert_list` (`src/keyboard.c:7829-7887`) on any object.
+pub fn convert_event_description(
+    description: Value,
+    mode: SymbolMode,
+) -> Result<Value, EventDescriptionError> {
+    convert_lucid_event_list(&safe_list_elements(description).0, mode)
 }
 
-/// GNU `make_ctrl_char` (keyboard.c).
+/// GNU `make_ctrl_char` (`src/keyboard.c:2178-2213`) for a character without
+/// modifier bits.
 fn make_ctrl_char(code: i64) -> i64 {
-    if !(0..128).contains(&code) {
-        return code | KEY_CHAR_CTRL;
-    }
     match code {
-        65..=90 => (code & !0o140) | KEY_CHAR_SHIFT,
-        64..=95 | 97..=122 => code & !0o140,
-        32.. => code | KEY_CHAR_CTRL,
-        _ => code,
+        // The columns with the upper-case letters denote control characters. A
+        // letter keeps that it was shifted.
+        0x41..=0x5A => (code & !0x60) | KEY_CHAR_SHIFT,
+        0x40..=0x5F | 0x61..=0x7A => code & !0x60,
+        0..=0x1F => code,
+        _ => code | KEY_CHAR_CTRL,
     }
 }
 
-/// The interned symbol of a base event's NAME with the prefixes for BITS.
-fn symbol_with_modifiers(bits: i64, name: &crate::heap_types::LispString) -> Value {
-    let prefix = event_modifier_prefix(bits);
-    if prefix.is_empty() {
-        return Value::from_sym_id(intern_lisp_string(name));
+/// Convert the elements of an event description such as `(meta shift up)` to
+/// one event, as GNU `Fevent_convert_list` does. The last element is never a
+/// modifier.
+pub fn convert_lucid_event_list(
+    items: &[Value],
+    mode: SymbolMode,
+) -> Result<Value, EventDescriptionError> {
+    let mut modifiers = 0i64;
+    let mut base = Value::NIL;
+    for (index, item) in items.iter().enumerate() {
+        let modifier = item
+            .as_symbol_name(mode)
+            .filter(|_| index + 1 < items.len())
+            .and_then(event_modifier_bit);
+        match modifier {
+            Some(modifier) => modifiers |= modifier,
+            None if !base.is_nil() => return Err(EventDescriptionError::TwoBases),
+            None => base = *item,
+        }
     }
-    let mut bytes = prefix.into_bytes();
+
+    let Some(symbol) = base.as_symbol_id(mode) else {
+        let Some(code) = base.as_fixnum() else {
+            return Err(EventDescriptionError::InvalidBase);
+        };
+        return Ok(apply_character_modifiers(modifiers, code));
+    };
+    let name = crate::intern::resolve_sym_lisp_string(symbol);
+    // The symbol A refers to the character A. GNU reads one byte of the name,
+    // also when its one character has more.
+    if name.schars() == 1 {
+        return Ok(apply_character_modifiers(
+            modifiers,
+            i64::from(name.as_bytes()[0]),
+        ));
+    }
+    if modifiers == 0 {
+        return Ok(mode.unwrap(base));
+    }
+    // See `reorder_event_symbol_modifiers`: the derived modifier spelling
+    // resolves a canonical id here; the publication site makes it a member.
+    let mut bytes = event_modifier_prefix(modifiers).into_bytes();
     bytes.extend_from_slice(name.as_bytes());
     let name = if name.is_multibyte() {
         crate::heap_types::LispString::from_emacs_bytes(bytes)
     } else {
         crate::heap_types::LispString::from_unibyte(bytes)
     };
-    Value::from_sym_id(intern_lisp_string(&name))
+    Ok(Value::from_sym_id(intern_lisp_string(&name)))
+}
+
+fn apply_character_modifiers(mut modifiers: i64, mut code: i64) -> Value {
+    // `(shift a)` is A.
+    if modifiers & KEY_CHAR_SHIFT != 0 && (0x61..=0x7A).contains(&code) {
+        code -= 0x20;
+        modifiers &= !KEY_CHAR_SHIFT;
+    }
+    if modifiers & KEY_CHAR_CTRL != 0 {
+        code = make_ctrl_char(code);
+        modifiers &= !KEY_CHAR_CTRL;
+    }
+    Value::fixnum(modifiers | code)
 }
 
 /// Canonical GNU Emacs keyboard modifier prefixes matching
@@ -918,13 +960,13 @@ pub fn register_bootstrap_vars(obarray: &mut crate::symbol::Obarray) {
     obarray.make_special("tab-bar-separator-image-expression");
     obarray.seed_value("tool-bar-separator-image-expression", Value::NIL);
     obarray.make_special("tool-bar-separator-image-expression");
+    // GNU `syms_of_keyboard` (`src/keyboard.c:14359-14360`):
+    // `list2 (Qhandle_switch_frame, Qhandle_select_window)`.
     obarray.seed_value(
         "selection-inhibit-update-commands",
         Value::list(vec![
             Value::symbol("handle-switch-frame"),
             Value::symbol("handle-select-window"),
-            Value::symbol("handle-focus-in"),
-            Value::symbol("handle-focus-out"),
         ]),
     );
     obarray.seed_value("minor-mode-map-alist", Value::NIL);

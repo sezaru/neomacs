@@ -388,6 +388,17 @@ fn materialize_slot_defaults() -> [neovm_value::value::Value; BUFFER_SLOT_COUNT]
     values
 }
 
+/// Global `buffer_defaults` slot values (`(default-value ...)`), matching GNU
+/// `init_buffer_once` (`src/buffer.c:4816-4890`): `mode-name` and
+/// `default-directory` stay `nil` in `buffer_defaults`, while fresh buffer
+/// instances receive `"Fundamental"` and cwd from `slot_seeds`.
+fn materialize_buffer_defaults() -> [neovm_value::value::Value; BUFFER_SLOT_COUNT] {
+    let mut values = materialize_slot_defaults();
+    values[BUFFER_SLOT_MODE_NAME.index()] = neovm_value::value::Value::NIL;
+    values[BUFFER_SLOT_DEFAULT_DIRECTORY.index()] = neovm_value::value::Value::NIL;
+    values
+}
+
 /// Per-slot metadata. Mirrors a GNU `defvar_per_buffer` entry.
 #[derive(Copy, Clone, Debug)]
 pub struct BufferSlotInfo {
@@ -8290,9 +8301,9 @@ impl BufferManager {
             next_id: 1,
             labeled_restrictions: FxHashMap::default(),
             default_text_backend_kind: ImplementedBufferTextBackendKind::GAP_BUFFER,
-            // A separate materialization, so the default values are not the
-            // seed objects every new buffer shares.
-            buffer_defaults: materialize_slot_defaults(),
+            // Separate materialization with GNU `buffer_defaults` semantics
+            // (`mode-name` and `default-directory` default to `nil`).
+            buffer_defaults: materialize_buffer_defaults(),
             saved_point_before_command: SavedPointBeforeCommand::new_editor_global(),
             slot_seeds,
             minibuffer_pool: MinibufferPool::default(),
@@ -10939,11 +10950,22 @@ impl BufferManager {
         marker: MarkerRef,
         position: TextPositionAnchor,
     ) -> Option<()> {
-        self.storage_mut()
-            .buffers
-            .get_mut(&buffer_id)?
-            .move_marker_ref_to_anchor(marker, position);
-        Some(())
+        if marker.is_chained() && marker.buffer_id() == Some(buffer_id) {
+            self.storage_mut()
+                .buffers
+                .get_mut(&buffer_id)?
+                .move_marker_ref_to_anchor(marker, position);
+            return Some(());
+        }
+        let insertion_type = marker.insertion_type();
+        if marker.is_chained() || marker.buffer_id().is_some() {
+            self.remove_marker(marker);
+        }
+        // SAFETY: `marker` is a live `MarkerRef` under the rooting contract,
+        // and any prior chain membership was removed above.
+        unsafe {
+            self.register_marker_at_anchor(marker.as_ptr(), buffer_id, position, insertion_type)
+        }
     }
 
     pub(crate) fn unchain_marker_value(&mut self, marker: &Value) {
@@ -11134,7 +11156,7 @@ impl BufferManager {
         // compatibility for older dumps that didn't carry the
         // `buffer_defaults` field.
         let slot_seeds = materialize_slot_defaults();
-        let mut buffer_defaults = materialize_slot_defaults();
+        let mut buffer_defaults = materialize_buffer_defaults();
         if let Some(dumped) = dumped_buffer_defaults {
             for (idx, value) in dumped.iter().enumerate() {
                 if idx >= BUFFER_SLOT_COUNT {

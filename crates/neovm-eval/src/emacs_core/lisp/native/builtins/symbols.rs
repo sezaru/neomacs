@@ -374,8 +374,6 @@ pub fn builtin_internal_define_uninitialized_variable(
     // GNU `Finternal__define_uninitialized_variable` (eval.c:913) calls
     // LOADHIST_ATTACH(symbol), recording the bare defvar/defconst symbol on
     // current-load-list so it appears in the file's `load-history` entry.
-    // The typed recorder self-guards on file-load context, so this is a no-op
-    // outside a load.
     eval.record_load_history_entry(crate::emacs_core::eval::LoadHistoryEntry::Variable(symbol));
 
     Ok(Value::NIL)
@@ -2439,15 +2437,11 @@ pub fn builtin_obarray_make(args: &[Value]) -> EvalResult {
     Value::try_obarray(size)
 }
 
-fn is_legacy_obarray_vector(value: Value) -> bool {
-    value.is_vector()
-        && value.as_vector_data().is_some_and(|items| {
-            !items.is_empty() && items.iter().all(|slot| slot.is_nil() || slot.is_cons())
-        })
-}
-
+// GNU `Fobarrayp` (`src/lread.c:5109-5114`): only true `PVEC_OBARRAY` objects
+// satisfy `obarrayp`.  Legacy vectors initialized with `0` are converted lazily
+// by `check_obarray_reader`, while `[]` and `[nil]` signal `obarrayp`.
 fn is_obarray_value(value: Value) -> bool {
-    value.is_obarray() || is_legacy_obarray_vector(value)
+    value.is_obarray()
 }
 
 fn make_compat_obarray() -> Value {
@@ -2655,20 +2649,25 @@ pub fn builtin_raise_frame(
     args: &[Value],
 ) -> EvalResult {
     expect_args_range("raise-frame", &args, 0, 1)?;
-    if let Some(frame) = args.first()
-        && !frame.is_nil()
-    {
-        let is_live = frame.as_frame_id().is_some_and(|id| {
-            eval.frames
-                .get(neovm_value::display_vocab::FrameId(id))
-                .is_some()
-        });
-        if !is_live {
-            return Err(signal(
-                LispCondition::WrongTypeArgument,
-                vec![Value::symbol("frame-live-p"), *frame],
-            ));
+    let frame = match args.first() {
+        Some(frame) if !frame.is_nil() => {
+            let live = frame
+                .as_frame_id()
+                .map(neovm_value::display_vocab::FrameId)
+                .filter(|id| eval.frames.get(*id).is_some());
+            let Some(live) = live else {
+                return Err(signal(
+                    LispCondition::WrongTypeArgument,
+                    vec![Value::symbol("frame-live-p"), *frame],
+                ));
+            };
+            Some(live)
         }
+        _ => eval.frames.selected_frame().map(|frame| frame.id),
+    };
+    // A batch evaluator can have no frame record at all.
+    if let Some(frame) = frame {
+        crate::emacs_core::eval::hooks_proof::display::raise_frame(eval, frame)?;
     }
     Ok(Value::NIL)
 }
@@ -3020,14 +3019,16 @@ pub fn builtin_native_comp_available_p(args: &[Value]) -> EvalResult {
     Ok(Value::NIL)
 }
 
-/// Look up one keyword property on a font entity/spec field vector. Entity
-/// keys are keywords, so the `:` prefix is stripped before matching.
+/// Look up one keyword property on a font entity/spec field vector. Matches
+/// exact `:NAME` keywords only so plain-symbol user extras such as
+/// `'neomacs-opened-fonts` or `'size` never collide with entity slots or
+/// internal bookkeeping fields.
 fn font_entity_field(fields: &[Value], name: &str, symbol_mode: SymbolMode) -> Option<Value> {
     let mut index = 1;
     while index + 1 < fields.len() {
         if fields[index]
             .as_symbol_name(symbol_mode)
-            .is_some_and(|key| key.trim_start_matches(':') == name)
+            .is_some_and(|key| key.strip_prefix(':') == Some(name))
         {
             return Some(fields[index + 1]);
         }
@@ -3046,7 +3047,7 @@ fn font_entity_set_field(
     while index + 1 < fields.len() {
         if fields[index]
             .as_symbol_name(symbol_mode)
-            .is_some_and(|key| key.trim_start_matches(':') == name)
+            .is_some_and(|key| key.strip_prefix(':') == Some(name))
         {
             fields[index + 1] = value;
             return;
@@ -3255,9 +3256,34 @@ pub fn builtin_open_font(eval: &mut super::eval::Context, args: &[Value]) -> Eva
         return Ok(cached);
     }
     let opened = crate::emacs_core::eval::display_query_hooks::font_object_from_opened(&opened);
+    // GNU `font_make_object` (`src/font.c:233-235`) copies `entity`'s
+    // `FONT_EXTRA_INDEX` via `Fcopy_alist` onto every freshly opened
+    // `font-object` so extra properties (e.g. `:otf`, `:lang`, `:script`,
+    // `:name`, custom `font-put` entries) propagate without aliasing mutations
+    // back onto the entity.
+    let roots = eval.save_vm_roots();
+    eval.push_vm_frame_root(opened);
+    let mut extra_alist = Value::NIL;
+    let mut idx = 1 + (entity_fields.len().saturating_sub(1) / 2) * 2;
+    while idx >= 3 {
+        let val = entity_fields[idx - 1];
+        let key = entity_fields[idx - 2];
+        idx -= 2;
+        if neovm_value::display_vocab::FontPropertySlot::classify(&key).is_extra() {
+            eval.push_vm_frame_root(extra_alist);
+            let pair = Value::cons(key, val);
+            eval.push_vm_frame_root(pair);
+            extra_alist = Value::cons(pair, extra_alist);
+        }
+    }
+    if !extra_alist.is_nil() {
+        opened.set_font_extra(extra_alist);
+    }
 
     let cache_entry = Value::cons(size_key, opened);
+    eval.push_vm_frame_root(cache_entry);
     let cache = Value::cons(cache_entry, cache);
+    eval.push_vm_frame_root(cache);
     font_entity_set_field(
         &mut entity_fields,
         "neomacs-opened-fonts",
@@ -3265,6 +3291,7 @@ pub fn builtin_open_font(eval: &mut super::eval::Context, args: &[Value]) -> Eva
         symbol_mode,
     );
     let _ = entity.replace_vector_data(entity_fields);
+    eval.restore_vm_roots(roots);
     Ok(opened)
 }
 
@@ -3717,12 +3744,28 @@ fn levenshtein_distance_bytes(a: &[u8], b: &[u8]) -> usize {
 #[doc(hidden)]
 pub fn builtin_subr_native_lambda_list(args: &[Value]) -> EvalResult {
     expect_args("subr-native-lambda-list", &args, 1)?;
-    Ok(Value::NIL)
+    // GNU `Fsubr_native_lambda_list` (`src/data.c:1080-1086`): `CHECK_SUBR`
+    // then return `t` for non-native-compiled subrs.
+    if !args[0].is_subr() {
+        return Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("subrp"), args[0]],
+        ));
+    }
+    Ok(Value::T)
 }
 
 #[doc(hidden)]
 pub fn builtin_subr_type(args: &[Value]) -> EvalResult {
     expect_args("subr-type", &args, 1)?;
+    // GNU `Fsubr_type` (`src/data.c:1094-1099`): `CHECK_SUBR` then return nil
+    // when not native-compiled.
+    if !args[0].is_subr() {
+        return Err(signal(
+            LispCondition::WrongTypeArgument,
+            vec![Value::symbol("subrp"), args[0]],
+        ));
+    }
     Ok(Value::NIL)
 }
 
@@ -3897,18 +3940,6 @@ pub fn builtin_transpose_regions(
             .buffers
             .transpose_buffer_regions(&permit, transposition, leave_markers.into());
     neovm_edit::emacs_core::editfns::signal_after_text_change(eval, change)?;
-    Ok(Value::NIL)
-}
-
-#[doc(hidden)]
-pub fn builtin_tty_output_buffer_size(args: &[Value]) -> EvalResult {
-    expect_args_range("tty--output-buffer-size", &args, 0, 1)?;
-    Ok(Value::fixnum(0))
-}
-
-#[doc(hidden)]
-pub fn builtin_tty_set_output_buffer_size(args: &[Value]) -> EvalResult {
-    expect_args_range("tty--set-output-buffer-size", &args, 1, 2)?;
     Ok(Value::NIL)
 }
 
@@ -5660,7 +5691,7 @@ pub fn builtin_internal_handle_focus_in(
     if !args[0].is_cons() {
         return Err(signal(
             "error",
-            vec![Value::string("invalid focus-in event")],
+            vec![Value::string("Invalid focus-in event")],
         ));
     };
     let pair_car = args[0].cons_car();
@@ -5668,20 +5699,20 @@ pub fn builtin_internal_handle_focus_in(
     if pair_car.as_symbol_name(symbol_mode) != Some("focus-in") {
         return Err(signal(
             "error",
-            vec![Value::string("invalid focus-in event")],
+            vec![Value::string("Invalid focus-in event")],
         ));
     }
     if !pair_cdr.is_cons() {
         return Err(signal(
             "error",
-            vec![Value::string("invalid focus-in event")],
+            vec![Value::string("Invalid focus-in event")],
         ));
     };
     let frame_value = pair_cdr.cons_car();
     if !frame_value.is_frame() {
         return Err(signal(
             "error",
-            vec![Value::string("invalid focus-in event")],
+            vec![Value::string("Invalid focus-in event")],
         ));
     };
 

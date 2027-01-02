@@ -262,6 +262,40 @@ pub fn set_window_start_with_marker(
     );
 }
 
+/// Unchain the window's start marker (GNU `set_marker_restricted(w->start, nil, w->contents)`).
+pub fn clear_window_start_with_marker(bm: &mut BufferManagerMut<'_>, window: &mut Window) {
+    let Window::Leaf {
+        position_markers, ..
+    } = window
+    else {
+        return;
+    };
+    if let Some(markers) = position_markers.attached() {
+        let raw = markers.start().raw();
+        bm.remove_marker(raw);
+        let _ = markers.start().root().with_marker_data_mut(|data| {
+            data.detach();
+            data.set_last_position_valid(false);
+        });
+    }
+}
+
+fn is_window_start_cleared(window: &Window) -> bool {
+    let Window::Leaf {
+        position_markers, ..
+    } = window
+    else {
+        return false;
+    };
+    position_markers.attached().is_some_and(|markers| {
+        markers
+            .start()
+            .root()
+            .as_marker_data()
+            .is_some_and(|data| data.buffer_id().is_none() && !data.last_position_valid())
+    })
+}
+
 pub fn set_window_point_with_marker(
     bm: &mut BufferManagerMut<'_>,
     window: &mut Window,
@@ -391,12 +425,16 @@ pub fn clone_window_leaf_with_independent_position_markers(
 }
 
 fn give_cloned_leaf_independent_markers(leaf: &mut Window, bm: &mut BufferManagerMut<'_>) {
+    let start_cleared = is_window_start_cleared(leaf);
     refresh_cloned_leaf_from_shared_markers(leaf);
     let follows_text = point_marker_follows_text(leaf);
     detach_cloned_leaf_marker_handles(leaf);
     attach_cloned_leaf_independent_markers(leaf, bm);
     if let Some(follows_text) = follows_text {
         set_window_point_insertion_type(leaf, follows_text);
+    }
+    if start_cleared {
+        clear_window_start_with_marker(bm, leaf);
     }
 }
 

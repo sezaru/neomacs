@@ -2581,6 +2581,7 @@ fn pending_window_stores_all_fields() {
         input_focus: WindowInputFocus::RootFrame,
         appearance: neomacs_display_protocol::NativeWindowAppearance::System,
         transparent_titlebar: None,
+        decorated: true,
         background: None,
     };
 
@@ -2605,6 +2606,7 @@ fn pending_window_unicode_title() {
         input_focus: WindowInputFocus::RootFrame,
         appearance: neomacs_display_protocol::NativeWindowAppearance::System,
         transparent_titlebar: None,
+        decorated: true,
         background: None,
     };
 

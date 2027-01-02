@@ -26,8 +26,9 @@ pub use neovm_value::emacs_char::upcase_char_code_emacs_compat;
 pub use neovm_value::error::{EvalResult, Flow, LispCondition, signal};
 pub(super) use neovm_value::intern::{SymId, intern, resolve_sym};
 pub(super) use neovm_value::keyboard_pure::{
-    KEY_CHAR_CODE_MASK, convert_lucid_event_list, describe_key_sequence, describe_single_key_text,
-    describe_text_char, key_sequence_values,
+    EventDescriptionError, KEY_CHAR_CODE_MASK, convert_event_description, convert_lucid_event_list,
+    describe_key_sequence, describe_single_key_text, describe_text_char, key_sequence_values,
+    lucid_event_type_list,
 };
 pub use neovm_value::value::*;
 pub use neovm_value::value::{swap_world_state, world_state_placeholder};
@@ -442,6 +443,8 @@ pub use types::*;
 // instead of reimplementing them (matches the sibling `navigation`/`editfns`/
 // `search` modules, already crate-visible).
 mod byte_code;
+#[doc(hidden)]
+pub mod describe_vector;
 #[doc(hidden)]
 pub mod file_notify;
 pub(crate) mod fringe_bitmap;
@@ -1000,6 +1003,36 @@ pub fn goto_char_interactive_spec() -> Value {
     Value::list(vec![
         Value::symbol("goto-char--read-natnum-interactive"),
         Value::string("Go to char: "),
+    ])
+}
+
+/// GNU `Freplace_region_contents` (`src/editfns.c:1928-1932`) interactive spec:
+/// `(list (if (use-region-p) (region-beginning) (point-min))
+///        (if (use-region-p) (region-end) (point-max))
+///        (get-buffer (read-buffer-to-switch "Source buffer: ")))`.
+#[doc(hidden)]
+pub fn replace_region_contents_interactive_spec() -> Value {
+    Value::list(vec![
+        Value::symbol("list"),
+        Value::list(vec![
+            Value::symbol("if"),
+            Value::list(vec![Value::symbol("use-region-p")]),
+            Value::list(vec![Value::symbol("region-beginning")]),
+            Value::list(vec![Value::symbol("point-min")]),
+        ]),
+        Value::list(vec![
+            Value::symbol("if"),
+            Value::list(vec![Value::symbol("use-region-p")]),
+            Value::list(vec![Value::symbol("region-end")]),
+            Value::list(vec![Value::symbol("point-max")]),
+        ]),
+        Value::list(vec![
+            Value::symbol("get-buffer"),
+            Value::list(vec![
+                Value::symbol("read-buffer-to-switch"),
+                Value::string("Source buffer: "),
+            ]),
+        ]),
     ])
 }
 

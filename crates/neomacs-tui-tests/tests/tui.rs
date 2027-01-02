@@ -296,5 +296,7 @@ mod command_error_log_oracle;
 mod default_face_reference_oracle;
 #[path = "empty_display_string_row_prefix_oracle.rs"]
 mod empty_display_string_row_prefix_oracle;
+#[path = "prefix_echo_oracle.rs"]
+mod prefix_echo_oracle;
 #[path = "terminal_bell_oracle.rs"]
 mod terminal_bell_oracle;

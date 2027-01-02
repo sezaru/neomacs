@@ -1567,6 +1567,7 @@ fn render_command_create_window() {
         geometry_hints,
         override_redirect: false,
         visibility: WindowVisibility::Invisible,
+        decorated: false,
         background: Some(bg),
     });
     match cmd {
@@ -1578,6 +1579,7 @@ fn render_command_create_window() {
             geometry_hints: actual_hints,
             override_redirect,
             visibility,
+            decorated,
             background,
         }) => {
             assert_eq!(frame.raw_id(), 99);
@@ -1587,6 +1589,7 @@ fn render_command_create_window() {
             assert_eq!(actual_hints, geometry_hints);
             assert!(!override_redirect);
             assert_eq!(visibility, WindowVisibility::Invisible);
+            assert!(!decorated);
             assert_eq!(background, Some(bg));
         }
         other => panic!("Expected CreateWindow, got {:?}", other),

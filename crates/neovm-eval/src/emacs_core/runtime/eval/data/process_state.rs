@@ -906,7 +906,8 @@ const _: () = {
 // `NamedCallCache` (`Box<[NamedCallSlot; 4096]>`, 8B), and the +152 shift from
 // `CommandLoop`'s `PointerHistory`, two more buttons and an optional count of
 // macro iterations, and the -40 shift from the string header without a
-// capacity word, five times).
+// capacity word, five times, and the -40 shift from boxing `KeyEchoState::Immediate(Box<ImmediateKeyEcho>)` inside
+// `KBoard` (shrinking `CommandLoop` 1176 -> 1136)).
 #[cfg(all(
     target_arch = "x86_64",
     target_os = "linux",
@@ -914,8 +915,8 @@ const _: () = {
     not(any(test, feature = "test-support"))
 ))]
 const _: () = {
-    assert!(core::mem::offset_of!(super::super::Context, processes) == 4912);
-    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6584);
+    assert!(core::mem::offset_of!(super::super::Context, processes) == 4872);
+    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6544);
 };
 
 /// Process allocation and round-robin discovery share one manager lifetime.

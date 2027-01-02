@@ -506,10 +506,46 @@ impl super::eval::Context {
             Some(string) => string.clone(),
             None => neovm_value::heap_types::LispString::from_emacs_bytes(Vec::new()),
         };
-        // `message3` logs first, whatever `inhibit-message` is.
-        message_dolog(self, &text, MessageLogTermination::Line)?;
+        self.log_message(Some(&text))?;
         tracing::info!(msg = %neovm_value::emacs_char::to_utf8_lossy(text.as_bytes()));
         display_message_nolog(self, msg)
+    }
+
+    /// GNU `message_with_string (FORMAT, STRING, 1)` (`src/xdisp.c:12718-12766`).
+    /// In batch it writes to stderr and logs nothing.
+    pub(crate) fn message_with_string(&mut self, format: &str, string: Value) -> Result<(), Flow> {
+        if !string.is_string() {
+            return Err(signal(
+                LispCondition::WrongTypeArgument,
+                vec![Value::symbol("stringp"), string],
+            ));
+        }
+        let message =
+            super::strings::builtin_format_message(self, &[Value::string(format), string])?;
+        if self.noninteractive() {
+            write_message_to_stderr(self, message.as_lisp_string());
+            return Ok(());
+        }
+        let root_scope = self.save_vm_roots();
+        self.push_vm_frame_root(message);
+        let shown = self.message3(message);
+        self.restore_vm_roots(root_scope);
+        shown
+    }
+
+    /// GNU `log_message` (`src/xdisp.c:12543-12560`), the first step of
+    /// `message3`, whatever `inhibit-message` is. A message takes the echo area
+    /// from the keyboard, also one without text, such as the `(message "")` of
+    /// `tooltip-hide` before each command on a terminal.
+    fn log_message(
+        &mut self,
+        message: Option<&neovm_value::heap_types::LispString>,
+    ) -> Result<(), Flow> {
+        self.cancel_key_echo_state();
+        match message {
+            Some(text) => message_dolog(self, text, MessageLogTermination::Line),
+            None => self.message_log_maybe_newline(),
+        }
     }
 
     /// GNU `message_log_maybe_newline` (`src/xdisp.c:12291-12296`): end the
@@ -811,7 +847,7 @@ pub(crate) fn message_with_string(
 fn clear_echo_area_and_report_to_stderr(ctx: &mut super::eval::Context) -> EvalResult {
     // GNU `message1 (0)` reaches `log_message (Qnil)`, which does not log a
     // new message but does terminate printer output left as a partial line.
-    ctx.message_log_maybe_newline()?;
+    ctx.log_message(None)?;
     let cleared = ctx.clear_echo_area_message()?;
     match message_output_target(ctx) {
         MessageOutputTarget::EchoArea => {

@@ -78,6 +78,11 @@ pub trait TerminalHost {
         Err("terminal host has no output stream".to_owned())
     }
 
+    /// Apply a `tty--set-output-buffer-size` request (GNU `src/term.c:2620`)
+    /// while the terminal is suspended before `resume_tty` re-opens output.
+    /// `0` selects the system default buffering behavior.
+    fn set_output_buffer_size(&mut self, _size: usize) {}
+
     /// GNU `tty_ring_bell` (`src/term.c:152-164`). The host owns the
     /// terminal's `bl` and `vb` strings, their padding and the output stream.
     ///
@@ -147,7 +152,7 @@ impl TtyFrameOpenRequest {
             return Err("Invalid terminal device".to_string());
         }
         if terminal_type.is_empty() {
-            return Err("Invalid terminal type".to_string());
+            return Err("Unknown terminal type".to_string());
         }
         Ok(Self {
             terminal_id,

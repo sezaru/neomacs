@@ -12442,6 +12442,47 @@ fn inactive_echo_area_owns_cursor_at_message_end_when_requested() {
     assert_eq!(cursor.col, "prompt".len() as u16);
 }
 
+/// GNU `tty_set_cursor` follows `cursor-in-echo-area` also while the echo area
+/// is empty. A window system frame needs a message.
+#[test]
+fn an_empty_echo_area_takes_the_cursor_on_a_terminal_only() {
+    for on_terminal in [true, false] {
+        let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+        let root = eval
+            .buffer_manager()
+            .current_buffer()
+            .expect("current buffer")
+            .id();
+        let frame_id =
+            eval.frame_manager_mut()
+                .create_frame("layout-empty-echo-cursor", 320, 120, root);
+        if on_terminal {
+            let frame = eval.frame_manager_mut().get_mut(frame_id).expect("frame");
+            frame.set_window_system(None);
+        } else {
+            realize_test_gui_frame(&mut eval, frame_id);
+        }
+        let frame = eval.frame_manager().get(frame_id).expect("frame");
+        let (selected, minibuffer) = (
+            frame.selected_window,
+            frame.minibuffer_window.expect("a mini-window"),
+        );
+        eval.store_variable_by_name("cursor-in-echo-area", Value::T);
+
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        engine.layout_frame_rust(&mut eval, frame_id);
+
+        let state = engine
+            .last_frame_display_state
+            .as_ref()
+            .expect("display state");
+        let cursor = state.phys_cursor.as_ref().expect("active cursor");
+        let owner = if on_terminal { minibuffer } else { selected };
+        assert_eq!(cursor.window_id.get(), owner.0 as i64, "{on_terminal}");
+        assert_eq!((cursor.row, cursor.col), (0, 0));
+    }
+}
+
 #[test]
 fn inactive_echo_area_grows_to_contain_tall_display_image() {
     let mut eval = neovm_core::emacs_core::eval_hook_installers::new_context();
@@ -16631,6 +16672,48 @@ fn layout_frame_rust_records_row_metrics_for_plain_text_rows() {
     assert!(
         text_row.ascent_px > 0.0,
         "expected ordinary text rows to record authoritative ascent, got {text_row:?}"
+    );
+}
+
+#[test]
+fn ime_preedit_uses_the_scaled_window_face_on_an_empty_line() {
+    let (mut eval, frame_id, buffer_id, _) = incr_editing_frame("", 800, 240);
+    realize_test_gui_frame(&mut eval, frame_id);
+    let buffer = eval.buffer_manager_mut().get_mut(buffer_id).unwrap();
+    buffer.set_buffer_local(
+        "face-remapping-alist",
+        Value::list(vec![Value::list(vec![
+            Value::symbol("default"),
+            Value::list(vec![Value::keyword("height"), Value::make_float(2.0)]),
+            Value::symbol("default"),
+        ])]),
+    );
+    let fonts = neomacs_test_fonts::dejavu_2_37();
+    let catalog = crate::font::metrics::test_catalog::TestFontCatalog::from_files(&[
+        fonts.mono_regular(),
+        fonts.sans_regular(),
+        fonts.serif_regular(),
+    ])
+    .unwrap();
+    let mut engine = crate::LayoutEngine::new_without_font_metrics();
+    engine.install_font_metrics(catalog.metrics_service());
+    engine.layout_frame_rust(&mut eval, frame_id);
+    let mut state = engine.last_frame_display_state.take().unwrap().into_state();
+    // Background paint is optional. Dropping it must not change the insertion font.
+    state.face_fills.clear();
+    let frame = state.materialize();
+    let cursor = frame.active_cursor().unwrap();
+    assert!(
+        frame
+            .slot_glyph(cursor.slot_id)
+            .is_none_or(|g| !g.is_cursor_anchor())
+    );
+    let face = frame.cursor_face(cursor).unwrap();
+    assert!(
+        face.font_size > frame.font_pixel_size,
+        "{} vs {}",
+        face.font_size,
+        frame.font_pixel_size
     );
 }
 

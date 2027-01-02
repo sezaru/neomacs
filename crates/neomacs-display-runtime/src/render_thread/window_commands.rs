@@ -98,16 +98,16 @@ impl RenderApp {
                     state.render.mark_dirty();
                 }
             }
-            WindowCommand::SetWindowDecorations { decorated } => {
-                if let Some(window) = self.frame_windows.primary_window_mut() {
-                    window.set_decorations(decorated);
-                }
-                #[cfg(target_os = "macos")]
-                self.frame_windows
-                    .sync_primary_macos_tool_bar_decorations(decorated);
-                if let Some(window) = self.frame_windows.primary_window_mut() {
-                    let target_fid = window.render.emacs_frame_id;
-                    window.synchronize_window_chrome_and_publish(&self.comms, target_fid);
+            WindowCommand::SetWindowDecorations { frame, decorated } => {
+                let emacs_frame_id = frame.raw_id();
+                if !self
+                    .frame_windows
+                    .set_decorations(emacs_frame_id, decorated, &self.comms)
+                {
+                    tracing::warn!(
+                        "SetWindowDecorations requested for unknown frame_id=0x{:x}",
+                        emacs_frame_id
+                    );
                 }
             }
             WindowCommand::SetFramePointerVisible { frame, visible } => {
@@ -458,19 +458,10 @@ impl RenderApp {
                 }
             }
             WindowCommand::FocusWindow { target, activation } => {
-                match self.frame_windows.focus(target, activation) {
-                    super::frame_windows::FocusWindowOutcome::Unknown => {
-                        tracing::warn!(
-                            "FocusWindow requested for unknown frame_id=0x{:x} (root=0x{:x})",
-                            target.frame_id(),
-                            target.root_frame_id()
-                        );
-                    }
-                    super::frame_windows::FocusWindowOutcome::Applied { transition } => {
-                        if let Some(transition) = transition {
-                            self.apply_intra_window_focus_transition(transition);
-                        }
-                    }
+                if !self.frame_stacking.defer_focus(target, activation)
+                    && let Some(transition) = self.frame_windows.focus_or_warn(target, activation)
+                {
+                    self.apply_intra_window_focus_transition(transition);
                 }
             }
             WindowCommand::CreateWindow {
@@ -481,6 +472,7 @@ impl RenderApp {
                 geometry_hints,
                 override_redirect,
                 visibility,
+                decorated,
                 background,
             } => {
                 let emacs_frame_id = frame.raw_id();
@@ -500,6 +492,7 @@ impl RenderApp {
                     geometry_hints,
                     override_redirect,
                     visibility,
+                    decorated,
                     background,
                 );
             }

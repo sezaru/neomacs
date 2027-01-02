@@ -1,6 +1,6 @@
 use super::pure::{
     KEY_CHAR_CTRL, describe_single_key_value, event_modifier_bit, event_modifier_prefix,
-    key_sequence_values, reorder_event_symbol_modifiers, resolve_control_code,
+    key_sequence_values, reorder_event_symbol_modifiers,
 };
 use crate::emacs_core::value::Value;
 
@@ -55,14 +55,6 @@ fn symbol_modifier_helpers() {
             "{name} is already canonical and must pass through"
         );
     }
-}
-
-#[test]
-fn control_code_resolution() {
-    crate::test_utils::init_test_tracing();
-    assert_eq!(resolve_control_code(65), Some(1));
-    assert_eq!(resolve_control_code(97), Some(1));
-    assert!(resolve_control_code(999).is_none());
 }
 
 #[test]

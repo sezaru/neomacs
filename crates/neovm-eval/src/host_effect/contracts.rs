@@ -651,6 +651,9 @@ pub enum FrameFocusActivation {
     /// GNU `NOACTIVATE` non-nil on a backend where host activation is
     /// still used (e.g. Windows/macOS/Wayland).
     ActivateNoRaise,
+    /// Make the native window the key window without activating the application
+    /// or raising the window (GNU `ns_make_frame_key_window`, `src/nsfns.m:690`).
+    KeyWindowOnly,
     /// Update logical input focus inside the owning native window only,
     /// without issuing an OS activation request (`_NET_ACTIVE_WINDOW` on X11).
     LogicalOnly,
@@ -1270,6 +1273,11 @@ pub enum PlatformHostRequest {
         sibling: u64,
         above: bool,
     },
+    /// Move `frame`'s window in front of the others (`raise-frame`) and, with
+    /// `focus`, give it the keyboard.
+    RaiseFrame { frame: u64, focus: bool },
+    /// Move `frame`'s window behind the others (`lower-frame`).
+    LowerFrame { frame: u64 },
 }
 
 /// One macOS `NSColorList` row carried on the host-service hop.

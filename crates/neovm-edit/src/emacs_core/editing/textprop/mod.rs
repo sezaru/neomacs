@@ -3122,10 +3122,13 @@ pub fn builtin_add_text_properties_4<H: EditHost>(
     let args: [Value; 4] = [start, end, properties, object];
     expect_min_args("add-text-properties", &args, 3)?;
     expect_max_args("add-text-properties", &args, 4)?;
-    // Same GNU `add_text_properties_1` order as `put-text-property`: the
-    // has-all skip runs first, and a no-op add returns nil with no
-    // read-only verification, hooks, undo entry, or apply walk.
+    // GNU `add_text_properties_1` (`src/textprop.c:1192-1194`) validates
+    // `properties` and returns nil immediately when it is empty, BEFORE
+    // validating `start` and `end`.
     let pairs = plist_pairs(&args[2])?;
+    if pairs.is_empty() {
+        return Ok(Value::NIL);
+    }
     let change = buffer_property_range_for_args(&host.edit_and_vars().0.buffers, &args, 3)?;
     if let Some((buf_id, byte_range)) = change {
         let unchanged = host

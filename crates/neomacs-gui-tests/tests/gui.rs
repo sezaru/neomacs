@@ -160,10 +160,18 @@ mod macos_dock_oracle;
 mod macos_frame_geometry_oracle;
 #[path = "macos_frame_stacking_oracle.rs"]
 mod macos_frame_stacking_oracle;
+#[path = "macos_make_frame_geometry_oracle.rs"]
+mod macos_make_frame_geometry_oracle;
 #[path = "macos_move_frame_functions_oracle.rs"]
 mod macos_move_frame_functions_oracle;
 #[path = "macos_ns_appearance_titlebar.rs"]
 mod macos_ns_appearance_titlebar;
+#[path = "macos_parent_frame_oracle.rs"]
+mod macos_parent_frame_oracle;
+#[path = "macos_raise_frame_oracle.rs"]
+mod macos_raise_frame_oracle;
+#[path = "macos_undecorated_oracle.rs"]
+mod macos_undecorated_oracle;
 #[path = "monitor_workarea_x11_gui_oracle.rs"]
 mod monitor_workarea_x11_gui_oracle;
 #[path = "scroll_paging_914_gui_oracle.rs"]
@@ -346,6 +354,7 @@ mod kill_minibuffer_window_gui_oracle;
 #[path = "ligature_compose.rs"]
 mod ligature_compose;
 
+#[cfg(all(target_os = "macos", feature = "local-host-tests"))]
 #[path = "macos_native_menus.rs"]
 mod macos_native_menus;
 #[path = "macos_startup_geometry_oracle.rs"]
@@ -514,7 +523,7 @@ mod presentation_pacing_receipts;
 #[path = "display_debug_dump.rs"]
 mod display_debug_dump;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "local-host-tests"))]
 #[path = "disabled_effects_idle.rs"]
 mod disabled_effects_idle;
 
@@ -608,3 +617,7 @@ mod backdrop_blur_gui;
 
 #[path = "macos_heic_images_oracle.rs"]
 mod macos_heic_images_oracle;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "hello_complex_scripts_gui_oracle.rs"]
+mod hello_complex_scripts_gui_oracle;

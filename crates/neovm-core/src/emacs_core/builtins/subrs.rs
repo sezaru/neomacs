@@ -275,14 +275,21 @@ pub fn register_subrs(ctx: &mut crate::emacs_core::eval::Context) {
         },
         FixedMin3::Two,
     )));
-    ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed6(
-        "replace-region-contents",
-        |ctx, a0, a1, a2, a3, a4, a5| builtin_replace_region_contents(
-            ctx,
-            &[a0, a1, a2, a3, a4, a5]
+    ctx.register_subr(
+        crate::emacs_core::subr::world_subr!(SubrSpec::fixed6(
+            "replace-region-contents",
+            |ctx, a0, a1, a2, a3, a4, a5| builtin_replace_region_contents(
+                ctx,
+                &[a0, a1, a2, a3, a4, a5]
+            ),
+            FixedMin6::Three
+        ))
+        .interactive(
+            crate::emacs_core::interactive::BuiltinInteractiveSpec::Form(
+                replace_region_contents_interactive_spec,
+            ),
         ),
-        FixedMin6::Three
-    )));
+    );
     ctx.register_subr(
         crate::emacs_core::subr::world_subr!(SubrSpec::fixed1(
             "set-buffer-multibyte",
@@ -1033,7 +1040,7 @@ pub fn register_subrs(ctx: &mut crate::emacs_core::eval::Context) {
     ctx.register_subr(crate::emacs_core::subr::world_subr!(SubrSpec::fixed7(
         "help--describe-vector",
         |ctx, a0, a1, a2, a3, a4, a5, a6| {
-            crate::emacs_core::keymap::builtin_help_describe_vector(
+            crate::emacs_core::builtins::describe_vector::builtin_help_describe_vector(
                 ctx,
                 &[a0, a1, a2, a3, a4, a5, a6],
             )

@@ -274,7 +274,7 @@ fn eval_buffer_single_line_shebang_signals_end_of_file() {
     let result = builtin_eval_buffer(&mut ev, &[]);
     assert!(if matches!(
         result.kinded_ref(),
-        Err(FlowRef::Signal(sig)) if sig.symbol_name() == "end-of-file" && sig.data.is_empty()
+        Err(FlowRef::Signal(sig)) if sig.symbol_name() == "end-of-file" && sig.data.len() == 1 && sig.data[0].is_buffer()
     ) {
         drop(result);
         true
@@ -1026,7 +1026,7 @@ fn eval_region_single_line_shebang_signals_end_of_file() {
     let result = builtin_eval_region(&mut ev, &[Value::fixnum(1), end]);
     assert!(if matches!(
         result.kinded_ref(),
-        Err(FlowRef::Signal(sig)) if sig.symbol_name() == "end-of-file" && sig.data.is_empty()
+        Err(FlowRef::Signal(sig)) if sig.symbol_name() == "end-of-file" && sig.data.len() == 1 && sig.data[0].is_buffer()
     ) {
         drop(result);
         true
@@ -1188,8 +1188,10 @@ fn read_event_echoes_invoking_keys_and_new_event_after_gnu_delay() {
     ev.assign("noninteractive", Value::NIL);
     ev.assign("echo-keystrokes", Value::make_float(0.005));
     ev.assign("echo-keystrokes-help", Value::T);
-    ev.assign("help-char", Value::fixnum(8));
-    ev.assign("help-event-list", Value::list(vec![Value::symbol("help")]));
+    ev.eval_str(
+        "(fset 'help--append-keystrokes-help (lambda (str) (concat str \" (C-h for help)\")))",
+    )
+    .expect("a hint");
     ev.set_read_command_keys(vec![Value::fixnum(17)]); // C-q
 
     const DECORATED: &str = "C-q- (C-h for help)";

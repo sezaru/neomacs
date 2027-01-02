@@ -10,11 +10,12 @@
 use crate::buffer::CharPos0;
 use crate::emacs_core::eval::VariableView;
 use crate::emacs_core::syntax::{
-    BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties, WordScan,
-    builtin_backward_prefix_chars_in_buffers, expect_forward_comment_count,
-    forward_comment_backward_step, forward_comment_in_buffers, forward_comment_scan_in_buffer,
-    maybe_syntax_propertize_for_scan, next_propertize_target, parse_sexp_lookup_properties_enabled,
-    resolve_backward_comment_lossage_from_start, scan_words, syntax_propertize_frontier_for_scan,
+    BackwardCommentStep, CommentUseSyntaxPpss, SexpScanPolicy, SyntaxProperties,
+    SyntaxScanDirection, WordScan, builtin_backward_prefix_chars_in_buffers,
+    expect_forward_comment_count, forward_comment_backward_step, forward_comment_in_buffers,
+    forward_comment_scan_in_buffer, parse_sexp_lookup_properties_enabled,
+    resolve_backward_comment_lossage_from_start, scan_words, syntax_propertize_for_char,
+    syntax_propertize_for_scan_start, syntax_propertize_frontier_for_scan,
 };
 use neovm_value::error::{EvalResult, Flow, LispCondition, signal};
 use neovm_value::intern::intern;
@@ -67,10 +68,13 @@ pub(crate) fn builtin_forward_comment(
         // per-line insert flushes `syntax-propertize--done` back to the
         // edit, so a comment-region over 100 lines paid ~176 Lisp calls of
         // ~1K chars each (41% of the window; GNU's whole window was smaller).
-        let mut target = point_char.saturating_add(2);
+        syntax_propertize_for_scan_start(
+            eval,
+            CharPos0::new(point_char),
+            SyntaxScanDirection::Forward,
+        )?;
         let mut last_window_end = 0usize;
         loop {
-            maybe_syntax_propertize_for_scan(eval, target)?;
             let mut window_end = syntax_propertize_frontier_for_scan(eval, point_char, end_char);
             if window_end <= last_window_end {
                 // The frontier did not advance (GNU: "internal--syntax-propertize
@@ -111,14 +115,21 @@ pub(crate) fn builtin_forward_comment(
                 return Ok(if ok { Value::T } else { Value::NIL });
             }
             // Crossed the frontier: GNU's `UPDATE_SYNTAX_TABLE_FORWARD`
-            // would call `parse_sexp_propertize (window_end)` here. The scan
-            // starts over from point, so ask for more the longer it gets.
-            target = next_propertize_target(point_char, window_end);
+            // would call `parse_sexp_propertize (window_end)` here.
+            syntax_propertize_for_char(eval, CharPos0::new(window_end))?;
         }
     }
 
     if honor {
-        propertize_before_point(eval)?;
+        // count <= 0: the scan only reads before point.
+        let from = eval
+            .edit
+            .buffers
+            .current_buffer()
+            .map(|buf| buf.point_char_pos());
+        if let Some(from) = from {
+            syntax_propertize_for_scan_start(eval, from, SyntaxScanDirection::Backward)?;
+        }
     }
 
     if count < 0 {
@@ -149,19 +160,6 @@ pub(crate) fn builtin_forward_comment(
         props,
         policy.comment_end_escape(),
     )
-}
-
-/// Put on the properties a backward scan from point reads: those of the
-/// character before point, if there is one, and of all text before it.
-fn propertize_before_point(eval: &mut super::eval::Context) -> EvalResult {
-    let Some(buf) = eval.edit.buffers.current_buffer() else {
-        return Ok(Value::NIL);
-    };
-    let point = buf.point_char_pos();
-    if point <= buf.accessible_char_region().start() {
-        return Ok(Value::NIL);
-    }
-    maybe_syntax_propertize_for_scan(eval, point.get().saturating_add(1))
 }
 
 /// Extract `(nth n list)` for GNU `Fnth (make_fixnum (8), ppss)` in
@@ -314,8 +312,16 @@ pub(crate) fn builtin_backward_prefix_chars(
     args: &[Value],
 ) -> EvalResult {
     let honor = parse_sexp_lookup_properties_enabled(eval);
-    if honor && args.is_empty() {
-        propertize_before_point(eval)?;
+    let from = eval
+        .edit
+        .buffers
+        .current_buffer()
+        .map(|buf| buf.point_char_pos());
+    if honor
+        && args.is_empty()
+        && let Some(from) = from
+    {
+        syntax_propertize_for_scan_start(eval, from, SyntaxScanDirection::Backward)?;
     }
     let symbol_mode = eval.symbol_mode();
     let (obarray, owner, mut buffers) = eval.variable_view_and_buffer_view_mut();

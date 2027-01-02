@@ -4774,6 +4774,62 @@ pub(crate) fn syntax_propertize_done_value<H: TextHost>(eval: &H) -> Option<Valu
         .visible_value(eval)
 }
 
+/// Which way a syntax scan goes, as GNU `SETUP_SYNTAX_TABLE` reads its COUNT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum SyntaxScanDirection {
+    Forward,
+    Backward,
+}
+
+impl SyntaxScanDirection {
+    /// A count of zero counts as backward in GNU.
+    #[doc(hidden)]
+    pub fn of_count(count: i64) -> Self {
+        if count > 0 {
+            Self::Forward
+        } else {
+            Self::Backward
+        }
+    }
+}
+
+/// The propertizing that GNU `SETUP_SYNTAX_TABLE (from, count)`
+/// (`src/syntax.c:249-269`) does before a scan. A forward scan first reads the
+/// character after FROM, a backward scan the one before it, and that one is
+/// the last it needs.
+#[doc(hidden)]
+pub fn syntax_propertize_for_scan_start<H: TextHost>(
+    eval: &mut H,
+    from: CharPos0,
+    direction: SyntaxScanDirection,
+) -> Result<(), Flow> {
+    match direction {
+        SyntaxScanDirection::Forward => syntax_propertize_for_char(eval, from),
+        SyntaxScanDirection::Backward => {
+            let begv = eval
+                .buffers()
+                .current_buffer()
+                .map_or(CharPos0::new(0), |buf| buf.accessible_char_region().start());
+            if from > begv {
+                syntax_propertize_for_char(eval, CharPos0::new(from.get() - 1))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// GNU `parse_sexp_propertize` (`src/syntax.c:479-513`): make the syntax-table
+/// properties of the character after AT valid, by asking Lisp for everything up
+/// to the position behind it.
+#[doc(hidden)]
+pub fn syntax_propertize_for_char<H: TextHost>(eval: &mut H, at: CharPos0) -> Result<(), Flow> {
+    // The request is a Lisp position, one more than AT, and one past it.
+    maybe_syntax_propertize_for_scan(eval, at.get().saturating_add(2))?;
+    Ok(())
+}
+
 #[doc(hidden)]
 pub fn maybe_syntax_propertize_for_scan<H: TextHost>(
     eval: &mut H,

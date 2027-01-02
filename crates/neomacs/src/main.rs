@@ -1390,6 +1390,9 @@ fn font_entity_query(
     if let Some(otf) = request.otf.as_ref() {
         query = query.with_otf(otf.clone());
     }
+    if let Some(script) = request.script.as_ref() {
+        query = query.with_script(script.clone());
+    }
     query
 }
 
@@ -2167,6 +2170,7 @@ impl PrimaryWindowDisplayHost {
                     geometry_hints: request.geometry_hints,
                     override_redirect: request.override_redirect,
                     visibility: request.visibility.into(),
+                    decorated: request.decorated,
                     background: request
                         .background
                         .map(neovm_core::emacs_core::InitialFrameBackground::to_linear_color),
@@ -2724,6 +2728,27 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         self.send_render_command(
             RenderCommand::Window(WindowCommand::FrameStacking(request)),
             "failed to restack frames",
+        )
+    }
+
+    fn raise_frame(&mut self, frame: FrameId, focus: bool) -> Result<(), String> {
+        let request = FrameStackingRequest::Raise {
+            frame: self.frame_ref_for_gui_frame(frame),
+            focus,
+        };
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::FrameStacking(request)),
+            "failed to raise the frame",
+        )
+    }
+
+    fn lower_frame(&mut self, frame: FrameId) -> Result<(), String> {
+        let request = FrameStackingRequest::Lower {
+            frame: self.frame_ref_for_gui_frame(frame),
+        };
+        self.send_render_command(
+            RenderCommand::Window(WindowCommand::FrameStacking(request)),
+            "failed to lower the frame",
         )
     }
 
@@ -3315,6 +3340,9 @@ impl DisplayHost for PrimaryWindowDisplayHost {
             | neovm_core::emacs_core::GuiFrameFocusActivation::ActivateNoRaise => {
                 neomacs_display_runtime::thread_comm::WindowFocusActivation::ActivateNative
             }
+            neovm_core::emacs_core::GuiFrameFocusActivation::KeyWindowOnly => {
+                neomacs_display_runtime::thread_comm::WindowFocusActivation::KeyWindowOnly
+            }
             neovm_core::emacs_core::GuiFrameFocusActivation::LogicalOnly => {
                 neomacs_display_runtime::thread_comm::WindowFocusActivation::LogicalOnly
             }
@@ -3435,6 +3463,7 @@ impl DisplayHost for PrimaryWindowDisplayHost {
         }
         self.send_render_command(
             RenderCommand::Window(WindowCommand::SetWindowDecorations {
+                frame: self.frame_ref_for_gui_frame(frame_id),
                 decorated: !undecorated,
             }),
             "failed to update GUI frame decorations",
@@ -7542,6 +7571,11 @@ pub unsafe fn run(mode: RuntimeMode) {
     // decision here, before any runtime image is activated and derives
     // `load-path` from it.
     neovm_core::emacs_core::load::set_no_site_lisp(startup.no_site_lisp);
+    neovm_core::emacs_core::load::set_load_path_subdir_policy(if mode == RuntimeMode::FinalRun {
+        neovm_core::emacs_core::load::LoadPathSubdirPolicy::DeferToSubdirsEl
+    } else {
+        neovm_core::emacs_core::load::LoadPathSubdirPolicy::IncludeBootstrapSubdirs
+    });
 
     // Initialize tracing with a writer target appropriate to the
     // binary:
@@ -9020,7 +9054,7 @@ fn bootstrap_buffers_with_font(
         // `neomacs-display-runtime`) and never goes through this code,
         // so we only need to set the parameter for `FrontendKind::Tty`.
         if display.frontend() == FrontendKind::Tty {
-            frame.set_parameter(
+            frame.set_initial_default_parameter(
                 FrameParam::MenuBarLines.symbol(),
                 neovm_core::emacs_core::Value::fixnum(1),
             );
@@ -9325,14 +9359,13 @@ fn configure_gnu_startup_state(eval: &mut Context, frame_id: FrameId, startup: &
         Value::bool_val(neovm_core::emacs_core::coding::process_locale_uses_utf8()),
     );
     if startup.noninteractive {
-        // GNU emacs.c raises this after initialization for batch jobs so
-        // short-lived noninteractive commands spend less time in GC.
+        // GNU emacs.c raises `gc-cons-percentage` and clears `undo-outer-limit`
+        // for batch jobs (`src/emacs.c:1700-1707`).
         eval.set_variable("gc-cons-percentage", Value::make_float(1.0));
+        eval.set_variable("undo-outer-limit", Value::NIL);
     } else {
         // GNU `syms_of_undo' (src/undo.c:459-474) gives `undo-outer-limit' a
-        // 24MB default and `--batch' clears it (src/emacs.c:1700-1707). A bare
-        // evaluator is a batch evaluator, so neovm-core defaults it to nil and
-        // the 24MB last-ditch limit is installed here for real sessions.
+        // 24MB default for interactive sessions.
         eval.set_variable("undo-outer-limit", Value::fixnum(24_000_000));
     }
     // Mirror GNU's C-side `no_site_lisp` / `build_details` globals as

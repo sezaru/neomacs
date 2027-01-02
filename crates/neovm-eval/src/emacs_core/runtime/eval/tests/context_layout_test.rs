@@ -226,16 +226,22 @@ fn every_context_offset_is_mains() {
     // `command_loop` and both totals move +40. JIT Context offsets come from
     // `offset_of!`, so no baked offset moves with them. What a pointer event is
     // compared with, the buttons of a wheel that turns sideways and an optional
-    // count of macro iterations add another 152 bytes.
-    const COMMAND_LOOP_GROWTH: usize = 1328 - 1136;
+    // count of macro iterations add another 152 bytes; the boxed key echo
+    // takes 40 away.
+    const COMMAND_LOOP_GROWTH: usize = 1288 - 1136;
     // A string header has no word for spare bytes. Five fields hold one string
     // each: `current_message`, `command_loop`, `last_redisplay_signature`,
     // `match_data` and `kmacro`.
     const STRING_CAPACITY_WORD: usize = 8;
     const STRING_FIELDS: [usize; 5] = [16, 464, 2512, 2800, 3928];
     assert_eq!(
+        size_of::<crate::emacs_core::eval::data::command_loop::KeyEchoState>(),
+        8,
+        "KeyEchoState size (niche-optimized Box)"
+    );
+    assert_eq!(
         size_of::<crate::emacs_core::eval::data::command_loop::CommandLoop>(),
-        1328 - STRING_CAPACITY_WORD,
+        1288 - STRING_CAPACITY_WORD,
         "CommandLoop size"
     );
     // #1211 replaces `automatic_retired_processes: Option<Vec<ProcessId>>`

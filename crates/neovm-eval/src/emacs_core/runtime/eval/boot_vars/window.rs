@@ -75,6 +75,9 @@ pub(crate) fn register_bootstrap_vars(obarray: &mut neovm_value::symbol::Obarray
     // them, as the port must, keeps the value's source identical to GNU's.
     obarray.seed_value("fit-window-to-buffer-horizontally", Value::NIL);
     obarray.seed_value("fit-frame-to-buffer", Value::NIL);
+    // `fit-frame-to-buffer-margins`, `temp-buffer-max-height`, and
+    // `temp-buffer-max-width` are Lisp `defcustom`s (`window.el`, `help.el`);
+    // do not pre-seed them here so their Lisp defaults win.
     obarray.seed_value("window-min-height", Value::fixnum(4));
     obarray.seed_value("window-min-width", Value::fixnum(10));
     obarray.seed_value("window-safe-min-height", Value::fixnum(1));

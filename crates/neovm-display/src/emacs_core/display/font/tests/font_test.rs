@@ -841,12 +841,10 @@ fn find_font_eval_requests_exact_registry_match_from_display_host() {
             .as_bare_symbol_name(),
         Some("iso10646-1")
     );
-    assert_eq!(
-        font_get(&[font, Value::keyword("file")])
-            .unwrap()
-            .as_utf8_str(),
-        Some("/tmp/NotoSansMonoCJKsc-Regular.otf")
-    );
+    // GNU `Ffont_get` on a `font-entity` returns `nil` for `:file` unless a
+    // custom `:file` extra was explicitly set via `font-put`; the backing file
+    // path is exposed via `font-info` element 12.
+    assert!(font_get(&[font, Value::keyword("file")]).unwrap().is_nil());
     assert!(
         fontp(&[font, Value::symbol("font-entity")])
             .unwrap()
@@ -4109,6 +4107,57 @@ fn list_fonts_forwards_the_otf_requirement_and_returns_entities() {
         list_fonts(&mut eval, &[spec, Value::NIL, Value::fixnum(0)])
             .unwrap()
             .is_nil()
+    );
+}
+
+#[test]
+fn list_fonts_forwards_the_script_requirement() {
+    use neovm_eval::emacs_core::eval::data::fontset_state::{
+        ScriptRepresentativeChars, StoredFontScript,
+    };
+
+    crate::test_utils::init_test_tracing();
+    let mut eval = Context::new(crate::test_utils::unit_runtime());
+    ensure_selected_gui_frame(&mut eval);
+    eval.set_variable(
+        "script-representative-chars",
+        Value::list(vec![
+            Value::cons(
+                Value::symbol("arabic"),
+                Value::list(vec![Value::fixnum(0x0628), Value::fixnum(0x06C1)]),
+            ),
+            Value::cons(
+                Value::symbol("symbol"),
+                Value::vector(vec![Value::fixnum(0x2200), Value::fixnum(0x2203)]),
+            ),
+        ]),
+    );
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    eval.set_display_host(Box::new(ListingFontDisplayHost {
+        queries: Rc::clone(&queries),
+        fonts: Vec::new(),
+    }));
+
+    let arab_spec = font_spec(&[Value::keyword("script"), Value::symbol("arabic")]).unwrap();
+    let _ = list_fonts(&mut eval, &[arab_spec]).unwrap();
+    let sym_spec = font_spec(&[Value::keyword("script"), Value::symbol("symbol")]).unwrap();
+    let _ = list_fonts(&mut eval, &[sym_spec]).unwrap();
+
+    let captured = queries.borrow();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[0].specification.script,
+        Some(StoredFontScript {
+            name: intern("arabic"),
+            representative: ScriptRepresentativeChars::All(vec![0x0628, 0x06C1]),
+        })
+    );
+    assert_eq!(
+        captured[1].specification.script,
+        Some(StoredFontScript {
+            name: intern("symbol"),
+            representative: ScriptRepresentativeChars::Any(vec![0x2200, 0x2203]),
+        })
     );
 }
 

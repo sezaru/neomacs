@@ -1,6 +1,7 @@
 //! File loading and module system (require/provide/load).
 
 use super::builtins::collections::builtin_make_hash_table;
+use super::lread::SourceCoverage;
 use super::print::map_flow;
 use super::value_reader::ReadSymbolShorthands;
 use crate::emacs_core::bytecode::value_api::TaggedValueBytecodeExt;
@@ -23,7 +24,7 @@ use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::SystemTime;
 
 /// A bootstrap or runtime-startup failure with an owned rendering.
@@ -562,33 +563,19 @@ fn prune_stripped_features_from_load_history(
     let history = eval
         .builtin_var_value_by_name("load-history")
         .unwrap_or(Value::NIL);
-    if !history.is_cons() {
-        return;
-    }
-    let roots = eval.save_specpdl_roots();
-    eval.push_specpdl_root(history);
+    let mut previous = None::<Value>;
     let mut tail = history;
-    let mut filtered_reversed = Value::NIL;
-    let mut removed_any = false;
     while tail.is_cons() {
-        let existing = tail.cons_car();
-        if load_history_entry_provides_stripped_feature(existing, stripped_features) {
-            removed_any = true;
+        let next = tail.cons_cdr();
+        if !load_history_entry_provides_stripped_feature(tail.cons_car(), stripped_features) {
+            previous = Some(tail);
+        } else if let Some(previous) = previous {
+            previous.set_cdr(next);
         } else {
-            let iter_roots = eval.save_specpdl_roots();
-            eval.push_specpdl_root(filtered_reversed);
-            filtered_reversed = Value::cons(existing, filtered_reversed);
-            eval.restore_specpdl_roots(iter_roots);
+            eval.set_variable("load-history", next);
         }
-        tail = tail.cons_cdr();
+        tail = next;
     }
-    if removed_any {
-        eval.push_specpdl_root(filtered_reversed);
-        let filtered = nreverse_list(filtered_reversed);
-        eval.push_specpdl_root(filtered);
-        eval.set_variable("load-history", filtered);
-    }
-    eval.restore_specpdl_roots(roots);
 }
 
 fn clear_transient_runtime_features(eval: &mut super::eval::Context) {
@@ -2719,7 +2706,12 @@ fn streaming_readevalloop(
 
     // GNU `readevalloop` builds load-history before unwinding the load
     // context so `current-load-list` still names the file being loaded.
-    build_load_history(eval, Some(hist_file_name), true);
+    build_load_history(
+        eval,
+        Value::heap_string(hist_file_name.clone()),
+        SourceCoverage::Entire,
+    )
+    .map_err(map_flow)?;
     Ok(loop_result)
 }
 
@@ -2933,7 +2925,12 @@ fn streaming_readevalloop_lisp_source(
 
     loop_result?;
 
-    build_load_history(eval, Some(hist_file_name), true);
+    build_load_history(
+        eval,
+        Value::heap_string(hist_file_name.clone()),
+        SourceCoverage::Entire,
+    )
+    .map_err(map_flow)?;
     Ok(Value::T)
 }
 
@@ -3933,55 +3930,6 @@ fn load_file_body(
     result
 }
 
-/// GNU skips the comparison when `load-prefer-newer' is on, because then
-/// `openp' already chose by time and a `.elc` in hand is the newer file.
-fn compiled_freshness(eval: &super::eval::Context, path: &Path) -> CompiledFreshness {
-    if eval
-        .visible_variable_value_or_nil("load-prefer-newer")
-        .is_truthy()
-    {
-        CompiledFreshness::Current
-    } else {
-        CompiledFreshness::of_compiled(path)
-    }
-}
-
-/// Run a readevalloop over a source file's text on behalf of a caller that
-/// already owns the stream — `eval-buffer` during a `load`.  `source` is that
-/// stream, and it decides the datum of every reader error GNU raises through
-/// `end_of_file_error` (`src/lread.c:2121-2132`).
-pub(crate) fn eval_lisp_source_file_in_context(
-    eval: &mut super::eval::Context,
-    found: &LispString,
-    content: &LispString,
-    source: super::reader::ReadSourceObject,
-) -> Result<Value, EvalError> {
-    let macroexpand_fn = get_eager_macroexpand_fn(eval);
-    let path = load_path_buf(found);
-    // Issue #131: this text is scanned only for the ASCII `Local Variables:` /
-    // `read-symbol-shorthands:` header; a lossy UTF-8 rendering keeps real
-    // Unicode (incl. PUA) while dropping the buggy storage-string sentinels.
-    // The actual forms are evaluated from the original `content` LispString via
-    // the byte-faithful reader below.
-    let source_text = local_variables_window_text(content);
-    let shorthands_text = source_read_symbol_shorthands_text(&source_text);
-    let shorthands = match shorthands_text {
-        Some(text) => {
-            read_symbol_shorthands_value_text(&text, content.is_multibyte(), eval.variables())?
-        }
-        None => None,
-    };
-    streaming_readevalloop_lisp_source(
-        eval,
-        &path,
-        found,
-        content,
-        source,
-        shorthands.as_ref(),
-        macroexpand_fn,
-    )
-}
-
 /// Skip the `;ELC` magic header in a byte-compiled Elisp file.
 /// Returns the remaining content as a string.
 /// The byte offset of the first form in a `.elc` file: past the `;ELC` magic,
@@ -4030,104 +3978,110 @@ fn elc_has_lexical_binding(raw_bytes: &[u8]) -> bool {
     preview.contains("lexical-binding: t")
 }
 
-/// Record `current-load-list` in `load-history` under FILENAME.  An ENTIRE file
-/// takes the place of what was recorded for it, a part of one is added.
+/// GNU skips the comparison when `load-prefer-newer' is on, because then
+/// `openp' already chose by time and a `.elc` in hand is the newer file.
+fn compiled_freshness(eval: &super::eval::Context, path: &Path) -> CompiledFreshness {
+    if eval
+        .visible_variable_value_or_nil("load-prefer-newer")
+        .is_truthy()
+    {
+        CompiledFreshness::Current
+    } else {
+        CompiledFreshness::of_compiled(path)
+    }
+}
+
+/// GNU `build_load_history` (`src/lread.c:2049-2116`). FILENAME is the name
+/// that `current-load-list` starts from, or nil for a source without a file.
 pub(crate) fn build_load_history(
     eval: &mut super::eval::Context,
-    filename: Option<&LispString>,
-    entire: bool,
-) {
+    filename: Value,
+    coverage: SourceCoverage,
+) -> Result<(), Flow> {
     let roots = eval.save_specpdl_roots();
-    let definitions = eval.visible_variable_value_or_nil("current-load-list");
-    eval.push_specpdl_root(definitions);
-    let mut history = eval
+    eval.push_specpdl_root(filename);
+    let result = record_load_history(eval, filename, coverage);
+    eval.restore_specpdl_roots(roots);
+    result
+}
+
+fn record_load_history(
+    eval: &mut super::eval::Context,
+    filename: Value,
+    coverage: SourceCoverage,
+) -> Result<(), Flow> {
+    let mut found = false;
+    let mut previous = None::<Value>;
+    let mut tail = eval
         .builtin_var_value_by_name("load-history")
         .unwrap_or(Value::NIL);
-    eval.push_specpdl_root(history);
-
-    let mut found = false;
-    let mut previous = Value::NIL;
-    let mut tail = history;
+    // Entries are only taken out, so the head keeps the rest alive.
+    eval.push_specpdl_root(tail);
     while tail.is_cons() {
-        let (entry, rest) = (tail.cons_car(), tail.cons_cdr());
-        if !is_load_history_entry_of(entry, filename) {
-            previous = tail;
-        } else if entire {
-            if previous.is_nil() {
-                history = rest;
-            } else {
-                previous.set_cdr(rest);
+        let next = tail.cons_cdr();
+        let entry = tail.cons_car();
+        let entry_name = if entry.is_cons() {
+            entry.cons_car()
+        } else {
+            Value::NIL
+        };
+        if equal_value(&filename, &entry_name, 0) {
+            found = true;
+            match (coverage, previous) {
+                (SourceCoverage::Entire, None) => eval.set_variable("load-history", next),
+                (SourceCoverage::Entire, Some(previous)) => previous.set_cdr(next),
+                (SourceCoverage::Part, _) => add_to_load_history_entry(eval, tail)?,
             }
         } else {
-            found = true;
-            tail.set_car(with_new_definitions(eval, entry, definitions));
+            previous = Some(tail);
         }
-        tail = rest;
+        eval.maybe_quit()?;
+        tail = next;
     }
 
-    if !found {
-        let entry = nreverse_list(definitions);
+    if coverage == SourceCoverage::Entire || !found {
+        // Like GNU, turn the list around in place: whoever holds a tail of
+        // `current-load-list` sees it.
+        let load_list = eval.visible_variable_value_or_nil("current-load-list");
+        let entry = super::builtins::builtin_nreverse(&[load_list])?;
         eval.push_specpdl_root(entry);
-        history = Value::cons(entry, history);
-        eval.push_specpdl_root(history);
-        eval.set_variable("load-history", history);
+        let history = eval
+            .builtin_var_value_by_name("load-history")
+            .unwrap_or(Value::NIL);
+        eval.set_variable("load-history", Value::cons(entry, history));
         eval.set_variable("current-load-list", Value::T);
     }
-    eval.restore_specpdl_roots(roots);
+    Ok(())
 }
 
-fn is_load_history_entry_of(entry: Value, filename: Option<&LispString>) -> bool {
-    if !entry.is_cons() {
-        return entry.is_nil() && filename.is_none();
-    }
-    let name = entry.cons_car();
-    match (name.as_lisp_string(), filename) {
-        (Some(name), Some(filename)) => load_name_equal(name, filename),
-        (None, None) => name.is_nil(),
-        _ => false,
-    }
-}
-
-fn with_new_definitions(
-    eval: &mut super::eval::Context,
-    entry: Value,
-    mut definitions: Value,
-) -> Value {
-    let roots = eval.save_specpdl_roots();
-    let mut updated = entry;
-    while definitions.is_cons() {
-        let definition = definitions.cons_car();
-        if !is_member_equal(definition, updated) {
-            let rest = Value::cons(definition, updated.cons_cdr());
-            eval.push_specpdl_root(rest);
-            updated = Value::cons(updated.cons_car(), rest);
-            eval.push_specpdl_root(updated);
+/// Add what `current-load-list` has and the entry at the head of TAIL lacks,
+/// after the file name of that entry.
+fn add_to_load_history_entry(eval: &mut super::eval::Context, tail: Value) -> Result<(), Flow> {
+    // GNU compares with the entry as it was before.
+    let known = tail.cons_car();
+    eval.push_specpdl_root(known);
+    let mut new = eval.visible_variable_value_or_nil("current-load-list");
+    eval.push_specpdl_root(new);
+    while new.is_cons() {
+        let element = new.cons_car();
+        if known.is_cons() && !list_has_equal_member(known, element) {
+            let rest = Value::cons(element, known.cons_cdr());
+            tail.set_car(Value::cons(known.cons_car(), rest));
         }
-        definitions = definitions.cons_cdr();
+        eval.maybe_quit()?;
+        new = new.cons_cdr();
     }
-    eval.restore_specpdl_roots(roots);
-    updated
+    Ok(())
 }
 
-fn is_member_equal(element: Value, mut list: Value) -> bool {
+fn list_has_equal_member(mut list: Value, element: Value) -> bool {
     while list.is_cons() {
-        if equal_value(&element, &list.cons_car(), 0) {
+        if equal_value(&list.cons_car(), &element, 0) {
             return true;
         }
         list = list.cons_cdr();
     }
     false
-}
-
-fn nreverse_list(mut list: Value) -> Value {
-    let mut reversed = Value::NIL;
-    while list.is_cons() {
-        let rest = list.cons_cdr();
-        list.set_cdr(reversed);
-        reversed = list;
-        list = rest;
-    }
-    reversed
 }
 
 /// GNU `Fload` (lread.c:1539-1540): an error, a quit or a throw in an after-load
@@ -4975,6 +4929,16 @@ pub(crate) fn ensure_startup_compat_variables(
     project_root: &Path,
 ) {
     let etc_dir = lisp_directory_name_from_host_path(&project_root.join("etc"));
+    let charsets_dir_path = project_root.join("etc").join("charsets");
+    let charset_map_path = if charsets_dir_path.is_dir() {
+        Value::list(vec![Value::unibyte_string(
+            neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(
+                &charsets_dir_path,
+            ),
+        )])
+    } else {
+        Value::NIL
+    };
     let source_dir = lisp_directory_name_from_host_path(project_root);
     let temporary_file_directory = lisp_directory_name_from_host_path(&std::env::temp_dir());
     let path_separator = if cfg!(windows) { ";" } else { ":" };
@@ -5051,6 +5015,18 @@ pub(crate) fn ensure_startup_compat_variables(
         {
             eval.set_variable(name, value);
         }
+    }
+    // GNU `init_charset` (`src/charset.c:2303-2327`) populates
+    // `charset-map-path` before `loadup.el` so `cus-start.el` records a
+    // directory list in `(get 'charset-map-path 'standard-value)`.
+    // `construct.rs` seeds it as `nil` for bare Contexts, so fill it when nil.
+    if !charset_map_path.is_nil()
+        && eval
+            .obarray()
+            .canonical_value_by_name(CanonicalAccess::BOOTSTRAP, "charset-map-path")
+            .is_none_or(|v| v.is_nil())
+    {
+        eval.set_variable("charset-map-path", charset_map_path);
     }
     for name in [
         "data-directory",
@@ -6984,6 +6960,36 @@ pub(crate) fn bootstrap_load_path_entries(lisp_dir: &Path) -> Vec<Value> {
     load_path_entries
 }
 
+/// Whether `default_load_path_entries` pre-expands `lisp/`'s subdirectories or
+/// leaves `lisp/subdirs.el` (loaded by `normal-top-level`) to splice them once,
+/// matching GNU `init_lread` (`src/lread.c:5477-5489`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LoadPathSubdirPolicy {
+    /// Pre-expand `BOOTSTRAP_LOAD_PATH_SUBDIRS` (default for bare evaluators /
+    /// unit tests that do not run `normal-top-level`).
+    IncludeBootstrapSubdirs = 0,
+    /// Emit only `lisp/` (plus site-lisp), letting `lisp/subdirs.el` splice
+    /// subdirectories once during `normal-top-level` without duplicates.
+    DeferToSubdirsEl = 1,
+}
+
+static LOAD_PATH_SUBDIR_POLICY: AtomicU8 =
+    AtomicU8::new(LoadPathSubdirPolicy::IncludeBootstrapSubdirs as u8);
+
+/// Configure whether runtime `load-path` derivation pre-expands `lisp/`
+/// subdirectories or defers to `lisp/subdirs.el`.
+pub fn set_load_path_subdir_policy(policy: LoadPathSubdirPolicy) {
+    LOAD_PATH_SUBDIR_POLICY.store(policy as u8, Ordering::Relaxed);
+}
+
+fn load_path_subdir_policy() -> LoadPathSubdirPolicy {
+    match LOAD_PATH_SUBDIR_POLICY.load(Ordering::Relaxed) {
+        1 => LoadPathSubdirPolicy::DeferToSubdirsEl,
+        _ => LoadPathSubdirPolicy::IncludeBootstrapSubdirs,
+    }
+}
+
 /// The default `load-path`: the site-lisp directories in front of the
 /// bundled Lisp tree, mirroring the list GNU's `init_lread` hands to the
 /// `EMACSLOADPATH` splice (`src/lread.c:5477-5489`).
@@ -6996,7 +7002,19 @@ fn default_load_path_entries(lisp_dir: &Path, site_lisp: &[PathBuf]) -> Vec<Valu
             )
         })
         .collect();
-    entries.extend(bootstrap_load_path_entries(lisp_dir));
+    match load_path_subdir_policy() {
+        LoadPathSubdirPolicy::IncludeBootstrapSubdirs => {
+            entries.extend(bootstrap_load_path_entries(lisp_dir));
+        }
+        LoadPathSubdirPolicy::DeferToSubdirsEl if lisp_dir.join("subdirs.el").is_file() => {
+            entries.push(Value::string(
+                neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(lisp_dir),
+            ));
+        }
+        LoadPathSubdirPolicy::DeferToSubdirsEl => {
+            entries.extend(bootstrap_load_path_entries(lisp_dir));
+        }
+    }
     entries
 }
 
@@ -7266,6 +7284,10 @@ pub fn apply_runtime_startup_state(eval: &mut super::eval::Context) -> Result<()
         .unwrap_or_else(|| eval.edit.buffers.create_buffer("*scratch*"));
     eval.set_current_buffer_unrecorded(scratch_id)
         .map_err(map_flow)?;
+    // GNU `src/emacs.c:1700-1707`: `--batch` (`noninteractive`) clears
+    // `undo-outer-limit` to nil at runtime while preserving `(24000000)` in
+    // `(get 'undo-outer-limit 'standard-value)`.
+    eval.set_variable("undo-outer-limit", Value::NIL);
     crate::emacs_core::eval::lifecycle::seed_batch_startup_frame(eval);
     // GNU's `init_display' (src/dispnew.c:7413-7422) is the first thing after
     // the pdump is loaded that touches the initial frame's faces:
@@ -7636,6 +7658,20 @@ pub fn bootstrap_evaluator_for_loadup(
             "doc-directory",
             Value::unibyte_string(lisp_directory_name_from_host_path(&etc_dir)),
         );
+        // GNU `init_charset` (`src/charset.c:2303-2327`) initializes
+        // `charset-map-path` before `loadup.el`, so `cus-start.el` captures a
+        // directory list in `(get 'charset-map-path 'standard-value)`.
+        let charsets_dir = etc_dir.join("charsets");
+        if charsets_dir.is_dir() {
+            eval.set_variable(
+                "charset-map-path",
+                Value::list(vec![Value::unibyte_string(
+                    neovm_value::system_vocab::file_names::host_path_to_lisp_file_name_string(
+                        &charsets_dir,
+                    ),
+                )]),
+            );
+        }
         // source-directory: top-level source tree
         eval.set_variable(
             "source-directory",
@@ -7699,6 +7735,15 @@ pub fn bootstrap_evaluator_for_loadup(
                 let _ = eval.eval_str(stub);
             }
         }
+
+        // GNU `main` snapshots `text_quoting_flag = using_utf8 ()` BEFORE
+        // `loadup.el` runs (`src/emacs.c:1656`), and `src/Makefile.in` dumps
+        // under `LC_ALL=C` so preloaded `(format-message ...)` values such as
+        // `leim-list-header` keep ASCII quotes instead of host-locale curves.
+        eval.set_variable(
+            "internal--text-quoting-flag",
+            Value::bool_val(neovm_text::emacs_core::coding::process_locale_uses_utf8()),
+        );
 
         // Load loadup.el — this does everything GNU's loadup.el does:
         // loads all core .el/.elc files, handles platform conditionals,

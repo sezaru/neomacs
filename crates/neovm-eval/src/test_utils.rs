@@ -761,6 +761,9 @@ mod unit_runtime {
             s::terminal_install_owner_registry_handle,
             Some(s::terminal_detach_registry),
             s::terminal_open_tty_main_job,
+            s::terminal_validate_live_terminal,
+            s::terminal_tty_output_buffer_size,
+            s::terminal_tty_set_output_buffer_size,
         ),
         FontsetHooks::new(
             s::fontset_alias_alist_startup_value,
@@ -1205,6 +1208,7 @@ mod unit_runtime {
         compositor_scrolling_enabled: s::display_service_compositor_scrolling_enabled,
         permits_compositor_pixel_scroll: s::display_service_permits_compositor_pixel_scroll,
         redisplay_buffer_layout_inputs: s::display_service_redisplay_buffer_layout_inputs,
+        raise_frame: s::display_service_raise_frame,
     };
 
     static FILE_NOTIFY: FileNotifyHostQueries = FileNotifyHostQueries {

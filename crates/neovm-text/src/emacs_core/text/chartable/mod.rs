@@ -42,9 +42,9 @@ pub use neovm_value::chartab::{
     char_table_default, char_table_external_slots, char_table_extra_slot_value,
     char_table_has_subtype_named_with_symbols, char_table_length, char_table_local_entries,
     char_table_local_entries_with_symbols, char_table_may_hold_value_from,
-    char_table_may_hold_value_from_with_symbols, char_table_ref_and_range_with_symbols,
-    char_table_set_char_direct, char_table_set_range_direct, char_table_value_runs,
-    copy_char_table_with_symbols, ct_ascii_raw_values, ct_lookup, ct_lookup_and_range,
+    char_table_may_hold_value_from_with_symbols, char_table_own_ref_and_range,
+    char_table_ref_and_range_with_symbols, char_table_set_char_direct, char_table_set_range_direct,
+    char_table_value_runs, copy_char_table_with_symbols, ct_ascii_raw_values, ct_lookup,
     ct_lookup_with_symbols, ct_ref_with_symbols, ct_set_single_with_symbols,
     decode_uniprop_run_length, display_dependency_children,
     for_each_char_table_mapping_with_symbols, for_each_non_nil_char_table_run,
@@ -408,7 +408,7 @@ fn char_table_range_2<E: Fn(&str) -> Flow>(
             let pair_cdr = range.cons_cdr();
             let from = expect_character_code(&pair_car)?;
             let _to = expect_character_code(&pair_cdr)?;
-            let (value, _run_from, _run_to) = ct_lookup_and_range(&table, from, mode)?;
+            let (value, _run_from, _run_to) = char_table_own_ref_and_range(&table, from, mode)?;
             Ok(value)
         }
         _ => Err(invalid_range("char-table-range")),
@@ -522,11 +522,10 @@ pub(crate) fn optimize_char_table(table: &Value, test: OptimizeCharTableTest) ->
 pub fn builtin_char_table_extra_slot(args: &[Value]) -> EvalResult {
     expect_args("char-table-extra-slot", &args, 2)?;
     let table = &args[0];
-    let n = expect_fixnump(&args[1])?;
-
     if !is_char_table(table) {
         return Err(wrong_type("char-table-p", table));
     }
+    let n = expect_fixnump(&args[1])?;
     let obj = table.as_char_table_obj().unwrap();
     if n < 0 || n as usize >= obj.extras.len() {
         return Err(signal(
@@ -542,12 +541,11 @@ pub fn builtin_set_char_table_extra_slot(args: &[Value]) -> EvalResult {
     expect_args("set-char-table-extra-slot", &args, 3)?;
     note_char_table_write(&args[0]);
     let table = &args[0];
-    let n = expect_fixnump(&args[1])?;
-    let value = &args[2];
-
     if !is_char_table(table) {
         return Err(wrong_type("char-table-p", table));
     }
+    let n = expect_fixnump(&args[1])?;
+    let value = &args[2];
     let extra_len = table.as_char_table_obj().unwrap().extras.len();
     if n < 0 || n as usize >= extra_len {
         return Err(signal(
@@ -599,11 +597,10 @@ pub(crate) fn builtin_get_unicode_property_internal_with_symbols(
 ) -> EvalResult {
     expect_args("get-unicode-property-internal", &args, 2)?;
     let table = args[0];
-    let ch = expect_character(&args[1])?;
-
     if !is_char_table(&table) {
         return Err(wrong_type("char-table-p", &table));
     }
+    let ch = expect_character(&args[1])?;
     if !is_char_code_property_table(&table, mode) {
         return Err(invalid_unicode_property_table());
     }
@@ -713,12 +710,11 @@ pub(crate) fn builtin_put_unicode_property_internal_with_symbols(
 ) -> EvalResult {
     expect_args("put-unicode-property-internal", &args, 3)?;
     let table = args[0];
-    let ch = expect_character(&args[1])?;
-    let value = args[2];
-
     if !is_char_table(&table) {
         return Err(wrong_type("char-table-p", &table));
     }
+    let ch = expect_character(&args[1])?;
+    let value = args[2];
     if !is_char_code_property_table(&table, mode) {
         return Err(invalid_unicode_property_table());
     }

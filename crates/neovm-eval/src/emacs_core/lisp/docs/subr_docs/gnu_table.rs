@@ -936,7 +936,7 @@ buffer as BUFFER.
 No argument or nil as argument means do this for the current buffer.
 
 (fn &optional BUFFER)"#),
-    (r#"buffer-file-name"#, r#"Return name of file BUFFER is visiting, or nil if none.
+    (r#"buffer-file-name"#, r#"Return absolute name of file BUFFER is visiting, or nil if none.
 No argument or nil as argument means use the current buffer.
 
 (fn &optional BUFFER)"#),
@@ -4337,7 +4337,7 @@ By default, the format is evaluated for the currently selected window.
 Optional second arg FACE specifies the face property to put on all
 characters for which no face is specified.  The value nil means the
 default face.  The value t means whatever face the window's mode line
-currently uses (either `mode-line' or `mode-line-inactive',
+currently uses (either `mode-line-active' or `mode-line-inactive',
 depending on whether the window is the selected window or not).
 An integer value means the value string has no text
 properties.
@@ -8023,7 +8023,7 @@ before it was killed.
 (fn OBJECT)"#),
     (r#"match-beginning"#, r#"Return position of start of text matched by last search.
 SUBEXP, a number, specifies the parenthesized subexpression in the last
-  regexp for which to return the start position.
+  regexp for which to return the end position.
 Value is nil if SUBEXPth subexpression didn't match, or there were fewer
   than SUBEXP subexpressions.
 SUBEXP zero means the entire text matched by the whole regexp or whole
@@ -8073,7 +8073,7 @@ Return value is undefined if the last search failed.
 (fn N)"#),
     (r#"match-end"#, r#"Return position of end of text matched by last search.
 SUBEXP, a number, specifies the parenthesized subexpression in the last
-  regexp for which to return the start position.
+  regexp for which to return the end position.
 Value is nil if SUBEXPth subexpression didn't match, or there were fewer
   than SUBEXP subexpressions.
 SUBEXP zero means the entire text matched by the whole regexp or whole
@@ -15235,6 +15235,10 @@ WINDOW must be a live window and defaults to the selected one.
 The return value is a list of elements (BUFFER WINDOW-START POS),
 where BUFFER is a buffer, WINDOW-START is the start position of the
 window for that buffer, and POS is a window-specific point value.
+
+In rare ocasions BUFFER may have been already killed.  It's therefore
+advisable to always check the return value for the occurrence of dead
+buffers before using it.
 
 (fn &optional WINDOW)"#),
     (r#"window-prev-sibling"#, r#"Return the previous sibling window of window WINDOW.

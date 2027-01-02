@@ -433,9 +433,9 @@ fn window_at_matches_batch_coordinate_and_error_semantics() {
          (null (window-at 0 25))
          (null (window-at -1 0))
          (null (window-at 0 -1))
-         (windowp (window-at 79.9 0))
-         (null (window-at 80.0 0))
-         (windowp (window-at 0 24.1))
+         (condition-case err (window-at 79.9 0) (error err))
+         (condition-case err (window-at 80.0 0) (error err))
+         (condition-case err (window-at 0 24.1) (error err))
          (condition-case err (window-at 'foo 0) (error err))
          (condition-case err (window-at 0 'foo) (error err))
          (condition-case err (window-at 0 0 999999) (error err))
@@ -453,11 +453,11 @@ fn window_at_matches_batch_coordinate_and_error_semantics() {
     assert_eq!(out[5], "OK t");
     assert_eq!(out[6], "OK t");
     assert_eq!(out[7], "OK t");
-    assert_eq!(out[8], "OK t");
-    assert_eq!(out[9], "OK t");
-    assert_eq!(out[10], "OK t");
-    assert_eq!(out[11], "OK (wrong-type-argument numberp foo)");
-    assert_eq!(out[12], "OK (wrong-type-argument numberp foo)");
+    assert_eq!(out[8], "OK (wrong-type-argument integerp 79.9)");
+    assert_eq!(out[9], "OK (wrong-type-argument integerp 80.0)");
+    assert_eq!(out[10], "OK (wrong-type-argument integerp 24.1)");
+    assert_eq!(out[11], "OK (wrong-type-argument integerp foo)");
+    assert_eq!(out[12], "OK (wrong-type-argument integerp foo)");
     assert_eq!(out[13], "OK (wrong-type-argument frame-live-p 999999)");
     assert_eq!(out[14], "OK wrong-number-of-arguments");
     assert_eq!(out[15], "OK wrong-number-of-arguments");
@@ -4588,6 +4588,139 @@ fn delete_frame_destroys_top_level_gui_window_from_display_host() {
     assert!(removed_child_frames.borrow().is_empty());
 }
 
+/// GNU `delete_frame` (`src/frame.c:2811-2822`): on macOS the frame selected
+/// instead becomes the key window. Other window systems choose for themselves.
+#[test]
+fn delete_frame_makes_the_replacement_key_only_on_ns() {
+    use neovm_eval::emacs_core::eval::{GuiFrameFocusActivation, GuiFrameFocusTarget};
+    crate::test_utils::init_test_tracing();
+    for (window_system, delete_selected) in [("ns", true), ("ns", false), ("x", true)] {
+        let mut ev = Context::new(crate::test_utils::unit_runtime());
+        let scratch = ev.edit.buffers.create_buffer("*scratch*");
+        let [kept, deleted] = ["kept", "deleted"].map(|name| {
+            let id = ev.frame_manager_mut().create_frame(name, 800, 500, scratch);
+            ev.frame_manager_mut()
+                .get_mut(id)
+                .expect("gui frame")
+                .set_window_system(Some(Value::symbol(window_system)));
+            id
+        });
+        ev.frame_manager_mut()
+            .select_frame(if delete_selected { deleted } else { kept });
+        let host = RecordingDisplayHost::new();
+        let focus_requests = host.focus_requests.clone();
+        ev.set_display_host(Box::new(host));
+
+        crate::emacs_core::frame::builtin_delete_frame(&mut ev, &[Value::make_frame(deleted.0)])
+            .expect("delete frame");
+
+        let expected = if window_system == "ns" && delete_selected {
+            vec![(
+                GuiFrameFocusTarget::TopLevel(kept),
+                GuiFrameFocusActivation::KeyWindowOnly,
+            )]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            *focus_requests.borrow(),
+            expected,
+            "{window_system} {delete_selected}"
+        );
+    }
+}
+
+/// A child frame has no native window here, so changing `parent-frame` has to
+/// create or destroy one. GNU changes the parent of the window it has
+/// (`src/nsterm.m:1996`).
+#[test]
+fn parent_frame_change_creates_and_destroys_the_native_window() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let scratch = ev.edit.buffers.create_buffer("*scratch*");
+    let [root, other, moved] = ["root", "other", "moved"].map(|name| {
+        let id = ev.frame_manager_mut().create_frame(name, 800, 500, scratch);
+        let frame = ev.frame_manager_mut().get_mut(id).expect("gui frame");
+        frame.set_window_system(Some(Value::symbol("ns")));
+        id
+    });
+    ev.frame_manager_mut().select_frame(root);
+    let host = RecordingDisplayHost::new();
+    let destroyed = host.destroyed_gui_frames.clone();
+    let removed = host.removed_child_frames.clone();
+    let shown = host.shown_child_frames.clone();
+    let realized = host.realized.clone();
+    let positions = host.positions.clone();
+    ev.set_display_host(Box::new(host));
+    let mut set_parent = |parent: Value| {
+        crate::emacs_core::frame::builtin_modify_frame_parameters(
+            &mut ev,
+            &[
+                Value::make_frame(moved.0),
+                Value::list(vec![Value::cons(Value::symbol("parent-frame"), parent)]),
+            ],
+        )
+    };
+
+    set_parent(Value::make_frame(root.0)).expect("make a child frame");
+    assert_eq!(*destroyed.borrow(), vec![moved]);
+    assert_eq!(*shown.borrow(), vec![moved]);
+    assert!(removed.borrow().is_empty());
+
+    // The same parent again asks the host for nothing.
+    set_parent(Value::make_frame(root.0)).expect("keep the parent");
+    assert_eq!(shown.borrow().len(), 1);
+
+    set_parent(Value::make_frame(other.0)).expect("change the parent");
+    assert_eq!(*removed.borrow(), vec![moved]);
+    assert_eq!(*shown.borrow(), vec![moved, moved]);
+    assert!(realized.borrow().is_empty());
+
+    set_parent(Value::NIL).expect("make a top-level frame");
+    assert_eq!(*removed.borrow(), vec![moved, moved]);
+    let requested: Vec<_> = realized.borrow().iter().map(|r| r.frame_id).collect();
+    assert_eq!(requested, vec![moved]);
+    assert_eq!(*positions.borrow(), vec![(moved, 0, 0)]);
+    assert_eq!(destroyed.borrow().len(), 1);
+}
+
+/// GNU `store_frame_param` (`src/frame.c:3939-3943`).
+#[test]
+fn parent_frame_has_to_be_a_live_frame() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let scratch = ev.edit.buffers.create_buffer("*scratch*");
+    let [root, child, dead] = ["root", "child", "dead"]
+        .map(|name| ev.frame_manager_mut().create_frame(name, 800, 500, scratch));
+    ev.frame_manager_mut().select_frame(root);
+    let mut set_parent = |parent: Value| {
+        crate::emacs_core::frame::builtin_modify_frame_parameters(
+            &mut ev,
+            &[
+                Value::make_frame(child.0),
+                Value::list(vec![Value::cons(Value::symbol("parent-frame"), parent)]),
+            ],
+        )
+    };
+    set_parent(Value::make_frame(root.0)).expect("make a child frame");
+    set_parent(Value::symbol("x")).expect_err("a symbol is no frame");
+    let dead_value = Value::make_frame(dead.0);
+    crate::emacs_core::frame::builtin_delete_frame(&mut ev, &[dead_value]).expect("delete");
+    crate::emacs_core::frame::builtin_modify_frame_parameters(
+        &mut ev,
+        &[
+            Value::make_frame(child.0),
+            Value::list(vec![Value::cons(Value::symbol("parent-frame"), dead_value)]),
+        ],
+    )
+    .expect_err("a dead frame is no parent");
+    assert_eq!(
+        ev.frame_manager().frame_parent_id(child),
+        Some(root),
+        "a refused parent changes nothing"
+    );
+}
+
 #[test]
 fn delete_parent_frame_cascades_to_gui_child_overlays() {
     crate::test_utils::init_test_tracing();
@@ -4636,6 +4769,61 @@ fn delete_parent_frame_cascades_to_gui_child_overlays() {
     assert_eq!(*removed_child_frames.borrow(), vec![child_id]);
 }
 
+/// GNU `gui_figure_window_size` (`src/frame.c:6708`): `width` counts text
+/// columns, and `left` and `top` place the window.
+#[test]
+fn x_create_frame_gives_a_later_window_its_columns_and_position() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let scratch = ev.edit.buffers.create_buffer("*scratch*");
+    let first = ev
+        .frame_manager_mut()
+        .create_frame("first", 960, 640, scratch);
+    ev.frame_manager_mut()
+        .get_mut(first)
+        .expect("first frame")
+        .install_backend_less_gui_kind(WindowSystemKind::X);
+    let host = RecordingDisplayHost::new();
+    let realized = host.realized.clone();
+    let positions = host.positions.clone();
+    ev.set_display_host(Box::new(host));
+
+    let mut create = |parameters: &[(&'static str, i64)]| {
+        let mut params = vec![
+            Value::cons(Value::symbol("name"), Value::string("GUI")),
+            Value::cons(Value::symbol("width"), Value::fixnum(40)),
+            Value::cons(Value::symbol("height"), Value::fixnum(10)),
+            Value::cons(Value::symbol("left-fringe"), Value::fixnum(8)),
+            Value::cons(Value::symbol("right-fringe"), Value::fixnum(8)),
+        ];
+        params.extend(
+            parameters
+                .iter()
+                .map(|(name, value)| Value::cons(Value::symbol(*name), Value::fixnum(*value))),
+        );
+        let created =
+            super::builtin_x_create_frame(&mut ev, &[Value::list(params)]).expect("x-create-frame");
+        crate::window::FrameId(created.as_frame_id().expect("frame"))
+    };
+    let placed = create(&[("left", 500), ("top", 400)]);
+    let unplaced = create(&[]);
+
+    for id in [placed, unplaced] {
+        let frame = ev.frame_manager().get(id).expect("created frame");
+        assert_eq!(
+            super::frame_text_width_pixels(frame),
+            40 * frame.char_width as u32
+        );
+        let requests = realized.borrow();
+        let request = requests
+            .iter()
+            .find(|request| request.frame_id == id)
+            .expect("window request");
+        assert_eq!(request.width, frame.width);
+    }
+    assert_eq!(*positions.borrow(), vec![(placed, 500, 400)]);
+}
+
 #[test]
 fn x_create_frame_reserves_tab_bar_space_above_root_window() {
     crate::test_utils::init_test_tracing();
@@ -4674,13 +4862,17 @@ fn x_create_frame_reserves_tab_bar_space_above_root_window() {
     assert_eq!(frame.tab_bar_height, 16);
     // The root window starts inside the platform's internal border.
     let border = crate::window::GUI_DEFAULT_INTERNAL_BORDER_WIDTH as f32;
+    // 80 columns of text, with the fringes and the scroll bar beside them.
+    assert_eq!(super::frame_text_width_pixels(frame), 640);
+    let width = frame.width as f32 - 2.0 * border;
+    assert!(width > 640.0);
     assert_eq!(
         *frame.root_window().bounds(),
-        crate::window::Rect::new(border, 16.0 + border, 640.0, 368.0)
+        crate::window::Rect::new(border, 16.0 + border, width, 368.0)
     );
     assert_eq!(
         *frame.minibuffer_leaf.as_ref().expect("minibuffer").bounds(),
-        crate::window::Rect::new(border, 384.0 + border, 640.0, 16.0)
+        crate::window::Rect::new(border, 384.0 + border, width, 16.0)
     );
 }
 
@@ -4732,8 +4924,10 @@ fn x_create_frame_realizes_the_gui_frame_make_frame_delegates_to() {
         .get(created_id)
         .expect("created opening frame");
     assert_eq!(frame.effective_window_system(), Some(Value::symbol("neo")));
-    let frame_width = 800 + 2 * crate::window::GUI_DEFAULT_INTERNAL_BORDER_WIDTH;
-    assert_eq!(frame.width, frame_width);
+    // `width` counts text columns; the fringes and the scroll bar are extra.
+    assert_eq!(super::frame_text_width_pixels(frame), 800);
+    let frame_width = frame.width;
+    assert!(frame_width > 800 + 2 * crate::window::GUI_DEFAULT_INTERNAL_BORDER_WIDTH);
     // Linux adds the menu bar outside the 500px text box and leaves the
     // still-empty tool bar out (gtkutil.c:1181-1182). Other ports keep the
     // text box as the realized window.

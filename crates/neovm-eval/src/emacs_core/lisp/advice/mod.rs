@@ -3,7 +3,7 @@
 //! Provides callbacks invoked when a watched variable changes
 //! (like Emacs `add-variable-watcher` / `remove-variable-watcher`).
 
-use neovm_value::error::expect_args;
+use neovm_value::error::{LispCondition, expect_args, signal};
 use neovm_value::intern::intern;
 use rustc_hash::FxHashMap;
 
@@ -192,17 +192,45 @@ pub fn builtin_add_variable_watcher(eval: &mut super::eval::Context, args: &[Val
     let symbol = super::builtins::symbols::expect_symbol_id(&args[0], eval.symbol_mode())?;
     let resolved =
         super::builtins::symbols::resolve_variable_alias_id_in_obarray(&eval.obarray, symbol)?;
+    // GNU `set_symbol_trapped_write` (`src/data.c:1837-1838`): trapping writes
+    // to a constant symbol (`nil`, `t`, keywords) signals `trapping-constant`.
+    if eval.obarray.is_constant_id(resolved) {
+        return Err(signal(
+            LispCondition::TrappingConstant,
+            vec![Value::from_sym_id(resolved)],
+        ));
+    }
     let callback = args[1];
 
     let symbol_mode = eval.symbol_mode();
-    eval.watchers.add_watcher(resolved, callback, symbol_mode);
+    // GNU `Fadd_variable_watcher` (`src/data.c:1878-1881`) stores the watcher
+    // list on the resolved symbol's `watchers` property.  Commit the plist
+    // update before mutating `eval.watchers` so a malformed plist (e.g. from
+    // `setplist`) propagates `plistp` without leaving `eval.watchers` out of
+    // sync with the symbol property.
+    let mut next_watchers = eval.watchers.get_watchers(resolved);
+    let already_exists = next_watchers.iter().any(|existing| {
+        equal_value_swp(
+            existing,
+            &callback,
+            0,
+            symbol_mode == SymbolMode::Positioned,
+        )
+    });
+    if !already_exists {
+        next_watchers.push(callback);
+        eval.obarray
+            .put_property_id(resolved, intern("watchers"), Value::list(next_watchers))?;
+        eval.watchers.add_watcher(resolved, callback, symbol_mode);
+    }
     eval.obarray.note_watchers_changed(resolved, true);
     Ok(Value::NIL)
 }
 
 /// `(remove-variable-watcher SYMBOL WATCH-FUNCTION)`
 ///
-/// Remove WATCH-FUNCTION from the watchers of SYMBOL.
+/// Remove WATCH-FUNCTION from the list of functions to be called when
+/// SYMBOL (or its aliases) are set.
 #[doc(hidden)]
 pub fn builtin_remove_variable_watcher(
     eval: &mut super::eval::Context,
@@ -216,9 +244,31 @@ pub fn builtin_remove_variable_watcher(
     let callback = args[1];
 
     let symbol_mode = eval.symbol_mode();
+    let mut remaining = eval.watchers.get_watchers(resolved);
+    remaining.retain(|existing| {
+        !equal_value_swp(
+            existing,
+            &callback,
+            0,
+            symbol_mode == SymbolMode::Positioned,
+        )
+    });
+    let still_watched = !remaining.is_empty();
+    // GNU `Fremove_variable_watcher` (`src/data.c:1895-1900`): when no watchers
+    // remain, calls `set_symbol_trapped_write (symbol, SYMBOL_UNTRAPPED_WRITE)`,
+    // which signals `trapping-constant` for constant symbols, then writes the
+    // updated `watchers` property.  Propagate plist errors before mutating
+    // `eval.watchers` so both views stay consistent.
+    if !still_watched && eval.obarray.is_constant_id(resolved) {
+        return Err(signal(
+            LispCondition::TrappingConstant,
+            vec![Value::from_sym_id(resolved)],
+        ));
+    }
+    eval.obarray
+        .put_property_id(resolved, intern("watchers"), Value::list(remaining))?;
     eval.watchers
         .remove_watcher(resolved, &callback, symbol_mode);
-    let still_watched = eval.watchers.has_watchers(resolved);
     eval.obarray.note_watchers_changed(resolved, still_watched);
     Ok(Value::NIL)
 }
@@ -233,7 +283,11 @@ pub fn builtin_get_variable_watchers(
 ) -> EvalResult {
     expect_args("get-variable-watchers", &args, 1)?;
 
-    let symbol = super::builtins::symbols::expect_symbol_id(&args[0], eval.symbol_mode())?;
+    // GNU `Fget_variable_watchers` (`src/data.c:1909-1911`) checks
+    // `SYMBOL_TRAPPED_WRITE_P (symbol)` first, so non-symbols return nil.
+    let Some(symbol) = args[0].as_symbol_id(eval.symbol_mode()) else {
+        return Ok(Value::NIL);
+    };
     let resolved =
         super::builtins::symbols::resolve_variable_alias_id_in_obarray(&eval.obarray, symbol)?;
     Ok(Value::list(eval.watchers.get_watchers(resolved)))

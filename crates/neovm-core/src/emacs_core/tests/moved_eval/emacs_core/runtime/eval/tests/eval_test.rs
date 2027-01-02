@@ -4479,7 +4479,8 @@ fn a_finished_key_sequence_stays_in_the_echo_area() {
     install_global_map_for_test(&mut ev, global_map);
     ev.assign("echo-keystrokes-help", Value::NIL);
     let prompt = Value::string("Go: ").as_lisp_string().cloned();
-    let echoing = || KeyEchoState::Immediate { prompt: None };
+    let echoing =
+        || KeyEchoState::immediate(None, neovm_value::heap_types::LispString::from_utf8(""));
     for (name, state, echo_keystrokes, shown) in [
         (
             "echoed while it was typed",
@@ -4489,7 +4490,7 @@ fn a_finished_key_sequence_stays_in_the_echo_area() {
         ),
         (
             "with a prompt",
-            KeyEchoState::Immediate { prompt },
+            KeyEchoState::immediate(prompt, neovm_value::heap_types::LispString::from_utf8("")),
             Value::fixnum(1),
             Some("Go:  a b"),
         ),
@@ -4532,7 +4533,8 @@ fn a_nested_command_loop_does_not_go_on_with_the_key_echo() {
                       (lambda (text) (setq neo-shown (cons text neo-shown)) t)))",
     )
     .expect("a function that shows messages");
-    let echoing = || KeyEchoState::Immediate { prompt: None };
+    let echoing =
+        || KeyEchoState::immediate(None, neovm_value::heap_types::LispString::from_utf8(""));
     set_key_echo_state_for_test(&mut ev, echoing());
     ev.command_loop_mut()
         .unread_event(Value::fixnum('q' as i64));
@@ -4541,7 +4543,7 @@ fn a_nested_command_loop_does_not_go_on_with_the_key_echo() {
 
     set_key_echo_state_for_test(&mut ev, echoing());
     ev.set_read_command_keys(vec![Value::fixnum('z' as i64)]);
-    ev.refresh_immediate_key_echo().expect("an echo");
+    ev.update_key_echo().expect("an echo");
     let shown = ev.eval_str("neo-shown").expect("messages");
     assert_eq!(crate::emacs_core::print_value(&shown), r#"("z")"#);
 }
@@ -4565,55 +4567,24 @@ fn a_key_sequence_read_by_lisp_starts_with_its_prompt_or_the_echo_before_it() {
     )
     .expect("a function that sees the messages before the first key");
     ev.init_input_system();
-    let echoing = |prompt: Option<&str>| KeyEchoState::Immediate {
-        prompt: prompt.map(neovm_value::heap_types::LispString::from_utf8),
-    };
-    for (before, echo, prompt, echo_keystrokes, waiting, last) in [
+    for (before, echo_prompt, prompt, echo_keystrokes, waiting, last) in [
+        ("f5 1", None, Value::NIL, 1, Some("f5 1-"), Some("a b")),
+        ("f5 1-", None, Value::NIL, 1, None, Some("a b")),
+        ("f5 1", None, Value::NIL, 0, Some("f5 1-"), Some("a b")),
+        ("f5 1", None, Value::string(""), 1, None, Some("a b")),
+        ("f5 1", None, Value::string(""), 0, None, None),
         (
             "f5 1",
-            echoing(None),
-            Value::NIL,
-            1,
-            Some("f5 1-"),
-            Some("a b"),
-        ),
-        ("f5 1-", echoing(None), Value::NIL, 1, None, Some("a b")),
-        (
-            "f5 1",
-            echoing(None),
-            Value::NIL,
-            0,
-            Some("f5 1-"),
-            Some("a b"),
-        ),
-        (
-            "f5 1",
-            echoing(None),
-            Value::string(""),
-            1,
             None,
-            Some("a b"),
-        ),
-        ("f5 1", echoing(None), Value::string(""), 0, None, None),
-        (
-            "f5 1",
-            echoing(None),
             Value::string("Go: "),
             1,
             Some("Go: "),
             Some("Go:  a b"),
         ),
-        (
-            "f5 1",
-            echoing(None),
-            Value::string("Go: "),
-            0,
-            Some("Go: "),
-            None,
-        ),
+        ("f5 1", None, Value::string("Go: "), 0, Some("Go: "), None),
         (
             "Go:  c",
-            echoing(Some("Go: ")),
+            Some("Go: "),
             Value::NIL,
             1,
             Some("Go:  c-"),
@@ -4622,8 +4593,12 @@ fn a_key_sequence_read_by_lisp_starts_with_its_prompt_or_the_echo_before_it() {
     ] {
         let name = format!("{before} {prompt:?} {echo_keystrokes}");
         ev.assign("echo-keystrokes", Value::fixnum(echo_keystrokes));
-        ev.set_current_message(Some(neovm_value::heap_types::LispString::from_utf8(before)));
-        neovm_eval::test_support::authority::set_key_echo_state_for_test(&mut ev, echo);
+        let text = |text: &str| neovm_value::heap_types::LispString::from_utf8(text);
+        ev.set_current_message(Some(text(before)));
+        neovm_eval::test_support::authority::set_key_echo_state_for_test(
+            &mut ev,
+            KeyEchoState::immediate(echo_prompt.map(text), text(before)),
+        );
         ev.assign("neo-shown", Value::NIL);
         for key in ['a', 'b'] {
             ev.command_loop_mut()

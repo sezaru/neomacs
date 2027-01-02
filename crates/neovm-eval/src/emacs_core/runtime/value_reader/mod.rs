@@ -1238,21 +1238,121 @@ struct DotUnreadCursor {
 }
 static_assertions::assert_impl_all!(DotUnreadCursor: Send, Sync);
 
+/// The source bytes a reader can walk directly, the way GNU `read0` walks
+/// `readchar` bytes.
+///
+/// Every storage-string sentinel is a code point at or above U+E080 and every
+/// multibyte lead byte is at or above 0x80, so an ASCII byte of any of these
+/// is that character and one position wide.
+enum SourceBytes<'a> {
+    /// All the bytes up to `Reader::limit`: a loaded file's text or a Lisp
+    /// string. Neither the source nor its limit changes during a read.
+    Whole(&'a [u8]),
+    /// A buffer's text around the cursor. The text changes only while Lisp
+    /// runs, and `Reader::call_lisp_at_parse_boundary` empties the window
+    /// after every such call.
+    Window(BufferTextWindow),
+    /// No bytes to read directly: every character takes the decoding step.
+    PerCharacter,
+}
+
+impl SourceBytes<'_> {
+    #[inline(always)]
+    fn byte_at(&self, pos: usize) -> Option<u8> {
+        match self {
+            Self::Whole(bytes) => bytes.get(pos).copied(),
+            Self::Window(window) => window.byte_at(pos),
+            Self::PerCharacter => None,
+        }
+    }
+
+    /// The bytes at hand from POS on; empty when there are none.
+    #[inline(always)]
+    fn from(&self, pos: usize) -> &[u8] {
+        match self {
+            Self::Whole(bytes) => bytes.get(pos..).unwrap_or_default(),
+            Self::Window(window) => window.from(pos),
+            Self::PerCharacter => &[],
+        }
+    }
+}
+
+/// A copy of the buffer bytes `start .. start + len`. Copying a run at a time
+/// spares each character the buffer lookup, the range checks and the gap test.
+struct BufferTextWindow {
+    start: usize,
+    /// At most `CAPACITY`.
+    len: usize,
+    bytes: [u8; Self::CAPACITY],
+}
+
+impl BufferTextWindow {
+    /// A power of two, so that masking an offset proves it in bounds.
+    const CAPACITY: usize = 512;
+
+    fn empty() -> Self {
+        Self {
+            start: 0,
+            len: 0,
+            bytes: [0; Self::CAPACITY],
+        }
+    }
+
+    #[inline(always)]
+    fn byte_at(&self, pos: usize) -> Option<u8> {
+        // A position before `start` wraps to an offset past any length.
+        let offset = pos.wrapping_sub(self.start);
+        (offset < self.len).then(|| self.bytes[offset & (Self::CAPACITY - 1)])
+    }
+
+    #[inline(always)]
+    fn from(&self, pos: usize) -> &[u8] {
+        let offset = pos.wrapping_sub(self.start);
+        if offset < self.len {
+            &self.bytes[offset..self.len]
+        } else {
+            &[]
+        }
+    }
+
+    #[inline(always)]
+    fn holds(&self, pos: usize) -> bool {
+        pos.wrapping_sub(self.start) < self.len
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Hold the text of BUFFER from START, up to LIMIT.
+    fn fill(&mut self, buffer: &Buffer, start: usize, limit: usize) {
+        self.start = start;
+        self.len = 0;
+        let end = limit
+            .min(buffer.total_emacs_byte_len().get())
+            .min(start.saturating_add(Self::CAPACITY));
+        if start >= end {
+            return;
+        }
+        let range = EmacsByteRange::new(EmacsBytePos::new(start), EmacsBytePos::new(end));
+        let Ok(()) = buffer.try_for_each_emacs_byte_range_chunk(
+            range,
+            |chunk| -> Result<(), std::convert::Infallible> {
+                self.bytes[self.len..self.len + chunk.len()].copy_from_slice(chunk);
+                self.len += chunk.len();
+                Ok(())
+            },
+        );
+    }
+}
+
 struct Reader<'a> {
     source: ReaderSource<'a>,
     source_semantics: ReaderSourceSemantics,
     pos: usize,
     limit: usize,
-    /// The source's bytes up to `limit` when the source is byte-backed (a
-    /// loaded file's text, or a Lisp string); None for a buffer or callable
-    /// source, which has no contiguous bytes and keeps the per-character
-    /// step. Neither the source nor `limit` changes during a read, so the
-    /// slice is taken once, at construction. Every storage-string sentinel
-    /// is a code point at or above U+E080 and every multibyte lead byte is
-    /// at or above 0x80, so an ASCII byte of either source is that character
-    /// and one position wide: the byte-run fast paths read such runs
-    /// directly, the way GNU `read0` walks `readchar` bytes.
-    source_bytes: Option<&'a [u8]>,
+    /// The source bytes the ASCII-run fast paths read directly.
+    source_bytes: SourceBytes<'a>,
     character_cursor: SourceCharacterCursor,
     original_string: OriginalStringCacheBinding<'a>,
     dot_unread: Cell<Option<DotUnreadCursor>>,
@@ -1820,40 +1920,18 @@ impl<'a> Reader<'a> {
         f(input)
     }
 
-    /// Run F on the source bytes from the cursor on that are one slice and
-    /// stay put while F runs. F may see fewer bytes than are left to read: a
-    /// buffer gives a window, and none at all where its gap is close ahead.
+    /// Run F on the source bytes at hand from the cursor on. F may see fewer
+    /// bytes than are left to read: a buffer gives a window.
     #[inline]
     fn with_source_run<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        const BUFFER_WINDOW: usize = 4096;
-        if let Some(src) = self.byte_backed_source() {
-            return src.get(self.pos..).map(f);
+        if let ReaderSource::LiveLispString(string_val) = self.source {
+            return self.with_live_lisp_string(string_val, |input| {
+                let bytes = input.as_bytes();
+                bytes.get(self.pos..bytes.len().min(self.limit)).map(f)
+            });
         }
-        match self.source {
-            ReaderSource::LiveLispString(string_val) => {
-                self.with_live_lisp_string(string_val, |input| {
-                    let bytes = input.as_bytes();
-                    bytes.get(self.pos..bytes.len().min(self.limit)).map(f)
-                })
-            }
-            ReaderSource::LiveBuffer(LiveBufferSource::Attached(buf_id)) => self
-                .with_live_buffer(buf_id, |buffer| {
-                    let end = buffer
-                        .total_emacs_byte_len()
-                        .get()
-                        .min(self.limit)
-                        .min(self.pos + BUFFER_WINDOW);
-                    if self.pos >= end {
-                        return None;
-                    }
-                    buffer.with_contiguous_emacs_byte_range(
-                        EmacsByteRange::new(EmacsBytePos::new(self.pos), EmacsBytePos::new(end)),
-                        f,
-                    )
-                })
-                .flatten(),
-            _ => None,
-        }
+        let ahead = self.source_bytes.from(self.pos);
+        (!ahead.is_empty()).then(|| f(ahead))
     }
 
     /// The part of RUN, the source bytes from the cursor on, that a run of
@@ -1954,7 +2032,7 @@ impl<'a> Reader<'a> {
             source_semantics,
             pos: 0,
             limit: input.len(),
-            source_bytes: Some(input.as_bytes()),
+            source_bytes: SourceBytes::Whole(input.as_bytes()),
             character_cursor: SourceCharacterCursor::Bytes,
             original_string: OriginalStringCacheBinding::Uncached,
             dot_unread: Cell::new(None),
@@ -1991,7 +2069,7 @@ impl<'a> Reader<'a> {
             source_semantics: ReaderSourceSemantics::EncodedFileBytes,
             pos: 0,
             limit: input.len(),
-            source_bytes: Some(input),
+            source_bytes: SourceBytes::Whole(input),
             character_cursor: SourceCharacterCursor::Bytes,
             original_string: OriginalStringCacheBinding::Uncached,
             dot_unread: Cell::new(None),
@@ -2024,7 +2102,7 @@ impl<'a> Reader<'a> {
             source_semantics: ReaderSourceSemantics::for_lisp_object(input.is_multibyte()),
             pos: start,
             limit: end,
-            source_bytes: Some(&input.as_bytes()[..end]),
+            source_bytes: SourceBytes::Whole(&input.as_bytes()[..end]),
             character_cursor,
             original_string,
             dot_unread: Cell::new(None),
@@ -2064,7 +2142,7 @@ impl<'a> Reader<'a> {
             source_semantics: ReaderSourceSemantics::for_lisp_object(input.get_multibyte()),
             pos: start,
             limit: end,
-            source_bytes: None,
+            source_bytes: SourceBytes::Window(BufferTextWindow::empty()),
             character_cursor: SourceCharacterCursor::Bytes,
             original_string: OriginalStringCacheBinding::Uncached,
             dot_unread: Cell::new(None),
@@ -2094,6 +2172,7 @@ impl<'a> Reader<'a> {
     #[doc(hidden)]
     pub fn skip_ws_and_comments(&mut self) -> bool {
         loop {
+            self.refill_window();
             let skipped = self.with_source_run(|src| {
                 let mut p = 0;
                 let run = self.ascii_run(src);
@@ -2132,32 +2211,28 @@ impl<'a> Reader<'a> {
             if ch == b';' as u32 {
                 // Line comment
                 loop {
-                    // Past the payload (after an admitted terminator) only
-                    // the per-character step can answer the end.
-                    if let Some(src) = self.byte_backed_source()
-                        && self.pos < src.len()
-                    {
-                        let end = self.ascii_limit(EmacsBytePos::new(src.len()));
-                        let span = &src[self.pos..end];
-                        let newline = memchr::memchr(b'\n', span);
-                        let candidate = newline.map_or(end, |offset| self.pos + offset + 1);
-                        let prefix = &src[self.pos..candidate];
-                        if !prefix.is_empty() && prefix.is_ascii() {
-                            self.advance_ascii_to(EmacsBytePos::new(candidate));
-                            if newline.is_some() {
-                                break;
-                            }
-                            continue;
+                    self.refill_window();
+                    let ahead = self.bytes_ahead();
+                    let newline = memchr::memchr(b'\n', ahead);
+                    let prefix = &ahead[..newline.map_or(ahead.len(), |offset| offset + 1)];
+                    if !prefix.is_empty() && prefix.is_ascii() {
+                        let skipped = prefix.len();
+                        self.advance_ascii_by(skipped);
+                        if newline.is_some() {
+                            break;
                         }
-                        let ascii = prefix
-                            .iter()
-                            .position(|byte| *byte >= 0x80)
-                            .unwrap_or(prefix.len());
-                        if ascii > 0 {
-                            self.advance_ascii_to(EmacsBytePos::new(self.pos + ascii));
-                            continue;
-                        }
+                        continue;
                     }
+                    let ascii = prefix
+                        .iter()
+                        .position(|byte| *byte >= 0x80)
+                        .unwrap_or(prefix.len());
+                    if ascii > 0 {
+                        self.advance_ascii_by(ascii);
+                        continue;
+                    }
+                    // A non-ASCII character, or no bytes at hand (as past the
+                    // payload, after an admitted terminator).
                     match self.take_code() {
                         Some(c) if c != b'\n' as u32 => {}
                         _ => break,
@@ -2629,6 +2704,7 @@ impl<'a> Reader<'a> {
         loop {
             // The ASCII run up to the next quote, backslash or non-ASCII
             // character in one copy.
+            self.refill_window();
             let taken = self.with_source_run(|src| {
                 let mut p = 0;
                 // Bounding the slice, not the loop, keeps the per-byte
@@ -3964,13 +4040,18 @@ impl<'a> Reader<'a> {
                         && (host.can_reposition_stream()
                             || matches!(self.source, ReaderSource::LiveLispString(_))))
                     .then(|| self.symbol_position(self.pos));
-                let (value, update) = host.call_at_parse_boundary(
+                let outcome = host.call_at_parse_boundary(
                     position,
                     self.pos,
                     self.open_delimiters,
                     &mut self.saved_doc_blocks,
                     call,
-                )?;
+                );
+                // The Lisp may have edited the text, whatever its outcome.
+                if let SourceBytes::Window(window) = &mut self.source_bytes {
+                    window.clear();
+                }
+                let (value, update) = outcome?;
                 if let Some(update) = update {
                     self.apply_live_cursor_update(update, pre_callback_readchar_count);
                 }
@@ -4188,8 +4269,9 @@ impl<'a> Reader<'a> {
         if self.original_string_is_non_ascii() {
             return None;
         }
+        self.refill_window();
         // The run of a buffer is a window on its text.
-        let runs_to_the_end = !matches!(self.source, ReaderSource::LiveBuffer(_));
+        let runs_to_the_end = !matches!(self.source_bytes, SourceBytes::Window(_));
         let (number, taken) = self.with_source_run(|src| {
             let run = self.ascii_run(src);
             let sign = usize::from(matches!(run.first(), Some(b'-' | b'+')));
@@ -4293,6 +4375,7 @@ impl<'a> Reader<'a> {
         loop {
             // The ASCII run of the token in one copy; an escape, a non-ASCII
             // character or the delimiter is left to the per-character step.
+            self.refill_window();
             let taken = self.with_source_run(|src| {
                 let mut p = 0;
                 let run = self.ascii_run(src);
@@ -4464,6 +4547,11 @@ impl<'a> Reader<'a> {
         self.dot_syntax.set(None);
         self.dot_unread.set(None);
         self.step_cache.set(None);
+    }
+
+    #[inline]
+    fn advance_ascii_by(&mut self, count: usize) {
+        self.advance_ascii_to(EmacsBytePos::new(self.pos + count));
     }
 
     #[inline]
@@ -4701,20 +4789,18 @@ impl<'a> Reader<'a> {
                 SourceCharacterCursor::PhysicalEnd { .. }
                 | SourceCharacterCursor::CharacterEnd { .. } => {
                     while self.current_code().is_some() {
-                        if let Some(src) = self.byte_backed_source() {
-                            let end = self.ascii_limit(EmacsBytePos::new(src.len()));
-                            let span = &src[self.pos..end];
-                            let ascii = if span.is_ascii() {
-                                span.len()
-                            } else {
-                                span.iter()
-                                    .position(|byte| *byte >= 0x80)
-                                    .unwrap_or(span.len())
-                            };
-                            if ascii > 0 {
-                                self.advance_ascii_to(EmacsBytePos::new(self.pos + ascii));
-                                continue;
-                            }
+                        let ahead = self.bytes_ahead();
+                        let ascii = if ahead.is_ascii() {
+                            ahead.len()
+                        } else {
+                            ahead
+                                .iter()
+                                .position(|byte| *byte >= 0x80)
+                                .unwrap_or(ahead.len())
+                        };
+                        if ascii > 0 {
+                            self.advance_ascii_by(ascii);
+                            continue;
                         }
                         self.bump();
                     }
@@ -4872,8 +4958,7 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     #[doc(hidden)]
     pub fn code_and_next(&self, pos: usize) -> Option<(u32, usize)> {
-        if let Some(src) = self.byte_backed_source()
-            && let Some(&byte) = src.get(pos)
+        if let Some(byte) = self.source_bytes.byte_at(pos)
             && byte < 0x80
         {
             return Some((u32::from(byte), pos + 1));
@@ -4881,12 +4966,53 @@ impl<'a> Reader<'a> {
         self.code_and_next_memo(pos)
     }
 
-    /// The source's bytes up to `limit` when the source is byte-backed:
-    /// [`Self::source_bytes`].
+    /// The source bytes at hand from the cursor on, within the bounds of the
+    /// read. Empty when only the per-character step can answer.
     #[inline(always)]
-    #[doc(hidden)]
-    pub fn byte_backed_source(&self) -> Option<&'a [u8]> {
-        self.source_bytes
+    fn bytes_ahead(&self) -> &[u8] {
+        let ahead = self.source_bytes.from(self.pos);
+        let end = self.ascii_limit(EmacsBytePos::new(self.pos + ahead.len()));
+        &ahead[..end - self.pos]
+    }
+
+    /// Move a buffer window that the cursor has left to the cursor.
+    #[inline(always)]
+    fn refill_window(&mut self) {
+        if let SourceBytes::Window(window) = &self.source_bytes
+            && !window.holds(self.pos)
+            && self.pos < self.limit
+        {
+            self.refill_window_at_cursor();
+        }
+    }
+
+    #[inline(never)]
+    fn refill_window_at_cursor(&mut self) {
+        let SourceBytes::Window(window) = &mut self.source_bytes else {
+            return;
+        };
+        match self.source {
+            ReaderSource::Buffer(buffer) => window.fill(buffer, self.pos, self.limit),
+            ReaderSource::LiveBuffer(LiveBufferSource::Attached(buffer)) => {
+                let ReaderEnvironment::LiveEval(host) = self.environment else {
+                    unreachable!("LiveBuffer source requires LiveEval environment");
+                };
+                // A killed buffer has no text; the decoding step reports it.
+                window.clear();
+                let _ = host.with_buffer(buffer, |buffer| {
+                    window.fill(buffer, self.pos, self.limit);
+                });
+            }
+            // The decoding step reports the detached marker.
+            ReaderSource::LiveBuffer(LiveBufferSource::DetachedMarker) => window.clear(),
+            ReaderSource::Runtime(_)
+            | ReaderSource::FileBytes(_)
+            | ReaderSource::LispString(_)
+            | ReaderSource::LiveLispString(_)
+            | ReaderSource::Callable(_) => {
+                unreachable!("only a buffer source is read through a window")
+            }
+        }
     }
 
     #[doc(hidden)]

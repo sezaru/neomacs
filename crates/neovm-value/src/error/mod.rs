@@ -1127,6 +1127,8 @@ pub enum LispCondition {
     SqliteLockedError,
     #[strum(serialize = "text-read-only")]
     TextReadOnly,
+    #[strum(serialize = "trapping-constant")]
+    TrappingConstant,
     #[strum(serialize = "treesit-node-buffer-killed")]
     TreesitNodeBufferKilled,
     #[strum(serialize = "treesit-node-outdated")]

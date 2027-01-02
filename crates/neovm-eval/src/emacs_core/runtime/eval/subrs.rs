@@ -1578,7 +1578,7 @@ crate::emacs_core::subr::define_subrs! {
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed2(
         "describe-vector",
         |ctx, fixed_arg_0, fixed_arg_1| {
-            builtin_describe_vector(ctx, &[fixed_arg_0, fixed_arg_1])
+            crate::emacs_core::builtins::describe_vector::builtin_describe_vector(ctx, &[fixed_arg_0, fixed_arg_1])
         },
         FixedMin2::One,
     )),
@@ -4554,17 +4554,17 @@ crate::emacs_core::subr::define_subrs! {
     .requires_eval_state(),
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed1(
         "tty--output-buffer-size",
-        |_ctx, fixed_arg_0| {
+        |ctx, fixed_arg_0| {
             let args = [fixed_arg_0];
-            builtin_tty_output_buffer_size(&args)
+            crate::emacs_core::eval::lifecycle::tty_output_buffer_size(ctx, &args)
         },
         FixedMin1::Zero,
     )),
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed2(
         "tty--set-output-buffer-size",
-        |_ctx, fixed_arg_0, fixed_arg_1| {
+        |ctx, fixed_arg_0, fixed_arg_1| {
             let args = [fixed_arg_0, fixed_arg_1];
-            builtin_tty_set_output_buffer_size(&args)
+            crate::emacs_core::eval::lifecycle::tty_set_output_buffer_size(ctx, &args)
         },
         FixedMin2::One,
     )),
@@ -4853,10 +4853,12 @@ crate::emacs_core::subr::define_subrs! {
     crate::emacs_core::subr::world_subr!(SubrSpec::variadic("neomacs-mouse-absolute-pixel-position", builtin_neomacs_mouse_absolute_pixel_position, 0)),
     crate::emacs_core::subr::world_subr!(SubrSpec::variadic("neomacs-set-mouse-absolute-pixel-position", builtin_neomacs_set_mouse_absolute_pixel_position, 0)),
     crate::emacs_core::subr::world_subr!(SubrSpec::variadic("neomacs-core-backend", |_ctx, args| builtin_neomacs_core_backend(args), 0)),
+    // GNU `Fdebugger_trap` (`src/eval.c:3133`) has interactive spec `""`.
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed0("debugger-trap", |_ctx| {
         let args = [];
         builtin_debugger_trap(&args)
-    })),
+    }))
+    .interactive(crate::emacs_core::eval::interactive_registry::BuiltinInteractiveSpec::String("")),
     crate::emacs_core::subr::world_subr!(SubrSpec::fixed4(
         "frame-windows-min-size",
         |_ctx, fixed_arg_0, fixed_arg_1, fixed_arg_2, fixed_arg_3| {

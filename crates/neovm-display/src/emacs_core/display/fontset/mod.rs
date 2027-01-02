@@ -1022,6 +1022,15 @@ pub fn query_fontset_registry(pattern: &str, regexpp: bool) -> Option<String> {
     })
 }
 
+/// Public wrapper over `resolve_fontset_name_arg` for Lisp entry points that
+/// must validate `NAME` (`check_fontset_name`) before validating later args.
+pub fn validate_fontset_name_arg(
+    value: &Value,
+    quoting: neovm_text::emacs_core::coding::TextQuotingStyle,
+) -> Result<String, Flow> {
+    resolve_fontset_name_arg(value, quoting)
+}
+
 pub(crate) fn resolve_fontset_name_arg(
     value: &Value,
     quoting: neovm_text::emacs_core::coding::TextQuotingStyle,
@@ -1791,16 +1800,8 @@ fn parse_font_vector(
             .and_then(|value| intern_font_name_value(&value)),
         adstyle: font_vector_get_flexible(items, "adstyle")
             .and_then(|value| intern_font_name_value(&value)),
-        script: font_vector_get_flexible(items, "script").and_then(|value| match value.kind() {
-            ValueKind::Symbol(name) if !value.is_nil() => Some(StoredFontScript {
-                name,
-                representative: script_representative_chars_for(
-                    &value,
-                    script_representative_chars,
-                ),
-            }),
-            _ => None,
-        }),
+        script: font_vector_get_flexible(items, "script")
+            .and_then(|value| parse_stored_font_script(&value, script_representative_chars)),
     };
 
     StoredFontSpec {
@@ -1814,6 +1815,20 @@ fn parse_font_vector(
         size,
         definition: None,
         ascii_match,
+    }
+}
+
+/// Parse a font-spec's `:script` value against `script-representative-chars`.
+pub(crate) fn parse_stored_font_script(
+    script: &Value,
+    table: Option<&Value>,
+) -> Option<StoredFontScript> {
+    match script.kind() {
+        ValueKind::Symbol(name) if !script.is_nil() => Some(StoredFontScript {
+            name,
+            representative: script_representative_chars_for(script, table),
+        }),
+        _ => None,
     }
 }
 

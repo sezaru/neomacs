@@ -1021,7 +1021,13 @@ pub mod authority {
         context: &mut Context,
         state: crate::emacs_core::eval::data::command_loop::KeyEchoState,
     ) {
-        context.command_loop_mut().keyboard.kboard.key_echo_state = state;
+        use crate::emacs_core::eval::data::command_loop::{KeyEchoContinuation, KeyEchoState};
+        let kboard = &mut context.command_loop_mut().keyboard.kboard;
+        kboard.key_echo_continuation = match state {
+            KeyEchoState::Inactive => KeyEchoContinuation::Ends,
+            KeyEchoState::Immediate(_) => KeyEchoContinuation::GoesOn,
+        };
+        kboard.key_echo_state = state;
     }
 
     /// P1-CLASSES-ALL-CRATES FENCE (peer 17:50Z autoload pilot): replace a

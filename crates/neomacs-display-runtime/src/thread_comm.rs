@@ -507,6 +507,11 @@ pub enum FrameStackingRequest {
         sibling: FrameRef,
         above: bool,
     },
+    /// Put `frame`'s window in front of the others and, with `focus`, make it
+    /// the key window (`raise-frame`).
+    Raise { frame: FrameRef, focus: bool },
+    /// Put `frame`'s window behind the others (`lower-frame`).
+    Lower { frame: FrameRef },
 }
 
 /// Window and chrome management commands.
@@ -555,7 +560,7 @@ pub enum WindowCommand {
     },
     /// Show or hide the window manager's title bar and border -- the
     /// `undecorated` frame parameter.
-    SetWindowDecorations { decorated: bool },
+    SetWindowDecorations { frame: FrameRef, decorated: bool },
     /// Show or hide the platform window's mouse pointer for a specific GUI
     /// frame (`frame_make_pointer_invisible` / `frame_make_pointer_visible`,
     /// GNU `src/frame.c:6973-6998`).
@@ -667,6 +672,8 @@ pub enum WindowCommand {
         /// window manager never adopts Emacs's own frames as clients.
         override_redirect: bool,
         visibility: WindowVisibility,
+        /// False for a frame created with a non-nil `undecorated` parameter.
+        decorated: bool,
         /// Optional initial linear frame background + alpha for pre-reveal native
         /// window styling before the first GPU frame arrives.
         background: Option<neomacs_display_protocol::Color>,
@@ -728,6 +735,10 @@ impl WindowFocusTarget {
 pub enum WindowFocusActivation {
     /// Request OS-level window activation (`Window::focus_window`).
     ActivateNative,
+    /// Make the owning native window the key window, where it is in the
+    /// stacking order and without activating the application. Only AppKit
+    /// separates the two.
+    KeyWindowOnly,
     /// Update logical input focus within the owning native window without
     /// issuing an OS activation request (X11 `NOACTIVATE`).
     LogicalOnly,

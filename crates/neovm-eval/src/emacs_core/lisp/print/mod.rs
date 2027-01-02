@@ -777,6 +777,7 @@ enum CallbackNumberTable {
 /// maintaining parallel traversal loops.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct StandalonePrintEnv<'a> {
+    pub obarray: Option<&'a neovm_value::symbol::Obarray>,
     pub buffers: Option<&'a neovm_edit::buffer::BufferManager>,
     pub frames: Option<&'a crate::emacs_core::eval::data::window_state::FrameManager>,
     pub threads: Option<&'a crate::emacs_core::threads::ThreadManager>,
@@ -788,6 +789,7 @@ impl<'a> StandalonePrintEnv<'a> {
         buffers: Option<&'a neovm_edit::buffer::BufferManager>,
     ) -> Self {
         Self {
+            obarray: None,
             buffers,
             frames: None,
             threads: None,
@@ -796,11 +798,13 @@ impl<'a> StandalonePrintEnv<'a> {
 
     #[inline]
     pub(crate) const fn new(
+        obarray: &'a neovm_value::symbol::Obarray,
         buffers: &'a neovm_edit::buffer::BufferManager,
         frames: &'a crate::emacs_core::eval::data::window_state::FrameManager,
         threads: &'a crate::emacs_core::threads::ThreadManager,
     ) -> Self {
         Self {
+            obarray: Some(obarray),
             buffers: Some(buffers),
             frames: Some(frames),
             threads: Some(threads),
@@ -2839,7 +2843,32 @@ fn write_value_stateful_inner(
             });
         }
         ValueKind::Veclike(VecLikeType::Obarray) => {
-            let count = value.as_obarray_obj().map_or(0, |obj| obj.count);
+            let count = match &state.context {
+                PrinterContext::Evaluator(ctx)
+                    if crate::emacs_core::builtins::symbols::is_global_obarray_proxy(
+                        ctx, value,
+                    ) =>
+                {
+                    ctx.obarray().global_member_ids().count()
+                }
+                PrinterContext::Standalone(env)
+                    if env.obarray.is_some_and(|ob| {
+                        ob.canonical_value_by_name(
+                            neovm_value::symbol::CanonicalAccess::BOOTSTRAP,
+                            "neovm--obarray-object",
+                        )
+                        .is_some_and(|proxy| proxy.bits() == value.bits())
+                    }) =>
+                {
+                    env.obarray
+                        .expect("obarray checked above")
+                        .global_member_ids()
+                        .count()
+                }
+                _ => value
+                    .as_obarray_obj()
+                    .map_or(0usize, |obj| obj.count as usize),
+            };
             out.push_str(&format!("#<obarray n={count}>"));
         }
         ValueKind::Veclike(VecLikeType::Lambda) => {
@@ -2960,8 +2989,26 @@ fn write_value_stateful_inner(
             // GNU `print_vectorlike_unreadable` prints finalizers opaquely.
             out.push_str("#<finalizer>");
         }
-        ValueKind::Veclike(VecLikeType::Thread | VecLikeType::Mutex | VecLikeType::CondVar) => {
-            out.push_str(&error_format::format_threading_handle(value, None));
+        ValueKind::Veclike(
+            kind @ (VecLikeType::Thread | VecLikeType::Mutex | VecLikeType::CondVar),
+        ) => {
+            let tag = threading_handle_print_name(kind);
+            match value.threading_handle_print_label() {
+                Some(neovm_value::value::ThreadingHandlePrintLabel::Named(name)) => {
+                    write!(out, "#<{tag} ").unwrap();
+                    out.extend_from_slice(&princ_string_bytes(
+                        name,
+                        state.options.princ_string_output(),
+                    ));
+                    out.push_str(">");
+                }
+                Some(neovm_value::value::ThreadingHandlePrintLabel::Address(addr)) => {
+                    write!(out, "#<{tag} 0x{addr:x}>").unwrap();
+                }
+                None => {
+                    write!(out, "#<{tag} {}>", value.threading_handle_id().unwrap_or(0)).unwrap();
+                }
+            }
         }
         ValueKind::Veclike(VecLikeType::Sqlite) => {
             let obj = value.as_sqlite().unwrap();
@@ -4327,6 +4374,17 @@ fn append_bool_vector_bytes(value: &Value, nbits: usize, out: &mut Vec<u8>, opti
         out.extend_from_slice(b" ...");
     }
     out.push(b'"');
+}
+
+/// GNU's `print_vectorlike_unreadable` writes `#<thread ...>`, `#<mutex ...>`
+/// and `#<condvar ...>` -- note the last is `condvar`, not the
+/// `condition-variable` that `type-of` answers.
+fn threading_handle_print_name(kind: neovm_value::tagged::header::VecLikeType) -> &'static str {
+    match kind {
+        neovm_value::tagged::header::VecLikeType::Thread => "thread",
+        neovm_value::tagged::header::VecLikeType::Mutex => "mutex",
+        _ => "condvar",
+    }
 }
 
 #[cfg(test)]

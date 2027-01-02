@@ -4223,6 +4223,8 @@ fn bootstrap_runtime_rejected_nested_mx_leaves_outer_mx_usable() {
         .create_frame("F1", 960, 640, scratch);
     assert!(eval.frame_manager_mut().select_frame(frame_id));
 
+    // In batch mode a failing command ends the session.
+    eval.set_variable("noninteractive", Value::NIL);
     eval.eval_str(
         r#"(progn
              (goto-char (point-min))
@@ -4232,21 +4234,32 @@ fn bootstrap_runtime_rejected_nested_mx_leaves_outer_mx_usable() {
                (interactive)
                (setq neo-nested-mx-finished t)
                (kill-emacs))
-             (global-set-key (kbd "C-c q") #'neo-nested-mx-finish))"#,
+             (global-set-key (kbd "C-c q") #'neo-nested-mx-finish)
+             ;; The rejected command discards what was typed ahead, then rings
+             ;; the bell.
+             (setq ring-bell-function
+                   (lambda ()
+                     (setq ring-bell-function #'ignore
+                           unread-command-events
+                           (listify-key-sequence (kbd "f o r w a r d - c h a r RET C-c q"))))))"#,
     )
     .expect("install nested M-x recovery probe");
 
-    // The rejected M-x drops typed keys, but not the events of this queue.
-    let meta_x = 'x' as i64 | (1 << 27);
-    let ctrl_c = 3;
-    let events = [meta_x, meta_x]
-        .into_iter()
-        .chain("forward-char\r".chars().map(|ch| ch as i64))
-        .chain([ctrl_c, 'q' as i64]);
-    for event in events {
-        eval.command_loop_mut().unread_event(Value::fixnum(event));
-    }
     let tx = HostInputPublisher::install(&mut eval);
+    let send = |event| {
+        tx.send(crate::keyboard::InputEvent::key_press(event))
+            .map_err(Box::new)
+    };
+    send(crate::keyboard::KeyEvent::char_with_mods(
+        'x',
+        crate::keyboard::Modifiers::meta(),
+    ))
+    .expect("queue outer M-x");
+    send(crate::keyboard::KeyEvent::char_with_mods(
+        'x',
+        crate::keyboard::Modifiers::meta(),
+    ))
+    .expect("queue rejected nested M-x");
     drop(tx);
 
     eval.command_loop_mut().running = true;
@@ -7779,7 +7792,7 @@ fn bootstrap_neomacs_runtime_keeps_gui_term_layer_out_of_dump() {
 
 #[test]
 fn bootstrap_preloads_touch_screen_translations_like_gnu_gui_builds() {
-    // Every GUI-capable GNU build (X, pgtk, w32, android) preloads
+    // The X, pgtk, w32 and android builds of GNU preload
     // lisp/touch-screen.el from its loadup.el window-system branch, so the
     // dumped function-key-map carries the touchscreen event translations even
     // in batch and TTY sessions (verified against GNU 31.0.90 emacs -Q
@@ -7789,10 +7802,15 @@ fn bootstrap_preloads_touch_screen_translations_like_gnu_gui_builds() {
     // whole global section quantizes one tab column narrower than GNU's.
     crate::test_utils::init_test_tracing();
     let mut eval = create_bootstrap_evaluator_cached().expect("bootstrap");
-    assert!(
+    // The ns branch of GNU's loadup.el does not load the file.
+    assert_eq!(
         eval.feature_present("touch-screen"),
-        "touch-screen must be preloaded like in GNU's GUI-capable builds"
+        !cfg!(target_os = "macos"),
+        "touch-screen must be preloaded where GNU's builds preload it"
     );
+    if cfg!(target_os = "macos") {
+        return;
+    }
     for key in [
         "[touchscreen-begin]",
         "[touchscreen-update]",
