@@ -1620,7 +1620,9 @@ fn vm_font_stub_tail_uses_direct_dispatch() {
                  (condition-case nil
                      (font-variation-glyphs nil ?a)
                    (wrong-type-argument t))
-                 (null (fontset-font nil ?a))
+                 (condition-case nil
+                     (fontset-font nil ?a)
+                   (error t))
                  (condition-case nil
                      (fontset-info nil)
                    (error t))

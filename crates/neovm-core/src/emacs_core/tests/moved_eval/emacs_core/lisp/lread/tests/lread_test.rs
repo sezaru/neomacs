@@ -400,8 +400,8 @@ fn eval_buffer_preserves_unibyte_filename_in_load_state() {
     assert!(!load_history_name.is_multibyte());
 }
 
-/// What GNU Emacs 31 answers for the same calls, but for one of them: of
-/// several new definitions in a region it keeps only the first.
+/// What GNU Emacs 31 answers for the same calls. Of several new definitions in
+/// a region that follows others, it keeps only the first.
 #[test]
 fn definitions_evaluated_from_a_buffer_are_in_load_history() {
     crate::test_utils::init_test_tracing();
@@ -443,7 +443,7 @@ fn definitions_evaluated_from_a_buffer_are_in_load_history() {
                     (eval-region 1 (point-max)) (goto-char (point-max))
                     (insert \"(defalias 'lread-lh-d #'ignore) (defalias 'lread-lh-e #'ignore)\")
                     (eval-region 97 (point-max)))",
-            "((\"/tmp/x.el\" (defun . lread-lh-d) (defun . lread-lh-e)
+            "((\"/tmp/x.el\" (defun . lread-lh-d)
                (defun . lread-lh-a) (defun . lread-lh-b) (defun . lread-lh-c)))",
         ),
     ] {

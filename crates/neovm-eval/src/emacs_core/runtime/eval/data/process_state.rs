@@ -919,8 +919,8 @@ const _: () = {
     not(any(test, feature = "test-support"))
 ))]
 const _: () = {
-    assert!(core::mem::offset_of!(super::super::Context, processes) == 4496);
-    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6168);
+    assert!(core::mem::offset_of!(super::super::Context, processes) == 4472);
+    assert!(core::mem::offset_of!(super::super::Context, jit_root_stack_ptr) == 6144);
 };
 
 /// Process allocation and round-robin discovery share one manager lifetime.

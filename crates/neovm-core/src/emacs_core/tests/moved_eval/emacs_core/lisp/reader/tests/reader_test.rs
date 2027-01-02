@@ -4686,6 +4686,7 @@ fn current_input_mode_rejects_args() {
     });
 }
 
+/// Without a terminal GNU keeps the quit character.
 #[test]
 fn set_input_mode_toggles_interrupt_only() {
     crate::test_utils::init_test_tracing();
@@ -4697,7 +4698,7 @@ fn set_input_mode_toggles_interrupt_only() {
     .unwrap();
     assert_eq!(
         builtin_current_input_mode(&mut ev, &[]).unwrap(),
-        Value::list(vec![Value::NIL, Value::NIL, Value::T, Value::fixnum(65)])
+        Value::list(vec![Value::NIL, Value::NIL, Value::T, Value::fixnum(7)])
     );
 
     let _ = builtin_set_input_mode(
@@ -4707,7 +4708,7 @@ fn set_input_mode_toggles_interrupt_only() {
     .unwrap();
     assert_eq!(
         builtin_current_input_mode(&mut ev, &[]).unwrap(),
-        Value::list(vec![Value::T, Value::NIL, Value::T, Value::fixnum(65)])
+        Value::list(vec![Value::T, Value::NIL, Value::T, Value::fixnum(7)])
     );
 }
 

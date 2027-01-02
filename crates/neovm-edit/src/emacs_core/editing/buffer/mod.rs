@@ -1326,13 +1326,13 @@ pub fn replace_region_source_value_in_state(
             if start_i64 < begv || start_i64 > zv {
                 return Err(signal(
                     LispCondition::ArgsOutOfRange,
-                    vec![items[1], items[2]],
+                    vec![items[0], items[1], items[2]],
                 ));
             }
             if end_i64 < begv || end_i64 > zv {
                 return Err(signal(
                     LispCondition::ArgsOutOfRange,
-                    vec![items[1], items[2]],
+                    vec![items[0], items[1], items[2]],
                 ));
             }
             Ok(ReplaceRegionSource::BufferSlice {

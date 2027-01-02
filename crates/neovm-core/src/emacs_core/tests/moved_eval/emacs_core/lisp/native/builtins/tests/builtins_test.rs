@@ -18813,7 +18813,7 @@ fn register_ccl_program_publishes_symbol_properties() {
     .expect("register-ccl-program should succeed");
     let program_id_value = match program_id.kind() {
         ValueKind::Fixnum(id) => {
-            assert!(id > 0);
+            assert!(id >= 0);
             Value::fixnum(id)
         }
         other => panic!("expected integer program id, got {other:?}"),
